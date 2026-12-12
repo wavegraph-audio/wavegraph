@@ -149,37 +149,137 @@ impl Cell {
         }
         self.mask.store(step.mask, Ordering::Release);
     }
+}
 
-    fn write(&self, part: Part, note: Note, erase: bool) -> bool {
-        if erase {
-            self.mask.store(EDITED, Ordering::Release);
-            return true;
-        }
-        let old = self.read();
-        let voice = if part.is_polyphonic() {
-            let i = (0..4).find(|&i| {
-                old.mask & (1 << i) == 0 || old.notes[i].to_le_bytes()[0] & 127 == note.number
-            });
-            let Some(i) = i else { return false };
-            i
+/// Work on a copy so an overdub that exceeds four pitches leaves the step intact.
+fn melodic(step: &mut Step, part: Part, note: Note, erase: bool) -> bool {
+    let existing = (0..4).find(|&i| {
+        step.mask & (1 << i) != 0 && step.notes[i].to_le_bytes()[0] & 127 == note.number
+    });
+    if erase {
+        if part.is_polyphonic() && step.edited() {
+            if let Some(i) = existing {
+                // Keep the articulation bits in the first word when removing the root.
+                step.mask &= !(1 << i);
+                if step.mask & 15 == 0 {
+                    *step = Step {
+                        mask: EDITED,
+                        ..Step::EMPTY
+                    };
+                } else if i == 0 {
+                    let next = step.mask.trailing_zeros() as usize;
+                    step.notes[0] = step.notes[next] | (step.notes[0] & 0x8080);
+                    step.mask = (step.mask & !(1 << next)) | 1;
+                }
+            }
         } else {
-            0
-        };
-        self.notes[voice].store(
-            u16::from_le_bytes([note.number, note.velocity]),
-            Ordering::Relaxed,
-        );
-        self.mask.store(
-            (old.mask & !GENERATED) | EDITED | (1 << voice),
-            Ordering::Release,
-        );
-        true
+            step.mask = EDITED;
+        }
+        return true;
     }
+    let voice = if part.is_polyphonic() {
+        let Some(i) = existing.or_else(|| (0..4).find(|&i| step.mask & (1 << i) == 0)) else {
+            return false;
+        };
+        i
+    } else {
+        0
+    };
+    let tied = step.tied();
+    step.notes[voice] = u16::from_le_bytes([note.number, note.velocity]);
+    if !part.is_polyphonic() {
+        step.mask &= !GENERATED;
+    } else if tied {
+        step.notes[0] |= 0x80;
+    }
+    step.mask |= EDITED | (1 << voice);
+    true
 }
 
 struct Bar {
     id: AtomicU16,
     steps: [Cell; 16],
+}
+
+/// Keys struck during this take, paired by physical key even across octave changes.
+/// Only the panel owns these. Playback reads the same bank as the step editor.
+#[derive(Default)]
+pub(crate) struct Recorder {
+    pub(crate) at: Option<Address>,
+    held: heapless::Vec<(u8, Note), 4>,
+    continued: bool,
+}
+
+impl Recorder {
+    pub(crate) fn release(&mut self, key: u8) {
+        self.held.retain(|&(k, _)| k != key);
+    }
+
+    /// A hold can cross a local bar line, never a loop wrap or a slot change.
+    /// Only a new sixteenth does any bank work. Install the destination first
+    /// so a full pool cannot leave a dangling tie on the source.
+    pub(crate) fn advance(&mut self, edits: &Edits, at: Option<Address>) -> Option<bool> {
+        let previous = core::mem::replace(&mut self.at, at)?;
+        if at == Some(previous) {
+            return None;
+        }
+        self.continued = false;
+        let next = Address {
+            step: previous.step.wrapping_add(1) & 15,
+            bar: previous.bar.wrapping_add(u8::from(previous.step == 15)),
+            ..previous
+        };
+        if at != Some(next) || self.held.is_empty() {
+            self.held.clear();
+            return None;
+        }
+        // This take owns the previous cell. Its first word carries the tie
+        // for the chord, and only the pitches still down continue across it.
+        let source = &edits.find(previous.bar_id())?.steps[usize::from(previous.step)];
+        let mut destination = edits.committed_step(next);
+        if !self
+            .held
+            .iter()
+            .all(|&(_, n)| melodic(&mut destination, next.part, n, false))
+        {
+            self.held.clear();
+            return Some(false);
+        }
+        destination.mask |= GENERATED;
+        if !edits.install(next, destination) {
+            self.held.clear();
+            return Some(false);
+        }
+        source.notes[0].fetch_or(0x80, Ordering::Release);
+        self.continued = true;
+        Some(true)
+    }
+
+    pub(crate) fn strike(&mut self, edits: &Edits, key: u8, note: Note) -> bool {
+        let Some(at) = self.at else { return false };
+        if at.part.is_kit() {
+            return edits.write(at, note, false);
+        }
+        let mut step = edits.committed_step(at);
+        if !melodic(&mut step, at.part, note, false) {
+            return false;
+        }
+        // An overlap replaces the continuation with a slide destination.
+        // A separate strike overrides any incoming factory slide.
+        step.mask |= GENERATED;
+        if at.part == Part::Bass && self.continued && !self.held.is_empty() {
+            step.notes[0] |= 0x8000;
+        }
+        if !edits.install(at, step) {
+            return false;
+        }
+        if !at.part.is_polyphonic() {
+            self.held.clear();
+        }
+        self.held
+            .retain(|&(k, n)| k != key && n.number != note.number);
+        self.held.push((key, note)).is_ok()
+    }
 }
 
 /// One panel writer, with independent audio and display readers in coherent SRAM.
@@ -344,22 +444,19 @@ impl Edits {
             };
             return self.write_pad(at, voice, action).is_some();
         }
+        let old = self.committed_step(at);
+        let mut step = old;
+        melodic(&mut step, at.part, note, erase) && (old == step || self.install(at, step))
+    }
+
+    fn install(&self, at: Address, step: Step) -> bool {
         let id = at.bar_id();
         let Some(bar) = self.find(id).or_else(|| self.find(0)) else {
             return false;
         };
-        let cell = &bar.steps[usize::from(at.step)];
-        let inherited = !cell.read().edited();
-        if inherited && let Some(saved) = self.saved {
-            cell.install(saved.step(at));
-        }
-        let ok = cell.write(at.part, note, erase);
-        if ok {
-            bar.id.store(id, Ordering::Release);
-        } else if inherited {
-            cell.mask.store(0, Ordering::Release);
-        }
-        ok
+        bar.steps[usize::from(at.step)].install(step);
+        bar.id.store(id, Ordering::Release);
+        true
     }
 
     pub(super) fn write_pad(
@@ -389,14 +486,10 @@ impl Edits {
             self.restore(at);
             return Some(edit);
         }
-        let id = at.bar_id();
-        let bar = self.find(id).or_else(|| self.find(0))?;
         if !step.edited() {
             step.mask = LIVE_FACTORY;
         }
-        bar.steps[usize::from(at.step)].install(step);
-        bar.id.store(id, Ordering::Release);
-        Some(edit)
+        self.install(at, step).then_some(edit)
     }
 
     pub(super) const fn with_saved(saved: &'static super::bank::SavedSteps) -> Self {
@@ -484,7 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn chords_restrike_by_pitch_clear_and_restore() {
+    fn chords_restrike_erase_and_replace_by_pitch() {
         let pool = Edits::new();
         let at = at(Part::Organ);
         let note = |number, velocity| Note { number, velocity };
@@ -495,13 +588,97 @@ mod tests {
         assert!(pool.write(at, note(64, 103), false));
         assert_eq!(pool.step(at).notes().count(), 4);
         assert!(pool.step(at).notes().any(|n| n == note(64, 103)));
+        assert!(pool.write(at, note(64, 127), true));
+        assert!(pool.write(at, note(67, 120), false));
+        assert_eq!(pool.step(at).notes().count(), 3);
+        assert!(pool.write(at, note(63, 90), false));
         assert!(pool.write(at, note(60, 127), true));
+        assert!(pool.write(at, note(60, 127), true));
+        assert_eq!(
+            pool.step(at).notes().collect::<Vec<_>>(),
+            [note(63, 90), note(67, 120), note(71, 65)]
+        );
+        for pitch in [63, 67, 71] {
+            assert!(pool.write(at, note(pitch, 127), true));
+        }
         assert!(pool.has_changes());
         assert!(pool.step(at).edited());
         assert_eq!(pool.step(at).notes().count(), 0);
         pool.restore(at);
         assert!(!pool.step(at).edited());
         assert!(!pool.has_changes());
+    }
+
+    #[test]
+    fn rec_tracks_the_local_bar_and_drops_holds_on_a_cut_or_disarm() {
+        let edits = Edits::new();
+        let mut rec = Recorder::default();
+        let note = Note {
+            number: 41,
+            velocity: 109,
+        };
+        let last = at(Part::Bass);
+        let first = Address {
+            step: 0,
+            bar: 1,
+            ..last
+        };
+        assert_eq!(rec.advance(&edits, Some(last)), None);
+        assert!(rec.strike(&edits, 53, note));
+        assert_eq!(rec.advance(&edits, Some(last)), None);
+        assert_eq!(rec.advance(&edits, Some(first)), Some(true));
+        assert!(edits.step(last).tied());
+        assert_eq!(edits.step(first).notes().next(), Some(note));
+        for cut in [
+            Some(Address {
+                step: 1,
+                slot: Slot::at(1),
+                ..first
+            }),
+            Some(Address {
+                step: 1,
+                channel: Channel::Two,
+                ..first
+            }),
+            Some(Address {
+                step: 0,
+                bar: 0,
+                ..last
+            }),
+            None,
+        ] {
+            rec.advance(&edits, Some(first));
+            assert!(rec.strike(&edits, 53, note));
+            assert_eq!(rec.advance(&edits, cut), None);
+            assert!(rec.held.is_empty());
+            assert!(!edits.step(first).tied());
+        }
+    }
+
+    #[test]
+    fn rec_rejects_an_overfull_chord_without_a_partial_tie() {
+        let edits = Edits::new();
+        let mut rec = Recorder::default();
+        let note = |number| Note {
+            number,
+            velocity: 84,
+        };
+        let first = Address {
+            step: 0,
+            ..at(Part::Polysynth)
+        };
+        let next = Address { step: 1, ..first };
+        for pitch in [65, 69, 73] {
+            assert!(edits.write(next, note(pitch), false));
+        }
+        let original = edits.step(next);
+        rec.advance(&edits, Some(first));
+        for key in [54, 56] {
+            assert!(rec.strike(&edits, key, note(key)));
+        }
+        assert_eq!(rec.advance(&edits, Some(next)), Some(false));
+        assert!(!edits.step(first).tied());
+        assert_eq!(edits.step(next), original);
     }
 
     #[test]

@@ -138,7 +138,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | REC in JAM | Record a take of scene changes. Press REC again to finish, or stop with PLAY. |
 | SAVE in SEQ | Stop playback, then tap SAVE once to store kept pattern edits, scenes and the take. Reinstalling the firmware restores the factory bank. |
 | EDIT in SEQ | Tap for the step editor. On kits, black keys select a drum and white keys toggle its steps. Turn SELECT right for pad entry at the cursor, or left for rows. Hold EDIT in the bank for the pattern generator. |
-| SEL held in the step editor | Tap a key to erase. Tap an erased kit step or pad again to restore that voice's original hits. Press EDIT to undo the cursor step's unsaved changes. |
+| SEL held in the step editor | Tap a key to erase one pitch from an edited chord, rest a melody, or clear a drum. Tap an erased kit step or pad again to restore that voice's original hits. Press EDIT to undo the cursor step's unsaved changes. |
 | PRESETS in SEQ | Browse channels 1–4 while staying in the sequence view. |
 | KNOB 2 in the pattern bank | Browse the bars of the selected clip while stopped. While playing, the view follows the audio playhead. |
 | SEL in the pattern bank | Mute/unmute the displayed pattern. The other patterns and master clock continue. |
@@ -970,9 +970,19 @@ HOME brings back the previous pattern.
 Choose a pattern, then press **REC** and play the piano roll. The REC lamp lights
 and the transport starts if stopped. Each strike uses the sixteenth currently
 sounding on that channel, including its local bar and bank slot during a queued
-change. New notes keep the panel velocity and octave or drum-pad mapping. They
-repeat with a gate of three quarters of a sixteenth. Press **REC** to finish the
-take while the loop continues. Leaving REC or changing channels also disarms it.
+change. New notes keep the panel velocity and octave or drum-pad mapping.
+Press **REC** to finish the take while the loop continues. Leaving REC or
+changing channels also disarms it.
+
+Tap for a short note or hold a key across sixteenths for a single sustained
+note. On the 303, hold the first key into the next step, play a different
+pitch, then release the first key. The loop slides into the second pitch.
+For a chord, lift individual keys to leave just the pitches you want ringing.
+
+REC checks which keys are down at each sixteenth. A short tap and the final
+step of a hold play for three quarters of a step. Holds can cross bars within
+the same pattern and end at a loop wrap or pattern change. Drum hits still
+record once per strike. The existing one-to-four-bar lengths apply.
 
 Press **EDIT** in SEQ on the TR-808 or TR-909 to open **ROWS**. The lowest six
 black keys select the drum in screen order. The selected black key lights and
@@ -994,7 +1004,11 @@ the bar. Tap a key to audition and write there. A melodic edit replaces the
 factory notes at that step. Organ, Super Saw, and wavetable accept up to four
 pitches per step. Factory controller automation continues through edits.
 
-Hold **SEL** and tap a key to write a melodic rest or clear that drum voice.
+To correct one pitch in a recorded or edited chord, hold **SEL** and tap that
+pitch at the cursor. Release **SEL** and play its replacement. This changes
+only the displayed step. Removing the last pitch leaves a rest. On a factory
+step or a monophonic instrument, **SEL** plus any key writes a rest.
+On kits, hold **SEL** and tap a step or pad to clear that drum voice.
 With **SEL** held, tap an erased step in ROWS or an erased pad in PADS to
 restore that voice's factory timing and velocities. This also works after
 saving the erase.

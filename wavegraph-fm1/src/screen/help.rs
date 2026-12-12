@@ -316,7 +316,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                 guide_lines![
                     "K1 / K2   Step / bar",
                     "Keys      Write at cursor",
-                    "SEL + key Erase",
+                    "SEL + key Erase edited pitch / rest",
                     "SEL + EDIT Undo step since save",
                     "SAVE      Store bank when stopped",
                     "EDIT      Back to pattern",
@@ -358,6 +358,8 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                 "NOTE RECORDING",
                 guide_lines![
                     "Keys      Record into pattern",
+                    "Hold      Sustain across steps",
+                    "303       Overlap keys for slide",
                     "REC       End note recording",
                     "HOME      Back",
                 ],
