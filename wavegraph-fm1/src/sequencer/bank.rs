@@ -568,6 +568,46 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_keeps_chord_velocities_and_skips_saved_bars_on_reuse() {
+        use crate::sequencer::{Sequencer, edit::BankAction};
+
+        let mut seq = Sequencer::INITIAL;
+        seq.toggle_page();
+        let saved = Box::leak(Box::new(SavedSteps::new()));
+        let pool = Edits::with_saved(saved);
+        let chord = address(0x0110).expect("organ on channel one");
+        let mut image = [0; CAPACITY];
+        let notes = [60, 63, 67, 70].map(|number| Note {
+            number,
+            velocity: number,
+        });
+        for note in notes {
+            assert!(pool.write(chord, note, false));
+        }
+        commit(&pool, saved, &mut image);
+        let duplicate = |seq: &mut Sequencer| {
+            seq.bank_action(
+                BankAction::Duplicate,
+                &pool,
+                Part::Organ,
+                false,
+                None,
+                &Song::INITIAL,
+            );
+            seq.variation.expect("made a copy").0
+        };
+        let first = duplicate(&mut seq);
+        assert_eq!(first.slot.number(), 16);
+        commit(&pool, saved, &mut image);
+        let mut fresh = Sequencer::INITIAL;
+        fresh.toggle_page();
+        assert_eq!(duplicate(&mut fresh).slot.number(), 15);
+        for at in [first, chord] {
+            assert_eq!(pool.step(at).notes().collect::<Vec<_>>(), notes);
+        }
+    }
+
+    #[test]
     fn old_house_chord_edits_and_polysynth_edits_keep_distinct_bank_ids() {
         // Slot 1 on channel 1. Existing records use bank 10 for the sampler's
         // House m7 clips, even though Polysynth is now instrument 10.

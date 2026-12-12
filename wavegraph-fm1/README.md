@@ -142,6 +142,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | PRESETS in SEQ | Browse channels 1–4 while staying in the sequence view. |
 | KNOB 2 in the pattern bank | Browse the bars of the selected clip while stopped. While playing, the view follows the audio playhead. |
 | SEL in the pattern bank | Mute/unmute the displayed pattern. The other patterns and master clock continue. |
+| Black keys in the pattern bank | 1 starts a new bar, 2 duplicates the visible bar, and 3 returns to the original. With playback stopped, 3 undoes the latest unsaved variation. |
 | SELECT in the pattern bank | Turn right through Tempo (KNOB 3, 30–300 BPM), JAM and TAKE. Turn left to go back. |
 | PRESETS encoder | Each detent focuses a channel immediately. Look for the large number in the upper left or the mint rule in the GLO mixer overview. New notes go to that channel. Held keys keep theirs. |
 | Piano keys in ordinary play | At the default octave, the TB-303 plays F2 to G4 and the other chromatic instruments play F3 to G5. The first six white keys trigger drums on either kit. Each pressed key lights up. |
@@ -898,6 +899,31 @@ adds empty bars. **HOME** returns to JAM.
 Stop and tap **SAVE** to write the scenes, arrangement and pattern edits
 together. On the next boot open JAM and turn knob 4 to LOCK to replay it.
 The scenes refer to the pattern banks of the instruments currently assigned.
+
+### Make a one-bar variation
+
+In the **SEQ** bank, the lowest black keys work on the focused strip.
+White keys still select slots. Try this on the 909 while the rack plays.
+
+1. Tap **black 2** (DUP) to copy the bar you hear. WaveGraph queues the
+   copy for the next bar. From stop, use **KNOB 2** to choose the source
+   bar first. **Black 1** (NEW) makes a silent bar instead.
+2. Tap **EDIT**, choose the snare with **black 2**, and tap **white 16**.
+   Tap **EDIT** again to see the bank.
+3. Tap **black 3** (BACK) during playback to queue the original. The fill
+   stays in its own slot. To discard it, stop, select the copy, and tap
+   **black 3** (UNDO). This removes all edits to that copy. Only the latest
+   unsaved variation has this shortcut. Stop and **SAVE** to keep the bank.
+
+WaveGraph searches from slot 16 down for a one-bar factory slot, skipping
+the playing and requested slots, existing edits, scenes, and the take's
+opening slots. Each new variation uses one working bar. If there is no room,
+the selection and edits stay put.
+
+DUP copies note attacks, velocities, and step edits to the sixteenth grid.
+Factory notes take the editor's normal gate. Factory controller automation
+stays with each slot. A bar with two hits on the same drum in one step or
+too many pitches for a step cannot be copied.
 
 ### Generating patterns
 
