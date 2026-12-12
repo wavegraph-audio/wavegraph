@@ -4,6 +4,9 @@ description: Exercise the desktop host, CoreAudio backend, remote client and Rub
 runs:
   using: composite
   steps:
+    - name: Deny Rust warnings
+      shell: bash
+      run: printf '%s\n' 'RUSTFLAGS=-Dwarnings' 'RUSTDOCFLAGS=-Dwarnings' >> "$GITHUB_ENV"
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy

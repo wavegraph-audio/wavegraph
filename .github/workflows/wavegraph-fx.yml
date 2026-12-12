@@ -18,6 +18,10 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
 jobs:
   test:
     runs-on: ubuntu-latest

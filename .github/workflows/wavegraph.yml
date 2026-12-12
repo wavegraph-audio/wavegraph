@@ -35,6 +35,10 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -53,8 +57,6 @@ jobs:
       - run: cargo check --locked -p wavegraph --no-default-features --lib
       - name: Check the host reference manual
         run: cargo doc --locked -p wavegraph --lib --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
       - run: cargo test --locked -p wavegraph
       - run: cargo test --locked -p wavegraph --features media
       - run: cargo test --locked -p wavegraph --no-default-features --features ffi

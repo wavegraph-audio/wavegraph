@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
@@ -21,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: Check that each workspace crate has a CI workflow
+      - name: Check that each workspace crate has a CI workflow that denies warnings
         shell: bash
         run: |
           cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[].name' |
@@ -31,6 +35,13 @@ jobs:
                 echo "::error::Missing $workflow for $crate"
                 exit 1
               fi
+              for var in RUSTFLAGS RUSTDOCFLAGS; do
+                flags=$(yq ".env.$var" "$workflow")
+                if [[ " $flags " != *" -Dwarnings "* ]]; then
+                  echo "::error file=$workflow::Include -Dwarnings in the workflow-level $var"
+                  exit 1
+                fi
+              done
             done
       - &desktop-dependencies
         name: Install desktop audio and graphics dependencies
@@ -39,7 +50,9 @@ jobs:
           packages: >-
             pkg-config libasound2-dev libfontconfig-dev libwayland-dev
             libx11-xcb-dev libxkbcommon-x11-dev
-      - run: cargo check --workspace --locked
+      # The FM-1 host binary is a stub. Its tests exercise the firmware dependencies.
+      - run: cargo check --workspace --all-targets --locked
+      - run: cargo doc --workspace --locked --no-deps
 
   test-cross:
     runs-on: ubuntu-latest
