@@ -369,7 +369,7 @@ mod app {
         sequencer::{
             DrumKits, SeqPage, Sequencer,
             bank::{flash, transfer::Import},
-            edit::{Address, EDITS},
+            edit::{Address, BankAction, EDITS},
             generate::Roll,
             pattern::Slot,
             save::{Phase, SaveStatus},
@@ -730,6 +730,7 @@ mod app {
                     leds,
                     octave_since: None,
                     edit_button: EditButton::default(),
+                    step_exit: None,
                     sel_button: SelButton::default(),
                     home_button: HoldButton::Idle,
                     save_button: SaveButton::default(),
@@ -805,6 +806,7 @@ mod app {
         leds: Leds,
         octave_since: Option<u32>,
         edit_button: EditButton,
+        step_exit: Option<Channel>,
         sel_button: SelButton,
         home_button: HoldButton,
         save_button: SaveButton,
@@ -878,9 +880,20 @@ mod app {
             let quick_mix = finishing_mix || self.quick_mix.active();
             let wait_for_hold =
                 page.is_none() && (self.nav.can_swap() || self.seq.page == Some(SeqPage::Pattern));
+            // SEL and EDIT are five columns apart. If EDIT arrives first,
+            // allow one full sweep for SEL before returning to the bank,
+            // where the same drum key would start a new pattern.
+            let in_step = self.seq.page == Some(SeqPage::Step)
+                && page.is_none()
+                && !scan.pressed(Button::Rec)
+                && scan.encoder_delta(Encoder::Presets) == 0;
+            let pressed = scan.pressed(Button::Edit);
+            let settle = in_step && pressed && !scan.is_down(Button::Sel);
+            let pending = self.step_exit == Some(self.nav.focus) && in_step;
+            self.step_exit = settle.then_some(self.nav.focus);
             let edit = self.edit_button.update(
                 wait_for_hold,
-                scan.pressed(Button::Edit),
+                pending || (pressed && !settle),
                 scan.is_down(Button::Edit),
                 tick,
             );
@@ -1095,7 +1108,13 @@ mod app {
                     }
                 }
             } else if self.seq.page == Some(SeqPage::Pattern) {
-                self.pattern_keys(&scan, channel_changed, now);
+                self.pattern_keys(
+                    &scan,
+                    channel_changed,
+                    now,
+                    house_patterns[channel.index()],
+                    quick_mix,
+                );
             } else if rows {
                 self.drum_keys(&scan, &touch, quick_mix);
             } else {
@@ -1201,6 +1220,7 @@ mod app {
                 }
                 if status == SaveStatus::Saved {
                     self.saved_song = song;
+                    self.seq.variation = None;
                     self.seq.full = false;
                 }
                 self.seq.save =
@@ -1292,27 +1312,58 @@ mod app {
 
         // Leave page-specific controls in flash; the velocity scan runs from SRAM.
         #[inline(never)]
-        fn pattern_keys(&mut self, scan: &Scan, channel_changed: bool, now: u32) {
+        fn pattern_keys(
+            &mut self,
+            scan: &Scan,
+            channel_changed: bool,
+            now: u32,
+            house_m7: bool,
+            quick_mix: bool,
+        ) {
             let channel = self.nav.focus;
             let assignment = self.nav.rack.assignments[channel.index()];
             let tick = ticks();
             if channel_changed {
                 self.pattern_pressed_at = None;
             }
-            for (key, slot) in Slot::KEYS {
-                if scan.pressed(PianoKey::new(key).expect("physical bank key")) {
-                    self.seq.choose(assignment.part, slot);
-                    self.pattern_pressed_at = Some(tick);
+            let sounding = self
+                .seq
+                .transport
+                .playing()
+                .then(|| self.shared().motion.lock(|m| m.banks[channel.index()]));
+            let actions = [BankAction::New, BankAction::Duplicate, BankAction::Return];
+            let mut action = None;
+            for (key, command) in BLACK_KEYS.into_iter().zip(actions) {
+                let key = PianoKey::new(key).expect("physical black key");
+                let available =
+                    command != BankAction::Return || self.seq.can_return(assignment.part, house_m7);
+                self.leds.set(key, available);
+                if available && scan.pressed(key) && !quick_mix {
+                    action = Some(command);
+                }
+            }
+            if let Some(action) = action {
+                self.seq.bank_action(
+                    action,
+                    &EDITS,
+                    assignment.part,
+                    house_m7,
+                    sounding,
+                    &self.saved_song,
+                );
+                self.pattern_pressed_at = Some(tick);
+            } else {
+                for (key, slot) in Slot::KEYS {
+                    if !quick_mix && scan.pressed(PianoKey::new(key).expect("physical bank key")) {
+                        self.seq.choose(assignment.part, slot);
+                        self.pattern_pressed_at = Some(tick);
+                    }
                 }
             }
             let press_lamp = pattern_press_lamp(&mut self.pattern_pressed_at, tick);
             self.seq.pressed_key_dark = press_lamp == Some(false);
             let requested = self.seq.slot(channel, assignment.part);
-            let active = if self.seq.transport.playing() {
-                self.shared().motion.lock(|m| m.banks[channel.index()].slot)
-            } else {
-                requested
-            };
+            let active = sounding.map_or(requested, |bank| bank.slot);
             for (key, slot) in Slot::KEYS {
                 let lamp = match (slot == requested, press_lamp) {
                     (true, Some(lamp)) => lamp,

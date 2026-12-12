@@ -15,6 +15,7 @@ use crate::{
         BankPosition, Position, SeqPage,
         edit::{Address, EDITS, Step, Suppressed},
         pattern::{BAR, Clip, SLOTS, Slot},
+        save::SaveStatus,
     },
 };
 use fm1_graphics::Rgb565;
@@ -663,8 +664,33 @@ impl Grid {
         } else {
             text.text(17, 1, b"--", theme.ink);
         }
-        if seq.full && matches!(seq.page, Some(SeqPage::Record | SeqPage::Step)) {
+        if seq.page == Some(SeqPage::Pattern) && seq.full {
+            text.text(0, 14, b"NO ROOM FOR THIS BAR", theme.ink);
+        } else if seq.full && matches!(seq.page, Some(SeqPage::Record | SeqPage::Step)) {
             text.text(0, 14, b"EDIT LIMIT REACHED  ", theme.ink);
+        } else if seq.page == Some(SeqPage::Pattern)
+            && matches!(seq.save, SaveStatus::Clean | SaveStatus::Changed)
+        {
+            if slot != next {
+                text.text(0, 14, b"QUEUED    NEXT BAR  ", theme.ink);
+                text.number(7, 14, 2, u32::from(next.number()), theme.ink);
+            } else if seq.can_return(part, house_m7) {
+                text.text(
+                    0,
+                    14,
+                    if seq.transport.playing() {
+                        b"1 NEW 2 DUP 3 BACK  "
+                    } else {
+                        b"1 NEW 2 DUP 3 UNDO  "
+                    },
+                    theme.ink,
+                );
+            } else {
+                text.text(0, 14, b"BLACK 1 NEW 2 DUP   ", theme.ink);
+            }
+            if seq.save == SaveStatus::Changed {
+                text.text(19, 14, b"*", theme.ink);
+            }
         } else if !seq.save.label().is_empty() {
             text.text(0, 14, seq.save.label().as_bytes(), theme.ink);
         } else if drum_row.is_some() {
@@ -675,9 +701,6 @@ impl Grid {
             text.text(0, 14, b"KEY SET  SEL+KEY DEL", theme.ink);
         } else if seq.page == Some(SeqPage::Record) {
             text.text(0, 14, b"REC AGAIN TO FINISH ", theme.ink);
-        } else if slot != next {
-            text.text(0, 14, b"QUEUED   / NEXT BAR ", theme.ink);
-            text.number(6, 14, 2, u32::from(next.number()), theme.ink);
         } else {
             text.text(0, 14, b"HOLD EDIT: GENERATE ", theme.ink);
         }

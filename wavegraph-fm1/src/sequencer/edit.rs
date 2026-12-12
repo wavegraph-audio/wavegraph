@@ -1,10 +1,12 @@
 //! Session edits to individual sixteenths of the flash-backed clips.
+mod variation;
 use super::{
     generate::{Packed, Preview},
     pattern::{BAR, Clip, Slot},
 };
 use crate::{instrument::Part, panel::Channel};
 use core::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+pub(crate) use variation::BankAction;
 use wavegraph_909::Voice;
 use wavegraph_dsp::midi::{MidiMessage, Note};
 

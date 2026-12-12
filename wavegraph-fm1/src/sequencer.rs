@@ -48,6 +48,7 @@ pub(super) struct Sequencer {
     pub(super) cursor: u8,
     pub(super) drum_voice: Voice,
     pub(super) drum_pads: bool,
+    pub(super) variation: Option<(Address, Slot)>,
     pub(super) take_bar: u8,
     pub(super) edit_revision: u32,
     pub(super) full: bool,
@@ -72,6 +73,7 @@ impl Sequencer {
         cursor: 0,
         drum_voice: Voice::Kick,
         drum_pads: false,
+        variation: None,
         take_bar: 0,
         edit_revision: 0,
         full: false,
@@ -90,6 +92,7 @@ impl Sequencer {
     }
 
     pub(super) fn choose(&mut self, part: Part, slot: Slot) {
+        self.full = false;
         self.selected[part as usize].set(self.channel, slot);
         self.bar = 0;
     }
