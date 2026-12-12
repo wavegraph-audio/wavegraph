@@ -477,6 +477,97 @@ mod tests {
     }
 
     #[test]
+    fn drum_rows_toggle_factory_and_saved_hits_without_changing_other_voices() {
+        use crate::sequencer::Sequencer;
+        use wavegraph_909::Voice;
+
+        let saved = Box::leak(Box::new(SavedSteps::new()));
+        let edits = Edits::with_saved(saved);
+        let mut seq = Sequencer::INITIAL;
+        seq.step_edit();
+        let mut bytes = [0; CAPACITY];
+        for (part, channel) in [(Part::Tr808, Channel::Three), (Part::Tr909, Channel::Four)] {
+            seq.channel = channel;
+            seq.drum_voice = Voice::ClosedHat;
+            seq.cursor = 0;
+            let at = seq.edit_address(part, false, None).expect("step editor");
+            let clip = at.slot.clip(part, channel);
+            let voices = || Voice::ALL.map(|v| edits.has_hit(&clip, at, Some(v)));
+            let initial = Voice::ALL.map(|voice| {
+                clip.events
+                    .iter()
+                    .take_while(|e| e.tick() < wavegraph_sequencer::TICKS_PER_STEP)
+                    .any(|e| match e.message() {
+                        wavegraph_dsp::midi::MidiMessage::On(n) => {
+                            part.drum(n.number) == Some(voice)
+                        }
+                        _ => false,
+                    })
+            });
+            assert_eq!(voices(), initial);
+            seq.toggle_drum_step(&edits, part, 0, 103, true, &Song::INITIAL);
+            assert_eq!(seq.save, crate::sequencer::save::SaveStatus::Changed);
+            seq.toggle_drum_step(&edits, part, 0, 103, true, &Song::INITIAL);
+            assert_eq!(seq.save, crate::sequencer::save::SaveStatus::Clean);
+            assert_eq!(voices(), initial);
+            seq.toggle_drum_step(&edits, part, 0, 103, false, &Song::INITIAL);
+            let mut expected = initial;
+            expected[Voice::ClosedHat as usize] ^= true;
+            assert_eq!(voices(), expected);
+
+            // A saved 909 hit can use its alternate MIDI pitch. The same cell
+            // also owns an independent snare edit that must survive both toggles.
+            let pitch = if part == Part::Tr909 { 44 } else { 42 };
+            assert!(edits.write(
+                at,
+                Note {
+                    number: pitch,
+                    velocity: 96
+                },
+                false
+            ));
+            let snare = Note {
+                number: 38,
+                velocity: 72,
+            };
+            let revision = seq.edit_revision;
+            seq.write_note(&edits, at, snare, false, &Song::INITIAL);
+            assert!(!seq.full);
+            assert_ne!(seq.edit_revision, revision);
+            commit(&edits, saved, &mut bytes);
+            assert!(edits.has_hit(&clip, at, Some(Voice::ClosedHat)));
+            assert!(
+                seq.toggle_drum_step(&edits, part, 0, 101, false, &Song::INITIAL)
+                    .is_none()
+            );
+            commit(&edits, saved, &mut bytes);
+            assert!(!edits.has_hit(&clip, at, Some(Voice::ClosedHat)));
+            let note = seq.toggle_drum_step(&edits, part, 0, 101, false, &Song::INITIAL);
+            assert_eq!(
+                note,
+                Some(Note {
+                    number: 42,
+                    velocity: 101
+                })
+            );
+            assert!(edits.step(at).notes().any(|n| n == snare));
+            assert!(edits.restore(at));
+            assert!(!edits.has_hit(&clip, at, Some(Voice::ClosedHat)));
+            seq.toggle_drum_step(&edits, part, 0, 101, true, &Song::INITIAL);
+            assert_eq!(
+                edits.step(at).drum_edit(Voice::ClosedHat as usize),
+                wavegraph_sequencer::drum::DrumEdit::Inherit
+            );
+            assert_eq!(
+                edits.has_hit(&clip, at, Some(Voice::ClosedHat)),
+                initial[Voice::ClosedHat as usize]
+            );
+            assert!(edits.step(at).notes().any(|n| n == snare));
+            commit(&edits, saved, &mut bytes);
+        }
+    }
+
+    #[test]
     fn old_house_chord_edits_and_polysynth_edits_keep_distinct_bank_ids() {
         // Slot 1 on channel 1. Existing records use bank 10 for the sampler's
         // House m7 clips, even though Polysynth is now instrument 10.

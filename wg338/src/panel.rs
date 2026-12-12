@@ -213,7 +213,7 @@ struct Selection {
 enum PaintMode {
     Write(Note),
     Clear,
-    Restore,
+    Drum(DrumEdit),
     Accent(bool),
     Slide(bool),
 }
@@ -569,22 +569,23 @@ impl Panel {
                 return;
             }
             PaintMode::Accent(enabled) => {
-                let mut note = self.new_note(editor, at);
-                if !enabled && self.note(editor, at).is_none() {
+                let existing = self.note(editor, at);
+                if !enabled && existing.is_none() {
                     return;
                 }
+                let mut note = existing.unwrap_or_else(|| self.default_note(at));
                 note.velocity = if enabled { 116 } else { 88 };
                 Some(note)
             }
             PaintMode::Write(note) => Some(note),
-            PaintMode::Clear | PaintMode::Restore => None,
+            PaintMode::Clear => None,
+            PaintMode::Drum(edit) => edit.hit(),
         };
         let slot = self.visible_slot(at.track);
         if at.track >= 2 {
-            let edit = if matches!(mode, PaintMode::Restore) {
-                DrumEdit::Inherit
-            } else {
-                replacement.map_or(DrumEdit::Erase, DrumEdit::Hit)
+            let edit = match mode {
+                PaintMode::Drum(edit) => edit,
+                _ => replacement.map_or(DrumEdit::Erase, DrumEdit::Hit),
             };
             self.error = editor
                 .set_drum_edit(
@@ -604,15 +605,20 @@ impl Panel {
         }
     }
 
-    fn new_note(&self, editor: &Editor, at: Selection) -> Note {
-        self.note(editor, at).unwrap_or_else(|| Note {
+    fn default_note(&self, at: Selection) -> Note {
+        Note {
             number: if at.track < 2 {
                 self.bass[at.track].last_pitch
             } else {
                 lanes(at.track)[at.lane].0
             },
             velocity: 88,
-        })
+        }
+    }
+
+    fn new_note(&self, editor: &Editor, at: Selection) -> Note {
+        self.note(editor, at)
+            .unwrap_or_else(|| self.default_note(at))
     }
 
     fn transpose(&mut self, editor: &mut Editor, delta: i16) {
@@ -627,16 +633,25 @@ impl Panel {
         }
     }
 
-    fn toggle(&mut self, editor: &mut Editor, accent: bool) {
-        let at = self.selected;
-        let note = self.new_note(editor, at);
-        let mode = if accent && at.track != 3 {
+    // Choose once on pointer down. Dragging paints the same edit across
+    // the lane, even when the stroke crosses existing hits.
+    fn toggle_mode(&self, editor: &Editor, at: Selection, accent: bool) -> PaintMode {
+        let existing = self.note(editor, at);
+        let note = existing.unwrap_or_else(|| self.default_note(at));
+        if accent && at.track != 3 {
             PaintMode::Accent(note.velocity < 100)
-        } else if self.note(editor, at).is_some() {
+        } else if at.track >= 2 {
+            PaintMode::Drum(DrumEdit::toggle(existing.is_some(), note))
+        } else if existing.is_some() {
             PaintMode::Clear
         } else {
             PaintMode::Write(note)
-        };
+        }
+    }
+
+    fn toggle(&mut self, editor: &mut Editor, accent: bool) {
+        let at = self.selected;
+        let mode = self.toggle_mode(editor, at, accent);
         self.write(editor, at, mode);
     }
 
@@ -861,15 +876,7 @@ impl Panel {
             return false;
         }
         if let Some(at) = self.artwork.grid_hit(t, self.view_bar(t), x, y) {
-            let existing = self.note(editor, at);
-            let note = self.new_note(editor, at);
-            let mode = if shift && t != 3 {
-                PaintMode::Accent(note.velocity < 100)
-            } else if existing.is_some() {
-                PaintMode::Clear
-            } else {
-                PaintMode::Write(note)
-            };
+            let mode = self.toggle_mode(editor, at, shift);
             self.write(editor, at, mode);
             self.drag = Some(Drag::Grid(at, mode));
             return true;
@@ -1085,7 +1092,7 @@ impl Panel {
                 };
             }
             KeyCode::Delete | KeyCode::Backspace if shift && at.track >= 2 => {
-                self.write(editor, at, PaintMode::Restore)
+                self.write(editor, at, PaintMode::Drum(DrumEdit::Inherit))
             }
             KeyCode::Delete | KeyCode::Backspace => self.write(editor, at, PaintMode::Clear),
             KeyCode::Enter => self.toggle(editor, false),
@@ -1815,6 +1822,23 @@ connect spare.out sparemix.d";
         assert!(pattern.steps[4].iter().any(|n| n.number == 38));
         assert!(pattern.steps[4].iter().any(|n| n.number == 42));
         panel.release();
+
+        // Keyboard and mouse agree about the painted kick. Restoring the
+        // original empty cell leaves the other lanes alone.
+        click(&mut panel, &mut editor, first);
+        assert!(panel.note(&editor, panel.selected).is_none());
+        assert!(panel.key(KeyCode::Enter, ModifiersState::empty(), &mut editor));
+        assert_eq!(
+            panel.note(&editor, panel.selected).map(|n| n.number),
+            Some(36)
+        );
+        assert!(panel.key(KeyCode::Delete, ModifiersState::SHIFT, &mut editor));
+        assert!(panel.note(&editor, panel.selected).is_none());
+        assert!(
+            panel.pattern(&editor, 2).steps[4]
+                .iter()
+                .any(|n| n.number == 42)
+        );
 
         // Outgoing slide is editable even at the loop boundary.
         click(&mut panel, &mut editor, layout.bass_step(0, 15));

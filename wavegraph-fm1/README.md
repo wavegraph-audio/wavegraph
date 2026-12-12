@@ -137,8 +137,8 @@ to the same control. Put mix-wide edits on a visibly global page.
 | HOME on the instrument overview | Tap to open JAM. F/G/A/B launch the four scenes. Hold HOME for the page guide. |
 | REC in JAM | Record a take of scene changes. Press REC again to finish, or stop with PLAY. |
 | SAVE in SEQ | Stop playback, then tap SAVE once to store kept pattern edits, scenes and the take. Reinstalling the firmware restores the factory bank. |
-| EDIT in SEQ | Tap for the step editor. Hold EDIT in the bank for the pattern generator. KNOB 1 moves the cursor and KNOB 2 selects a bar. Play a key to write at the cursor. |
-| SEL held in the step editor | Tap a key to erase. Tap an erased drum pad again to restore that voice's original hits. Press EDIT to undo the step's unsaved changes. |
+| EDIT in SEQ | Tap for the step editor. On kits, black keys select a drum and white keys toggle its steps. Turn SELECT right for pad entry at the cursor, or left for rows. Hold EDIT in the bank for the pattern generator. |
+| SEL held in the step editor | Tap a key to erase. Tap an erased kit step or pad again to restore that voice's original hits. Press EDIT to undo the cursor step's unsaved changes. |
 | PRESETS in SEQ | Browse channels 1–4 while staying in the sequence view. |
 | KNOB 2 in the pattern bank | Browse the bars of the selected clip while stopped. While playing, the view follows the audio playhead. |
 | SEL in the pattern bank | Mute/unmute the displayed pattern. The other patterns and master clock continue. |
@@ -948,16 +948,30 @@ change. New notes keep the panel velocity and octave or drum-pad mapping. They
 repeat with a gate of three quarters of a sixteenth. Press **REC** to finish the
 take while the loop continues. Leaving REC or changing channels also disarms it.
 
-Press **EDIT** in SEQ for a stationary cursor. Turn **KNOB 1** for steps 1–16
-and **KNOB 2** for the bar, even during playback. Tap a key to audition and
-write there. A melodic edit replaces the factory notes at that step. Organ, Super Saw
-and wavetable accept up to four pitches per step. On kits, each pad edits its
-own voice, so adding a hat preserves the kick and snare. Factory controller
-automation continues through edits.
+Press **EDIT** in SEQ on the TR-808 or TR-909 to open **ROWS**. The lowest six
+black keys select the drum in screen order. The selected black key lights and
+the row label is highlighted. The sixteen white keys show that drum's hits in
+the displayed bar. Tap a white key to toggle a hit at that step. Adding a hit
+while stopped also auditions it at the strike velocity. The other rows stay
+visible. To program offbeat closed hats on an empty hat row, choose the third
+black key on the 808 or the fourth on the 909, then tap whites **3, 7, 11, and 15**.
+ROWS waits about 9 ms for a black key struck together with a step, so the
+newly selected voice gets the hit. PADS and REC skip this wait.
+
+Turn **SELECT** right for **PADS**. Turn **KNOB 1** to a step and play the
+first six white keys to stack drums there. Turn **SELECT** left for rows, or
+press **REC** from either layout to finger-drum a live overdub. **KNOB 2**
+selects the bar in both layouts, even during playback.
+
+On melodic instruments, **KNOB 1** moves the cursor and **KNOB 2** selects
+the bar. Tap a key to audition and write there. A melodic edit replaces the
+factory notes at that step. Organ, Super Saw, and wavetable accept up to four
+pitches per step. Factory controller automation continues through edits.
 
 Hold **SEL** and tap a key to write a melodic rest or clear that drum voice.
-Tap an erased drum pad again with **SEL** held to restore its factory timing
-and velocities. This also works after saving the erase.
+With **SEL** held, tap an erased step in ROWS or an erased pad in PADS to
+restore that voice's factory timing and velocities. This also works after
+saving the erase.
 Hold **SEL** and press **EDIT** to undo edits to that step since the last save.
 The panel can hold 16 changed bars at once. Restoring all changes to a bar or
 saving the bank frees that working space.

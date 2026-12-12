@@ -353,6 +353,7 @@ struct BankButton {
 pub(super) struct Grid {
     previous: Option<(crate::panel::Channel, Slot, u8, bool, u32, bool)>,
     cursor: Option<u8>,
+    drum_row: Option<Voice>,
     buttons: [Option<BankButton>; SLOTS],
     head: Option<u8>,
     roll: Roll,
@@ -363,6 +364,7 @@ impl Grid {
         Self {
             previous: None,
             cursor: None,
+            drum_row: None,
             buttons: [None; SLOTS],
             head: None,
             roll: Roll {
@@ -381,6 +383,7 @@ impl Grid {
     pub(super) fn invalidate(&mut self) {
         self.previous = None;
         self.cursor = None;
+        self.drum_row = None;
         self.buttons = [None; SLOTS];
         self.head = None;
     }
@@ -390,54 +393,62 @@ impl Grid {
         lcd: &mut AsyncDisplay<'_, Clock>,
         strip: &mut [[u8; 2]],
         (part, theme): (Part, &PanelColors),
+        drum_row: Option<Voice>,
+        reset: bool,
     ) -> Result<(), Error> {
         let rows = self.roll.rows(part);
         let paper = theme.face;
-        for y in (0..HEIGHT).step_by(16) {
-            let mut band = Band::new(strip, 0, 0, LEFT as u16, 16, paper)
-                .with_panel_type(super::lettering::panel_type(part));
-            if !part.is_kit() {
-                let row = y / 16;
-                if row < rows {
-                    let n = self.roll.pitches[row];
-                    let name = note_name(n);
-                    band.label(
-                        core::str::from_utf8(&name)
-                            .expect("ASCII note")
-                            .trim_ascii_end(),
-                        Point::new(4, 4),
-                        Alignment::Left,
-                        theme.ink,
-                    );
-                } else if part == Part::Bass && row < rows + 3 {
-                    band.label(
-                        ["CUT", "RES", "DRV"][row - rows],
-                        Point::new(4, 4),
-                        Alignment::Left,
-                        ACID_LANES[row - rows],
-                    );
+        if reset {
+            for y in (0..HEIGHT).step_by(16) {
+                let mut band = Band::new(strip, 0, 0, LEFT as u16, 16, paper)
+                    .with_panel_type(super::lettering::panel_type(part));
+                if !part.is_kit() {
+                    let row = y / 16;
+                    if row < rows {
+                        let n = self.roll.pitches[row];
+                        let name = note_name(n);
+                        band.label(
+                            core::str::from_utf8(&name)
+                                .expect("ASCII note")
+                                .trim_ascii_end(),
+                            Point::new(4, 4),
+                            Alignment::Left,
+                            theme.ink,
+                        );
+                    } else if part == Part::Bass && row < rows + 3 {
+                        band.label(
+                            ["CUT", "RES", "DRV"][row - rows],
+                            Point::new(4, 4),
+                            Alignment::Left,
+                            ACID_LANES[row - rows],
+                        );
+                    }
                 }
+                lcd.write_rect_buffered(
+                    0,
+                    (TOP + y) as u16,
+                    LEFT as u16,
+                    16,
+                    band.pixels.as_flattened(),
+                )
+                .await?;
             }
-            lcd.write_rect_buffered(
-                0,
-                (TOP + y) as u16,
-                LEFT as u16,
-                16,
-                band.pixels.as_flattened(),
-            )
-            .await?;
         }
         if part.is_kit() {
             let h = DRUM_ROW_HEIGHT;
             for (i, v) in part.pads().iter().enumerate() {
-                let mut band = Band::new(strip, 0, 0, LEFT as u16, 12, paper)
+                let voice = Some(*v);
+                if !reset && voice != self.drum_row && voice != drum_row {
+                    continue;
+                }
+                let (fill, ink) = if voice == drum_row {
+                    (theme.selected.fill, theme.selected.ink)
+                } else {
+                    (paper, theme.ink)
+                };
+                let mut band = Band::new(strip, 0, 0, LEFT as u16, 12, fill)
                     .with_panel_type(super::lettering::panel_type(part));
-                band.label(
-                    drum_label(part, *v),
-                    Point::new(4, 1),
-                    Alignment::Left,
-                    theme.ink,
-                );
+                band.label(drum_label(part, *v), Point::new(4, 1), Alignment::Left, ink);
                 lcd.write_rect_buffered(
                     0,
                     (TOP + i * h + (h - 12) / 2) as u16,
@@ -590,6 +601,7 @@ impl Grid {
         let next = seq.slot(seq.channel, part);
         let position = position.filter(|_| seq.transport.playing());
         let editing = seq.page == Some(SeqPage::Step);
+        let drum_row = seq.drum_row(part);
         let cursor = editing.then_some(seq.cursor);
         let follow = position.filter(|_| !editing);
         let slot = follow.map_or(next, |_| bank.slot);
@@ -616,6 +628,20 @@ impl Grid {
                 seq.pressed_key_dark,
             )
             .await?;
+        } else if editing && part.is_kit() {
+            // The margin beside the beat numbers leaves the full footer for the key legend.
+            text.text(0, 2, b"P", theme.ink);
+            text.number(1, 2, 2, u32::from(slot.number()), theme.ink);
+            text.text(
+                0,
+                13,
+                if drum_row.is_some() {
+                    b"BLACK DRUM WHITE HIT"
+                } else {
+                    b"K1 STEP  K2 BAR  PAD"
+                },
+                theme.ink,
+            );
         } else {
             text.text(0, 13, b"P", theme.ink);
             text.number(1, 13, 2, u32::from(slot.number()), theme.ink);
@@ -641,6 +667,10 @@ impl Grid {
             text.text(0, 14, b"EDIT LIMIT REACHED  ", theme.ink);
         } else if !seq.save.label().is_empty() {
             text.text(0, 14, seq.save.label().as_bytes(), theme.ink);
+        } else if drum_row.is_some() {
+            text.text(0, 14, b"SELECT>PADS   K2 BAR", theme.ink);
+        } else if editing && part.is_kit() {
+            text.text(0, 14, b"SELECT LEFT FOR ROWS", theme.ink);
         } else if editing {
             text.text(0, 14, b"KEY SET  SEL+KEY DEL", theme.ink);
         } else if seq.page == Some(SeqPage::Record) {
@@ -651,9 +681,10 @@ impl Grid {
         } else {
             text.text(0, 14, b"HOLD EDIT: GENERATE ", theme.ink);
         }
-        if !changed && head == self.head && cursor == self.cursor {
+        if !changed && head == self.head && cursor == self.cursor && drum_row == self.drum_row {
             return lcd.flush().await;
         }
+        let mut reset_labels = self.previous.is_none();
         if changed {
             let old_labels = (self.roll.pitch_count, self.roll.pitches);
             self.roll.read(
@@ -667,13 +698,18 @@ impl Grid {
                     step: 0,
                 },
             );
-            if self.previous.is_none() || old_labels != (self.roll.pitch_count, self.roll.pitches) {
-                self.labels(&mut lcd, strip, (part, theme)).await?;
-            }
+            reset_labels |= old_labels != (self.roll.pitch_count, self.roll.pitches);
+        }
+        if reset_labels || drum_row != self.drum_row {
+            self.labels(&mut lcd, strip, (part, theme), drum_row, reset_labels)
+                .await?;
         }
         let rows = self.roll.rows(part);
         for step in 0..16u8 {
-            if !changed && ![self.head, head, self.cursor, cursor].contains(&Some(step)) {
+            if !changed
+                && !(head != self.head && [self.head, head].contains(&Some(step)))
+                && !(cursor != self.cursor && [self.cursor, cursor].contains(&Some(step)))
+            {
                 continue;
             }
             for top in [0, HALF] {
@@ -712,6 +748,7 @@ impl Grid {
         self.previous = Some(key);
         self.head = head;
         self.cursor = cursor;
+        self.drum_row = drum_row;
         Ok(())
     }
 }

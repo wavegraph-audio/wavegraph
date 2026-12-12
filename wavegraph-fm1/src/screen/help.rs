@@ -14,6 +14,19 @@ use fm1_rticx::{
     time::Clock,
 };
 
+// Keep the step and effects guides with the other display assets. The text
+// and its line table both fit in the last partially occupied asset sector.
+macro_rules! guide_lines {
+    ($($line:literal),+ $(,)?) => {
+        crate::assets::flash_asset!(&'static str, &[$(
+            match core::str::from_utf8(crate::assets::flash_asset!(u8, $line.as_bytes())) {
+                Ok(line) => line,
+                Err(_) => panic!("guide text must be UTF-8"),
+            },
+        )+])
+    };
+}
+
 fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
     if matches!(labels.preset_role, PresetRole::Audition(_)) {
         return (
@@ -139,7 +152,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::MasterFx(None) => (
             "MASTER FX",
-            &[
+            guide_lines![
                 "SELECT    Choose rack device",
                 "ALGO left   Half output (-6 dB)",
                 "ALGO right  Full output (0 dB)",
@@ -150,7 +163,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::MasterFx(Some(_)) => (
             "MASTER FX DEVICE",
-            &[
+            guide_lines![
                 "SELECT    Choose rack device",
                 "K1-4      Edit device",
                 "SEL       Bypass device",
@@ -166,7 +179,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                 BeatEffect::Flanger => "FLANGER / SEL: APPLY OR BYPASS",
             };
             let lines: &'static [&'static str] = if effect == BeatEffect::Filter {
-                &[
+                guide_lines![
                     "16 white  Toggle trigger steps",
                     "Black 1-8 Recall rhythm and enable",
                     "Black 9/10  Low-pass / band-pass",
@@ -176,7 +189,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                     "FX: Channel FX    GLO: Master FX",
                 ]
             } else {
-                &[
+                guide_lines![
                     "SELECT    Choose effect",
                     "PRESETS   Choose channel",
                     "K1        Shared beat division",
@@ -276,7 +289,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         View::Sequencer => match labels.seq.page {
             Some(SeqPage::Generate) => (
                 "PATTERN GENERATOR",
-                &[
+                guide_lines![
                     "K1        Generation mode",
                     "K2 / Keys Root     K3 Scale",
                     "K4        Density",
@@ -286,20 +299,32 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                     "HOME      Cancel",
                 ],
             ),
+            Some(SeqPage::Step) if labels.focus.is_kit() => (
+                "DRUM STEP EDIT",
+                guide_lines![
+                    "Black 1-6 Choose drum row",
+                    "White 1-16 Toggle steps in row",
+                    "SELECT    Left rows, right pads",
+                    "K1 / K2   Cursor / bar",
+                    "SEL + key Erase / restore source",
+                    "SEL + EDIT Undo step since save",
+                    "REC Live pads   SAVE Store bank",
+                ],
+            ),
             Some(SeqPage::Step) => (
                 "STEP EDIT",
-                &[
+                guide_lines![
                     "K1 / K2   Step / bar",
                     "Keys      Write at cursor",
                     "SEL + key Erase",
-                    "SEL + erased pad  Restore",
+                    "SEL + EDIT Undo step since save",
                     "SAVE      Store bank when stopped",
                     "EDIT      Back to pattern",
                 ],
             ),
             Some(SeqPage::Tempo) => (
                 "TEMPO",
-                &[
+                guide_lines![
                     "K3        Set BPM",
                     "SELECT    Left patterns, right JAM",
                     "HOME      Back to pattern",
@@ -307,7 +332,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Jam) => (
                 "JAM / SCENES AND TAKE",
-                &[
+                guide_lines![
                     "F3 G3 A3 B3  Launch, incl. +SAVE",
                     "SAVE+C4 D4 E4 F4  Store A-D",
                     "Other keys   Play focused channel",
@@ -319,7 +344,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Take) => (
                 "TAKE / LAUNCH EDITOR",
-                &[
+                guide_lines![
                     "Stop transport to edit a take",
                     "K1           Select bar",
                     "K2           Move launch to empty bar",
@@ -331,7 +356,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Record) => (
                 "NOTE RECORDING",
-                &[
+                guide_lines![
                     "Keys      Record into pattern",
                     "REC       End note recording",
                     "HOME      Back",
@@ -339,7 +364,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Pattern) | None => (
                 "PATTERN BANK",
-                &[
+                guide_lines![
                     "PRESETS   Choose channel",
                     "White 1-16 Choose pattern",
                     "SEL       Pattern mute",

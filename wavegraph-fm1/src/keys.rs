@@ -11,6 +11,46 @@ use wavegraph_arp::Chord;
 use wavegraph_dsp::bytecode::Error;
 use wavegraph_organ::POLYPHONY;
 
+/// Physical white keys from F3 to G5, independent of the keyboard octave.
+pub(super) const STEP_KEYS: [u8; 16] = [0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26];
+/// Physical black keys from F-sharp 3 to F-sharp 5.
+pub(super) const BLACK_KEYS: [u8; 11] = [1, 3, 5, 8, 10, 13, 15, 17, 20, 22, 25];
+
+/// The upper probe keys can report a strike before the lower pressure keys.
+/// Allow two four-sweep touch cycles (8.8 ms) for a simultaneous row choice.
+/// Only ROWS uses this delay. Live pads and REC still respond immediately.
+#[derive(Clone, Copy, Default)]
+pub(super) struct DrumTap {
+    remaining: u8,
+    velocity: u8,
+    erase: bool,
+}
+
+impl DrumTap {
+    pub(super) fn scan(&mut self, pressed: Option<(u8, bool)>) -> Option<(u8, bool)> {
+        if let Some((velocity, erase)) = pressed {
+            self.remaining = 8;
+            self.velocity = velocity;
+            self.erase = erase;
+            return None;
+        }
+        self.remaining = self.remaining.checked_sub(1)?;
+        (self.remaining == 0).then_some((self.velocity, self.erase))
+    }
+}
+
+#[test]
+fn drum_tap_retains_the_original_strike_until_the_voice_keys_settle() {
+    let mut tap = DrumTap::default();
+    assert_eq!(tap.scan(None), None);
+    assert_eq!(tap.scan(Some((78, true))), None);
+    for _ in 0..7 {
+        assert_eq!(tap.scan(None), None);
+    }
+    assert_eq!(tap.scan(None), Some((78, true)));
+    assert_eq!(tap.scan(None), None);
+}
+
 /// A polyphonic key and its strike generation, retained across dropped scans.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PolyKey {
@@ -186,7 +226,13 @@ impl<const KEYS: usize> Piano<KEYS> {
         Some(note)
     }
 
-    fn press_mapped(&mut self, channel: Channel, assignment: Assignment, key: u8, note: Note) {
+    pub(super) fn press_mapped(
+        &mut self,
+        channel: Channel,
+        assignment: Assignment,
+        key: u8,
+        note: Note,
+    ) {
         self.release(key);
         if let Some(drum) = assignment.part.drum(note.number) {
             let pads = &mut self.pads[channel.index()];

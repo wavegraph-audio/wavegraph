@@ -10,7 +10,6 @@ use super::{
 use crate::{instrument::Part, panel::Channel};
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use wavegraph_909::Voice;
-use wavegraph_dsp::midi::MidiMessage;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Mode {
@@ -269,7 +268,7 @@ impl Roll {
     fn melody(&mut self, edits: &Edits, at: Address) -> Packed {
         let options = self.options;
         let on = if options.mode == Mode::Rhythm {
-            has_hit(&self.clip, edits, at)
+            edits.has_hit(&self.clip, at, None)
         } else {
             self.rng.chance(options.density)
         };
@@ -419,23 +418,6 @@ impl Roll {
             .publish(Preview::slot_id(self.at) | u16::from(self.bank));
         true
     }
-}
-
-/// An attack anywhere within this sixteenth, including partial kit edits.
-pub(crate) fn has_hit(clip: &Clip, edits: &Edits, at: Address) -> bool {
-    let edit = edits.step(at);
-    if edit.notes().next().is_some() {
-        return true;
-    }
-    if edit.edited() && !at.part.is_kit() {
-        return false;
-    }
-    let tick = u16::from(at.bar) * super::pattern::BAR + u16::from(at.step) * 8;
-    let start = clip.events.partition_point(|event| event.tick() < tick);
-    clip.events[start..]
-        .iter()
-        .take_while(|e| e.tick() < tick + 8)
-        .any(|e| matches!(e.message(), MidiMessage::On(n) if !super::edit::replaces(edit, at.part, n.number)))
 }
 
 #[cfg(test)]

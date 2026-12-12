@@ -6,10 +6,10 @@ use crate::{
 };
 
 pub(super) const MUTE_KEYS: [u8; CHANNELS] = [
-    crate::fx::STEP_KEYS[0],
-    crate::fx::STEP_KEYS[1],
-    crate::fx::STEP_KEYS[2],
-    crate::fx::STEP_KEYS[3],
+    crate::keys::STEP_KEYS[0],
+    crate::keys::STEP_KEYS[1],
+    crate::keys::STEP_KEYS[2],
+    crate::keys::STEP_KEYS[3],
 ];
 
 #[derive(Default)]

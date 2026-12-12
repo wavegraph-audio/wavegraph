@@ -655,7 +655,14 @@ impl Screen {
                 style::RowColors::new(rgb565(rack::PEAK), rgb565(rack::INK)),
             )
         } else if view == SeqPage::Step {
-            (b"EDIT", theme.selected)
+            let status = if seq.drum_row(part).is_some() {
+                b"ROWS"
+            } else if part.is_kit() {
+                b"PADS"
+            } else {
+                b"EDIT"
+            };
+            (status, theme.selected)
         } else if seq.transport.playing() {
             (
                 b"PLAY",

@@ -1,15 +1,16 @@
 //! Session edits to individual sixteenths of the flash-backed clips.
 use super::{
     generate::{Packed, Preview},
-    pattern::Slot,
+    pattern::{BAR, Clip, Slot},
 };
 use crate::{instrument::Part, panel::Channel};
 use core::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+use wavegraph_909::Voice;
 use wavegraph_dsp::midi::{MidiMessage, Note};
 
 pub(crate) use wavegraph_patterns::bank::Step;
 use wavegraph_patterns::bank::{EDITED, GENERATED};
-use wavegraph_sequencer::drum::DrumEdit;
+use wavegraph_sequencer::{TICKS_PER_STEP, drum::DrumEdit};
 
 const VOICES: usize = 6;
 const BARS: usize = 16;
@@ -19,6 +20,12 @@ const GATE: u16 = 6; // eighths of one sixteenth
 const LIVE_FACTORY: u8 = GENERATED;
 /// The alternate sampler bank predates the Polysynth and keeps its on-flash ID.
 pub(super) const HOUSE_M7_BANK: u8 = 10;
+
+pub(super) enum PadAction {
+    Strike(Note),
+    Toggle(u8),
+    Erase,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Address {
@@ -54,8 +61,7 @@ impl Address {
 }
 
 pub(super) fn drum_notes(part: Part) -> Option<[u8; 6]> {
-    part.is_kit()
-        .then(|| wavegraph_909::Voice::ALL.map(|v| part.pad_note(v)))
+    part.is_kit().then(|| Voice::ALL.map(|v| part.pad_note(v)))
 }
 
 pub(super) fn replaces(step: Step, part: Part, number: u8) -> bool {
@@ -247,6 +253,44 @@ impl Edits {
         self.committed_step(at)
     }
 
+    /// An attack anywhere in the sixteenth, after applying per-voice overrides.
+    pub(crate) fn has_hit(&self, clip: &Clip, at: Address, voice: Option<Voice>) -> bool {
+        Self::step_has_hit(self.step(at), clip, at, voice)
+    }
+
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Four bars of sixteen steps fit in 512 ticks."
+    )]
+    fn step_has_hit(edit: Step, clip: &Clip, at: Address, voice: Option<Voice>) -> bool {
+        if let Some(voice) = voice {
+            match edit.drum_edit(voice as usize) {
+                DrumEdit::Hit(_) => return true,
+                DrumEdit::Erase => return false,
+                DrumEdit::Inherit => (),
+            }
+        } else {
+            if edit.notes().next().is_some() {
+                return true;
+            }
+            if edit.edited() && !at.part.is_kit() {
+                return false;
+            }
+        }
+        let tick = u16::from(at.bar) * BAR + u16::from(at.step) * TICKS_PER_STEP;
+        let start = clip.events.partition_point(|e| e.tick() < tick);
+        clip.events[start..]
+            .iter()
+            .take_while(|e| e.tick() < tick + TICKS_PER_STEP)
+            .any(|e| match e.message() {
+                MidiMessage::On(n) => match voice {
+                    Some(v) => at.part.drum(n.number) == Some(v),
+                    None => !replaces(edit, at.part, n.number),
+                },
+                _ => false,
+            })
+    }
+
     pub(super) fn has_bar(&self, at: Address) -> bool {
         self.find(at.bar_id()).is_some() || self.saved.is_some_and(|saved| saved.has_bar(at))
     }
@@ -288,7 +332,15 @@ impl Edits {
 
     pub(crate) fn write(&self, at: Address, note: Note, erase: bool) -> bool {
         if at.part.is_kit() {
-            return self.write_pad(at, note, erase);
+            let Some(voice) = at.part.drum(note.number) else {
+                return false;
+            };
+            let action = if erase {
+                PadAction::Erase
+            } else {
+                PadAction::Strike(note)
+            };
+            return self.write_pad(at, voice, action).is_some();
         }
         let id = at.bar_id();
         let Some(bar) = self.find(id).or_else(|| self.find(0)) else {
@@ -308,33 +360,41 @@ impl Edits {
         ok
     }
 
-    fn write_pad(&self, at: Address, note: Note, erase: bool) -> bool {
-        let Some(voice) = at.part.drum(note.number) else {
-            return false;
-        };
+    pub(super) fn write_pad(
+        &self,
+        at: Address,
+        voice: Voice,
+        action: PadAction,
+    ) -> Option<DrumEdit> {
         let lane = voice as usize;
         let saved = self.saved.map_or(Step::EMPTY, |s| s.step(at));
         let mut step = self.live_step(at).unwrap_or(saved);
-        let edit = match (erase, step.drum_edit(lane)) {
-            (false, _) => DrumEdit::Hit(note),
-            (true, DrumEdit::Erase) => DrumEdit::Inherit,
-            (true, _) => DrumEdit::Erase,
+        let edit = match action {
+            PadAction::Strike(note) => DrumEdit::Hit(note),
+            PadAction::Toggle(velocity) => {
+                let clip = at.slot.factory_clip(at.part, at.channel, false);
+                let strike = Note {
+                    number: at.part.pad_note(voice),
+                    velocity,
+                };
+                DrumEdit::toggle(Self::step_has_hit(step, &clip, at, Some(voice)), strike)
+            }
+            PadAction::Erase if step.drum_edit(lane) == DrumEdit::Erase => DrumEdit::Inherit,
+            PadAction::Erase => DrumEdit::Erase,
         };
         step.set_drum_edit(lane, edit);
         if step == saved {
             self.restore(at);
-            return true;
+            return Some(edit);
         }
         let id = at.bar_id();
-        let Some(bar) = self.find(id).or_else(|| self.find(0)) else {
-            return false;
-        };
+        let bar = self.find(id).or_else(|| self.find(0))?;
         if !step.edited() {
             step.mask = LIVE_FACTORY;
         }
         bar.steps[usize::from(at.step)].install(step);
         bar.id.store(id, Ordering::Release);
-        true
+        Some(edit)
     }
 
     pub(super) const fn with_saved(saved: &'static super::bank::SavedSteps) -> Self {

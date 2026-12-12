@@ -17,6 +17,18 @@ pub enum DrumEdit {
 }
 
 impl DrumEdit {
+    /// Toggle the hit heard on this voice, including inherited strikes.
+    /// An empty cell gets the new strike's pitch and velocity. Clearing a
+    /// cell keeps the source muted until it is explicitly restored.
+    #[must_use]
+    pub const fn toggle(has_hit: bool, strike: Note) -> Self {
+        if has_hit {
+            Self::Erase
+        } else {
+            Self::Hit(strike)
+        }
+    }
+
     /// The hit supplied by this edit, if any.
     #[must_use]
     pub const fn hit(self) -> Option<Note> {

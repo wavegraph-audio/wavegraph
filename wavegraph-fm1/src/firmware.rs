@@ -352,7 +352,10 @@ mod app {
             AudioProcess, BUS_COUNT, DRY_HEADROOM, FxMixer, FxNode, Instrument, Master, Node, Note,
             Part, Programs, RoutedEvents, Track,
         },
-        keys::{Keys, MidiAction, MidiEvent, PanelPads, Piano, Press, decode_midi},
+        keys::{
+            BLACK_KEYS, DrumTap, Keys, MidiAction, MidiEvent, PanelPads, Piano, Press, STEP_KEYS,
+            decode_midi,
+        },
         midi_out::OutputQueue,
         mixer::Mixer,
         overload::Overloads,
@@ -375,7 +378,9 @@ mod app {
     };
     use core::pin::pin;
     use fm1_audio::{FRAME_RATE, OUTPUT_FRAMES, Output, Refill, Stats};
-    use fm1_controls::{Button, Encoder, Leds, PianoKey, PlayLedState, Scan, TouchControls};
+    use fm1_controls::{
+        Button, Encoder, Leds, PianoKey, PianoTouch, PlayLedState, Scan, TouchControls,
+    };
     use fm1_rticx::{
         bsp::{
             Board, Cpu0,
@@ -459,6 +464,7 @@ mod app {
         settings: Performance,
         bumper: Bumper,
         leds: (Leds, [bool; CHANNELS], [bool; CHANNELS]),
+        drum_steps: u16,
         frame: Frame,
         battery_low: bool,
         help_visible: bool,
@@ -656,6 +662,7 @@ mod app {
                 },
                 bumper: Bumper::default(),
                 leds: (leds, [false; CHANNELS], [false; CHANNELS]),
+                drum_steps: 0,
                 frame: Frame {
                     trace: FLAT,
                     labels: Settings {
@@ -730,10 +737,12 @@ mod app {
                     faders: Mixer::INITIAL,
                     echo_step_edited: false,
                     pattern_pressed_at: None,
+                    drum_taps: None,
                     roll: None,
                 },
                 input: Input {
                     input,
+                    last_drum_row: None,
                     midi: midi_in,
                     keys: KEYS.take(),
                     held: HELD.take(),
@@ -783,7 +792,7 @@ mod app {
 
     // The upper seven keys share an LED line with the velocity probe. End its
     // 100 µs column slot on time even when the audio graph is rendering.
-    #[task(binds = TIMER5, priority = 5, shared = [leds, motion, timing, battery_low, help_visible, save_phase, remote_transport, bank_import])]
+    #[task(binds = TIMER5, priority = 5, shared = [leds, drum_steps, motion, timing, battery_low, help_visible, save_phase, remote_transport, bank_import])]
     struct Panel {
         draw_wake: Sender<'static, (), 1>,
         timer: Timer5,
@@ -803,6 +812,7 @@ mod app {
         faders: Mixer,
         echo_step_edited: bool,
         pattern_pressed_at: Option<u32>,
+        drum_taps: Option<[DrumTap; 16]>,
         roll: Option<Roll>,
     }
 
@@ -939,6 +949,9 @@ mod app {
                 self.seq.toggle_page();
             }
             if !home && !quick_mix {
+                if self.seq.page == Some(SeqPage::Step) && self.nav.part().is_kit() && select != 0 {
+                    self.seq.drum_pads = select > 0;
+                }
                 self.seq.turn(select, scan.encoder_delta(Encoder::Knob3));
             }
             if (channel_changed || self.seq.page != Some(SeqPage::Generate))
@@ -1050,6 +1063,15 @@ mod app {
             self.leds.set(Button::OctaveUp, octave > 0 && lit);
             let channel = self.nav.focus;
             let assignment = self.nav.rack.assignments[channel.index()];
+            let rows = self.seq.drum_row(assignment.part).is_some();
+            if !rows
+                || channel_changed
+                || scan.encoder_delta(Encoder::Knob2) != 0
+                || quick_mix
+                || self.seq.save == SaveStatus::Saving
+            {
+                self.drum_taps = None;
+            }
             // Releases always reach their original owners, including across page changes.
             for key in PianoKey::all().filter(|&key| scan.released(key)) {
                 self.piano
@@ -1074,6 +1096,8 @@ mod app {
                 }
             } else if self.seq.page == Some(SeqPage::Pattern) {
                 self.pattern_keys(&scan, channel_changed, now);
+            } else if rows {
+                self.drum_keys(&scan, &touch, quick_mix);
             } else {
                 self.pattern_pressed_at = None;
                 self.seq.pressed_key_dark = false;
@@ -1402,7 +1426,7 @@ mod app {
                 if self.seq.page == Some(SeqPage::Step) && scan.is_down(Button::Sel) {
                     if let Some(at) = self.seq.edit_address(self.nav.part(), house_m7, None) {
                         if EDITS.restore(at) {
-                            self.update_edit_status();
+                            self.seq.update_edit_status(&EDITS, &self.saved_song);
                         }
                         self.seq.edit_revision = self.seq.edit_revision.wrapping_add(1);
                         self.seq.full = false;
@@ -1598,11 +1622,57 @@ mod app {
         }
 
         #[inline(never)]
+        fn drum_keys(&mut self, scan: &Scan, touch: &PianoTouch, quick_mix: bool) {
+            let channel = self.nav.focus;
+            let assignment = self.nav.rack.assignments[channel.index()];
+            let part = assignment.part;
+            let editing = !quick_mix && self.seq.save != SaveStatus::Saving;
+            let voices = BLACK_KEYS
+                .into_iter()
+                .zip(part.pads())
+                .map(|(index, &voice)| (PianoKey::new(index).expect("physical black key"), voice));
+            // Resolve the voice before committing any waiting white keys.
+            if editing && let Some((_, voice)) = voices.clone().find(|&(key, _)| scan.pressed(key))
+            {
+                self.seq.drum_voice = voice;
+            }
+            for (key, voice) in voices {
+                self.leds.set(key, voice == self.seq.drum_voice);
+            }
+            let steps = self.shared().drum_steps.lock(|mask| *mask);
+            let taps = self.drum_taps.get_or_insert_default();
+            for (step, index) in (0u8..).zip(STEP_KEYS) {
+                let key = PianoKey::new(index).expect("physical white key");
+                self.leds.set(key, steps & (1 << step) != 0);
+                let pressed = (editing && scan.pressed(key)).then(|| {
+                    (
+                        touch.velocity(key).unwrap_or(127),
+                        scan.is_down(Button::Sel),
+                    )
+                });
+                if let Some((velocity, erase)) = taps[usize::from(step)].scan(pressed)
+                    && let Some(note) = self.seq.toggle_drum_step(
+                        &EDITS,
+                        part,
+                        step,
+                        velocity,
+                        erase,
+                        &self.saved_song,
+                    )
+                    && scan.is_down(key)
+                {
+                    self.piano
+                        .press_mapped(channel, assignment, 53 + index, note);
+                }
+            }
+        }
+
+        #[inline(never)]
         fn filter_keys(leds: &mut Leds, scan: &Scan, pick: &mut crate::fx::FilterPick) {
             pick.enabled ^= scan.pressed(Button::Sel);
             // Recall first so white keys in the same scan edit the newly selected pattern.
-            let black = (0u8..)
-                .zip(crate::fx::FILTER_BANK_KEYS)
+            let black = (0u8..10)
+                .zip(BLACK_KEYS)
                 .map(|(i, key)| (i, PianoKey::new(key).expect("physical black key")));
             for (i, key) in black.clone() {
                 if scan.pressed(key) {
@@ -1612,7 +1682,7 @@ mod app {
             for (i, key) in black {
                 leds.set(key, pick.black_lit(i));
             }
-            for (step, index) in (0u8..).zip(crate::fx::STEP_KEYS) {
+            for (step, index) in (0u8..).zip(STEP_KEYS) {
                 let key = PianoKey::new(index).expect("physical white key");
                 if scan.pressed(key) {
                     pick.toggle_step(step);
@@ -1628,7 +1698,7 @@ mod app {
             pattern: &mut wavegraph_fx::StepPattern,
         ) -> bool {
             let previous = *pattern;
-            for (step, index) in (0u8..).zip(crate::fx::STEP_KEYS) {
+            for (step, index) in (0u8..).zip(STEP_KEYS) {
                 let key = PianoKey::new(index).expect("physical white key");
                 if scan.pressed(key) {
                     pattern.toggle(step);
@@ -1636,16 +1706,6 @@ mod app {
                 leds.set(key, pattern.active(step));
             }
             *pattern != previous
-        }
-
-        fn update_edit_status(&mut self) {
-            if self.seq.save != SaveStatus::Unavailable {
-                self.seq.save = if EDITS.has_changes() || self.seq.jam.song != self.saved_song {
-                    SaveStatus::Changed
-                } else {
-                    SaveStatus::Clean
-                };
-            }
         }
 
         // Only a fresh key edge needs note routing and a possible sixteenth edit.
@@ -1678,19 +1738,17 @@ mod app {
                     None
                 };
                 if let Some(at) = self.seq.edit_address(assignment.part, house_m7, playing) {
-                    self.seq.full = !EDITS.write(at, note, erase);
-                    if !self.seq.full {
-                        self.update_edit_status();
-                    }
-                    self.seq.edit_revision = self.seq.edit_revision.wrapping_add(1);
+                    self.seq
+                        .write_note(&EDITS, at, note, erase, &self.saved_song);
                 }
             }
         }
     }
 
-    #[async_task(priority = 2, shared = [settings, leds, midi_epoch, desired_gain])]
+    #[async_task(priority = 2, shared = [settings, leds, drum_steps, midi_epoch, desired_gain])]
     struct Input {
         input: Receiver<'static, PanelFrame, SCANS>,
+        last_drum_row: Option<(Address, wavegraph_909::Voice, u32)>,
         midi: Receiver<'static, MidiEvent, MIDI_EVENTS>,
         keys: &'static mut Keys<PIANO_KEYS>,
         held: &'static mut Vec<Press, PIANO_KEYS>,
@@ -1729,6 +1787,28 @@ mod app {
     }
 
     impl Input {
+        // Decoding a saved bar for all sixteen lamps belongs below the audio IRQ.
+        fn update_drum_steps(&mut self, seq: &Sequencer, part: Part) {
+            let row = seq.drum_row(part).and_then(|voice| {
+                let at = seq.edit_address(part, false, None)?;
+                Some((Address { step: 0, ..at }, voice, seq.edit_revision))
+            });
+            if self.last_drum_row == row {
+                return;
+            }
+            self.last_drum_row = row;
+            let mut steps = 0u16;
+            if let Some((at, voice, _)) = row {
+                let clip = at.slot.factory_clip(part, at.channel, false);
+                for step in 0..16 {
+                    if EDITS.has_hit(&clip, Address { step, ..at }, Some(voice)) {
+                        steps |= 1 << step;
+                    }
+                }
+            }
+            self.shared().drum_steps.lock(|mask| *mask = steps);
+        }
+
         fn apply_panel(&mut self, frame: PanelFrame) {
             let PanelFrame {
                 sel,
@@ -1743,6 +1823,7 @@ mod app {
             } = frame;
             let channel = nav.focus;
             let view = nav.view;
+            self.update_drum_steps(&seq, nav.part());
             self.settings.nav = nav;
             self.settings.quick_mix = quick_mix;
             // A grid press may have happened in a dropped scan. Apply it before

@@ -18,7 +18,7 @@ pub(super) mod pattern;
 pub(super) mod save;
 pub(crate) mod song;
 mod take_edit;
-use edit::{Address, EDITS, Edits, Step, Suppressed};
+use edit::{Address, EDITS, Edits, PadAction, Step, Suppressed};
 
 const SUBSTEPS: usize = pattern::STEPS * 8;
 // Local clip modulation of the first channel insert's Saturator Shape.
@@ -46,6 +46,8 @@ pub(super) struct Sequencer {
     pub(super) channel: Channel,
     pub(super) bar: u8,
     pub(super) cursor: u8,
+    pub(super) drum_voice: Voice,
+    pub(super) drum_pads: bool,
     pub(super) take_bar: u8,
     pub(super) edit_revision: u32,
     pub(super) full: bool,
@@ -68,6 +70,8 @@ impl Sequencer {
         channel: Channel::One,
         bar: 0,
         cursor: 0,
+        drum_voice: Voice::Kick,
+        drum_pads: false,
         take_bar: 0,
         edit_revision: 0,
         full: false,
@@ -167,6 +171,7 @@ impl Sequencer {
         self.page = if self.page == Some(SeqPage::Step) {
             Some(SeqPage::Pattern)
         } else {
+            self.drum_pads = false;
             Some(SeqPage::Step)
         };
         self.full = false;
@@ -174,6 +179,67 @@ impl Sequencer {
 
     pub(super) fn turn_cursor(&mut self, delta: i8) {
         self.cursor = self.cursor.wrapping_add_signed(delta) & 15;
+    }
+
+    /// The keyboard addresses sixteenths only in the kit's row editor.
+    pub(super) fn drum_row(&self, part: Part) -> Option<Voice> {
+        (self.page == Some(SeqPage::Step) && part.is_kit() && !self.drum_pads)
+            .then_some(self.drum_voice)
+    }
+
+    /// Return a newly written strike for stopped-transport audition.
+    pub(super) fn toggle_drum_step(
+        &mut self,
+        edits: &Edits,
+        part: Part,
+        step: u8,
+        velocity: u8,
+        sel_held: bool,
+        saved_song: &song::Song,
+    ) -> Option<Note> {
+        let voice = self.drum_row(part)?;
+        if self.save == save::SaveStatus::Saving {
+            return None;
+        }
+        self.cursor = step;
+        let at = self.edit_address(part, false, None)?;
+        let action = if sel_held {
+            PadAction::Erase
+        } else {
+            PadAction::Toggle(velocity)
+        };
+        let edit = edits.write_pad(at, voice, action);
+        self.finish_edit(edits, saved_song, edit.is_some());
+        edit?.hit().filter(|_| !self.transport.playing())
+    }
+
+    pub(super) fn write_note(
+        &mut self,
+        edits: &Edits,
+        at: Address,
+        note: Note,
+        erase: bool,
+        saved_song: &song::Song,
+    ) {
+        self.finish_edit(edits, saved_song, edits.write(at, note, erase));
+    }
+
+    fn finish_edit(&mut self, edits: &Edits, saved_song: &song::Song, written: bool) {
+        self.full = !written;
+        if !self.full {
+            self.update_edit_status(edits, saved_song);
+        }
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+    }
+
+    pub(super) fn update_edit_status(&mut self, edits: &Edits, saved_song: &song::Song) {
+        if self.save != save::SaveStatus::Unavailable {
+            self.save = if edits.has_changes() || self.jam.song != *saved_song {
+                save::SaveStatus::Changed
+            } else {
+                save::SaveStatus::Clean
+            };
+        }
     }
 
     pub(super) fn edit_address(
@@ -1387,6 +1453,67 @@ mod tests {
     }
 
     #[test]
+    fn kit_rows_edit_the_selected_bar_during_playback_and_yield_to_pads_and_rec() {
+        let edits = Edits::new();
+        let part = Part::Tr808;
+        let mut seq = Sequencer::INITIAL;
+        seq.channel = Channel::Three;
+        let slot = Slot::KEYS
+            .into_iter()
+            .skip(1)
+            .map(|(_, slot)| slot)
+            .find(|slot| slot.clip(part, seq.channel).bars > 1)
+            .expect("a multibar drum slot");
+        seq.choose(part, slot);
+        seq.step_edit();
+        seq.drum_voice = Voice::ClosedHat;
+        seq.turn_bar(part, false, 1);
+        seq.transport.toggle();
+        let clip = slot.clip(part, seq.channel);
+        for step in [2, 6, 10, 14] {
+            let at = Address {
+                part,
+                channel: seq.channel,
+                slot,
+                bar: 1,
+                step,
+                house_m7: false,
+            };
+            let before = edits.has_hit(&clip, at, Some(Voice::ClosedHat));
+            assert!(
+                seq.toggle_drum_step(&edits, part, step, 97, false, &song::Song::INITIAL)
+                    .is_none()
+            );
+            assert_eq!(seq.cursor, step);
+            assert_eq!(edits.has_hit(&clip, at, Some(Voice::ClosedHat)), !before);
+            assert!(!edits.step(Address { bar: 0, ..at }).edited());
+            assert!(
+                !edits
+                    .step(Address {
+                        slot: Slot::FIRST,
+                        ..at
+                    })
+                    .edited()
+            );
+        }
+        let revision = seq.edit_revision;
+        seq.drum_pads = true;
+        assert_eq!(seq.drum_row(part), None);
+        seq.toggle_drum_step(&edits, part, 0, 110, false, &song::Song::INITIAL);
+        seq.drum_pads = false;
+        assert_eq!(seq.drum_row(Part::Bass), None);
+        seq.save = save::SaveStatus::Saving;
+        seq.toggle_drum_step(&edits, part, 0, 110, false, &song::Song::INITIAL);
+        seq.save = save::SaveStatus::Clean;
+        seq.record();
+        assert_eq!(seq.page, Some(SeqPage::Record));
+        assert_eq!(seq.drum_row(part), None);
+        seq.toggle_drum_step(&edits, part, 0, 110, false, &song::Song::INITIAL);
+        assert_eq!(seq.cursor, 14);
+        assert_eq!(seq.edit_revision, revision);
+    }
+
+    #[test]
     fn live_909_burst_fits_an_edited_step_with_alternate_drum_pitches() -> Result<(), Error> {
         use crate::instrument::RoutedEvents;
         use wavegraph_dsp::midi::Note;
@@ -2031,7 +2158,7 @@ mod tests {
     #[test]
     fn every_bank_key_has_a_distinct_clip_and_reassignment_recalls_the_slot() {
         let mut seq = Sequencer::INITIAL;
-        assert_eq!(Slot::KEYS.map(|(key, _)| key), crate::fx::STEP_KEYS);
+        assert_eq!(Slot::KEYS.map(|(key, _)| key), crate::keys::STEP_KEYS);
         assert_eq!(
             Slot::KEYS.map(|(_, slot)| slot.number()),
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]

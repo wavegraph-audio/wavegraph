@@ -39,7 +39,7 @@ impl Slot {
         let mut slot = 0u8;
         while (slot as usize) < SLOTS {
             let i = slot as usize;
-            keys[i] = (crate::fx::STEP_KEYS[i], Self(slot));
+            keys[i] = (crate::keys::STEP_KEYS[i], Self(slot));
             slot = slot.saturating_add(1);
         }
         keys

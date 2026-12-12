@@ -5,6 +5,7 @@ use crate::{
     sequencer::{PatternPlayer, Transport, pattern::Slot},
 };
 use wavegraph_303::Message as BassMessage;
+use wavegraph_dsp::midi::MidiMessage;
 
 fn base(part: Part) -> Address {
     Address {
@@ -169,7 +170,7 @@ fn rhythm_reads_hand_edits_and_the_audition_and_cancel_restores_the_original() {
     assert!(edits.write(address(at, 5), chord[0], true));
     let hits = || {
         (0..64)
-            .map(|i| has_hit(&clip, &edits, address(at, i)))
+            .map(|i| edits.has_hit(&clip, address(at, i), None))
             .collect::<Vec<_>>()
     };
     let original = hits();

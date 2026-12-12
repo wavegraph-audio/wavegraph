@@ -27,12 +27,6 @@ impl BeatEffect {
     }
 }
 
-/// Physical white keys from F3 to G5, independent of the keyboard octave.
-pub(super) const STEP_KEYS: [u8; 16] = [0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26];
-
-/// Eight rhythm memories, then low-pass and band-pass on the first ten black keys.
-pub(super) const FILTER_BANK_KEYS: [u8; 10] = [1, 3, 5, 8, 10, 13, 15, 17, 20, 22];
-
 /// Retained by the panel scanner so a pattern edit survives a dropped scan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct FilterPick {
@@ -650,8 +644,8 @@ mod tests {
             assert_eq!(pick.accent(15), preset.accents[15]);
         }
 
-        let mut keys = STEP_KEYS.to_vec();
-        keys.extend(FILTER_BANK_KEYS);
+        let mut keys = crate::keys::STEP_KEYS.to_vec();
+        keys.extend(&crate::keys::BLACK_KEYS[..10]);
         keys.sort_unstable();
         assert!(keys.into_iter().eq((0..27).filter(|key| *key != 25)));
     }
@@ -726,7 +720,7 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(
-            STEP_KEYS.map(|k| (53 + k) % 12),
+            crate::keys::STEP_KEYS.map(|k| (53 + k) % 12),
             [5, 7, 9, 11, 0, 2, 4, 5, 7, 9, 11, 0, 2, 4, 5, 7]
         );
     }
