@@ -29,6 +29,9 @@ fi
 # The USB copy fault handler uses the panic's source file. Keeping one
 # location per file saves flash while preserving that diagnostic. Build core
 # with its compact algorithms under the same profile as the firmware.
+# Limit duplication of inline-hinted helpers at the final LTO pass so the
+# remote catalog and both writable banks fit alongside the factory sounds.
+WAVEGRAPH_LTO_INLINEHINT_THRESHOLD=75 \
 WAVEGRAPH_TARGET_RUSTFLAGS=-Zlocation-detail=file \
 WAVEGRAPH_BUILD_STD_FEATURES=compiler-builtins-mem,optimize_for_size \
 WAVEGRAPH_LINK_SCRIPT=clipboard.ld "$root/wavegraph-fm1-core/build.sh" --manifest-path "$root/Cargo.toml" \

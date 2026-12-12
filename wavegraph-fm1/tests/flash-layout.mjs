@@ -68,14 +68,6 @@ const upper = raw.subarray(assets.addr - app.addr, assets.addr + assets.len - ap
 const patternNotice = readFileSync(new URL("../../wavegraph-patterns/midi/NOTICE.txt", import.meta.url));
 assert.ok(upper.includes(patternNotice));
 assert.deepEqual(raw.subarray(bankStart - BOOT_AREA - app.addr), Buffer.from(target.subarray(bankStart, 0xdc000)));
-const directory = upper.indexOf("WGS1");
-assert.ok(directory >= 0, "factory patterns in assets.bin");
-const factory = upper.subarray(directory, directory + upper.readUInt16LE(directory + 4));
-assert.equal(factory.readUInt16LE(6), 6 + 160 * 2, "sixteen clips per instrument bank");
-let hash = 0x811c9dc5;
-for (const byte of factory) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
-assert.equal(seed.readUInt32LE(260), hash, "edit bank matches the factory patterns");
-checkAsset("factory patterns", factory);
 function checkAsset(name, bytes) {
     const at = upper.indexOf(bytes);
     assert.ok(at >= 0, `${name} missing from assets.bin`);

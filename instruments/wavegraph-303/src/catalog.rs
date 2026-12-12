@@ -25,6 +25,7 @@ pub static INSTRUMENT: InstrumentDefinition = InstrumentDefinition {
     outputs: &["out"],
     notes: Notes::Bass,
     parameters: CONTROLS,
+    descriptors: crate::DESCRIPTORS,
     faceplate: &BassPanel,
     accepts: |s| Message::from_catalog_setting(s).is_some(),
     preset: |i| FactoryPreset::ALL.get(i).map(Preset::name),
@@ -54,20 +55,7 @@ impl Message {
     #[must_use]
     pub fn catalog_setting(self) -> Option<Setting> {
         let parameter = Parameter::from_message(self)?;
-        let value = match self {
-            Self::CutoffHz(v)
-            | Self::Resonance(v)
-            | Self::EnvOctaves(v)
-            | Self::DecaySeconds(v)
-            | Self::TuningSemitones(v)
-            | Self::AttackSeconds(v)
-            | Self::Accent(v)
-            | Self::Overdrive(v) => v,
-            Self::Waveform(Waveform::Sawtooth) | Self::Muffler(Muffler::Off) => 0.,
-            Self::Waveform(Waveform::Square) | Self::Muffler(Muffler::One) => 1.,
-            Self::Muffler(Muffler::Two) => 2.,
-            _ => return None,
-        };
+        let value = self.native_value()?;
         Some(Setting {
             id: u16::from(parameter.cc()),
             value,
@@ -83,35 +71,16 @@ impl Message {
     /// Decode a validated catalog setting in the instrument's native units.
     #[must_use]
     pub fn from_catalog_setting(setting: Setting) -> Option<Self> {
-        let v = setting.value;
-        let message = match parameter(setting.id)? {
-            Parameter::Cutoff => Message::CutoffHz(v),
-            Parameter::Resonance => Message::Resonance(v),
-            Parameter::EnvMod => Message::EnvOctaves(v),
-            Parameter::Decay => Message::DecaySeconds(v),
-            Parameter::Tuning => Message::TuningSemitones(v),
-            Parameter::Attack => Message::AttackSeconds(v),
-            Parameter::Accent => Message::Accent(v),
-            Parameter::Overdrive => Message::Overdrive(v),
-            Parameter::Waveform => Message::Waveform(match v {
-                0. => Waveform::Sawtooth,
-                1. => Waveform::Square,
-                _ => return None,
-            }),
-            Parameter::Muffler => Message::Muffler(match v {
-                0. => Muffler::Off,
-                1. => Muffler::One,
-                2. => Muffler::Two,
-                _ => return None,
-            }),
-        };
-        message.is_valid().then_some(message)
+        parameter(setting.id)?.from_native(setting.value)
     }
 }
 
 impl Sound for Performance {
     fn value(&self, id: u16) -> Option<f32> {
-        Some(self.effective(parameter(id)?).catalog_setting()?.value)
+        self.effective(parameter(id)?).native_value()
+    }
+    fn state(&self, id: u16) -> Option<wavegraph_core::parameter::State> {
+        Some(self.state(parameter(id)?))
     }
     fn save(&self) -> Vec<u8> {
         catalog::save_settings(
@@ -289,59 +258,46 @@ impl Faceplate for BassPanel {
     reason = "Dial positions span zero to 127 and panel scaling factors are finite constants."
 )]
 const CONTROLS: &[Control] = &[
-    Control {
-        id: Parameter::Cutoff.cc() as u16,
-        label: "CUTOFF",
-        position: cutoff::position,
-        value: cutoff::frequency,
-    },
-    Control {
-        id: Parameter::Resonance.cc() as u16,
-        label: "RESONANCE",
-        position: |v| v * 127.,
-        value: |p| p / 127.,
-    },
-    Control {
-        id: Parameter::EnvMod.cc() as u16,
-        label: "ENV MOD",
-        position: |v| dial::position(Message::EnvOctaves(v)).unwrap_or_default(),
-        value: dial::env_octaves,
-    },
-    Control {
-        id: Parameter::Decay.cc() as u16,
-        label: "DECAY",
-        position: |v| dial::position(Message::DecaySeconds(v)).unwrap_or_default(),
-        value: dial::decay_seconds,
-    },
-    Control {
-        id: Parameter::Accent.cc() as u16,
-        label: "ACCENT",
-        position: |v| v * 127.,
-        value: |p| p / 127.,
-    },
-    Control {
-        id: Parameter::Tuning.cc() as u16,
-        label: "TUNING",
-        position: |v| 64. + v / 12. * if v < 0. { 64. } else { 63. },
-        value: crate::program::tuning_semitones,
-    },
-    Control {
-        id: Parameter::Attack.cc() as u16,
-        label: "ATTACK",
-        position: |v| v * 127. / 0.06,
-        value: |p| 0.06 * p / 127.,
-    },
-    Control {
-        id: Parameter::Waveform.cc() as u16,
-        label: "WAVEFORM",
-        position: |v| v * 127.,
-        value: |p| if p < 64. { 0. } else { 1. },
-    },
-    Control {
-        id: Parameter::Muffler.cc() as u16,
-        label: "MUFFLER",
-        position: |v| v * 63.5,
-        value: |p| {
+    Control::new(
+        Parameter::Cutoff.descriptor(),
+        cutoff::position,
+        cutoff::frequency,
+    ),
+    Control::new(
+        Parameter::Resonance.descriptor(),
+        |v| v * 127.,
+        |p| p / 127.,
+    ),
+    Control::new(
+        Parameter::EnvMod.descriptor(),
+        |v| dial::position(Message::EnvOctaves(v)).unwrap_or_default(),
+        dial::env_octaves,
+    ),
+    Control::new(
+        Parameter::Decay.descriptor(),
+        |v| dial::position(Message::DecaySeconds(v)).unwrap_or_default(),
+        dial::decay_seconds,
+    ),
+    Control::new(Parameter::Accent.descriptor(), |v| v * 127., |p| p / 127.),
+    Control::new(
+        Parameter::Tuning.descriptor(),
+        |v| 64. + v / 12. * if v < 0. { 64. } else { 63. },
+        crate::program::tuning_semitones,
+    ),
+    Control::new(
+        Parameter::Attack.descriptor(),
+        |v| v * 127. / 0.06,
+        |p| 0.06 * p / 127.,
+    ),
+    Control::new(
+        Parameter::Waveform.descriptor(),
+        |v| v * 127.,
+        |p| if p < 64. { 0. } else { 1. },
+    ),
+    Control::new(
+        Parameter::Muffler.descriptor(),
+        |v| v * 63.5,
+        |p| {
             if p < 43. {
                 0.
             } else if p < 85. {
@@ -350,28 +306,32 @@ const CONTROLS: &[Control] = &[
                 2.
             }
         },
-    },
-    Control {
-        id: Parameter::Overdrive.cc() as u16,
-        label: "OVERDRIVE",
-        position: |v| v * 127.,
-        value: |p| p / 127.,
-    },
+    ),
+    Control::new(
+        Parameter::Overdrive.descriptor(),
+        |v| v * 127.,
+        |p| p / 127.,
+    ),
 ];
+
 fn bass_option(key: &str, value: &str) -> Result<Message, String> {
+    let number = |parameter: Parameter| {
+        let d = parameter.descriptor();
+        catalog::option(key, value, d.min..=d.max)
+    };
     Ok(match key {
         "wave" => Message::Waveform(match value {
             "square" => Waveform::Square,
             "saw" => Waveform::Sawtooth,
             _ => return Err("wave must be saw or square".into()),
         }),
-        "cutoff" => Message::CutoffHz(catalog::option(key, value, 62.0..=8000.0)?),
-        "resonance" => Message::Resonance(catalog::option(key, value, 0.0..=1.0)?),
-        "env" => Message::EnvOctaves(catalog::option(key, value, 0.0..=6.0)?),
-        "decay" => Message::DecaySeconds(catalog::option(key, value, 0.05..=2.0)?),
-        "attack" => Message::AttackSeconds(catalog::option(key, value, 0.0..=0.06)?),
-        "accent" => Message::Accent(catalog::option(key, value, 0.0..=1.0)?),
-        "overdrive" => Message::Overdrive(catalog::option(key, value, 0.0..=1.0)?),
+        "cutoff" => Message::CutoffHz(number(Parameter::Cutoff)?),
+        "resonance" => Message::Resonance(number(Parameter::Resonance)?),
+        "env" => Message::EnvOctaves(number(Parameter::EnvMod)?),
+        "decay" => Message::DecaySeconds(number(Parameter::Decay)?),
+        "attack" => Message::AttackSeconds(number(Parameter::Attack)?),
+        "accent" => Message::Accent(number(Parameter::Accent)?),
+        "overdrive" => Message::Overdrive(number(Parameter::Overdrive)?),
         "muffler" => Message::Muffler(match value {
             "off" => Muffler::Off,
             "1" => Muffler::One,

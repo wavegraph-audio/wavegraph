@@ -26,6 +26,10 @@ With the factory rack playing, enter these commands at the prompt.
 
 ```text
 graph
+inspect tb303.1
+get tb303.1 cutoff
+set tb303.1 cutoff 315.125
+explain tr909.1 cc 75 64
 select acid
 cc 74 95
 select strip1
@@ -34,7 +38,14 @@ stop
 play
 ```
 
-`graph` lists the running nodes. CC 74 moves the first bass line's cutoff,
+`graph` shows the applied wiring, including the isolated `tr909.1.kick` signal
+feeding `strip1.key`. `set` queues an edit on that instance in native units.
+Use `watch tb303.1 cutoff` to follow changes as the output accepts the audio,
+including changes from automation. `explain` previews the three 909 decay
+changes without sending a CC.
+
+`select acid` selects the channel assigned to the alias `acid`. Subsequent
+MIDI commands reach all nodes on that channel. CC 74 moves the first bass line's cutoff,
 and CC 84 switches on its strip's slicer. `play` restarts the sequences at
 step one. Closing `wr` leaves the rack playing.
 

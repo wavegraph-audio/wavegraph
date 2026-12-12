@@ -2,7 +2,12 @@ extern crate alloc;
 
 use super::*;
 use alloc::collections::VecDeque;
-use wavegraph_remote::protocol::{self, Message, NodeRef, SnapshotMeta};
+use wavegraph_core::parameter::{Descriptor, ParameterOwner, State};
+use wavegraph_remote::{
+    discovery,
+    protocol::{self, Message, NodeRef, SnapshotMeta},
+    v2::{self, Reply, Request, Target},
+};
 
 #[derive(Default)]
 struct MockTransport {
@@ -10,6 +15,7 @@ struct MockTransport {
     replies: VecDeque<Vec<u8>>,
     graph_channels: VecDeque<u8>,
     fail_note_off: bool,
+    requests: Vec<Request>,
 }
 
 impl Transport for MockTransport {
@@ -22,7 +28,16 @@ impl Transport for MockTransport {
                 "test send failure",
             ));
         }
-        if protocol::is_remote(bytes) {
+        if v2::is_v2(bytes) {
+            let (id, request) = v2::decode_request(bytes, &mut [0; protocol::MAX_PAYLOAD])
+                .map_err(io::Error::other)?;
+            self.requests.push(request);
+            for reply in respond(request) {
+                let mut frame = [0; protocol::MAX_FRAME];
+                let len = v2::encode_reply(id, reply, &mut frame).map_err(io::Error::other)?;
+                self.replies.push_back(frame[..len].to_vec());
+            }
+        } else if protocol::is_remote(bytes) {
             let (request, mode) = protocol::snapshot_request(bytes).expect("graph query");
             assert_eq!(mode, protocol::GraphRequest::Instances);
             let channel = self.graph_channels.pop_front().ok_or_else(|| {
@@ -70,9 +85,98 @@ impl Transport for MockTransport {
     }
 }
 
+// A device unknown to wr, with a shared controller and a read-only parameter.
+const TARGET: Target = Target {
+    session: 8,
+    revision: 16,
+    node: 0,
+    generation: 3,
+};
+const PARAMETERS: &[Descriptor] = &[
+    Descriptor {
+        id: 450,
+        choices: &["round", "sharp"],
+        max: 1.,
+        ccs: &[75],
+        from_midi: |v| f32::from(u8::from(v >= 64)),
+        ..Descriptor::controller::<75>("shape", "Shape")
+    },
+    Descriptor {
+        id: 451,
+        unit: "Hz",
+        writable: false,
+        ccs: &[75],
+        ..Descriptor::controller::<75>("pitch", "Pitch")
+    },
+];
+
+fn respond(request: Request) -> Vec<Reply<'static>> {
+    let operations = v2::READ | v2::WRITE | v2::WATCH;
+    let state = State {
+        base: 1.,
+        effective: 0.,
+        owner: ParameterOwner::Clip,
+    };
+    match request {
+        Request::Hello => vec![Reply::Hello { operations }],
+        Request::Graph => vec![
+            Reply::Begin {
+                session: TARGET.session,
+                revision: TARGET.revision,
+                first_frame: 4,
+                nodes: 1,
+                code_len: 5,
+                outputs: &[0],
+            },
+            Reply::Node {
+                id: TARGET.node,
+                generation: TARGET.generation,
+                channel: Some(3),
+                serial: Some(7),
+                track: Some(2),
+                definition: Some(1),
+                inputs: 1,
+                outputs: 1,
+                kind: "custom",
+            },
+            Reply::Alias("rack.acid"),
+            Reply::Port {
+                signal: false,
+                name: None,
+            },
+            Reply::Port {
+                signal: true,
+                name: Some("audio.left"),
+            },
+            Reply::Code(0, &[wavegraph_core::bytecode::VERSION, 1, 0, 0, 1]),
+            Reply::End,
+        ],
+        Request::Describe(TARGET) | Request::Explain(TARGET, _, _) => {
+            let mut replies = Vec::new();
+            for i in 0..10 {
+                let reply = discovery::record(request, PARAMETERS, operations, i);
+                replies.push(reply);
+                if matches!(reply, Reply::End) {
+                    break;
+                }
+            }
+            replies
+        }
+        Request::Set(TARGET, 450, 1.) => vec![Reply::Queued],
+        Request::Get(TARGET, 450) => vec![Reply::Value { frame: 10, state }],
+        Request::Watch(TARGET, 450, 10) => vec![Reply::Value { frame: 11, state }],
+        Request::Watch(TARGET, 450, 11) => vec![Reply::Value {
+            frame: 12,
+            state: State::program(0.),
+        }],
+        _ => vec![Reply::Error(v2::Error::Stale)],
+    }
+}
+
 fn session(transport: MockTransport) -> io::Result<Session<MockTransport>> {
     Ok(Session {
         client: Client::new(transport),
+        v1: true,
         channel: Channel::new(1)?,
         timeout: Duration::from_secs(1),
         held: Vec::new(),
@@ -187,6 +291,75 @@ fn alias_selection_queries_the_live_channel_each_time() -> io::Result<()> {
             vec![0x81, 64, 64],
             vec![0x82, 60, 64]
         ],
+    );
+    Ok(())
+}
+
+#[test]
+fn discovers_an_unknown_voice_and_previews_linked_cc_without_playing() -> io::Result<()> {
+    let mut session = session(MockTransport::default())?;
+    session.v1 = false;
+    let input = &b"hello\ngraph\ninspect custom.7\ncontrols rack.acid\nexplain custom.7 cc 75 64\nselect custom.7\n"[..];
+    let mut output = Vec::new();
+    session.repl_stream(input, &mut output)?;
+    let text = String::from_utf8(output).map_err(io::Error::other)?;
+    assert!(!text.contains("wr:"), "{text}");
+    assert!(text.contains("Remote v2"));
+    assert!(text.contains("custom.7.audio.left -> output0"));
+    assert!(text.contains("Track: 2"));
+    assert!(text.contains("round,sharp"));
+    let preview = text.split_once("CC75  64").expect("explanation").1;
+    assert!(preview.contains("sharp"));
+    assert!(preview.contains("64 Hz"));
+    assert_eq!(session.channel.number(), 4);
+    let transport = session.client.into_transport();
+    assert!(transport.sent.iter().all(|frame| v2::is_v2(frame)));
+    assert!(
+        !transport
+            .requests
+            .iter()
+            .any(|r| matches!(r, Request::Set(..)))
+    );
+    Ok(())
+}
+
+#[test]
+fn targeted_edits_and_polling_keep_the_captured_binding() -> io::Result<()> {
+    let mut session = session(MockTransport::default())?;
+    session.v1 = false;
+    let mut output = Vec::new();
+    let input=&b"set custom.7 shape sharp\nget custom.7 shape\nwatch custom.7 shape --count 3 --interval-ms 20\n"[..];
+    session.repl_stream(input, &mut output)?;
+    let text = String::from_utf8(output).map_err(io::Error::other)?;
+    assert!(!text.contains("wr:"), "{text}");
+    assert!(text.contains("Queued custom.7 shape sharp"));
+    assert_eq!(text.matches("round  clip  base sharp  frame 10").count(), 2);
+    assert!(!text.contains("frame 11"));
+    assert!(text.contains("round  program  base round  frame 12"));
+    assert_eq!(session.channel.number(), 1);
+    let transport = session.client.into_transport();
+    assert!(transport.requests.contains(&Request::Set(TARGET, 450, 1.)));
+    assert!(transport.sent.iter().all(|frame| v2::is_v2(frame)));
+    Ok(())
+}
+
+#[test]
+fn invalid_edits_never_fall_back_to_channel_midi() -> io::Result<()> {
+    let mut session = session(MockTransport::default())?;
+    let mut output = Vec::new();
+    session.execute_line("set custom.7 shape sharp", &mut output)?;
+    session.v1 = false;
+    let input=&b"set rack.acid shape sharp\nset custom_7 shape sharp\nset custom.1 shape sharp\nset custom.7 pitch 64\nset custom.7 shape 0.5\nset custom.7 shape NaN\n"[..];
+    session.repl_stream(input, &mut output)?;
+    let text = String::from_utf8(output).map_err(io::Error::other)?;
+    assert_eq!(text.matches("wr:").count(), 7, "{text}");
+    let transport = session.client.into_transport();
+    assert!(transport.sent.iter().all(|frame| v2::is_v2(frame)));
+    assert!(
+        transport
+            .requests
+            .iter()
+            .all(|r| matches!(r, Request::Graph | Request::Describe(_)))
     );
     Ok(())
 }

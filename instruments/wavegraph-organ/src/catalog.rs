@@ -1,82 +1,37 @@
 //! The organ's statically linkable rack definition.
 extern crate alloc;
-use crate::{Message, Organ, Params, Voicing};
+use crate::{
+    Message, Organ, Params,
+    parameter::{self, DECAY, DESCRIPTORS, PERCUSSION, RELEASE, TONE},
+};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::ops::Range;
 use wavegraph_core::{Port, Process, ProcessContext, midi::MidiMessage};
 use wavegraph_instrument::{
     self as catalog, Control, DialPanel, Instrument, InstrumentDefinition, Message as Input, Notes,
-    Setting, Snapshot, Sound,
+    Setting, Snapshot, Sound, nearest_integer as nearest,
 };
 use wavegraph_sample::I24;
 use wavegraph_ui::Colorable;
 
-const TONE: u16 = 74;
-const PERCUSSION: u16 = 16;
-const DECAY: u16 = 75;
-const RELEASE: u16 = 72;
-const VOICING: u16 = 80;
-
 fn native(s: Setting) -> Option<Message> {
-    Some(match s.id {
-        TONE => Message::Tone(catalog::byte(s.value, 127)?),
-        PERCUSSION => Message::Percussion(catalog::byte(s.value, 127)?),
-        DECAY => Message::DecayMs(milliseconds(s.value, 5..=500)?),
-        RELEASE => Message::ReleaseMs(milliseconds(s.value, 0..=1000)?),
-        VOICING => Message::Voicing(match s.value {
-            0. => Voicing::House,
-            1. => Voicing::Analog,
-            _ => return None,
-        }),
-        _ => return None,
-    })
+    Message::from_native(s.id, s.value)
 }
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "Accept only exact millisecond values in the declared range."
-)]
-fn milliseconds(value: f32, range: core::ops::RangeInclusive<u16>) -> Option<u16> {
-    let ms = value as u16;
-    (range.contains(&ms) && value == f32::from(ms)).then_some(ms)
-}
-use catalog::nearest_integer as nearest;
 
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Panel motion and native ranges are finite and bounded."
 )]
 const CONTROLS: &[Control] = &[
-    Control {
-        id: TONE,
-        label: "TONE",
-        position: |v| v,
-        value: nearest,
-    },
-    Control {
-        id: PERCUSSION,
-        label: "PERCUSSION",
-        position: |v| v,
-        value: nearest,
-    },
-    Control {
-        id: DECAY,
-        label: "DECAY",
-        position: |v| (v - 5.) * 127. / 495.,
-        value: |p| nearest(5. + p * 495. / 127.),
-    },
-    Control {
-        id: RELEASE,
-        label: "RELEASE",
-        position: |v| v * 127. / 1000.,
-        value: |p| nearest(p * 1000. / 127.),
-    },
-    Control {
-        id: VOICING,
-        label: "VOICING",
-        position: |v| v * 127.,
-        value: |p| if p < 64. { 0. } else { 1. },
-    },
+    Control::new(&DESCRIPTORS[0], |v| v, nearest),
+    Control::new(&DESCRIPTORS[1], |v| v, nearest),
+    Control::new(
+        &DESCRIPTORS[2],
+        |v| (v - 5.) * 127. / 495.,
+        parameter::decay,
+    ),
+    Control::new(&DESCRIPTORS[3], |v| v * 127. / 1000., parameter::release),
+    Control::new(&DESCRIPTORS[4], |v| v * 127., parameter::voicing),
 ];
 
 /// Register the four-voice house organ with a rack application.
@@ -87,6 +42,7 @@ pub static INSTRUMENT: InstrumentDefinition = InstrumentDefinition {
     outputs: &["out"],
     notes: Notes::Pitched,
     parameters: CONTROLS,
+    descriptors: DESCRIPTORS,
     faceplate: &DialPanel {
         title: "M1 HOUSE ORGAN",
         colors: Organ::COLOR_SCHEME,
@@ -118,20 +74,7 @@ pub static INSTRUMENT: InstrumentDefinition = InstrumentDefinition {
 
 impl Sound for Params {
     fn value(&self, id: u16) -> Option<f32> {
-        Some(match id {
-            TONE => f32::from(self.tone),
-            PERCUSSION => f32::from(self.percussion),
-            DECAY => f32::from(self.decay_ms),
-            RELEASE => f32::from(self.release_ms),
-            VOICING => {
-                if self.voicing == Voicing::House {
-                    0.
-                } else {
-                    1.
-                }
-            }
-            _ => return None,
-        })
+        self.native_value(id)
     }
     fn save(&self) -> Vec<u8> {
         catalog::save_settings(CONTROLS.iter().filter_map(|c| {
@@ -157,10 +100,10 @@ impl Organ {
                 m
             }
             Input::Midi(MidiMessage::Control(cc, v)) | Input::ClipControl(cc, v) => {
-                let Some(control) = CONTROLS.iter().find(|c| c.id == u16::from(cc)) else {
+                let Some(d) = DESCRIPTORS.iter().find(|d| d.ccs.contains(&cc)) else {
                     return;
                 };
-                let Some(m) = native(control.setting(f32::from(v))) else {
+                let Some(m) = Message::from_native(d.id, (d.from_midi)(v)) else {
                     return;
                 };
                 m
@@ -193,5 +136,19 @@ impl Instrument for Organ {
             self.catalog_input(Input::Set(s));
         }
         Ok(())
+    }
+}
+
+#[test]
+fn panel_and_midi_edits_agree_with_the_published_scale() {
+    INSTRUMENT.validate_descriptors().expect("organ controls");
+    let mut organ = Organ::new(44_100, 1).expect("sample rate");
+    for (control, d) in CONTROLS.iter().zip(DESCRIPTORS) {
+        for v in 0..=127 {
+            let expected = (d.from_midi)(v);
+            assert_eq!(control.setting(f32::from(v)).value, expected);
+            organ.catalog_input(Input::Midi(MidiMessage::Control(d.ccs[0], v)));
+            assert_eq!(organ.params().native_value(d.id), Some(expected));
+        }
     }
 }

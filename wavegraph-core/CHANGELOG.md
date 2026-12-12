@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Share `InstrumentId` between the compiler, sequencer, and hosts.
+- Support owned instrument names and publish native parameter descriptors,
+  MIDI mappings, and applied state without allocation.
 
 ### Changed
 

@@ -18,6 +18,80 @@ pub struct ParameterRef<E, P> {
     pub parameter: P,
 }
 
+/// Instrument-owned description of a public parameter, independent of the
+/// panel layout, host, and transport. IDs and keys are stable within a kind.
+#[derive(Clone, Copy, Debug)]
+pub struct Descriptor {
+    /// Native ID used by snapshots, saved sounds, and targeted edits.
+    pub id: u16,
+    /// Machine-readable name, for example `kick_decay`.
+    pub key: &'static str,
+    /// Human-readable control legend.
+    pub label: &'static str,
+    /// Unit of native values, or the empty string for unitless values.
+    pub unit: &'static str,
+    /// Inclusive lower bound for edits.
+    pub min: f32,
+    /// Inclusive upper bound for edits.
+    pub max: f32,
+    /// Only integral values are valid, including for choices.
+    pub integer: bool,
+    /// Names for consecutive values starting at zero. Empty for numbers.
+    pub choices: &'static [&'static str],
+    /// MIDI controllers which affect this parameter, including shared
+    /// controllers. A controller may appear in more than one descriptor.
+    pub ccs: &'static [u8],
+    /// Convert a seven-bit position on any of these controllers into native
+    /// units without applying an edit or claiming automation ownership.
+    pub from_midi: fn(u8) -> f32,
+    /// A host may query the current value.
+    pub readable: bool,
+    /// A host may submit a native edit.
+    pub writable: bool,
+    /// A host may subscribe to changes.
+    pub watchable: bool,
+}
+
+impl Descriptor {
+    /// A seven-bit control whose stable ID was originally allocated from its
+    /// controller number. Override individual fields for native scales,
+    /// independent IDs, linked controllers, or restricted operations.
+    #[must_use]
+    pub const fn controller<const CC: u8>(key: &'static str, label: &'static str) -> Self {
+        Self {
+            id: CC as u16,
+            key,
+            label,
+            unit: "",
+            min: 0.,
+            max: 127.,
+            integer: true,
+            choices: &[],
+            ccs: &[CC],
+            from_midi: |v| f32::from(v.min(127)),
+            readable: true,
+            writable: true,
+            watchable: true,
+        }
+    }
+
+    /// Check the native domain without rounding, clamping, or testing access.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "Exact integer round trip below 2^23. Larger finite f32 values are integral."
+    )]
+    pub fn accepts(&self, value: f32) -> bool {
+        // Avoid requiring a floating point remainder routine on bare-metal targets.
+        value.is_finite()
+            && (self.min..=self.max).contains(&value)
+            && ((!self.integer && self.choices.is_empty())
+                || value.abs() >= 8_388_608.
+                || (value as i32) as f32 == value)
+    }
+}
+
 /// Which setting supplies the current value of a parameter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParameterOwner {
@@ -27,6 +101,29 @@ pub enum ParameterOwner {
     Manual,
     /// The current clip supplies a seven-bit control value.
     Clip,
+}
+
+/// Readback of one parameter at an applied audio block boundary.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct State {
+    /// Value retained in the editable program.
+    pub base: f32,
+    /// Value supplied to the voice, including any active automation.
+    pub effective: f32,
+    /// Source of the effective value.
+    pub owner: ParameterOwner,
+}
+
+impl State {
+    /// A parameter with no separate automation layer.
+    #[must_use]
+    pub const fn program(value: f32) -> Self {
+        Self {
+            base: value,
+            effective: value,
+            owner: ParameterOwner::Program,
+        }
+    }
 }
 
 /// How a host treats a live edit during a clip.

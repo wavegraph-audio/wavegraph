@@ -16,8 +16,9 @@ use core::{fmt, ops::Range};
 pub use panel::{Canvas, Capture, Control, DialPanel, Faceplate, Layout, label, paint};
 pub use snapshot::{Snapshot, Sound};
 use wavegraph_core::{
-    Process, ProcessContext,
+    InstrumentId, Process, ProcessContext,
     midi::{MidiMessage, Note},
+    parameter::Descriptor,
 };
 use wavegraph_sample::I24;
 pub use wavegraph_ui as ui;
@@ -127,6 +128,9 @@ pub struct InstrumentDefinition {
     pub notes: Notes,
     /// Native controls in display order, including ones omitted on a folded panel.
     pub parameters: &'static [Control],
+    /// Native parameter definitions shared with controller and remote clients.
+    /// These remain valid across display layouts and reordered panels.
+    pub descriptors: &'static [Descriptor],
     /// Authored presentations and their hit targets.
     pub faceplate: &'static dyn Faceplate,
     /// Browse the instrument's own factory bank. Return None past the last entry.
@@ -141,6 +145,57 @@ pub struct InstrumentDefinition {
 pub type Constructor = fn(u32, &[(String, String)]) -> Result<Box<dyn Instrument>, String>;
 
 impl InstrumentDefinition {
+    /// Check a linked instrument's public parameter contract during registration.
+    /// A linked controller can appear on several parameters. Each ID and key
+    /// must still select exactly one parameter within the instrument.
+    ///
+    /// # Errors
+    /// Reports ambiguous names, malformed domains or mappings, and panel
+    /// controls without a corresponding definition.
+    pub fn validate_descriptors(&self) -> Result<(), String> {
+        for (i, d) in self.descriptors.iter().enumerate() {
+            let unique = !self.descriptors[..i]
+                .iter()
+                .any(|other| d.id == other.id || d.key == other.key);
+            let choices = d.choices.is_empty()
+                || (d.integer
+                    && d.min == 0.
+                    && u16::try_from(d.choices.len().saturating_sub(1))
+                        .is_ok_and(|last| f32::from(last) == d.max)
+                    && d.choices
+                        .iter()
+                        .enumerate()
+                        .all(|(n, label)| !label.is_empty() && !d.choices[..n].contains(label)));
+            if !unique
+                || !d.key.split('.').all(InstrumentId::valid_kind)
+                || d.label.is_empty()
+                || !d.accepts(d.min)
+                || !d.accepts(d.max)
+                || !choices
+                || d.ccs
+                    .iter()
+                    .enumerate()
+                    .any(|(n, cc)| *cc > 127 || d.ccs[..n].contains(cc))
+            {
+                return Err(alloc::format!(
+                    "invalid or duplicate parameter '{}' on '{}'",
+                    d.key,
+                    self.kind
+                ));
+            }
+        }
+        for control in self.parameters {
+            if !self.descriptors.iter().any(|d| d.id == control.id) {
+                return Err(alloc::format!(
+                    "missing descriptor for '{}' on '{}'",
+                    control.label,
+                    self.kind
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Create an independent voice and apply its WGL options.
     ///
     /// # Errors

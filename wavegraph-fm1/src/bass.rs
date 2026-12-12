@@ -113,7 +113,10 @@ fn nearest(table: &[u16], value: u16) -> u8 {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Controls {
     values: [u8; 8],
+    // The nearest CC for external feedback and exact local settings for edited knobs.
+    // Keep the raw bits so comparing two panel snapshots needs no float operations.
     midi: [Option<u8>; 8],
+    native: [u32; 8],
     pub(super) slide: bool,
     pub(super) muffler: Muffler,
     pub(super) last: Knob,
@@ -122,8 +125,11 @@ pub(super) struct Controls {
 impl Controls {
     fn message(&self, knob: Knob) -> Message {
         let i = knob as usize;
-        if let Some(value) = self.midi[i] {
-            return midi_voice_value(knob.parameter(), value);
+        if self.midi[i].is_some() {
+            return knob
+                .parameter()
+                .from_native(f32::from_bits(self.native[i]))
+                .expect("validated 303 value");
         }
         knob.message(self.values[i])
     }
@@ -132,6 +138,7 @@ impl Controls {
         // 500 Hz, 50% resonance, 24 semitones, 600 ms, concert pitch, 1.5 ms, 50% accent, OD off.
         values: [18, 50, 24, 60, 120, 5, 50, 0],
         midi: [None; 8],
+        native: [0; 8],
         slide: false,
         muffler: Muffler::Off,
         last: Knob::Cutoff,
@@ -184,6 +191,29 @@ impl Controls {
                 ),
             };
             self.midi[knob as usize] = Some(value);
+            self.native[knob as usize] = midi_voice_value(knob.parameter(), value)
+                .native_value()
+                .expect("303 knob")
+                .to_bits();
+        }
+    }
+
+    /// Preserve a native edit between encoder detents. Only external MIDI and the
+    /// panel marker round the value. Turning the encoder resumes from that marker.
+    pub(super) fn edit(&mut self, message: Message, voice: &mut Voice) {
+        match message {
+            Message::Waveform(wave) => voice.waveform = u8::from(wave == Waveform::Square),
+            Message::Muffler(position) => self.muffler = position,
+            _ => {
+                if let Some((knob, detent)) = Knob::from_message(message) {
+                    let i = knob as usize;
+                    self.values[i] = detent;
+                    let mut program = Program::default();
+                    program.set(message);
+                    self.midi[i] = Some(program.midi_value(knob.parameter()));
+                    self.native[i] = message.native_value().expect("303 knob").to_bits();
+                }
+            }
         }
     }
 
@@ -261,6 +291,7 @@ impl Controls {
             return;
         }
         self.midi[knob as usize] = None;
+        self.native[knob as usize] = 0;
         let value = &mut self.values[knob as usize];
         *value = knob.turn(*value, detents);
         self.last = knob;
@@ -315,10 +346,16 @@ impl Controls {
 
     pub(super) fn events(self, previous: Self, voice: Voice, old_voice: Voice) -> EventBatch {
         let mut batch = EventBatch::new();
-        if self.values != previous.values || self.midi != previous.midi {
+        if self.values != previous.values
+            || self.midi != previous.midi
+            || self.native != previous.native
+        {
             for knob in Knob::ALL {
                 let i = knob as usize;
-                if self.values[i] == previous.values[i] && self.midi[i] == previous.midi[i] {
+                if self.values[i] == previous.values[i]
+                    && self.midi[i] == previous.midi[i]
+                    && self.native[i] == previous.native[i]
+                {
                     continue;
                 }
                 let message = self.message(knob);
@@ -363,12 +400,15 @@ pub(super) fn midi_parameter(cc: u8, value: u8) -> Option<Message> {
     wavegraph_303::tb03::parameter(cc).map(|parameter| midi_voice_value(parameter, value))
 }
 
+// Preserve the FM-1's original rounded semitone multiplier, including in
+// controller explanations. Computing the division last changes some low bits.
+pub(crate) fn tuning(value: u8) -> f32 {
+    (f32::from(value) - 64.0) * (12.0 / if value < 64 { 64.0 } else { 63.0 })
+}
+
 fn midi_voice_value(parameter: Parameter, value: u8) -> Message {
     match parameter {
-        // Preserve the FM-1's original rounded semitone multiplier.
-        Parameter::Tuning => Message::TuningSemitones(
-            (f32::from(value) - 64.0) * (12.0 / if value < 64 { 64.0 } else { 63.0 }),
-        ),
+        Parameter::Tuning => Message::TuningSemitones(tuning(value)),
         _ => parameter.message(value),
     }
 }

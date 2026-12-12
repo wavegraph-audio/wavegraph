@@ -6,8 +6,10 @@
 extern crate alloc;
 
 pub mod bank;
+pub mod discovery;
 pub mod media;
 pub mod protocol;
+pub mod v2;
 
 #[cfg(feature = "std")]
 mod client;
@@ -21,9 +23,9 @@ mod unix;
 mod usb;
 
 #[cfg(feature = "std")]
-pub use client::{Client, Transport};
+pub use client::{Client, Observation, Parameter, Subscription, Transport};
 #[cfg(feature = "std")]
-pub use graph::{Connection, Graph, Node, PortKind};
+pub use graph::{Connection, Direction, Endpoint, Graph, Node, Operation, Port, PortKind};
 #[cfg(feature = "std")]
 pub use midi::{Channel, MidiCommand};
 #[cfg(all(feature = "std", unix))]

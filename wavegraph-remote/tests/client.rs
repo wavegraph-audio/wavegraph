@@ -4,10 +4,11 @@
 extern crate alloc;
 
 use alloc::collections::VecDeque;
-use core::time::Duration;
+use core::{num::NonZeroU32, time::Duration};
 use std::io;
+use wavegraph_core::InstrumentId;
 use wavegraph_remote::{
-    Channel, Client, Graph, MidiCommand, Node, PortKind, Transport,
+    Channel, Client, Direction, Endpoint, Graph, MidiCommand, Node, Operation, PortKind, Transport,
     protocol::{self, ErrorCode, MAX_FRAME, Message, NodeRef, SnapshotMeta},
 };
 
@@ -153,7 +154,7 @@ impl Transport for Peer {
 fn coherent_snapshot_ignores_unrelated_midi_and_preserves_real_gain_route() {
     let mut client = Client::new(Peer::default());
     let graph = client
-        .graph(Duration::from_secs(1))
+        .graph_v1(Duration::from_secs(1))
         .expect("complete snapshot");
     assert_eq!(
         (graph.session, graph.revision, graph.first_frame),
@@ -172,9 +173,19 @@ fn coherent_snapshot_ignores_unrelated_midi_and_preserves_real_gain_route() {
     assert_eq!(graph.node("tb303_1").expect("alias").generation, 8);
     let edges = graph.connections().expect("validated program");
     assert_eq!(edges.len(), 2);
-    assert_eq!(edges[0].source, "tb303_1.out0");
-    assert!(edges[0].destination.starts_with("@gain1"));
-    assert_eq!(edges[1].destination, "output0");
+    assert_eq!(graph.resolve("tb303.1"), None);
+    assert_eq!(edges[0].source.to_string(), "tb303_1.out0");
+    assert_eq!(
+        edges[0].destination,
+        Endpoint::Operation {
+            instruction: 1,
+            operation: Operation::Gain(64),
+            direction: Direction::Inlet,
+            index: 0,
+        }
+    );
+    assert_eq!(edges[1].destination, Endpoint::Output(0));
+    assert_eq!(edges[1].to_string(), "@gain1(64/128).out0 -> output0");
 }
 
 #[test]
@@ -184,7 +195,7 @@ fn legacy_endpoint_retries_original_query_and_receives_alphanumeric_names() {
         ..Peer::default()
     });
     let graph = client
-        .graph(Duration::from_secs(1))
+        .graph_v1(Duration::from_secs(1))
         .expect("legacy snapshot");
     assert!(graph.node("tb303").is_some());
     let mut sent = client.into_transport().sent.into_iter();
@@ -210,7 +221,7 @@ fn malformed_incomplete_or_out_of_order_snapshots_fail_atomically() {
             ..Peer::default()
         });
         let error = client
-            .graph(Duration::from_secs(1))
+            .graph_v1(Duration::from_secs(1))
             .expect_err("invalid snapshot");
         assert!(matches!(
             error.kind(),
@@ -219,7 +230,7 @@ fn malformed_incomplete_or_out_of_order_snapshots_fail_atomically() {
         let mut peer = client.into_transport();
         peer.fault = Fault::None;
         // Old queued records must not contaminate the next client/query.
-        assert!(Client::new(peer).graph(Duration::from_secs(1)).is_ok());
+        assert!(Client::new(peer).graph_v1(Duration::from_secs(1)).is_ok());
     }
 }
 
@@ -235,7 +246,7 @@ fn target_rejections_and_foreign_invalid_replies_are_distinct() {
         });
         assert_eq!(
             client
-                .graph(Duration::from_secs(1))
+                .graph_v1(Duration::from_secs(1))
                 .expect_err("target error")
                 .kind(),
             expected
@@ -245,13 +256,20 @@ fn target_rejections_and_foreign_invalid_replies_are_distinct() {
         fault: Fault::ForeignInvalid,
         ..Peer::default()
     });
-    assert!(client.graph(Duration::from_secs(1)).is_ok());
+    assert!(client.graph_v1(Duration::from_secs(1)).is_ok());
 }
 
 #[test]
 fn invalid_timeout_sends_nothing() {
     let mut client = Client::new(Peer::default());
     for timeout in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            client
+                .graph_v1(timeout)
+                .expect_err("invalid timeout")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             client.graph(timeout).expect_err("invalid timeout").kind(),
             io::ErrorKind::InvalidInput
@@ -324,9 +342,8 @@ fn midi_channels_and_data_are_validated_before_sending() {
     assert_eq!(sent[34], [0xb2, 123, 0]);
 }
 
-#[test]
-fn graph_connections_use_local_port_indices_including_message_ports() {
-    let mut graph = Graph {
+fn wired_graph() -> Graph {
+    Graph {
         session: 0,
         revision: 0,
         first_frame: 0,
@@ -336,29 +353,98 @@ fn graph_connections_use_local_port_indices_including_message_ports() {
                 generation: 0,
                 alias: "source".into(),
                 kind: "test".into(),
+                instance: None,
+                track: None,
+                definition: None,
                 midi_channel: None,
                 inlets: vec![],
-                outlets: vec![PortKind::Message, PortKind::Signal],
+                outlets: vec![PortKind::Message.into(), PortKind::Signal.into()],
             },
             Node {
                 id: 1,
                 generation: 0,
                 alias: "sink".into(),
                 kind: "test".into(),
+                instance: None,
+                track: None,
+                definition: None,
                 midi_channel: None,
-                inlets: vec![PortKind::Message, PortKind::Signal],
-                outlets: vec![PortKind::Signal],
+                inlets: vec![PortKind::Message.into(), PortKind::Signal.into()],
+                outlets: vec![PortKind::Signal.into()],
             },
         ],
         program: vec![1, 1, 0, 0, 1, 1, 1, 1, 1, 0],
         outputs: vec![1],
-    };
+    }
+}
+
+#[test]
+fn graph_connections_use_local_port_indices_including_message_ports() {
+    let mut graph = wired_graph();
     let edges = graph.connections().expect("graph");
-    assert_eq!(edges[0].source, "source.out1");
-    assert_eq!(edges[0].destination, "sink.in1");
+    assert_eq!(edges[0].to_string(), "source.out1 -> sink.in1");
     graph.outputs = vec![255];
     assert!(graph.connections().is_err());
     graph.outputs = vec![1];
     graph.nodes[1].id = 0;
+    assert!(graph.connections().is_err());
+}
+
+#[test]
+fn scoped_aliases_and_dotted_ports_preserve_explicit_identities() {
+    let mut graph = wired_graph();
+    let id = InstrumentId::parse("test.1").expect("canonical ID");
+    graph.nodes[0].alias = "rack.source".into();
+    graph.nodes[0].instance = Some(id.map_kind(str::to_owned));
+    graph.nodes[0].outlets[1].name = Some("audio.left".into());
+    // Even an exact legacy spelling remains a separate node.
+    graph.nodes[1].alias = "test_1".into();
+    graph.nodes[1].inlets[1].name = Some("key".into());
+    let edges = graph.connections().expect("named graph");
+    let cable = edges[0];
+    assert_eq!(cable.source.node(), graph.by_instance(id));
+    assert_eq!(cable.source.node(), graph.resolve("test.1"));
+    assert_eq!(cable.source.node(), graph.resolve("rack.source"));
+    assert_eq!(cable.source.port(), Some(&graph.nodes[0].outlets[1]));
+    assert_eq!(graph.nodes[0].scoped_alias(), ("rack", "source"));
+    assert_eq!(cable.destination.node(), graph.resolve("test_1"));
+    assert_eq!(cable.to_string(), "test.1.audio.left -> test_1.key");
+    for absent in ["rack_source", "source", "test.01", "test.0", "test.2"] {
+        assert_eq!(graph.resolve(absent), None);
+    }
+    graph.nodes[0].instance = None;
+    assert_eq!(graph.resolve("test.1"), None);
+    let edges = graph.connections().expect("unbound graph");
+    assert_eq!(
+        edges[0].to_string(),
+        "[rack.source].audio.left -> test_1.key"
+    );
+}
+
+#[test]
+fn conflicting_assignments_and_invalid_names_invalidate_the_snapshot() {
+    let mut graph = wired_graph();
+    for node in &mut graph.nodes {
+        node.midi_channel = Channel::new(3).ok();
+        node.definition = Some(0);
+        node.instance = InstrumentId::parse("test.1").map(|id| id.map_kind(str::to_owned));
+    }
+    assert!(graph.connections().is_err());
+    graph.nodes[1].instance = InstrumentId::parse("other.2").map(|id| id.map_kind(str::to_owned));
+    assert!(graph.connections().is_err());
+    graph.nodes[1].instance = InstrumentId::parse("test.2").map(|id| id.map_kind(str::to_owned));
+    assert!(graph.connections().is_ok());
+    graph.nodes[0].track = NonZeroU32::new(2);
+    graph.nodes[1].track = graph.nodes[0].track;
+    assert!(graph.connections().is_err());
+    graph.nodes[1].track = None;
+    graph.nodes[0].outlets[0].name = Some("audio".into());
+    graph.nodes[0].outlets[1].name = Some("audio".into());
+    assert!(graph.connections().is_err());
+    graph.nodes[0].outlets[1].name = Some("audio.1".into());
+    assert!(graph.connections().is_err());
+    graph.nodes[0].outlets[1].name = Some("audio.left".into());
+    assert!(graph.connections().is_ok());
+    graph.nodes[0].alias = "test.1".into();
     assert!(graph.connections().is_err());
 }

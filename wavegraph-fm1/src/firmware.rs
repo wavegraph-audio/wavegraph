@@ -364,7 +364,7 @@ mod app {
             View, pattern_press_lamp,
         },
         quick_mix::{self, HoldButton, MUTE_KEYS},
-        remote::{self, Responder, Snapshot, TransportCommand, TransportInbox},
+        remote::{Responder, Snapshot, TransportCommand, TransportInbox},
         screen::Screen,
         sequencer::{
             DrumKits, SeqPage, Sequencer,
@@ -486,7 +486,7 @@ mod app {
     // RTICX keeps its main frame while interrupt tasks run. Initialize the graph
     // in a separate frame and hand the audio task its permanent SRAM storage.
     #[inline(never)]
-    fn initialize_graph() -> (&'static mut Instrument<'static>, [remote::Ports; 9]) {
+    fn initialize_graph() -> &'static mut Instrument<'static> {
         for sample in &crate::clipboard::PCM {
             sample.store(0, core::sync::atomic::Ordering::Relaxed);
         }
@@ -551,7 +551,6 @@ mod app {
         let inserts = INSERTS.init_with(|| ChannelInserts::new(RATE_HZ, kernels));
         let nodes =
             NODES.init_with(|| [one, two, three, four, mixer, reverb, delay, inserts, master]);
-        let ports = remote::catalog(nodes);
         static INSTRUMENT: StaticCell<Instrument<'static>> = StaticCell::new();
         let instrument = INSTRUMENT.init_with(|| {
             programs
@@ -563,10 +562,13 @@ mod app {
                 .set_half_gain(half)
                 .expect("both fixed routes fit");
         }
-        (instrument, ports)
+        instrument
     }
 
+    // RTICX's entry frame remains live on the CPU0 user stack after init.
+    // Drop boot-only temporaries before the supervisor stack starts serving IRQs.
     #[init]
+    #[inline(never)]
     fn init() -> (Shared, TaskInits) {
         // SAFETY: RTICX init runs once on CPU0 with interrupts disabled.
         // The reset prefix held CPU1 before CRT. Board::take starts TIMER4
@@ -611,7 +613,7 @@ mod app {
         static BUSES: ConstStaticCell<[[I24; OUTPUT_FRAMES]; BUS_COUNT]> = ConstStaticCell::new(
             [[wavegraph_sample::types::i24::EQUILIBRIUM; OUTPUT_FRAMES]; BUS_COUNT],
         );
-        let (instrument, ports) = initialize_graph();
+        let instrument = initialize_graph();
         // SAFETY: the reset prefix clears this linker-reserved SRAM, including
         // the StaticCell flag, before main. The unique slot moves between tasks.
         #[unsafe(link_section = ".wavegraph.job")]
@@ -639,6 +641,10 @@ mod app {
         static KEYS: ConstStaticCell<Keys<PIANO_KEYS>> = ConstStaticCell::new(Keys::new());
         static PIANO: ConstStaticCell<Piano<PIANO_KEYS>> = ConstStaticCell::new(Piano::new());
         static HELD: ConstStaticCell<Vec<Press, PIANO_KEYS>> = ConstStaticCell::new(Vec::new());
+        // Keep the input snapshot and scope capture out of the TaskInits
+        // aggregate retained by main on CPU0's 16 KiB user stack.
+        static INPUT_SETTINGS: StaticCell<Settings> = StaticCell::new();
+        static CAPTURE: StaticCell<Capture> = StaticCell::new();
         let (tap, blocks) = make_channel!(ScopeBlock, 2);
         let (edit_wake, edit_requests) = make_channel!((), 1);
         // CPU0 tasks each own a sender. One pending wake covers every change
@@ -749,10 +755,10 @@ mod app {
                     keys: KEYS.take(),
                     held: HELD.take(),
                     edit_wake,
-                    settings: Settings {
+                    settings: INPUT_SETTINGS.init_with(|| Settings {
                         seq,
                         ..Settings::INITIAL
-                    },
+                    }),
                 },
                 edit: Edit {
                     editor,
@@ -761,7 +767,7 @@ mod app {
                 observe: Observe {
                     draw_wake,
                     blocks,
-                    capture: Capture::new(),
+                    capture: CAPTURE.init_with(Capture::new),
                     previous: None,
                 },
                 usb: Usb {
@@ -771,7 +777,7 @@ mod app {
                     clock,
                     midi: midi_out,
                     outbound,
-                    remote: Responder::new(ports),
+                    remote: Responder::new(),
                 },
                 draw: Draw {
                     updates,
@@ -1825,7 +1831,7 @@ mod app {
         keys: &'static mut Keys<PIANO_KEYS>,
         held: &'static mut Vec<Press, PIANO_KEYS>,
         edit_wake: Sender<'static, (), 1>,
-        settings: Settings,
+        settings: &'static mut Settings,
     }
 
     impl RticAsyncTask for Input {
@@ -2019,7 +2025,7 @@ mod app {
                     .set_latch(channel, track.arp.enabled && track.arp.config.latch);
                 self.keys.snapshot(channel, track);
             }
-            let settings = &self.settings;
+            let settings = &*self.settings;
             self.shared().settings.lock(|current| {
                 let mut changed = current.settings.sync_panel(settings);
                 for channel in Channel::ALL {
@@ -2356,6 +2362,7 @@ mod app {
                     let settings = &block.settings;
                     shared.remote_snapshot.lock(|snapshot| {
                         snapshot.publish(&settings.nav.rack, block.half_gain, job.first_frame());
+                        snapshot.accept(block.probe, job.first_frame());
                     });
                     let motion_changed = shared.motion.lock(|old| {
                         let changed = block.motion.display_changed(old, settings.nav);
@@ -2399,6 +2406,7 @@ mod app {
             }
             driver.request(|block, host| {
                 shared.settings.lock(|s| block.snapshot(s));
+                block.probe = shared.remote_snapshot.lock(|s| s.pending_probe());
                 block.cue = shared.bumper.lock(|b| b.take(OUTPUT_FRAMES, master.raw()));
                 block.usb_session = shared.outbox.lock(|q| q.session());
                 block.capture_source = block.settings.source_tap() && !self.tap.is_full();
@@ -2490,7 +2498,7 @@ mod app {
     struct Observe {
         draw_wake: Sender<'static, (), 1>,
         blocks: Receiver<'static, ScopeBlock, 2>,
-        capture: Capture,
+        capture: &'static mut Capture,
         previous: Option<Labels>,
     }
     impl RticAsyncTask for Observe {
@@ -2614,6 +2622,7 @@ mod app {
             let mut epoch = 0_u32;
             let mut log_requested = false;
             let mut remote_turn = false;
+            let mut read_started = None;
             #[cfg(feature = "firmware-hub")]
             let mut update = fm1::usb_midi::update::FirmwareUpdate::new();
             loop {
@@ -2649,6 +2658,8 @@ mod app {
                         .remote_transport
                         .lock(|inbox| inbox.connect(active));
                     self.remote.reset();
+                    self.shared().remote_snapshot.lock(Snapshot::cancel_probe);
+                    read_started = None;
                     let saving = self.shared().bank_import.lock(|s| {
                         if matches!(s, Import::Saving(_)) {
                             true
@@ -2716,12 +2727,18 @@ mod app {
                 }
                 if let Some(session) = active {
                     let snapshot = self.shared().remote_snapshot.lock(|snapshot| *snapshot);
+                    let assignments = self
+                        .shared()
+                        .settings
+                        .lock(|s| s.settings.nav.rack.assignments);
+                    let mut overflow = false;
                     for &packet in packets {
                         let mut shared = self.shared();
                         self.remote.receive_with_bank(
                             packet,
                             snapshot,
                             session,
+                            |edit| !overflow && self.midi.try_send(edit.event(epoch)).is_ok(),
                             |id, record, out| {
                                 use wavegraph_remote::bank::{self, Failure, Record};
                                 let mut import = shared.bank_import.lock(|s| *s);
@@ -2749,14 +2766,13 @@ mod app {
                                 .remote_transport
                                 .lock(|inbox| inbox.receive(command));
                         }
-                    }
-                }
-                if !packets.is_empty() {
-                    let assignments = self
-                        .shared()
-                        .settings
-                        .lock(|s| s.settings.nav.rack.assignments);
-                    for (channel, action) in packets.iter().copied().filter_map(decode_midi) {
+                        // Native edits and channel MIDI share FIFO order and epoch checks.
+                        if overflow {
+                            continue;
+                        }
+                        let Some((channel, action)) = decode_midi(packet) else {
+                            continue;
+                        };
                         let generation = assignments[channel.index()].generation;
                         if self
                             .midi
@@ -2764,14 +2780,25 @@ mod app {
                                 epoch,
                                 generation,
                                 channel,
-                                action,
+                                action: action.into(),
                             })
                             .is_err()
                         {
                             // Retire this batch if the input task fell behind, including any lost releases.
+                            overflow = true;
                             epoch = epoch.wrapping_add(1);
                             self.shared().midi_epoch.lock(|current| *current = epoch);
-                            break;
+                        }
+                    }
+                    if self.remote.reading() {
+                        let at = *read_started.get_or_insert_with(cycles);
+                        // A muted or stalled worker must not block graph or bank queries.
+                        let expired = cycles().wrapping_sub(at) >= Timers::CRYSTAL_HZ / 2;
+                        self.shared()
+                            .remote_snapshot
+                            .lock(|s| self.remote.poll_read(s, session, expired));
+                        if !self.remote.reading() {
+                            read_started = None;
                         }
                     }
                 }

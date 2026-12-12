@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- Serve remote v2 on existing control streams. Preserve scoped aliases,
+  instance bindings, and named ports. Publish applied parameter state even
+  when running without a graphical editor. Native edits target one instance
+  when several instruments share a MIDI channel.
 - Wire the 3389 rack by instance ID and save instrument sounds under
   dotted IDs such as `tb303.1`. Existing patches and saved sounds can
   still use `tb303_1` in ID fields. Remote aliases keep their spelling.

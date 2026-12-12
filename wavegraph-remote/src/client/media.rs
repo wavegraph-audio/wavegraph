@@ -1,4 +1,4 @@
-use super::{Client, Transport, invalid, invalid_protocol};
+use super::{Client, Transport, deadline, invalid, invalid_protocol};
 use crate::{
     media::{self, Failure, Field, Record, TrackId},
     protocol,
@@ -136,39 +136,21 @@ impl<T: Transport> Client<T> {
         let mut frame = [0; protocol::MAX_FRAME];
         let n = media::encode(self.request, command, &mut frame).map_err(invalid_protocol)?;
         self.transport.send(&frame[..n])?;
-        loop {
-            let wait = until
-                .checked_duration_since(Instant::now())
-                .filter(|t| !t.is_zero())
-                .ok_or(io::ErrorKind::TimedOut)?;
-            let bytes = self.transport.receive(wait)?;
-            if !protocol::is_remote(&bytes)
-                || protocol::request_id(&bytes).map_err(invalid_protocol)? != self.request
-            {
-                continue;
-            }
-            if !media::is_media(&bytes) {
-                return match protocol::decode(&bytes, &mut [0; protocol::MAX_PAYLOAD]) {
-                    Ok((_, protocol::Message::Error(protocol::ErrorCode::Unsupported))) => {
-                        Err(io::ErrorKind::Unsupported.into())
-                    }
-                    _ => Err(invalid("unexpected media response")),
-                };
-            }
-            let (_, reply) = media::decode(&bytes, scratch).map_err(invalid_protocol)?;
-            return match reply {
-                Record::Error(reason) => Err(rejection(reason)),
-                _ => Ok(reply),
+        let bytes = self.receive_reply(until)?;
+        if !media::is_media(&bytes) {
+            return match protocol::decode(&bytes, &mut [0; protocol::MAX_PAYLOAD]) {
+                Ok((_, protocol::Message::Error(protocol::ErrorCode::Unsupported))) => {
+                    Err(io::ErrorKind::Unsupported.into())
+                }
+                _ => Err(invalid("unexpected media response")),
             };
         }
+        let (_, reply) = media::decode(&bytes, scratch).map_err(invalid_protocol)?;
+        match reply {
+            Record::Error(reason) => Err(rejection(reason)),
+            _ => Ok(reply),
+        }
     }
-}
-
-fn deadline(timeout: Duration) -> io::Result<Instant> {
-    Instant::now()
-        .checked_add(timeout)
-        .filter(|_| !timeout.is_zero())
-        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
 fn utf8(bytes: Vec<u8>) -> io::Result<String> {

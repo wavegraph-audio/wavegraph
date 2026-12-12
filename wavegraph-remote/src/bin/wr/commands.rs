@@ -7,6 +7,10 @@ use std::io;
 #[derive(Debug, Parser)]
 #[command(name = "wr", version, disable_help_subcommand = true)]
 pub(super) struct Args {
+    /// Request legacy graph snapshots (aliases only, no native controls).
+    #[arg(long, global = true)]
+    pub v1: bool,
+
     /// Connect to an FM-1 over USB MIDI.
     #[cfg(feature = "fm1")]
     #[arg(long, global = true)]
@@ -26,7 +30,7 @@ pub(super) struct Args {
     #[arg(long, short, global = true, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=16))]
     pub channel: u8,
 
-    /// Seconds to wait for a graph or media response.
+    /// Seconds to wait for each remote response.
     #[arg(long, global = true, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=60))]
     pub timeout: u64,
 
@@ -64,24 +68,87 @@ struct Line {
     command: Command,
 }
 
-/// Commands operate on the selected channel unless they take an explicit alias.
+/// An explicit target stays independent of the MIDI channel selection.
+#[derive(Debug, clap::Args)]
+pub(super) struct Parameter {
+    /// Instance ID or exact alias from `nodes`.
+    pub target: String,
+    /// Parameter key from `controls`.
+    pub key: String,
+}
+
+#[derive(Debug, clap::Args)]
+pub(super) struct Controller {
+    /// Controller number.
+    #[arg(value_parser = clap::value_parser!(u8).range(0..=127))]
+    pub controller: u8,
+    /// Controller value.
+    #[arg(value_parser = clap::value_parser!(u8).range(0..=127))]
+    pub value: u8,
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum Event {
+    /// Translate a MIDI control change into native parameter values.
+    Cc(Controller),
+}
+
+/// Commands operate on the selected channel unless they take an explicit target.
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
     /// Open an interactive session (also the default).
     Repl,
+    /// Show the remote protocol version and supported operations.
+    Hello,
     /// Show the running graph's nodes, connections and outputs.
     Graph,
     /// List live process instances and their MIDI channels.
     #[command(alias = "instruments")]
     Nodes,
-    /// Describe a live process instance and its ports.
+    /// Show an instance's ports, connections, and controls.
     Inspect {
-        /// Exact alias from `nodes`.
-        alias: String,
+        /// Instance ID or exact alias from `nodes`.
+        target: String,
+    },
+    /// List parameter keys, units, ranges, and MIDI mappings.
+    #[command(alias = "describe")]
+    Controls {
+        /// Instance ID or exact alias from `nodes`.
+        target: String,
+    },
+    /// Preview the effect of a MIDI event on one instance without playing it.
+    Explain {
+        /// Instance ID or exact alias from `nodes`.
+        target: String,
+        #[command(subcommand)]
+        event: Event,
+    },
+    /// Read the applied value and owner of a parameter.
+    Get(Parameter),
+    /// Edit one parameter in its native units, independent of the channel.
+    Set {
+        /// Canonical instrument ID, for example tb303.1.
+        instance: String,
+        /// Parameter key from `controls`.
+        key: String,
+        /// Number in native units or an enumerated choice.
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+    },
+    /// Print an initial snapshot and changes to a parameter.
+    Watch {
+        #[command(flatten)]
+        parameter: Parameter,
+        /// Stop after this many polls, including unchanged samples (REPL default 100).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        count: Option<u32>,
+        /// Delay between polls in milliseconds.
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u64).range(20..=60_000))]
+        interval_ms: u64,
     },
     /// Select an instance's current MIDI channel, or a channel number.
     Select {
-        /// Exact alias from `nodes`, or a channel numbered 1 through 16.
+        /// Instance ID, exact alias from `nodes`, or a channel numbered 1 through 16.
         target: String,
     },
     /// Show or change the session's selected MIDI channel.
@@ -135,14 +202,7 @@ pub(super) enum Command {
         number: u8,
     },
     /// Send a MIDI control change.
-    Cc {
-        /// Controller number.
-        #[arg(value_parser = clap::value_parser!(u8).range(0..=127))]
-        controller: u8,
-        /// Controller value.
-        #[arg(value_parser = clap::value_parser!(u8).range(0..=127))]
-        value: u8,
-    },
+    Cc(Controller),
     /// Send All Notes Off (CC 123) on the selected channel.
     Panic,
     /// Show the command reference.
@@ -157,7 +217,14 @@ pub(super) fn parse_line(line: &str) -> io::Result<Option<Result<Command, clap::
     if words.is_empty() {
         Ok(None)
     } else {
-        Ok(Some(Line::try_parse_from(words).map(|line| line.command)))
+        Ok(Some(Line::try_parse_from(words).map(|mut line| {
+            // Return to the prompt even if nothing changes. The REPL may
+            // have notes held that the user still needs to release.
+            if let Command::Watch { count, .. } = &mut line.command {
+                count.get_or_insert(100);
+            }
+            line.command
+        })))
     }
 }
 
@@ -253,10 +320,40 @@ mod tests {
             vec!["wr", "off", "128"],
             vec!["wr", "cc", "128", "0"],
             vec!["wr", "cc", "74", "128"],
+            vec!["wr", "explain", "tr909.1", "cc", "75", "128"],
+            vec!["wr", "explain", "tr909.1", "on", "75", "64"],
+            vec!["wr", "watch", "tb303.1", "cutoff", "--count", "0"],
+            vec!["wr", "watch", "tb303.1", "cutoff", "--interval-ms", "0"],
         ] {
             assert!(Args::try_parse_from(args).is_err());
         }
         assert!(Args::try_parse_from(["wr", "--channel", "16", "cc", "127", "127"]).is_ok());
+    }
+
+    #[test]
+    fn native_parameters_keep_the_instance_and_key_separate() -> io::Result<()> {
+        assert!(matches!(parse_line("set tb303.1 tuning -2.5")?,
+            Some(Ok(Command::Set {instance, key, value}))
+            if instance == "tb303.1" && key == "tuning" && value == "-2.5"));
+        assert!(matches!(parse_line("get tb303.1.cutoff")?, Some(Err(_))));
+        assert!(matches!(
+            parse_line("watch tb303.1 cutoff")?,
+            Some(Ok(Command::Watch {
+                count: Some(100),
+                ..
+            }))
+        ));
+        assert!(matches!(
+            parse_line("watch tb303.1 cutoff --count 1")?,
+            Some(Ok(Command::Watch { count: Some(1), .. }))
+        ));
+        assert!(matches!(
+            Args::try_parse_from(["wr", "watch", "tb303.1", "cutoff"])
+                .map_err(io::Error::other)?
+                .command,
+            Some(Command::Watch { count: None, .. })
+        ));
+        Ok(())
     }
 
     #[test]

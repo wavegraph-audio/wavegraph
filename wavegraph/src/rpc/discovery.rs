@@ -1,0 +1,422 @@
+//! Publish the host's immutable graph and its most recently accepted controls.
+use crate::{Control, Graph, editor::Command};
+use wavegraph_instrument::{InstrumentDefinition, Message, Setting};
+use wavegraph_remote::{
+    PortKind, discovery,
+    protocol::{MAX_FRAME, MAX_PAYLOAD},
+    v2::{self, Error, READ, Reply, Request, Target, WATCH, WRITE},
+};
+
+const OPERATIONS: u8 = READ | WRITE | WATCH;
+
+pub(super) fn response(
+    control: &Control,
+    bytes: &[u8],
+    request: u32,
+    response: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    let mut writer = Response { request, response };
+    let result = v2::decode_request(bytes, &mut [0; MAX_PAYLOAD])
+        .map_err(|_| Error::Invalid)
+        .and_then(|(_, query)| writer.answer(control, query));
+    if let Err(error) = result {
+        // Discard partial descriptions if a definition exceeds a record limit.
+        writer.response.clear();
+        writer
+            .append(Reply::Error(error))
+            .map_err(|_| super::invalid("invalid discovery error record"))?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate(graph: &Graph) -> std::io::Result<()> {
+    Response {
+        request: 0,
+        response: &mut Vec::new(),
+    }
+    .graph(graph)
+    .map_err(|_| super::invalid("graph exceeds remote v2 limits"))
+}
+
+// A bound Session owns both the immutable object table and its queue.
+// Rebinding creates a fresh pair. A slot cannot be reassigned between
+// this check and the renderer consuming the native edit.
+fn resolve(control: &Control, target: Target) -> Result<&'static InstrumentDefinition, Error> {
+    let graph = control.graph();
+    let node = graph
+        .nodes
+        .get(usize::from(target.node))
+        .filter(|node| {
+            target.session == graph.session
+                && target.revision == graph.revision
+                && target.node == node.id
+                && target.generation == node.generation
+        })
+        .ok_or(Error::Stale)?;
+    let index = node.definition.ok_or(Error::Unsupported)?;
+    control
+        .catalog
+        .definitions()
+        .get(usize::from(index))
+        .copied()
+        .filter(|d| d.kind == node.kind)
+        .ok_or(Error::Unsupported)
+}
+
+struct Response<'a> {
+    request: u32,
+    response: &'a mut Vec<u8>,
+}
+
+impl Response<'_> {
+    fn append(&mut self, message: Reply<'_>) -> Result<(), Error> {
+        let mut frame = [0; MAX_FRAME];
+        let n = v2::encode_reply(self.request, message, &mut frame).map_err(|_| Error::Invalid)?;
+        self.response
+            .push(u8::try_from(n).map_err(|_| Error::Invalid)?);
+        self.response.extend_from_slice(&frame[..n]);
+        Ok(())
+    }
+
+    fn answer(&mut self, control: &Control, query: Request) -> Result<(), Error> {
+        let ready = control.accepted.borrow().frame.is_some();
+        if query == Request::Graph {
+            tracing::info!(request = self.request, ready, "received graph query");
+        }
+        match query {
+            Request::Hello => self.append(Reply::Hello {
+                operations: OPERATIONS,
+            }),
+            _ if !ready => Err(Error::NotReady),
+            Request::Graph => self.graph(control.graph()),
+            Request::Describe(target) | Request::Explain(target, ..) => {
+                let descriptors = resolve(control, target)?.descriptors;
+                for index in 0.. {
+                    let record = discovery::record(query, descriptors, OPERATIONS, index);
+                    self.append(record)?;
+                    if matches!(record, Reply::End | Reply::Error(_)) {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            Request::Get(target, id) | Request::Watch(target, id, _) => {
+                let descriptors = resolve(control, target)?.descriptors;
+                let op = if matches!(query, Request::Get(..)) {
+                    READ
+                } else {
+                    WATCH
+                };
+                discovery::find(descriptors, id, op)?;
+                let (frame, state) = {
+                    let accepted = control.accepted.borrow();
+                    let frame = accepted.frame.ok_or(Error::NotReady)?;
+                    let state = accepted
+                        .controls
+                        .iter()
+                        .find(|(n, _)| *n == target.node)
+                        .and_then(|(_, sound)| sound.state(id))
+                        .ok_or(Error::Unsupported)?;
+                    (frame, state)
+                };
+                self.append(discovery::value(query, frame, state))
+            }
+            Request::Set(target, id, value) => {
+                let definition = resolve(control, target)?;
+                let descriptor = discovery::find(definition.descriptors, id, WRITE)?;
+                let setting = Setting { id, value };
+                if !descriptor.accepts(value) || !(definition.accepts)(setting) {
+                    return Err(Error::Invalid);
+                }
+                control
+                    .enqueue(Command::Instrument(target.node, Message::Set(setting)))
+                    .map_err(|e| match e.kind() {
+                        std::io::ErrorKind::WouldBlock => Error::Busy,
+                        _ => Error::NotReady,
+                    })?;
+                self.append(Reply::Queued)
+            }
+        }
+    }
+
+    fn graph(&mut self, graph: &Graph) -> Result<(), Error> {
+        self.append(Reply::Begin {
+            session: graph.session,
+            revision: graph.revision,
+            first_frame: graph.first_frame,
+            nodes: graph.nodes.len().try_into().map_err(|_| Error::Invalid)?,
+            code_len: graph.program.len().try_into().map_err(|_| Error::Invalid)?,
+            outputs: &graph.outputs,
+        })?;
+        for node in &graph.nodes {
+            self.append(Reply::Node {
+                id: node.id,
+                generation: node.generation,
+                channel: node.midi_channel.map(|c| c.index()),
+                serial: node.instance.as_ref().map(|id| id.number()),
+                track: node.track.map(|id| id.get()),
+                definition: node.definition,
+                inputs: node.inlets.len().try_into().map_err(|_| Error::Invalid)?,
+                outputs: node.outlets.len().try_into().map_err(|_| Error::Invalid)?,
+                kind: &node.kind,
+            })?;
+            self.append(Reply::Alias(&node.alias))?;
+            for port in node.inlets.iter().chain(&node.outlets) {
+                self.append(Reply::Port {
+                    signal: port.kind == PortKind::Signal,
+                    name: port.name.as_deref(),
+                })?;
+            }
+        }
+        let mut offset = 0u16;
+        for bytes in graph.program.chunks(MAX_PAYLOAD - 2) {
+            self.append(Reply::Code(offset, bytes))?;
+            offset = offset
+                .checked_add(u16::try_from(bytes.len()).map_err(|_| Error::Invalid)?)
+                .ok_or(Error::Invalid)?;
+        }
+        self.append(Reply::End)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::{
+        ClipEvent, MidiCommand, MidiMessage, OutputMode, PatternBank, PatternClip, Session, Step,
+    };
+    use core::time::Duration;
+    use std::{io, os::unix::net::UnixStream};
+    use wavegraph_core::parameter::ParameterOwner;
+    use wavegraph_remote::{Client, UnixTransport};
+
+    const TIMEOUT: Duration = Duration::from_secs(2);
+
+    // Pull the DSP exactly one submitted block at a time while the real
+    // client exchanges length-prefixed SysEx with the bound RPC endpoint.
+    async fn run(
+        mut session: Session,
+        exercise: impl FnOnce(&mut Session, &mut Client<UnixTransport>) -> io::Result<()>
+        + Send
+        + 'static,
+    ) -> io::Result<()> {
+        let (peer, stream) = UnixStream::pair()?;
+        let rpc = session.control().rpc()?;
+        let server = tokio::spawn(async move { rpc.serve_unix_fd(stream.into()).await });
+        tokio::task::spawn_blocking(move || {
+            let mut client = Client::new(UnixTransport::from(peer));
+            assert_eq!(client.hello(TIMEOUT)?, OPERATIONS);
+            assert_eq!(
+                client
+                    .graph(TIMEOUT)
+                    .expect_err("audio not submitted")
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+            session.render_block()?;
+            exercise(&mut session, &mut client)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        server.await.map_err(io::Error::other)?
+    }
+
+    #[tokio::test]
+    async fn instance_edit_is_applied_at_submission_and_never_broadcast() -> io::Result<()> {
+        let patch = crate::compile(
+            "patch Rack
+node acid tb303 instance=tb303.9 ch=1 cutoff=315
+outlet bus acid.out
+end
+node rack Rack
+node tb303_9 tb303 instance=tb303.2 ch=1 cutoff=707
+output left rack.bus
+output right tb303_9.out",
+        )?;
+        run(
+            Session::new(patch, 122, OutputMode::Headless)?,
+            |session, client| {
+                // A v1 alias cannot describe rack.acid. The connection remains usable.
+                assert_eq!(
+                    client.graph_v1(TIMEOUT).expect_err("scoped alias").kind(),
+                    io::ErrorKind::Unsupported
+                );
+                let graph = client.graph(TIMEOUT)?;
+                assert_eq!(&graph, session.control().graph());
+                let acid = graph.resolve("tb303.9").expect("bound fixture");
+                assert_eq!(acid.scoped_alias(), ("rack", "acid"));
+                assert_eq!(acid.track, None);
+                let other = graph.resolve("tb303_9").expect("bound fixture");
+                assert_eq!(acid.definition, other.definition);
+                let target = graph.target(acid)?;
+                let second = graph.target(other)?;
+                let params = client.describe(target, TIMEOUT)?;
+                assert_eq!(client.describe(second, TIMEOUT)?, params);
+                let cutoff = params.iter().find(|p| p.key == "cutoff").expect("cutoff");
+                assert_eq!(cutoff.unit, "Hz");
+                let id = cutoff.id;
+                let mut sub = client.subscribe(target, id, TIMEOUT)?;
+                assert_eq!(sub.current.state.effective, 315.);
+                for stale in [
+                    Target {
+                        session: target.session.wrapping_add(1),
+                        ..target
+                    },
+                    Target {
+                        revision: target.revision.wrapping_add(1),
+                        ..target
+                    },
+                    Target {
+                        generation: target.generation.wrapping_add(1),
+                        ..target
+                    },
+                    Target {
+                        node: 254,
+                        ..target
+                    },
+                ] {
+                    assert_eq!(
+                        client
+                            .set(stale, id, 400., TIMEOUT)
+                            .expect_err("stale target")
+                            .kind(),
+                        io::ErrorKind::NotFound
+                    );
+                }
+                assert_eq!(
+                    client
+                        .set(target, id, 8001., TIMEOUT)
+                        .expect_err("outside native domain")
+                        .kind(),
+                    io::ErrorKind::InvalidInput
+                );
+                client.set(target, id, 315.125, TIMEOUT)?;
+                assert_eq!(client.poll(&mut sub, TIMEOUT)?, None);
+                assert_eq!(client.get(target, id, TIMEOUT)?, sub.current);
+                session.render_block()?;
+                let changed = client.poll(&mut sub, TIMEOUT)?.expect("applied change");
+                assert_eq!(changed.frame, wavegraph_audio::FRAMES as u64);
+                assert_eq!(changed.state.effective, 315.125);
+                assert_eq!(client.get(second, id, TIMEOUT)?.state.effective, 707.);
+
+                session.control().send(MidiCommand::ControlChange {
+                    channel: acid.midi_channel.expect("channel 1"),
+                    controller: 74,
+                    value: 127,
+                })?;
+                session.render_block()?;
+                assert_eq!(
+                    client
+                        .poll(&mut sub, TIMEOUT)?
+                        .expect("applied change")
+                        .state
+                        .effective,
+                    8000.
+                );
+                assert_eq!(client.get(second, id, TIMEOUT)?.state.effective, 8000.);
+                Ok(())
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_registered_instrument_supplies_its_own_remote_controls() -> io::Result<()> {
+        const ORGAN: &[&InstrumentDefinition] = &[&wavegraph_organ::INSTRUMENT];
+        let catalog = crate::InstrumentCatalog::new(ORGAN)?;
+        let patch = catalog.compile(
+            "node keys organ instance=organ.7 release=100
+output left keys.out
+output right keys.out",
+        )?;
+        let (session, _editor) = Session::with_catalog(
+            catalog,
+            patch,
+            122,
+            OutputMode::Headless,
+            Vec::new(),
+            Vec::new(),
+        )?;
+        run(session, |session, client| {
+            let graph = client.graph(TIMEOUT)?;
+            let target = graph.target(graph.resolve("organ.7").expect("organ"))?;
+            let parameters = client.describe(target, TIMEOUT)?;
+            let release = parameters
+                .iter()
+                .find(|p| p.key == "release")
+                .expect("release");
+            assert_eq!(release.unit, "ms");
+            assert_eq!(client.get(target, release.id, TIMEOUT)?.state.base, 100.);
+            assert!(client.set(target, release.id, 10.5, TIMEOUT).is_err());
+            client.set(target, release.id, 127., TIMEOUT)?;
+            session.render_block()?;
+            assert_eq!(
+                client.get(target, release.id, TIMEOUT)?.state.effective,
+                127.
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn observation_leaves_clip_ownership_and_linked_decays_untouched() -> io::Result<()> {
+        let bank = PatternBank {
+            alias: "acid".into(),
+            clips: vec![PatternClip {
+                steps: vec![Step::new(); 16],
+                slide: vec![false; 16],
+                events: vec![
+                    ClipEvent {
+                        tick: 0,
+                        message: MidiMessage::Control(74, 127),
+                    },
+                    ClipEvent {
+                        tick: 1,
+                        message: MidiMessage::Control(74, 0),
+                    },
+                ],
+            }],
+        };
+        let (session, editor) = Session::with_pattern_banks(
+            crate::compile(crate::RACK_3389)?,
+            122,
+            OutputMode::Headless,
+            vec![bank],
+        )?;
+        editor.toggle_transport()?;
+        run(session, |session, client| {
+            let graph = client.graph(TIMEOUT)?;
+            let bass = graph.target(graph.resolve("tb303.1").expect("bound fixture"))?;
+            let kit = graph.target(graph.resolve("tr909.1").expect("bound fixture"))?;
+            assert!(
+                graph
+                    .connections()?
+                    .iter()
+                    .any(|c| c.to_string() == "tr909.1.kick -> strip1.key")
+            );
+            let mut sub = client.subscribe(bass, 74, TIMEOUT)?;
+            assert_eq!(sub.current.state.owner, ParameterOwner::Clip);
+            assert_eq!(sub.current.state.base, 315.);
+            assert_eq!(sub.current.state.effective, 8000.);
+            let before = client.get(kit, 17, TIMEOUT)?.state;
+            assert_eq!(
+                client.explain(kit, 75, 64, TIMEOUT)?,
+                [(17, 50.), (18, 50.), (19, 50.)]
+            );
+            for _ in 0..32 {
+                session.render_block()?;
+                if let Some(next) = client.poll(&mut sub, TIMEOUT)? {
+                    assert_eq!(next.state.owner, ParameterOwner::Clip);
+                    assert_eq!(next.state.effective, 62.);
+                    assert_eq!(client.get(kit, 17, TIMEOUT)?.state, before);
+                    return Ok(());
+                }
+            }
+            Err(io::Error::other(
+                "next automation event did not reach output",
+            ))
+        })
+        .await
+    }
+}

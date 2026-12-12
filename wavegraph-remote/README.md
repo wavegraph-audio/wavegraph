@@ -9,10 +9,10 @@ A Rust client for MIDI control and live graph discovery. It includes the
 `wr` command by default. The same client operates a local [`wavegraph` host][host]
 over a Unix socket or an FM-1 over USB MIDI.
 
-The client sends MIDI notes, controllers, Start and Stop, and queries the
-running graph. On the FM-1, install the [WaveGraph firmware][firmware] for
-graph discovery and Start/Stop. Ordinary note and CC commands also
-work with earlier MIDI firmware.
+Play a MIDI channel, trace the running graph, and inspect or edit an individual
+instrument in its native units. Install the [WaveGraph firmware][firmware] on
+an FM-1 for graph discovery and Start/Stop. Earlier MIDI firmware can still
+receive ordinary notes and control changes.
 
 ## Features
 
@@ -34,9 +34,10 @@ On Unix, start the local [DSP host][host]. In a second terminal, install
 
 ```sh
 cargo install --locked wavegraph-remote
+wr hello
+wr graph
 wr play
 wr stop
-wr graph
 wr --channel 3 note 36 100 250
 wr
 ```
@@ -57,7 +58,11 @@ wr --fm1 --port "WaveGraph FM-1"
 
 `--fm1` discovers an attached device. Add `--port` to select a MIDI port by
 name or an unambiguous substring. With either transport, `--timeout 2` sets
-the graph response timeout in seconds. `wr --help` and `wr help` work offline.
+the timeout in seconds for each request. `wr --help` and `wr help` work offline.
+
+Discovery defaults to remote v2. For a v1 endpoint, use `wr --v1 graph` or
+`wr --fm1 --v1`. Legacy snapshots expose aliases and numbered ports.
+Native parameter commands require v2.
 
 The local socket carries one complete MIDI message per frame. A one-byte length
 prefix counts the following 1 through 112 bytes. Notes, controllers, transport
@@ -65,32 +70,52 @@ commands and graph discovery use the same MIDI bytes as the USB endpoint.
 
 With no command, `wr` opens a REPL. Use Up and Down to recall commands from
 the current terminal session, and Left and Right to edit before pressing Enter.
-This FM-1 session selects the channel of the `tb303_1` alias listed by `nodes`.
+Try the desktop host's `3389.wg` rack with these commands.
 
 ```text
 wr[ch1]> nodes
-wr[ch1]> select tb303_1
-Selected tb303_1 on channel 3. Selection follows the channel if its instrument changes.
-wr[ch3]> note 36 100 250
-wr[ch3]> cc 74 90
-wr[ch3]> inspect tb303_1
-wr[ch3]> graph
-wr[ch3]> quit
+wr[ch1]> inspect tb303.1
+wr[ch1]> set tb303.1 cutoff 315.125
+wr[ch1]> get tb303.1 cutoff
+wr[ch1]> watch tb303.1 cutoff --count 20
+wr[ch1]> explain tr909.1 cc 75 64
+wr[ch1]> select tr909.1
+Selected drums909 on channel 4. Selection follows the channel if its instrument changes.
+wr[ch4]> note 36 100 250
+wr[ch4]> quit
 ```
 
-The channel in that example depends on the running assignments. `select ALIAS`
-queries the current graph, resolves the alias and selects its channel. Later
-commands keep addressing that channel; swapping its instrument does not silently
-move the selection to another instance. `select 3` and `channel 3` select a
-channel directly. Channels are numbered **1 through 16** in the host API and CLI;
-the current FM-1 binds its four tracks to channels 1–4.
+`TARGET` accepts an instrument ID such as `tb303.1` or an exact alias such as
+`acid`. A missing ID never resolves to an alias. `set` requires an ID. It edits
+just that instance, even if another 303 listens on the same channel. A queued
+edit can still be pending when you query the applied value. `explain` previews
+every parameter mapped to the controller on that target. For example, CC75
+on the desktop 909 sets the kick, snare, and clap decays together.
+
+`watch` reads a snapshot, then polls for changes to the effective value,
+base, or owner. The default interval is 50 ms. Use `--interval-ms N` to change
+it. Shorter changes can occur between samples. `--count N` counts the first
+snapshot and all subsequent polls, even when unchanged. The REPL defaults to
+100 polls. A one-shot watch runs until interrupted unless given a count.
+After a stale binding or disconnect, query the graph again and restart the watch.
+
+`select TARGET` looks up the target's current channel. Later MIDI commands
+stay on that channel even if its instrument changes. `select 3` and `channel 3`
+select a channel directly. The host API and CLI number channels **1 through
+16**. The current FM-1 binds its four tracks to channels 1 through 4.
 
 | Command | Behavior |
 | --- | --- |
-| `graph` | Print the snapshot revision, native nodes, signal connections and outputs |
-| `nodes` / `instruments` | List instance aliases, types and MIDI channels |
-| `inspect ALIAS` | Print a node's identity, channel and ordered signal/message ports |
-| `select ALIAS` / `select CHANNEL` | Select an instance's current channel or a channel number |
+| `hello` | Show the protocol version and available operations |
+| `graph` | Print the snapshot revision, native nodes, signal connections, and outputs |
+| `nodes` / `instruments` | List instance IDs, aliases, types, tracks, and MIDI channels |
+| `inspect TARGET` | Print the identity, MIDI channel, ports, connections, and controls |
+| `controls TARGET` / `describe TARGET` | List keys, units, domains, controller mappings, and allowed operations |
+| `explain TARGET cc CONTROLLER VALUE` | Preview mapped values without sending a control change |
+| `get TARGET KEY` | Read the effective value, base value, owner, and applied frame |
+| `set INSTANCE KEY VALUE` | Queue a native numeric value or named choice on one instance |
+| `watch TARGET KEY` | Print a snapshot and subsequent state changes |
+| `select TARGET` / `select CHANNEL` | Select an instance's current channel or a channel number |
 | `channel [NUMBER]` | Show or change the selected channel |
 | `play` / `stop` | Send MIDI Start (restart from the beginning) / Stop |
 | `note NOTE [VELOCITY] [MILLISECONDS]` | Audition a note; defaults to velocity 100 and 250 ms |
@@ -118,7 +143,7 @@ continues; one-shot failures return a nonzero exit status.
 # #[cfg(feature = "usb")]
 # fn main() -> std::io::Result<()> {
 use core::time::Duration;
-use wavegraph_remote::{Client, MidiCommand, UsbTransport};
+use wavegraph_remote::{Client, UsbTransport, v2};
 
 let timeout = Duration::from_secs(2);
 let transport = UsbTransport::connect(None, timeout)?;
@@ -128,12 +153,14 @@ let graph = remote.graph(timeout)?;
 for node in &graph.nodes {
     println!("{}: {} ({:?})", node.alias, node.kind, node.midi_channel);
 }
-if let Some(channel) = graph.node("tb303_1").and_then(|node| node.midi_channel) {
-    remote.send(MidiCommand::ControlChange {
-        channel,
-        controller: 74,
-        value: 90,
-    })?;
+if let Some(voice) = graph.resolve("tb303.1") {
+    let target = graph.target(voice)?;
+    for control in remote.describe(target, timeout)? {
+        if control.operations & v2::READ != 0 {
+            let applied = remote.get(target, control.id, timeout)?;
+            println!("{} = {} {}", control.key, applied.state.effective, control.unit);
+        }
+    }
 }
 for edge in graph.connections()? {
     println!("{} -> {}", edge.source, edge.destination);
@@ -159,44 +186,69 @@ The snapshot contains the nine native processes: four instrument players, the
 insert rack, mixer, reverb, delay and stereo master. Internal DSP inside each
 native process remains opaque.
 
-The FM-1 publishes v1 remote aliases such as `tb303_1`, `tb303_2`,
-and `tr909_1`. Replacing a different channel's 303 preserves both the name
-and the MIDI destination of the surviving instance. Use `wr --fm1 nodes` to
-list the applied assignments and `wr --fm1 inspect tb303_2` to inspect one.
-Use the alias shown by `nodes` for `select` and `inspect`. Desktop snapshots
-keep the patch's own alias, such as `acid`, even when its cables use the
-WGL instance ID `tb303.1`. `Node::id` is the
-object-table index, and `generation` distinguishes assignments to that
-index within the session.
-
-Current clients opt into instance names with a payload-free Begin sent in
-the request direction (v1 kind 2). Older endpoints reply Unsupported, so the
-client retries the original Query within the same deadline. On the FM-1 the
-original Query still returns the historical channel-order aliases
-(`tb303`, `tb3032`, etc.) for older clients. A desktop patch that uses
-underscores in its own node aliases requires a client that opts in.
+Use `Graph::resolve` for a canonical instance ID or an exact alias. A node
+can have an instance without a track, a track independent of its MIDI
+channel, or no MIDI channel at all. For example, `acid` and `tb303.1`
+identify the same 3389 voice. `Graph::node` always looks up an exact alias.
+Use `Graph::target` to capture the current session, revision, object index,
+and assignment generation together. A stale request fails. Resolve a fresh
+target before starting another gesture.
 
 `Graph::connections()` reconstructs the signal connections from the actual
 bytecode and ordered native port declarations. Port numbers include message
 ports, so a signal after a message port keeps its true local index. Built-in
 gain and mix operations get synthetic `@gainN` / `@mixN` labels. The active
 output bindings include the firmware's optional half-gain path. MIDI channels
-are listed separately; arbitrary message-cord topology is not encoded in v1.
+are listed separately. The graph describes signal connections only.
+Use the typed `Endpoint` fields to follow a cable. Display labels such as
+`[rack.voice].out` distinguish an expanded node's scope from a public port
+containing dots. These labels are for diagnostics. WGL still exposes only
+the public ports of a subpatch.
 
-`session` is the target's USB connection epoch, not a globally unique boot ID.
-`revision` changes on instrument assignment/generation or signal-routing changes,
-including half gain; CC values and playback do not increment it. `first_frame`
-identifies the first accepted audio block for that revision, not the current
-playhead. Reconnect and query again after losing the transport.
+The desktop uses a host session ID and the FM-1 uses its USB connection epoch.
+Treat each ID as local to that connection. Changes to assignments or signal
+routing, including half gain, advance `revision`. Controller values and
+playback leave it unchanged. `first_frame` identifies the first accepted
+audio block for that revision. Reconnect and query again after losing the
+transport.
 
 ## Protocol and scope
 
 Performance commands use ordinary MIDI messages. Discovery uses versioned SysEx
 records in the development/noncommercial `0x7d` namespace, prefixed with `WG`.
-Each record carries a 32-bit request ID. The record sequence is Query, Begin,
-Node records, contiguous bytecode chunks, then End; Error reports a target
-rejection. Binary payloads use seven-bit packing. `protocol` exposes the shared
-types and codecs so firmware and host use the same wire format.
+Each record carries a 32-bit request ID. Binary payloads use seven-bit packing.
+The `v2` module exposes the bounded codecs used by both hosts. The wire
+version, signal bytecode version, and crate version advance independently.
+
+| Request | Reply |
+| --- | --- |
+| Hello | Host support for reading, editing, and watching parameters |
+| Graph | Begin, nodes with their aliases and ordered ports, contiguous code chunks, and End |
+| Describe | Count, parameter records each followed by their choices, and End |
+| Explain | Count, zero or more native parameter IDs and values, and End |
+| Get | Applied frame, base value, effective value, and owner |
+| Set | Queued acknowledgment |
+| Watch | Full value at a newer frame, or Unchanged |
+
+An Error ends any exchange. A Set timeout leaves the result unknown.
+Read the applied state before deciding whether another edit is appropriate.
+The client caches descriptors by definition within the active graph, so two
+303s share the same metadata. Values always belong to one binding.
+`Client::subscribe` captures a full observation. Each `Client::poll`
+advances the frame cursor and reports changes, including changes of owner.
+This pull model coalesces intermediate updates. A lost poll can be repeated
+because each newer observation is complete. Drop the subscription to stop.
+
+### Migration from v1
+
+`Client::graph` now requests v2. Use `Client::graph_v1` or `wr --v1`
+explicitly with older firmware. Legacy queries retain the two FM-1 alias
+formats (`tb303_1` or `tb303`, `tb3032`) and the retry on an explicit
+Unsupported reply. Legacy aliases have no implied instance binding.
+Both protocols use `Port` entries with a kind and an optional name.
+Connections borrow typed endpoints from the graph. Use their `Display`
+implementation for text output. Existing bank, media, and shutdown messages
+keep their original wire format.
 
 A trusted desktop control stream can also accept an engine shutdown request.
 Use `Client::request_shutdown()` or send a payload-free SysEx record of kind
@@ -210,17 +262,14 @@ continues to control just the musical transport.
 
 The firmware uses fixed buffers and preserves partially accepted USB writes.
 Other outgoing MIDI and logs can run between complete discovery records. The
-client applies a total query deadline and rejects incomplete, duplicated,
-reordered or malformed snapshots. It ignores ordinary MIDI and other requests'
-replies. The USB receive queue is bounded and reports overflow rather than
-returning a partial graph. Current bounds are 80 decoded payload bytes per
-record, 4,096 signal-bytecode bytes per snapshot and 16 physical outputs.
-
-This version provides snapshots, MIDI parameter/event control and a stateful CLI.
-The local host compiles its text patch at startup. Graph editing, automatic
-reconnect and subscriptions remain future work.
-Snapshot identities and revisions provide a starting point for change
-notifications; v1 does not claim persistent identity, replay or pub/sub semantics.
+client applies a total query deadline and checks counts, code offsets, and
+record order. It ignores ordinary MIDI and unrelated replies. USB receive
+queue overflow fails the query. Each SysEx payload holds up to 80 decoded
+bytes. V2 supports 256 nodes, 65,535 bytecode bytes, and 16 physical outputs.
+A scoped alias fits in 80 bytes and a port name in 79. A parameter's key,
+label, unit, and controller numbers share 64 bytes. Each enumerated choice
+has its own record. V1 retains its 255-node and 4,096-byte program limits.
+V1 supports snapshots only. Re-query after a change of assignment.
 
 ## License
 

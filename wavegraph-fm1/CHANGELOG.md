@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Publish the applied rack over remote v2. Inspect and edit the 303, 808,
+  909, and organ in native units. Read back changes after audio submission.
+  Route incoming CCs to the advertised kit and organ controls. Keep the
+  two v1 graph queries available for older clients.
+- Pack factory patterns losslessly in flash and unpack them at boot. Keep
+  the existing edit bank format, capacity, and factory fingerprint.
 - Start a blank bar or duplicate the displayed bar in SEQ. Return to the source while playing, or undo the latest variation while stopped.
 - Program an 808 or 909 row with the sixteen white keys. The lowest six black keys select the drum, and SELECT switches to pad entry at the cursor.
 - Hold SEL on an instrument or in the mixer to solo the focused channel. Tap SEL to restore the mix.

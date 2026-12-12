@@ -118,6 +118,8 @@ pub mod envelopes;
 mod instrument;
 mod muffler;
 mod overdrive;
+mod parameter;
+pub use parameter::DESCRIPTORS;
 pub mod presets;
 mod program;
 pub mod reverb;

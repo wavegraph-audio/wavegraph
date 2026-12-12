@@ -189,10 +189,12 @@ Keep these rules when changing the grammar or migrating a host.
    forward references. Use `wavegraph_compiler::Endpoint` in `connect`, `gain`, `mix`,
    `outlet`, `output`, and the host's `mix=` binding. Test identical bytecode
    for both spellings and source locations for invalid or unknown targets.
-3. Keep both v1 remote alias formats intact. Any future remote lookup by
-   instrument ID needs a separately negotiated binding to a node.
-   Never flatten dotted paths into underscores.
+3. Keep both v1 remote alias formats intact. Publish explicit instance
+   bindings and named ports in remote v2. Preserve patch scope, including
+   IDs on nodes without tracks. Never flatten dotted paths into underscores.
    Keep `wr select` channel-based and make instance edits explicit.
+   Use the same instrument descriptors for the panel, remote queries, and
+   native edits. Check that `explain` matches each host's actual MIDI route.
 4. Keep factory patches, saved projects, examples, and clients in sync. Restore
    Rust API checks against the v0.2.0 baseline and keep compatibility tests
    for WGL, saves, and the wire format throughout v0.2.x. Defer any further

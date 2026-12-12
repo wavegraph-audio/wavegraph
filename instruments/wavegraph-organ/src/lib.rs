@@ -10,6 +10,9 @@ mod catalog;
 #[cfg(feature = "catalog")]
 pub use catalog::INSTRUMENT;
 
+pub mod parameter;
+pub use parameter::DESCRIPTORS;
+
 use wavegraph_core::{Port, Process, ProcessContext, Tuning, midi::Note};
 pub use wavegraph_envelopes::adsr::Adsr;
 use wavegraph_envelopes::adsr::{Envelope, Timing};

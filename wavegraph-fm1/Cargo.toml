@@ -76,6 +76,7 @@ fm1-graphics.workspace = true
 wavegraph-303.workspace = true
 wavegraph-909.workspace = true
 wavegraph-compiler = { workspace = true, features = ["build"] }
+wavegraph-patterns = { workspace = true, features = ["all-banks"] }
 
 [lints]
 workspace = true

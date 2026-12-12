@@ -89,7 +89,8 @@ fn binding(
     })
 }
 
-/// Consume host options so that each native processor sees only its own options.
+/// Consume the track options. Keep each instance ID until its native node is
+/// bound, including nodes that have no musical track.
 pub(crate) fn resolve(
     catalog: crate::InstrumentCatalog,
     nodes: &mut [Node],
@@ -126,10 +127,9 @@ pub(crate) fn resolve(
         }
         tracks.push(track);
     }
-    // Keep every ID visible until all track references have been resolved.
     for node in nodes {
         node.options
-            .retain(|(key, _)| key != "instance" && !TRACK_KEYS.contains(&key.as_str()));
+            .retain(|(key, _)| !TRACK_KEYS.contains(&key.as_str()));
     }
     tracks.sort_unstable_by_key(|track| track.id);
     Ok(tracks)
@@ -163,7 +163,20 @@ output right rack.audio";
         assert_eq!(patch.nodes[usize::from(track.mixer)].alias, "rack.desk");
         assert_eq!(patch.nodes[usize::from(track.strip)].alias, "rack.channel");
         assert_eq!(track.input, 2);
-        assert!(patch.nodes.iter().all(|node| node.options.is_empty()));
+        assert_eq!(
+            patch.nodes[usize::from(track.mixer)].instance(),
+            Some("mixer4.1")
+        );
+        assert_eq!(
+            patch.nodes[usize::from(track.voice)].instance(),
+            Some("tb303.1")
+        );
+        assert!(
+            patch
+                .nodes
+                .iter()
+                .all(|node| node.options.iter().all(|(k, _)| k == "instance"))
+        );
         Ok(())
     }
 

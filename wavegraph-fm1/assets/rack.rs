@@ -65,6 +65,34 @@ pub(super) fn compile_routes(out: &Path) {
             ],
             "FM-1 native processor binding order"
         );
+        if mode == "full" {
+            // Remote discovery uses the same object order and signal names as WGL.
+            let ports: Vec<_> = bindings
+                .iter()
+                .map(|&(alias, kind)| {
+                    let spec = signal_ports(kind).expect("compiled processor");
+                    let mut inlets = vec![0; spec.inputs.len()];
+                    let mut outlets = vec![0; spec.outputs.len()];
+                    let mut names = spec.inputs.to_vec();
+                    // The WGL program binds signal buses. The native processors
+                    // also expose message ports after the signals on each side.
+                    if kind == "channel" {
+                        inlets.push(1);
+                        names.push("events");
+                    }
+                    names.extend(spec.outputs);
+                    if matches!(kind, "channel" | "master") {
+                        outlets.push(1);
+                        names.push("feedback");
+                    }
+                    format!(
+                        "Binding {{ alias: {alias:?}, kind: {kind:?}, inlets: &{inlets:?}, outlets: &{outlets:?}, names: &{names:?} }}"
+                    )
+                })
+                .collect();
+            fs::write(out.join("rack-ports.rs"), format!("[{}]", ports.join(",")))
+                .expect("write WGL rack names");
+        }
         patch
             .write_bytecode(format!("rack-{mode}.wgb"))
             .expect("write rack bytecode");

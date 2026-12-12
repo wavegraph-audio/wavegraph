@@ -1,3 +1,5 @@
+mod controls;
+pub use controls::{Observation, Parameter, Subscription};
 mod media;
 use crate::{
     Channel, Graph, MidiCommand, Node, PortKind,
@@ -31,6 +33,7 @@ pub trait Transport {
 #[derive(Debug)]
 pub struct Client<T> {
     transport: T,
+    definitions: controls::Definitions,
     request: u32,
 }
 
@@ -42,6 +45,7 @@ impl<T: Transport> Client<T> {
         let seed = RandomState::new().hash_one(Instant::now()) & u64::from(u32::MAX);
         Self {
             transport,
+            definitions: controls::Definitions::default(),
             request: u32::try_from(seed).unwrap_or_default(),
         }
     }
@@ -76,7 +80,7 @@ impl<T: Transport> Client<T> {
         self.transport.send(&protocol::shutdown(self.request))
     }
 
-    /// Query a complete, coherent graph snapshot within a total time budget.
+    /// Query a v1 graph from older releases. Instance bindings and port names are unavailable.
     ///
     /// Unrelated MIDI and replies to other requests are ignored. Missing,
     /// duplicated, out-of-order and malformed records fail the whole query.
@@ -85,20 +89,12 @@ impl<T: Transport> Client<T> {
     /// # Errors
     /// Returns `TimedOut` when no complete snapshot arrives (including firmware
     /// without this protocol), a target rejection, or invalid-data/transport errors.
-    pub fn graph(&mut self, timeout: Duration) -> io::Result<Graph> {
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .filter(|_| !timeout.is_zero())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "timeout must be finite and nonzero",
-                )
-            })?;
+    pub fn graph_v1(&mut self, timeout: Duration) -> io::Result<Graph> {
+        let deadline = deadline(timeout)?;
         self.request = self.request.wrapping_add(1);
         let request = self.request;
         self.transport.send(&protocol::query_instances(request))?;
-        match self.read_graph(deadline, request) {
+        match self.read_graph(deadline) {
             Err(error) if error.kind() == io::ErrorKind::Unsupported => (),
             result => return result,
         }
@@ -110,35 +106,15 @@ impl<T: Transport> Client<T> {
         let length =
             protocol::encode(request, Message::Query, &mut frame).map_err(invalid_protocol)?;
         self.transport.send(&frame[..length])?;
-        self.read_graph(deadline, request)
+        self.read_graph(deadline)
     }
 
-    fn read_graph(&mut self, deadline: Instant, request: u32) -> io::Result<Graph> {
+    fn read_graph(&mut self, deadline: Instant) -> io::Result<Graph> {
         let mut scratch = [0; protocol::MAX_PAYLOAD];
         let mut snapshot: Option<Snapshot> = None;
         loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|wait| !wait.is_zero())
-                .ok_or_else(timed_out)?;
-            let bytes = self.transport.receive(remaining).map_err(|error| {
-                if error.kind() == io::ErrorKind::TimedOut {
-                    timed_out()
-                } else {
-                    error
-                }
-            })?;
-            if !protocol::is_remote(&bytes) {
-                continue;
-            }
-            if protocol::request_id(&bytes).map_err(invalid_protocol)? != request {
-                continue;
-            }
-            let (reply, message) =
-                protocol::decode(&bytes, &mut scratch).map_err(invalid_protocol)?;
-            if reply != request {
-                continue;
-            }
+            let bytes = self.receive_reply(deadline)?;
+            let (_, message) = protocol::decode(&bytes, &mut scratch).map_err(invalid_protocol)?;
             match message {
                 Message::Begin { meta, outputs } => {
                     if snapshot.is_some()
@@ -183,9 +159,9 @@ impl<T: Transport> Client<T> {
                             .iter()
                             .map(|kind| {
                                 if *kind == 0 {
-                                    PortKind::Signal
+                                    PortKind::Signal.into()
                                 } else {
-                                    PortKind::Message
+                                    PortKind::Message.into()
                                 }
                             })
                             .collect()
@@ -194,6 +170,9 @@ impl<T: Transport> Client<T> {
                         id: node.id,
                         generation: node.generation,
                         alias: node.alias.into(),
+                        instance: None,
+                        track: None,
+                        definition: None,
                         kind: node.kind.into(),
                         midi_channel,
                         inlets: ports(node.inlets),
@@ -262,6 +241,37 @@ fn invalid_protocol(error: protocol::ProtocolError) -> io::Error {
 fn timed_out() -> io::Error {
     io::Error::new(
         io::ErrorKind::TimedOut,
-        "no complete WaveGraph snapshot; install firmware with wavegraph-remote support or increase the timeout",
+        "no complete WaveGraph reply within deadline",
     )
+}
+
+fn deadline(timeout: Duration) -> io::Result<Instant> {
+    Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "timeout must be finite and nonzero",
+            )
+        })
+}
+
+impl<T: Transport> Client<T> {
+    // The transport has one outstanding query at a time. Filter unrelated MIDI
+    // ahead of version-specific decoding, sharing one deadline across records.
+    fn receive_reply(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
+        loop {
+            let wait = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|wait| !wait.is_zero())
+                .ok_or_else(timed_out)?;
+            let bytes = self.transport.receive(wait)?;
+            if protocol::is_remote(&bytes)
+                && protocol::request_id(&bytes).map_err(invalid_protocol)? == self.request
+            {
+                return Ok(bytes);
+            }
+        }
+    }
 }

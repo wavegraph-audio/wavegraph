@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Publish the four timbre controls and six stem gains with their MIDI mappings.
+
 - Raise the cowbell output by 3.5 dB and add per-voice gain with unity at 64.
 - Compile the kit's receive and transmit note assignments from `tr808.wg`.
 - Add a handclap on MIDI 39 and a cowbell on MIDI 56. The kit now exposes

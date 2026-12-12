@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Discover native parameters, MIDI mappings, units, ranges, and choices.
+  Read applied values with their owner, edit an individual instrument, and
+  follow changes with a pull subscription. Preview linked controls with
+  `wr explain tr909.1 cc 75 64`.
+- Add allocation-free v2 codecs for firmware. The desktop and FM-1 use the
+  same messages over existing MIDI transports.
+
+### Changed
+
+- **Breaking**. `Client::graph` and `wr` request remote v2. Use
+  `Client::graph_v1` or `wr --v1` for older firmware. Both v1 alias formats
+  and ordinary channel-based MIDI remain available.
+- **Breaking**. Nodes carry explicit instance and track bindings. Ports have
+  optional names. Connections borrow typed endpoints from the graph. Use
+  `Display` to print them.
+
 ## 0.1.3
 
 - Add sequence-bank transfer messages for exchanging FM-1 patterns and

@@ -1,11 +1,17 @@
 //! Typed readback across the render/UI boundary.
 use alloc::{boxed::Box, vec::Vec};
 use core::{any::Any, fmt};
+use wavegraph_core::parameter::State;
 
 /// An instrument's copyable control state. Saving runs on the editor thread.
 pub trait Sound: Copy + fmt::Debug + PartialEq + Send + Sync + 'static {
     /// Sounding value of an authored faceplate control, in native units.
     fn value(&self, id: u16) -> Option<f32>;
+    /// Read a parameter without claiming it. Instruments with automation
+    /// ownership override this to include the underlying editable value.
+    fn state(&self, id: u16) -> Option<State> {
+        self.value(id).map(State::program)
+    }
     /// Versioned sound accepted by the instrument's restore method. Use the editable base
     /// when a playing clip temporarily owns a control.
     fn save(&self) -> Vec<u8>;
@@ -16,6 +22,7 @@ trait Stored: Any + fmt::Debug + Send + Sync {
     fn copy_to(&self, target: &mut dyn Stored) -> bool;
     fn equals(&self, other: &dyn Stored) -> bool;
     fn value(&self, id: u16) -> Option<f32>;
+    fn state(&self, id: u16) -> Option<State>;
     fn save(&self) -> Vec<u8>;
 }
 
@@ -36,6 +43,9 @@ impl<T: Sound> Stored for T {
     }
     fn value(&self, id: u16) -> Option<f32> {
         Sound::value(self, id)
+    }
+    fn state(&self, id: u16) -> Option<State> {
+        Sound::state(self, id)
     }
     fn save(&self) -> Vec<u8> {
         Sound::save(self)
@@ -70,6 +80,11 @@ impl Snapshot {
     #[must_use]
     pub fn value(&self, id: u16) -> Option<f32> {
         self.0.as_ref()?.value(id)
+    }
+    /// Inspect the editable base, sounding value, and current owner together.
+    #[must_use]
+    pub fn state(&self, id: u16) -> Option<State> {
+        self.0.as_ref()?.state(id)
     }
     /// Export persistent sound data on the control thread.
     #[must_use]

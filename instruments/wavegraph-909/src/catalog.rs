@@ -17,16 +17,16 @@ const CONTROLS: [Control; 10] = catalog::drum_controls(
         dial(
             Parameter::KickTune,
             |v| Setting::KickTuneHz(v).position(),
-            |p| value(Parameter::KickTune.dial_scale()(p)),
+            |p| Parameter::KickTune.dial_scale()(p).native_value(),
         ),
         dial(Parameter::KickDecay, percent_position, |p| {
-            value(Parameter::KickDecay.dial_scale()(p))
+            Parameter::KickDecay.dial_scale()(p).native_value()
         }),
         dial(Parameter::SnareDecay, percent_position, |p| {
-            value(Parameter::SnareDecay.dial_scale()(p))
+            Parameter::SnareDecay.dial_scale()(p).native_value()
         }),
         dial(Parameter::ClapDecay, percent_position, |p| {
-            value(Parameter::ClapDecay.dial_scale()(p))
+            Parameter::ClapDecay.dial_scale()(p).native_value()
         }),
     ],
     &Voice::LANES,
@@ -59,6 +59,7 @@ pub static INSTRUMENT: InstrumentDefinition = InstrumentDefinition {
         lane: |key| Voice::from_midi_note(key).map(|voice| voice as usize),
     },
     parameters: &CONTROLS,
+    descriptors: crate::DESCRIPTORS,
     faceplate: &DialPanel {
         title: "TR-909 RHYTHM COMPOSER",
         colors: Tr909::COLOR_SCHEME,
@@ -98,32 +99,19 @@ fn percent_position(v: f32) -> f32 {
     v * 127. / 100.
 }
 
-fn value(setting: Setting) -> f32 {
-    match setting {
-        Setting::KickTuneHz(v) => v,
-        Setting::KickDecay(v) | Setting::SnareDecay(v) | Setting::ClapDecay(v) => f32::from(v),
-    }
-}
 impl Setting {
     /// Preserve the native Hz or decay percentage when addressing the catalog.
     #[must_use]
     pub fn catalog_setting(self) -> Edit {
         Edit {
             id: u16::from(self.parameter().cc()),
-            value: value(self),
+            value: self.native_value(),
         }
     }
 }
 fn native(s: Edit) -> Option<Setting> {
     let p = Parameter::from_cc(u8::try_from(s.id).ok()?)?;
-    let v = s.value;
-    let setting = match p {
-        Parameter::KickTune => Setting::KickTuneHz(v),
-        Parameter::KickDecay => Setting::KickDecay(catalog::byte(v, 100)?),
-        Parameter::SnareDecay => Setting::SnareDecay(catalog::byte(v, 100)?),
-        Parameter::ClapDecay => Setting::ClapDecay(catalog::byte(v, 100)?),
-    };
-    setting.is_valid().then_some(setting)
+    p.from_native(s.value)
 }
 
 /// The four timbre controls and six voice levels of a catalog instance.
@@ -143,7 +131,11 @@ impl Sound for KitSound {
                 self.levels[usize::from(cc.saturating_sub(DRUM_GAIN_CCS.start))],
             ));
         }
-        Some(value(self.controls.setting(Parameter::from_cc(cc)?)))
+        Some(
+            self.controls
+                .setting(Parameter::from_cc(cc)?)
+                .native_value(),
+        )
     }
     fn save(&self) -> Vec<u8> {
         catalog::save_settings(
@@ -214,4 +206,36 @@ impl Instrument for Rack909 {
         }
         Ok(())
     }
+}
+
+#[test]
+fn linked_and_individual_controllers_match_the_sounding_kit() {
+    INSTRUMENT.validate_descriptors().expect("909 controls");
+    let mut kit = Tr909::new(Samples::X0XPROC1).expect("kit");
+    let linked = INSTRUMENT
+        .descriptors
+        .iter()
+        .filter(|d| d.ccs.contains(&75))
+        .count();
+    assert_eq!(linked, 3);
+    for (voice, descriptor) in Voice::ALL.iter().zip(&INSTRUMENT.descriptors[4..]) {
+        assert_eq!(descriptor.ccs, &[voice.gain_cc()]);
+        assert_eq!(descriptor.label, voice.label());
+    }
+    for d in INSTRUMENT.descriptors {
+        for &cc in d.ccs {
+            for v in 0..=127 {
+                kit.catalog_input(Message::Midi(MidiMessage::Control(cc, v)));
+                let sound = KitSound {
+                    controls: kit.controls(),
+                    levels: kit.gains,
+                };
+                assert_eq!(sound.value(d.id), Some((d.from_midi)(v)));
+            }
+        }
+    }
+    let p = Parameter::KickTune;
+    let fine = p.from_native(49.625).expect("fine tuning");
+    assert_eq!(fine.native_value(), 49.625);
+    assert!(Parameter::SnareDecay.from_native(12.5).is_none());
 }

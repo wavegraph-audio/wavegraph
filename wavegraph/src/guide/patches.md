@@ -71,14 +71,15 @@ can combine hits, such as `36+42` for kick and closed hat. Both kits accept
 35 (kick), 40 (snare), 44 (closed hat), 39 (clap) and 51 (ride).
 
 Set `ch=1` through `ch=16` to receive live MIDI. All nodes assigned to the
-same channel receive its commands. For discovery with `wr`, use an alias of
-up to 32 ASCII letters, digits, and underscores, beginning with a letter.
+same channel receive its commands. For remote edits to a single instrument,
+declare an `instance=` ID. Remote v2 preserves the scoped alias separately
+and supports up to 80 bytes for that alias, including any enclosing patches.
 
 | Instrument | MIDI CCs |
 | --- | --- |
 | `tb303` | 74 cutoff, 71 resonance, 12 envelope depth, 75 decay, 73 attack, 16 accent, 17 overdrive, 18 Muffler (0–42 Off, 43–84 position 1, 85–127 position 2), 104 tuning, 70 waveform, 102 slide |
 | `tr808` | 74 kick tone, 75 kick decay, 71 snare tone, 16 snappy. CCs 20–25 set kick, snare, closed hat, open hat, clap and cowbell gain. |
-| `tr909` | 75 decay. CCs 20–25 set kick, snare, clap, closed hat, open hat and ride gain. |
+| `tr909` | 16 kick tuning, 17 kick decay, 18 snare decay, 19 clap decay, and 75 all three decays. CCs 20–25 set kick, snare, clap, closed hat, open hat, and ride gain. |
 
 The six drum gains act on ringing voices as well as new strikes. A value
 of 0 mutes the voice, 64 is unity, and 127 adds nearly 6 dB.

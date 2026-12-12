@@ -115,5 +115,9 @@ jobs:
           name: wavegraph-fm1
           path: dist
       - run: node wavegraph-fm1/tests/flash-layout.mjs .ci/m-flasher dist/wavegraph-fm1
+      - name: Verify the installed factory clips and edit fingerprint
+        env:
+          WAVEGRAPH_IMAGE: ${{ github.workspace }}/dist/wavegraph-fm1
+        run: cargo test --locked -p wavegraph-fm1 packaged_factory_bank -- --ignored
       - name: Check idle audio and PLAY in the FM-1 emulator
         run: bash wavegraph-fm1/tests/boot-audio.sh dist/wavegraph-fm1.bin
