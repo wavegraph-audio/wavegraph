@@ -227,7 +227,7 @@ impl Sequencer {
         self.finish_edit(edits, saved_song, edits.write(at, note, erase));
     }
 
-    fn finish_edit(&mut self, edits: &Edits, saved_song: &song::Song, written: bool) {
+    pub(super) fn finish_edit(&mut self, edits: &Edits, saved_song: &song::Song, written: bool) {
         self.full = !written;
         if !self.full {
             self.update_edit_status(edits, saved_song);
@@ -484,7 +484,7 @@ impl LaneVoice {
         cut_tails: bool,
     ) -> Result<(), Error> {
         let part = route.track.assignment.part;
-        self.release_notes(route)?;
+        self.release_notes(route, None)?;
         if cut_tails && part.is_kit() {
             route.graph(Message::Drum(DrumMessage::Stop))?;
         } else if cut_tails && part == Part::Sampler {
@@ -496,9 +496,18 @@ impl LaneVoice {
         Ok(())
     }
 
-    fn release_notes(&mut self, route: &mut Route<'_>) -> Result<(), Error> {
+    fn release_notes(
+        &mut self,
+        route: &mut Route<'_>,
+        sustain: Option<&Step>,
+    ) -> Result<(), Error> {
         let part = route.track.assignment.part;
         for held in self.held.iter_mut() {
+            if let Some(next) = sustain
+                && held.is_some_and(|n| next.notes().any(|k| k.number == n.written))
+            {
+                continue;
+            }
             if let Some(n) = held.take() {
                 route.wire(MidiMessage::Off(n.written));
                 route.graph(part.note_off(n.sounding))?;
@@ -690,7 +699,10 @@ impl Playback<Step> for LanePlayback<'_, '_> {
             {
                 self.slide_from = self.voice.held.take(0).map(|n| n.written);
             } else {
-                self.voice.release_notes(self.route)?;
+                // A recorded tie into the same pitch continues its envelope.
+                // Retire only the pitches that left the chord at this boundary.
+                let sustain = (previous.tied() && next.slide() == Some(false)).then_some(next);
+                self.voice.release_notes(self.route, sustain)?;
             }
         }
         Ok(())
@@ -715,6 +727,11 @@ impl Playback<Step> for LanePlayback<'_, '_> {
 
     fn edited(&mut self, at: clip::Position, edit: &Step) -> Result<(), Error> {
         for message in edit::events(edit, at.phase) {
+            if let MidiMessage::On(n) = message
+                && self.voice.held.find(n.number).is_some()
+            {
+                continue;
+            }
             self.voice
                 .dispatch(message, *edit, self.enabled, self.route)?;
         }

@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bring both drum kits forward in the factory mix and ease the master compression.
 - Keep generator previews in slots 15 and 16 separate so a queued pattern
   starts on the next downbeat.
+- Record held notes across sixteenths, slide between overlapping 303 notes,
+  and remove a single pitch from an edited chord with SEL and the key.
 
 ## 0.1.8 (2026-12-08)
 

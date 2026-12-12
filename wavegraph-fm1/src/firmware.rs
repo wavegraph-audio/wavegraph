@@ -369,7 +369,7 @@ mod app {
         sequencer::{
             DrumKits, SeqPage, Sequencer,
             bank::{flash, transfer::Import},
-            edit::{Address, BankAction, EDITS},
+            edit::{Address, BankAction, EDITS, Recorder},
             generate::Roll,
             pattern::Slot,
             save::{Phase, SaveStatus},
@@ -739,6 +739,7 @@ mod app {
                     echo_step_edited: false,
                     pattern_pressed_at: None,
                     drum_taps: None,
+                    recorder: Recorder::default(),
                     roll: None,
                 },
                 input: Input {
@@ -815,6 +816,7 @@ mod app {
         echo_step_edited: bool,
         pattern_pressed_at: Option<u32>,
         drum_taps: Option<[DrumTap; 16]>,
+        recorder: Recorder,
         roll: Option<Roll>,
     }
 
@@ -846,6 +848,7 @@ mod app {
             // This task owns the sequencer. Publishing through its ordinary
             // snapshot keeps remote transport changes across every later scan.
             if let Some(command) = self.shared().remote_transport.lock(TransportInbox::take) {
+                self.recorder = Recorder::default();
                 command.apply(&mut self.seq);
             }
             if self.seq.save != SaveStatus::Saving && scan.pressed(Button::Play) {
@@ -1087,8 +1090,12 @@ mod app {
             }
             // Releases always reach their original owners, including across page changes.
             for key in PianoKey::all().filter(|&key| scan.released(key)) {
+                self.recorder.release(53 + key.index());
                 self.piano
                     .event(channel, assignment, MidiAction::Off(53 + key.index()));
+            }
+            if self.seq.page == Some(SeqPage::Record) || self.recorder.at.is_some() {
+                self.record_position(assignment.part, house_patterns[channel.index()]);
             }
             if self.nav.view == View::BeatFx(crate::fx::BeatEffect::Filter) {
                 Self::filter_keys(
@@ -1759,6 +1766,26 @@ mod app {
             *pattern != previous
         }
 
+        // Sample one sounding address for both held notes and all new strikes
+        // in this sweep, even if the render thread moves on during the scan.
+        #[inline(never)]
+        fn record_position(&mut self, part: Part, house_m7: bool) {
+            let at =
+                if self.seq.page == Some(SeqPage::Record) && self.seq.save != SaveStatus::Saving {
+                    let playing = self.shared().motion.lock(|m| {
+                        m.position
+                            .filter(|_| m.transport.is_some_and(|t| t.same_run(self.seq.transport)))
+                            .map(|p| (p, m.banks[self.seq.channel.index()]))
+                    });
+                    self.seq.edit_address(part, house_m7, playing)
+                } else {
+                    None
+                };
+            if let Some(ok) = self.recorder.advance(&EDITS, at) {
+                self.seq.finish_edit(&EDITS, &self.saved_song, ok);
+            }
+        }
+
         // Only a fresh key edge needs note routing and a possible sixteenth edit.
         // Keep that work outside the SRAM scanner's hot path.
         #[inline(never)]
@@ -1779,16 +1806,10 @@ mod app {
                 && matches!(self.seq.page, Some(SeqPage::Record | SeqPage::Step))
                 && let Some(note) = note
             {
-                let playing = if self.seq.page == Some(SeqPage::Record) {
-                    self.shared().motion.lock(|m| {
-                        m.position
-                            .filter(|_| m.transport == Some(self.seq.transport))
-                            .map(|p| (p, m.banks[channel.index()]))
-                    })
-                } else {
-                    None
-                };
-                if let Some(at) = self.seq.edit_address(assignment.part, house_m7, playing) {
+                if self.seq.page == Some(SeqPage::Record) {
+                    let ok = self.recorder.strike(&EDITS, physical.number, note);
+                    self.seq.finish_edit(&EDITS, &self.saved_song, ok);
+                } else if let Some(at) = self.seq.edit_address(assignment.part, house_m7, None) {
                     self.seq
                         .write_note(&EDITS, at, note, erase, &self.saved_song);
                 }

@@ -401,6 +401,133 @@ mod tests {
     }
 
     #[test]
+    fn recorded_holds_chord_releases_and_303_overlaps_survive_a_cold_mount() {
+        use crate::sequencer::{
+            Assignment, Message, Navigation, PatternPlayer, Sequencer, Track, edit::Recorder,
+        };
+        use wavegraph_303::Message as Bass;
+        use wavegraph_dsp::midi::MidiMessage::{Off, On};
+
+        let pool = Edits::new();
+        let mut rec = Recorder::default();
+        let bass = address(0x0210).expect("303 on strip one");
+        let chord = address(0x1b10).expect("polysynth on strip two");
+        let note = |number| Note {
+            number,
+            velocity: 91,
+        };
+        rec.advance(&pool, Some(bass));
+        assert!(rec.strike(&pool, 53, note(41)));
+        for step in [1, 2] {
+            assert_eq!(
+                rec.advance(&pool, Some(Address { step, ..bass })),
+                Some(true)
+            );
+        }
+        assert!(rec.strike(&pool, 60, note(48)));
+        rec.release(53);
+        rec.release(60);
+        assert_eq!(rec.advance(&pool, Some(Address { step: 3, ..bass })), None);
+        assert!(rec.strike(&pool, 58, note(46)));
+        rec.release(58);
+
+        rec.advance(&pool, Some(chord));
+        for key in [60, 64, 67, 71] {
+            assert!(rec.strike(&pool, key, note(key)));
+        }
+        rec.release(64);
+        assert_eq!(
+            rec.advance(&pool, Some(Address { step: 1, ..chord })),
+            Some(true)
+        );
+        rec.advance(&pool, None);
+        let mut seq = Sequencer::INITIAL;
+        seq.write_note(&pool, chord, note(71), true, &Song::INITIAL);
+        seq.write_note(
+            &pool,
+            Address { step: 1, ..chord },
+            note(71),
+            true,
+            &Song::INITIAL,
+        );
+
+        let saved = Box::leak(Box::new(SavedSteps::new()));
+        commit(&pool, saved, &mut [0; CAPACITY]);
+        let mut player = PatternPlayer::new((3200, 1));
+        player.edits = Box::leak(Box::new(Edits::with_saved(saved)));
+        let mut tracks = Track::rack(Navigation::INITIAL.rack.assignments);
+        tracks[1] = Track::new(Assignment::new(Part::Polysynth));
+        seq.transport.bpm = 150; // 320 frames per sixteenth
+        seq.record();
+        let mut midi = Vec::new();
+        let mut graph = Vec::new();
+        for (start, frames) in [(0, 320), (320, 590), (910, 300)] {
+            player
+                .render(
+                    frames,
+                    seq.transport,
+                    &tracks,
+                    [true, true, false, false],
+                    |c, e| {
+                        if c == Channel::One {
+                            graph.push((start + e.frame, e.message));
+                        }
+                        Ok(())
+                    },
+                    |c, e| {
+                        if matches!(e.message, On(_) | Off(_)) {
+                            midi.push((c, start + e.frame, e.message));
+                        }
+                    },
+                )
+                .expect("host event sinks");
+        }
+        let lane = |channel, end| {
+            midi.iter()
+                .filter_map(|&(c, frame, msg)| {
+                    (c == channel && frame < end).then_some((frame, msg))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lane(Channel::One, 1210),
+            [
+                (0, On(note(41))),
+                (640, On(note(48))),
+                (640, Off(41)),
+                (880, Off(48)),
+                (960, On(note(46))),
+                (1200, Off(46)),
+            ]
+        );
+        assert_eq!(
+            lane(Channel::Two, 640),
+            [
+                (0, On(note(60))),
+                (0, On(note(64))),
+                (0, On(note(67))),
+                (320, Off(64)),
+                (560, Off(60)),
+                (560, Off(67)),
+            ]
+        );
+        assert!(graph.iter().any(|&(f, m)| f == 640
+            && matches!(
+                m,
+                Message::Bass(Bass::NoteOn {
+                    note: 48,
+                    slide: true,
+                    ..
+                })
+            )));
+        assert!(
+            !graph
+                .iter()
+                .any(|&(_, m)| m == Message::Bass(Bass::NoteOff(41)))
+        );
+    }
+
+    #[test]
     fn restoring_a_saved_snare_replays_the_exact_source_midi() {
         use crate::sequencer::{Lane, Navigation, PatternSource, Route, Track};
         use wavegraph_dsp::midi::MidiMessage;
