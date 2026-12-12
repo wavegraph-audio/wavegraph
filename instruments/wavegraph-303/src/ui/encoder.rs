@@ -8,10 +8,11 @@
 //!
 //! # From a detent to a native voice setting
 //!
-//! [`Knob::turn`] adds a signed number of encoder clicks and stops at the
-//! ends. [`Knob::message`] then converts the resulting integer position.
+//! [`Knob::turn`] moves one position per click for fine edits. For live
+//! sweeps, [`Knob::turn_direct`] takes larger steps on the same scale.
+//! [`Knob::message`] converts the resulting position to native units.
 //!
-//! | Knob | Physical scale |
+//! | Knob | Fine scale |
 //! | --- | --- |
 //! | Cutoff | 43 frequencies from 63 to 8000 Hz, roughly one sixth of an octave per click. See [`super::cutoff::ENCODER_HZ`]. |
 //! | Resonance and Accent | 0 to 100%, one percentage point per click. |
@@ -217,11 +218,35 @@ impl Knob {
         }
     }
 
-    /// Apply a batch of physical encoder detents to the retained position.
+    /// Move one position per click for fine edits.
     #[must_use]
     pub fn turn(self, current: u8, delta: i8) -> u8 {
         let (min, max) = self.limits();
         current.saturating_add_signed(delta).clamp(min, max)
+    }
+
+    /// Sweep the four directly bound dials in 20 to 24 clicks. Start at the
+    /// retained setting so reversing a turn preserves fine edits until a stop.
+    /// Other dials keep their fine steps.
+    #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_truncation,
+        reason = "A u8 plus ten times an i8 fits i16. Both stops fit u8."
+    )]
+    pub fn turn_direct(self, current: u8, delta: i8) -> u8 {
+        let step = match self {
+            Self::Cutoff => 2,    // About a third of an octave.
+            Self::Resonance => 5, // Percentage points.
+            Self::EnvMod => 3,    // Semitones.
+            Self::Decay => 10,    // 100 ms.
+            _ => 1,
+        };
+        // A batched turn can span all 195 decay steps, more than an i8.
+        let position = i16::from(current) + i16::from(delta) * step;
+        let (min, max) = self.limits();
+        position.clamp(i16::from(min), i16::from(max)) as u8
     }
 
     /// Native DSP setting for a physical encoder position.
@@ -299,6 +324,13 @@ impl Knob {
     pub fn indication(self, detent: u8, automation: Option<u8>) -> Indication {
         let (min, max) = self.limits();
         let range = max - min;
+        let pointer = |value| {
+            if Self::direct().contains(&self) {
+                sweep_pointer(value, range)
+            } else {
+                dial_pointer(value, range)
+            }
+        };
 
         // Cutoff's MIDI and encoder anchors use different frequencies. Put
         // its automation marker on the encoder scale by looking up Hz first.
@@ -308,12 +340,12 @@ impl Knob {
             } else {
                 ((u16::from(midi) * u16::from(range) + 63) / 127) as u8
             };
-            let tip = dial_pointer(value, range);
+            let tip = pointer(value);
             Point::new(tip.x * 13 / 7 - 1, tip.y * 11 / 7)
         });
 
         Indication {
-            pointer: dial_pointer(detent.saturating_sub(min), range),
+            pointer: pointer(detent.saturating_sub(min)),
             marker,
         }
     }
@@ -338,4 +370,45 @@ impl Knob {
             Self::Overdrive => b"OVERDRIVE",
         }
     }
+}
+
+// The longest direct sweep takes 24 clicks. Give each one a distinct tip on
+// the seven-pixel radius, from 225 degrees through noon to -45 degrees.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "All dial ranges are nonzero and 255 * 24 + 127 fits u16."
+)]
+fn sweep_pointer(value: u8, range: u8) -> Point {
+    const TIPS: [(i8, i8); 25] = [
+        (-5, 5),
+        (-6, 4),
+        (-6, 3),
+        (-7, 1),
+        (-7, 0),
+        (-7, -1),
+        (-6, -3),
+        (-6, -4),
+        (-5, -5),
+        (-4, -6),
+        (-3, -6),
+        (-1, -7),
+        (0, -7),
+        (1, -7),
+        (3, -6),
+        (4, -6),
+        (5, -5),
+        (6, -4),
+        (6, -3),
+        (7, -1),
+        (7, 0),
+        (7, 1),
+        (6, 3),
+        (6, 4),
+        (5, 5),
+    ];
+    let value = u16::from(value.min(range));
+    let range = u16::from(range);
+    let index = (value * 24 + range / 2) / range;
+    let (x, y) = TIPS[usize::from(index)];
+    Point::new(i32::from(x), i32::from(y))
 }

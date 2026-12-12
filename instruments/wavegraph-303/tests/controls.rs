@@ -10,6 +10,35 @@ use wavegraph_303::{
 };
 
 #[test]
+fn direct_sweeps_move_the_pointer_and_preserve_fine_edits_between_stops() {
+    for (&knob, clicks) in encoder::Knob::direct().iter().zip([21, 20, 24, 20]) {
+        let (lo, hi) = knob.limits();
+        let tip = |value| knob.indication(value, None).pointer;
+        for (start, end, direction) in [(lo, hi, 1), (hi, lo, -1)] {
+            let mut value = start;
+            for click in 1..=clicks {
+                let next = knob.turn_direct(value, direction);
+                assert_ne!(tip(value), tip(next), "{knob:?} at {value}");
+                assert_eq!(next, knob.turn_direct(start, click * direction));
+                value = next;
+            }
+            assert_eq!(value, end);
+            assert_eq!(knob.turn_direct(end, direction), end);
+        }
+        assert_eq!(knob.turn_direct(lo, i8::MAX), hi);
+        assert_eq!(knob.turn_direct(hi, i8::MIN), lo);
+        for value in lo..=hi {
+            assert_eq!(knob.turn_direct(value, 0), value);
+            let next = knob.turn_direct(value, 1);
+            if next < hi {
+                assert_eq!(knob.turn_direct(next, -1), value);
+                assert_ne!(tip(value), tip(next), "{knob:?} at {value}");
+            }
+        }
+    }
+}
+
+#[test]
 fn fine_motion_preserves_the_native_value_and_the_captured_instance() -> Result<(), &'static str> {
     use wavegraph_303::ui::cutoff::Gesture::{Begin, Cancel};
     let (mut drag, begin) = Drag::begin("tb303.2", 707.25, 30.0).expect("valid capture");

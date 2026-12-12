@@ -157,7 +157,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | EDIT on the sampler | Open or close the sample region and keyboard tracking controls. |
 | ENV | Open or close the focused instrument’s envelope or drum shaping page. ENV stays lit while the page is open. |
 | Knobs 1–4 in monosynth, polysynth, FM, organ, Super Saw, wavetable or sampler ENV | Adjust attack, decay, sustain and release. Turn SELECT or press SEL to choose the envelope on FM (carrier, modulator, pitch), monosynth, polysynth, Super Saw or sampler (amp, filter), or wavetable (amp, position). |
-| Knobs 1–4 on the 303 | Adjust Cutoff, Resonance, Env Mod and Decay, including while ALGORITHM edits another knob. |
+| Knobs 1–4 on the 303 | Sweep Cutoff, Resonance, Env Mod, and Decay on the scope. Use ENV for smaller steps, or select a dial with SELECT and fine-tune it with ALGORITHM. |
 | HOME while editing a 303 control | Clear the selection and turn off the HOME lamp. ALGORITHM browses sound presets again. |
 | MASTER | Set the volume of the stereo mix (independent of the mixer faders). |
 | Tap GLO | Open or close the four-channel mixer. From either FX bank, it opens the master FX rack. |
@@ -307,6 +307,11 @@ through Cutoff, Resonance, Env Mod, Decay and Accent. The four numbered
 encoders map left to right to the dials above the graphite label rail.
 Attack, Overdrive and the three-position Muffler sit on the brighter silver
 panel below, alongside **Bass Line**. The live scope uses the lower 240 × 144 pixels.
+
+On the scope, three clicks of knob 1 sweep the filter by about an octave.
+Each click of knob 2 changes resonance by five percentage points, knob 3
+changes Env Mod by three semitones, and knob 4 changes Decay by 100 ms.
+The numbered knobs keep these assignments while ALGORITHM edits another dial.
 
 From idle, turn SELECT clockwise to reach Attack, Overdrive, Muffler, the **SAW/SQR**
 slide switch and then the six original dials. One click counterclockwise

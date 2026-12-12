@@ -252,17 +252,22 @@ impl Controls {
     #[cfg(test)]
     pub(super) fn turn_knobs(&mut self, detents: [i8; 4]) {
         for (&knob, delta) in Knob::direct().iter().zip(detents) {
-            self.turn(knob, delta);
+            self.turn_with(knob, delta, Knob::turn_direct);
         }
     }
 
     pub(super) fn turn(&mut self, knob: Knob, detents: i8) {
+        self.turn_with(knob, detents, Knob::turn);
+    }
+
+    #[inline(never)]
+    pub(super) fn turn_with(&mut self, knob: Knob, detents: i8, turn: fn(Knob, u8, i8) -> u8) {
         if detents == 0 {
             return;
         }
         self.midi[knob as usize] = None;
         let value = &mut self.values[knob as usize];
-        *value = knob.turn(*value, detents);
+        *value = turn(knob, *value, detents);
         self.last = knob;
     }
 
@@ -402,13 +407,13 @@ mod tests {
         );
         let detent = controls.detent(Knob::Cutoff);
         controls.turn_knobs([1, 0, 0, 0]);
-        let change = cutoff::Change::from_encoder(detent.saturating_add(1));
+        let change = cutoff::Change::from_encoder(detent.saturating_add(2));
         assert_eq!(controls.restore(cc, voice), Some(change.message()));
         assert_eq!(controls.program(voice).cutoff_hz, change.hz);
     }
 
     #[test]
-    fn the_second_encoder_edits_whole_percent_resonance_after_exact_cc71_readback() {
+    fn the_second_encoder_moves_five_points_after_exact_cc71_readback() {
         let mut controls = Controls::INITIAL;
         let mut voice = Voice::INITIAL;
         let cc = Parameter::Resonance.cc();
@@ -420,11 +425,11 @@ mod tests {
         );
         let before = controls.program(voice);
         controls.turn_knobs([0, 1, 0, 0]);
-        assert_eq!(controls.restore(cc, voice), Some(Message::Resonance(0.51)));
+        assert_eq!(controls.restore(cc, voice), Some(Message::Resonance(0.55)));
         assert_eq!(
             controls.program(voice),
             Program {
-                resonance: 0.51,
+                resonance: 0.55,
                 ..before
             }
         );
@@ -447,11 +452,11 @@ mod tests {
         assert_eq!(controls.detent(Knob::EnvMod), 36);
         assert_eq!(controls.detent(Knob::Decay), 103);
         controls.turn_knobs([0, 0, 1, 0]);
-        assert_eq!(controls.program(voice).env_octaves, 37.0 / 12.0);
+        assert_eq!(controls.program(voice).env_octaves, 39.0 / 12.0);
         assert_eq!(controls.restore(decay.cc(), voice), Some(decay.message(64)));
         controls.turn_knobs([0, 0, 0, -1]);
-        assert_eq!(controls.program(voice).decay_seconds, 1.02);
-        assert_eq!(controls.readout(Knob::EnvMod).1, 37);
-        assert_eq!(controls.readout(Knob::Decay).1, 1020);
+        assert_eq!(controls.program(voice).decay_seconds, 0.93);
+        assert_eq!(controls.readout(Knob::EnvMod).1, 39);
+        assert_eq!(controls.readout(Knob::Decay).1, 930);
     }
 }
