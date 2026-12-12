@@ -12,7 +12,7 @@ pub(crate) type ControlProbe = Rc<RefCell<InstrumentBuffer>>;
 /// before playback, including multiple clip events at the same tick.
 pub(crate) struct InstrumentBuffer {
     pub(crate) events: Vec<Event<Input>>,
-    pub(crate) snapshot: Option<Snapshot>,
+    pub(crate) snapshot: Snapshot,
 }
 
 pub(crate) struct Voice {
@@ -26,7 +26,6 @@ impl Voice {
         options: &[(String, String)],
         rate: u32,
         sound: Option<&[u8]>,
-        observed: bool,
     ) -> Result<Self, String> {
         let mut inner = definition.instantiate(rate, options)?;
         let Some((Port::Message, inputs)) = inner.inlets().split_first() else {
@@ -42,11 +41,10 @@ impl Voice {
         if let Some(bytes) = sound {
             inner.restore(bytes)?;
         }
-        let snapshot = observed.then(|| {
-            let mut s = Snapshot::default();
-            inner.capture(&mut s);
-            s
-        });
+        // Prime the reusable state before the first render. A player without
+        // an editor can still be inspected by a remote client at any point.
+        let mut snapshot = Snapshot::default();
+        inner.capture(&mut snapshot);
         Ok(Self {
             inner,
             buffer: Rc::new(RefCell::new(InstrumentBuffer {
@@ -93,9 +91,7 @@ impl Process<Message, I24> for Voice {
             events: &buffer.events,
             emit: &mut Err,
         });
-        if let Some(s) = &mut buffer.snapshot {
-            self.inner.capture(s);
-        }
+        self.inner.capture(&mut buffer.snapshot);
     }
 }
 #[cfg(test)]
@@ -114,15 +110,13 @@ mod tests {
                 &node.options,
                 rate,
                 None,
-                true,
             )
         }
         fn value(&self, id: u16) -> f32 {
             self.buffer
                 .borrow()
                 .snapshot
-                .as_ref()
-                .and_then(|state| state.value(id))
+                .value(id)
                 .expect("observed instrument control")
         }
         fn apply(&mut self, message: Message) {

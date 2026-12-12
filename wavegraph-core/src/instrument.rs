@@ -17,9 +17,23 @@ impl<K: Copy> InstrumentId<K> {
     #[must_use]
     pub const fn new(kind: K, number: u32) -> Option<Self> {
         match NonZeroU32::new(number) {
-            Some(number) => Some(Self { kind, number }),
+            Some(number) => Some(Self::from_number(kind, number)),
             None => None,
         }
+    }
+}
+
+impl<K> InstrumentId<K> {
+    /// Pair a kind, including an owned name, with a validated serial.
+    #[must_use]
+    pub const fn from_number(kind: K, number: NonZeroU32) -> Self {
+        Self { kind, number }
+    }
+
+    /// Change the representation of the kind without reallocating the serial.
+    #[must_use]
+    pub fn map_kind<T>(self, f: impl FnOnce(K) -> T) -> InstrumentId<T> {
+        InstrumentId::from_number(f(self.kind), self.number)
     }
 
     /// Number allocated when this instrument was created.

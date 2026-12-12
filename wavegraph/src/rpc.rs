@@ -1,5 +1,6 @@
 //! Serve the same MIDI and graph-discovery messages as the FM-1 over a byte stream.
 
+mod discovery;
 #[cfg(feature = "media-player")]
 mod media;
 #[cfg(unix)]
@@ -15,8 +16,9 @@ use tokio::{
     task::JoinSet,
 };
 use wavegraph_remote::{
-    Graph, MidiCommand, PortKind,
+    Graph, MidiCommand, Port, PortKind,
     protocol::{self, ErrorCode, MAX_FRAME, MAX_PAYLOAD, Message, NodeRef, SnapshotMeta},
+    v2,
 };
 
 /// A remote control endpoint for a running engine. Clones share the same graph and MIDI queue.
@@ -46,7 +48,7 @@ impl Rpc {
     pub(crate) fn new(control: Control) -> io::Result<Self> {
         control.graph().connections()?;
         // Report unsupported frame sizes and aliases before accepting clients.
-        snapshot(control.graph(), 0, 0, &mut Vec::new())?;
+        discovery::validate(control.graph())?;
         Ok(Self {
             control,
             shutdown: false,
@@ -180,6 +182,14 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
             control.request_shutdown();
             return Ok(());
         } else if protocol::is_remote(bytes) {
+            let request = protocol::request_id(bytes).map_err(io::Error::other)?;
+            response.clear();
+            if v2::is_v2(bytes) {
+                discovery::response(control, bytes, request, &mut response)?;
+                stream.write_all(&response).await?;
+                stream.flush().await?;
+                continue;
+            }
             #[cfg(feature = "media-player")]
             if wavegraph_remote::media::is_media(bytes) {
                 let mut reply = [0; MAX_FRAME];
@@ -191,8 +201,6 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
                 stream.flush().await?;
                 continue;
             }
-            let request = protocol::request_id(bytes).map_err(io::Error::other)?;
-            response.clear();
             let mode = protocol::snapshot_request(bytes).map(|(_, mode)| mode);
             match mode {
                 Some(protocol::GraphRequest::Aliases)
@@ -210,14 +218,18 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
                     )?;
                 }
                 Some(protocol::GraphRequest::Aliases | protocol::GraphRequest::Instances) => {
-                    let first_frame = *control.accepted.borrow();
-                    tracing::info!(
-                        request,
-                        ready = first_frame.is_some(),
-                        "received graph query"
-                    );
-                    if let Some(first_frame) = first_frame {
-                        snapshot(control.graph(), first_frame, request, &mut response)?;
+                    let ready = control.accepted.borrow().frame.is_some();
+                    tracing::info!(request, ready, "received graph query");
+                    if ready {
+                        if legacy_snapshot(control.graph(), request, &mut response).is_err() {
+                            // V1 cannot represent scoped aliases or a 256-node graph.
+                            response.clear();
+                            append(
+                                &mut response,
+                                request,
+                                Message::Error(ErrorCode::Unsupported),
+                            )?;
+                        }
                     } else {
                         append(&mut response, request, Message::Error(ErrorCode::NotReady))?;
                     }
@@ -242,19 +254,14 @@ fn append(response: &mut Vec<u8>, request: u32, message: Message<'_>) -> io::Res
     Ok(())
 }
 
-fn snapshot(
-    graph: &Graph,
-    first_frame: u64,
-    request: u32,
-    response: &mut Vec<u8>,
-) -> io::Result<()> {
+fn legacy_snapshot(graph: &Graph, request: u32, response: &mut Vec<u8>) -> io::Result<()> {
     if !(1..=4096).contains(&graph.program.len()) || graph.outputs.len() > 16 {
         return Err(invalid("graph exceeds remote v1 bytecode or output limits"));
     }
     let meta = SnapshotMeta {
         session: graph.session,
         revision: graph.revision,
-        first_frame,
+        first_frame: graph.first_frame,
         nodes: u8::try_from(graph.nodes.len())
             .map_err(|_| invalid("graph exceeds 255 remote nodes"))?,
         code_len: u16::try_from(graph.program.len()).map_err(io::Error::other)?,
@@ -267,22 +274,26 @@ fn snapshot(
             outputs: &graph.outputs,
         },
     )?;
-    let ports = |kinds: &[PortKind]| {
+    let ports = |kinds: &[Port]| {
         kinds
             .iter()
-            .map(|kind| u8::from(*kind == PortKind::Message))
+            .map(|port| u8::from(port.kind == PortKind::Message))
             .collect::<Vec<_>>()
     };
     for node in &graph.nodes {
-        append(response, request, Message::Node(NodeRef {
-            id: node.id,
-            generation: node.generation,
-            alias: &node.alias,
-            kind: &node.kind,
-            midi_channel: node.midi_channel.map(|channel| channel.index()),
-            inlets: &ports(&node.inlets),
-            outlets: &ports(&node.outlets),
-        })).map_err(|e| invalid(format!("cannot publish node '{}': {e} (aliases allow up to 32 ASCII letters, digits, and underscores, starting with a letter)", node.alias)))?;
+        append(
+            response,
+            request,
+            Message::Node(NodeRef {
+                id: node.id,
+                generation: node.generation,
+                alias: &node.alias,
+                kind: &node.kind,
+                midi_channel: node.midi_channel.map(|channel| channel.index()),
+                inlets: &ports(&node.inlets),
+                outlets: &ports(&node.outlets),
+            }),
+        )?;
     }
     let mut offset = 0u16;
     for bytes in graph.program.chunks(MAX_PAYLOAD - 2) {
@@ -299,6 +310,7 @@ fn invalid(detail: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::Applied;
     use alloc::sync::Arc;
     use core::time::Duration;
     use tokio::sync::{mpsc, watch};
@@ -308,15 +320,18 @@ mod tests {
         Graph {
             session: 9,
             revision: 1,
-            first_frame: 0,
+            first_frame: 128,
             nodes: vec![Node {
                 id: 0,
                 generation: 1,
+                instance: None,
+                track: None,
+                definition: None,
                 alias: "bass".into(),
                 kind: "source".into(),
                 midi_channel: Some(Channel::new(2).expect("channel 2")),
-                inlets: vec![PortKind::Message],
-                outlets: vec![PortKind::Signal],
+                inlets: vec![PortKind::Message.into()],
+                outlets: vec![PortKind::Signal.into()],
             }],
             program: vec![wavegraph_core::bytecode::VERSION, 1, 0, 0, 1],
             outputs: vec![0, 0],
@@ -325,9 +340,10 @@ mod tests {
 
     fn endpoint() -> io::Result<(Rpc, mpsc::Receiver<Command>)> {
         let (commands, received) = mpsc::channel(2);
-        let (_, accepted) = watch::channel(None);
+        let (_, accepted) = watch::channel(Applied::default());
         let control = Control {
             graph: Arc::new(graph()),
+            catalog: crate::BUILTINS,
             commands,
             accepted,
             shutdown: Arc::default(),
@@ -342,11 +358,15 @@ mod tests {
         graph.nodes[0].alias = "tb303_1".into();
         let mut expected = Vec::new();
         append(&mut expected, 1, Message::Error(ErrorCode::Unsupported))?;
-        snapshot(&graph, 128, 2, &mut expected)?;
+        legacy_snapshot(&graph, 2, &mut expected)?;
         let (commands, _received) = mpsc::channel(2);
-        let (_, accepted) = watch::channel(Some(128));
+        let (_, accepted) = watch::channel(Applied {
+            frame: Some(128),
+            ..Applied::default()
+        });
         let rpc = Control {
             graph: Arc::new(graph),
+            catalog: crate::BUILTINS,
             commands,
             accepted,
             shutdown: Arc::default(),
@@ -383,9 +403,10 @@ mod tests {
         let graph = graph();
         let (client, server) = std::os::unix::net::UnixStream::pair()?;
         let (commands, mut received) = mpsc::channel(2);
-        let (first_frame, accepted) = watch::channel(None);
+        let (first_frame, accepted) = watch::channel(Applied::default());
         let rpc = Control {
             graph: Arc::new(graph.clone()),
+            catalog: crate::BUILTINS,
             commands,
             accepted,
             shutdown: Arc::default(),
@@ -404,14 +425,8 @@ mod tests {
                 client.graph(timeout).expect_err("unsubmitted audio").kind(),
                 io::ErrorKind::WouldBlock
             );
-            first_frame.send_replace(Some(128));
-            assert_eq!(
-                client.graph(timeout)?,
-                Graph {
-                    first_frame: 128,
-                    ..graph
-                }
-            );
+            first_frame.send_modify(|state| state.frame = Some(128));
+            assert_eq!(client.graph(timeout)?, graph);
             client.send(note)
         })
         .await

@@ -24,7 +24,7 @@ use wavegraph_dsp::{
     bytecode::{Op, Patch, Program},
     dsp::Software,
 };
-use wavegraph_remote::{Channel, Graph, MidiCommand, Node, PortKind};
+use wavegraph_remote::{Channel, Graph, MidiCommand, Node, Port as RemotePort, PortKind};
 use wavegraph_sample::I24;
 
 /// Graph sample rate in Hz, fixed at 44,100 to match the native TR-909 cymbal bank.
@@ -137,6 +137,16 @@ pub(crate) fn with_renderer_observed<R>(
     let mut effect_settings = Vec::new();
     for (mut node, storage) in compiled.nodes.into_iter().zip(&mut storage) {
         let at_node = |msg: String| invalid(format!("line {} ({}): {msg}", node.line, node.alias));
+        let instance = node
+            .instance()
+            .map(|text| {
+                crate::InstrumentId::parse(text)
+                    .filter(|id| id.kind == node.kind)
+                    .map(|id| id.map_kind(str::to_owned))
+                    .ok_or_else(|| at_node(format!("invalid instance ID '{text}'")))
+            })
+            .transpose()?;
+        node.options.retain(|(key, _)| key != "instance");
         let channel = if let Some(index) = node.options.iter().position(|(key, _)| key == "ch") {
             let (_, text) = node.options.remove(index);
             let number = text
@@ -153,6 +163,15 @@ pub(crate) fn with_renderer_observed<R>(
             None
         };
         let id = u8::try_from(nodes.len()).map_err(invalid)?;
+        let spec = crate::nodes::spec(catalog, &node.kind)
+            .ok_or_else(|| at_node(format!("unknown node type '{}'", node.kind)))?;
+        let definition = catalog
+            .definitions()
+            .iter()
+            .position(|entry| entry.kind == node.kind)
+            .map(u16::try_from)
+            .transpose()
+            .map_err(invalid)?;
         #[cfg(feature = "media-player")]
         let mut media = None;
         let (object, sequence): (Box<Object<'_>>, _) = match catalog.find(&node.kind) {
@@ -173,7 +192,6 @@ pub(crate) fn with_renderer_observed<R>(
                     &node.options,
                     RATE,
                     sounds[usize::from(id)].as_deref(),
-                    observed,
                 )
                 .map_err(at_node)?;
                 controls.push((id, voice.buffer.clone()));
@@ -192,11 +210,17 @@ pub(crate) fn with_renderer_observed<R>(
         nodes.push(Node {
             id,
             generation: 1,
+            instance,
+            definition,
+            track: bindings
+                .iter()
+                .find(|b| b.voice == id)
+                .and_then(|b| core::num::NonZeroU32::new(b.id.number())),
             alias: node.alias,
             kind: node.kind,
             midi_channel: channel,
-            inlets: port_kinds(object.inlets()),
-            outlets: port_kinds(object.outlets()),
+            inlets: named_ports(object.inlets(), spec.inputs)?,
+            outlets: named_ports(object.outlets(), spec.outputs)?,
         });
         objects.push(object);
         tracks.push(Track {
@@ -292,14 +316,25 @@ fn legacy_clip_strips(graph: &Graph) -> io::Result<Vec<(usize, usize)>> {
     Ok(routes)
 }
 
-fn port_kinds(ports: &[Port]) -> Vec<PortKind> {
-    ports
+/// WGL names only signal ports. Preserve the native indices for message ports
+/// in the layout without consuming a signal name for them.
+fn named_ports(ports: &[Port], names: &[&str]) -> io::Result<Vec<RemotePort>> {
+    if ports.iter().filter(|&&p| p == Port::Signal).count() != names.len() {
+        return Err(invalid(
+            "processor signal ports differ from its WGL declaration",
+        ));
+    }
+    let mut names = names.iter();
+    Ok(ports
         .iter()
         .map(|port| match port {
-            Port::Message => PortKind::Message,
-            Port::Signal => PortKind::Signal,
+            Port::Message => PortKind::Message.into(),
+            Port::Signal => RemotePort {
+                kind: PortKind::Signal,
+                name: names.next().map(|name| (*name).to_owned()),
+            },
         })
-        .collect()
+        .collect())
 }
 
 fn invalid(message: impl core::fmt::Display) -> io::Error {
@@ -603,7 +638,7 @@ impl Renderer<'_, '_> {
     ) -> impl Iterator<Item = (u8, wavegraph_instrument::Snapshot)> + '_ {
         self.controls
             .iter()
-            .filter_map(|(node, probe)| Some((*node, probe.borrow().snapshot.as_ref()?.clone())))
+            .map(|(node, probe)| (*node, probe.borrow().snapshot.clone()))
     }
 
     pub(crate) fn observation_buffer(&self, plan: &Plan) -> Frame {
@@ -619,11 +654,13 @@ impl Renderer<'_, '_> {
         for probe in &self.reductions {
             probe.capture(&mut frame.measurements.reductions);
         }
+        self.capture_controls(frame);
+    }
+
+    pub(crate) fn capture_controls(&self, frame: &mut Frame) {
         for ((id, out), (node, probe)) in frame.controls.iter_mut().zip(&self.controls) {
             debug_assert_eq!(id, node);
-            if let Some(s) = &probe.borrow().snapshot {
-                out.clone_from(s);
-            }
+            out.clone_from(&probe.borrow().snapshot);
         }
     }
 
@@ -1000,11 +1037,8 @@ impl Renderer<'_, '_> {
                             }
                         } else {
                             for (node, probe) in &self.controls {
-                                if let Some(bass) = probe
-                                    .borrow()
-                                    .snapshot
-                                    .as_ref()
-                                    .and_then(|s| s.get::<wavegraph_303::Performance>())
+                                if let Some(bass) =
+                                    probe.borrow().snapshot.get::<wavegraph_303::Performance>()
                                 {
                                     events.initial(*node, bass.base());
                                 }
@@ -2296,7 +2330,8 @@ output right other.out";
                     .connections()
                     .unwrap()
                     .iter()
-                    .any(|cord| cord.source == "drums909.out1" && cord.destination == "strip1.in2")
+                    .any(|cord| cord.source.to_string() == "tr909.1.kick"
+                        && cord.destination.to_string() == "strip1.key")
             );
             let level = |controller, value| MidiCommand::ControlChange {
                 channel: mixer,

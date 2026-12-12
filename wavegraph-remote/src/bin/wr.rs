@@ -4,12 +4,15 @@
 #[path = "wr/commands.rs"]
 mod commands;
 
+#[path = "wr/controls.rs"]
+mod controls;
+
 #[cfg(test)]
 #[path = "wr/tests.rs"]
 mod tests;
 
 use clap::{CommandFactory, Parser};
-use commands::{Args, Command};
+use commands::{Args, Command, Controller, Event, Parameter};
 use core::time::Duration;
 use miniline::{Config, DefaultEditor, error::ReadlineError};
 use std::{
@@ -17,7 +20,7 @@ use std::{
     process::ExitCode,
     thread,
 };
-use wavegraph_remote::{Channel, Client, Graph, MidiCommand, PortKind, Transport};
+use wavegraph_remote::{Channel, Client, Graph, MidiCommand, Node, PortKind, Transport};
 
 fn main() -> ExitCode {
     let args = Args::parse();
@@ -68,6 +71,7 @@ fn run(args: Args) -> io::Result<()> {
 fn run_session(args: Args, transport: impl Transport, output: &mut impl Write) -> io::Result<()> {
     let mut session = Session {
         client: Client::new(transport),
+        v1: args.v1,
         channel: Channel::new(args.channel)?,
         timeout: Duration::from_secs(args.timeout),
         held: Vec::new(),
@@ -90,6 +94,7 @@ fn run_session(args: Args, transport: impl Transport, output: &mut impl Write) -
 
 struct Session<T: Transport> {
     client: Client<T>,
+    v1: bool,
     channel: Channel,
     timeout: Duration,
     // Track the actual channel for every successful note-on, so changing the
@@ -98,6 +103,14 @@ struct Session<T: Transport> {
 }
 
 impl<T: Transport> Session<T> {
+    fn graph(&mut self) -> io::Result<Graph> {
+        if self.v1 {
+            self.client.graph_v1(self.timeout)
+        } else {
+            self.client.graph(self.timeout)
+        }
+    }
+
     fn repl(&mut self, output: &mut impl Write) -> io::Result<()> {
         let stdin = io::stdin();
         if !stdin.is_terminal() || !io::stdout().is_terminal() {
@@ -149,12 +162,28 @@ impl<T: Transport> Session<T> {
 
     // A true result means that the user requested a graceful exit.
     fn execute(&mut self, command: Command, output: &mut impl Write) -> io::Result<bool> {
+        if self.v1
+            && matches!(
+                command,
+                Command::Hello
+                    | Command::Controls { .. }
+                    | Command::Explain { .. }
+                    | Command::Get(_)
+                    | Command::Set { .. }
+                    | Command::Watch { .. }
+            )
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this command requires remote v2. Omit --v1 to use it.",
+            ));
+        }
         match command {
             Command::Repl => {
                 writeln!(output, "Already in an interactive session.")?;
             }
             Command::Graph => {
-                let graph = self.client.graph(self.timeout)?;
+                let graph = self.graph()?;
                 writeln!(
                     output,
                     "Session {}  revision {}  frame {}",
@@ -167,12 +196,7 @@ impl<T: Transport> Session<T> {
                     writeln!(output, "  (none)")?;
                 }
                 for connection in connections {
-                    writeln!(
-                        output,
-                        "  {} -> {}",
-                        label(&connection.source),
-                        label(&connection.destination),
-                    )?;
+                    writeln!(output, "  {}", label(&connection.to_string()))?;
                 }
                 write!(output, "Outputs:")?;
                 for bus in graph.outputs {
@@ -180,8 +204,34 @@ impl<T: Transport> Session<T> {
                 }
                 writeln!(output)?;
             }
-            Command::Nodes => nodes(&self.client.graph(self.timeout)?, output)?,
-            Command::Inspect { alias } => self.inspect(&alias, output)?,
+            Command::Nodes => nodes(&self.graph()?, output)?,
+            Command::Hello => self.hello(output)?,
+            Command::Inspect { target } => self.inspect(&target, output)?,
+            Command::Controls { target } => self.controls(&target, output)?,
+            Command::Explain {
+                target,
+                event: Event::Cc(cc),
+            } => self.explain(&target, cc, output)?,
+            Command::Get(parameter) => self.get(parameter, output)?,
+            Command::Set {
+                instance,
+                key,
+                value,
+            } => self.set(
+                Parameter {
+                    target: instance,
+                    key,
+                },
+                &value,
+                output,
+            )?,
+            Command::Watch {
+                parameter,
+                count,
+                interval_ms,
+            } => {
+                self.watch(parameter, count, Duration::from_millis(interval_ms), output)?;
+            }
             Command::Select { target } => self.select(&target, output)?,
             Command::Channel { number } => {
                 if let Some(number) = number {
@@ -231,7 +281,7 @@ impl<T: Transport> Session<T> {
                 }
             }
             Command::PlayMedia { alias, id } => {
-                let graph = self.client.graph(self.timeout)?;
+                let graph = self.graph()?;
                 let node = graph.node(&alias).ok_or(io::ErrorKind::NotFound)?;
                 self.client.play_media(id, node.id, self.timeout)?;
             }
@@ -259,7 +309,7 @@ impl<T: Transport> Session<T> {
             }
             Command::On { number, velocity } => self.note_on(number, velocity)?,
             Command::Off { number } => self.note_off(number)?,
-            Command::Cc { controller, value } => {
+            Command::Cc(Controller { controller, value }) => {
                 self.client.send(MidiCommand::ControlChange {
                     channel: self.channel,
                     controller,
@@ -291,16 +341,8 @@ impl<T: Transport> Session<T> {
             self.channel = Channel::new(number)?;
             return writeln!(output, "Selected channel {}.", self.channel.number());
         }
-        let graph = self.client.graph(self.timeout)?;
-        let node = graph.node(target).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!(
-                    "unknown instance {}; use nodes to list aliases",
-                    label(target)
-                ),
-            )
-        })?;
+        let graph = self.graph()?;
+        let node = resolve(&graph, target)?;
         let channel = node.midi_channel.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -316,17 +358,9 @@ impl<T: Transport> Session<T> {
         )
     }
 
-    fn inspect(&mut self, alias: &str, output: &mut impl Write) -> io::Result<()> {
-        let graph = self.client.graph(self.timeout)?;
-        let node = graph.node(alias).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!(
-                    "unknown instance {}; use nodes to list aliases",
-                    label(alias)
-                ),
-            )
-        })?;
+    fn inspect(&mut self, target: &str, output: &mut impl Write) -> io::Result<()> {
+        let graph = self.graph()?;
+        let node = resolve(&graph, target)?;
         writeln!(
             output,
             "{}: {} (node {}, generation {})",
@@ -335,15 +369,35 @@ impl<T: Transport> Session<T> {
             node.id,
             node.generation,
         )?;
+        if let Some(id) = &node.instance {
+            writeln!(output, "Instance: {}", label(&id.to_string()))?;
+        }
+        if let Some(track) = node.track {
+            writeln!(output, "Track: {track}")?;
+        }
         match node.midi_channel {
             Some(channel) => writeln!(output, "MIDI channel: {}", channel.number())?,
             None => writeln!(output, "MIDI channel: none")?,
         }
-        for (index, kind) in node.inlets.iter().enumerate() {
-            writeln!(output, "  in{index}: {}", port_kind(*kind))?;
+        for (prefix, ports) in [("in", &node.inlets), ("out", &node.outlets)] {
+            for (index, port) in ports.iter().enumerate() {
+                write!(output, "  {prefix}{index}")?;
+                if let Some(name) = &port.name {
+                    write!(output, " {}", label(name))?;
+                }
+                writeln!(output, ": {}", port_kind(port.kind))?;
+            }
         }
-        for (index, kind) in node.outlets.iter().enumerate() {
-            writeln!(output, "  out{index}: {}", port_kind(*kind))?;
+        for connection in graph.connections()? {
+            if [connection.source, connection.destination]
+                .iter()
+                .any(|end| end.node().is_some_and(|n| n.id == node.id))
+            {
+                writeln!(output, "  {}", label(&connection.to_string()))?;
+            }
+        }
+        if node.definition.is_some() {
+            self.describe(&graph, node, output)?;
         }
         Ok(())
     }
@@ -384,10 +438,22 @@ impl<T: Transport> Session<T> {
     }
 }
 
+fn resolve<'a>(graph: &'a Graph, target: &str) -> io::Result<&'a Node> {
+    graph.resolve(target).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "unknown instance {}. Use nodes to list IDs and aliases.",
+                label(target)
+            ),
+        )
+    })
+}
+
 fn nodes(graph: &Graph, output: &mut impl Write) -> io::Result<()> {
     writeln!(
         output,
-        " ID  ALIAS             KIND              MIDI  IN  OUT"
+        " ID  INSTANCE          ALIAS             KIND              TRACK  MIDI  IN  OUT"
     )?;
     for node in &graph.nodes {
         let channel = node
@@ -395,10 +461,14 @@ fn nodes(graph: &Graph, output: &mut impl Write) -> io::Result<()> {
             .map_or_else(|| "-".into(), |channel| channel.number().to_string());
         writeln!(
             output,
-            "{:>3}  {:<16}  {:<16}  {:>4}  {:>2}  {:>3}",
+            "{:>3}  {:<16}  {:<16}  {:<16}  {:>5}  {:>4}  {:>2}  {:>3}",
             node.id,
+            node.instance
+                .as_ref()
+                .map_or_else(|| "-".into(), |id| label(&id.to_string())),
             label(&node.alias),
             label(&node.kind),
+            node.track.map_or_else(|| "-".into(), |id| id.to_string()),
             channel,
             node.inlets.len(),
             node.outlets.len(),
@@ -433,6 +503,8 @@ fn help(output: &mut impl Write) -> io::Result<()> {
         output,
         "\n\nREPL selection is local to wr. MIDI channels are numbered 1 through 16.\n\
          select chooses a channel; it does not reassign the instrument on the device.\n\
+         Native edits take an explicit target and key, for example set tb303.1 cutoff 315.\n\
+         Use explain tr909.1 cc 75 64 to preview the mapping without sending MIDI.\n\
          note durations use the host clock. on holds a note until off or REPL exit.\n\
          Graceful REPL exit releases only notes started by that session.\n\
          Aliases containing spaces can be quoted; # starts a comment between words.",

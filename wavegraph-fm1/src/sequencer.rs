@@ -1069,6 +1069,7 @@ pub(super) enum DrumMessage {
     Trigger(Voice, u8),
     Controls808(wavegraph_808::Controls),
     Decay909([u8; 3]),
+    Tune909(u32),
     Levels([u8; 6]),
     Stop,
 }
@@ -1155,8 +1156,11 @@ impl Kit {
             (Self::Tr909(kit), DrumMessage::Trigger(voice, _)) => kit.trigger(voice),
             (Self::Tr909(kit), DrumMessage::Stop) => kit.stop(),
             (Self::Tr909(kit), DrumMessage::Decay909(decay)) => kit.set_decay(decay),
+            (Self::Tr909(kit), DrumMessage::Tune909(bits)) => {
+                kit.apply_setting(wavegraph_909::Setting::KickTuneHz(f32::from_bits(bits)));
+            }
             (Self::Tr909(_), DrumMessage::Controls808(_))
-            | (Self::Tr808(_), DrumMessage::Decay909(_)) => (),
+            | (Self::Tr808(_), DrumMessage::Decay909(_) | DrumMessage::Tune909(_)) => (),
         }
     }
 }

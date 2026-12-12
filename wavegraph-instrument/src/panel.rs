@@ -33,6 +33,22 @@ pub struct Control {
 }
 
 impl Control {
+    /// Give a public parameter its panel geometry. Pointer motion can be
+    /// continuous even when MIDI positions are discrete.
+    #[must_use]
+    pub const fn new(
+        parameter: &wavegraph_core::parameter::Descriptor,
+        position: fn(f32) -> f32,
+        value: fn(f32) -> f32,
+    ) -> Self {
+        Self {
+            id: parameter.id,
+            label: parameter.label,
+            position,
+            value,
+        }
+    }
+
     /// Capture a specific instance and parameter, starting at its sounding value.
     /// The shared drag reports begin, change, end, and cancel events for this target.
     #[must_use]

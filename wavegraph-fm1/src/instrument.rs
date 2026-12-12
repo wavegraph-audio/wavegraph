@@ -466,6 +466,8 @@ pub(super) struct Track {
     pub(super) voice_tap: bool,
     pub(super) drums808: wavegraph_808::Controls,
     pub(super) decay909: [u8; 3],
+    /// Optional exact kick frequency, stored as bits for snapshot comparison.
+    pub(super) tune909: Option<u32>,
 }
 
 impl Track {
@@ -543,6 +545,7 @@ impl Track {
             ),
             drums808: wavegraph_808::Controls::INITIAL,
             decay909: [crate::sequencer::DECAY_909; 3],
+            tune909: None,
         }
     }
 
@@ -863,6 +866,12 @@ impl Track {
         }
     }
 
+    pub(super) fn set_drum_level(&mut self, index: usize, level: u8) {
+        if let Bank::Kit(_, mix) = &mut self.bank {
+            mix.levels[index] = level;
+        }
+    }
+
     pub(super) fn amen_slices(&self) -> bool {
         self.assignment.part == Part::Sampler
             && self.voice.waveform == 0
@@ -1129,6 +1138,14 @@ impl Track {
                 {
                     events
                         .push(at(Message::Drum(DrumMessage::Decay909(self.decay909))))
+                        .map_err(|_| Error::Capacity)?;
+                }
+                if self.assignment.part == Part::Tr909
+                    && let Some(bits) = self.tune909
+                    && old.and_then(|t| t.tune909) != self.tune909
+                {
+                    events
+                        .push(at(Message::Drum(DrumMessage::Tune909(bits))))
                         .map_err(|_| Error::Capacity)?;
                 }
                 events
@@ -5891,11 +5908,11 @@ mod tests {
         let usb_note = note(60, 100);
         keyboard.press(panel_note);
         let generation = keyboard.tracks[0].assignment.generation;
-        let midi = |epoch, action| MidiEvent {
+        let midi = |epoch, action: MidiAction| MidiEvent {
             epoch,
             generation,
             channel: Channel::One,
-            action,
+            action: action.into(),
         };
         let epoch = Cell::new(1);
         let queued = [

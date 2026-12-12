@@ -1,4 +1,4 @@
-//! Bounded, allocation-free graph discovery and host shutdown over MIDI SysEx.
+//! Shared MIDI SysEx framing, v1 graph discovery, and host shutdown.
 //!
 //! A query receives `Begin`, node records, contiguous bytecode chunks, then `End`.
 //! Every reply echoes the request ID. A complete snapshot belongs to one revision.
@@ -15,7 +15,7 @@ use core::{fmt, str};
 pub const MAX_PAYLOAD: usize = 80;
 /// Storage sufficient for any encoded record, including its MIDI framing.
 pub const MAX_FRAME: usize = 112;
-/// Current remote protocol version, independent of the signal bytecode version.
+/// Legacy snapshot, bank, media, and shutdown protocol version.
 pub const VERSION: u8 = 1;
 const PREFIX: [u8; 4] = [0xf0, 0x7d, b'W', b'G'];
 const HEADER: usize = 11;
@@ -146,10 +146,10 @@ pub fn request_id(bytes: &[u8]) -> Result<u32, ProtocolError> {
     Ok(request)
 }
 
-fn header(request: u32, kind: u8) -> [u8; HEADER] {
+fn header(version: u8, request: u32, kind: u8) -> [u8; HEADER] {
     let mut bytes = [0; HEADER];
     bytes[..4].copy_from_slice(&PREFIX);
-    bytes[4] = VERSION;
+    bytes[4] = version;
     bytes[5] = kind;
     for (digit, shift) in bytes[6..].iter_mut().zip([0, 7, 14, 21, 28]) {
         *digit = (request >> shift).to_le_bytes()[0] & 0x7f;
@@ -162,7 +162,7 @@ fn header(request: u32, kind: u8) -> [u8; HEADER] {
 #[must_use]
 pub fn shutdown(request: u32) -> [u8; HEADER + 1] {
     let mut bytes = [0; HEADER + 1];
-    bytes[..HEADER].copy_from_slice(&header(request, SHUTDOWN));
+    bytes[..HEADER].copy_from_slice(&header(VERSION, request, SHUTDOWN));
     bytes[HEADER] = 0xf7;
     bytes
 }
@@ -209,7 +209,7 @@ pub enum GraphRequest {
 #[must_use]
 pub fn query_instances(request: u32) -> [u8; HEADER + 1] {
     let mut frame = [0; HEADER + 1];
-    frame[..HEADER].copy_from_slice(&header(request, 2));
+    frame[..HEADER].copy_from_slice(&header(VERSION, request, 2));
     frame[HEADER] = 0xf7;
     frame
 }
@@ -294,11 +294,21 @@ pub(crate) fn encode_record(
     payload: &[u8],
     output: &mut [u8],
 ) -> Result<usize, ProtocolError> {
+    encode_version(VERSION, request, kind, payload, output)
+}
+
+pub(crate) fn encode_version(
+    version: u8,
+    request: u32,
+    kind: u8,
+    payload: &[u8],
+    output: &mut [u8],
+) -> Result<usize, ProtocolError> {
     if payload.len() > MAX_PAYLOAD {
         return Err(ProtocolError::Capacity);
     }
     let mut writer = Writer::new(output);
-    writer.bytes(&header(request, kind))?;
+    writer.bytes(&header(version, request, kind))?;
     for chunk in payload.chunks(7) {
         let mask = chunk
             .iter()
@@ -333,6 +343,14 @@ pub(crate) fn decode_record<'a>(
     bytes: &[u8],
     scratch: &'a mut [u8],
 ) -> Result<(u32, u8, &'a [u8]), ProtocolError> {
+    decode_version(VERSION, bytes, scratch)
+}
+
+pub(crate) fn decode_version<'a>(
+    version: u8,
+    bytes: &[u8],
+    scratch: &'a mut [u8],
+) -> Result<(u32, u8, &'a [u8]), ProtocolError> {
     let request = request_id(bytes)?;
     if bytes.len() > MAX_FRAME {
         return Err(ProtocolError::Frame);
@@ -341,7 +359,7 @@ pub(crate) fn decode_record<'a>(
     if body[1..].iter().any(|b| *b >= 128) {
         return Err(ProtocolError::Frame);
     }
-    if bytes[4] != VERSION {
+    if bytes[4] != version {
         return Err(ProtocolError::Version);
     }
     let mut writer = Writer::new(scratch);
@@ -454,19 +472,19 @@ fn length(bytes: &[u8]) -> Result<u8, ProtocolError> {
     u8::try_from(bytes.len()).map_err(|_| ProtocolError::Capacity)
 }
 
-struct Writer<'a> {
+pub(crate) struct Writer<'a> {
     bytes: &'a mut [u8],
-    len: usize,
+    pub(crate) len: usize,
 }
 
 impl<'a> Writer<'a> {
-    fn new(bytes: &'a mut [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a mut [u8]) -> Self {
         Self { bytes, len: 0 }
     }
-    fn byte(&mut self, byte: u8) -> Result<(), ProtocolError> {
+    pub(crate) fn byte(&mut self, byte: u8) -> Result<(), ProtocolError> {
         self.bytes(&[byte])
     }
-    fn bytes(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {
         let end = self
             .len
             .checked_add(bytes.len())
@@ -480,16 +498,16 @@ impl<'a> Writer<'a> {
     }
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn byte(&mut self) -> Result<u8, ProtocolError> {
+    pub(crate) fn byte(&mut self) -> Result<u8, ProtocolError> {
         Ok(self.array::<1>()?[0])
     }
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], ProtocolError> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], ProtocolError> {
         self.take(N)?.try_into().map_err(|_| ProtocolError::Frame)
     }
-    fn take(&mut self, len: usize) -> Result<&'a [u8], ProtocolError> {
+    pub(crate) fn take(&mut self, len: usize) -> Result<&'a [u8], ProtocolError> {
         let (value, rest) = self.0.split_at_checked(len).ok_or(ProtocolError::Frame)?;
         self.0 = rest;
         Ok(value)

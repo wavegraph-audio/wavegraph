@@ -52,7 +52,7 @@ pub mod ui;
 
 pub use analog::{BassDrum, SnareDrum};
 pub use clap::HandClap;
-pub use controls::{Controls, Parameter, Setting};
+pub use controls::{Controls, DESCRIPTORS, Parameter, Setting};
 use core::ops::Range;
 pub use pattern::DEMO_PATTERN;
 use wavegraph_core::{Port, Process, ProcessContext};
@@ -339,7 +339,7 @@ impl<'a> Tr909<'a> {
 
     /// Apply a sound controller. CC 75 retains the original linked-decay mapping.
     pub fn control_change(&mut self, cc: u8, value: u8) {
-        if cc == 75 {
+        if cc == controls::LINKED_DECAY_CC {
             self.set_decay([controls::decay_from_midi(value); 3]);
         } else if let Some(parameter) = Parameter::from_cc(cc) {
             self.set_parameter(parameter, value);

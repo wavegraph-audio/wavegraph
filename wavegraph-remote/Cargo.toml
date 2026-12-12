@@ -12,7 +12,7 @@ categories = ["multimedia::audio", "command-line-utilities"]
 [features]
 default = ["cli"]
 library = ["dep:wavegraph-media"]
-std = ["dep:wavegraph-core", "wavegraph-media/std"]
+std = ["wavegraph-media/std"]
 usb = ["std", "dep:fm1-usb"]
 cli = ["std", "dep:clap", "dep:miniline"]
 fm1 = ["cli", "usb"]
@@ -20,7 +20,7 @@ socket-cli = ["cli"]
 
 [dependencies]
 wavegraph-media = { workspace = true, optional = true }
-wavegraph-core = { workspace = true, optional = true }
+wavegraph-core.workspace = true
 fm1-usb = { version = "0.2", optional = true }
 clap = { version = "4.5", features = ["derive"], optional = true }
 miniline = { version = "0.1", default-features = false, optional = true }

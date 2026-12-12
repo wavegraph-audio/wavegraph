@@ -12,7 +12,14 @@ export RUSTFLAGS="-C link-arg=-T${WAVEGRAPH_LINK_SCRIPT:-wavegraph-fm1.ld} -C li
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
     RUSTFLAGS="$RUSTFLAGS -Dwarnings"
 fi
-exec cargo build --locked --profile firmware --target "$PI32V2_TARGET" \
+# Apply an application's inlining budget only to its final link. The core
+# library, dependencies, and examples can keep their usual compiler settings.
+command=build
+if [ -n "${WAVEGRAPH_LTO_INLINEHINT_THRESHOLD:-}" ]; then
+    command=rustc
+    set -- "$@" -- "-Cllvm-args=-inlinehint-threshold=$WAVEGRAPH_LTO_INLINEHINT_THRESHOLD"
+fi
+exec cargo "$command" --locked --profile firmware --target "$PI32V2_TARGET" \
     -Zbuild-std=core,compiler_builtins \
     -Zbuild-std-features="${WAVEGRAPH_BUILD_STD_FEATURES:-compiler-builtins-mem}" \
     -Zjson-target-spec "$@"

@@ -1,13 +1,18 @@
 //! Bounded discovery of the graph last accepted by the audio output.
 
+mod controls;
+mod service;
+pub(crate) use controls::Probe;
+use service::{Edit, Service};
+use wavegraph_remote::v2;
+
 use crate::{
-    instrument::{AudioProcess, Part, routing},
+    instrument::{Part, routing},
     panel::{CHANNELS, RackBindings, TrackBinding},
     sequencer::{SeqPage, Sequencer, save::SaveStatus},
 };
 use core::fmt::Write as _;
 use heapless::String;
-use wavegraph_dsp::Port;
 #[cfg(test)]
 use wavegraph_remote::protocol::decode;
 use wavegraph_remote::protocol::{
@@ -16,34 +21,19 @@ use wavegraph_remote::protocol::{
 };
 
 const NODES: usize = 9;
-const PORTS: usize = 8;
 const CODE_CHUNK: usize = 48;
 
-/// Capture immutable port declarations before the audio worker takes its nodes.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Ports {
-    inlets: [u8; PORTS],
-    outlets: [u8; PORTS],
-    inputs: usize,
-    outputs: usize,
+/// Both protocols share the fixed rack's immutable XIP catalog. The host
+/// integration test checks every port against the actual bound processors.
+struct Binding {
+    alias: &'static str,
+    kind: &'static str,
+    inlets: &'static [u8],
+    outlets: &'static [u8],
+    names: &'static [&'static str],
 }
 
-pub(super) fn catalog(nodes: &[&mut AudioProcess<'_>; NODES]) -> [Ports; NODES] {
-    nodes.each_ref().map(|node| {
-        let mut ports = Ports::default();
-        let encode = |port: &Port| u8::from(*port == Port::Message);
-        ports.inputs = node.inlets().len();
-        ports.outputs = node.outlets().len();
-        assert!(ports.inputs <= PORTS && ports.outputs <= PORTS);
-        for (slot, port) in ports.inlets.iter_mut().zip(node.inlets()) {
-            *slot = encode(port);
-        }
-        for (slot, port) in ports.outlets.iter_mut().zip(node.outlets()) {
-            *slot = encode(port);
-        }
-        ports
-    })
-}
+static BINDINGS: [Binding; NODES] = include!(concat!(env!("OUT_DIR"), "/rack-ports.rs"));
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Applied {
@@ -57,6 +47,8 @@ pub struct Snapshot {
     applied: Option<Applied>,
     revision: u32,
     first_frame: u64,
+    probe: Option<Probe>,
+    frame: u64,
 }
 
 impl Snapshot {
@@ -85,34 +77,40 @@ enum Stage {
 struct Reply {
     request: u32,
     session: u32,
-    snapshot: Snapshot,
+    revision: u32,
+    first_frame: u64,
     applied: Applied,
     stage: Stage,
     instance_names: bool,
 }
 
+enum Transfer {
+    Legacy(Reply),
+    V2(Service),
+}
+
 /// One captured snapshot and one bounded SysEx record in each direction.
 pub(super) struct Responder {
-    ports: [Ports; NODES],
     rx: [u8; MAX_FRAME],
     rx_len: usize,
     tx: [u8; MAX_FRAME],
     tx_len: usize,
     tx_at: usize,
-    reply: Option<Reply>,
+    reply: Option<Transfer>,
+    busy_v2: Option<u32>,
     error: Option<(u32, ErrorCode)>,
 }
 
 impl Responder {
-    pub(super) fn new(ports: [Ports; NODES]) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            ports,
             rx: [0; MAX_FRAME],
             rx_len: 0,
             tx: [0; MAX_FRAME],
             tx_len: 0,
             tx_at: 0,
             reply: None,
+            busy_v2: None,
             error: None,
         }
     }
@@ -122,11 +120,25 @@ impl Responder {
         self.tx_len = 0;
         self.tx_at = 0;
         self.reply = None;
+        self.busy_v2 = None;
         self.error = None;
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.tx_at < self.tx_len || self.reply.is_some() || self.error.is_some()
+        self.tx_at < self.tx_len
+            || self.reply.is_some()
+            || self.error.is_some()
+            || self.busy_v2.is_some()
+    }
+
+    pub(super) fn reading(&self) -> bool {
+        matches!(&self.reply, Some(Transfer::V2(service)) if service.reading())
+    }
+
+    pub(super) fn poll_read(&mut self, snapshot: &mut Snapshot, session: u32, expired: bool) {
+        if let Some(Transfer::V2(service)) = &mut self.reply {
+            service.poll(snapshot, session, expired);
+        }
     }
 
     /// Other channel messages and SysEx must wait until this record's F7.
@@ -137,7 +149,7 @@ impl Responder {
     /// Observe cable-zero SysEx; normal MIDI is still handled by the input task.
     #[cfg(test)]
     pub(super) fn receive(&mut self, packet: [u8; 4], snapshot: Snapshot, session: u32) {
-        self.receive_with_bank(packet, snapshot, session, |_, _, _| 0);
+        self.receive_with_bank(packet, snapshot, session, |_| false, |_, _, _| 0);
     }
 
     pub(super) fn receive_with_bank(
@@ -145,6 +157,7 @@ impl Responder {
         packet: [u8; 4],
         snapshot: Snapshot,
         session: u32,
+        enqueue: impl FnOnce(Edit) -> bool,
         bank_reply: impl FnOnce(u32, wavegraph_remote::bank::Record<'_>, &mut [u8]) -> usize,
     ) {
         if packet[0] >> 4 != 0 {
@@ -186,6 +199,18 @@ impl Responder {
         self.rx_len = 0;
         let mut scratch = [0; MAX_PAYLOAD];
         let frame = &self.rx[..next];
+        if v2::is_v2(frame) {
+            if let Ok((id, request)) = v2::decode_request(frame, &mut scratch) {
+                if self.pending() {
+                    self.busy_v2.get_or_insert(id);
+                } else {
+                    self.reply = Some(Transfer::V2(Service::start(
+                        id, request, &snapshot, session, enqueue,
+                    )));
+                }
+            }
+            return;
+        }
         if wavegraph_remote::bank::is_bank(frame) {
             if let Ok((id, record)) = wavegraph_remote::bank::decode(frame, &mut scratch) {
                 if self.pending() {
@@ -205,14 +230,15 @@ impl Responder {
         } else if query == GraphRequest::Unsupported {
             self.error = Some((request, ErrorCode::Unsupported));
         } else if let Some(applied) = snapshot.applied {
-            self.reply = Some(Reply {
+            self.reply = Some(Transfer::Legacy(Reply {
                 request,
                 session,
-                snapshot,
+                revision: snapshot.revision,
+                first_frame: snapshot.first_frame,
                 applied,
                 stage: Stage::Begin,
                 instance_names: query == GraphRequest::Instances,
-            });
+            }));
         } else {
             self.error = Some((request, ErrorCode::NotReady));
         }
@@ -254,7 +280,20 @@ impl Responder {
     fn prepare(&mut self) {
         self.tx_at = 0;
         self.tx_len = 0;
-        let Some(reply) = &mut self.reply else {
+        if let Some(Transfer::V2(service)) = &mut self.reply {
+            let (len, done) = service.prepare(&mut self.tx);
+            self.tx_len = len;
+            if done {
+                self.reply = None;
+            }
+            return;
+        }
+        let Some(Transfer::Legacy(reply)) = &mut self.reply else {
+            if let Some(id) = self.busy_v2.take() {
+                self.tx_len = v2::encode_reply(id, v2::Reply::Error(v2::Error::Busy), &mut self.tx)
+                    .expect("bounded error record");
+                return;
+            }
             if let Some((request, error)) = self.error.take() {
                 self.tx_len = encode(request, Message::Error(error), &mut self.tx)
                     .expect("bounded error record");
@@ -270,8 +309,8 @@ impl Responder {
                 Message::Begin {
                     meta: SnapshotMeta {
                         session: reply.session,
-                        revision: reply.snapshot.revision,
-                        first_frame: reply.snapshot.first_frame,
+                        revision: reply.revision,
+                        first_frame: reply.first_frame,
                         nodes: u8::try_from(NODES).expect("nine graph objects"),
                         code_len: u16::try_from(code.len()).expect("small built-in graph"),
                     },
@@ -284,13 +323,7 @@ impl Responder {
                 } else {
                     Stage::Node(id.saturating_add(1))
                 };
-                Message::Node(node(
-                    id,
-                    &reply.applied,
-                    reply.instance_names,
-                    &self.ports,
-                    &mut alias,
-                ))
+                Message::Node(node(id, &reply.applied, reply.instance_names, &mut alias))
             }
             Stage::Code(offset) => {
                 let end = offset.saturating_add(CODE_CHUNK).min(code.len());
@@ -314,32 +347,34 @@ impl Responder {
     }
 }
 
+fn kind(part: Part) -> (&'static str, &'static str) {
+    match part {
+        Part::Mono => ("mono", "wavegraph-monosynth"),
+        Part::Organ => ("organ", "wavegraph-organ"),
+        Part::Bass => ("tb303", "wavegraph-303"),
+        Part::Tr909 => ("tr909", "wavegraph-909"),
+        Part::Tr808 => ("tr808", "wavegraph-808"),
+        Part::Supersaw => ("supersaw", "wavegraph-supersaw"),
+        Part::Wavetable => ("wavetable", "wavegraph-wavetable"),
+        Part::Fm => ("fm", "wavegraph-fm"),
+        Part::Sampler => ("sampler", "wavegraph-sampler"),
+        Part::Hoover => ("hoover", "wavegraph-hoover"),
+        Part::Polysynth => ("polysynth", "wavegraph-polysynth"),
+    }
+}
+
 fn node<'a>(
     id: u8,
     applied: &Applied,
     instance_names: bool,
-    ports: &'a [Ports; NODES],
     alias: &'a mut String<32>,
 ) -> NodeRef<'a> {
     let i = usize::from(id);
     let (name, kind, generation, midi_channel) = if let Some(track) = applied.tracks.get(i) {
-        let (name, kind) = match track.instrument.kind {
-            Part::Mono => ("mono", "wavegraph-monosynth"),
-            Part::Organ => ("organ", "wavegraph-organ"),
-            Part::Bass => ("tb303", "wavegraph-303"),
-            Part::Tr909 => ("tr909", "wavegraph-909"),
-            Part::Tr808 => ("tr808", "wavegraph-808"),
-            Part::Supersaw => ("supersaw", "wavegraph-supersaw"),
-            Part::Wavetable => ("wavetable", "wavegraph-wavetable"),
-            Part::Fm => ("fm", "wavegraph-fm"),
-            Part::Sampler => ("sampler", "wavegraph-sampler"),
-            Part::Hoover => ("hoover", "wavegraph-hoover"),
-            Part::Polysynth => ("polysynth", "wavegraph-polysynth"),
-        };
+        let (name, kind) = kind(track.instrument.kind);
         (name, kind, track.generation, Some(track.strip as u8))
     } else {
-        let name = ["mixer", "reverb", "delay", "inserts", "master"]
-            [i.checked_sub(CHANNELS).expect("effect object ID")];
+        let name = BINDINGS[i].alias;
         let kind = if id == 7 {
             "wavegraph-fm1"
         } else {
@@ -363,15 +398,15 @@ fn node<'a>(
             }
         }
     }
-    let ports = &ports[i];
+    let ports = &BINDINGS[i];
     NodeRef {
         id,
         generation,
         alias,
         kind,
         midi_channel,
-        inlets: &ports.inlets[..ports.inputs],
-        outlets: &ports.outlets[..ports.outputs],
+        inlets: ports.inlets,
+        outlets: ports.outlets,
     }
 }
 
@@ -456,36 +491,134 @@ mod tests {
     }
 
     #[test]
-    fn catalog_preserves_native_message_and_signal_port_order() {
-        #[derive(Clone, Copy)]
-        struct Object;
-        impl wavegraph_dsp::Process<crate::instrument::Message, wavegraph_sample::I24> for Object {
-            fn inlets(&self) -> &[Port] {
-                &[Port::Message, Port::Signal]
-            }
-
-            fn outlets(&self) -> &[Port] {
-                &[Port::Signal, Port::Signal, Port::Message]
-            }
-
-            fn process(
-                &mut self,
-                _: &mut wavegraph_dsp::ProcessContext<
-                    '_,
-                    '_,
-                    crate::instrument::Message,
-                    wavegraph_sample::I24,
-                >,
-            ) {
+    fn native_edits_keep_precision_and_cannot_follow_a_replacement() {
+        use crate::{instrument::Track, keys::Keys};
+        use v2::{Error, Reply, Request, Target};
+        let target = Target {
+            session: 9,
+            revision: 1,
+            node: 0,
+            generation: 0,
+        };
+        let mut out = [0; MAX_FRAME];
+        let mut scratch = [0; MAX_PAYLOAD];
+        let mut keys = Keys::<1>::new();
+        let mut rack = Navigation::INITIAL.rack;
+        let mut tracks = Track::rack(rack.assignments);
+        let saved = tracks[1];
+        for (t, value, reply) in [
+            (
+                Target {
+                    session: 8,
+                    ..target
+                },
+                450.,
+                Reply::Error(Error::Stale),
+            ),
+            (
+                Target {
+                    generation: 1,
+                    ..target
+                },
+                450.,
+                Reply::Error(Error::Stale),
+            ),
+            (
+                Target {
+                    revision: 2,
+                    ..target
+                },
+                450.,
+                Reply::Error(Error::Stale),
+            ),
+            (target, 8001., Reply::Error(Error::Invalid)),
+            (target, 315.125, Reply::Queued),
+            (target, 315.25, Reply::Queued),
+        ] {
+            let mut event = None;
+            let mut service =
+                Service::start(1, Request::Set(t, 74, value), &snapshot(), 9, |edit| {
+                    event = Some(edit.event(5));
+                    true
+                });
+            let (len, done) = service.prepare(&mut out);
+            assert!(done);
+            assert_eq!(v2::decode_reply(&out[..len], &mut scratch), Ok((1, reply)));
+            assert_eq!(event.is_some(), reply == Reply::Queued);
+            keys.drain_midi(&mut tracks, event.into_iter(), || 5);
+            if reply == Reply::Queued {
+                assert_eq!(tracks[0].bass.program(tracks[0].voice).cutoff_hz, value);
+                assert_eq!(tracks[1], saved);
             }
         }
-        let mut objects = [Object; NODES];
-        let nodes = objects
-            .each_mut()
-            .map(|object| -> &mut AudioProcess<'_> { object });
-        for ports in catalog(&nodes) {
-            assert_eq!(&ports.inlets[..ports.inputs], &[1, 0]);
-            assert_eq!(&ports.outlets[..ports.outputs], &[0, 0, 1]);
+        let mut pending = None;
+        Service::start(2, Request::Set(target, 74, 777.), &snapshot(), 9, |edit| {
+            pending = Some(edit.event(5));
+            true
+        });
+        assert!(rack.replace(Channel::One, Part::Tr808));
+        tracks[0].reassign(Channel::One, rack.assignments[0]);
+        let original = tracks[0];
+        keys.drain_midi(&mut tracks, pending.into_iter(), || 5);
+        assert_eq!(tracks[0], original);
+    }
+
+    #[test]
+    fn watches_require_an_accepted_block_and_expire_when_the_rack_changes() {
+        use v2::{Error, Reply, Request, Target};
+        use wavegraph_core::parameter::State;
+
+        let target = Target {
+            session: 9,
+            revision: 1,
+            node: 0,
+            generation: 0,
+        };
+        let state = State::program(315.125);
+        let mut out = [0; MAX_FRAME];
+        let mut scratch = [0; MAX_PAYLOAD];
+        for (after, expired, replaced, expected) in [
+            (256, false, false, Reply::Value { frame: 384, state }),
+            (384, false, false, Reply::Unchanged),
+            (512, false, false, Reply::Error(Error::Stale)),
+            (256, true, false, Reply::Error(Error::NotReady)),
+            (256, false, true, Reply::Error(Error::Stale)),
+        ] {
+            let mut current = snapshot();
+            let mut service =
+                Service::start(1, Request::Watch(target, 74, after), &current, 9, |_| {
+                    panic!("watch cannot edit a parameter")
+                });
+            service.poll(&mut current, 9, false);
+            let mut probe = current.pending_probe().expect("requested watch");
+            probe.state = Some(state);
+            assert_eq!(service.prepare(&mut out), (0, false));
+            if !expired {
+                current.accept(Some(probe), 384);
+            }
+            if replaced {
+                let mut rack = Navigation::INITIAL.rack;
+                assert!(rack.replace(Channel::One, Part::Tr808));
+                current.publish(&rack, false, 512);
+            }
+            service.poll(&mut current, 9, expired);
+            assert!(current.probe.is_none());
+            let (len, done) = service.prepare(&mut out);
+            assert!(done);
+            assert_eq!(
+                v2::decode_reply(&out[..len], &mut scratch),
+                Ok((1, expected))
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_names_cover_signal_and_message_ports_in_order() {
+        for node in &BINDINGS {
+            assert_eq!(node.names.len(), node.inlets.len() + node.outlets.len());
+            if node.kind == "channel" {
+                assert_eq!(node.names, ["events", "out", "aux", "feedback"]);
+            }
         }
     }
 
@@ -537,7 +670,7 @@ mod tests {
     #[test]
     fn bank_sysex_survives_midi_clock_and_partial_usb_writes() {
         use wavegraph_remote::bank::{self, Record};
-        let mut target = Responder::new([Ports::default(); NODES]);
+        let mut target = Responder::new();
         let mut wire = [0; MAX_FRAME];
         let bytes = [0x81; bank::CHUNK];
         let len = bank::encode(
@@ -557,16 +690,22 @@ mod tests {
                 4
             };
             packet[1..=chunk.len()].copy_from_slice(chunk);
-            target.receive_with_bank(packet, Snapshot::default(), 1, |id, msg, out| {
-                assert_eq!(
-                    msg,
-                    Record::Data {
-                        offset: 0x180,
-                        bytes: &bytes
-                    }
-                );
-                bank::encode(id, Record::Ack(0x1c8), out).expect("bank ack")
-            });
+            target.receive_with_bank(
+                packet,
+                Snapshot::default(),
+                1,
+                |_| false,
+                |id, msg, out| {
+                    assert_eq!(
+                        msg,
+                        Record::Data {
+                            offset: 0x180,
+                            bytes: &bytes
+                        }
+                    );
+                    bank::encode(id, Record::Ack(0x1c8), out).expect("bank ack")
+                },
+            );
             target.receive([15, 0xf8, 0, 0], Snapshot::default(), 1);
         }
         let records = drain(&mut target);
@@ -579,7 +718,7 @@ mod tests {
 
     #[test]
     fn captures_one_applied_graph_across_fragmented_transfers() {
-        let mut target = Responder::new([Ports::default(); NODES]);
+        let mut target = Responder::new();
         let mut current = snapshot();
         query(&mut target, current, 42);
         let mut changed = Navigation::INITIAL.rack;
@@ -629,7 +768,9 @@ mod tests {
     fn host_client_walks_both_routes_from_the_real_nine_process_catalog() {
         use crate::{
             inserts::ChannelInserts,
-            instrument::{DRY_HEADROOM, FxMixer, FxNode, Master, Node, Programs, RoutedEvents},
+            instrument::{
+                AudioProcess, DRY_HEADROOM, FxMixer, FxNode, Master, Node, Programs, RoutedEvents,
+            },
             sequencer::DrumKits,
         };
         use core::time::Duration;
@@ -702,7 +843,17 @@ mod tests {
             &mut inserts,
             &mut master,
         ];
-        let ports = catalog(&nodes);
+        let encode = |port: &wavegraph_dsp::Port| u8::from(*port == wavegraph_dsp::Port::Message);
+        for (binding, node) in BINDINGS.iter().zip(&nodes) {
+            assert_eq!(
+                binding.inlets,
+                node.inlets().iter().map(encode).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                binding.outlets,
+                node.outlets().iter().map(encode).collect::<Vec<_>>()
+            );
+        }
         let programs = Programs::decode().expect("built-in routing");
         let mut events = [const { RoutedEvents::new() }; CHANNELS];
         let mut instrument = programs
@@ -713,11 +864,11 @@ mod tests {
             instrument.set_half_gain(half_gain).expect("apply route");
             applied.publish(&Navigation::INITIAL.rack, half_gain, first_frame);
             let mut client = Client::new(Loopback {
-                responder: Responder::new(ports),
+                responder: Responder::new(),
                 snapshot: applied,
                 received: VecDeque::new(),
             });
-            let graph = client.graph(Duration::from_secs(1)).expect("live graph");
+            let graph = client.graph_v1(Duration::from_secs(1)).expect("live graph");
             assert_eq!(graph.session, 9);
             assert_eq!(graph.first_frame, first_frame);
             assert_eq!(graph.program, routing(half_gain).code);
@@ -737,18 +888,18 @@ mod tests {
                     usize::from(node.midi_channel.expect("MIDI input").index()),
                     i
                 );
-                assert_eq!(node.inlets, [PortKind::Message]);
+                assert_eq!(node.inlets, [PortKind::Message.into()]);
                 assert_eq!(
                     node.outlets,
-                    [PortKind::Signal, PortKind::Signal, PortKind::Message]
+                    [PortKind::Signal, PortKind::Signal, PortKind::Message].map(Into::into)
                 );
             }
             let edges = graph.connections().expect("reconstructed signal graph");
             assert_eq!(edges.len(), if half_gain { 26 } else { 24 });
-            let connected = |source, destination| {
-                edges
-                    .iter()
-                    .any(|edge| edge.source == source && edge.destination == destination)
+            let connected = |source: &str, destination: &str| {
+                edges.iter().any(|edge| {
+                    edge.source.to_string() == source && edge.destination.to_string() == destination
+                })
             };
             for (source, destination) in [
                 ("tb303_1.out0", "inserts.in0"),
@@ -773,6 +924,78 @@ mod tests {
                 assert!(connected("master.out0", "output0"));
                 assert!(connected("master.out1", "output1"));
             }
+            let timeout = Duration::from_secs(1);
+            assert_eq!(
+                client.hello(timeout).expect("v2 hello"),
+                v2::READ | v2::WRITE | v2::WATCH
+            );
+            let graph = client.graph(timeout).expect("named graph");
+            let first = graph.resolve("tb303.1").expect("first bass");
+            let second = graph.resolve("tb303.2").expect("second bass");
+            assert_eq!(first.alias, "ch1");
+            assert_eq!(first.definition, second.definition);
+            assert_eq!(first.track.expect("track").get(), 1);
+            let named = graph.connections().expect("named routes");
+            assert!(
+                named
+                    .iter()
+                    .any(|edge| edge.to_string() == "tb303.1.out -> inserts.ch1")
+            );
+            assert!(
+                named
+                    .iter()
+                    .any(|edge| edge.to_string() == "tr909.1.aux -> master.acid4")
+            );
+            let bass = graph.target(first).expect("bass binding");
+            let descriptors = client.describe(bass, timeout).expect("describe");
+            assert_eq!(descriptors.len(), wavegraph_303::DESCRIPTORS.len());
+            assert!(
+                client
+                    .explain(bass, 18, 127, timeout)
+                    .expect("external delay")
+                    .is_empty()
+            );
+            let kit = graph
+                .target(graph.resolve("tr909.1").expect("kit"))
+                .expect("kit binding");
+            assert_eq!(
+                client.explain(kit, 75, 64, timeout).expect("linked decay"),
+                [(17, 50.), (18, 50.), (19, 50.)]
+            );
+            let mut current = applied;
+            let tracks = crate::instrument::Track::rack(Navigation::INITIAL.rack.assignments);
+            let mut target = Responder::new();
+            let query = v2::Request::Get(bass, 74);
+            let mut frame = [0; MAX_FRAME];
+            let len = v2::encode_request(3, query, &mut frame).expect("request");
+            for chunk in frame[..len].chunks(3) {
+                let mut packet = [0; 4];
+                packet[0] = if chunk.last() == Some(&0xf7) {
+                    4 + u8::try_from(chunk.len()).expect("MIDI bytes")
+                } else {
+                    4
+                };
+                packet[1..=chunk.len()].copy_from_slice(chunk);
+                target.receive(packet, current, 9);
+            }
+            assert!(target.reading());
+            target.poll_read(&mut current, 9, false);
+            let mut probe = current.pending_probe().expect("requested read");
+            probe.capture(&tracks, &instrument);
+            current.accept(Some(probe), first_frame + 128);
+            target.poll_read(&mut current, 9, false);
+            let reply = drain(&mut target);
+            let mut scratch = [0; MAX_PAYLOAD];
+            let (3, v2::Reply::Value { frame, state }) =
+                v2::decode_reply(&reply[0], &mut scratch).expect("state")
+            else {
+                panic!("get")
+            };
+            assert_eq!(frame, first_frame + 128);
+            assert_eq!(
+                state.effective,
+                tracks[0].bass.program(tracks[0].voice).cutoff_hz
+            );
         }
     }
 
@@ -791,7 +1014,7 @@ mod tests {
 
     #[test]
     fn cold_queries_and_overlapping_queries_have_explicit_errors() {
-        let mut target = Responder::new([Ports::default(); NODES]);
+        let mut target = Responder::new();
         query(&mut target, Snapshot::default(), 1);
         let mut scratch = [0; MAX_PAYLOAD];
         assert_eq!(
@@ -809,7 +1032,7 @@ mod tests {
 
     #[test]
     fn reconnect_discards_an_unfinished_reply_and_parser_recovers() {
-        let mut target = Responder::new([Ports::default(); NODES]);
+        let mut target = Responder::new();
         query(&mut target, snapshot(), 1);
         assert_eq!(target.packets(&mut [[0; 4]; 1]), 1);
         target.sent(1);
@@ -838,7 +1061,6 @@ mod tests {
             tracks: rack.tracks(),
             half_gain: false,
         };
-        let ports = [Ports::default(); NODES];
         for (instance_names, expected) in [
             (true, ["tb303_3", "tb303_2", "tr808_1", "tr909_1"]),
             (false, ["tb303", "tb3032", "tr808", "tr909"]),
@@ -846,7 +1068,7 @@ mod tests {
             for (id, expected) in expected.into_iter().enumerate() {
                 let mut alias = String::new();
                 let id = u8::try_from(id).expect("four channels");
-                let actual = node(id, &applied, instance_names, &ports, &mut alias);
+                let actual = node(id, &applied, instance_names, &mut alias);
                 assert_eq!(actual.alias, expected);
                 assert_eq!(actual.midi_channel, Some(id));
             }

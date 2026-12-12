@@ -33,6 +33,7 @@ pub(super) struct RenderBlock {
     // CPU0 borrows the selected master until it returns this slot to CPU1.
     buses: &'static mut [[I24; OUTPUT_FRAMES]; BUS_COUNT],
     pub(super) motion: Motion,
+    pub(super) probe: Option<crate::remote::Probe>,
     pub(super) scope_clock: ScopeClock,
     pub(super) midi: Batch,
     pub(super) work: u32,
@@ -66,6 +67,7 @@ impl RenderBlock {
             hold: false,
             buses,
             motion: Motion::default(),
+            probe: None,
             scope_clock: ScopeClock::Voice { bass_cycle: None },
             midi: Batch::default(),
             work: 0,
@@ -177,6 +179,9 @@ impl Renderer {
                 },
             )
             .expect("fixed patch");
+        if let Some(probe) = &mut block.probe {
+            probe.capture(&settings.tracks, graph);
+        }
         let i = nav.focus.index();
         if block.capture_source {
             nav.focus.capture_scope(nav.part(), nav.view, block.buses);

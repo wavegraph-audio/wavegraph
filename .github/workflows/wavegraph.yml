@@ -88,8 +88,15 @@ jobs:
             fi
             sleep 0.1
           done
-          grep -F 'master.out0 -> output0' "$RUNNER_TEMP/graph.txt"
-          grep -F 'master.out1 -> output1' "$RUNNER_TEMP/graph.txt"
+          grep -F 'master.left -> output0' "$RUNNER_TEMP/graph.txt"
+          grep -F 'master.right -> output1' "$RUNNER_TEMP/graph.txt"
+          grep -F 'tr909.1.kick -> strip1.key' "$RUNNER_TEMP/graph.txt"
+          target/debug/wr hello
+          target/debug/wr inspect tb303.1
+          target/debug/wr explain tr909.1 cc 75 64
+          target/debug/wr set tb303.1 cutoff 315.125
+          target/debug/wr watch tb303.1 cutoff --count 2
+          target/debug/wr --v1 graph
           target/debug/wr --socket "$socket" stop
           kill -TERM "$pid"
           wait "$pid"

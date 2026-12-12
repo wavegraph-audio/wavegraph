@@ -1,5 +1,5 @@
 //! Atomic SEQ saves contain only the factory fingerprint, song and edited steps.
-//! CPU0 copies the immutable factory clips into SRAM once before audio starts.
+//! CPU0 unpacks the immutable factory clips into SRAM once before audio starts.
 #![allow(
     clippy::arithmetic_side_effects,
     reason = "The edit bank is under 16 KiB and address fields are validated before indexing."
@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{instrument::Part, panel::Channel};
 pub(crate) mod transfer;
+mod unpack;
 use core::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 use wavegraph_patterns::{bank as pattern_bank, factory};
 
@@ -23,8 +24,8 @@ const EDIT_HEADER: [u8; 8] = {
     [b'W', b'G', b'E', b'1', a, b, c, d]
 };
 const TAIL: usize = CAPACITY - EDIT_HEADER.len();
-#[cfg_attr(target_os = "none", unsafe(link_section = ".fm1_assets"))]
-static WAVEGRAPH_FACTORY_BANK: [u8; factory::LEN] = *factory::IMAGE;
+const PACKED: &[u8] =
+    crate::assets::flash_asset!(u8, include_bytes!(concat!(env!("OUT_DIR"), "/factory.wgp")));
 
 #[cfg(target_os = "none")]
 #[unsafe(link_section = ".wavegraph.factory")]
@@ -60,7 +61,7 @@ pub(super) fn clip(index: usize) -> Clip {
         unsafe { (*clips)[index] }
     }
     #[cfg(not(target_os = "none"))]
-    Clip::read(&WAVEGRAPH_FACTORY_BANK, index).expect("compiled factory clip")
+    Clip::read(factory::IMAGE, index).expect("compiled factory clip")
 }
 
 /// Decode the instrument nibble in ascending order when writing or mounting a bank.
@@ -254,9 +255,10 @@ pub(crate) mod flash {
         // are disjoint and have the exact layout of their initialized contents.
         let (work, image) = unsafe {
             work.write_bytes(0, 1);
-            ram.copy_from_nonoverlapping(&raw const WAVEGRAPH_FACTORY_BANK, 1);
-            (&mut *work, &*ram)
+            ram.write_bytes(0, 1);
+            (&mut *work, &mut *ram)
         };
+        unpack::decode(PACKED, image).expect("compiled factory bank");
         for i in 0..CLIPS {
             let clip = Clip::read(image, i).expect("compiled factory clip");
             // SAFETY: each in-bounds directory entry is initialized exactly once.
@@ -390,6 +392,69 @@ mod tests {
     use super::*;
     use crate::sequencer::generate::{Options, Roll};
     use wavegraph_dsp::midi::Note;
+
+    #[test]
+    fn packed_factory_reconstructs_every_clip_and_the_sync_fingerprint() {
+        let mut image = [0; factory::LEN];
+        assert_eq!(unpack::decode(PACKED, &mut image), Some(()));
+        assert_eq!(&image, factory::IMAGE);
+        assert_eq!(
+            wavegraph_remote::bank::fingerprint(&image),
+            factory::FINGERPRINT
+        );
+        assert!(unpack::decode(&PACKED[..PACKED.len() - 1], &mut image).is_none());
+    }
+
+    // flash-layout.mjs verifies the installer against this exact .bin file.
+    // Check the bank with the same decoder that runs at boot.
+    #[test]
+    #[ignore = "requires the packaged firmware and readelf"]
+    fn packaged_factory_bank() {
+        use std::{env, fs, path::PathBuf, process::Command};
+
+        let path = PathBuf::from(env::var_os("WAVEGRAPH_IMAGE").expect("firmware path"));
+        let raw = fs::read(path.with_extension("bin")).expect("packaged firmware");
+        let elf = Command::new("readelf")
+            .arg("-SW")
+            .arg(path.with_extension("elf"))
+            .output()
+            .expect("readelf");
+        assert!(elf.status.success());
+        let sections = String::from_utf8(elf.stdout).expect("section table");
+        let mut fields = sections
+            .split_once(".fm1_assets ")
+            .expect("asset section")
+            .1
+            .split_whitespace();
+        assert_eq!(fields.next(), Some("PROGBITS"));
+        let mut hex = || usize::from_str_radix(fields.next().expect("field"), 16).expect("hex");
+        let start = hex() - 0x0200_0120;
+        let _file_offset = hex();
+        let upper = &raw[start..start + hex()];
+        let offset = upper
+            .windows(4)
+            .position(|w| w == b"WGP1")
+            .expect("factory patterns in assets.bin");
+        let packed = &upper[offset..offset + PACKED.len()];
+        assert_eq!(packed, PACKED);
+        assert_eq!(
+            raw.windows(packed.len()).filter(|w| *w == packed).count(),
+            1
+        );
+        assert!(!raw.windows(factory::LEN).any(|w| w == factory::IMAGE));
+        let mut image = [0; factory::LEN];
+        unpack::decode(packed, &mut image).expect("installed bank");
+        assert_eq!(&image, factory::IMAGE);
+        assert_eq!(u16::from_le_bytes([image[6], image[7]]), 6 + 160 * 2);
+        // The two three-sector copies follow the assets. Copy A's header
+        // occupies one page before the WGE1 tag and the factory fingerprint.
+        let seed = &raw[raw.len() - 6 * 4096 + 256..];
+        assert_eq!(&seed[..4], b"WGE1");
+        assert_eq!(
+            &seed[4..8],
+            &wavegraph_remote::bank::fingerprint(&image).to_le_bytes()
+        );
+    }
 
     fn commit(pool: &Edits, saved: &SavedSteps, bytes: &mut [u8]) -> usize {
         let len = encode(pool, &Song::INITIAL, bytes).expect("fits the bank");

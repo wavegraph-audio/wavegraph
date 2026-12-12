@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Describe native controls and gains, including the linked decay mapping on CC75.
+
 - Edit kick tuning in Hz and the three modeled decays in whole percent.
   Expose native readback and pointer gestures for each instance. MIDI CCs 16
   through 19 edit the four parameters, and CC 75 adjusts all three decays.

@@ -1,5 +1,10 @@
 //! Sound controls for the modeled drum voices.
 
+use crate::Voice;
+use wavegraph_core::parameter::Descriptor;
+
+pub(crate) const LINKED_DECAY_CC: u8 = 75;
+
 pub(crate) const STOCK_KICK_HZ: f32 = 49.5;
 const HZ_PER_STEP: f32 = 0.25;
 const MIN_KICK_HZ: f32 = STOCK_KICK_HZ - 64.0 * HZ_PER_STEP;
@@ -207,6 +212,108 @@ impl Controls {
         self.kick_hz
     }
 }
+
+impl Voice {
+    /// Controller number assigned to this stem in the rack.
+    #[must_use]
+    pub const fn gain_cc(self) -> u8 {
+        20u8.saturating_add(self as u8)
+    }
+
+    /// Short faceplate legend, also used for the pattern lane.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Kick => "KICK",
+            Self::Snare => "SNARE",
+            Self::Clap => "CLAP",
+            Self::ClosedHat => "CH",
+            Self::OpenHat => "OH",
+            Self::Ride => "RIDE",
+        }
+    }
+}
+impl Parameter {
+    /// Short legends sized for a row of drum controls.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::KickTune => "BD TUNE",
+            Self::KickDecay => "BD DECAY",
+            Self::SnareDecay => "SD DECAY",
+            Self::ClapDecay => "CLAP DECAY",
+        }
+    }
+
+    /// Convert an absolute edit in native Hz or whole percent.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "The value is checked for exactness and range below."
+    )]
+    pub fn from_native(self, value: f32) -> Option<Setting> {
+        let percent = value as u8;
+        if self != Self::KickTune && f32::from(percent) != value {
+            return None;
+        }
+        let setting = match self {
+            Self::KickTune => Setting::KickTuneHz(value),
+            Self::KickDecay => Setting::KickDecay(percent),
+            Self::SnareDecay => Setting::SnareDecay(percent),
+            Self::ClapDecay => Setting::ClapDecay(percent),
+        };
+        setting.is_valid().then_some(setting)
+    }
+}
+
+impl Setting {
+    /// Native Hz or percent without rounding to a seven-bit controller.
+    #[must_use]
+    pub fn native_value(self) -> f32 {
+        match self {
+            Self::KickTuneHz(v) => v,
+            Self::KickDecay(v) | Self::SnareDecay(v) | Self::ClapDecay(v) => f32::from(v),
+        }
+    }
+}
+
+const fn decay<const CC: u8>(key: &'static str, parameter: Parameter) -> Descriptor {
+    Descriptor {
+        unit: "%",
+        max: 100.,
+        ccs: &[CC, LINKED_DECAY_CC],
+        from_midi: |value| f32::from(decay_from_midi(value)),
+        ..Descriptor::controller::<CC>(key, parameter.label())
+    }
+}
+
+/// Native sound controls followed by the six dry-stem levels in [Voice::ALL] order.
+pub const DESCRIPTORS: &[Descriptor] = &[
+    Descriptor {
+        unit: "Hz",
+        min: MIN_KICK_HZ,
+        max: MAX_KICK_HZ,
+        integer: false,
+        from_midi: |v| Parameter::KickTune.from_midi(v).native_value(),
+        ..Descriptor::controller::<{ Parameter::KickTune.cc() }>(
+            "kick_tune",
+            Parameter::KickTune.label(),
+        )
+    },
+    decay::<{ Parameter::KickDecay.cc() }>("kick_decay", Parameter::KickDecay),
+    decay::<{ Parameter::SnareDecay.cc() }>("snare_decay", Parameter::SnareDecay),
+    decay::<{ Parameter::ClapDecay.cc() }>("clap_decay", Parameter::ClapDecay),
+    Descriptor::controller::<{ Voice::Kick.gain_cc() }>("kick_gain", Voice::Kick.label()),
+    Descriptor::controller::<{ Voice::Snare.gain_cc() }>("snare_gain", Voice::Snare.label()),
+    Descriptor::controller::<{ Voice::Clap.gain_cc() }>("clap_gain", Voice::Clap.label()),
+    Descriptor::controller::<{ Voice::ClosedHat.gain_cc() }>(
+        "closed_hat_gain",
+        Voice::ClosedHat.label(),
+    ),
+    Descriptor::controller::<{ Voice::OpenHat.gain_cc() }>("open_hat_gain", Voice::OpenHat.label()),
+    Descriptor::controller::<{ Voice::Ride.gain_cc() }>("ride_gain", Voice::Ride.label()),
+];
 
 #[cfg(test)]
 mod tests {

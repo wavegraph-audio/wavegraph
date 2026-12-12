@@ -43,8 +43,9 @@ pub enum OutputMode {
 #[derive(Clone, Debug)]
 pub struct Control {
     pub(crate) graph: Arc<Graph>,
+    pub(crate) catalog: crate::InstrumentCatalog,
     pub(crate) commands: mpsc::Sender<Command>,
-    pub(crate) accepted: watch::Receiver<Option<u64>>,
+    pub(crate) accepted: watch::Receiver<Applied>,
     pub(crate) shutdown: Arc<Notify>,
 }
 
@@ -163,34 +164,45 @@ pub(crate) struct Rendered {
     pub(crate) samples: Block,
     playback: Playback,
     taps: Vec<TapBlock>,
-    recycle: Option<std_mpsc::SyncSender<Frame>>,
+    recycle: std_mpsc::SyncSender<Frame>,
 }
 
 impl Drop for Rendered {
     fn drop(&mut self) {
-        if let Some(recycle) = self.recycle.take() {
-            // The receiver may already have stopped. Never block output or
-            // shutdown while returning preallocated telemetry storage.
-            let _ = recycle.try_send(Frame {
-                measurements: core::mem::take(&mut self.playback.measurements),
-                taps: core::mem::take(&mut self.taps),
-                controls: core::mem::take(&mut self.playback.controls),
-            });
-        }
+        // The receiver may already have stopped. Never block output or
+        // shutdown while returning preallocated telemetry storage.
+        let _ = self.recycle.try_send(Frame {
+            measurements: core::mem::take(&mut self.playback.measurements),
+            taps: core::mem::take(&mut self.taps),
+            controls: core::mem::take(&mut self.playback.controls),
+        });
     }
+}
+
+/// Native state at the end of the most recently submitted block. The clock
+/// identifies that block's first sample. A queued render is never observable.
+#[derive(Debug, Default)]
+pub(crate) struct Applied {
+    pub(crate) frame: Option<u64>,
+    pub(crate) controls: Vec<(u8, wavegraph_instrument::Snapshot)>,
 }
 
 #[derive(Debug)]
 pub(crate) struct Publisher {
-    first: Option<watch::Sender<Option<u64>>>,
+    accepted: watch::Sender<Applied>,
     monitor: Option<Box<Monitor>>,
 }
 
 impl Publisher {
     pub(crate) fn submit(&mut self, block: &Rendered) {
-        if let Some(first) = self.first.take() {
-            first.send_replace(Some(0));
-        }
+        // Publish on the output service task, outside the DSP worker and
+        // device callback. The block owns the same observations as the UI.
+        self.accepted.send_modify(|applied| {
+            applied.frame = Some(applied.frame.map_or(0, |n| n.wrapping_add(FRAMES as u64)));
+            for ((_, to), (_, from)) in applied.controls.iter_mut().zip(&block.playback.controls) {
+                to.clone_from(from);
+            }
+        });
         if let Some(monitor) = &mut self.monitor {
             monitor.submit(&block.playback, &block.samples, &block.taps);
         }
@@ -419,6 +431,7 @@ impl Session {
         additional: Vec<SignalTap>,
     ) -> io::Result<(Self, EditorSetup)> {
         let (commands, mut events) = mpsc::channel(engine::MAX_COMMANDS);
+        let catalog = patch.catalog;
         const QUEUED: usize = 2;
         // Two queued blocks, one pending output, and one producer-owned block.
         const IN_FLIGHT: usize = 4;
@@ -440,12 +453,15 @@ impl Session {
                         .then(|| Plan::new(&graph, &additional))
                         .transpose()?;
                     let (recycle, pool) = std_mpsc::sync_channel(IN_FLIGHT);
-                    if let Some(plan) = &plan {
-                        for _ in 0..IN_FLIGHT {
-                            recycle
-                                .try_send(renderer.observation_buffer(plan))
-                                .expect("empty telemetry pool");
-                        }
+                    for _ in 0..IN_FLIGHT {
+                        let frame = match &plan {
+                            Some(plan) => renderer.observation_buffer(plan),
+                            None => Frame {
+                                controls: renderer.instrument_controls().collect(),
+                                ..Frame::default()
+                            },
+                        };
+                        recycle.try_send(frame).expect("empty telemetry pool");
                     }
                     let setup = EditorSetup {
                         tracks: core::mem::take(&mut renderer.bindings),
@@ -476,10 +492,10 @@ impl Session {
                             start.take().into_iter().chain(commands),
                             &mut samples,
                         )?;
-                        let (playback, taps, recycle) = if let Some(plan) = &plan {
-                            let mut frame = pool
-                                .try_recv()
-                                .map_err(|_| io::Error::other("telemetry buffer pool exhausted"))?;
+                        let mut frame = pool
+                            .try_recv()
+                            .map_err(|_| io::Error::other("telemetry buffer pool exhausted"))?;
+                        let playback = if let Some(plan) = &plan {
                             renderer.measure(plan, &samples, &mut frame);
                             let measurements = frame.measurements;
                             let peaks = match measurements.peak(SignalTap::Main) {
@@ -497,32 +513,32 @@ impl Session {
                                 .first_master
                                 .and_then(|node| measurements.reduction(DynamicsTap::Master(node)))
                                 .map_or(0., |r| r.0);
-                            (
-                                Playback {
-                                    checkpoint: renderer.checkpoint,
-                                    step: renderer.playhead(),
-                                    paused_step: renderer.paused_step(),
-                                    slots: renderer.slot_positions(),
-                                    arrangement: renderer.arrangement_playback(),
-                                    take_events: renderer.take_events(),
-                                    mixer_peaks,
-                                    master_reduction,
-                                    peaks,
-                                    measurements,
-                                    controls: frame.controls,
-                                },
-                                frame.taps,
-                                Some(recycle.clone()),
-                            )
+                            Playback {
+                                checkpoint: renderer.checkpoint,
+                                step: renderer.playhead(),
+                                paused_step: renderer.paused_step(),
+                                slots: renderer.slot_positions(),
+                                arrangement: renderer.arrangement_playback(),
+                                take_events: renderer.take_events(),
+                                mixer_peaks,
+                                master_reduction,
+                                peaks,
+                                measurements,
+                                controls: frame.controls,
+                            }
                         } else {
-                            (Playback::default(), Vec::new(), None)
+                            renderer.capture_controls(&mut frame);
+                            Playback {
+                                controls: frame.controls,
+                                ..Playback::default()
+                            }
                         };
                         if pcm
                             .blocking_send(Rendered {
                                 samples,
                                 playback,
-                                taps,
-                                recycle,
+                                taps: frame.taps,
+                                recycle: recycle.clone(),
                             })
                             .is_err()
                         {
@@ -539,11 +555,15 @@ impl Session {
                 return Err(io::Error::other("DSP exited before binding the graph"));
             }
         };
-        let (accepted, first) = watch::channel(None);
+        let (publisher, accepted) = watch::channel(Applied {
+            frame: None,
+            controls: setup.controls.clone(),
+        });
         let control = Control {
             graph: Arc::new(graph),
+            catalog,
             commands,
-            accepted: first,
+            accepted,
             shutdown: Arc::default(),
         };
         Ok((
@@ -553,7 +573,7 @@ impl Session {
                 render_requests: Some(render_requests),
                 blocks,
                 publisher: Publisher {
-                    first: Some(accepted),
+                    accepted: publisher,
                     monitor: None,
                 },
                 dsp: Some(dsp),

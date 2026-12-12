@@ -11,19 +11,8 @@ use wavegraph_instrument::{
 use wavegraph_sample::I24;
 use wavegraph_ui::Colorable;
 
-const PARAMETERS: [(&str, u8); 4] = [
-    ("kick_tone", 74),
-    ("kick_decay", 75),
-    ("snare_tone", 71),
-    ("snappy", 16),
-];
 const fn dial(index: usize) -> Control {
-    Control {
-        id: PARAMETERS[index].1 as u16,
-        label: Controls::LABELS[index],
-        position: |v| v,
-        value: catalog::nearest_integer,
-    }
+    Control::new(&crate::DESCRIPTORS[index], |v| v, catalog::nearest_integer)
 }
 /// The kit's four sound dials, in faceplate and saved-project order.
 pub const TIMBRE_DIALS: [Control; 4] = [dial(0), dial(1), dial(2), dial(3)];
@@ -40,6 +29,7 @@ pub static INSTRUMENT: InstrumentDefinition = InstrumentDefinition {
         lane: |key| Voice::from_midi_note(key).map(|voice| voice as usize),
     },
     parameters: &CONTROLS,
+    descriptors: crate::DESCRIPTORS,
     faceplate: &DialPanel {
         title: "TR-808 RHYTHM COMPOSER",
         colors: Tr808::COLOR_SCHEME,
@@ -61,17 +51,17 @@ pub static INSTRUMENT: InstrumentDefinition = InstrumentDefinition {
             },
         };
         for (k, v) in options {
-            let (_, cc) = PARAMETERS
+            let descriptor = crate::DESCRIPTORS[..Controls::CCS.len()]
                 .iter()
-                .find(|(key, _)| *key == k)
+                .find(|d| d.key == k)
                 .ok_or_else(|| alloc::format!("unknown tr808 option {k}"))?;
-            rack.set(*cc, catalog::option(k, v, 0..=127)?);
+            rack.set(descriptor.ccs[0], catalog::option(k, v, 0..=127)?);
         }
         Ok(Box::new(rack))
     },
 };
 fn index(id: u16) -> Option<usize> {
-    PARAMETERS.iter().position(|(_, cc)| u16::from(*cc) == id)
+    Controls::CCS.iter().position(|cc| u16::from(*cc) == id)
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct KitSound {
@@ -88,10 +78,10 @@ impl Sound for KitSound {
     }
     fn save(&self) -> Vec<u8> {
         catalog::save_settings(
-            PARAMETERS
+            Controls::CCS
                 .into_iter()
                 .zip(self.controls.knobs())
-                .map(|((_, cc), v)| Setting {
+                .map(|(cc, v)| Setting {
                     id: u16::from(cc),
                     value: f32::from(v),
                 })
@@ -161,5 +151,27 @@ impl Instrument for Rack {
             self.apply(Input::Set(s));
         }
         Ok(())
+    }
+}
+
+#[test]
+fn published_kit_controls_edit_the_named_drum() {
+    INSTRUMENT.validate_descriptors().expect("808 controls");
+    let mut rack = Rack {
+        kit: Tr808::new(44_100, 1).expect("sample rate"),
+        state: KitSound {
+            controls: Controls::INITIAL,
+            levels: [64; 6],
+        },
+    };
+    for (voice, descriptor) in Voice::ALL.iter().zip(&INSTRUMENT.descriptors[4..]) {
+        assert_eq!(descriptor.ccs, &[voice.gain_cc()]);
+        assert_eq!(descriptor.label, voice.label());
+    }
+    for d in INSTRUMENT.descriptors {
+        for value in [0, 63, 127] {
+            rack.apply(Input::Midi(MidiMessage::Control(d.ccs[0], value)));
+            assert_eq!(rack.state.value(d.id), Some((d.from_midi)(value)));
+        }
     }
 }

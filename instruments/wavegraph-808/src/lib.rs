@@ -49,8 +49,10 @@ mod catalog;
 #[cfg(feature = "catalog")]
 pub use catalog::{INSTRUMENT, TIMBRE_DIALS};
 
+mod parameter;
 #[cfg(feature = "ui")]
 mod ui;
+pub use parameter::DESCRIPTORS;
 mod voices;
 
 use core::ops::Range;

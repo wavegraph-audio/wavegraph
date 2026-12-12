@@ -17,6 +17,16 @@ of controls. Both layouts read the same snapshot. A control captures the
 instance ID and native parameter on press and retains that target through
 release or cancellation.
 
+Expose each instrument's public parameters in `InstrumentDefinition::descriptors`.
+Keep stable IDs and keys alongside the instrument's MIDI conversions. A panel
+can use `Control::new` with the same descriptor and supply its own continuous
+pointer scale. Multiple parameters can respond to one controller. For example,
+CC75 changes three 909 decays, each with its own native edit and readback.
+
+Override `Sound::state` if automation owns a parameter independently of the
+saved program. A single `Snapshot::state` read then returns the base, effective
+value, and owner together. The default reports the editable value as sounding.
+
 The 303 reuses its WG-338 dial artwork. The M1 organ shows a pitched instrument
 with a shared dial panel. Both implementations live behind the instrument
 crate's optional `catalog` feature.

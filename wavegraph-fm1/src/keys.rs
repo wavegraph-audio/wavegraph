@@ -269,7 +269,18 @@ pub(super) struct MidiEvent {
     pub(super) epoch: u32,
     pub(super) generation: u32,
     pub(super) channel: Channel,
-    pub(super) action: MidiAction,
+    pub(super) action: InputAction,
+}
+
+pub(super) enum InputAction {
+    Midi(MidiAction),
+    Native(u16, f32),
+}
+
+impl From<MidiAction> for InputAction {
+    fn from(action: MidiAction) -> Self {
+        Self::Midi(action)
+    }
 }
 
 pub(super) fn decode_midi([header, status, key, value]: [u8; 4]) -> Option<(Channel, MidiAction)> {
@@ -461,7 +472,10 @@ impl<const PANEL: usize> Keys<PANEL> {
             let Some(event) = event else { break };
             let track = &mut tracks[event.channel.index()];
             if event.epoch == epoch && event.generation == track.assignment.generation {
-                self.midi(event.channel, event.action, track);
+                match event.action {
+                    InputAction::Midi(action) => self.midi(event.channel, action, track),
+                    InputAction::Native(id, value) => track.set_native(id, value),
+                }
             }
         }
     }
@@ -489,7 +503,7 @@ impl<const PANEL: usize> Keys<PANEL> {
             MidiAction::Control(cc, value) if track.assignment.part == Part::Bass => {
                 track.bass.set_midi(cc, value, &mut track.voice);
             }
-            MidiAction::Control(..) => (),
+            MidiAction::Control(cc, value) => track.map_control(cc, value),
         }
     }
 

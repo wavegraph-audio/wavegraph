@@ -37,6 +37,38 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    pub(super) fn value(self, waveform: u8, id: u16) -> Option<f32> {
+        Params {
+            tone: self.tone,
+            percussion: self.percussion,
+            decay_ms: self.decay_ms,
+            release_ms: u16::try_from(self.envelope.adsr().release_us / 1_000).ok()?,
+            voicing: if waveform == 0 {
+                wavegraph_organ::Voicing::House
+            } else {
+                wavegraph_organ::Voicing::Analog
+            },
+        }
+        .native_value(id)
+    }
+
+    pub(super) fn edit(&mut self, waveform: &mut u8, message: Message) {
+        match message {
+            Message::Tone(value) => self.tone = value,
+            Message::Percussion(value) => self.percussion = value,
+            Message::DecayMs(value) => self.decay_ms = value,
+            Message::ReleaseMs(value) => {
+                let mut adsr = self.envelope.adsr();
+                adsr.release_us = u32::from(value) * 1_000;
+                self.envelope = EnvelopeControls::new(adsr);
+            }
+            Message::Voicing(value) => {
+                *waveform = u8::from(value == wavegraph_organ::Voicing::Analog)
+            }
+            _ => (),
+        }
+    }
+
     pub(super) const INITIAL: Self = Self {
         tone: Params::INITIAL.tone,
         percussion: Params::INITIAL.percussion,

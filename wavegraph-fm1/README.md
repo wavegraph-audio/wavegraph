@@ -1089,19 +1089,27 @@ same USB MIDI connection. Install it from crates.io with
 `cargo install --locked --features fm1 wavegraph-remote`, then run
 `wr --fm1` for a stateful prompt or `wr --fm1 graph` to inspect the active graph.
 
-To inspect instrument aliases with the client from this checkout, run
+To inspect instrument assignments with the client from this checkout, run
 `cargo run --locked -p wavegraph-remote --features fm1 --bin wr -- --fm1 nodes`.
 The list shows the instrument instances assigned to the four musical tracks.
-The factory rack starts with `tb303_1`, `tb303_2`, `tr808_1`, and `tr909_1`.
-These v1 remote aliases retain underscores. WGL spells the corresponding
-instance IDs `tb303.1`, `tb303.2`, `tr808.1`, and `tr909.1`.
-Try `select tb303_2` to control the second 303. Each track keeps its numbered
-strip and mixer input when you swap its instrument. For example, swapping
-track one's 303 out and back creates `tb303_3`. The other 303 keeps its ID.
+The factory rack starts with `tb303.1`, `tb303.2`, `tr808.1`, and `tr909.1`.
+Try `select tb303.2` to send MIDI to the second 303's channel.
+Each track keeps its numbered strip and mixer input when you swap its
+instrument. Swapping track one's 303 out and back creates `tb303.3`.
+The other 303 keeps its ID.
 Preset recalls, scene launches, and USB reconnects preserve the instances.
 SEQ SAVE stores pattern edits, scenes, and the take. Power-on starts a fresh
-factory rack and fresh instance counters. Older remote clients see their
-original snapshot aliases, such as `tb303` and `tb3032`.
+factory rack and fresh instance counters. Older clients retain their v1
+aliases such as `tb303_1` and `tb303_2` or `tb303` and `tb3032`. Use
+`wr --fm1 --v1 graph` for firmware predating v2.
+
+Use `inspect tb303.2` to see ports and controls, `set tb303.2 cutoff 315.125`
+to queue a native edit, and `watch tb303.2 cutoff` to follow applied state.
+The 303, 808, 909, and organ publish their control definitions. Other
+parts still expose their signal connections and MIDI assignments.
+The 808, 909, and organ also respond to incoming CCs listed by `controls`.
+For example, `explain tr909.1 cc 75 64` previews all three linked decays.
+The 303 reserves CC18 for external delay control. Edit its Muffler by name.
 
 `note 36`, `cc 74 90`, `play`, and `stop` send ordinary MIDI messages. MIDI Start restarts
 the sequencer from the beginning, and Stop stops it; Continue is not supported.
@@ -1786,8 +1794,10 @@ fm1-live --bin wavegraph-fm1.xip.bin --entry 0x02000120
 The `.fwsc` installs two checksummed files. The `fm1-assets` linker script
 places the factory assets on the first 4 KiB boundary after `app.bin`, including
 the code and data copied into RAM at startup. The sampler and renderer read
-their assets through the flash controller's XIP mapping. The sequencer loads
-the factory clips and committed edits into SRAM before audio starts.
+their assets through the flash controller's XIP mapping. Before audio starts,
+the sequencer unpacks the factory MIDI clips into its existing SRAM buffer
+and loads committed edits. The reconstructed WGS1 bytes and the fingerprint
+used for saved edits and bank sync are unchanged.
 
 | Physical flash offsets (end exclusive) | Contents |
 | --- | --- |

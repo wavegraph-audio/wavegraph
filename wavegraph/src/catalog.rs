@@ -46,7 +46,8 @@ impl InstrumentCatalog {
     /// Register linked crates in picker order.
     ///
     /// # Errors
-    /// Each kind must be a unique WGL identifier distinct from the host's other nodes.
+    /// Each kind must be a unique WGL identifier distinct from the host's
+    /// other nodes. Control descriptors must be valid for native discovery.
     pub fn new(entries: &'static [&'static InstrumentDefinition]) -> io::Result<Self> {
         for (i, entry) in entries.iter().enumerate() {
             if !InstrumentId::valid_kind(entry.kind)
@@ -59,6 +60,9 @@ impl InstrumentCatalog {
                     format!("invalid or duplicate instrument kind '{}'", entry.kind),
                 ));
             }
+            entry
+                .validate_descriptors()
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         }
         Ok(Self(entries))
     }

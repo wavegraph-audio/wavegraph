@@ -1,0 +1,252 @@
+//! Discovery and parameter commands. Resolve a target once per command so a
+//! reassignment during an edit or watch cannot redirect it to a different voice.
+
+use super::{Controller, Graph, Node, Session, Transport, commands, label, resolve};
+use core::time::Duration;
+use std::io::{self, Write};
+use wavegraph_core::{InstrumentId, parameter::ParameterOwner};
+use wavegraph_remote::{
+    Observation, Parameter,
+    v2::{self, READ, Target, WATCH, WRITE},
+};
+
+impl<T: Transport> Session<T> {
+    pub(super) fn hello(&mut self, output: &mut impl Write) -> io::Result<()> {
+        let flags = self.client.hello(self.timeout)?;
+        writeln!(
+            output,
+            "Remote v{}  graph describe explain {}",
+            v2::VERSION,
+            operations(flags)
+        )
+    }
+
+    pub(super) fn controls(&mut self, target: &str, output: &mut impl Write) -> io::Result<()> {
+        let graph = self.graph()?;
+        self.describe(&graph, resolve(&graph, target)?, output)
+    }
+
+    pub(super) fn describe(
+        &mut self,
+        graph: &Graph,
+        node: &Node,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        let target = binding(graph, node)?;
+        let parameters = self.client.describe(target, self.timeout)?;
+        writeln!(
+            output,
+            "  KEY             DOMAIN           UNIT      MIDI      OPERATIONS    LABEL"
+        )?;
+        for p in &parameters {
+            let controllers = p
+                .ccs
+                .iter()
+                .map(|cc| format!("CC{cc}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            writeln!(
+                output,
+                "  {:<15} {:<16} {:<9} {:<9} {:<13} {}",
+                label(&p.key),
+                domain(p),
+                label(&p.unit),
+                controllers,
+                operations(p.operations),
+                label(&p.label)
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn explain(
+        &mut self,
+        target: &str,
+        cc: Controller,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        let graph = self.graph()?;
+        let target = binding(&graph, resolve(&graph, target)?)?;
+        let parameters = self.client.describe(target, self.timeout)?;
+        let mapping = self
+            .client
+            .explain(target, cc.controller, cc.value, self.timeout)?;
+        writeln!(output, "CC{}  {}", cc.controller, cc.value)?;
+        if mapping.is_empty() {
+            writeln!(output, "  No advertised parameter mappings.")?;
+        }
+        for (id, value) in mapping {
+            let p = parameters.iter().find(|p| p.id == id).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "unknown mapped parameter")
+            })?;
+            writeln!(output, "  {:<16} {}", label(&p.key), native(p, value))?;
+        }
+        Ok(())
+    }
+
+    fn parameter(
+        &mut self,
+        address: &commands::Parameter,
+        flags: u8,
+    ) -> io::Result<(Target, Parameter)> {
+        let graph = self.graph()?;
+        let target = binding(&graph, resolve(&graph, &address.target)?)?;
+        let p = self
+            .client
+            .describe(target, self.timeout)?
+            .into_iter()
+            .find(|p| p.key == address.key)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "unknown parameter {}. Use controls {} to list keys.",
+                        label(&address.key),
+                        label(&address.target)
+                    ),
+                )
+            })?;
+        if p.operations & flags != flags {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("{} does not support {}", label(&p.key), operations(flags)),
+            ));
+        }
+        Ok((target, p))
+    }
+
+    pub(super) fn get(
+        &mut self,
+        address: commands::Parameter,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        let (target, p) = self.parameter(&address, READ)?;
+        let value = self.client.get(target, p.id, self.timeout)?;
+        print_observation(output, &p, &value)
+    }
+
+    pub(super) fn set(
+        &mut self,
+        address: commands::Parameter,
+        value: &str,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        if InstrumentId::parse(&address.target).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "set requires an explicit instrument ID, for example tb303.1",
+            ));
+        }
+        let (target, p) = self.parameter(&address, WRITE)?;
+        let value = p
+            .choices
+            .iter()
+            .zip(0u8..)
+            .find_map(|(choice, i)| (choice == value).then_some(f32::from(i)))
+            .or_else(|| value.parse().ok())
+            .filter(|v| p.accepts(*v))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} expects {}", label(&p.key), domain(&p)),
+                )
+            })?;
+        self.client.set(target, p.id, value, self.timeout)?;
+        writeln!(
+            output,
+            "Queued {} {} {}",
+            address.target,
+            label(&p.key),
+            native(&p, value)
+        )
+    }
+
+    pub(super) fn watch(
+        &mut self,
+        address: commands::Parameter,
+        count: Option<u32>,
+        interval: Duration,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        let (target, p) = self.parameter(&address, READ | WATCH)?;
+        let mut subscription = self.client.subscribe(target, p.id, self.timeout)?;
+        print_observation(output, &p, &subscription.current)?;
+        for poll in 1u64.. {
+            if count.is_some_and(|limit| poll >= u64::from(limit)) {
+                break;
+            }
+            std::thread::sleep(interval);
+            if let Some(next) = self.client.poll(&mut subscription, self.timeout)? {
+                print_observation(output, &p, &next)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn binding(graph: &Graph, node: &Node) -> io::Result<Target> {
+    if node.definition.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "{} has no advertised control definition",
+                label(&node.alias)
+            ),
+        ));
+    }
+    graph.target(node)
+}
+
+fn operations(flags: u8) -> String {
+    [(READ, "get"), (WRITE, "set"), (WATCH, "watch")]
+        .into_iter()
+        .filter_map(|(flag, name)| (flags & flag != 0).then_some(name))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn domain(p: &Parameter) -> String {
+    if p.choices.is_empty() {
+        let kind = if p.integer { "integer" } else { "float" };
+        format!("{kind} {}..={}", p.min, p.max)
+    } else {
+        label(&p.choices.join(","))
+    }
+}
+
+fn native(p: &Parameter, value: f32) -> String {
+    if let Some((choice, _)) = p
+        .choices
+        .iter()
+        .zip(0u8..)
+        .find(|(_, i)| f32::from(*i) == value)
+    {
+        label(choice)
+    } else if p.unit.is_empty() {
+        value.to_string()
+    } else {
+        format!("{value} {}", label(&p.unit))
+    }
+}
+
+fn print_observation(
+    output: &mut impl Write,
+    p: &Parameter,
+    value: &Observation,
+) -> io::Result<()> {
+    let owner = match value.state.owner {
+        ParameterOwner::Program => "program",
+        ParameterOwner::Clip => "clip",
+        ParameterOwner::Manual => "manual",
+    };
+    writeln!(
+        output,
+        "{}  {}  {}  base {}  frame {}",
+        label(&p.key),
+        native(p, value.state.effective),
+        owner,
+        native(p, value.state.base),
+        value.frame
+    )?;
+    output.flush()
+}
