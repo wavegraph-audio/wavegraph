@@ -24,7 +24,7 @@ impl<T: Sound> Stored for T {
         Box::new(*self)
     }
     fn copy_to(&self, target: &mut dyn Stored) -> bool {
-        if let Some(out) = (target as &mut dyn Any).downcast_mut::<T>() {
+        if let Some(out) = <dyn Any>::downcast_mut::<T>(target) {
             *out = *self;
             true
         } else {
@@ -32,7 +32,7 @@ impl<T: Sound> Stored for T {
         }
     }
     fn equals(&self, other: &dyn Stored) -> bool {
-        (other as &dyn Any).downcast_ref::<T>() == Some(self)
+        <dyn Any>::downcast_ref::<T>(other) == Some(self)
     }
     fn value(&self, id: u16) -> Option<f32> {
         Sound::value(self, id)
@@ -64,7 +64,7 @@ impl Snapshot {
     /// Borrow typed controls when the caller knows the instrument.
     #[must_use]
     pub fn get<T: Sound>(&self) -> Option<&T> {
-        (self.0.as_deref()? as &dyn Any).downcast_ref()
+        <dyn Any>::downcast_ref(self.0.as_deref()?)
     }
     /// Read the current faceplate value without editing it.
     #[must_use]

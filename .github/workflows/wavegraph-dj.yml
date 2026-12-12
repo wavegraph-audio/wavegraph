@@ -29,6 +29,10 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
@@ -49,7 +53,7 @@ jobs:
           toolchain: 1.100.0
       - name: Test the frame pacing thresholds
         run: |
-          rustc --edition 2024 --test wavegraph-dj/tools/score_frames.rs -o "$RUNNER_TEMP/score-frames-tests"
+          rustc --edition 2024 -Dwarnings --test wavegraph-dj/tools/score_frames.rs -o "$RUNNER_TEMP/score-frames-tests"
           "$RUNNER_TEMP/score-frames-tests"
       - name: Install desktop audio and graphics dependencies
         uses: ./.github/actions/apt-install

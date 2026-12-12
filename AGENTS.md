@@ -1,5 +1,23 @@
 # WaveGraph Agent Instructions
 
+## Continuous integration
+
+Give every workspace crate its own `.github/workflows/<crate>.yml`, using
+the Cargo package name even for crates under `instruments/`. Add or rename
+the workflow in the same change as the crate.
+
+Set both flags in the workflow's top-level `env`.
+
+```yaml
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+```
+
+Preserve `-Dwarnings` when adding target-specific flags. Reusable workflows
+do not inherit the caller's `env`, so check the flags where Cargo runs.
+Fix warnings on every supported toolchain, including the crate's MSRV.
+
 ## Instrument UI design
 
 Consult [wavegraph-ui/DESIGN.md](wavegraph-ui/DESIGN.md) when making UI
