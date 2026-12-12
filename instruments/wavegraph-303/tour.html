@@ -53,7 +53,7 @@
     h1 .subtitle { display: block; margin-top: .18em; font-size: .62em; letter-spacing: -.045em; }
     h1 .model { font-family: "Archivo Black", "Arial Black", sans-serif; font-weight: 900; letter-spacing: -.065em; }
     h1 span { white-space: nowrap; }
-    .intro p { font-size: clamp(1.02rem, 1.75vw, 1.22rem); margin-top: .9rem; max-width: 76ch; }
+    .intro > p { font-size: clamp(1.02rem, 1.75vw, 1.22rem); margin-top: .9rem; max-width: 76ch; }
     .map, .circuit { border: 1px solid var(--rule); background: var(--card); }
     .map img { width: 100%; }
     .map figcaption, .circuit figcaption { padding: 10px 15px; font-size: .94rem; border-top: 1px solid var(--line); }
@@ -102,9 +102,10 @@
     .finale .mix { display: grid; gap: .4rem; }
     .finale .mix label { font-weight: 650; }
     .after { margin: 2rem 0; max-width: 80ch; }
-    .after h2, footer h2 { font-size: 1.5rem; margin-bottom: .48rem; }
+    .intro h2, .after h2, footer h2 { font-size: 1.5rem; margin-bottom: .48rem; }
     .after p + p, .after figure + p { margin-top: .52rem; }
     .record-player { display: block; width: 100%; max-width: 40rem; height: auto; min-height: 200px; aspect-ratio: 16 / 9; margin-top: .75rem; border: 0; }
+    .split .record-player { margin-top: 0; }
     footer { border-top: 1px solid var(--rule); padding: 1.3rem 0 2.2rem; color: var(--muted); font-size: .92rem; }
     footer p + p { margin-top: .4rem; }
     /* The dial bodies stay outside the reading column. On small screens only
@@ -142,11 +143,35 @@
 </div>
 <div class="dial-rail" aria-hidden="true"><img src="images/tour-dials.svg" width="50" height="164" alt=""></div>
 <main class="wrap">
-  <header id="board" class="intro">
+  <header class="intro">
     <h1><span class="saw" title="acid!">Saw</span> &amp; <span class="square" title="blood sprinklers!">Square</span> <span class="subtitle">inside the <b class="model">TB-303</b></span></h1>
-    <p>Here is the whole circuit which defines the TB-303 and its characteristic "acid" sounds. Follow two waveforms through it, from the oscillator to the output jack. At each stop, trace the wires and play the sound beside the scope. Both journeys end with a <a href="#finale">two-bar bass line</a>.</p>
+    <section id="acid-tracks" class="split" aria-labelledby="music-box">
+      <div>
+        <h2 id="music-box">Four plays at the Music Box</h2>
+        <p>DJ Pierre worked the knobs on a TB-303 while Earl "Spanky" Smith Jr. dropped the beat in and out.
+          With Herb J, they were Phuture.</p>
+        <p>Ron Hardy played their tape, <em>In Your Mind</em>, four times in one night at Chicago's Music Box.
+          The first two plays cleared the floor. On the third, people kept dancing.</p>
+        <p>On the fourth, <a href="https://daily.redbullmusicacademy.com/2012/12/dj-pierre-interview/">Pierre recognized the bells and whistles</a> with his eyes closed.
+          The 303 hadn't even come in yet. When it did, the crowd went wild.</p>
+      </div>
+      <figure>
+        <iframe class="record-player" width="640" height="360" loading="lazy"
+          title="Phuture, Acid Tracks"
+          src="https://www.youtube-nocookie.com/embed/yKHGv6Es610?playsinline=1"
+          referrerpolicy="strict-origin-when-cross-origin"
+          allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
+        <figcaption>The dancers called it <em>Ron Hardy's Acid Track</em>.
+          <a href="https://djmag.com/content/game-changers-phuture-acid-tracks">Phuture shortened the name</a> to <cite>Acid Tracks</cite> for the 1987 Trax release.
+          <a href="https://www.youtube.com/watch?v=yKHGv6Es610">Listen on YouTube</a> · <a href="https://music.apple.com/us/album/acid-tracks-ep/885922990">Apple Music</a></figcaption>
+      </figure>
+    </section>
+    <p>Listen for those bells and whistles, then hum the bass line.
+      You can keep singing the same notes while Pierre makes them snarl.
+      Follow Saw and Square through the circuit below, from oscillator to output jack.
+      At each stop, play the sound beside the scope. Then hear both waveforms play the <a href="#finale">same two bars</a>.</p>
   </header>
-  <figure class="map">
+  <figure id="board" class="map">
     <a class="diagram-link" href="images/x0xb0x-mainboard.svg">
       <img src="images/tour-mainboard.svg" alt="Complete x0xb0x mainboard and a larger view of its analog section. Five marked stops locate the oscillator, ladder, accent, BA662A, and output mixer.">
     </a>
@@ -349,7 +374,8 @@
   <section id="accent" class="stop">
     <h2><span class="stage-number">03</span> Give the next accent a head start</h2>
     <p class="lede">Play three C2s, 120 ms apart. Mark them all accented and the third strike reaches higher than the first. The note on the keyboard hasn't moved. Listen to the pitch of the resonant sweep inside the note.</p>
-    <p>That difference between playing the notes and playing the sound was an instrument in itself for Phuture. DJ Pierre, Earl “Spanky” Smith Jr., and Herb J were jamming in Chicago. Spanky had a beat going and Pierre started working the 303's knobs. A repeating sequence gave his hands something steady to push against. Listen to how the line on <em>Acid Tracks</em> keeps changing shape over the drums. Our three strikes below let you hear one component of that vocabulary in isolation. <a href="https://djmag.com/content/game-changers-phuture-acid-tracks">Pierre remembers the session</a> · <a href="https://music.apple.com/us/album/acid-tracks-ep/885922990">Play Phuture's <em>Acid Tracks</em></a></p>
+    <p>Think back to the line you hummed on <a href="#acid-tracks"><cite>Acid Tracks</cite></a>.
+      Pierre could change its sound by hand over many bars. Here you can hear what the accent circuit does in just three notes.</p>
     <figure class="circuit">
       <a class="diagram-link" href="images/x0xb0x-accent-sweep.svg"><img src="images/x0xb0x-accent-sweep.svg" alt="The two sections of the resonance knob connect to audio feedback and to the cutoff control node. C13 holds accent charge." loading="lazy"></a>
       <figcaption><strong>One knob turns two pots.</strong> The first controls audio feedback. At high resonance the second picks up the voltage on C13 and sends it through R72 to the cutoff control at Q10. An accent arriving before C13 has drained starts the next sweep from a higher voltage.</figcaption>
@@ -397,9 +423,10 @@
         With resonance up, C13 still holds charge when the second and third accents arrive,
         so the vowel opens a little wider each time.
         <a href="https://www.firstpr.com.au/rwi/dfish/303-unique.html">Robin Whittle's drawings of the accent sweep</a></p>
-      <p>Keep time with the breakbeat at 2:32 in Josh Wink's <cite>Higher State of Consciousness</cite>.
-        Follow the <em>ow</em> in the repeating acid line as Wink stretches it into a scream.
-        He learned his 303 without a manual and wanted to put Chicago acid over a UK breakbeat.
+      <p>Josh Wink names <a href="https://djmag.com/content/take-10-josh-wink-picks-tracks-have-inspired-him">Phuture's <cite>Acid Tracks</cite></a> as one of the records that drew him from DJing into production.
+        He learned his 303 without a manual and wanted to put Chicago acid over a UK breakbeat.</p>
+      <p>Keep time with the breakbeat at 2:32 in Wink's <cite>Higher State of Consciousness</cite>.
+        Follow the <em>ow</em> in the repeating acid line as he stretches it into a scream.
         His label worried that the highs at the crescendo were too loud to cut to vinyl. Wink kept them.
         <a href="https://articles.roland.com/josh-wink-three-decades-of-creativity-and-the-tb-303/">Wink on making the record</a></p>
       <figure>
@@ -410,6 +437,7 @@
           allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
         <figcaption><a href="https://www.youtube.com/watch?v=d3hAnAnJwyU&amp;t=152s">Watch Strictly Rhythm's video on YouTube from 2:32</a></figcaption>
       </figure>
+      <p>And <a href="https://daily.redbullmusicacademy.com/2012/12/dj-pierre-interview/">what caught DJ Pierre's ear</a> on Wink's record? <q>I like the big, huge break.</q></p>
     </aside>
     <p class="choice"><strong>Keep all three accents.</strong> The moving peak is in the audio now. The amplifier still has to decide when that audio gets out.</p>
     <p class="read-more"><a href="rustdoc/wavegraph_303/envelopes/index.html#why-repeated-accents-squelch-harder">Rustdoc · Follow C13 across notes and run the three-strike experiment</a></p>
@@ -558,24 +586,11 @@
       <audio id="both-takes" controls preload="none" src="media/saw-and-square.flac"></audio>
     </div>
   </section>
-  <section class="after" aria-labelledby="acid-tracks">
-    <h2 id="acid-tracks">Four plays at the Music Box</h2>
-    <p>Phuture's tape had a working title, <em>In Your Mind</em>. Pierre remembers Ron Hardy playing it four times in one night at Chicago's Music Box. The first two plays cleared the floor. By the fourth the dancers were going wild. Clubgoers came to call it <em>Ron Hardy's Acid Track</em>. Phuture kept the name the floor had given the music when Trax released <em>Acid Tracks</em> in 1987.
-      <a href="https://djmag.com/content/game-changers-phuture-acid-tracks">Pierre on the four plays and the name</a></p>
-    <figure>
-      <iframe class="record-player" width="640" height="360" loading="lazy"
-        title="Phuture, Acid Tracks"
-        src="https://www.youtube-nocookie.com/embed/yKHGv6Es610?playsinline=1"
-        referrerpolicy="strict-origin-when-cross-origin"
-        allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
-      <figcaption><a href="https://www.youtube.com/watch?v=yKHGv6Es610">Listen to Phuture's <cite>Acid Tracks</cite> on YouTube</a></figcaption>
-    </figure>
-    <p>Across the Atlantic, Danny Rampling remembers the effect of that long, hypnotic record on the dancers at Shoom in London. Put it on again and follow what Pierre's hands do to the repeating figure.
-      <a href="https://daily.redbullmusicacademy.com/2019/01/danny-rampling-interview/">Rampling on acid house at Shoom</a> · <a href="https://articles.roland.com/acid-tracks-by-phuture/">The record's journey from Chicago</a></p>
-    <p>For Kikumoto, the 303 had been a sales disappointment. In the team's English-language history he recalls a visit to Roland's Tokyo sales office in 1992, where he learned how big it had become in the European and American underground. He later described his pleasure at seeing DJ Pierre work the knobs of the TB-303 and Jeff Mills those of the TR-909. A control his team left open to players had become something people came to a club to hear. <a href="https://rc-808.com/episodes-of-the-mid-o-series/">Kikumoto's recollection</a> · <a href="https://articles.roland.com/tadao-kikumoto-exclusive-conversation/">His interview with Roland</a></p>
-  </section>
   <section class="after">
     <h2>How the sound got into other hands</h2>
+    <p>Phuture's <a href="https://articles.roland.com/acid-tracks-by-phuture/"><cite>Acid Tracks</cite> crossed the Atlantic</a>.
+      At Shoom in London, <a href="https://daily.redbullmusicacademy.com/2019/01/danny-rampling-interview/">Danny Rampling remembers</a> how hypnotic that long record sounded in the white light and dry ice.</p>
+    <p>For Kikumoto, the 303 had been a sales disappointment. In the team's English-language history he recalls a visit to Roland's Tokyo sales office in 1992, where he learned how big it had become in the European and American underground. He later described his pleasure at seeing DJ Pierre work the knobs of the TB-303 and Jeff Mills those of the TR-909. A control his team left open to players had become something people came to a club to hear. <a href="https://rc-808.com/episodes-of-the-mid-o-series/">Kikumoto's recollection</a> · <a href="https://articles.roland.com/tadao-kikumoto-exclusive-conversation/">His interview with Roland</a></p>
     <p>How many lines can your ear follow at once? On Hardfloor's 1992 <em>Acperience 1</em>, Oliver Bondzio brought two 303s and Ramon Zenker brought a third. Pick one line and follow it as another starts to squelch around it. Bondzio singles out where you place slides and accents as the source of the sequencer's funk. Three years later, Pump Panel's Tim Taylor and Dan Zamani put New Order's <em>Confusion</em> chorus through a vocoder and spent three days on the riff with their 909 and 303. You can hear the result in the opening of <em>Blade</em>. That remix inspired WaveGraph's driven square-wave Pump Panel preset. <a href="https://www.fazemag.de/track-check-hardfloor-acperience-harthouse-america-1992/">Hear Hardfloor and read Bondzio's account</a> · <a href="https://iumag.co.uk/tim-taylor-exclusive-interview/">Taylor on making the Pump Panel mix</a> · <a href="rustdoc/wavegraph_303/presets/enum.FactoryPreset.html#variant.PumpPanel">The WaveGraph preset</a></p>
     <p>Getting even one original 303 had become expensive. In 1997, Propellerhead's <em>ReBirth RB-338</em> put two modeled 303s and a TR-808 on a home computer. Anyone with the software and a computer that could run it could program a second bass line, start the drums, and grab either cutoff with the mouse. Version 2.0 added a TR-909. That made a whole way of playing accessible without first having to find the instruments. <a href="https://www.soundonsound.com/reviews/25-products-changed-recording">Sound On Sound on the arrival of ReBirth</a> · <a href="https://www.soundonsound.com/techniques/rebirth-reason">What changed in version 2</a></p>
     <p>Try both ways of playing a loop in WaveGraph's WG-338. Start the rack and leave bass A on pattern 1 while you sweep its Cutoff knob.
