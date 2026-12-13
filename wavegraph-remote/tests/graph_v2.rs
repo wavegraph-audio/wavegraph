@@ -194,9 +194,12 @@ fn a_full_byte_of_object_ids_needs_a_wider_node_count() {
 fn interrupted_transfers_never_publish_a_partial_graph() {
     let mut complete = records();
     while complete.pop().is_some() {
-        assert_eq!(
-            query(complete.clone()).expect_err("interrupted").kind(),
-            io::ErrorKind::TimedOut,
+        let error = query(complete.clone()).expect_err("interrupted");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            error
+                .to_string()
+                .ends_with(&format!("(graph records received: {})", complete.len()))
         );
     }
 }

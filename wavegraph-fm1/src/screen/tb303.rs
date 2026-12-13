@@ -139,7 +139,7 @@ impl Snapshot {
     fn dial(self, knob: Knob) -> DialState {
         let automation = self.automation.and_then(|a| a.get(knob.parameter().cc()));
         DialState {
-            indication: knob.indication(self.controls.detent(knob), automation),
+            indication: knob.indication(self.controls.position(knob), automation),
             selected: self.selected == Some(Control::Knob(knob)),
         }
     }

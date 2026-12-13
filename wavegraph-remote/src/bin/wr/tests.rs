@@ -16,6 +16,8 @@ struct MockTransport {
     graph_channels: VecDeque<u8>,
     fail_note_off: bool,
     requests: Vec<Request>,
+    // Time out after N records of a request, leaving any late replies queued.
+    timeouts: VecDeque<(Request, usize)>,
 }
 
 impl Transport for MockTransport {
@@ -79,6 +81,15 @@ impl Transport for MockTransport {
     }
 
     fn receive(&mut self, _: Duration) -> io::Result<Vec<u8>> {
+        if let Some((request, remaining)) = self.timeouts.front_mut()
+            && self.requests.last() == Some(request)
+        {
+            if *remaining == 0 {
+                self.timeouts.pop_front();
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            *remaining = remaining.saturating_sub(1);
+        }
         self.replies
             .pop_front()
             .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "no test reply"))
@@ -177,10 +188,90 @@ fn session(transport: MockTransport) -> io::Result<Session<MockTransport>> {
     Ok(Session {
         client: Client::new(transport),
         v1: true,
+        retry_reads: false,
+        interactive: false,
         channel: Channel::new(1)?,
         timeout: Duration::from_secs(1),
         held: Vec::new(),
     })
+}
+
+#[test]
+fn fm1_restarts_a_timed_out_graph_once_without_mixing_snapshots() -> io::Result<()> {
+    for received in [0, 3] {
+        let mut session = session(MockTransport {
+            timeouts: [(Request::Graph, received)].into(),
+            ..Default::default()
+        })?;
+        session.v1 = false;
+        session.retry_reads = true;
+        assert_eq!(session.graph()?.nodes.len(), 1);
+        let transport = session.client.into_transport();
+        assert_eq!(transport.requests, [Request::Graph; 2]);
+        assert_ne!(
+            protocol::request_id(&transport.sent[0]),
+            protocol::request_id(&transport.sent[1])
+        );
+        assert!(transport.replies.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn timeouts_are_bounded_and_writes_are_never_repeated() -> io::Result<()> {
+    let set = Request::Set(TARGET, 450, 1.);
+    let mut session = session(MockTransport {
+        timeouts: [(Request::Hello, 0), (Request::Hello, 0), (set, 0)].into(),
+        ..Default::default()
+    })?;
+    session.v1 = false;
+    session.retry_reads = true;
+    let mut output = Vec::new();
+    let input = &b"hello\nset custom.7 shape sharp\nplay\nstop\n"[..];
+    session.repl_stream(input, &mut output)?;
+    let transport = session.client.into_transport();
+    assert!(transport.timeouts.is_empty());
+    assert_eq!(
+        transport.requests,
+        [
+            Request::Hello,
+            Request::Hello,
+            Request::Graph,
+            Request::Describe(TARGET),
+            set
+        ]
+    );
+    assert_eq!(transport.sent[5..], [vec![0xfa], vec![0xfc]]);
+    assert_eq!(String::from_utf8_lossy(&output).matches("wr:").count(), 2);
+    Ok(())
+}
+
+#[test]
+fn terminal_watch_reports_progress_and_repeats_a_lost_poll_from_the_same_frame() -> io::Result<()> {
+    let poll = Request::Watch(TARGET, 450, 10);
+    let mut session = session(MockTransport {
+        timeouts: [(poll, 0)].into(),
+        ..Default::default()
+    })?;
+    session.v1 = false;
+    session.retry_reads = true;
+    session.interactive = true;
+    let mut output = Vec::new();
+    session.execute_line(
+        "watch custom.7 shape --count 3 --interval-ms 20",
+        &mut output,
+    )?;
+    let text = String::from_utf8_lossy(&output);
+    assert!(text.contains("Watching for changes  2/3 polls"));
+    assert!(text.contains("3 polls complete  frame 12"));
+    assert!(!text.contains("frame 11"));
+    let transport = session.client.into_transport();
+    assert!(
+        transport
+            .requests
+            .ends_with(&[poll, poll, Request::Watch(TARGET, 450, 11)])
+    );
+    Ok(())
 }
 
 #[test]
@@ -336,6 +427,7 @@ fn targeted_edits_and_polling_keep_the_captured_binding() -> io::Result<()> {
     assert_eq!(text.matches("round  clip  base sharp  frame 10").count(), 2);
     assert!(!text.contains("frame 11"));
     assert!(text.contains("round  program  base round  frame 12"));
+    assert!(!text.contains("polls"));
     assert_eq!(session.channel.number(), 1);
     let transport = session.client.into_transport();
     assert!(transport.requests.contains(&Request::Set(TARGET, 450, 1.)));

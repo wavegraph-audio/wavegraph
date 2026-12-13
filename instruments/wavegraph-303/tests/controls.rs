@@ -10,6 +10,66 @@ use wavegraph_303::{
 };
 
 #[test]
+fn every_live_dial_traverses_the_same_twenty_angles_in_both_directions() {
+    use encoder::{Knob, Position};
+
+    for &knob in Knob::direct() {
+        let (lo, hi) = knob.limits();
+        let tip = |position: Position| knob.indication(position, None).pointer;
+        for (start, end, direction) in [(lo, hi, 1), (hi, lo, -1)] {
+            let mut value = Position::new(start);
+            for click in 1..=20 {
+                let next = knob.turn_direct(value, direction);
+                let reference = Knob::Resonance.turn_direct(
+                    Position::new(if direction > 0 { 0 } else { 100 }),
+                    click * direction,
+                );
+                assert_eq!(
+                    tip(next),
+                    Knob::Resonance.indication(reference, None).pointer
+                );
+                assert_ne!(tip(value), tip(next));
+                assert_ne!(value.detent(), next.detent());
+                assert_eq!(
+                    next,
+                    knob.turn_direct(Position::new(start), click * direction)
+                );
+                value = next;
+            }
+            assert_eq!(value, Position::new(end));
+            assert_eq!(knob.turn_direct(value, direction), value);
+        }
+        assert_eq!(knob.turn_direct(Position::new(lo), i8::MAX).detent(), hi);
+        assert_eq!(knob.turn_direct(Position::new(hi), i8::MIN).detent(), lo);
+        for detent in lo..=hi {
+            let value = Position::new(detent);
+            assert_eq!(knob.turn_direct(value, 0), value);
+            let next = knob.turn_direct(value, 1);
+            if next.detent() < hi {
+                assert_eq!(knob.turn_direct(next, -1), value);
+                assert_ne!(tip(value), tip(next));
+            }
+        }
+    }
+}
+
+#[test]
+fn indirect_controls_keep_their_single_fine_step() {
+    use encoder::{Knob, Position};
+
+    for knob in Knob::ALL
+        .into_iter()
+        .filter(|knob| !Knob::direct().contains(knob))
+    {
+        let (lo, _) = knob.limits();
+        assert_eq!(
+            knob.turn_direct(Position::new(lo), 1).detent(),
+            knob.turn(lo, 1)
+        );
+    }
+}
+
+#[test]
 fn fine_motion_preserves_the_native_value_and_the_captured_instance() -> Result<(), &'static str> {
     use wavegraph_303::ui::cutoff::Gesture::{Begin, Cancel};
     let (mut drag, begin) = Drag::begin("tb303.2", 707.25, 30.0).expect("valid capture");

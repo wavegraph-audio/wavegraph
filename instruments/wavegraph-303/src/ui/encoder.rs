@@ -8,10 +8,11 @@
 //!
 //! # From a detent to a native voice setting
 //!
-//! [`Knob::turn`] adds a signed number of encoder clicks and stops at the
-//! ends. [`Knob::message`] then converts the resulting integer position.
+//! [`Knob::turn`] moves one position per click for fine edits. On the
+//! four live dials, [`Knob::turn_direct`] moves 1/20 of the dial per click.
+//! [`Knob::message`] converts the resulting position to native units.
 //!
-//! | Knob | Physical scale |
+//! | Knob | Fine scale |
 //! | --- | --- |
 //! | Cutoff | 43 frequencies from 63 to 8000 Hz, roughly one sixth of an octave per click. See [`super::cutoff::ENCODER_HZ`]. |
 //! | Resonance and Accent | 0 to 100%, one percentage point per click. |
@@ -29,6 +30,42 @@
 
 use crate::{Destination, Message, Parameter};
 use wavegraph_ui::{Dial, DialColors, Point, dial_pointer};
+
+/// Clicks from one stop to the other on each live dial.
+pub const SWEEP_CLICKS: u16 = 20;
+
+/// A retained encoder position in twentieths of a fine step.
+///
+/// For example, Cutoff spans 42 fine steps. Each live click adds 42
+/// twentieths, so twenty clicks traverse the whole scale. Round only
+/// for the readout and the voice, keeping the fraction for the next turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Position(u16);
+
+impl Position {
+    /// Start at a fine step, for example after a preset or MIDI edit.
+    #[must_use]
+    pub const fn new(detent: u8) -> Self {
+        Self(detent as u16 * SWEEP_CLICKS)
+    }
+
+    /// Nearest fine step on the underlying knob scale.
+    #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        reason = "Positions range from zero to 255 * 20, rounded back to a byte."
+    )]
+    pub const fn detent(self) -> u8 {
+        ((self.0 + SWEEP_CLICKS / 2) / SWEEP_CLICKS) as u8
+    }
+}
+
+impl From<u8> for Position {
+    fn from(detent: u8) -> Self {
+        Self::new(detent)
+    }
+}
 
 /// Width of a stock dial cell on the 240-pixel panel.
 pub const CELL_WIDTH: u16 = 40;
@@ -217,11 +254,31 @@ impl Knob {
         }
     }
 
-    /// Apply a batch of physical encoder detents to the retained position.
+    /// Move one position per click for fine edits.
     #[must_use]
     pub fn turn(self, current: u8, delta: i8) -> u8 {
         let (min, max) = self.limits();
         current.saturating_add_signed(delta).clamp(min, max)
+    }
+
+    /// Move one twentieth of the dial per click, relative to the last edit.
+    /// The other controls retain their ordinary fine steps.
+    #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_truncation,
+        reason = "At most 255 * 20 + 128 * 255 fits i32. Both stops fit u16."
+    )]
+    pub fn turn_direct(self, current: Position, delta: i8) -> Position {
+        if !Self::direct().contains(&self) {
+            return Position::new(self.turn(current.detent(), delta));
+        }
+        let (min, max) = self.limits();
+        let next = i32::from(current.0) + i32::from(delta) * i32::from(max - min);
+        let lo = i32::from(Position::new(min).0);
+        let hi = i32::from(Position::new(max).0);
+        Position(next.clamp(lo, hi) as u16)
     }
 
     /// Native DSP setting for a physical encoder position.
@@ -296,9 +353,16 @@ impl Knob {
         clippy::cast_possible_truncation,
         reason = "Seven-bit controller values scaled to at most 240 detents fit u16. Dial offsets are at most 13 pixels."
     )]
-    pub fn indication(self, detent: u8, automation: Option<u8>) -> Indication {
+    pub fn indication(self, position: impl Into<Position>, automation: Option<u8>) -> Indication {
         let (min, max) = self.limits();
         let range = max - min;
+        let pointer = |offset: Position| {
+            if Self::direct().contains(&self) {
+                sweep_pointer(offset, range)
+            } else {
+                dial_pointer(offset.detent(), range)
+            }
+        };
 
         // Cutoff's MIDI and encoder anchors use different frequencies. Put
         // its automation marker on the encoder scale by looking up Hz first.
@@ -308,12 +372,13 @@ impl Knob {
             } else {
                 ((u16::from(midi) * u16::from(range) + 63) / 127) as u8
             };
-            let tip = dial_pointer(value, range);
+            let tip = pointer(Position::new(value));
             Point::new(tip.x * 13 / 7 - 1, tip.y * 11 / 7)
         });
 
+        let offset = position.into().0.saturating_sub(Position::new(min).0);
         Indication {
-            pointer: dial_pointer(detent.saturating_sub(min), range),
+            pointer: pointer(Position(offset)),
             marker,
         }
     }
@@ -338,4 +403,39 @@ impl Knob {
             Self::Overdrive => b"OVERDRIVE",
         }
     }
+}
+
+// One pointer angle for each live click, including both stops.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "All dial ranges are nonzero and 255 * 20 + 127 fits u16."
+)]
+fn sweep_pointer(offset: Position, range: u8) -> Point {
+    const TIPS: [(i8, i8); SWEEP_CLICKS as usize + 1] = [
+        (-5, 5),
+        (-6, 4),
+        (-7, 2),
+        (-7, 1),
+        (-7, -1),
+        (-6, -3),
+        (-6, -4),
+        (-5, -5),
+        (-3, -6),
+        (-2, -7),
+        (0, -7),
+        (2, -7),
+        (3, -6),
+        (5, -5),
+        (6, -4),
+        (6, -3),
+        (7, -1),
+        (7, 1),
+        (7, 2),
+        (6, 4),
+        (5, 5),
+    ];
+    let range = u16::from(range);
+    let index = ((offset.0 + range / 2) / range).min(SWEEP_CLICKS);
+    let (x, y) = TIPS[usize::from(index)];
+    Point::new(i32::from(x), i32::from(y))
 }

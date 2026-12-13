@@ -19,6 +19,7 @@ use std::{
     io::{self, BufRead, IsTerminal as _, Write},
     process::ExitCode,
     thread,
+    time::Instant,
 };
 use wavegraph_remote::{Channel, Client, Graph, MidiCommand, Node, PortKind, Transport};
 
@@ -72,6 +73,11 @@ fn run_session(args: Args, transport: impl Transport, output: &mut impl Write) -
     let mut session = Session {
         client: Client::new(transport),
         v1: args.v1,
+        #[cfg(feature = "fm1")]
+        retry_reads: args.fm1,
+        #[cfg(not(feature = "fm1"))]
+        retry_reads: false,
+        interactive: false,
         channel: Channel::new(args.channel)?,
         timeout: Duration::from_secs(args.timeout),
         held: Vec::new(),
@@ -95,6 +101,8 @@ fn run_session(args: Args, transport: impl Transport, output: &mut impl Write) -
 struct Session<T: Transport> {
     client: Client<T>,
     v1: bool,
+    retry_reads: bool,
+    interactive: bool,
     channel: Channel,
     timeout: Duration,
     // Track the actual channel for every successful note-on, so changing the
@@ -103,11 +111,34 @@ struct Session<T: Transport> {
 }
 
 impl<T: Transport> Session<T> {
+    // Only v2 reads may be repeated. A new request ID keeps late replies
+    // out of the next snapshot. Both attempts share the configured timeout.
+    fn read<R>(
+        &mut self,
+        mut query: impl FnMut(&mut Client<T>, Duration) -> io::Result<R>,
+    ) -> io::Result<R> {
+        if !self.retry_reads {
+            return query(&mut self.client, self.timeout);
+        }
+        let start = Instant::now();
+        let first = self.timeout.checked_div(2).unwrap_or(self.timeout);
+        match query(&mut self.client, first) {
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                let remaining = self.timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                query(&mut self.client, remaining)
+            }
+            result => result,
+        }
+    }
+
     fn graph(&mut self) -> io::Result<Graph> {
         if self.v1 {
             self.client.graph_v1(self.timeout)
         } else {
-            self.client.graph(self.timeout)
+            self.read(Client::graph)
         }
     }
 
@@ -117,6 +148,7 @@ impl<T: Transport> Session<T> {
             return self.repl_stream(stdin.lock(), output);
         }
 
+        self.interactive = true;
         let config = Config::builder().auto_add_history(true).build();
         let mut editor = DefaultEditor::with_config(config).map_err(io::Error::other)?;
         writeln!(
@@ -287,11 +319,11 @@ impl<T: Transport> Session<T> {
             }
             Command::Play => {
                 self.client.send(MidiCommand::Play)?;
-                writeln!(output, "Sent MIDI Start.")?;
+                writeln!(output, "Sent MIDI Start (no reply expected).")?;
             }
             Command::Stop => {
                 self.client.send(MidiCommand::Stop)?;
-                writeln!(output, "Sent MIDI Stop.")?;
+                writeln!(output, "Sent MIDI Stop (no reply expected).")?;
             }
             Command::Note {
                 number,

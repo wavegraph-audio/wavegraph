@@ -5,10 +5,36 @@ use core::time::Duration;
 use fm1_usb::{Device, MidiConnection, MidiPorts};
 use std::{
     io,
-    sync::mpsc::{self, Receiver, RecvTimeoutError, TrySendError},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
 };
 
-const REPLY_CAPACITY: usize = 64;
+// A factory v2 graph is 74 records. Leave room for a late graph and its
+// retry even if the client hasn't been scheduled to filter the old ID yet.
+const REPLY_CAPACITY: usize = 256;
+
+fn queue_replies(sender: &SyncSender<Vec<u8>>, overflow: &AtomicBool, bytes: &[u8]) {
+    // A MIDI backend can group adjacent SysEx messages in one callback.
+    // Apply the size bound and namespace check to each individual frame.
+    for group in bytes.split_inclusive(|&b| b == 0xf7) {
+        // Channel messages and realtime bytes can precede the next SysEx.
+        let Some(start) = group.iter().position(|&b| b == 0xf0) else {
+            continue;
+        };
+        let message = &group[start..];
+        if !protocol::is_remote(message) {
+            continue;
+        }
+        if message.len() > protocol::MAX_FRAME
+            || matches!(
+                sender.try_send(message.to_vec()),
+                Err(TrySendError::Full(_))
+            )
+        {
+            overflow.store(true, Ordering::Release);
+            return;
+        }
+    }
+}
 
 /// Bidirectional FM-1 MIDI connection using the system MIDI driver.
 ///
@@ -75,16 +101,7 @@ impl UsbTransport {
         let overflow = Arc::new(AtomicBool::new(false));
         let callback_overflow = Arc::clone(&overflow);
         let connection = ports.connect(move |_, message| {
-            if !protocol::is_remote(message) {
-                return;
-            }
-            if message.len() > protocol::MAX_FRAME {
-                callback_overflow.store(true, Ordering::Release);
-                return;
-            }
-            if let Err(TrySendError::Full(_)) = sender.try_send(message.to_vec()) {
-                callback_overflow.store(true, Ordering::Release);
-            }
+            queue_replies(&sender, &callback_overflow, message);
         })?;
         Ok(Self {
             connection,
@@ -128,5 +145,52 @@ impl Transport for UsbTransport {
                 io::Error::new(io::ErrorKind::BrokenPipe, "MIDI connection closed")
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::{self, Reply};
+
+    #[test]
+    fn accepts_a_burst_of_separate_or_grouped_replies_in_order() {
+        let (sender, replies) = mpsc::sync_channel(REPLY_CAPACITY);
+        let overflow = AtomicBool::new(false);
+        let mut batch = vec![vec![0xf0, 0x7d, 1, 0xf7]];
+        for id in 1..=148 {
+            let mut frame = [0; protocol::MAX_FRAME];
+            let len = v2::encode_reply(id, Reply::End, &mut frame).expect("end record");
+            batch.push(vec![0x90, 60, 100, 0xf8]);
+            batch.push(frame[..len].to_vec());
+        }
+        for messages in [1, 3, batch.len()] {
+            for chunk in batch.chunks(messages) {
+                queue_replies(&sender, &overflow, &chunk.concat());
+            }
+            assert!(!overflow.load(Ordering::Acquire));
+            for expected in 1..=148 {
+                let frame = replies.try_recv().expect("queued reply");
+                assert_eq!(protocol::request_id(&frame), Ok(expected));
+            }
+            assert!(replies.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_frames_and_full_queues() {
+        let (sender, replies) = mpsc::sync_channel(1);
+        let overflow = AtomicBool::new(false);
+        let mut frame = [0; protocol::MAX_FRAME + 1];
+        let len = v2::encode_reply(1, Reply::End, &mut frame).expect("end record");
+        frame[len - 1] = 0;
+        frame[protocol::MAX_FRAME] = 0xf7;
+        queue_replies(&sender, &overflow, &frame);
+        assert!(overflow.swap(false, Ordering::AcqRel));
+        assert!(replies.try_recv().is_err());
+        frame[len - 1] = 0xf7;
+        queue_replies(&sender, &overflow, &frame[..len]);
+        queue_replies(&sender, &overflow, &frame[..len]);
+        assert!(overflow.load(Ordering::Acquire));
     }
 }

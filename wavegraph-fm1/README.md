@@ -157,7 +157,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | EDIT on the sampler | Open or close the sample region and keyboard tracking controls. |
 | ENV | Open or close the focused instrument’s envelope or drum shaping page. ENV stays lit while the page is open. |
 | Knobs 1–4 in monosynth, polysynth, FM, organ, Super Saw, wavetable or sampler ENV | Adjust attack, decay, sustain and release. Turn SELECT or press SEL to choose the envelope on FM (carrier, modulator, pitch), monosynth, polysynth, Super Saw or sampler (amp, filter), or wavetable (amp, position). |
-| Knobs 1–4 on the 303 | Adjust Cutoff, Resonance, Env Mod and Decay, including while ALGORITHM edits another knob. |
+| Knobs 1–4 on the 303 | Adjust Cutoff, Resonance, Env Mod, and Decay, including while ALGORITHM edits another knob. |
 | HOME while editing a 303 control | Clear the selection and turn off the HOME lamp. ALGORITHM browses sound presets again. |
 | MASTER | Set the volume of the stereo mix (independent of the mixer faders). |
 | Tap GLO | Open or close the four-channel mixer. From either FX bank, it opens the master FX rack. |
@@ -307,6 +307,16 @@ through Cutoff, Resonance, Env Mod, Decay and Accent. The four numbered
 encoders map left to right to the dials above the graphite label rail.
 Attack, Overdrive and the three-position Muffler sit on the brighter silver
 panel below, alongside **Bass Line**. The live scope uses the lower 240 × 144 pixels.
+
+On the scope, all four dials take **20 clicks** from stop to stop. One
+click moves 5% of the dial's travel. Cutoff follows its musical scale,
+Resonance moves five percentage points, and Env Mod and Decay round to
+the nearest semitone and 10 ms respectively. The next click starts from
+the unrounded position.
+
+For fine adjustments, turn the same knobs in ENV, or highlight a dial
+with SELECT and turn ALGORITHM. This gives one cutoff table step, one
+percentage point of Resonance, one semitone of Env Mod, or 10 ms of Decay.
 
 From idle, turn SELECT clockwise to reach Attack, Overdrive, Muffler, the **SAW/SQR**
 slide switch and then the six original dials. One click counterclockwise

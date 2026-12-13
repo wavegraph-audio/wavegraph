@@ -2065,8 +2065,8 @@ mod tests {
         let mut edited = track;
         edited.turn_knobs([0, 0, 1, -1]);
         let retained = [
-            BassMessage::EnvOctaves(25.0 / 12.0),
-            BassMessage::DecaySeconds(0.59),
+            BassMessage::EnvOctaves(28.0 / 12.0),
+            BassMessage::DecaySeconds(0.5),
         ];
         let mut heard = Vec::new();
         let mut route = Route {
