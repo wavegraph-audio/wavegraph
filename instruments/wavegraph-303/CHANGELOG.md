@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Give the four live encoder dials a common 20-click sweep. Carry fractional
+  steps between turns so the dial and its readout stay in sync.
 - Expose all ten native controls and MIDI mappings. Read the editable program,
   sounding value, and automation owner together with `Performance::state`.
 

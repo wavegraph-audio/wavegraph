@@ -60,6 +60,13 @@ wr --fm1 --port "WaveGraph FM-1"
 name or an unambiguous substring. With either transport, `--timeout 2` sets
 the timeout in seconds for each request. `wr --help` and `wr help` work offline.
 
+For FM-1 v2 reads, `wr` reserves half the timeout for one retry. If a read
+times out, it discards any partial result and starts a fresh request with a
+new ID. A final graph timeout reports the number of matching records on
+the last attempt. Edits and musical MIDI messages are sent only once.
+MIDI Start and Stop have no receipt. Sending Start twice restarts the FM-1
+sequence.
+
 Discovery defaults to remote v2. For a v1 endpoint, use `wr --v1 graph` or
 `wr --fm1 --v1`. Legacy snapshots expose aliases and numbered ports.
 Native parameter commands require v2.
@@ -96,7 +103,9 @@ on the desktop 909 sets the kick, snare, and clap decays together.
 base, or owner. The default interval is 50 ms. Use `--interval-ms N` to change
 it. Shorter changes can occur between samples. `--count N` counts the first
 snapshot and all subsequent polls, even when unchanged. The REPL defaults to
-100 polls. A one-shot watch runs until interrupted unless given a count.
+100 polls. The terminal REPL shows the poll count as it runs. Piped output
+contains only the snapshot and changes. A one-shot watch runs until
+interrupted unless given a count.
 After a stale binding or disconnect, query the graph again and restart the watch.
 
 `select TARGET` looks up the target's current channel. Later MIDI commands

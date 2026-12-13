@@ -85,8 +85,9 @@ mod tests {
 
     #[test]
     fn first_presets_retain_both_factory_voices_and_restore_sidechain() {
-        assert_eq!(PRESETS[0].controls.values, [14, 82, 36, 33, 120, 5, 85, 18]);
-        assert_eq!(PRESETS[1].controls.values, [21, 72, 26, 21, 120, 4, 68, 16]);
+        let detents = |preset: &Preset| Knob::ALL.map(|knob| preset.controls.detent(knob));
+        assert_eq!(detents(&PRESETS[0]), [14, 82, 36, 33, 120, 5, 85, 18]);
+        assert_eq!(detents(&PRESETS[1]), [21, 72, 26, 21, 120, 4, 68, 16]);
         assert_eq!(PRESETS[0].waveform, 0);
         assert_eq!(PRESETS[1].waveform, 1);
         assert_eq!(PRESETS[2].program.name(), "PUMP PANEL");
@@ -107,12 +108,12 @@ mod tests {
             assert_eq!(preset.controls.program(voice), preset.program.into());
             for knob in Knob::PANEL {
                 let (low, high) = knob.limits();
-                assert!((low..=high).contains(&preset.controls.values[knob as usize]));
+                assert!((low..=high).contains(&preset.controls.detent(knob)));
             }
             assert_eq!(preset.controls.midi, [None; 8]);
         }
         assert_eq!(PRESETS[5].inserts[1].kind(), InsertKind::Phaser);
-        assert_eq!(PRESETS[2].controls.values[Knob::Overdrive as usize], 24);
+        assert_eq!(PRESETS[2].controls.detent(Knob::Overdrive), 24);
     }
 
     #[test]

@@ -4,7 +4,10 @@ use crate::instrument::{EventBatch, Voice, push_control};
 pub(super) use wavegraph_303::ui::encoder::Knob;
 use wavegraph_303::{
     FactoryPreset, Message, Muffler, Parameter, Program, Waveform,
-    ui::{cutoff, encoder::ATTACK_US},
+    ui::{
+        cutoff,
+        encoder::{ATTACK_US, Position},
+    },
 };
 
 pub(super) mod envelope;
@@ -110,9 +113,19 @@ fn nearest(table: &[u16], value: u16) -> u8 {
     u8::try_from(index).expect("at most 128 entries")
 }
 
+const fn positions(detents: [u8; 8]) -> [Position; 8] {
+    let mut result = [Position::new(0); 8];
+    let mut i = 0;
+    while i < result.len() {
+        result[i] = Position::new(detents[i]);
+        i = i.saturating_add(1);
+    }
+    result
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Controls {
-    values: [u8; 8],
+    values: [Position; 8],
     // The nearest CC for external feedback and exact local settings for edited knobs.
     // Keep the raw bits so comparing two panel snapshots needs no float operations.
     midi: [Option<u8>; 8],
@@ -131,12 +144,12 @@ impl Controls {
                 .from_native(f32::from_bits(self.native[i]))
                 .expect("validated 303 value");
         }
-        knob.message(self.values[i])
+        knob.message(self.values[i].detent())
     }
 
     pub(super) const INITIAL: Self = Self {
         // 500 Hz, 50% resonance, 24 semitones, 600 ms, concert pitch, 1.5 ms, 50% accent, OD off.
-        values: [18, 50, 24, 60, 120, 5, 50, 0],
+        values: positions([18, 50, 24, 60, 120, 5, 50, 0]),
         midi: [None; 8],
         native: [0; 8],
         slide: false,
@@ -147,7 +160,7 @@ impl Controls {
     const fn from_preset(preset: FactoryPreset) -> Self {
         let p = preset.patch();
         Self {
-            values: [
+            values: positions([
                 factory_detent(&cutoff::ENCODER_HZ, p.cutoff_hz),
                 p.resonance,
                 p.env_semitones,
@@ -156,7 +169,7 @@ impl Controls {
                 factory_detent(&ATTACK_US, p.attack_us),
                 p.accent,
                 p.overdrive,
-            ],
+            ]),
             muffler: p.muffler,
             ..Self::INITIAL
         }
@@ -179,7 +192,7 @@ impl Controls {
             voice.waveform = u8::from(value >= 64);
         } else if let Some(knob) = Knob::from_cc(cc) {
             let (lo, hi) = knob.limits();
-            self.values[knob as usize] = match knob {
+            self.values[knob as usize] = Position::new(match knob {
                 Knob::Cutoff => cutoff::encoder_detent(Parameter::MIDI_CUTOFF[usize::from(value)]),
                 Knob::Attack => nearest(
                     &ATTACK_US,
@@ -189,7 +202,7 @@ impl Controls {
                     u8::try_from((u16::from(hi - lo) * u16::from(value) + 63) / 127)
                         .expect("panel detent"),
                 ),
-            };
+            });
             self.midi[knob as usize] = Some(value);
             self.native[knob as usize] = midi_voice_value(knob.parameter(), value)
                 .native_value()
@@ -207,7 +220,7 @@ impl Controls {
             _ => {
                 if let Some((knob, detent)) = Knob::from_message(message) {
                     let i = knob as usize;
-                    self.values[i] = detent;
+                    self.values[i] = Position::new(detent);
                     let mut program = Program::default();
                     program.set(message);
                     self.midi[i] = Some(program.midi_value(knob.parameter()));
@@ -258,8 +271,12 @@ impl Controls {
         Some(self.message(Knob::from_cc(cc)?))
     }
 
-    pub(super) fn detent(self, knob: Knob) -> u8 {
+    pub(super) fn position(&self, knob: Knob) -> Position {
         self.values[knob as usize]
+    }
+
+    pub(super) fn detent(&self, knob: Knob) -> u8 {
+        self.position(knob).detent()
     }
 
     pub(super) fn turn_muffler(&mut self, detents: i8) {
@@ -282,31 +299,42 @@ impl Controls {
     #[cfg(test)]
     pub(super) fn turn_knobs(&mut self, detents: [i8; 4]) {
         for (&knob, delta) in Knob::direct().iter().zip(detents) {
-            self.turn(knob, delta);
+            self.sweep(knob, delta);
         }
     }
 
+    pub(super) fn sweep(&mut self, knob: Knob, detents: i8) {
+        self.turn_with(knob, detents, Knob::turn_direct);
+    }
+
     pub(super) fn turn(&mut self, knob: Knob, detents: i8) {
+        self.turn_with(knob, detents, |knob, value, delta| {
+            Position::new(knob.turn(value.detent(), delta))
+        });
+    }
+
+    #[inline(never)]
+    fn turn_with(&mut self, knob: Knob, detents: i8, turn: fn(Knob, Position, i8) -> Position) {
         if detents == 0 {
             return;
         }
         self.midi[knob as usize] = None;
         self.native[knob as usize] = 0;
         let value = &mut self.values[knob as usize];
-        *value = knob.turn(*value, detents);
+        *value = turn(knob, *value, detents);
         self.last = knob;
     }
 
     fn cutoff_hz(self) -> u16 {
-        cutoff::ENCODER_HZ[usize::from(self.values[Knob::Cutoff as usize])]
+        cutoff::ENCODER_HZ[usize::from(self.detent(Knob::Cutoff))]
     }
 
     fn attack_us(self) -> u16 {
-        ATTACK_US[usize::from(self.values[Knob::Attack as usize])]
+        ATTACK_US[usize::from(self.detent(Knob::Attack))]
     }
 
     fn tuning_cents(self) -> i16 {
-        let step = i16::from(self.values[Knob::Tuning as usize]);
+        let step = i16::from(self.detent(Knob::Tuning));
         step.saturating_sub(120).saturating_mul(10)
     }
 
@@ -352,7 +380,8 @@ impl Controls {
         {
             for knob in Knob::ALL {
                 let i = knob as usize;
-                if self.values[i] == previous.values[i]
+                // A fractional step can change without an audible edit at a stop.
+                if self.values[i].detent() == previous.values[i].detent()
                     && self.midi[i] == previous.midi[i]
                     && self.native[i] == previous.native[i]
                 {
@@ -442,13 +471,13 @@ mod tests {
         );
         let detent = controls.detent(Knob::Cutoff);
         controls.turn_knobs([1, 0, 0, 0]);
-        let change = cutoff::Change::from_encoder(detent.saturating_add(1));
+        let change = cutoff::Change::from_encoder(detent.saturating_add(2));
         assert_eq!(controls.restore(cc, voice), Some(change.message()));
         assert_eq!(controls.program(voice).cutoff_hz, change.hz);
     }
 
     #[test]
-    fn the_second_encoder_edits_whole_percent_resonance_after_exact_cc71_readback() {
+    fn the_second_encoder_moves_five_points_after_exact_cc71_readback() {
         let mut controls = Controls::INITIAL;
         let mut voice = Voice::INITIAL;
         let cc = Parameter::Resonance.cc();
@@ -460,11 +489,11 @@ mod tests {
         );
         let before = controls.program(voice);
         controls.turn_knobs([0, 1, 0, 0]);
-        assert_eq!(controls.restore(cc, voice), Some(Message::Resonance(0.51)));
+        assert_eq!(controls.restore(cc, voice), Some(Message::Resonance(0.55)));
         assert_eq!(
             controls.program(voice),
             Program {
-                resonance: 0.51,
+                resonance: 0.55,
                 ..before
             }
         );
@@ -472,6 +501,40 @@ mod tests {
         assert_eq!(controls.restore(cc, voice), Some(Message::Resonance(1.0)));
         controls.turn_knobs([0, -128, 0, 0]);
         assert_eq!(controls.restore(cc, voice), Some(Message::Resonance(0.0)));
+    }
+
+    #[test]
+    fn settling_a_fraction_at_the_cutoff_stop_does_not_resend_the_edit() {
+        let mut controls = Controls::INITIAL;
+        controls.turn(Knob::Cutoff, 13);
+        controls.sweep(Knob::Cutoff, 5);
+        // Fine step 31 plus 5 * 2.1 reads as step 42 before the final clamp.
+        assert_eq!(controls.cutoff_hz(), 8000);
+        let previous = controls;
+        controls.sweep(Knob::Cutoff, 1);
+        assert_ne!(
+            controls.position(Knob::Cutoff),
+            previous.position(Knob::Cutoff)
+        );
+        assert!(
+            controls
+                .events(previous, Voice::INITIAL, Voice::INITIAL)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn direct_decay_resumes_from_the_nearest_detent_after_a_native_edit() {
+        let mut controls = Controls::INITIAL;
+        let mut voice = Voice::INITIAL;
+        controls.edit(Message::DecaySeconds(0.337), &mut voice);
+        controls.turn_knobs([0, 0, 1, 0]);
+        assert_eq!(controls.program(voice).decay_seconds, 0.337);
+        controls.turn_knobs([0, 0, 0, 1]);
+        assert_eq!(controls.readout(Knob::Decay).1, 440);
+        assert_eq!(controls.program(voice).decay_seconds, 0.44);
+        controls.turn_knobs([0, 0, 0, -1]);
+        assert_eq!(controls.program(voice).decay_seconds, 0.34);
     }
 
     #[test]
@@ -487,11 +550,11 @@ mod tests {
         assert_eq!(controls.detent(Knob::EnvMod), 36);
         assert_eq!(controls.detent(Knob::Decay), 103);
         controls.turn_knobs([0, 0, 1, 0]);
-        assert_eq!(controls.program(voice).env_octaves, 37.0 / 12.0);
+        assert_eq!(controls.program(voice).env_octaves, 40.0 / 12.0);
         assert_eq!(controls.restore(decay.cc(), voice), Some(decay.message(64)));
         controls.turn_knobs([0, 0, 0, -1]);
-        assert_eq!(controls.program(voice).decay_seconds, 1.02);
-        assert_eq!(controls.readout(Knob::EnvMod).1, 37);
-        assert_eq!(controls.readout(Knob::Decay).1, 1020);
+        assert_eq!(controls.program(voice).decay_seconds, 0.93);
+        assert_eq!(controls.readout(Knob::EnvMod).1, 40);
+        assert_eq!(controls.readout(Knob::Decay).1, 930);
     }
 }

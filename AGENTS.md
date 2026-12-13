@@ -24,6 +24,27 @@ Consult [wavegraph-ui/DESIGN.md](wavegraph-ui/DESIGN.md) when making UI
 design decisions in this workspace. It describes how to measure an
 instrument, allocate rack space, and keep drawing and input aligned.
 
+### Preserve two-handed performance
+
+**Dedicated controls should never steal focus from the selected control.**
+Keep the selected parameter separate from the last parameter that moved.
+Selecting a parameter must also leave the dedicated controls on that
+page mapped to their usual parameters. MIDI, automation, and remote
+edits must leave the selection intact.
+
+On the FM-1's 303 scope, a player can select Overdrive with SELECT and
+ride it with the left hand on ALGORITHM while the right hand sweeps
+Cutoff, Resonance, Env Mod, and Decay on knobs 1 through 4. Each dial
+should show its own movement while the highlight and numeric readout
+stay on Overdrive.
+
+When changing control routing or feedback, cover two-handed use in a
+regression test through the host's normal input path. On the FM-1,
+turn ALGORITHM and a numbered knob in the same scan and in alternating
+scans. Verify both edits reach the voice, then turn ALGORITHM alone.
+It must still adjust Overdrive without reselection. Press HOME and
+verify ALGORITHM browses presets again.
+
 ## Choosing a crate for shared code
 
 Keep application-specific code in the application crate. `wavegraph-fm1`

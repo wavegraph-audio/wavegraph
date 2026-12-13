@@ -12,7 +12,7 @@ use wavegraph_remote::{
 
 impl<T: Transport> Session<T> {
     pub(super) fn hello(&mut self, output: &mut impl Write) -> io::Result<()> {
-        let flags = self.client.hello(self.timeout)?;
+        let flags = self.read(wavegraph_remote::Client::hello)?;
         writeln!(
             output,
             "Remote v{}  graph describe explain {}",
@@ -33,7 +33,7 @@ impl<T: Transport> Session<T> {
         output: &mut impl Write,
     ) -> io::Result<()> {
         let target = binding(graph, node)?;
-        let parameters = self.client.describe(target, self.timeout)?;
+        let parameters = self.read(|client, timeout| client.describe(target, timeout))?;
         writeln!(
             output,
             "  KEY             DOMAIN           UNIT      MIDI      OPERATIONS    LABEL"
@@ -67,10 +67,9 @@ impl<T: Transport> Session<T> {
     ) -> io::Result<()> {
         let graph = self.graph()?;
         let target = binding(&graph, resolve(&graph, target)?)?;
-        let parameters = self.client.describe(target, self.timeout)?;
-        let mapping = self
-            .client
-            .explain(target, cc.controller, cc.value, self.timeout)?;
+        let parameters = self.read(|client, timeout| client.describe(target, timeout))?;
+        let mapping =
+            self.read(|client, timeout| client.explain(target, cc.controller, cc.value, timeout))?;
         writeln!(output, "CC{}  {}", cc.controller, cc.value)?;
         if mapping.is_empty() {
             writeln!(output, "  No advertised parameter mappings.")?;
@@ -92,8 +91,7 @@ impl<T: Transport> Session<T> {
         let graph = self.graph()?;
         let target = binding(&graph, resolve(&graph, &address.target)?)?;
         let p = self
-            .client
-            .describe(target, self.timeout)?
+            .read(|client, timeout| client.describe(target, timeout))?
             .into_iter()
             .find(|p| p.key == address.key)
             .ok_or_else(|| {
@@ -121,7 +119,7 @@ impl<T: Transport> Session<T> {
         output: &mut impl Write,
     ) -> io::Result<()> {
         let (target, p) = self.parameter(&address, READ)?;
-        let value = self.client.get(target, p.id, self.timeout)?;
+        let value = self.read(|client, timeout| client.get(target, p.id, timeout))?;
         print_observation(output, &p, &value)
     }
 
@@ -169,16 +167,35 @@ impl<T: Transport> Session<T> {
         output: &mut impl Write,
     ) -> io::Result<()> {
         let (target, p) = self.parameter(&address, READ | WATCH)?;
-        let mut subscription = self.client.subscribe(target, p.id, self.timeout)?;
+        let mut subscription =
+            self.read(|client, timeout| client.subscribe(target, p.id, timeout))?;
         print_observation(output, &p, &subscription.current)?;
+        // Only the terminal REPL shows progress. Pipes still receive the
+        // initial state and changes only, including for a finite watch.
+        let progress = count.filter(|&limit| self.interactive && limit > 1);
         for poll in 1u64.. {
             if count.is_some_and(|limit| poll >= u64::from(limit)) {
                 break;
             }
+            if let Some(limit) = progress {
+                write!(output, "\rWatching for changes  {poll}/{limit} polls")?;
+                output.flush()?;
+            }
             std::thread::sleep(interval);
-            if let Some(next) = self.client.poll(&mut subscription, self.timeout)? {
+            let result = self.read(|client, timeout| client.poll(&mut subscription, timeout));
+            if progress.is_some() && !matches!(result, Ok(None)) {
+                write!(output, "\r\x1b[K")?;
+            }
+            if let Some(next) = result? {
                 print_observation(output, &p, &next)?;
             }
+        }
+        if let Some(limit) = progress {
+            writeln!(
+                output,
+                "\r\x1b[K{limit} polls complete  frame {}",
+                subscription.current.frame
+            )?;
         }
         Ok(())
     }

@@ -17,7 +17,7 @@ fn remapping_an_encoder_does_not_retarget_the_lfo() -> Result<(), Error> {
             .insert(3, Parameter::Saw(SawParameter::Cutoff))
             .expect("room for two bindings");
         let original = tracks[0];
-        tracks[0].turn_bound_knobs(&bindings, [1, 0, 0, 0]);
+        tracks[0].turn_bound_knobs(&bindings, View::Scope, [1, 0, 0, 0]);
         assert_eq!(tracks[0].saw.mix, original.saw.mix.saturating_add(1));
         assert_eq!(tracks[0].voice.cutoff_step, original.voice.cutoff_step);
         rack.render(tracks, &mut buses)?;

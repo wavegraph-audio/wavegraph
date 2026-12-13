@@ -127,7 +127,17 @@ impl<T: Transport> Client<T> {
     /// Rejects invalid bindings, missing or out-of-order records, inconsistent
     /// bytecode, timeouts, and transport errors. No partial snapshot is cached.
     pub fn graph(&mut self, timeout: Duration) -> io::Result<Graph> {
-        let graph = self.begin(Request::Graph, timeout)?.graph()?;
+        let mut stream = self.begin(Request::Graph, timeout)?;
+        let graph = stream.graph().map_err(|error| {
+            if error.kind() == io::ErrorKind::TimedOut {
+                io::Error::new(
+                    error.kind(),
+                    format!("{error} (graph records received: {})", stream.received),
+                )
+            } else {
+                error
+            }
+        })?;
         self.definitions.update(&graph);
         Ok(graph)
     }
@@ -329,6 +339,7 @@ impl<T: Transport> Client<T> {
         Ok(Stream {
             client: self,
             deadline,
+            received: 0,
             scratch: [0; MAX_PAYLOAD],
         })
     }
@@ -338,6 +349,7 @@ impl<T: Transport> Client<T> {
 struct Stream<'a, T> {
     client: &'a mut Client<T>,
     deadline: Instant,
+    received: usize,
     scratch: [u8; MAX_PAYLOAD],
 }
 
@@ -345,6 +357,7 @@ impl<T: Transport> Stream<'_, T> {
     fn next(&mut self) -> io::Result<Reply<'_>> {
         let bytes = self.client.receive_reply(self.deadline)?;
         let (_, reply) = v2::decode_reply(&bytes, &mut self.scratch).map_err(invalid_protocol)?;
+        self.received = self.received.saturating_add(1);
         match reply {
             Reply::Error(reason) => Err(rejection(reason)),
             _ => Ok(reply),

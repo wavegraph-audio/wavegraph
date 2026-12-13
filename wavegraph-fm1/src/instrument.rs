@@ -753,15 +753,16 @@ impl Track {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn turn_knobs(&mut self, detents: [i8; 4]) {
-        let part = self.assignment.part;
-        self.turn_bound_knobs(&part, detents);
+        self.edit_panel(View::Scope, 0, detents, false);
     }
 
     #[inline(never)]
     fn turn_bound_knobs(
         &mut self,
         bindings: &impl ComponentStore<usize, Parameter>,
+        view: View,
         detents: [i8; 4],
     ) {
         let mode = Parameter::Wave(crate::wavetable::Parameter::Mode);
@@ -771,7 +772,7 @@ impl Track {
             // it first, regardless of which encoder is bound to it.
             for (i, delta) in detents.into_iter().enumerate() {
                 if bindings.get(i) == Some(&mode) {
-                    self.adjust_parameter(mode, delta);
+                    self.adjust_parameter(mode, delta, Some(view));
                 }
             }
         }
@@ -779,7 +780,7 @@ impl Track {
             if let Some(&parameter) = bindings.get(i)
                 && parameter != mode
             {
-                self.adjust_parameter(parameter, delta);
+                self.adjust_parameter(parameter, delta, Some(view));
             }
         }
         if wavetable && let Some(index) = detents.iter().rposition(|&delta| delta != 0) {
@@ -787,10 +788,9 @@ impl Track {
         }
     }
 
-    /// Adjust an instrument parameter in the host's existing edit units.
-    /// Both the encoder system and the LFO system use these operations.
+    /// Numbered encoders supply their page. LFO offsets use native steps.
     #[inline(never)]
-    pub(super) fn adjust_parameter(&mut self, parameter: Parameter, delta: i8) {
+    fn adjust_parameter(&mut self, parameter: Parameter, delta: i8, page: Option<View>) {
         use Parameter::*;
         let part = self.assignment.part;
         let add = |value: &mut u8, max| *value = value.saturating_add_signed(delta).min(max);
@@ -833,7 +833,11 @@ impl Track {
             }
             Bass(destination) if part == Part::Bass => {
                 if let Some(knob) = Knob::from_destination(destination) {
-                    self.bass.turn(knob, delta);
+                    if page == Some(View::Scope) {
+                        self.bass.sweep(knob, delta);
+                    } else {
+                        self.bass.turn(knob, delta);
+                    }
                 }
             }
             Kick808Tone if part == Part::Tr808 => add(&mut self.drums808.kick_tone, 127),
@@ -923,7 +927,8 @@ impl Track {
     }
 
     pub(super) fn edit_panel(&mut self, view: View, select: i8, knobs: [i8; 4], sel: bool) {
-        match (view, self.assignment.part) {
+        let part = self.assignment.part;
+        match (view, part) {
             (View::SampleEdit, Part::Sampler) => {
                 self.turn_select(select);
                 let Bank::Sampler(bank, pads) = &mut self.bank else {
@@ -1010,7 +1015,7 @@ impl Track {
                         *level = level.saturating_add_signed(*delta).min(127);
                     }
                 } else {
-                    self.turn_knobs(knobs);
+                    self.turn_bound_knobs(&part, view, knobs);
                 }
                 return;
             }
@@ -1031,7 +1036,7 @@ impl Track {
             (View::Envelope, Part::Organ) => self.organ.envelope.turn_organ(knobs),
             _ => {
                 self.turn_select(select);
-                self.turn_knobs(knobs);
+                self.turn_bound_knobs(&part, view, knobs);
             }
         }
         if sel {
@@ -1052,7 +1057,7 @@ impl Track {
     fn apply_direct(&mut self, channel: Channel, offset: Option<ParameterOffset>) {
         if let Some(offset) = offset {
             offset.apply((channel, self.assignment), |parameter, steps| {
-                self.adjust_parameter(parameter, steps);
+                self.adjust_parameter(parameter, steps, None);
             });
         }
         if self.arp.enabled {
@@ -3517,7 +3522,7 @@ mod tests {
         );
         parts[0].turn_knobs([-6, 0, 0, 0]);
         assert_eq!(parts[2].bass, Controls::INITIAL);
-        parts[2].turn_knobs([6, 0, 0, 0]);
+        parts[2].turn_knobs([3, 0, 0, 0]);
         assert_eq!(parts[2].bass.readout(Knob::Cutoff).1, 1000);
         parts[0].voice_envelope.turn([1, -1, 2, -2]);
         let mono = &mut parts[0].voice;
@@ -4081,6 +4086,22 @@ mod tests {
     }
 
     #[test]
+    fn all_four_303_encoders_sweep_on_the_scope_and_fine_tune_in_env() {
+        let mut track = Track::factory(Channel::One, Assignment::new(Part::Bass));
+        let readouts = |track: &Track| {
+            [Knob::Cutoff, Knob::Resonance, Knob::EnvMod, Knob::Decay]
+                .map(|knob| track.bass.readout(knob).1)
+        };
+        assert_eq!(readouts(&track), [315, 82, 36, 330]);
+        track.edit_panel(View::Scope, 0, [1; 4], false);
+        assert_eq!(readouts(&track), [397, 87, 40, 430]);
+        track.edit_panel(View::Scope, 0, [-1; 4], false);
+        assert_eq!(readouts(&track), [315, 82, 36, 330]);
+        track.edit_panel(View::Envelope, 0, [1; 4], false);
+        assert_eq!(readouts(&track), [354, 83, 37, 340]);
+    }
+
+    #[test]
     fn algorithm_edits_each_303_control_then_home_returns_to_presets() -> Result<(), Error> {
         let mut nav = Navigation::INITIAL;
         let mut track = Track::new(nav.rack.assignments[0]);
@@ -4130,10 +4151,10 @@ mod tests {
         assert_eq!(
             track.events(Some(&before))?.as_slice(),
             &[
-                at(BassMessage::CutoffHz(630.0)),
-                at(BassMessage::Resonance(0.53)),
-                at(BassMessage::EnvOctaves(28.0 / 12.0)),
-                at(BassMessage::DecaySeconds(0.65)),
+                at(BassMessage::CutoffHz(707.0)),
+                at(BassMessage::Resonance(0.61)),
+                at(BassMessage::EnvOctaves(3.0)),
+                at(BassMessage::DecaySeconds(1.0)),
             ]
         );
         assert_eq!(nav.bass_knob(), Some(Knob::Accent));
@@ -5102,7 +5123,7 @@ mod tests {
         bass.gate = keys.gates()[Part::Bass as usize];
         bass.turn_waveform(Part::Bass, -1);
         controls.turn_knobs([i8::MAX; 4]);
-        assert_eq!(controls.readout(controls.last).1, 1870);
+        assert_eq!(controls.readout(controls.last).1, 2000);
         for knob in [Knob::Tuning, Knob::Attack, Knob::Accent, Knob::Overdrive] {
             controls.turn(knob, i8::MAX);
         }
@@ -5112,7 +5133,7 @@ mod tests {
                 at(BassMessage::CutoffHz(8000.0)),
                 at(BassMessage::Resonance(1.0)),
                 at(BassMessage::EnvOctaves(6.0)),
-                at(BassMessage::DecaySeconds(1.87)),
+                at(BassMessage::DecaySeconds(2.0)),
                 at(BassMessage::TuningSemitones(12.0)),
                 at(BassMessage::AttackSeconds(0.06)),
                 at(BassMessage::Accent(1.0)),

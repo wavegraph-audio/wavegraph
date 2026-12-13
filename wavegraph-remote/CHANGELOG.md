@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- Accept a complete FM-1 graph in a burst, including multiple SysEx replies
+  in one MIDI callback. Report how many records arrived if discovery times out.
+- Retry timed-out FM-1 v2 reads once within the original `wr` timeout.
+  Keep edits and playback commands single-shot.
+- Show `watch` progress in the terminal REPL even when the value is steady.
+
 ### Added
 
 - Discover native parameters, MIDI mappings, units, ranges, and choices.
