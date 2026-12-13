@@ -63,7 +63,7 @@ license) under both licenses above, without additional terms or conditions.
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-808?logo=rust
 [crate]: https://crates.io/crates/wavegraph-808
 [docs-badge]: https://docs.rs/wavegraph-808/badge.svg
-[docs]: https://docs.rs/wavegraph-808/latest/wavegraph_808/
+[docs]: https://docs.rs/wavegraph-808/
 [ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-808.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-808.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg

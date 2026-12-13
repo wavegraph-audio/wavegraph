@@ -1,5 +1,10 @@
 # wavegraph-controller
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Allocation-free protocols for external WaveGraph control surfaces. Controller
 mappings consume complete MIDI messages and produce actions for the player.
 The host opens MIDI ports, delivers actions and sends feedback from the
@@ -55,3 +60,12 @@ assert_eq!(usb_midi::encode(cable, led), Some([0x09, 0x91, 0x07, 0x7f]));
 The FM-1 needs a BSP USB host driver to enumerate the controller and transfer
 these packets. Its existing USB-MIDI device driver exposes the FM-1 to a computer.
 See the [desktop app](https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dj) for the system MIDI adapter.
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-controller?logo=rust
+[crate]: https://crates.io/crates/wavegraph-controller
+[docs-badge]: https://docs.rs/wavegraph-controller/badge.svg
+[docs]: https://docs.rs/wavegraph-controller/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-controller.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-controller.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5

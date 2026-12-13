@@ -1,9 +1,14 @@
 # wavegraph-patterns
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Factory MIDI clips and saved pattern banks for WaveGraph's sequencers. The build compiles each selected
 bank's sixteen Standard MIDI Files to 32 ticks per quarter note. A `Clip` borrows
 its pitches and ordered note and controller events from the image without
-allocating. [API documentation](https://docs.rs/wavegraph-patterns)
+allocating.
 
 | Cargo feature | Factory material |
 | --- | --- |
@@ -27,3 +32,12 @@ The default build selects zero playback banks. For example, enable `tr808` to re
 `Bank::Tr808.clip(0)`. Slot indices start at zero. To edit a factory clip,
 replace its `.mid` in the shared source directory and rebuild the application.
 [Factory MIDI and arrangement credits](midi/README.md)
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-patterns?logo=rust
+[crate]: https://crates.io/crates/wavegraph-patterns
+[docs-badge]: https://docs.rs/wavegraph-patterns/badge.svg
+[docs]: https://docs.rs/wavegraph-patterns/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-patterns.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-patterns.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5

@@ -1,6 +1,8 @@
 # WaveGraph VIBEFM
 
+[![Play guide][docs-badge]][docs]
 [![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
 
 Two 303 bass lines, an 808, and a 909 share a four-channel mixer and a
 sample-clocked sequencer. Press **PLAY** to hear the factory rack. Turn
@@ -125,7 +127,11 @@ The factory banks include arrangements of *Acid Trip* and *Devil Fish*
 by verytired. The ZIP includes the [notices](NOTICES), cymbal dedication,
 SDK license, and font licenses.
 
+[docs-badge]: https://img.shields.io/badge/docs-play-blue
+[docs]: #play
 [ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-vibefm.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-vibefm.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
 [playground]: https://play.thefirmwarehub.com/
 [plugin]: https://thefirmwarehub.com/convert/#plugdl

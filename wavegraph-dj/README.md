@@ -1,5 +1,10 @@
 # WaveGraph DJ
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 A single-window desktop DJ player with deck A on the left, deck B on the
 right, and the track library underneath. Between the decks, A’s waveform
 scrolls directly above B’s. The white line marks the current position on
@@ -354,3 +359,12 @@ recording. With a legacy `.DAT` alone, this sidecar supplies D–H. Cue position
 use milliseconds in the source track at its original speed. Cue saves run
 independently of the waveform cache and audio output. If an edit cannot be
 saved, the deck displays the error and restores the previously saved pad.
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-dj?logo=rust
+[crate]: https://crates.io/crates/wavegraph-dj
+[docs-badge]: https://docs.rs/wavegraph-dj/badge.svg
+[docs]: https://docs.rs/wavegraph-dj/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-dj.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-dj.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5

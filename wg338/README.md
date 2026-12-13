@@ -1,6 +1,9 @@
 # WG-338
 
-[![Build status](https://github.com/wavegraph-audio/wavegraph/actions/workflows/wg338.yml/badge.svg?branch=main)](https://github.com/wavegraph-audio/wavegraph/actions/workflows/wg338.yml)
+[![crates.io][crate-badge]][crate]
+[![Controls guide][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
 
 Play two 303 bass lines and six-voice 808 and 909 drum kits in a single
 window. The rack starts with the [3389 patch](../wavegraph/patches/3389.wg) at
@@ -471,3 +474,12 @@ FM-1 factory image, including its six additional banks.
 The desktop splash uses exports of the [project wordmark](../assets/wavegraph-wordmark.svg).
 After editing the SVG, run `assets/render.sh` from the repository root with
 Inkscape and ImageMagick. Ordinary builds use the packaged artwork.
+
+[crate-badge]: https://img.shields.io/crates/v/wg338?logo=rust
+[crate]: https://crates.io/crates/wg338
+[docs-badge]: https://img.shields.io/badge/docs-controls-blue
+[docs]: https://github.com/wavegraph-audio/wavegraph/blob/main/wg338/README.md#controls
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wg338.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wg338.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
