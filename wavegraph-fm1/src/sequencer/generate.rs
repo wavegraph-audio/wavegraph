@@ -117,10 +117,7 @@ impl Options {
             self.scale = turn(self.scale, scale, SCALES.len());
         }
         if self.mode != Mode::Rhythm {
-            self.density = self
-                .density
-                .saturating_add_signed(density.saturating_mul(5))
-                .min(100);
+            self.density = fm1_controls::turn_bounded(self.density, density, 5, 0..=100);
         }
     }
 }

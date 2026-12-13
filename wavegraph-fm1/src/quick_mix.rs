@@ -4,6 +4,7 @@ use crate::{
     mixer::Mixer,
     panel::{CHANNELS, Channel, Navigation, View},
 };
+use fm1_controls::{Gesture, TapHold};
 
 pub(super) const MUTE_KEYS: [u8; CHANNELS] = [
     crate::keys::STEP_KEYS[0],
@@ -12,44 +13,18 @@ pub(super) const MUTE_KEYS: [u8; CHANNELS] = [
     crate::keys::STEP_KEYS[3],
 ];
 
-#[derive(Default)]
-pub(super) enum HoldButton {
-    #[default]
-    Idle,
-    Waiting(u32),
-    Active,
+/// At 100 Hz, an unused GLO press becomes a momentary mixer after 350 ms.
+pub(super) const fn button() -> TapHold {
+    TapHold::new(35)
 }
 
-impl HoldButton {
-    /// A short, unused press becomes a tap on release. A modifier acts on its first scan.
-    pub(super) fn tap(
-        &mut self,
-        pressed: bool,
-        down: bool,
-        used: bool,
-        tick: u32,
-        hold_ticks: u32,
-    ) -> bool {
-        if !down {
-            let tap =
-                matches!(self, Self::Waiting(since) if tick.wrapping_sub(*since) < hold_ticks);
-            *self = Self::Idle;
-            return tap;
-        }
-        if pressed {
-            *self = Self::Waiting(tick);
-        }
-        if let Self::Waiting(since) = self
-            && (used || tick.wrapping_sub(*since) >= hold_ticks)
-        {
-            *self = Self::Active;
-        }
-        false
+/// Using a mixer control claims the press immediately, even on the first sweep.
+pub(super) fn tap(button: &mut TapHold, pressed: bool, down: bool, used: bool, tick: u32) -> bool {
+    let gesture = button.update(Some(()), pressed, down, tick);
+    if used {
+        button.activate();
     }
-
-    pub(super) fn active(&self) -> bool {
-        matches!(self, Self::Active)
-    }
+    gesture == Some(Gesture::Tap)
 }
 
 pub(super) fn available(nav: &Navigation) -> bool {
@@ -94,49 +69,49 @@ mod tests {
         nav.press(PageButton::Fx);
         nav.turn(1, 0);
         let editor = nav;
-        let mut mix = HoldButton::default();
-        assert!(!mix.tap(true, true, false, u32::MAX - 10, 35));
-        assert!(!mix.tap(false, true, false, 23, 35));
-        assert_eq!(display(nav, mix.active()), editor);
-        assert!(!mix.tap(false, true, false, 24, 35));
-        assert_eq!(display(nav, mix.active()).view, View::Mixer);
-        assert_eq!(display(nav, mix.active()).focus, nav.focus);
-        assert!(!mix.tap(false, false, false, 50, 35));
-        assert_eq!(display(nav, mix.active()), editor);
+        let mut mix = button();
+        assert!(!tap(&mut mix, true, true, false, u32::MAX - 10));
+        assert!(!tap(&mut mix, false, true, false, 23));
+        assert_eq!(display(nav, mix.is_held()), editor);
+        assert!(!tap(&mut mix, false, true, false, 24));
+        assert_eq!(display(nav, mix.is_held()).view, View::Mixer);
+        assert_eq!(display(nav, mix.is_held()).focus, nav.focus);
+        assert!(!tap(&mut mix, false, false, false, 50));
+        assert_eq!(display(nav, mix.is_held()), editor);
 
-        assert!(!mix.tap(true, true, false, 51, 35));
-        assert!(mix.tap(false, false, false, 52, 35));
-        assert!(!mix.tap(false, false, false, 53, 35));
+        assert!(!tap(&mut mix, true, true, false, 51));
+        assert!(tap(&mut mix, false, false, false, 52));
+        assert!(!tap(&mut mix, false, false, false, 53));
         // No scan between crossing the hold deadline and releasing.
-        assert!(!mix.tap(true, true, false, 60, 35));
-        assert!(!mix.tap(false, false, false, 95, 35));
+        assert!(!tap(&mut mix, true, true, false, 60));
+        assert!(!tap(&mut mix, false, false, false, 95));
     }
 
     #[test]
     fn immediate_mix_claims_only_new_mute_presses_and_consumes_the_glo_release() {
-        let mut mix = HoldButton::default();
+        let mut mix = button();
         let mut mixer = Mixer::INITIAL;
         // A white-key press or fader detent can arrive in the same sweep as GLO.
-        assert!(!mix.tap(true, true, true, 0, 35));
-        assert!(mix.active());
+        assert!(!tap(&mut mix, true, true, true, 0));
+        assert!(mix.is_held());
         assert_eq!(MUTE_KEYS, [0, 2, 4, 6]);
         // First key already held, second just pressed along with SEL on channel 2.
         mutes(&mut mixer, Channel::Two, true, [false, true, false, false]);
         mutes(&mut mixer, Channel::Two, false, [false; CHANNELS]);
         assert_eq!(mixer.0.map(|s| s.enabled), [true, false, true, true]);
-        assert!(!mix.tap(false, false, false, 1, 35));
-        assert!(!mix.active());
+        assert!(!tap(&mut mix, false, false, false, 1));
+        assert!(!mix.is_held());
     }
 
     #[test]
     fn another_page_can_cancel_the_pending_tap_or_an_active_layer() {
         for used in [false, true] {
-            let mut mix = HoldButton::Idle;
-            assert!(!mix.tap(true, true, used, 0, 35));
-            mix = HoldButton::Idle;
-            assert!(!mix.tap(false, true, true, 80, 35));
-            assert!(!mix.active());
-            assert!(!mix.tap(false, false, false, 81, 35));
+            let mut mix = button();
+            assert!(!tap(&mut mix, true, true, used, 0));
+            mix.cancel();
+            assert!(!tap(&mut mix, false, true, true, 80));
+            assert!(!mix.is_held());
+            assert!(!tap(&mut mix, false, false, false, 81));
         }
         let mut nav = Navigation::INITIAL;
         assert!(available(&nav));

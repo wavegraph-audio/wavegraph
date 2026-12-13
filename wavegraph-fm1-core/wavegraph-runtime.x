@@ -32,3 +32,4 @@ __fm1_cpu1_stack_bottom = __cpu1_ustack_bottom;
 __fm1_cpu1_stack_top = __cpu1_ustack_top;
 __fm1_cpu0_stack_floor = __sstack_bottom;
 INCLUDE fm1-cpu1-stack.x
+INCLUDE fm1-stack-watermark.x

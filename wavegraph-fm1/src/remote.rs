@@ -12,6 +12,7 @@ use crate::{
     sequencer::{SeqPage, Sequencer, save::SaveStatus},
 };
 use core::fmt::Write as _;
+use fm1::usb_midi::{SysEx, SysExTx};
 use heapless::String;
 #[cfg(test)]
 use wavegraph_remote::protocol::decode;
@@ -91,11 +92,8 @@ enum Transfer {
 
 /// One captured snapshot and one bounded SysEx record in each direction.
 pub(super) struct Responder {
-    rx: [u8; MAX_FRAME],
-    rx_len: usize,
-    tx: [u8; MAX_FRAME],
-    tx_len: usize,
-    tx_at: usize,
+    rx: SysEx<MAX_FRAME>,
+    tx: SysExTx<MAX_FRAME>,
     reply: Option<Transfer>,
     busy_v2: Option<u32>,
     error: Option<(u32, ErrorCode)>,
@@ -104,11 +102,8 @@ pub(super) struct Responder {
 impl Responder {
     pub(super) fn new() -> Self {
         Self {
-            rx: [0; MAX_FRAME],
-            rx_len: 0,
-            tx: [0; MAX_FRAME],
-            tx_len: 0,
-            tx_at: 0,
+            rx: SysEx::new(),
+            tx: SysExTx::new(),
             reply: None,
             busy_v2: None,
             error: None,
@@ -116,19 +111,15 @@ impl Responder {
     }
 
     pub(super) fn reset(&mut self) {
-        self.rx_len = 0;
-        self.tx_len = 0;
-        self.tx_at = 0;
+        self.rx.reset();
+        self.tx.reset();
         self.reply = None;
         self.busy_v2 = None;
         self.error = None;
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.tx_at < self.tx_len
-            || self.reply.is_some()
-            || self.error.is_some()
-            || self.busy_v2.is_some()
+        self.tx.pending() || self.reply.is_some() || self.error.is_some() || self.busy_v2.is_some()
     }
 
     pub(super) fn reading(&self) -> bool {
@@ -143,7 +134,7 @@ impl Responder {
 
     /// Other channel messages and SysEx must wait until this record's F7.
     pub(super) fn frame_open(&self) -> bool {
-        self.tx_at != 0 && self.tx_at < self.tx_len
+        self.tx.frame_open()
     }
 
     /// Observe cable-zero SysEx; normal MIDI is still handled by the input task.
@@ -160,48 +151,14 @@ impl Responder {
         enqueue: impl FnOnce(Edit) -> bool,
         bank_reply: impl FnOnce(u32, wavegraph_remote::bank::Record<'_>, &mut [u8]) -> usize,
     ) {
-        if packet[0] >> 4 != 0 {
+        let pending = self.pending();
+        let Some(frame) = self.rx.push(packet) else {
             return;
-        }
-        let (len, end) = match packet[0] {
-            4 => (3, false),
-            5 => (1, true),
-            6 => (2, true),
-            7 => (3, true),
-            15 if packet[1] >= 0xf8 => return, // Realtime can interrupt SysEx.
-            _ => {
-                self.rx_len = 0;
-                return;
-            }
         };
-        let bytes = &packet[1..=len];
-        if bytes[0] == 0xf0 {
-            self.rx_len = 0;
-        } else if self.rx_len == 0 {
-            return;
-        }
-        if bytes.iter().enumerate().any(|(i, &byte)| {
-            byte >= 128
-                && !(byte == 0xf0 && i == 0 && self.rx_len == 0)
-                && !(byte == 0xf7 && end && i.saturating_add(1) == len)
-        }) || (end && bytes.last() != Some(&0xf7))
-            || self.rx_len.saturating_add(len) > MAX_FRAME
-        {
-            self.rx_len = 0;
-            return;
-        }
-        let next = self.rx_len.saturating_add(len);
-        self.rx[self.rx_len..next].copy_from_slice(bytes);
-        self.rx_len = next;
-        if !end {
-            return;
-        }
-        self.rx_len = 0;
         let mut scratch = [0; MAX_PAYLOAD];
-        let frame = &self.rx[..next];
         if v2::is_v2(frame) {
             if let Ok((id, request)) = v2::decode_request(frame, &mut scratch) {
-                if self.pending() {
+                if pending {
                     self.busy_v2.get_or_insert(id);
                 } else {
                     self.reply = Some(Transfer::V2(Service::start(
@@ -213,11 +170,10 @@ impl Responder {
         }
         if wavegraph_remote::bank::is_bank(frame) {
             if let Ok((id, record)) = wavegraph_remote::bank::decode(frame, &mut scratch) {
-                if self.pending() {
+                if pending {
                     self.error.get_or_insert((id, ErrorCode::Busy));
                 } else {
-                    self.tx_at = 0;
-                    self.tx_len = bank_reply(id, record, &mut self.tx);
+                    let _ = self.tx.try_encode(|out| bank_reply(id, record, out));
                 }
             }
             return;
@@ -225,7 +181,7 @@ impl Responder {
         let Some((request, query)) = snapshot_request(frame) else {
             return;
         };
-        if self.pending() {
+        if pending {
             self.error.get_or_insert((request, ErrorCode::Busy));
         } else if query == GraphRequest::Unsupported {
             self.error = Some((request, ErrorCode::Unsupported));
@@ -245,44 +201,26 @@ impl Responder {
     }
 
     /// Offer a prefix of exactly one record. Advance only by the accepted count.
-    pub(super) fn packets(&mut self, output: &mut [[u8; 4]]) -> usize {
-        if self.tx_at == self.tx_len {
+    pub(super) fn send_with(
+        &mut self,
+        output: &mut [[u8; 4]],
+        send: impl FnOnce(&[[u8; 4]]) -> usize,
+    ) -> usize {
+        if !self.tx.pending() {
             self.prepare();
         }
-        let mut count: usize = 0;
-        for (slot, chunk) in output
-            .iter_mut()
-            .zip(self.tx[self.tx_at..self.tx_len].chunks(3))
-        {
-            *slot = [0; 4];
-            slot[0] = if chunk.last() == Some(&0xf7) {
-                match chunk.len() {
-                    1 => 5,
-                    2 => 6,
-                    _ => 7,
-                }
-            } else {
-                4
-            };
-            slot[1..=chunk.len()].copy_from_slice(chunk);
-            count = count.saturating_add(1);
-        }
-        count
-    }
-
-    pub(super) fn sent(&mut self, packets: usize) {
-        self.tx_at = self
-            .tx_at
-            .saturating_add(packets.saturating_mul(3))
-            .min(self.tx_len);
+        self.tx.send_with(output, send)
     }
 
     fn prepare(&mut self) {
-        self.tx_at = 0;
-        self.tx_len = 0;
         if let Some(Transfer::V2(service)) = &mut self.reply {
-            let (len, done) = service.prepare(&mut self.tx);
-            self.tx_len = len;
+            // A live read may still be waiting for the next audio snapshot.
+            let mut done = false;
+            let _ = self.tx.try_encode(|out| {
+                let (len, complete) = service.prepare(out);
+                done = complete;
+                len
+            });
             if done {
                 self.reply = None;
             }
@@ -290,13 +228,16 @@ impl Responder {
         }
         let Some(Transfer::Legacy(reply)) = &mut self.reply else {
             if let Some(id) = self.busy_v2.take() {
-                self.tx_len = v2::encode_reply(id, v2::Reply::Error(v2::Error::Busy), &mut self.tx)
-                    .expect("bounded error record");
+                let _ = self.tx.try_encode(|out| {
+                    v2::encode_reply(id, v2::Reply::Error(v2::Error::Busy), out)
+                        .expect("bounded error record")
+                });
                 return;
             }
             if let Some((request, error)) = self.error.take() {
-                self.tx_len = encode(request, Message::Error(error), &mut self.tx)
-                    .expect("bounded error record");
+                let _ = self.tx.try_encode(|out| {
+                    encode(request, Message::Error(error), out).expect("bounded error record")
+                });
             }
             return;
         };
@@ -339,8 +280,9 @@ impl Responder {
             }
             Stage::End => Message::End,
         };
-        self.tx_len =
-            encode(reply.request, message, &mut self.tx).expect("bounded built-in graph record");
+        let _ = self.tx.try_encode(|out| {
+            encode(reply.request, message, out).expect("bounded built-in graph record")
+        });
         if message == Message::End {
             self.reply = None;
         }
@@ -643,12 +585,24 @@ mod tests {
         let mut frame = Vec::new();
         let mut packets = [[0; 4]; 2];
         while target.pending() {
-            let count = target.packets(&mut packets);
+            let mut count = 0;
+            assert_eq!(
+                target.send_with(&mut packets, |events| {
+                    count = events.len();
+                    0
+                }),
+                0
+            );
             assert_ne!(count, 0);
             let first = packets[0];
-            target.sent(0);
-            assert_eq!(target.packets(&mut packets), count);
-            assert_eq!(packets[0], first, "a busy endpoint retains its prefix");
+            assert_eq!(
+                target.send_with(&mut packets, |events| {
+                    assert_eq!(events.len(), count);
+                    assert_eq!(events[0], first, "a busy endpoint retains its prefix");
+                    1 // Exercise partial acceptance even with two offered.
+                }),
+                1
+            );
             let len = match first[0] {
                 4 | 7 => 3,
                 5 => 1,
@@ -656,7 +610,6 @@ mod tests {
                 _ => panic!("SysEx packet"),
             };
             frame.extend_from_slice(&first[1..=len]);
-            target.sent(1); // Exercise partial acceptance even with two offered.
             if frame.last() == Some(&0xf7) {
                 records.push(core::mem::take(&mut frame));
             } else {
@@ -1034,8 +987,7 @@ mod tests {
     fn reconnect_discards_an_unfinished_reply_and_parser_recovers() {
         let mut target = Responder::new();
         query(&mut target, snapshot(), 1);
-        assert_eq!(target.packets(&mut [[0; 4]; 1]), 1);
-        target.sent(1);
+        assert_eq!(target.send_with(&mut [[0; 4]; 1], |events| events.len()), 1);
         assert!(target.frame_open());
         target.reset();
         assert!(!target.pending());

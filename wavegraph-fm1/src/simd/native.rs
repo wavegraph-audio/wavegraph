@@ -18,29 +18,6 @@ pub(super) static PAIRED: Operations = Operations {
     supersaw: |tuning| unsafe { Supersaw::new(tuning).with_paired_ramps() },
 };
 
-pub(super) fn fm1_loader() -> bool {
-    let (a, b, c, d): (u32, u32, u32, u32);
-    // SAFETY: the loader's identity occupies four aligned words outside
-    // application RAM. A raw handoff can leave arbitrary bytes there.
-    // Assembly reads their bit patterns without making a Rust reference.
-    unsafe {
-        core::arch::asm!(
-            "{a} = [{base}+0]", "{b} = [{base}+4]",
-            "{c} = [{base}+8]", "{d} = [{base}+12]",
-            base = in(reg) 0x01c0_2040_u32,
-            a = out(reg) a, b = out(reg) b, c = out(reg) c, d = out(reg) d,
-            options(readonly, nostack),
-        );
-    }
-    [a, b, c, d]
-        == [
-            u32::from_le_bytes(*b"AC79"),
-            u32::from_le_bytes(*b"BLID"),
-            u32::from_le_bytes(*b"fm1\0"),
-            0,
-        ]
-}
-
 // Short spans are cheaper in Rust. All kernels accept four-byte alignment;
 // a sub-slice starting on an odd frame does not need a scalar prologue.
 const MIN_FRAMES: usize = 8;

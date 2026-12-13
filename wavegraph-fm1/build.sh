@@ -26,9 +26,8 @@ if [ "${1:-}" = --firmware-hub ]; then
             git -C "$loader" fetch -q --depth=1 https://github.com/hugelton/felucca-bsp.git "$rev"
     fi
 fi
-# The USB copy fault handler uses the panic's source file. Keeping one
-# location per file saves flash while preserving that diagnostic. Build core
-# with its compact algorithms under the same profile as the firmware.
+# Keep one panic location per file and build core with compact algorithms.
+# USB copy faults come directly from the BSP, independent of panic locations.
 # Limit duplication of inline-hinted helpers at the final LTO pass so the
 # remote catalog and both writable banks fit alongside the factory sounds.
 WAVEGRAPH_LTO_INLINEHINT_THRESHOLD=75 \

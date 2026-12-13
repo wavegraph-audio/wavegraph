@@ -238,11 +238,11 @@ pub(crate) mod flash {
     pub(crate) fn mount(port: &mut StoragePort) -> (Writer, Song) {
         use core::mem::MaybeUninit;
         static TAKEN: StaticCell<()> = StaticCell::new();
-        #[unsafe(link_section = ".wavegraph.patterns")]
+        #[unsafe(link_section = ".fm1_plugins.patterns")]
         static mut WORK: MaybeUninit<[u8; CAPACITY]> = MaybeUninit::uninit();
-        #[unsafe(link_section = ".wavegraph.patterns")]
+        #[unsafe(link_section = ".fm1_plugins.patterns")]
         static mut FACTORY: MaybeUninit<[u8; factory::LEN]> = MaybeUninit::uninit();
-        #[unsafe(link_section = ".wavegraph.patterns")]
+        #[unsafe(link_section = ".fm1_plugins.patterns")]
         static mut DIRECTORY: MaybeUninit<[Clip; CLIPS]> = MaybeUninit::uninit();
 
         TAKEN.init(());

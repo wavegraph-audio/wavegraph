@@ -114,7 +114,10 @@ fn main() {
     fonts::write_atlases(&out);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
         println!("cargo:rerun-if-changed=clipboard.ld");
-        println!("cargo:rustc-link-search={}", env!("CARGO_MANIFEST_DIR"));
+        println!(
+            "cargo:rustc-link-search={}",
+            env::var("CARGO_MANIFEST_DIR").expect("crate directory")
+        );
         println!(
             "cargo:rustc-link-arg=-Map={}",
             out.join("wavegraph-fm1.map").display()
@@ -246,18 +249,12 @@ fn pack_cymbals(out: &Path) {
 fn pack_pcm(out: &Path, name: &str, bytes: &[u8], predictive: bool) {
     let (frames, rest) = bytes.as_chunks::<2>();
     assert!(rest.is_empty(), "whole PCM16 frames");
-    let mut samples: Vec<_> = frames.iter().copied().map(i16::from_le_bytes).collect();
-    if predictive {
-        for block in samples.chunks_mut(128) {
-            let (mut previous, mut slope) = (0_i16, 0_i16);
-            for sample in block {
-                let delta = sample.wrapping_sub(previous);
-                previous = *sample;
-                *sample = delta.wrapping_sub(slope);
-                slope = delta;
-            }
-        }
+    let samples: Vec<_> = frames.iter().copied().map(i16::from_le_bytes).collect();
+    let packed = if predictive {
+        fm1_assets::pcm::encode_delta(&samples)
+    } else {
+        fm1_assets::pcm::encode(&samples)
     }
-    let packed = fm1_assets::pcm::encode(&samples).expect("factory sample count");
+    .expect("factory sample count");
     fs::write(out.join(format!("{name}.pcm1")), packed).expect("write packed clip");
 }

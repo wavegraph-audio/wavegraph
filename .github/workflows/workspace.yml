@@ -96,10 +96,11 @@ jobs:
           cargo metadata --no-deps --locked --format-version 1 |
             jq -r '.packages[] | select(.rust_version == "1.95") | .name' > "$RUNNER_TEMP/rust-1.95-packages"
           mapfile -t newer < "$RUNNER_TEMP/rust-1.95-packages"
-          # The portable UI supports 1.88. Its desktop adapters build with their hosts.
-          cargo build --workspace --all-features --exclude wavegraph-ui --locked "${newer[@]/#/--exclude=}"
+          # Desktop UI adapters and the sampler's FM-1 packed PCM need Rust 1.95.
+          cargo build --workspace --all-features --exclude wavegraph-ui --exclude wavegraph-sampler --locked "${newer[@]/#/--exclude=}"
           cargo build -p wavegraph-ui --features embedded-graphics,splash-build --locked
-          cargo +1.95.0 build --all-features --locked "${newer[@]/#/--package=}"
+          cargo build -p wavegraph-sampler --features ima-adpcm,recording,resample,stereo,ui --locked
+          cargo +1.95.0 build --all-features --locked -p wavegraph-sampler "${newer[@]/#/--package=}"
 
   clippy:
     runs-on: ubuntu-latest

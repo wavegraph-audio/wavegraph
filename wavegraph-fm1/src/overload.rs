@@ -1,6 +1,7 @@
 //! Audio deadline misses captured by the DMA task and read by the LCD and USB tasks.
 
 use core::fmt::Write;
+use fm1_audio::MissCause as Cause;
 use heapless::String;
 
 const INDICATOR_TICKS: u32 = 100; // One second on the 100 Hz panel clock.
@@ -35,21 +36,25 @@ pub(super) enum Severity {
     Red,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum Cause {
-    #[default]
-    Service,
-    Dma,
-    Worker,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Overrun {
     pub(super) number: u32,
     at: u32,
     work: u32,
     gap: u32,
     cause: Cause,
+}
+
+impl Default for Overrun {
+    fn default() -> Self {
+        Self {
+            number: 0,
+            at: 0,
+            work: 0,
+            gap: 0,
+            cause: Cause::Service,
+        }
+    }
 }
 
 impl Overrun {
