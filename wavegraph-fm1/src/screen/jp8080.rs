@@ -69,7 +69,7 @@ impl Panel {
             display.rect(Point::new(3, 3), Size::new(96, 12), ink(LCD));
             let left = Alignment::Left;
             display.label(
-                ["CH1", "CH2", "CH3", "CH4"][labels.channel.index()],
+                labels.channel.short_label(),
                 Point::new(7, 4),
                 left,
                 ink(BLACK),

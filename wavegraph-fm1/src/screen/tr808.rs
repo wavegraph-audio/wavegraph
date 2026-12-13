@@ -31,12 +31,7 @@ pub(super) async fn status(
     let mut window = Band::new(pixels, 0, 0, 103, 15, selector.shade(RUBBER)).with_panel_type(true);
     let ink = selector.shade(TR808.ink);
     let left = Alignment::Left;
-    window.label(
-        ["CH1", "CH2", "CH3", "CH4"][channel.index()],
-        Point::new(3, 3),
-        left,
-        ink,
-    );
+    window.label(channel.short_label(), Point::new(3, 3), left, ink);
     window.label(
         if kit_scope { "KIT" } else { "DAC" },
         Point::new(29, 3),

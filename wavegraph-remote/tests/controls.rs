@@ -107,6 +107,39 @@ impl Transport for Peer {
 }
 
 #[test]
+fn parameter_access_is_shared_by_reads_watches_and_edits() {
+    const FIXED: &[Descriptor] = &[Descriptor {
+        watchable: false,
+        ..Descriptor::controller::<19>("speed", "Speed")
+    }];
+    let wait = Request::Wait(
+        TARGET,
+        19,
+        v2::Watch {
+            state: State::program(0.),
+            wait_ms: 1,
+        },
+    );
+    assert_eq!(
+        discovery::validate_parameter(Request::Get(TARGET, 19), FIXED),
+        Ok(())
+    );
+    for request in [wait, Request::Watch(TARGET, 19, 0)] {
+        assert_eq!(
+            discovery::validate_parameter(request, FIXED),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(discovery::validate_parameter(request, KNOBS), Ok(()));
+    }
+    let edit = |id, value| discovery::validate_parameter(Request::Set(TARGET, id, value), KNOBS);
+    assert_eq!(edit(19, 2.), Ok(()));
+    assert_eq!(edit(19, 1.5), Err(Error::Invalid));
+    assert_eq!(edit(19, 3.), Err(Error::Invalid));
+    assert_eq!(edit(20, 1.), Err(Error::Unsupported));
+    assert_eq!(edit(21, 1.), Err(Error::Invalid));
+}
+
+#[test]
 fn share_definitions_only_within_a_graph_revision() -> io::Result<()> {
     let mut peer = Peer::default();
     peer.rack(1);
@@ -171,15 +204,26 @@ fn linked_mapping_can_be_previewed_without_editing() -> io::Result<()> {
     let mut client = Client::new(peer);
     assert_eq!(client.explain(TARGET, 75, 64, WAIT)?, [(19, 1.), (20, 64.)]);
     assert_eq!(client.into_transport().calls, [query]);
-    assert_eq!(
-        discovery::record(Request::Explain(TARGET, 0, 64), KNOBS, OPS, 0),
-        Reply::Count(0)
-    );
     assert!(matches!(
         discovery::find(KNOBS, 20, WRITE),
         Err(Error::Unsupported)
     ));
     Ok(())
+}
+
+#[test]
+fn midi_explanation_counts_only_the_records_it_emits() {
+    let records = |cc| {
+        let mut peer = Peer::default();
+        peer.records(Request::Explain(TARGET, cc, 64));
+        peer.replies
+    };
+    assert_eq!(
+        records(20),
+        [Reply::Count(1), Reply::Mapped(20, 64.), Reply::End]
+    );
+    assert_eq!(records(0), [Reply::Count(0), Reply::End]);
+    assert_eq!(records(128), [Reply::Error(Error::Invalid)]);
 }
 
 #[test]

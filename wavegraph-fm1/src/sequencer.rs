@@ -591,13 +591,12 @@ impl LaneVoice {
                 } else {
                     0
                 };
-                let sounding = if part == Part::Organ {
-                    n.number
-                        .saturating_add_signed(route.track.voice.transpose)
-                        .min(127)
+                let strike = if part == Part::Organ {
+                    crate::keys::transpose(n, route.track.voice.transpose)
                 } else {
-                    n.number
+                    n
                 };
+                let sounding = strike.number;
                 if let Some(old) = self.held.get(slot)
                     && old.written == n.number
                     && old.sounding != sounding
@@ -613,13 +612,7 @@ impl LaneVoice {
                         tag: (),
                     },
                 );
-                Some(part.note_on(
-                    Note {
-                        number: sounding,
-                        ..n
-                    },
-                    legato,
-                ))
+                Some(part.note_on(strike, legato))
             }
             MidiMessage::Off(n) => self
                 .held

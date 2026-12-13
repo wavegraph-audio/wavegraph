@@ -442,12 +442,7 @@ impl Screen {
         let (ink, muted) = (theme.accent, theme.muted);
         self.text.text(0, 0, b"TB-303", ink);
         self.text.text(7, 0, b"ALG", ink);
-        self.text.text(
-            15,
-            0,
-            ["CH1", "CH2", "CH3", "CH4"][labels.channel.index()],
-            muted,
-        );
+        self.text.text(15, 0, labels.channel.short_label(), muted);
         let focus = match selected {
             Some(Control::Knob(knob)) => Some(knob),
             _ => None,

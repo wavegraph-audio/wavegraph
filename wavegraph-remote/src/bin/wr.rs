@@ -436,7 +436,8 @@ impl<T: Transport> Session<T> {
             }
         }
         if node.definition.is_some() {
-            self.describe(&graph, node, output)?;
+            let (_, parameters) = self.parameters(&graph, node)?;
+            Self::print_controls(&parameters, output)?;
         }
         Ok(())
     }

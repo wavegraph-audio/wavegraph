@@ -8,10 +8,8 @@ use crate::{
 };
 use wavegraph_remote::{
     discovery,
-    v2::{self, Error, READ, Reply, Request, Target, WATCH, WRITE},
+    v2::{self, ALL_OPERATIONS, Error, Reply, Request, Target},
 };
-
-const OPERATIONS: u8 = READ | WRITE | WATCH | v2::WAIT;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Edit {
@@ -112,7 +110,7 @@ impl Service {
         let begin = || -> Result<Stream, Error> {
             Ok(match request {
                 Request::Hello => Stream::Single(Reply::Hello {
-                    operations: OPERATIONS,
+                    operations: ALL_OPERATIONS,
                 }),
                 Request::Graph => Stream::Graph {
                     session,
@@ -126,10 +124,7 @@ impl Service {
                 }
                 Request::Set(t, id, value) => {
                     let track = snapshot.resolve(session, t)?;
-                    let d = discovery::find(track.instrument.kind.descriptors(), id, WRITE)?;
-                    if !d.accepts(value) {
-                        return Err(Error::Invalid);
-                    }
+                    discovery::validate_parameter(request, track.instrument.kind.descriptors())?;
                     if !enqueue(Edit { track, id, value }) {
                         return Err(Error::Busy);
                     }
@@ -137,12 +132,7 @@ impl Service {
                 }
                 Request::Get(t, id) | Request::Watch(t, id, _) | Request::Wait(t, id, _) => {
                     let part = snapshot.resolve(session, t)?.instrument.kind;
-                    let op = if matches!(request, Request::Get(..)) {
-                        READ
-                    } else {
-                        WATCH
-                    };
-                    discovery::find(part.descriptors(), id, op)?;
+                    discovery::validate_parameter(request, part.descriptors())?;
                     Stream::Read {
                         request,
                         target: t,
@@ -216,7 +206,7 @@ impl Service {
             Stream::Read { .. } => return (0, false),
             Stream::Single(reply) => (*reply, true),
             Stream::Definition(request, part, index) => {
-                let d = discovery::record(*request, part.descriptors(), OPERATIONS, *index);
+                let d = discovery::record(*request, part.descriptors(), ALL_OPERATIONS, *index);
                 *index = index.saturating_add(1);
                 (d, false)
             }

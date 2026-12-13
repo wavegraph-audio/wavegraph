@@ -1,9 +1,8 @@
 //! One transport-synced tape head over the shared sampler clipboard.
 
-use super::{Action, Options, PCM, Recorder, Request, State};
+use super::{Action, Options, PCM, Recorder, Request, State, uses_clipboard};
 use crate::{
-    assets::CLIPBOARD_SLOT,
-    instrument::{DRY_HEADROOM, Part, Track},
+    instrument::{DRY_HEADROOM, Track},
     mixer::Mixer,
     panel::CHANNELS,
     sequencer::Transport,
@@ -220,21 +219,15 @@ impl Recorder {
                 },
             }
         }
-        if matches!(
-            self.status.state,
-            State::Armed | State::Recording | State::Dubbing
-        ) {
+        if self.status.state.is_active() {
             let source = &tracks[self.status.source.index()];
-            let clipboard = |t: &Track| {
-                t.assignment.part == Part::Sampler && t.voice.waveform == CLIPBOARD_SLOT
-            };
             let self_input = if self.status.mix {
                 tracks
                     .iter()
                     .zip(mixer.0)
-                    .any(|(t, strip)| strip.output_level() != 0 && clipboard(t))
+                    .any(|(t, strip)| strip.output_level() != 0 && uses_clipboard(t))
             } else {
-                clipboard(source)
+                uses_clipboard(source)
             };
             if !self.status.mix && source.assignment != request.assignment {
                 self.tape.punch_out();
@@ -302,11 +295,7 @@ impl Recorder {
         }
         self.tape.position = head.and_then(|h| h.end(input.len()));
         self.status.monitoring = self.tape.position.is_some();
-        if !matches!(
-            self.status.state,
-            State::Armed | State::Recording | State::Dubbing
-        ) || (self.status.state == State::Armed && edge.is_none())
-        {
+        if !self.status.state.is_active() || (self.status.state == State::Armed && edge.is_none()) {
             return;
         }
         for (frame, sample) in input.enumerate() {

@@ -190,66 +190,17 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
         } else if protocol::is_remote(bytes) {
             let request = protocol::request_id(bytes).map_err(io::Error::other)?;
             response.clear();
-            if v2::is_v2(bytes) {
-                discovery::response(control, bytes, request, &mut response, &mut pending)?;
-                if !response.is_empty() {
-                    stream.write_all(&response).await?;
-                    stream.flush().await?;
+            match bytes {
+                query if v2::is_v2(query) => {
+                    discovery::response(control, query, request, &mut response, &mut pending)?;
                 }
-                continue;
-            }
-            #[cfg(feature = "media-player")]
-            if wavegraph_remote::media::is_media(bytes) {
-                let mut reply = [0; MAX_FRAME];
-                let n = media::response(rpc, bytes, &mut cover, &mut reply).await?;
-                stream
-                    .write_u8(u8::try_from(n).map_err(io::Error::other)?)
-                    .await?;
-                stream.write_all(&reply[..n]).await?;
-                stream.flush().await?;
-                continue;
-            }
-            let mode = protocol::snapshot_request(bytes).map(|(_, mode)| mode);
-            match mode {
-                Some(protocol::GraphRequest::Aliases)
-                    if control
-                        .graph()
-                        .nodes
-                        .iter()
-                        .any(|node| node.alias.contains('_')) =>
-                {
-                    // An older decoder cannot read this patch's authored aliases.
-                    append(
-                        &mut response,
-                        request,
-                        Message::Error(ErrorCode::Unsupported),
-                    )?;
+                #[cfg(feature = "media-player")]
+                query if wavegraph_remote::media::is_media(query) => {
+                    media::response(rpc, query, request, &mut cover, &mut response).await?;
                 }
-                Some(protocol::GraphRequest::Aliases | protocol::GraphRequest::Instances) => {
-                    let ready = control.accepted.borrow().frame.is_some();
-                    tracing::info!(request, ready, "received graph query");
-                    if ready {
-                        if legacy_snapshot(control.graph(), request, &mut response).is_err() {
-                            // V1 cannot represent scoped aliases or a 256-node graph.
-                            response.clear();
-                            append(
-                                &mut response,
-                                request,
-                                Message::Error(ErrorCode::Unsupported),
-                            )?;
-                        }
-                    } else {
-                        append(&mut response, request, Message::Error(ErrorCode::NotReady))?;
-                    }
-                }
-                _ => append(
-                    &mut response,
-                    request,
-                    Message::Error(ErrorCode::Unsupported),
-                )?,
+                query => legacy_response(control, query, request, &mut response)?,
             }
-            stream.write_all(&response).await?;
-            stream.flush().await?;
+            send_response(&mut stream, &response).await?;
         }
     }
 }
@@ -269,8 +220,7 @@ async fn read<S: AsyncRead + AsyncWrite + Unpin>(
                 result = wait.reply(response) => {
                     result?;
                     *pending = None;
-                    stream.write_all(response).await?;
-                    stream.flush().await?;
+                    send_response(stream, response).await?;
                     continue;
                 }
                 n = stream.read(bytes) => n?,
@@ -286,12 +236,56 @@ async fn read<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(true)
 }
 
+// Each record has its own length prefix. Flush the entire reply together,
+// including when a pending wait completes between reads of a MIDI packet.
+fn append_frame(response: &mut Vec<u8>, frame: &[u8]) -> io::Result<()> {
+    response.push(u8::try_from(frame.len()).map_err(io::Error::other)?);
+    response.extend_from_slice(frame);
+    Ok(())
+}
+
+async fn send_response(stream: &mut (impl AsyncWrite + Unpin), response: &[u8]) -> io::Result<()> {
+    if !response.is_empty() {
+        stream.write_all(response).await?;
+        stream.flush().await?;
+    }
+    Ok(())
+}
+
 fn append(response: &mut Vec<u8>, request: u32, message: Message<'_>) -> io::Result<()> {
     let mut frame = [0; MAX_FRAME];
     let size = protocol::encode(request, message, &mut frame).map_err(io::Error::other)?;
-    response.push(u8::try_from(size).map_err(io::Error::other)?);
-    response.extend_from_slice(&frame[..size]);
-    Ok(())
+    append_frame(response, &frame[..size])
+}
+
+fn legacy_response(
+    control: &Control,
+    bytes: &[u8],
+    request: u32,
+    response: &mut Vec<u8>,
+) -> io::Result<()> {
+    let graph = control.graph();
+    let supported = match protocol::snapshot_request(bytes) {
+        Some((_, protocol::GraphRequest::Instances)) => true,
+        // Original v1 decoders cannot read aliases containing underscores.
+        Some((_, protocol::GraphRequest::Aliases)) => {
+            graph.nodes.iter().all(|node| !node.alias.contains('_'))
+        }
+        _ => false,
+    };
+    if supported {
+        let ready = control.accepted.borrow().frame.is_some();
+        tracing::info!(request, ready, "received graph query");
+        if !ready {
+            return append(response, request, Message::Error(ErrorCode::NotReady));
+        }
+        if legacy_snapshot(graph, request, response).is_ok() {
+            return Ok(());
+        }
+        // Discard partial snapshots when v1 cannot represent the graph.
+        response.clear();
+    }
+    append(response, request, Message::Error(ErrorCode::Unsupported))
 }
 
 fn legacy_snapshot(graph: &Graph, request: u32, response: &mut Vec<u8>) -> io::Result<()> {
@@ -355,6 +349,12 @@ mod tests {
     use core::time::Duration;
     use tokio::sync::{mpsc, watch};
     use wavegraph_remote::{Channel, Node};
+
+    async fn read_reply(client: &mut tokio::io::DuplexStream) -> io::Result<Vec<u8>> {
+        let mut reply = vec![0; usize::from(client.read_u8().await?)];
+        client.read_exact(&mut reply).await?;
+        Ok(reply)
+    }
 
     fn graph() -> Graph {
         Graph {
@@ -478,18 +478,42 @@ mod tests {
 
     #[tokio::test]
     async fn buffered_stream_flushes_reply_and_stops_mid_frame_with_engine() -> io::Result<()> {
+        use wavegraph_remote::media::{self, Field, Record, TrackId};
+
         let (rpc, received) = endpoint()?;
         let (mut client, server) = tokio::io::duplex(MAX_FRAME);
         let session = rpc.serve(tokio::io::BufStream::new(server));
         let client = async move {
             let mut query = Vec::new();
             append(&mut query, 42, Message::Query)?;
+
+            // Pipeline a catalog read on the same stream. The reply must
+            // carry its own length and ID even when no library is exported.
+            let read = Record::Read {
+                track: TrackId::FIRST,
+                field: Field::Filename,
+                offset: 0,
+            };
+            let mut frame = [0; MAX_FRAME];
+            let len = media::encode(43, read, &mut frame).map_err(io::Error::other)?;
+            append_frame(&mut query, &frame[..len])?;
             client.write_all(&query).await?;
-            let mut reply = vec![0; usize::from(client.read_u8().await?)];
-            client.read_exact(&mut reply).await?;
+
+            let reply = read_reply(&mut client).await?;
             assert_eq!(
                 protocol::decode(&reply, &mut [0; MAX_PAYLOAD]).map_err(io::Error::other)?,
                 (42, Message::Error(ErrorCode::NotReady))
+            );
+            let reply = read_reply(&mut client).await?;
+            #[cfg(feature = "media-player")]
+            assert_eq!(
+                media::decode(&reply, &mut [0; MAX_PAYLOAD]).map_err(io::Error::other)?,
+                (43, Record::Error(media::Failure::Disabled))
+            );
+            #[cfg(not(feature = "media-player"))]
+            assert_eq!(
+                protocol::decode(&reply, &mut [0; MAX_PAYLOAD]).map_err(io::Error::other)?,
+                (43, Message::Error(ErrorCode::Unsupported))
             );
             client.write_all(&[3, 0x90]).await?;
             drop(received);
@@ -513,8 +537,7 @@ mod tests {
                 .write_u8(u8::try_from(request.len()).map_err(io::Error::other)?)
                 .await?;
             client.write_all(&request).await?;
-            let mut reply = vec![0; usize::from(client.read_u8().await?)];
-            client.read_exact(&mut reply).await?;
+            let reply = read_reply(&mut client).await?;
             assert_eq!(
                 protocol::decode(&reply, &mut [0; MAX_PAYLOAD]).map_err(io::Error::other)?,
                 (42, Message::Error(ErrorCode::Unsupported))

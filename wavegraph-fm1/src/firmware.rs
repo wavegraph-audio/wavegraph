@@ -1398,14 +1398,7 @@ mod app {
         fn record_clipboard(&mut self, scan: &Scan) -> bool {
             let tape_busy = self.nav.view == View::Sequencer
                 && self.nav.clip_request.options.tape
-                && self.shared().motion.lock(|m| {
-                    matches!(
-                        m.clipboard.state,
-                        crate::clipboard::State::Armed
-                            | crate::clipboard::State::Recording
-                            | crate::clipboard::State::Dubbing
-                    )
-                });
+                && self.shared().motion.lock(|m| m.clipboard.state.is_active());
             // Keep REC available while performing on an instrument or its FX.
             // SEQ takes it back for note entry once the tape pass is finished.
             let capture_rec = self.nav.view == View::Clipboard

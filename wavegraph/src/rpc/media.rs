@@ -104,20 +104,24 @@ impl Export {
 pub(super) async fn response(
     rpc: &super::Rpc,
     bytes: &[u8],
+    id: u32,
     cover: &mut Option<(TrackId, Option<CoverArt>)>,
-    frame: &mut [u8],
-) -> io::Result<usize> {
-    let id = protocol::request_id(bytes).map_err(io::Error::other)?;
+    response: &mut Vec<u8>,
+) -> io::Result<()> {
+    let mut frame = [0; protocol::MAX_FRAME];
     let mut scratch = [0; protocol::MAX_PAYLOAD];
     let result = match (&rpc.media, media::decode(bytes, &mut scratch)) {
         (_, Err(_)) => Err(Failure::Invalid),
         (None, _) => Err(Failure::Disabled),
         (Some(export), Ok((_, request))) => {
-            export.reply(request, &rpc.control, cover, id, frame).await
+            export
+                .reply(request, &rpc.control, cover, id, &mut frame)
+                .await
         }
     };
-    match result {
-        Ok(n) => Ok(n),
-        Err(e) => media::encode(id, Record::Error(e), frame).map_err(io::Error::other),
-    }
+    let size = match result {
+        Ok(n) => n,
+        Err(e) => media::encode(id, Record::Error(e), &mut frame).map_err(io::Error::other)?,
+    };
+    super::append_frame(response, &frame[..size])
 }

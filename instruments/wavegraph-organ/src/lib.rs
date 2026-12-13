@@ -402,14 +402,9 @@ impl Organ {
     fn revoice(&mut self) {
         // Oldest first preserves the organ's age order and slot zero is the newest key.
         for i in (0..POLYPHONY).rev() {
-            if let Some(note) = self.keyboard.voice(i) {
-                let step = self.keyboard.step(i, self.tuning.phase_step(note.number));
-                if step != 0 {
-                    self.strike(i, note, step);
-                    continue;
-                }
-            }
-            if self.voices[i].envelope.is_gated() {
+            if let Some((note, step)) = self.keyboard.tuned_voice(i, &self.tuning) {
+                self.strike(i, note, step);
+            } else if self.voices[i].envelope.is_gated() {
                 self.release_slot(i);
             }
         }

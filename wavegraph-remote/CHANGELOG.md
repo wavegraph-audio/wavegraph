@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Share parameter access checks between desktop and FM-1 responders with
+  `discovery::validate_parameter`. The `v2::ALL_OPERATIONS` mask includes
+  long polling for hosts that support every v2 operation.
 - Add bounded long polling with `Client::wait_for_change`. The host can wait
   up to 500 ms for an applied value or owner to change.
 - Discover native parameters, MIDI mappings, units, ranges, and choices.

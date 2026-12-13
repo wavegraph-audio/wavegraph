@@ -61,12 +61,8 @@ struct Status {
 impl Status {
     fn draw(self, band: &mut Band<'_>, ink: Rgb565) {
         let mut status = String::<16>::new();
-        write!(
-            status.as_mut_view(),
-            "{} ",
-            ["CH1", "CH2", "CH3", "CH4"][self.channel.index()]
-        )
-        .expect("four channel labels");
+        write!(status.as_mut_view(), "{} ", self.channel.short_label())
+            .expect("four channel labels");
         if let Some(note) = self.voice.gate.note {
             write!(
                 status.as_mut_view(),
