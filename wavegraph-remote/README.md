@@ -99,14 +99,23 @@ edit can still be pending when you query the applied value. `explain` previews
 every parameter mapped to the controller on that target. For example, CC75
 on the desktop 909 sets the kick, snare, and clap decays together.
 
-`watch` reads a snapshot, then polls for changes to the effective value,
-base, or owner. The default interval is 50 ms. Use `--interval-ms N` to change
-it. Shorter changes can occur between samples. `--count N` counts the first
-snapshot and all subsequent polls, even when unchanged. The REPL defaults to
-100 polls. The terminal REPL shows the poll count as it runs. Piped output
-contains only the snapshot and changes. A one-shot watch runs until
-interrupted unless given a count.
-After a stale binding or disconnect, query the graph again and restart the watch.
+`watch` prints a snapshot, then asks the host to wait for a change to the
+base value, effective value, or owner. A turn of the knob can wake the
+request on the next observed audio block. After 500 ms of quiet the host
+normally replies `Unchanged`. The client renews the request after either
+reply. Use `--interval-ms N` for periodic sampling instead. On earlier v2
+hosts, `wr` automatically samples every 50 ms. If an FM-1 Wait times out,
+`wr` spends its one retry on a short Watch of the same parameter. A valid
+reply resumes monitoring at 50 ms intervals for the rest of that command.
+The fallback is reported on stderr. A new command tries long polling again.
+
+In the REPL, `watch tb303.1 decay` previews about five seconds of changes.
+An explicit interval keeps the previous REPL default of 100 samples.
+From the shell, `wr --fm1 watch tb303.1 decay` runs until interrupted.
+In either mode, `--count N` counts the snapshot and subsequent completed
+polls, including idle replies. The terminal REPL shows progress. Pipes get
+only the snapshot and changes. After a stale binding or disconnect, query
+the graph again and restart the watch.
 
 `select TARGET` looks up the target's current channel. Later MIDI commands
 stay on that channel even if its instrument changes. `select 3` and `channel 3`
@@ -238,15 +247,35 @@ version, signal bytecode version, and crate version advance independently.
 | Get | Applied frame, base value, effective value, and owner |
 | Set | Queued acknowledgment |
 | Watch | Full value at a newer frame, or Unchanged |
+| Wait | Full value on a state change, or Unchanged at the deadline |
 
 An Error ends any exchange. A Set timeout leaves the result unknown.
 Read the applied state before deciding whether another edit is appropriate.
 The client caches descriptors by definition within the active graph, so two
 303s share the same metadata. Values always belong to one binding.
-`Client::subscribe` captures a full observation. Each `Client::poll`
-advances the frame cursor and reports changes, including changes of owner.
-This pull model coalesces intermediate updates. A lost poll can be repeated
-because each newer observation is complete. Drop the subscription to stop.
+`Client::subscribe` captures a full observation. If `Client::hello` includes
+`v2::WAIT`, use `Client::wait_for_change` on parameters marked `v2::WATCH`.
+Otherwise, call `Client::poll` at the desired interval. Both report the
+latest state and can coalesce intermediate changes. A repeat after a lost
+reply needs only the last observation. Drop the subscription to stop.
+
+Wait (tag 39) carries the target, parameter ID, the Value record's base,
+effective value, and owner, then a little-endian `u16` hold time in
+milliseconds (1 through 500). The client keeps the full frame cursor and
+checks that each changed Value advances it. This keeps Wait to 42 SysEx
+bytes, or 14 USB MIDI events, within one 64-byte FM-1 transfer. The host compares the
+applied state against that observation even on the first check. A newer
+frame alone leaves the request pending. The deadline stays fixed across
+unchanged blocks. `Unchanged` keeps the client's previous observation.
+The Rust client reserves at least half of each attempt's timeout for I/O.
+An I/O timeout is an error and leaves the observation intact.
+
+Each desktop connection can hold one Wait while serving MIDI and other
+queries. The FM-1 shares its single SysEx request slot across operations.
+Ordinary MIDI still works during the wait. Neither host sends unsolicited
+updates. Upgrade `wr` first when testing with earlier v2 builds. Their
+strict Hello decoders reject the new operation bit, though the original
+Watch request and reply formats are unchanged.
 
 ### Migration from v1
 

@@ -3,12 +3,17 @@
 
 use super::{Controller, Graph, Node, Session, Transport, commands, label, resolve};
 use core::time::Duration;
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    time::Instant,
+};
 use wavegraph_core::{InstrumentId, parameter::ParameterOwner};
 use wavegraph_remote::{
     Observation, Parameter,
     v2::{self, READ, Target, WATCH, WRITE},
 };
+
+const SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
 
 impl<T: Transport> Session<T> {
     pub(super) fn hello(&mut self, output: &mut impl Write) -> io::Result<()> {
@@ -163,37 +168,80 @@ impl<T: Transport> Session<T> {
         &mut self,
         address: commands::Parameter,
         count: Option<u32>,
-        interval: Duration,
+        mut interval: Option<Duration>,
+        preview: bool,
         output: &mut impl Write,
     ) -> io::Result<()> {
         let (target, p) = self.parameter(&address, READ | WATCH)?;
+        // Negotiate before printing the snapshot so progress always refers
+        // to the next control read. A snapshot alone needs no negotiation.
+        if count != Some(1) && interval.is_none() {
+            let flags = self
+                .read(wavegraph_remote::Client::hello)
+                .map_err(|e| io::Error::new(e.kind(), format!("watch hello: {e}")))?;
+            if flags & v2::WAIT == 0 {
+                interval = Some(SAMPLE_INTERVAL);
+            }
+        }
         let mut subscription =
             self.read(|client, timeout| client.subscribe(target, p.id, timeout))?;
         print_observation(output, &p, &subscription.current)?;
+        if count == Some(1) {
+            return Ok(());
+        }
+        // Preserve the REPL's roughly five-second preview even at rest.
+        let start = Instant::now();
         // Only the terminal REPL shows progress. Pipes still receive the
         // initial state and changes only, including for a finite watch.
-        let progress = count.filter(|&limit| self.interactive && limit > 1);
-        for poll in 1u64.. {
-            if count.is_some_and(|limit| poll >= u64::from(limit)) {
-                break;
-            }
-            if let Some(limit) = progress {
-                write!(output, "\rWatching for changes  {poll}/{limit} polls")?;
+        let mut poll = 1u64;
+        while count.is_none_or(|limit| poll < u64::from(limit))
+            && (!preview || start.elapsed() < Duration::from_secs(5))
+        {
+            if self.interactive {
+                write!(output, "\rWatching for changes  {poll}")?;
+                if let Some(limit) = count {
+                    write!(output, "/{limit}")?;
+                }
+                write!(output, " polls")?;
                 output.flush()?;
             }
-            std::thread::sleep(interval);
-            let result = self.read(|client, timeout| client.poll(&mut subscription, timeout));
-            if progress.is_some() && !matches!(result, Ok(None)) {
+            if let Some(delay) = interval {
+                std::thread::sleep(delay);
+            }
+            // A lost Wait leaves the observation intact. Spend the existing
+            // FM-1 retry on a short Watch for that same binding and frame.
+            let mut attempted_wait = false;
+            let result = self.read(|client, timeout| {
+                if interval.is_some() {
+                    client.poll(&mut subscription, timeout)
+                } else if attempted_wait {
+                    let next = client.poll(&mut subscription, timeout).map_err(|e| {
+                        io::Error::new(e.kind(), format!("Wait timed out, Watch retry failed: {e}"))
+                    })?;
+                    interval = Some(SAMPLE_INTERVAL);
+                    Ok(next)
+                } else {
+                    attempted_wait = true;
+                    client.wait_for_change(&mut subscription, timeout)
+                }
+            });
+            let recovered = attempted_wait && interval.is_some();
+            if self.interactive && (recovered || !matches!(result, Ok(None))) {
                 write!(output, "\r\x1b[K")?;
+            }
+            if recovered {
+                output.flush()?;
+                eprintln!("wr: Wait timed out, using 50 ms polling for this watch");
             }
             if let Some(next) = result? {
                 print_observation(output, &p, &next)?;
             }
+            poll = poll.saturating_add(1);
         }
-        if let Some(limit) = progress {
+        if self.interactive {
             writeln!(
                 output,
-                "\r\x1b[K{limit} polls complete  frame {}",
+                "\r\x1b[K{poll} polls complete  frame {}",
                 subscription.current.frame
             )?;
         }
@@ -215,11 +263,16 @@ fn binding(graph: &Graph, node: &Node) -> io::Result<Target> {
 }
 
 fn operations(flags: u8) -> String {
-    [(READ, "get"), (WRITE, "set"), (WATCH, "watch")]
-        .into_iter()
-        .filter_map(|(flag, name)| (flags & flag != 0).then_some(name))
-        .collect::<Vec<_>>()
-        .join(" ")
+    [
+        (READ, "get"),
+        (WRITE, "set"),
+        (WATCH, "watch"),
+        (v2::WAIT, "wait"),
+    ]
+    .into_iter()
+    .filter_map(|(flag, name)| (flags & flag != 0).then_some(name))
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 fn domain(p: &Parameter) -> String {

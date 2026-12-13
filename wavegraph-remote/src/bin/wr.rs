@@ -261,8 +261,15 @@ impl<T: Transport> Session<T> {
                 parameter,
                 count,
                 interval_ms,
+                preview,
             } => {
-                self.watch(parameter, count, Duration::from_millis(interval_ms), output)?;
+                self.watch(
+                    parameter,
+                    count,
+                    interval_ms.map(Duration::from_millis),
+                    preview,
+                    output,
+                )?;
             }
             Command::Select { target } => self.select(&target, output)?,
             Command::Channel { number } => {
@@ -537,6 +544,7 @@ fn help(output: &mut impl Write) -> io::Result<()> {
          select chooses a channel; it does not reassign the instrument on the device.\n\
          Native edits take an explicit target and key, for example set tb303.1 cutoff 315.\n\
          Use explain tr909.1 cc 75 64 to preview the mapping without sending MIDI.\n\
+         watch tb303.1 decay follows changes for about five seconds in the REPL.\n\
          note durations use the host clock. on holds a note until off or REPL exit.\n\
          Graceful REPL exit releases only notes started by that session.\n\
          Aliases containing spaces can be quoted; # starts a comment between words.",

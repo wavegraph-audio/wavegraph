@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fit each Wait request into one FM-1 USB MIDI transfer. On a missing
+  response, retry with a short Watch within the original timeout.
 - Accept a complete FM-1 graph in a burst, including multiple SysEx replies
   in one MIDI callback. Report how many records arrived if discovery times out.
 - Retry timed-out FM-1 v2 reads once within the original `wr` timeout.
@@ -17,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add bounded long polling with `Client::wait_for_change`. The host can wait
+  up to 500 ms for an applied value or owner to change.
 - Discover native parameters, MIDI mappings, units, ranges, and choices.
   Read applied values with their owner, edit an individual instrument, and
   follow changes with a pull subscription. Preview linked controls with
@@ -26,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `wr watch` negotiates long polling by default. Earlier v2 hosts and
+  explicit `--interval-ms` requests keep periodic sampling. An unqualified
+  REPL watch previews about five seconds. Update older v2 clients before
+  using the new Hello operation mask.
 - **Breaking**. `Client::graph` and `wr` request remote v2. Use
   `Client::graph_v1` or `wr --v1` for older firmware. Both v1 alias formats
   and ordinary channel-based MIDI remain available.

@@ -1,5 +1,7 @@
 //! Publish the host's immutable graph and its most recently accepted controls.
-use crate::{Control, Graph, editor::Command};
+use crate::{Control, Graph, editor::Command, host::Applied};
+use core::time::Duration;
+use tokio::{sync::watch, time};
 use wavegraph_instrument::{InstrumentDefinition, Message, Setting};
 use wavegraph_remote::{
     PortKind, discovery,
@@ -7,18 +9,19 @@ use wavegraph_remote::{
     v2::{self, Error, READ, Reply, Request, Target, WATCH, WRITE},
 };
 
-const OPERATIONS: u8 = READ | WRITE | WATCH;
+const OPERATIONS: u8 = READ | WRITE | WATCH | v2::WAIT;
 
 pub(super) fn response(
     control: &Control,
     bytes: &[u8],
     request: u32,
     response: &mut Vec<u8>,
+    pending: &mut Option<Pending>,
 ) -> std::io::Result<()> {
     let mut writer = Response { request, response };
     let result = v2::decode_request(bytes, &mut [0; MAX_PAYLOAD])
         .map_err(|_| Error::Invalid)
-        .and_then(|(_, query)| writer.answer(control, query));
+        .and_then(|(_, query)| writer.answer(control, query, pending));
     if let Err(error) = result {
         // Discard partial descriptions if a definition exceeds a record limit.
         writer.response.clear();
@@ -27,6 +30,67 @@ pub(super) fn response(
             .map_err(|_| super::invalid("invalid discovery error record"))?;
     }
     Ok(())
+}
+
+// One outstanding wait per stream. The session's bindings are immutable.
+// Closing the stream drops the receiver without touching the DSP worker.
+pub(super) struct Pending {
+    request: u32,
+    query: Request,
+    accepted: watch::Receiver<Applied>,
+    deadline: time::Instant,
+}
+
+impl Pending {
+    pub(super) async fn reply(&mut self, response: &mut Vec<u8>) -> std::io::Result<()> {
+        let mut timer = core::pin::pin!(time::sleep_until(self.deadline));
+        let mut expired = time::Instant::now() >= self.deadline;
+        let message = loop {
+            // Mark exactly the block we inspected as seen. Never retain a
+            // read guard while waiting for publication or writing a reply.
+            match observe(&self.accepted.borrow_and_update(), self.query, expired) {
+                Ok(Some(reply)) => break reply,
+                Err(error) => break Reply::Error(error),
+                Ok(None) => {}
+            }
+            tokio::select! {
+                biased;
+                () = &mut timer => expired = true,
+                change = self.accepted.changed() => {
+                    if change.is_err() {
+                        break Reply::Error(Error::NotReady);
+                    }
+                }
+            }
+        };
+        response.clear();
+        Response {
+            request: self.request,
+            response,
+        }
+        .append(message)
+        .map_err(|_| super::invalid("invalid watch reply"))
+    }
+}
+
+fn observe(
+    applied: &Applied,
+    query: Request,
+    expired: bool,
+) -> Result<Option<Reply<'static>>, Error> {
+    let (Request::Get(target, id) | Request::Watch(target, id, _) | Request::Wait(target, id, _)) =
+        query
+    else {
+        return Err(Error::Invalid);
+    };
+    let frame = applied.frame.ok_or(Error::NotReady)?;
+    let state = applied
+        .controls
+        .iter()
+        .find(|(n, _)| *n == target.node)
+        .and_then(|(_, sound)| sound.state(id))
+        .ok_or(Error::Unsupported)?;
+    Ok(discovery::observe(query, frame, state, expired))
 }
 
 pub(super) fn validate(graph: &Graph) -> std::io::Result<()> {
@@ -78,7 +142,12 @@ impl Response<'_> {
         Ok(())
     }
 
-    fn answer(&mut self, control: &Control, query: Request) -> Result<(), Error> {
+    fn answer(
+        &mut self,
+        control: &Control,
+        query: Request,
+        pending: &mut Option<Pending>,
+    ) -> Result<(), Error> {
         let ready = control.accepted.borrow().frame.is_some();
         if query == Request::Graph {
             tracing::info!(request = self.request, ready, "received graph query");
@@ -100,7 +169,9 @@ impl Response<'_> {
                 }
                 Ok(())
             }
-            Request::Get(target, id) | Request::Watch(target, id, _) => {
+            Request::Get(target, id)
+            | Request::Watch(target, id, _)
+            | Request::Wait(target, id, _) => {
                 let descriptors = resolve(control, target)?.descriptors;
                 let op = if matches!(query, Request::Get(..)) {
                     READ
@@ -108,18 +179,23 @@ impl Response<'_> {
                     WATCH
                 };
                 discovery::find(descriptors, id, op)?;
-                let (frame, state) = {
-                    let accepted = control.accepted.borrow();
-                    let frame = accepted.frame.ok_or(Error::NotReady)?;
-                    let state = accepted
-                        .controls
-                        .iter()
-                        .find(|(n, _)| *n == target.node)
-                        .and_then(|(_, sound)| sound.state(id))
-                        .ok_or(Error::Unsupported)?;
-                    (frame, state)
-                };
-                self.append(discovery::value(query, frame, state))
+                if let Request::Wait(_, _, cursor) = query {
+                    if pending.is_some() {
+                        return Err(Error::Busy);
+                    }
+                    *pending = Some(Pending {
+                        request: self.request,
+                        query,
+                        accepted: control.accepted.clone(),
+                        deadline: time::Instant::now()
+                            .checked_add(Duration::from_millis(cursor.wait_ms.into()))
+                            .ok_or(Error::Invalid)?,
+                    });
+                    return Ok(());
+                }
+                self.append(
+                    observe(&control.accepted.borrow(), query, true)?.ok_or(Error::Invalid)?,
+                )
             }
             Request::Set(target, id, value) => {
                 let definition = resolve(control, target)?;
@@ -185,7 +261,6 @@ mod tests {
     use crate::{
         ClipEvent, MidiCommand, MidiMessage, OutputMode, PatternBank, PatternClip, Session, Step,
     };
-    use core::time::Duration;
     use std::{io, os::unix::net::UnixStream};
     use wavegraph_core::parameter::ParameterOwner;
     use wavegraph_remote::{Client, UnixTransport};
@@ -215,6 +290,84 @@ mod tests {
             );
             session.render_block()?;
             exercise(&mut session, &mut client)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        server.await.map_err(io::Error::other)?
+    }
+
+    #[tokio::test]
+    async fn wait_follows_applied_changes_and_keeps_the_stream_live() -> io::Result<()> {
+        use std::io::Write as _;
+        use wavegraph_remote::Transport as _;
+
+        let mut session =
+            Session::new(crate::compile(crate::RACK_3389)?, 122, OutputMode::Headless)?;
+        let (mut peer, stream) = UnixStream::pair()?;
+        let rpc = session.control().rpc()?;
+        let server = tokio::spawn(async move { rpc.serve_unix_fd(stream.into()).await });
+        tokio::task::spawn_blocking(move || -> io::Result<()> {
+            session.render_block()?;
+            let graph = session.control().graph();
+            let bass = graph.target(graph.resolve("tb303.1").expect("bound fixture"))?;
+            let mut client = Client::new(UnixTransport::from(peer.try_clone()?));
+            let initial = client.get(bass, 74, TIMEOUT)?;
+            let mut transport = client.into_transport();
+            let mut cursor = v2::Watch {
+                state: initial.state,
+                wait_ms: v2::MAX_WAIT_MS,
+            };
+            let mut frame = [0; MAX_FRAME];
+            let mut scratch = [0; MAX_PAYLOAD];
+            let query = Request::Wait(bass, 74, cursor);
+            let n = v2::encode_request(1, query, &mut frame).map_err(io::Error::other)?;
+            transport.send(&frame[..n])?;
+            session.render_block()?;
+
+            // Queue a CC, then use a second wait as a barrier. A later
+            // unchanged block and the unsubmitted edit must both stay quiet.
+            transport.send(&[0xb0, 74, 127])?;
+            let n = v2::encode_request(2, query, &mut frame).map_err(io::Error::other)?;
+            transport.send(&frame[..n])?;
+            assert_eq!(
+                v2::decode_reply(&transport.receive(TIMEOUT)?, &mut scratch),
+                Ok((2, Reply::Error(Error::Busy)))
+            );
+            session.render_block()?;
+            let (request, reply) = v2::decode_reply(&transport.receive(TIMEOUT)?, &mut scratch)
+                .map_err(io::Error::other)?;
+            assert_eq!(request, 1);
+            let Reply::Value { frame: next, state } = reply else {
+                return Err(io::Error::other("expected updated cutoff"));
+            };
+            assert!(next > initial.frame);
+            assert_eq!(state.effective, 8000.);
+
+            // Leave the next packet incomplete. The wait must still expire
+            // even with the manual audio clock stopped.
+            cursor = v2::Watch { state, wait_ms: 20 };
+            let n = v2::encode_request(3, Request::Wait(bass, 74, cursor), &mut frame)
+                .map_err(io::Error::other)?;
+            let started = time::Instant::now();
+            transport.send(&frame[..n])?;
+            let n = v2::encode_request(4, Request::Hello, &mut frame).map_err(io::Error::other)?;
+            peer.write_all(&[u8::try_from(n).map_err(io::Error::other)?, frame[0]])?;
+            assert_eq!(
+                v2::decode_reply(&transport.receive(TIMEOUT)?, &mut scratch),
+                Ok((3, Reply::Unchanged))
+            );
+            assert!(started.elapsed() >= Duration::from_millis(20));
+            peer.write_all(&frame[1..n])?;
+            assert_eq!(
+                v2::decode_reply(&transport.receive(TIMEOUT)?, &mut scratch),
+                Ok((
+                    4,
+                    Reply::Hello {
+                        operations: OPERATIONS
+                    }
+                ))
+            );
+            Ok(())
         })
         .await
         .map_err(io::Error::other)??;

@@ -2,7 +2,7 @@
 
 use wavegraph_core::parameter::{ParameterOwner, State};
 use wavegraph_remote::{
-    bank, media,
+    bank, discovery, media,
     protocol::{self, MAX_FRAME, MAX_PAYLOAD, ProtocolError},
     v2::{self, Error, READ, Reply, Request, Target, WATCH, WRITE},
 };
@@ -15,6 +15,14 @@ const TARGET: Target = Target {
 };
 
 const ID: u32 = 0x80ff_007f;
+const CURSOR: v2::Watch = v2::Watch {
+    state: State {
+        base: 0.25,
+        effective: 0.75,
+        owner: ParameterOwner::Clip,
+    },
+    wait_ms: 500,
+};
 
 fn check_envelope(frame: &[u8]) {
     assert!(v2::is_v2(frame));
@@ -41,9 +49,15 @@ fn requests_keep_the_full_target_and_set_in_native_units() {
         Request::Set(TARGET, u16::MAX, 315.125),
         Request::Set(TARGET, 1, -0.5),
         Request::Watch(TARGET, 74, u64::MAX),
+        Request::Wait(TARGET, u16::MAX, CURSOR),
         Request::Explain(TARGET, 75, 127),
     ] {
         let len = v2::encode_request(ID, request, &mut frame).expect("request");
+        // All discovery requests must fit in one 64-byte FM-1 USB packet.
+        assert!(len.div_ceil(3) <= 16, "{request:?} exceeds one transfer");
+        if matches!(request, Request::Wait(..)) {
+            assert_eq!(len, 42);
+        }
         let bytes = &frame[..len];
         check_envelope(bytes);
         assert_eq!(v2::decode_request(bytes, &mut scratch), Ok((ID, request)));
@@ -67,6 +81,9 @@ fn round_trip(reply: Reply<'_>) {
 #[test]
 fn graph_supports_all_object_indices_and_separates_scopes_from_ports() {
     for msg in [
+        Reply::Hello {
+            operations: READ | WATCH | v2::WAIT,
+        },
         Reply::Hello {
             operations: READ | WRITE | WATCH,
         },
@@ -276,6 +293,30 @@ fn invalid_fields_are_rejected_before_submission() {
         Request::Set(TARGET, 0, f32::INFINITY),
         Request::Explain(TARGET, 128, 0),
         Request::Explain(TARGET, 0, 128),
+        Request::Wait(
+            TARGET,
+            0,
+            v2::Watch {
+                wait_ms: 0,
+                ..CURSOR
+            },
+        ),
+        Request::Wait(
+            TARGET,
+            0,
+            v2::Watch {
+                wait_ms: 501,
+                ..CURSOR
+            },
+        ),
+        Request::Wait(
+            TARGET,
+            0,
+            v2::Watch {
+                state: State::program(f32::NAN),
+                ..CURSOR
+            },
+        ),
     ] {
         assert_eq!(
             v2::encode_request(ID, request, &mut frame),
@@ -293,7 +334,10 @@ fn invalid_fields_are_rejected_before_submission() {
             signal: true,
             name: Some(""),
         },
-        Reply::Hello { operations: 8 },
+        Reply::Hello {
+            operations: v2::WAIT,
+        },
+        Reply::Hello { operations: 16 },
         Reply::Choice("hi\n"),
         Reply::Mapped(0, f32::NEG_INFINITY),
         Reply::Parameter {
@@ -323,4 +367,38 @@ fn invalid_fields_are_rejected_before_submission() {
         v2::encode_request(ID, Request::Hello, &mut []),
         Err(ProtocolError::Capacity)
     );
+}
+
+#[test]
+fn long_polls_follow_the_state_of_the_binding_across_audio_blocks() {
+    let query = Request::Wait(TARGET, 74, CURSOR);
+    let state = CURSOR.state;
+    for frame in [128, 256, 44100] {
+        assert_eq!(discovery::observe(query, frame, state, false), None);
+        assert_eq!(
+            discovery::observe(query, frame, state, true),
+            Some(Reply::Unchanged)
+        );
+    }
+    for changed in [
+        State { base: 0.5, ..state },
+        State {
+            effective: 0.5,
+            ..state
+        },
+        State {
+            owner: ParameterOwner::Manual,
+            ..state
+        },
+    ] {
+        for expired in [false, true] {
+            assert_eq!(
+                discovery::observe(query, 256, changed, expired),
+                Some(Reply::Value {
+                    frame: 256,
+                    state: changed
+                })
+            );
+        }
+    }
 }

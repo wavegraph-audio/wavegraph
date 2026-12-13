@@ -602,12 +602,13 @@ mod app {
         static USB_STAGING: ConstStaticCell<fm1_audio::OutputBlock> =
             ConstStaticCell::new([[0; 2]; OUTPUT_FRAMES]);
         let mut timers = board.timers.with_panel_scan_rate();
-        // Draw and USB can each have a coarse timeout outstanding. The cold
-        // CPU1 handshake is the only high-resolution waiter.
+        // Keep one high-resolution slot each for CPU1 startup, USB (including
+        // Hub shutdown), and the save task. A 1 ms wait on Clock is zero ticks.
         static COARSE: ConstStaticCell<[TimerSlot; 4]> =
             ConstStaticCell::new([const { TimerSlot::EMPTY }; 4]);
-        static STARTUP: ConstStaticCell<[TimerSlot; 1]> = ConstStaticCell::new([TimerSlot::EMPTY]);
-        DeadlineClock::start_with_slots::<2>(timers.take_alarm().expect("TIMER2"), STARTUP.take());
+        static PRECISE: ConstStaticCell<[TimerSlot; 3]> =
+            ConstStaticCell::new([const { TimerSlot::EMPTY }; 3]);
+        DeadlineClock::start_with_slots::<2>(timers.take_alarm().expect("TIMER2"), PRECISE.take());
         let timer = Clock::start_with_slots(timers, COARSE.take());
         let clock = timer.clock();
         // Keep the DMA-sized buses out of the task initializer and its stack.
@@ -2074,7 +2075,7 @@ mod app {
                 if cycles().wrapping_sub(start) > Timers::CRYSTAL_HZ {
                     break SaveStatus::Failed;
                 }
-                Clock::delay(1.millis()).await;
+                DeadlineClock::delay(1.millis()).await;
             };
             self.shared()
                 .save_phase
@@ -2594,7 +2595,9 @@ mod app {
                         } else {
                             100.millis()
                         };
-                        let activity = pin!(Clock::timeout_after(
+                        // Yield to the lower-priority input task while a remote
+                        // read waits for the next applied parameter change.
+                        let activity = pin!(DeadlineClock::timeout_after(
                             interval,
                             device.wait_for_activity(&mut self.clock)
                         ));
@@ -2670,7 +2673,7 @@ mod app {
                             if cycles().wrapping_sub(start) >= Timers::CRYSTAL_HZ {
                                 self.power.reboot();
                             }
-                            Clock::delay(1.millis()).await;
+                            DeadlineClock::delay(1.millis()).await;
                         }
                     }
                     // SAFETY: START authorizes the connected host. CPU0 holds the
@@ -2751,11 +2754,11 @@ mod app {
                     }
                     if self.remote.reading() {
                         let at = *read_started.get_or_insert_with(cycles);
-                        // A muted or stalled worker must not block graph or bank queries.
-                        let expired = cycles().wrapping_sub(at) >= Timers::CRYSTAL_HZ / 2;
+                        // Use wall time even when no audio blocks are accepted.
+                        let elapsed_ms = cycles().wrapping_sub(at) / (Timers::CRYSTAL_HZ / 1000);
                         self.shared()
                             .remote_snapshot
-                            .lock(|s| self.remote.poll_read(s, session, expired));
+                            .lock(|s| self.remote.poll_read(s, session, elapsed_ms));
                         if !self.remote.reading() {
                             read_started = None;
                         }

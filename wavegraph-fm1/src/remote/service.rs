@@ -11,7 +11,7 @@ use wavegraph_remote::{
     v2::{self, Error, READ, Reply, Request, Target, WATCH, WRITE},
 };
 
-const OPERATIONS: u8 = READ | WRITE | WATCH;
+const OPERATIONS: u8 = READ | WRITE | WATCH | v2::WAIT;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Edit {
@@ -49,7 +49,12 @@ enum Stream {
         cursor: Record,
     },
     Definition(Request, Part, usize),
-    Read(Request, Target, u16),
+    Read {
+        request: Request,
+        target: Target,
+        parameter: u16,
+        observed: bool,
+    },
     Single(Reply<'static>),
 }
 
@@ -130,7 +135,7 @@ impl Service {
                     }
                     Stream::Single(Reply::Queued)
                 }
-                Request::Get(t, id) | Request::Watch(t, id, _) => {
+                Request::Get(t, id) | Request::Watch(t, id, _) | Request::Wait(t, id, _) => {
                     let part = snapshot.resolve(session, t)?.instrument.kind;
                     let op = if matches!(request, Request::Get(..)) {
                         READ
@@ -138,7 +143,12 @@ impl Service {
                         WATCH
                     };
                     discovery::find(part.descriptors(), id, op)?;
-                    Stream::Read(request, t, id)
+                    Stream::Read {
+                        request,
+                        target: t,
+                        parameter: id,
+                        observed: false,
+                    }
                 }
             })
         };
@@ -148,18 +158,39 @@ impl Service {
         }
     }
 
-    pub(super) fn poll(&mut self, snapshot: &mut Snapshot, session: u32, expired: bool) {
-        let Stream::Read(request, target, parameter) = self.stream else {
+    pub(super) fn poll(&mut self, snapshot: &mut Snapshot, session: u32, elapsed_ms: u32) {
+        let Stream::Read {
+            request,
+            target,
+            parameter,
+            ref mut observed,
+        } = self.stream
+        else {
             return;
         };
+        let limit_ms = match request {
+            Request::Wait(_, _, watch) => watch.wait_ms,
+            _ => v2::MAX_WAIT_MS, // Bound ordinary reads even if the worker has stalled.
+        };
+        let expired = elapsed_ms >= u32::from(limit_ms);
         let answer = if let Err(e) = snapshot.resolve(session, target) {
             Reply::Error(e)
-        } else if let Some(probe) = snapshot.probe
+        } else if let Some(probe) = &mut snapshot.probe
             && let Some(state) = probe.state
             && probe.target == target
             && probe.parameter == parameter
         {
-            discovery::value(request, snapshot.frame, state)
+            let Some(reply) = discovery::observe(request, snapshot.frame, state, expired) else {
+                // Reuse the same probe on a later block. Keep the original
+                // deadline, even if the worker keeps publishing identical values.
+                *observed = true;
+                probe.state = None;
+                return;
+            };
+            reply
+        } else if expired && *observed {
+            // The deadline fell between an unchanged sample and the next block.
+            Reply::Unchanged
         } else if expired {
             Reply::Error(Error::NotReady)
         } else {
@@ -175,14 +206,14 @@ impl Service {
     }
 
     pub(super) fn reading(&self) -> bool {
-        matches!(self.stream, Stream::Read(..))
+        matches!(self.stream, Stream::Read { .. })
     }
 
     /// Encode a single record. A pending read cannot emit a value until
     /// ALNK0 acknowledges a completed block with that parameter.
     pub(super) fn prepare(&mut self, tx: &mut [u8]) -> (usize, bool) {
         let (reply, single) = match &mut self.stream {
-            Stream::Read(..) => return (0, false),
+            Stream::Read { .. } => return (0, false),
             Stream::Single(reply) => (*reply, true),
             Stream::Definition(request, part, index) => {
                 let d = discovery::record(*request, part.descriptors(), OPERATIONS, *index);

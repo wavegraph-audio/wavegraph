@@ -15,6 +15,7 @@ struct MockTransport {
     replies: VecDeque<Vec<u8>>,
     graph_channels: VecDeque<u8>,
     fail_note_off: bool,
+    short_poll_only: bool,
     requests: Vec<Request>,
     // Time out after N records of a request, leaving any late replies queued.
     timeouts: VecDeque<(Request, usize)>,
@@ -34,7 +35,12 @@ impl Transport for MockTransport {
             let (id, request) = v2::decode_request(bytes, &mut [0; protocol::MAX_PAYLOAD])
                 .map_err(io::Error::other)?;
             self.requests.push(request);
-            for reply in respond(request) {
+            for mut reply in respond(request) {
+                if let Reply::Hello { operations } = &mut reply
+                    && self.short_poll_only
+                {
+                    *operations &= !v2::WAIT;
+                }
                 let mut frame = [0; protocol::MAX_FRAME];
                 let len = v2::encode_reply(id, reply, &mut frame).map_err(io::Error::other)?;
                 self.replies.push_back(frame[..len].to_vec());
@@ -129,7 +135,9 @@ fn respond(request: Request) -> Vec<Reply<'static>> {
         owner: ParameterOwner::Clip,
     };
     match request {
-        Request::Hello => vec![Reply::Hello { operations }],
+        Request::Hello => vec![Reply::Hello {
+            operations: operations | v2::WAIT,
+        }],
         Request::Graph => vec![
             Reply::Begin {
                 session: TARGET.session,
@@ -175,6 +183,15 @@ fn respond(request: Request) -> Vec<Reply<'static>> {
         }
         Request::Set(TARGET, 450, 1.) => vec![Reply::Queued],
         Request::Get(TARGET, 450) => vec![Reply::Value { frame: 10, state }],
+        Request::Wait(TARGET, 450, cursor) if cursor.state == state => {
+            vec![Reply::Value {
+                frame: 12,
+                state: State::program(0.),
+            }]
+        }
+        Request::Wait(TARGET, 450, cursor) if cursor.state == State::program(0.) => {
+            vec![Reply::Unchanged]
+        }
         Request::Watch(TARGET, 450, 10) => vec![Reply::Value { frame: 11, state }],
         Request::Watch(TARGET, 450, 11) => vec![Reply::Value {
             frame: 12,
@@ -243,6 +260,118 @@ fn timeouts_are_bounded_and_writes_are_never_repeated() -> io::Result<()> {
     );
     assert_eq!(transport.sent[5..], [vec![0xfa], vec![0xfc]]);
     assert_eq!(String::from_utf8_lossy(&output).matches("wr:").count(), 2);
+    Ok(())
+}
+
+#[test]
+fn default_watch_negotiates_once_and_renews_after_a_change() -> io::Result<()> {
+    let initial = v2::Watch {
+        state: State {
+            base: 1.,
+            effective: 0.,
+            owner: ParameterOwner::Clip,
+        },
+        wait_ms: 500,
+    };
+    let first = Request::Wait(TARGET, 450, initial);
+    let next = Request::Wait(
+        TARGET,
+        450,
+        v2::Watch {
+            state: State::program(0.),
+            ..initial
+        },
+    );
+    let mut session = session(MockTransport::default())?;
+    session.v1 = false;
+    session.timeout = Duration::from_secs(2);
+    session.retry_reads = true;
+    let mut output = Vec::new();
+    session.execute_line("watch custom.7 shape --count 3", &mut output)?;
+    let text = String::from_utf8_lossy(&output);
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(text.contains("frame 10") && text.contains("frame 12"));
+    let transport = session.client.into_transport();
+    assert!(transport.requests.ends_with(&[
+        Request::Hello,
+        Request::Get(TARGET, 450),
+        first,
+        next
+    ]));
+    assert!(transport.replies.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_lost_wait_recovers_on_the_same_binding_within_the_read_budget() -> io::Result<()> {
+    let wait = Request::Wait(
+        TARGET,
+        450,
+        v2::Watch {
+            state: State {
+                base: 1.,
+                effective: 0.,
+                owner: ParameterOwner::Clip,
+            },
+            wait_ms: 250,
+        },
+    );
+    let mut session = session(MockTransport {
+        timeouts: [(wait, 0)].into(),
+        ..Default::default()
+    })?;
+    session.v1 = false;
+    session.retry_reads = true;
+    let mut output = Vec::new();
+    session.execute_line("watch custom.7 shape --count 3", &mut output)?;
+    let text = String::from_utf8_lossy(&output);
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(text.contains("frame 10") && text.contains("frame 12"));
+    let transport = session.client.into_transport();
+    assert!(transport.requests.ends_with(&[
+        wait,
+        Request::Watch(TARGET, 450, 10),
+        Request::Watch(TARGET, 450, 11)
+    ]));
+    assert!(transport.replies.is_empty());
+
+    // A dead connection must still report failure. Never count a missing
+    // reply as Unchanged or give the fallback its own retry budget.
+    let short = Request::Watch(TARGET, 450, 10);
+    let mut offline = self::session(MockTransport {
+        timeouts: [(wait, 0), (short, 0)].into(),
+        ..Default::default()
+    })?;
+    offline.v1 = false;
+    offline.retry_reads = true;
+    output.clear();
+    offline.execute_line("watch custom.7 shape --count 3", &mut output)?;
+    assert!(String::from_utf8_lossy(&output).contains("Wait timed out, Watch retry failed"));
+    assert!(
+        offline
+            .client
+            .into_transport()
+            .requests
+            .ends_with(&[wait, short])
+    );
+    Ok(())
+}
+
+#[test]
+fn watch_uses_periodic_reads_on_earlier_v2_firmware() -> io::Result<()> {
+    let mut session = session(MockTransport {
+        short_poll_only: true,
+        ..Default::default()
+    })?;
+    session.v1 = false;
+    let mut output = Vec::new();
+    session.execute_line("watch custom.7 shape --count 2", &mut output)?;
+    let transport = session.client.into_transport();
+    assert!(transport.requests.ends_with(&[
+        Request::Hello,
+        Request::Get(TARGET, 450),
+        Request::Watch(TARGET, 450, 10)
+    ]));
     Ok(())
 }
 

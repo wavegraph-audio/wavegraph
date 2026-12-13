@@ -1,7 +1,7 @@
 //! Remote v2 discovery and native parameter operations over MIDI SysEx.
 //!
 //! Each record uses the common [envelope](crate::protocol) with version 2.
-//! Tags 32 through 38 are requests and 64 through 78 are replies. This also
+//! Tags 32 through 39 are requests and 64 through 78 are replies. This also
 //! keeps them distinct from v1 bank and media records on shared dispatchers.
 //! Multibyte fields use little-endian byte order before MIDI packing. Floats
 //! are finite IEEE 754 binary32 values. Strings are UTF-8 without controls.
@@ -33,6 +33,21 @@ pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
 /// Can conditionally read the latest state after a frame.
 pub const WATCH: u8 = 4;
+/// The host also accepts bounded long polls on parameters marked [`WATCH`].
+pub const WAIT: u8 = 8;
+/// Maximum time a host can hold a single [`Request::Wait`], in milliseconds.
+pub const MAX_WAIT_MS: u16 = 500;
+
+/// Last accepted state and time budget for a single long poll.
+/// The client echoes the entire state so a host needs no subscription table.
+/// Keeping the frame on the client lets Wait fit in one USB MIDI transfer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Watch {
+    /// A change to any of the three fields wakes the caller.
+    pub state: State,
+    /// Maximum hold time in milliseconds, from 1 through [`MAX_WAIT_MS`].
+    pub wait_ms: u16,
+}
 
 /// Runtime binding from one applied graph. Check all four fields before use.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,6 +77,8 @@ pub enum Request {
     Set(Target, u16, f32),
     /// Read the latest parameter state if newer than the supplied frame.
     Watch(Target, u16, u64),
+    /// Wait for a different applied state or return [`Reply::Unchanged`] at expiry.
+    Wait(Target, u16, Watch),
     /// Explain a MIDI controller and value without applying either.
     Explain(Target, u8, u8),
 }
@@ -87,7 +104,7 @@ pub enum Error {
 pub enum Reply<'a> {
     /// Negotiated protocol version is in the envelope.
     Hello {
-        /// Supported operations, a mask of [`READ`], [`WRITE`], and [`WATCH`].
+        /// Supported operations, a mask of [`READ`], [`WRITE`], [`WATCH`], and [`WAIT`].
         operations: u8,
     },
     /// First record of a graph snapshot.
@@ -179,7 +196,7 @@ pub enum Reply<'a> {
     },
     /// An edit entered the queue. It may still be pending at the renderer.
     Queued,
-    /// No later observation is available.
+    /// No newer frame for Watch, or no state change before Wait expired.
     Unchanged,
     /// Request rejected or a stream aborted.
     Error(Error),
@@ -192,6 +209,16 @@ pub fn is_v2(bytes: &[u8]) -> bool {
 }
 
 impl Writer<'_> {
+    fn state(&mut self, state: State) -> Result<(), ProtocolError> {
+        self.bytes(&state.base.to_le_bytes())?;
+        self.bytes(&state.effective.to_le_bytes())?;
+        self.byte(match state.owner {
+            ParameterOwner::Program => 0,
+            ParameterOwner::Manual => 1,
+            ParameterOwner::Clip => 2,
+        })
+    }
+
     fn target(&mut self, t: Target) -> Result<(), ProtocolError> {
         self.bytes(&t.session.to_le_bytes())?;
         self.bytes(&t.revision.to_le_bytes())?;
@@ -206,6 +233,19 @@ impl Writer<'_> {
 }
 
 impl<'a> Reader<'a> {
+    fn state(&mut self) -> Result<State, ProtocolError> {
+        Ok(State {
+            base: f32::from_le_bytes(self.array()?),
+            effective: f32::from_le_bytes(self.array()?),
+            owner: match self.byte()? {
+                0 => ParameterOwner::Program,
+                1 => ParameterOwner::Manual,
+                2 => ParameterOwner::Clip,
+                _ => return Err(ProtocolError::Value),
+            },
+        })
+    }
+
     fn flag(&mut self) -> Result<bool, ProtocolError> {
         match self.byte()? {
             0 => Ok(false),
@@ -252,6 +292,13 @@ impl<'a> Reader<'a> {
 
 fn validate_request(msg: Request) -> Result<(), ProtocolError> {
     match msg {
+        Request::Wait(_, _, w)
+            if !(1..=MAX_WAIT_MS).contains(&w.wait_ms)
+                || !w.state.base.is_finite()
+                || !w.state.effective.is_finite() =>
+        {
+            Err(ProtocolError::Value)
+        }
         Request::Set(_, _, value) if !value.is_finite() => Err(ProtocolError::Value),
         Request::Explain(_, cc, value) if cc > 127 || value > 127 => Err(ProtocolError::Value),
         _ => Ok(()),
@@ -295,6 +342,13 @@ pub fn encode_request(request: u32, msg: Request, out: &mut [u8]) -> Result<usiz
             writer.bytes(&[cc, value])?;
             38
         }
+        Request::Wait(target, id, watch) => {
+            writer.target(target)?;
+            writer.bytes(&id.to_le_bytes())?;
+            writer.state(watch.state)?;
+            writer.bytes(&watch.wait_ms.to_le_bytes())?;
+            39
+        }
     };
     let len = writer.len;
     protocol::encode_version(VERSION, request, tag, &payload[..len], out)
@@ -323,6 +377,14 @@ pub fn decode_request(bytes: &[u8], scratch: &mut [u8]) -> Result<(u32, Request)
             u64::from_le_bytes(r.array()?),
         ),
         38 => Request::Explain(r.target()?, r.byte()?, r.byte()?),
+        39 => Request::Wait(
+            r.target()?,
+            u16::from_le_bytes(r.array()?),
+            Watch {
+                state: r.state()?,
+                wait_ms: u16::from_le_bytes(r.array()?),
+            },
+        ),
         _ => return Err(ProtocolError::Frame),
     };
     r.finish()?;
@@ -338,7 +400,9 @@ fn validate_reply(msg: Reply<'_>) -> Result<(), ProtocolError> {
     let visible = |s: &str| !s.is_empty() && !s.chars().any(char::is_control);
     let flags = |ops: u8| ops & !(READ | WRITE | WATCH) == 0;
     let valid = match msg {
-        Reply::Hello { operations } => flags(operations),
+        Reply::Hello { operations } => {
+            flags(operations & !WAIT) && (operations & WAIT == 0 || operations & WATCH != 0)
+        }
         Reply::Begin {
             nodes,
             code_len,
@@ -501,13 +565,7 @@ pub fn encode_reply(request: u32, msg: Reply<'_>, out: &mut [u8]) -> Result<usiz
         }
         Reply::Value { frame, state } => {
             writer.bytes(&frame.to_le_bytes())?;
-            writer.bytes(&state.base.to_le_bytes())?;
-            writer.bytes(&state.effective.to_le_bytes())?;
-            writer.byte(match state.owner {
-                ParameterOwner::Program => 0,
-                ParameterOwner::Manual => 1,
-                ParameterOwner::Clip => 2,
-            })?;
+            writer.state(state)?;
             74
         }
         Reply::Queued => 75,
@@ -595,16 +653,7 @@ pub fn decode_reply<'a>(
         ),
         74 => Reply::Value {
             frame: u64::from_le_bytes(r.array()?),
-            state: State {
-                base: f32::from_le_bytes(r.array()?),
-                effective: f32::from_le_bytes(r.array()?),
-                owner: match r.byte()? {
-                    0 => ParameterOwner::Program,
-                    1 => ParameterOwner::Manual,
-                    2 => ParameterOwner::Clip,
-                    _ => return Err(ProtocolError::Value),
-                },
-            },
+            state: r.state()?,
         },
         75 => Reply::Queued,
         76 => Reply::Unchanged,

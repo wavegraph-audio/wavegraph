@@ -139,12 +139,14 @@ pub(super) enum Command {
     Watch {
         #[command(flatten)]
         parameter: Parameter,
-        /// Stop after this many polls, including unchanged samples (REPL default 100).
+        /// Count the snapshot and each completed poll, including idle replies.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         count: Option<u32>,
-        /// Delay between polls in milliseconds.
-        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u64).range(20..=60_000))]
-        interval_ms: u64,
+        /// Use periodic polling with this delay instead of waiting for changes.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(20..=60_000))]
+        interval_ms: Option<u64>,
+        #[arg(skip)]
+        preview: bool,
     },
     /// Select an instance's current MIDI channel, or a channel number.
     Select {
@@ -220,8 +222,18 @@ pub(super) fn parse_line(line: &str) -> io::Result<Option<Result<Command, clap::
         Ok(Some(Line::try_parse_from(words).map(|mut line| {
             // Return to the prompt even if nothing changes. The REPL may
             // have notes held that the user still needs to release.
-            if let Command::Watch { count, .. } = &mut line.command {
-                count.get_or_insert(100);
+            if let Command::Watch {
+                count,
+                interval_ms,
+                preview,
+                ..
+            } = &mut line.command
+            {
+                if interval_ms.is_some() {
+                    count.get_or_insert(100);
+                } else {
+                    *preview = count.is_none();
+                }
             }
             line.command
         })))
@@ -338,20 +350,25 @@ mod tests {
         assert!(matches!(parse_line("get tb303.1.cutoff")?, Some(Err(_))));
         assert!(matches!(
             parse_line("watch tb303.1 cutoff")?,
-            Some(Ok(Command::Watch {
-                count: Some(100),
-                ..
-            }))
+            Some(Ok(Command::Watch { preview: true, .. }))
         ));
         assert!(matches!(
             parse_line("watch tb303.1 cutoff --count 1")?,
-            Some(Ok(Command::Watch { count: Some(1), .. }))
+            Some(Ok(Command::Watch {
+                count: Some(1),
+                preview: false,
+                ..
+            }))
         ));
         assert!(matches!(
             Args::try_parse_from(["wr", "watch", "tb303.1", "cutoff"])
                 .map_err(io::Error::other)?
                 .command,
-            Some(Command::Watch { count: None, .. })
+            Some(Command::Watch {
+                count: None,
+                preview: false,
+                ..
+            })
         ));
         Ok(())
     }
