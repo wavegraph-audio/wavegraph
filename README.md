@@ -43,7 +43,7 @@ on screen with a step editor for each and a live master oscilloscope.
 | [`wavegraph-lfo`](wavegraph-lfo/) | Frame-clocked modulation source with a float message outlet | [![crates.io][lfo-version]][lfo-crate] | [![docs.rs][lfo-docs-badge]][lfo-docs] |
 | [`wavegraph-patterns`](wavegraph-patterns/) | Factory MIDI clips for embedded and desktop sequencers | [![crates.io][patterns-version]][patterns-crate] | [![docs.rs][patterns-docs-badge]][patterns-docs] |
 | [`wavegraph-remote`](wavegraph-remote/) | MIDI client and `wr` CLI for live graph discovery and control | [![crates.io][remote-version]][remote-crate] | [![docs.rs][remote-docs-badge]][remote-docs] |
-| [`wavegraph-sample`](wavegraph-sample/) | PCM sample types, conversions and arithmetic | [![crates.io][sample-version]][sample-crate] | [![docs.rs][sample-docs-badge]][sample-docs] |
+| [`wavegraph-sample`](wavegraph-sample/) | PCM and float conversions for instruments and mixers | [![crates.io][sample-version]][sample-crate] | [![docs.rs][sample-docs-badge]][sample-docs] |
 | [`wavegraph-sequencer`](wavegraph-sequencer/) | Allocation-free clip playback, transport, scenes and takes | Unreleased | [API and usage](wavegraph-sequencer/README.md) |
 | [`wavegraph-ui`](wavegraph-ui/) | Portable controls for instrument panels | [![crates.io][ui-version]][ui-crate] | [![docs.rs][ui-docs-badge]][ui-docs] |
 | [`wavegraph-vibefm`](wavegraph-vibefm/) | Four-channel acid rack, mixer, and step sequencer for VIBE FM | Prototype | [Play and build](wavegraph-vibefm/README.md) |

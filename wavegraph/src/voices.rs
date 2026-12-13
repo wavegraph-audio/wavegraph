@@ -277,7 +277,7 @@ mod tests {
                 reference.trigger(wavegraph_909::Voice::Kick);
                 for (out, key) in mix[31..].iter().zip(&kick[31..]) {
                     let dry = reference.next_voices()[0];
-                    assert_eq!(*key, I24::from_sample_(dry));
+                    assert_eq!(*key, I24::from_sample(dry));
                     assert_eq!(out.inner(), BassDrum::parallel_drive(dry) << 8);
                 }
             } else if kind == "tr808" {

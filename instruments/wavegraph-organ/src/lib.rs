@@ -482,7 +482,7 @@ impl Organ {
     )]
     fn render<S: FromSample<i32>>(&mut self, output: &mut [S]) {
         if self.voices.iter().all(|voice| voice.note.is_none()) {
-            output.fill_with(|| S::from_sample_(0));
+            output.fill_with(|| S::from_sample(0));
             return;
         }
         // Convert the Q15 voice sum to Q31 and apply the voice level in one multiply.
@@ -493,7 +493,7 @@ impl Organ {
                 .iter_mut()
                 .map(|v| v.next(self.params, &self.timing, self.decay_step))
                 .sum();
-            *sample = S::from_sample_(sum.saturating_mul(scale));
+            *sample = S::from_sample(sum.saturating_mul(scale));
         }
     }
 }

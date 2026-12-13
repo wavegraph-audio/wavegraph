@@ -231,7 +231,7 @@ impl<'a> Monosynth<'a> {
             };
             let filtered = self.filter.process(oscillator, modulation);
             let q23 = (filtered * i32::from(self.velocity)) >> 11;
-            *sample = S::from_sample_(((q23 as f32 * amp) as i32) << 8);
+            *sample = S::from_sample(((q23 as f32 * amp) as i32) << 8);
             self.phase = self.phase.wrapping_add(self.step);
         }
         true
@@ -239,7 +239,7 @@ impl<'a> Monosynth<'a> {
 
     fn render<S: FromSample<i32>>(&mut self, output: &mut [S]) {
         if !self.render_if_active(output) {
-            output.fill_with(|| S::from_sample_(0));
+            output.fill_with(|| S::from_sample(0));
         }
     }
 }

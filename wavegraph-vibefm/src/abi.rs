@@ -295,7 +295,7 @@ unsafe extern "C" fn vibe_on_audio(
             let peaks = a.rack.render_with_tap(left, channel, |samples| {
                 if let Some(scope) = SCOPES.get(channel) {
                     a.scope
-                        .push(samples.iter().copied().map(f32::from_sample_), scope);
+                        .push(samples.iter().copied().map(f32::from_sample), scope);
                 }
             });
             METERS.publish(&a.rack, peaks);

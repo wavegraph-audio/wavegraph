@@ -3,7 +3,7 @@
 use wavegraph_core::{Event, Process, ProcessContext};
 use wavegraph_monosynth::Monosynth;
 use wavegraph_polysynth::{Adsr, FilterEnvelopeSource, Message, Polysynth, Tuning, Waveform};
-use wavegraph_sample::{I24, types::i24};
+use wavegraph_sample::I24;
 
 fn at(frame: usize, message: Message) -> Event<Message> {
     Event {
@@ -31,7 +31,7 @@ fn pcm<const N: usize>(
     synth: &mut impl Process<Message, I24>,
     events: &[Event<Message>],
 ) -> [i32; N] {
-    let mut out = [i24::MAX; N];
+    let mut out = [I24::MAX; N];
     render(synth, &mut out, events);
     out.map(I24::inner)
 }
@@ -284,7 +284,7 @@ fn a_large_chord_clips_only_after_all_voices_have_been_summed() {
                 *dst = dst.saturating_add(sample);
             }
         }
-        let clipped = sum.map(|s| s.clamp(i24::MIN.inner(), i24::MAX.inner()));
+        let clipped = sum.map(|s| s.clamp(I24::MIN.inner(), I24::MAX.inner()));
         assert_ne!(sum[0], clipped[0]);
         assert_eq!(
             pcm::<513>(&mut Polysynth::<32>::new(&tuning), &events),

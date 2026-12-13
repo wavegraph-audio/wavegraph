@@ -385,8 +385,8 @@ impl Tr808 {
             return;
         }
         if self.skip_silence(mix.len()) {
-            mix.fill(S::from_sample_(0));
-            kick.fill(S::from_sample_(0));
+            mix.fill(S::from_sample(0));
+            kick.fill(S::from_sample(0));
             return;
         }
         self.closed_this_frame = false;
@@ -401,10 +401,10 @@ impl Tr808 {
                 for (sum, key) in sums.iter_mut().zip(kick) {
                     let sample = self.kick.next_frame();
                     *sum = i32::from(sample);
-                    *key = S::from_sample_(sample);
+                    *key = S::from_sample(sample);
                 }
             } else {
-                kick.fill(S::from_sample_(0));
+                kick.fill(S::from_sample(0));
             }
 
             if self.snare.is_active() {
@@ -432,7 +432,7 @@ impl Tr808 {
             }
 
             for (out, &sum) in mix.iter_mut().zip(sums.iter()) {
-                *out = S::from_sample_(mix_pcm(sum));
+                *out = S::from_sample(mix_pcm(sum));
             }
         }
     }
@@ -448,7 +448,7 @@ impl Tr808 {
 
         if self.skip_silence(frames.len()) {
             for out in outputs {
-                out[frames.clone()].fill(S::from_sample_(0));
+                out[frames.clone()].fill(S::from_sample(0));
             }
             return;
         }
@@ -457,9 +457,9 @@ impl Tr808 {
         for frame in frames {
             let voices = self.next_voices();
             let sum: i32 = voices.into_iter().map(i32::from).sum();
-            mix[0][frame] = S::from_sample_(mix_pcm(sum));
+            mix[0][frame] = S::from_sample(mix_pcm(sum));
             for (out, sample) in stems.iter_mut().zip(voices) {
-                out[frame] = S::from_sample_(sample);
+                out[frame] = S::from_sample(sample);
             }
         }
     }

@@ -2,7 +2,7 @@
 
 use wavegraph_909::{BassDrum, HandClap, Parameter, Samples, Setting, Tr909, Voice, Voice::*};
 use wavegraph_dsp::{Event, Process, ProcessContext, bytecode::Program, dsp::Software};
-use wavegraph_sample::{I24, Sample};
+use wavegraph_sample::{FromSample, I24, Sample};
 
 const SAMPLES: Samples<'_> = Samples {
     closed_hat: &[1, 0, 2, 0, 3, 0],

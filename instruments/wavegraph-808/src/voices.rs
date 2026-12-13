@@ -639,12 +639,12 @@ impl<M, S: FromSample<f32>> Process<M, S> for Metal {
             // Advance once for both outlets so a coincident hat and cowbell
             // hear the same two oscillators in their respective mixes.
             for (hat, bell) in hat[0][..cx.frames].iter_mut().zip(bell.iter_mut()) {
-                *hat = S::from_sample_(self.next_frame());
-                *bell = S::from_sample_(self.cowbell_tap());
+                *hat = S::from_sample(self.next_frame());
+                *bell = S::from_sample(self.cowbell_tap());
             }
         } else {
             for out in &mut hat[0][..cx.frames] {
-                *out = S::from_sample_(self.next_frame());
+                *out = S::from_sample(self.next_frame());
             }
         }
     }
@@ -887,7 +887,7 @@ macro_rules! drum_process {
                 let mut start = 0;
                 for event in $cx.events {
                     for $frame in start..event.frame {
-                        $cx.outputs[0][$frame] = S::from_sample_($sample);
+                        $cx.outputs[0][$frame] = S::from_sample($sample);
                     }
 
                     // The sample at the event offset hears the new strike.
@@ -896,7 +896,7 @@ macro_rules! drum_process {
                 }
 
                 for $frame in start..$cx.frames {
-                    $cx.outputs[0][$frame] = S::from_sample_($sample);
+                    $cx.outputs[0][$frame] = S::from_sample($sample);
                 }
             }
         }
@@ -909,9 +909,9 @@ drum_process!(SnareDrum, &[Port::Message], |drum, cx, frame| drum
 drum_process!(HandClap, &[Port::Message], |clap, cx, frame| clap
     .next_frame());
 drum_process!(HiHat, &[Port::Message, Port::Signal], |hat, cx, frame| hat
-    .next_frame(f32::from_sample_(cx.inputs[0][frame])));
+    .next_frame(f32::from_sample(cx.inputs[0][frame])));
 drum_process!(
     Cowbell,
     &[Port::Message, Port::Signal],
-    |bell, cx, frame| bell.next_frame(f32::from_sample_(cx.inputs[0][frame]))
+    |bell, cx, frame| bell.next_frame(f32::from_sample(cx.inputs[0][frame]))
 );

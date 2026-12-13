@@ -360,7 +360,7 @@ impl<P: Port> Rack<P> {
                 emit: &mut Err,
             });
             for (dst, src) in out.iter_mut().zip(dry) {
-                *dst = f32::from_sample_(src);
+                *dst = f32::from_sample(src);
             }
         }
         if block_frames != 0 {

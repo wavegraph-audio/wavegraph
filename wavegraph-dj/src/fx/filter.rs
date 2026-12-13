@@ -1,6 +1,5 @@
 //! Stereo DJ filter. Two identical bilinear one-pole sections give a 12 dB/octave slope.
 
-use super::pcm;
 use core::f32::consts::PI;
 use wavegraph::SAMPLE_RATE;
 use wavegraph_sample::I24;
@@ -95,7 +94,7 @@ impl Filter {
                 *state = b1 * x + pole * y;
                 x = y;
             }
-            *sample = pcm(x as i32);
+            *sample = I24::from_pcm_i32(x as i32);
         }
     }
 }

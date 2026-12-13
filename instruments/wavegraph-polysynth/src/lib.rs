@@ -13,7 +13,7 @@ use wavegraph_monosynth::Monosynth;
 pub use wavegraph_monosynth::{
     Adsr, FilterEnvelopeSource, FourPoleLowPass, Message, Tuning, Waveform,
 };
-use wavegraph_sample::{FromSample, I24, types::i24};
+use wavegraph_sample::{FromSample, I24};
 
 #[derive(Clone, Copy, Debug)]
 struct Slot {
@@ -105,7 +105,7 @@ impl<'a, const VOICES: usize> Polysynth<'a, VOICES> {
     fn render<S: FromSample<i32>>(&mut self, output: &mut [S]) {
         // Stack use is independent of both polyphony and the host's block size.
         const FRAMES: usize = 32;
-        let mut samples = [i24::EQUILIBRIUM; FRAMES];
+        let mut samples = [I24::SILENCE; FRAMES];
         for block in output.chunks_mut(FRAMES) {
             let mut mix = [0_i32; FRAMES];
             let samples = &mut samples[..block.len()];
@@ -118,7 +118,7 @@ impl<'a, const VOICES: usize> Polysynth<'a, VOICES> {
                 }
             }
             for (dst, sum) in block.iter_mut().zip(mix) {
-                *dst = S::from_sample_(sum.clamp(i24::MIN.inner(), i24::MAX.inner()) << 8);
+                *dst = S::from_sample(I24::from_pcm_i32(sum).inner() << 8);
             }
         }
     }

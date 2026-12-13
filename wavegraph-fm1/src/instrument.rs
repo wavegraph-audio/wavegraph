@@ -2037,10 +2037,7 @@ fn tape_input<const N: usize>(
         let live = ((dry >> DRY_HEADROOM) << DRY_HEADROOM)
             + buses[REVERB_RETURN][frame].inner()
             + buses[DELAY_RETURN][frame].inner();
-        I24::new_unchecked(live.clamp(
-            wavegraph_sample::types::i24::MIN.inner(),
-            wavegraph_sample::types::i24::MAX.inner(),
-        ))
+        I24::from_pcm_i32(live)
     })
 }
 
@@ -2064,7 +2061,13 @@ pub(super) fn write_master<const N: usize>(
     out: &mut [[i32; 2]; N],
 ) {
     let [left, right] = master_channels(buses, half_gain);
-    fm1_audio::copy_stereo(out, left, right);
+    // fm1-audio 0.2.2 still accepts the 0.1 sample type. Interleave directly
+    // until 0.2.3 can borrow these planes, keeping the same eight-frame loop.
+    for ((dst, left), right) in out.chunks_mut(8).zip(left.chunks(8)).zip(right.chunks(8)) {
+        for ((frame, l), r) in dst.iter_mut().zip(left).zip(right) {
+            *frame = [l.inner(), r.inner()];
+        }
+    }
 }
 
 /// Offer one frame to the USB FIFO. If accepted, retain the remaining stereo
@@ -2077,7 +2080,11 @@ pub(super) fn stage_capture<'a, const N: usize>(
     write_first: impl FnOnce(&[[i32; 2]]) -> usize,
 ) -> &'a [[i32; 2]] {
     let [left, right] = master_channels(buses, half_gain);
-    fm1_audio::stage_capture(staging, left, right, write_first)
+    if N == 0 || write_first(&[[left[0].inner(), right[0].inner()]]) == 0 {
+        return &[];
+    }
+    write_master(buses, half_gain, staging);
+    &staging[1..]
 }
 
 impl Channel {

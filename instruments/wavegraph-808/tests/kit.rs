@@ -5,7 +5,7 @@ use wavegraph_808::{
     Voice, Voice::*,
 };
 use wavegraph_dsp::{Event, Process, bytecode::Program, dsp::Software};
-use wavegraph_sample::{I24, Sample};
+use wavegraph_sample::{FromSample, I24, Sample};
 
 const RATE: (u32, u32) = (24_000_000, 544);
 

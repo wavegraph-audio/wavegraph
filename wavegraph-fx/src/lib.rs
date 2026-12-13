@@ -31,7 +31,7 @@ pub use master::{Dynamics, MasterBus, MasterControls};
 pub use mixer::{ChannelMixer, MixerMessage};
 
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::{I24, types::i24};
+use wavegraph_sample::I24;
 
 /// Fixed scratch storage for a short mono, Schroeder-style reverb (17,048 bytes).
 /// Delay lengths are tuned for the FM-1's approximately 44.1 kHz sample rate.
@@ -299,11 +299,11 @@ fn feedback(decay: u8) -> i32 {
 }
 
 fn clamp_pcm(value: i32) -> i32 {
-    value.clamp(i24::MIN.inner(), i24::MAX.inner())
+    I24::from_pcm_i32(value).inner()
 }
 
 fn pcm(value: i32) -> I24 {
-    I24::new_unchecked(clamp_pcm(value))
+    I24::from_pcm_i32(value)
 }
 
 impl Process<Message, I24> for Reverb<'_> {
@@ -374,8 +374,8 @@ mod tests {
     #[test]
     fn full_scale_sends_saturate_after_the_sum() {
         let mut mixer = SendMixer::new();
-        let a = [i24::MIN, i24::MAX, i24::MIN, i24::MAX];
-        let b = [i24::MIN, i24::MAX, i24::MAX, i24::MIN];
+        let a = [I24::MIN, I24::MAX, I24::MIN, I24::MAX];
+        let b = [I24::MIN, I24::MAX, I24::MAX, I24::MIN];
         let mut out = [I24::default(); 4];
         mixer.process(&mut ProcessContext {
             frames: 4,
@@ -390,7 +390,7 @@ mod tests {
         });
         assert_eq!(
             out.map(I24::inner),
-            [i24::MIN.inner(), i24::MAX.inner(), -1, -1]
+            [I24::MIN.inner(), I24::MAX.inner(), -1, -1]
         );
     }
 
@@ -452,7 +452,7 @@ mod tests {
                     I24::default()
                 }
             });
-            let mut output = [i24::MAX; 257];
+            let mut output = [I24::MAX; 257];
             let event = match block {
                 3 => Some(Message::Decay(127)),
                 11 => Some(Message::Enabled(false)),

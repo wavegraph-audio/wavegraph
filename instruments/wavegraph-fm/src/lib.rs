@@ -284,7 +284,7 @@ impl<'a> Fm<'a> {
             .voices
             .sounding_prefix_mut(|v| !v.envelopes[0].is_idle());
         if voices.is_empty() {
-            output.fill_with(|| S::from_sample_(0.0));
+            output.fill_with(|| S::from_sample(0.0));
             return;
         }
         for sample in output {
@@ -294,7 +294,7 @@ impl<'a> Fm<'a> {
                     sum += v.sample(&self.timing, self.pitch_span, self.feedback);
                 }
             }
-            *sample = S::from_sample_(sum);
+            *sample = S::from_sample(sum);
         }
     }
 }

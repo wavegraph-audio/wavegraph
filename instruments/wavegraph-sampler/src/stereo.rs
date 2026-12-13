@@ -42,8 +42,8 @@ impl<'a> StereoSampler<'a> {
     fn render<S: FromSample<i16>>(&mut self, left: &mut [S], right: &mut [S]) {
         self.0
             .mix_into(left.iter_mut().zip(right), |(left, right), [l, r]| {
-                *left = S::from_sample_(l);
-                *right = S::from_sample_(r);
+                *left = S::from_sample(l);
+                *right = S::from_sample(r);
             });
     }
 }

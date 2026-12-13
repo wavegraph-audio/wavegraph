@@ -15,7 +15,7 @@ use wavegraph_fx::{
     BeatClock, BeatDivision, Delay, Flanger, FlangerControls, Message, REVERB_SAMPLES, Reverb,
     Slicer, SlicerControls,
 };
-use wavegraph_sample::{I24, types::i24};
+use wavegraph_sample::I24;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BeatEffect {
@@ -113,7 +113,7 @@ impl ReturnGain {
             });
             for (sample, wet) in block.iter_mut().zip(&wet) {
                 self.0 += (target - self.0).clamp(-2, 2);
-                *sample = pcm(sample.inner() + ((wet.inner() * self.0) >> 7) * trim);
+                *sample = I24::from_pcm_i32(sample.inner() + ((wet.inner() * self.0) >> 7) * trim);
             }
         }
     }
@@ -348,10 +348,6 @@ fn cycle_phase(clock: BeatClock, position: usize, fraction: usize, first_transie
     let subframe = ((fraction as u64 * u64::from(clock.bpm)) << 32) / SUBFRAMES as u64;
     let phase = (((beats % denominator) << 32) + subframe) / denominator;
     clock.phase((beats / denominator + (phase >> 32)) as u32, phase as u32)
-}
-
-fn pcm(value: i32) -> I24 {
-    I24::new_unchecked(value.clamp(i24::MIN.inner(), i24::MAX.inner()))
 }
 
 #[cfg(test)]
