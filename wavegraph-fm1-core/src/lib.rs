@@ -4,7 +4,7 @@
 //!
 //! [tone firmware tutorial]: https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1-core#build-the-tone
 
-pub use fm1_audio::{OUTPUT_FRAMES, OutputBlock};
+pub use fm1_audio::{OUTPUT_FRAMES, OutputBlock, OutputHealth};
 pub use wavegraph_dsp::control;
 
 /// Application state that moves with a block between the two cores.
@@ -39,7 +39,7 @@ pub trait Render: Send + 'static {
 #[cfg(any(target_os = "none", test))]
 mod handoff;
 #[cfg(any(target_os = "none", test))]
-pub use handoff::{Job, OutputHealth};
+pub use handoff::Job;
 
 #[cfg(target_os = "none")]
 pub mod peer;

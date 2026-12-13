@@ -6,6 +6,7 @@ use crate::{
     sequencer::Transport,
 };
 use core::sync::atomic::{AtomicI16, Ordering};
+use fm1_controls::turn_bounded;
 use wavegraph_sample::I24;
 use wavegraph_sampler::Clip;
 
@@ -16,7 +17,7 @@ use tape::Tape;
 const FRAMES: usize = 32_768;
 // SAFETY: the application linker reserves this 64 KiB independently of stacks,
 // bootloader plug-ins and the BSP's .bss. Startup initializes it before CPU1 starts.
-#[cfg_attr(target_os = "none", unsafe(link_section = ".wavegraph.clipboard"))]
+#[cfg_attr(target_os = "none", unsafe(link_section = ".fm1_app.clipboard"))]
 pub(super) static PCM: [AtomicI16; FRAMES] = [const { AtomicI16::new(0) }; FRAMES];
 
 #[cfg(test)]
@@ -46,8 +47,8 @@ impl Options {
     const BEATS: [u8; 4] = [1, 4, 8, 16];
 
     pub fn turn(&mut self, length: i8, root: i8) {
-        self.length = self.length.saturating_add_signed(length).min(3);
-        self.root = self.root.saturating_add_signed(root).min(127);
+        self.length = turn_bounded(self.length, length, 1, 0..=3);
+        self.root = turn_bounded(self.root, root, 1, 0..=127);
     }
 
     pub fn beats(self) -> u8 {
@@ -62,11 +63,23 @@ impl Options {
             if input != 0 {
                 self.mix = input > 0;
             }
-            self.level = self
-                .level
-                .saturating_add_signed(level.saturating_mul(4))
-                .min(128);
+            self.level = turn_bounded(self.level, level, 4, 0..=128);
         }
+    }
+}
+
+#[test]
+fn a_full_tape_level_turn_matches_individual_detents_in_both_directions() {
+    let mut batched = Options::INITIAL;
+    batched.turn_tape(1, -32, 0);
+    assert_eq!(batched.level, 0);
+    let mut individual = batched;
+    for (direction, batch) in [(1, 32), (-1, -32)] {
+        batched.turn_tape(0, batch, 0);
+        for _ in 0..32 {
+            individual.turn_tape(0, direction, 0);
+        }
+        assert_eq!(batched, individual);
     }
 }
 

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Use the BSP for panel gestures, piano keys, dirty text cells, USB MIDI
+  framing, stereo capture, and audio timing. Keep the 303's coarse and fine
+  knob response and the selected ALGORITHM control independent.
+- Retain the first USB copy fault and its value across a warm reset using
+  the BSP's fault report.
+- Let a batched 32-click turn reach full tape level from zero, just like
+  32 individual turns.
 - Publish the applied rack over remote v2. Inspect and edit the 303, 808,
   909, and organ in native units. Read back changes after audio submission.
   Route incoming CCs to the advertised kit and organ controls. Keep the

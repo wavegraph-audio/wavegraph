@@ -9,8 +9,7 @@ use wavegraph_supersaw::{Supersaw, Tuning};
     any(feature = "qualified-usb", feature = "pi32v2-simd")
 ))]
 pub(super) fn measured_revision() -> bool {
-    // SAFETY: WL82 JL_INTEST->CHIP_ID is an aligned, read-only MMIO register.
-    unsafe { core::ptr::without_provenance::<u32>(0x0001_0200).read_volatile() == 0x0000_6f01 }
+    fm1::identity::chip_id() == Some(0x0000_6f01)
 }
 
 #[cfg(all(target_os = "none", feature = "pi32v2-simd"))]
@@ -39,7 +38,9 @@ impl Kernels {
         // The web emulator has no matching chip ID. QEMU models that ID but
         // jumps straight into the app without loading m-bootloader.
         #[cfg(all(target_os = "none", feature = "pi32v2-simd"))]
-        if measured_revision() && native::fm1_loader() {
+        if measured_revision()
+            && fm1::identity::bootloader().is_some_and(|id| id.board == fm1::identity::FM1_BOARD)
+        {
             return Self(&native::PAIRED);
         }
         Self(&PORTABLE)

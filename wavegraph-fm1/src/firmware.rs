@@ -363,7 +363,7 @@ mod app {
             CHANNELS, Channel, EditButton, Navigation, PageButton, SaveButton, SceneKey, SelButton,
             View, pattern_press_lamp,
         },
-        quick_mix::{self, HoldButton, MUTE_KEYS},
+        quick_mix::{self, MUTE_KEYS},
         remote::{Responder, Snapshot, TransportCommand, TransportInbox},
         screen::Screen,
         sequencer::{
@@ -379,7 +379,8 @@ mod app {
     use core::pin::pin;
     use fm1_audio::{FRAME_RATE, OUTPUT_FRAMES, Output, Refill, Stats};
     use fm1_controls::{
-        Button, Encoder, Leds, PianoKey, PianoTouch, PlayLedState, Scan, TouchControls,
+        Button, Encoder, Gesture, Leds, PianoKey, PianoTouch, PlayLedState, Scan, TapHold,
+        TouchControls,
     };
     use fm1_rticx::{
         bsp::{
@@ -440,7 +441,7 @@ mod app {
 
     fn take_echo_history() -> &'static mut EchoHistory {
         static OWNER: StaticCell<()> = StaticCell::new();
-        #[unsafe(link_section = ".wavegraph.echo")]
+        #[unsafe(link_section = ".fm1_stage.echo")]
         static mut HISTORY: core::mem::MaybeUninit<EchoHistory> = core::mem::MaybeUninit::uninit();
         OWNER.init(());
         let ptr = (&raw mut HISTORY).cast::<EchoHistory>();
@@ -722,7 +723,6 @@ mod app {
                     tap,
                     scope_updates: ScopeUpdates::default(),
                     stats: Stats::default(),
-                    last_start: None,
                 },
                 panel: Panel {
                     draw_wake: draw_wake.clone(),
@@ -734,13 +734,13 @@ mod app {
                     saved_song: song,
                     scans,
                     leds,
-                    octave_since: None,
+                    octave_chord: TapHold::new(2 * Timers::CRYSTAL_HZ),
                     edit_button: EditButton::default(),
                     step_exit: None,
                     sel_button: SelButton::default(),
-                    home_button: HoldButton::Idle,
+                    home_button: TapHold::new(60),
                     save_button: SaveButton::default(),
-                    quick_mix: HoldButton::Idle,
+                    quick_mix: quick_mix::button(),
                     faders: Mixer::INITIAL,
                     echo_step_edited: false,
                     pattern_pressed_at: None,
@@ -811,13 +811,13 @@ mod app {
         saved_song: Song,
         scans: Sender<'static, PanelFrame, SCANS>,
         leds: Leds,
-        octave_since: Option<u32>,
+        octave_chord: TapHold,
         edit_button: EditButton,
         step_exit: Option<Channel>,
         sel_button: SelButton,
-        home_button: HoldButton,
+        home_button: TapHold,
         save_button: SaveButton,
-        quick_mix: HoldButton,
+        quick_mix: TapHold,
         faders: Mixer,
         echo_step_edited: bool,
         pattern_pressed_at: Option<u32>,
@@ -879,14 +879,14 @@ mod app {
                 page.is_some() || scan.pressed(Button::Edit) || scan.pressed(Button::Rec);
             let release_glo = scan.released(Button::Glo);
             // The last detent may share a sweep with GLO-up. Finish it on the fader.
-            let finishing_mix = self.quick_mix.active() && release_glo && !other_page && !home;
+            let finishing_mix = self.quick_mix.is_held() && release_glo && !other_page && !home;
             let glo = if scan.is_down(Button::Glo) || release_glo {
                 self.glo_page(&scan, tick, other_page)
             } else {
                 None
             };
             let page = glo.or(page).or_else(|| home.then_some(PageButton::Home));
-            let quick_mix = finishing_mix || self.quick_mix.active();
+            let quick_mix = finishing_mix || self.quick_mix.is_held();
             let wait_for_hold =
                 page.is_none() && (self.nav.can_swap() || self.seq.page == Some(SeqPage::Pattern));
             // SEL and EDIT are five columns apart. If EDIT arrives first,
@@ -1060,19 +1060,16 @@ mod app {
             self.leds.set(Button::Arp, self.nav.view == View::Arp);
             let now = cycles();
             // Time the recovery chord against the crystal even if scan interrupts run late.
-            if scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp) {
+            let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
+            if self.octave_chord.update_level(both, now) {
+                peer::download();
+            }
+            if both {
                 self.piano.octave = 0;
-                if now.wrapping_sub(*self.octave_since.get_or_insert(now)) >= 2 * Timers::CRYSTAL_HZ
-                {
-                    peer::download();
-                }
-            } else {
-                self.octave_since = None;
-                if scan.pressed(Button::OctaveDown) {
-                    self.piano.shift_octave(-1);
-                } else if scan.pressed(Button::OctaveUp) {
-                    self.piano.shift_octave(1);
-                }
+            } else if scan.pressed(Button::OctaveDown) {
+                self.piano.shift_octave(-1);
+            } else if scan.pressed(Button::OctaveUp) {
+                self.piano.shift_octave(1);
             }
             let octave = self.piano.octave;
             // At 24 MHz these bits toggle every 350 ms and 175 ms respectively.
@@ -1095,10 +1092,10 @@ mod app {
                 self.drum_taps = None;
             }
             // Releases always reach their original owners, including across page changes.
-            for key in PianoKey::all().filter(|&key| scan.released(key)) {
-                self.recorder.release(53 + key.index());
+            for key in scan.released_keys() {
+                self.recorder.release(key.midi_note());
                 self.piano
-                    .event(channel, assignment, MidiAction::Off(53 + key.index()));
+                    .event(channel, assignment, MidiAction::Off(key.midi_note()));
             }
             if self.seq.page == Some(SeqPage::Record) || self.recorder.at.is_some() {
                 self.record_position(assignment.part, house_patterns[channel.index()]);
@@ -1117,7 +1114,7 @@ mod app {
                 if self.seq.generator.pitched(assignment.part) {
                     for key in PianoKey::all() {
                         self.leds
-                            .set(key, self.seq.generator.is_root(53 + key.index()));
+                            .set(key, self.seq.generator.is_root(key.midi_note()));
                     }
                 }
             } else if self.seq.page == Some(SeqPage::Pattern) {
@@ -1138,16 +1135,14 @@ mod app {
                 let slices = assignment.part == Part::Sampler && slice_keys[channel.index()];
                 if slices {
                     for note in crate::assets::PAD_NOTES.into_iter().chain([60]) {
-                        if jam && SceneKey::from_key(note - 53, save).is_some() {
+                        let key = PianoKey::from_midi_note(note).expect("physical sampler pad");
+                        if jam && SceneKey::from_key(key.index(), save).is_some() {
                             continue;
                         }
-                        self.leds.set(
-                            PianoKey::new(note - 53).expect("physical sampler pad"),
-                            true,
-                        );
+                        self.leds.set(key, true);
                     }
                 }
-                for key in PianoKey::all().filter(|&key| scan.is_down(key)) {
+                for key in scan.held_keys() {
                     if jam && let Some(action) = SceneKey::from_key(key.index(), save) {
                         if scan.pressed(key) {
                             self.scene_key(action, save);
@@ -1157,7 +1152,7 @@ mod app {
                     if quick_mix && MUTE_KEYS.contains(&key.index()) {
                         continue;
                     }
-                    let number = 53 + key.index();
+                    let number = key.midi_note();
                     if slices && number != 60 && !crate::assets::PAD_NOTES.contains(&number) {
                         continue;
                     }
@@ -1389,13 +1384,11 @@ mod app {
 
         #[inline(never)]
         fn clipboard_knobs(&mut self, scan: &Scan) {
-            self.nav.clip_request.options.turn(
-                scan.encoder_delta(Encoder::Knob1),
-                scan.encoder_delta(Encoder::Knob2),
-            );
+            let [first, second, third, fourth] = scan.knob_deltas();
+            self.nav.clip_request.options.turn(first, second);
             self.nav.clip_request.options.turn_tape(
-                scan.encoder_delta(Encoder::Knob3),
-                scan.encoder_delta(Encoder::Knob4),
+                third,
+                fourth,
                 scan.encoder_delta(Encoder::Algorithm),
             );
         }
@@ -1464,13 +1457,9 @@ mod app {
             }
             if self.seq.page == Some(SeqPage::Take) {
                 if !self.seq.transport.playing() && take_ready {
-                    self.seq.edit_take(
-                        scan.encoder_delta(Encoder::Knob1),
-                        scan.encoder_delta(Encoder::Knob2),
-                        scan.encoder_delta(Encoder::Knob3),
-                        scan.encoder_delta(Encoder::Knob4),
-                        scan.pressed(Button::Sel),
-                    );
+                    let [first, second, third, fourth] = scan.knob_deltas();
+                    self.seq
+                        .edit_take(first, second, third, fourth, scan.pressed(Button::Sel));
                 }
                 return;
             }
@@ -1534,20 +1523,11 @@ mod app {
                 step: 0,
             };
             let old = self.seq.generator;
-            self.seq.generator.turn(
-                part,
-                [
-                    Encoder::Knob1,
-                    Encoder::Knob2,
-                    Encoder::Knob3,
-                    Encoder::Knob4,
-                ]
-                .map(|encoder| scan.encoder_delta(encoder)),
-            );
+            self.seq.generator.turn(part, scan.knob_deltas());
             if self.seq.generator.pitched(part)
-                && let Some(key) = PianoKey::all().find(|&key| scan.pressed(key))
+                && let Some(key) = scan.pressed_keys().next()
             {
-                self.seq.generator.set_root(53 + key.index());
+                self.seq.generator.set_root(key.midi_note());
             }
             self.seq.preview_dirty |= old != self.seq.generator;
             if scan.pressed(Button::Sel) {
@@ -1589,21 +1569,22 @@ mod app {
             if !down && !scan.released(Button::Home) {
                 return false;
             }
-            let visible = self.home_button.active();
+            let visible = self.home_button.is_held();
             // Another gesture owns its action. Held notes may keep ringing under the guide.
             let interrupted = Button::ALL
                 .into_iter()
                 .any(|b| b != Button::Home && scan.is_down(b))
-                || Encoder::ALL.into_iter().any(|e| scan.encoder_delta(e) != 0)
-                || PianoKey::all().any(|key| scan.pressed(key));
+                || scan.any_encoder_turned()
+                || scan.pressed_keys().next().is_some();
             let tap = if interrupted {
-                self.home_button = HoldButton::Idle;
+                self.home_button.cancel();
                 false
             } else {
                 self.home_button
-                    .tap(scan.pressed(Button::Home), down, false, tick, 60)
+                    .update_scan(Some(()), Button::Home, scan, tick)
+                    == Some(Gesture::Tap)
             };
-            let showing = self.home_button.active();
+            let showing = self.home_button.is_held();
             if showing != visible {
                 self.shared().help_visible.lock(|flag| *flag = showing);
                 let _ = self.draw_wake.try_send(());
@@ -1617,23 +1598,22 @@ mod app {
             let down = scan.is_down(Button::Glo);
             // The first button can already have opened the rack. The second
             // completes the chord there too, keeping its return page intact.
-            if (pressed && scan.is_down(Button::Fx)) || (down && scan.pressed(Button::Fx)) {
-                self.quick_mix = HoldButton::Idle;
+            if scan.chord_pressed(Button::Glo, Button::Fx) {
+                self.quick_mix.cancel();
                 return Some(PageButton::GlobalFx);
             }
             if other_page || !quick_mix::available(&self.nav) {
-                self.quick_mix = HoldButton::Idle;
+                self.quick_mix.cancel();
                 return (pressed && !other_page).then_some(PageButton::Glo);
             }
             let used = down
-                && !self.quick_mix.active()
+                && !self.quick_mix.is_held()
                 && (scan.pressed(Button::Sel)
-                    || Encoder::ALL.into_iter().any(|e| scan.encoder_delta(e) != 0)
+                    || scan.any_encoder_turned()
                     || MUTE_KEYS.into_iter().any(|index| {
                         scan.pressed(PianoKey::new(index).expect("physical mute key"))
                     }));
-            self.quick_mix
-                .tap(pressed, down, used, tick, 35)
+            quick_mix::tap(&mut self.quick_mix, pressed, down, used, tick)
                 .then_some(PageButton::Glo)
         }
 
@@ -1672,15 +1652,7 @@ mod app {
                 self.faders
                     .turn_knobs(focus, [scan.encoder_delta(Encoder::Knob1), 0, 0, 0]);
             } else {
-                self.faders.turn_faders(
-                    [
-                        Encoder::Knob1,
-                        Encoder::Knob2,
-                        Encoder::Knob3,
-                        Encoder::Knob4,
-                    ]
-                    .map(|encoder| scan.encoder_delta(encoder)),
-                );
+                self.faders.turn_faders(scan.knob_deltas());
             }
             false
         }
@@ -1726,7 +1698,7 @@ mod app {
                     && scan.is_down(key)
                 {
                     self.piano
-                        .press_mapped(channel, assignment, 53 + index, note);
+                        .press_mapped(channel, assignment, key.midi_note(), note);
                 }
             }
         }
@@ -1936,13 +1908,7 @@ mod app {
                 *self.held = held;
             }
             self.apply_midi(None);
-            let knobs = [
-                Encoder::Knob1,
-                Encoder::Knob2,
-                Encoder::Knob3,
-                Encoder::Knob4,
-            ]
-            .map(|encoder| scan.encoder_delta(encoder));
+            let knobs = scan.knob_deltas();
             let select = scan.encoder_delta(Encoder::Select);
             let algorithm = scan.encoder_delta(Encoder::Algorithm);
             match view {
@@ -1988,8 +1954,7 @@ mod app {
                 }
                 View::Scope | View::SampleEdit | View::Envelope => {
                     let track = &mut self.settings.tracks[channel.index()];
-                    track.turn_algorithm(view, nav.bass_control(), algorithm);
-                    track.edit_panel(view, select, knobs, sel);
+                    track.edit_instrument(&nav, select, algorithm, knobs, sel);
                 }
                 View::Mixer | View::MasterFx(None) | View::Sequencer => (),
             }
@@ -2185,7 +2150,6 @@ mod app {
         tap: Sender<'static, ScopeBlock, 2>,
         scope_updates: ScopeUpdates,
         stats: Stats,
-        last_start: Option<u32>,
     }
 
     impl RticTask for Audio {
@@ -2255,13 +2219,9 @@ mod app {
             let resuming = core::mem::take(&mut self.paused);
             if resuming {
                 self.silent_half = false;
-                self.last_start = None;
-                // Exclude the intentional pause from the service-gap baseline.
-                let previous = core::mem::take(&mut self.stats);
-                self.stats.peak_commit_ticks = previous.peak_commit_ticks;
-                self.stats.peak_ticks = previous.peak_ticks;
-                self.stats.peak_gap_ticks = previous.peak_gap_ticks;
-                self.stats.overruns = previous.overruns;
+                // Exclude the intentional pause from both gap timers.
+                self.stats.reset_interval();
+                self.output_health.reset();
             }
             let Some(driver) = &mut playback.driver else {
                 if output.render(master, |_| {}) == Refill::Written {
@@ -2434,23 +2394,22 @@ mod app {
             {
                 writer.write_q23(usb_tail);
             }
-            let previous = self.last_start.replace(started);
-            let service_miss = self.stats.record_with_refill(started, refill_ended, result);
-            if !resuming && (service_miss || silence || dma_gap) {
-                use crate::overload::Cause;
-                let elapsed = cycles().wrapping_sub(started);
-                let gap = previous.map_or(0, |prev| started.wrapping_sub(prev));
-                let cause = if dma_gap || result == Refill::Late {
-                    Cause::Dma
-                } else if silence {
-                    Cause::Worker
-                } else {
-                    Cause::Service
-                };
-                shared
-                    .overloads
-                    .lock(|log| log.record(ticks(), elapsed, gap, cause));
-                if first_gap || service_miss {
+            let report = self
+                .stats
+                .record_detailed(started, Some(refill_ended), cycles(), result);
+            if !resuming
+                && let Some(report) = report
+                && let Some(cause) = report.miss_cause(dma_gap, current)
+            {
+                shared.overloads.lock(|log| {
+                    log.record(
+                        ticks(),
+                        report.elapsed_ticks,
+                        report.gap_ticks.unwrap_or(0),
+                        cause,
+                    )
+                });
+                if first_gap || report.overrun() {
                     let _ = self.draw_wake.try_send(());
                 }
             }
@@ -2682,8 +2641,8 @@ mod app {
                 // identity reply. Leave unread RX packets on the endpoint meanwhile.
                 #[cfg(feature = "firmware-hub")]
                 if active.is_some() && self.remote.frame_open() {
-                    let count = self.remote.packets(&mut tx);
-                    self.remote.sent(device.send(&tx[..count]));
+                    self.remote
+                        .send_with(&mut tx, |packets| device.send(packets));
                     if self.remote.frame_open() {
                         continue;
                     }
@@ -2841,9 +2800,9 @@ mod app {
                     );
                 }
                 if active.is_some() && (self.remote.frame_open() || remote_turn) {
-                    let count = self.remote.packets(&mut tx);
-                    let sent = device.send(&tx[..count]);
-                    self.remote.sent(sent);
+                    let sent = self
+                        .remote
+                        .send_with(&mut tx, |packets| device.send(packets));
                     if sent != 0 {
                         remote_turn = false;
                     }
@@ -2857,9 +2816,9 @@ mod app {
                             remote_turn = true;
                         }
                     }
-                    let count = self.remote.packets(&mut tx);
-                    let sent = device.send(&tx[..count]);
-                    self.remote.sent(sent);
+                    let sent = self
+                        .remote
+                        .send_with(&mut tx, |packets| device.send(packets));
                     if sent != 0 {
                         remote_turn = false;
                     }

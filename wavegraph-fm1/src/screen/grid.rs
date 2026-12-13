@@ -1,56 +1,37 @@
-//! Dirty-cell bookkeeping adapted from fm1-graphics 0.2.0-rc.0 (MIT OR Apache-2.0).
+//! WaveGraph lettering and field selection over the BSP text grid.
 use super::style::RowColors;
 use core::ops::Range;
 use fm1_graphics::embedded_graphics::pixelcolor::raw::ToBytes;
-use fm1_graphics::{Rgb565, palette};
-use fm1_rticx::bsp::display::{Display, Error, SIZE};
+use fm1_graphics::{Rgb565, TextGrid as Grid, TextUpdate};
+use fm1_rticx::bsp::display::{Display, Error};
 use fm1_rticx::time::Clock;
 
-const COLS: usize = TextGrid::COLUMNS;
-const ROWS: usize = TextGrid::ROWS;
-const CELL_W: u16 = 12;
-const CELL_H: u16 = 16;
+const CELL_W: u16 = Grid::CELL_WIDTH;
+const CELL_H: u16 = Grid::CELL_HEIGHT;
 
-// A row keeps its ink aligned without padding every character to four bytes.
-#[derive(Clone, Copy, Debug)]
-struct Row {
-    chars: [u8; COLS],
-    ink: [Rgb565; COLS],
-}
-const BLANK: Row = Row {
-    chars: [b' '; COLS],
-    ink: [palette::MUTED; COLS],
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Highlight {
     row: usize,
-    mask: u32,
+    columns: Range<usize>,
     colors: RowColors,
 }
 
 /// Fixed dashboard cells with native-size panel lettering.
 #[derive(Debug)]
 pub struct TextGrid {
-    cells: [Row; ROWS],
-    dirty: [u32; ROWS],
-    background: Rgb565,
+    grid: Grid,
     highlight: Option<Highlight>,
 }
 
 impl TextGrid {
     /// Number of character columns on the display.
-    pub const COLUMNS: usize = (SIZE / CELL_W) as usize;
-    /// Number of character rows on the display.
-    pub const ROWS: usize = (SIZE / CELL_H) as usize;
+    pub const COLUMNS: usize = Grid::COLUMNS;
 
     /// Start with a blank, clean grid over an existing background of this color.
     #[must_use]
     pub const fn with_background(background: Rgb565) -> Self {
         Self {
-            cells: [BLANK; ROWS],
-            dirty: [0; ROWS],
-            background,
+            grid: Grid::with_background(background),
             highlight: None,
         }
     }
@@ -59,101 +40,42 @@ impl TextGrid {
     pub(super) fn uncover_channel_badge(&mut self) {
         let badge = super::lettering::BADGE;
         let columns = badge.width().div_ceil(usize::from(CELL_W));
-        for row in &mut self.dirty[..badge.height().div_ceil(usize::from(CELL_H))] {
-            *row |= (1 << columns) - 1;
-        }
+        let rows = badge.height().div_ceil(usize::from(CELL_H));
+        self.grid.invalidate_rect(0..columns, 0..rows);
     }
 
     /// Update a row of ASCII text, clipping at the right edge. Coordinates
     /// outside the grid are ignored.
     pub fn text(&mut self, x: usize, y: usize, text: impl AsRef<[u8]>, ink: Rgb565) {
-        self.write_text(x, y, text.as_ref(), ink);
-    }
-
-    // Keep one dirty-cell loop in flash across all literal lengths and SEQ fields.
-    #[inline(never)]
-    fn write_text(&mut self, x: usize, y: usize, text: &[u8], ink: Rgb565) {
-        let Some(row) = self.cells.get_mut(y) else {
-            return;
-        };
-        for (column, &ch) in (x..COLS).zip(text) {
-            let ch = ch.to_ascii_uppercase();
-            if row.chars[column] != ch || row.ink[column] != ink {
-                row.chars[column] = ch;
-                row.ink[column] = ink;
-                self.dirty[y] |= 1 << column;
-            }
-        }
+        self.grid.text(x, y, text, ink);
     }
 
     /// Move the selected field, repainting both the old and new span of cells.
     pub(super) fn highlight(&mut self, row: usize, columns: Range<usize>, colors: RowColors) {
-        debug_assert!(row < ROWS && columns.start <= columns.end && columns.end <= COLS);
-        let mask = (1_u32 << columns.end) - (1_u32 << columns.start);
-        let next = Highlight { row, mask, colors };
-        if self.highlight != Some(next) {
+        let next = Highlight {
+            row,
+            columns,
+            colors,
+        };
+        if self.highlight.as_ref() != Some(&next) {
+            self.grid
+                .invalidate_rect(next.columns.clone(), row..row + 1);
             if let Some(old) = self.highlight.replace(next) {
-                self.dirty[old.row] |= old.mask;
+                self.grid.invalidate_rect(old.columns, old.row..old.row + 1);
             }
-            self.dirty[row] |= mask;
         }
     }
 
     /// Write a right-aligned unsigned decimal field, padding with spaces.
     /// Width is capped at the number of columns. Overflow fills the field with stars.
     pub fn number(&mut self, x: usize, y: usize, width: usize, value: u32, ink: Rgb565) {
-        self.decimal(x, y, width, value, None, ink);
+        self.grid.number(x, y, width, value, ink);
     }
 
     /// Write a right-aligned decimal field with an explicit `+` or `-` sign.
     /// Padding and overflow follow [`Self::number`].
     pub fn signed_number(&mut self, x: usize, y: usize, width: usize, value: i32, ink: Rgb565) {
-        self.decimal(
-            x,
-            y,
-            width,
-            value.unsigned_abs(),
-            Some(if value < 0 { b'-' } else { b'+' }),
-            ink,
-        );
-    }
-
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "Each ASCII digit is in b'0'..=b'9'."
-    )]
-    #[inline(never)] // Share the digit writer across signed and unsigned panel fields.
-    fn decimal(
-        &mut self,
-        x: usize,
-        y: usize,
-        width: usize,
-        mut n: u32,
-        sign: Option<u8>,
-        ink: Rgb565,
-    ) {
-        let mut buf = [b' '; COLS];
-        let field = &mut buf[..width.min(COLS)];
-        let mut slots = field.iter_mut().rev();
-        loop {
-            let Some(slot) = slots.next() else {
-                field.fill(b'*');
-                break;
-            };
-            *slot = b'0' + (n % 10) as u8;
-            n /= 10;
-            if n == 0 {
-                if let Some(sign) = sign {
-                    if let Some(slot) = slots.next() {
-                        *slot = sign;
-                    } else {
-                        field.fill(b'*');
-                    }
-                }
-                break;
-            }
-        }
-        self.text(x, y, field, ink);
+        self.grid.signed_number(x, y, width, value, ink);
     }
 
     // An error or cancellation leaves the dirty cells pending.
@@ -163,19 +85,37 @@ impl TextGrid {
         delay: &mut Clock,
         viewport: super::Viewport,
     ) -> Result<(), Error> {
-        if self.dirty == [0; ROWS] {
+        let Some(update) = self.grid.pending() else {
             return Ok(());
-        }
+        };
         let mut lcd = super::PanelDisplay::new(lcd, delay, viewport)?;
-        self.paint_panel(&mut lcd).await
+        Self::paint(update, self.highlight.as_ref(), &mut lcd).await
     }
 
     pub(super) async fn paint_panel(
         &mut self,
         lcd: &mut super::PanelDisplay<'_>,
     ) -> Result<(), Error> {
-        for (x, y, ch, colors) in self.dirty_cells() {
-            let mask = super::lettering::GRID.glyph(ch);
+        let Some(update) = self.grid.pending() else {
+            // The caller may already have queued non-text panel graphics.
+            return lcd.flush().await;
+        };
+        Self::paint(update, self.highlight.as_ref(), lcd).await
+    }
+
+    async fn paint(
+        update: TextUpdate<'_>,
+        highlight: Option<&Highlight>,
+        lcd: &mut super::PanelDisplay<'_>,
+    ) -> Result<(), Error> {
+        for cell in update.cells() {
+            let (x, y) = (cell.x, cell.y);
+            let colors = highlight
+                .filter(|h| {
+                    h.row == usize::from(y / CELL_H) && h.columns.contains(&usize::from(x / CELL_W))
+                })
+                .map_or(RowColors::new(cell.background, cell.ink), |h| h.colors);
+            let mask = super::lettering::GRID.glyph(cell.ch);
             // Every pixel in a cell uses the same ink and background. Blend
             // the four coverage levels once, then expand four pixels per byte.
             let palette = [0, 1, 2, 3].map(|coverage| {
@@ -190,38 +130,7 @@ impl TextGrid {
             lcd.write_rect(x, y, CELL_W, CELL_H, &mut pixels).await?;
         }
         lcd.flush().await?;
-        self.dirty.fill(0);
+        update.commit();
         Ok(())
-    }
-
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::arithmetic_side_effects,
-        reason = "The 20 by 15 grid fits the 240-pixel panel on both axes."
-    )]
-    fn dirty_cells(&self) -> impl Iterator<Item = (u16, u16, u8, RowColors)> {
-        self.dirty.iter().enumerate().flat_map(move |(row, &mask)| {
-            let mut pending = mask;
-            core::iter::from_fn(move || {
-                if pending == 0 {
-                    return None;
-                }
-                let col = pending.trailing_zeros() as usize;
-                pending &= !(1 << col);
-                let cells = &self.cells[row];
-                let colors = self
-                    .highlight
-                    .filter(|h| h.row == row && h.mask & (1 << col) != 0)
-                    .map_or(RowColors::new(self.background, cells.ink[col]), |h| {
-                        h.colors
-                    });
-                Some((
-                    col as u16 * CELL_W,
-                    row as u16 * CELL_H,
-                    cells.chars[col],
-                    colors,
-                ))
-            })
-        })
     }
 }

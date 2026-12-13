@@ -83,6 +83,6 @@ mod wavetable;
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     #[cfg(feature = "qualified-usb")]
-    usb_midi::save_copy_fault(_info);
+    usb_midi::save_copy_fault();
     wavegraph_fm1_core::peer::download()
 }

@@ -2145,9 +2145,9 @@ dependencies = [
 
 [[package]]
 name = "fm1"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec7c9311982b2c40109ef5bfd732ada295088209d400fb10a4f498e061fab4a6"
+checksum = "9df517f5b491ac758d88048f0a5c94e6b7fb3838e5e05d70d9bc393b378ccdde"
 dependencies = [
  "critical-section",
  "embedded-hal",
@@ -2158,15 +2158,15 @@ dependencies = [
 
 [[package]]
 name = "fm1-assets"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fbf6819182d5b2f98e72cc40035404d4c764414baab9336729ee470a58f8c97"
+checksum = "4ded05885bf3c37955b1305629a1716d21aec8635b2c4cafd7fb09f28f85b2d7"
 
 [[package]]
 name = "fm1-audio"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4737db92831bb12aa0ff10b1d383aeabc4e2ccaab19a6719b863deacfee63b46"
+checksum = "f400bbd7624ed9c4ad8fa6e96ec55b9cda6a9e410c8d671210e1df02e1415c6d"
 dependencies = [
  "fm1",
  "wavegraph-sample",
@@ -2174,9 +2174,9 @@ dependencies = [
 
 [[package]]
 name = "fm1-controls"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cebe4d5fbddf63da7db36c59cfa31fa43b2afb2a3c602d0b93b4aa76cb37bfc7"
+checksum = "250106025c2da31789ca462b317c58c86384fe6bca91cb35cf61a0c2a6e46c16"
 dependencies = [
  "critical-section",
  "fm1",
@@ -2186,9 +2186,9 @@ dependencies = [
 
 [[package]]
 name = "fm1-graphics"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2126384801d0e4dd1bbd48680f2716999d787b5979ec81d60691c866b2a73e76"
+checksum = "fe2f4b7fad39f8b946e5310074ca89a8ee47e4c28f2c2b18444af54e5bf74ced"
 dependencies = [
  "embedded-graphics",
  "embedded-graphics-core",
@@ -2197,9 +2197,9 @@ dependencies = [
 
 [[package]]
 name = "fm1-rticx"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01d0e671d607bc85d93cc77aefabe0198edd5948babe91b4eb004ec69f9e4780"
+checksum = "b5e749032ae3003242bf9b99ad9add94b91bf8bdc19f44e14e79fe9d42503a79"
 dependencies = [
  "critical-section",
  "fm1",

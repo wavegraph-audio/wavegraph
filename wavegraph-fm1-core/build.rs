@@ -1,4 +1,4 @@
-//! Supply the dual-core reset prefix, stack telemetry, and linker script to the final binary.
+//! Supply the mailbox reset hook, crash record access, and linker script to the final binary.
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
@@ -40,6 +40,6 @@ fn main() {
     println!("cargo::rustc-link-lib=static=wavegraph_start");
     println!(
         "cargo::rustc-link-search=native={}",
-        env!("CARGO_MANIFEST_DIR")
+        env::var("CARGO_MANIFEST_DIR").expect("crate directory")
     );
 }

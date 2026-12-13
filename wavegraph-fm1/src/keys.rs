@@ -5,16 +5,26 @@ use crate::{
     panel::{Assignment, CHANNELS, Channel},
     sequencer::DrumMessage,
 };
+use fm1_controls::PianoKey;
 use heapless::Vec;
 use wavegraph_909::Voice as Drum;
 use wavegraph_arp::Chord;
 use wavegraph_dsp::bytecode::Error;
 use wavegraph_organ::POLYPHONY;
 
-/// Physical white keys from F3 to G5, independent of the keyboard octave.
-pub(super) const STEP_KEYS: [u8; 16] = [0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26];
-/// Physical black keys from F-sharp 3 to F-sharp 5.
-pub(super) const BLACK_KEYS: [u8; 11] = [1, 3, 5, 8, 10, 13, 15, 17, 20, 22, 25];
+/// Raw indices for the sequencer, mixer and beat FX key maps.
+const fn indices<const N: usize>(keys: [PianoKey; N]) -> [u8; N] {
+    let mut out = [0; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = keys[i].index();
+        i = i.saturating_add(1);
+    }
+    out
+}
+
+pub(super) const STEP_KEYS: [u8; 16] = indices(PianoKey::WHITE);
+pub(super) const BLACK_KEYS: [u8; 11] = indices(PianoKey::BLACK);
 
 /// The upper probe keys can report a strike before the lower pressure keys.
 /// Allow two four-sweep touch cycles (8.8 ms) for a simultaneous row choice.
@@ -174,9 +184,9 @@ impl<const KEYS: usize> Piano<KEYS> {
 
     pub(super) fn mapped_note(&self, part: Part, key: Note) -> Option<Note> {
         let number = if part.is_kit() {
-            let pad = [53, 55, 57, 59, 60, 62]
+            let pad = PianoKey::WHITE[..6]
                 .iter()
-                .position(|&n| n == key.number)?;
+                .position(|p| p.midi_note() == key.number)?;
             let drum = part.pads().get(pad)?;
             part.pad_note(*drum)
         } else {

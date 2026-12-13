@@ -120,16 +120,7 @@ impl<'a> Clip<'a> {
         let Some(clip) = fm1_assets::pcm::PackedPcm16::parse(bytes) else {
             return None;
         };
-        let (_, groups) = bytes.split_at(8);
-        Self::new(
-            Pcm::Packed {
-                groups,
-                frames: clip.frames(),
-                predictive,
-            },
-            source_hz,
-            root,
-        )
+        Self::new(Pcm::Packed { clip, predictive }, source_hz, root)
     }
 }
 

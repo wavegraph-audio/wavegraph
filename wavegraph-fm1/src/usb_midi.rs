@@ -1,12 +1,12 @@
 //! Hardware assumptions for enabling USB MIDI and stereo capture on the FM-1.
 
 use crate::usb_fault::{BYTES, MAGIC, encode, message};
-use core::{fmt::Write as _, panic::PanicInfo};
+use core::fmt::Write as _;
 use fm1::{
     Board,
     display::SpiClock,
     time::{Timers, cycles},
-    usb_midi::{CaptureBuffer, CaptureWriter, Identity, MidiDevice, UsbPort},
+    usb_midi::{self, CaptureBuffer, CaptureWriter, Identity, MidiDevice, UsbPort},
 };
 use fm1_graphics::{TextGrid, palette};
 use static_cell::ConstStaticCell;
@@ -19,58 +19,40 @@ unsafe extern "C" {
     // the linker-reserved slot. No Rust reference addresses that storage.
     fn wavegraph_fault_read(offset: u32) -> u32;
     fn wavegraph_fault_write(offset: u32, value: u32);
-    // Returns the hardware core number without touching memory.
-    safe fn fm1_core_id() -> u32;
     fn fm1_cli();
-    fn fm1_cpu1_probe_stop();
-    fn fm1_ssync();
 }
 
 use crate::simd::measured_revision;
 
 /// Save the first terminal copy fault using only CPU0 and reserved SRAM.
 /// The BSP’s explicit fault path quarantines the engine and withdraws D+ first.
-pub(super) fn save_copy_fault(info: &PanicInfo<'_>) {
-    // Use the pinned BSP's source location. Formatting arbitrary panic
-    // arguments could call application Display implementations during recovery.
-    let from_copy_driver = info.location().is_some_and(|site| {
-        let file = site.file();
-        file.ends_with("/usb_midi/copied.rs") || file.ends_with("\\usb_midi\\copied.rs")
-    });
-    if fm1_core_id() != 0 || !from_copy_driver {
+pub(super) fn save_copy_fault() {
+    if fm1::identity::core_id() != Some(0) {
         return;
     }
+    let Some(fault) = usb_midi::copy_fault() else {
+        return;
+    };
     // SAFETY: the caller is the terminal CPU0 panic path, the BSP has
     // poisoned its sole copy engine and detached USB. Mask CPU0 interrupts
     // and hold CPU1 before waiting. Neither operation submits a DMA task.
     unsafe {
         fm1_cli();
-        fm1_cpu1_probe_stop();
+        fm1::cpu1::stop();
     }
-    let status = copy_status();
-    persist_copy_fault(status);
+    persist_copy_fault(fault);
     // No loader or CRT may reuse this RAM while the last task is outstanding.
     // On this exclusive engine DONE is cleared before each submission. A
     // late completion can release the wait. A stuck or errored engine stays
     // parked, with the record and every possible DMA target still reserved.
-    while copy_status() & 0xa0 != 0x80 {
+    while !usb_midi::copy_fault_status().is_some_and(|status| status.completed) {
         core::hint::spin_loop();
     }
-    // SAFETY: successful hardware completion orders access to the active
-    // task under the board contract. Finish the acquire before permitting
-    // the ordinary panic handler to request a warm download-mode reset.
-    unsafe { fm1_ssync() };
 }
 
-fn copy_status() -> u32 {
-    // SAFETY: this aligned JL_DMA->CON register is outside Rust allocations.
-    // CPU0 only reads it here. Reading it does not clear the completion flag.
-    unsafe { core::ptr::without_provenance::<u32>(0x0004_1300).read_volatile() }
-}
-
-fn persist_copy_fault(status: u32) {
+fn persist_copy_fault(fault: usb_midi::CopyFault) {
     let mut text = heapless::String::<55>::new();
-    if write!(text.as_mut_view(), "USB0 COPY FAULT CON {status:08X}").is_err() {
+    if write!(text.as_mut_view(), "{fault}").is_err() {
         return;
     }
     let Some(bytes) = encode(&text) else { return };

@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- Use the FM-1 BSP for CPU1 startup, fault parking, and stack watermarks.
+  WaveGraph still clears its mailbox and reserves the worker stack at link time.
+- Re-export `fm1_audio::OutputHealth` at the existing path.
+
 ## 0.1.2 (2026-12-08)
 
 ### Added

@@ -33,11 +33,12 @@ license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
 
 [workspace.dependencies]
-fm1 = "0.2.5"
-fm1-assets = { version = "0.2.0", default-features = false }
-fm1-graphics = { version = "0.2.0", features = ["embedded-graphics"] }
-fm1-rticx = "0.2.1"
-fm1-audio = { version = "0.2.1", default-features = false }
+fm1 = "0.2.6"
+fm1-assets = { version = "0.2.1", default-features = false }
+fm1-audio = { version = "0.2.2", default-features = false }
+fm1-controls = "0.2.1"
+fm1-graphics = { version = "0.2.1", features = ["embedded-graphics"] }
+fm1-rticx = "0.2.2"
 gpui = { version = "0.3.0", default-features = false }
 heapless = { version = "0.9.4", default-features = false }
 wavegraph = { version = "0.1.5", path = "wavegraph", default-features = false }

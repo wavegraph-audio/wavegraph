@@ -37,36 +37,6 @@ impl<S> Job<S> {
     }
 }
 
-/// Time since CPU0 last wrote current PCM, independent of worker activity.
-#[derive(Debug, Default, Clone, Copy)]
-pub enum OutputHealth {
-    /// The last block was accepted.
-    #[default]
-    Current,
-    /// Tick when the current uninterrupted gap began.
-    Gap(u32),
-    /// No current PCM for the configured timeout.
-    Starved,
-}
-
-impl OutputHealth {
-    /// Return (first missed block, timeout reached), accounting for tick wrap.
-    pub fn update(&mut self, now: u32, accepted: bool, timeout: u32) -> (bool, bool) {
-        if accepted {
-            *self = Self::Current;
-            return (false, false);
-        }
-        let first = matches!(self, Self::Current);
-        if first {
-            *self = Self::Gap(now);
-        }
-        if matches!(self, Self::Gap(start) if now.wrapping_sub(*start) >= timeout) {
-            *self = Self::Starved;
-        }
-        (first, matches!(self, Self::Starved))
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct Handoff<'a, B> {
     free: Option<&'a mut B>,
@@ -180,6 +150,7 @@ mod tests {
         pin::pin,
         task::{Context, Poll, Waker},
     };
+    use fm1_audio::OutputHealth;
     use wavegraph_dsp::control::EditQueue;
 
     #[test]

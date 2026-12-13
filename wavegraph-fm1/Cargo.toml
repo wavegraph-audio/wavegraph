@@ -27,8 +27,10 @@ qualified-usb = ["fm1/usb-audio-capture"]
 firmware-hub = ["qualified-usb", "fm1/firmware-update"]
 
 [dependencies]
+fm1.workspace = true
 fm1-assets.workspace = true
 fm1-audio.workspace = true
+fm1-controls.workspace = true
 heapless.workspace = true
 micromath = "2.2"
 wavegraph-core.workspace = true
@@ -55,12 +57,10 @@ wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
 wavegraph-wavetable = { workspace = true, features = ["ui"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
-fm1 = { workspace = true, optional = true }
 wavegraph-fm1-core.workspace = true
 wavegraph-fx = { workspace = true, features = ["fm1-ram-code"] }
 wavegraph-303 = { workspace = true, features = ["fm1-ram-code"] }
 futures-util = { version = "0.3", default-features = false }
-fm1-controls = "0.2.0"
 fm1-graphics = { workspace = true, features = ["async-display"] }
 fm1-rticx = { workspace = true, features = ["async-display", "async-usb", "usb-log"] }
 static_cell = "2.1.1"

@@ -1177,7 +1177,7 @@ The black FM-1 used for the board tests played a note from Live, answered
 The ID probe reported WL82 chip ID `0x00006f01` and loader tag `fm1`.
 WaveGraph targets the FM-1 and selects the composite MIDI and audio driver by the full chip
 ID. Other revisions and emulators reporting zero use the BSP's checked
-startup. In `fm1` 0.2.2 that leaves USB detached and the instrument playable.
+startup. In `fm1` 0.2.6 that leaves USB detached and the instrument playable.
 The application keeps these assumptions in [USB startup](src/usb_midi.rs).
 The MIDI router, mixer and synths consume safe packet values.
 Audio capture additionally assumes EP4 IN reads only its permanent 192-byte
@@ -1203,7 +1203,8 @@ staging is reused, including across suspend, reset and loader handoff.
   reserved SRAM, commits a CRC-protected record before waiting for clean completion.
   An out-of-arena write can damage live Rust memory before a guard check runs. [Driver contract][usb-dma] · [Board captures][usb-captures]
 
-A copy fault records the controller status in 64 bytes of reserved SRAM. A clean
+The BSP reports the first copy fault and its diagnostic value. WaveGraph
+saves them in 64 bytes of reserved SRAM. A clean
 completion permits download mode. A stuck or errored engine stays parked with
 its memory reserved. On the next warm boot the firmware displays a retained
 record before activating MIDI. Power loss can erase it.
@@ -1218,7 +1219,7 @@ and SSYNC while CPU0 reuses it, or DMA still accessing memory reassigned by
 a warm reset. No such execution has been demonstrated. The driver accepts
 arbitrary initialized packet bytes, including CRC collisions, as input.
 
-[usb-dma]: https://docs.rs/fm1/0.2.2/fm1/usb_midi/struct.UsbPort.html#method.into_midi_with_audio_capture
+[usb-dma]: https://docs.rs/fm1/0.2.6/fm1/usb_midi/struct.UsbPort.html#method.into_midi_with_audio_capture
 [usb-captures]: https://github.com/fm1-rust/fm1-rust/blob/27703c9184488987e3f4119b176394593861054d/docs/usb-dma/copied-midi.md
 
 ## Four-track mixer and effects
@@ -1725,10 +1726,11 @@ The build runs `fm1 package --storage-seed WGSE:.wavegraph_factory` on the
 linked ELF. Both files are written to `target/pi32v2-none/firmware/` and
 contain one copy of the factory patterns in the assets and an empty edit bank keyed to their fingerprint. The packager
 reports the app and asset sizes, the bank's physical range and the free space
-between the assets and the bank. The workspace uses `fm1` 0.2.4 from crates.io
-for multi-sector storage and CPU1 renderer stack setup. `Cargo.lock` selects
-`fm1-audio` and `fm1-rticx` 0.2.1, and `fm1-assets`, `fm1-controls` and
-`fm1-graphics` 0.2.0.
+between the assets and the bank. The workspace uses `fm1` 0.2.6 for storage,
+CPU1 startup, stack watermarks, and the extra SRAM available to XIP firmware.
+`Cargo.lock` selects `fm1-audio` and `fm1-rticx` 0.2.2, and `fm1-assets`,
+`fm1-controls`, and `fm1-graphics` 0.2.1.
+
 To build the Hub package locally, run `./wavegraph-fm1/build.sh --firmware-hub "$FM1_PRODUCT_PREFIX"`.
 The script combines the three-digit project prefix with the Cargo version
 (one digit for major, two each for minor and patch). Prereleases of a version
@@ -1851,7 +1853,7 @@ license) under both licenses above, without additional terms or conditions.
 [drift]: https://www.ableton.com/en/live-manual/11/live-instrument-reference/#oscillator-1
 [tb03]: https://static.roland.com/assets/media/pdf/TB-03_e02_W.pdf
 [m1-panel]: https://cdn.korg.com/us/support/download/files/e9e67c8c8e643bbfdd7300867f2f1a58.pdf#page=6
-[fm1-graphics]: https://docs.rs/fm1-graphics/0.2.0/fm1_graphics/
+[fm1-graphics]: https://docs.rs/fm1-graphics/0.2.1/fm1_graphics/
 [firmware workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-fm1.yml
 [pi32v2-rust 1.100.0-1]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.0-1
 [release workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/release-fm1.yml
@@ -1860,7 +1862,7 @@ license) under both licenses above, without additional terms or conditions.
 [flasher-install]: https://github.com/jvitkauskas/m-flasher/blob/8fbece7348d758ac284325eed455781675ac95ff/src/ops.rs#L360-L405
 [flash-layout]: https://sbegueria.github.io/fm1-dev-wiki/Flash-Storage.html
 [fm1-emu]: https://github.com/joakimeriksson/fm1-emu
-[FM-1 toolchain setup]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.2.2/fm1/README.md#build-and-flash
+[FM-1 toolchain setup]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.2.6/fm1/README.md#build-and-flash
 
 [accent-sweep]: https://www.firstpr.com.au/rwi/dfish/303-unique.html
 [audio-realism]: https://www.audiorealism.se/uploads/4/5/5/4/45545237/abl3-operation-manual.pdf

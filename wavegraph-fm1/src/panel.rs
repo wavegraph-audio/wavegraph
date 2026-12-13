@@ -1,5 +1,6 @@
 //! Channel selection and page navigation for the FM-1 panel.
 
+use fm1_controls::{Gesture, TapHold};
 use wavegraph_polysynth::{Chord, VoiceMode};
 use wavegraph_sequencer::track::{InstanceCounter, InstrumentId, TrackId};
 
@@ -333,47 +334,16 @@ impl SceneKey {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Gesture {
-    Tap,
-    Hold,
-}
+/// A press stays with its original page and channel for the 600 ms hold.
+pub(super) struct PagePress<T>(TapHold<T>);
 
-/// A pending tap or hold belongs to the control that received the press.
-pub(super) struct TapHold<T> {
-    pending: Option<(T, u32)>,
-}
-
-impl<T> Default for TapHold<T> {
+impl<T> Default for PagePress<T> {
     fn default() -> Self {
-        Self { pending: None }
+        Self(TapHold::new(60)) // Panel ticks at 100 Hz.
     }
 }
 
-impl<T: Copy + Eq> TapHold<T> {
-    fn poll(&mut self, target: Option<T>, pressed: bool, down: bool, tick: u32) -> Option<Gesture> {
-        let Some(target) = target else {
-            self.pending = None;
-            return pressed.then_some(Gesture::Tap);
-        };
-        if pressed {
-            self.pending = Some((target, tick));
-        }
-        let (owner, since) = self.pending?;
-        if owner != target {
-            self.pending = None;
-            return None;
-        }
-        let held = tick.wrapping_sub(since) >= 60; // 600 ms at 100 Hz
-        if down && !held {
-            return None;
-        }
-        self.pending = None;
-        Some(if held { Gesture::Hold } else { Gesture::Tap })
-    }
-}
-
-pub(super) type EditButton = TapHold<()>;
+pub(super) type EditButton = PagePress<()>;
 
 impl EditButton {
     pub(super) fn update(
@@ -383,7 +353,8 @@ impl EditButton {
         down: bool,
         tick: u32,
     ) -> Option<PageButton> {
-        self.poll(wait_for_hold.then_some(()), pressed, down, tick)
+        self.0
+            .update(wait_for_hold.then_some(()), pressed, down, tick)
             .map(|action| match action {
                 Gesture::Tap => PageButton::Edit,
                 Gesture::Hold => PageButton::HoldEdit,
@@ -391,7 +362,7 @@ impl EditButton {
     }
 }
 
-pub(super) type SelButton = TapHold<(View, Channel)>;
+pub(super) type SelButton = PagePress<(View, Channel)>;
 
 impl SelButton {
     /// Return true when the current page should handle its ordinary SEL action.
@@ -405,7 +376,7 @@ impl SelButton {
     ) -> bool {
         let soloed = nav.solo == Some(nav.focus);
         let target = (view.has_solo_button() && !soloed).then_some((view, nav.focus));
-        match self.poll(target, pressed, down, tick) {
+        match self.0.update(target, pressed, down, tick) {
             Some(Gesture::Hold) => nav.solo = Some(nav.focus),
             Some(Gesture::Tap) if view.has_solo_button() && soloed => nav.solo = None,
             Some(Gesture::Tap) => return true,

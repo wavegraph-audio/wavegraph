@@ -1,5 +1,7 @@
 //! Four assignable instrument nodes feed the shared effect send/return graph.
 
+#[cfg(test)]
+use crate::fx::BassFx;
 use crate::sampler::Program as SampleProgram;
 use crate::wavetable::Program as WaveProgram;
 use crate::{
@@ -13,7 +15,7 @@ use crate::{
     lfo::{ModulationRoute, ParameterOffset, Routes},
     mixer::Mixer,
     organ::Controls as OrganControls,
-    panel::{Assignment, CHANNELS, Channel, View},
+    panel::{Assignment, CHANNELS, Channel, Navigation, View},
     parameter::Parameter,
     sequencer::{
         BankPosition, DrumKits, DrumLamp, DrumMachine, DrumMessage, PatternPlayer, Position,
@@ -21,8 +23,7 @@ use crate::{
         pattern::{Automation, Slot},
     },
 };
-#[cfg(test)]
-use crate::{fx::BassFx, panel::Navigation};
+use fm1_controls::turn_bounded;
 use heapless::Vec;
 use wavegraph_303::{Message as BassMessage, Tb303};
 use wavegraph_909::Voice as Drum;
@@ -307,10 +308,7 @@ impl Voice {
     }
 
     pub(super) fn turn_cutoff(&mut self, detents: i8) {
-        self.cutoff_step = self
-            .cutoff_step
-            .saturating_add_signed(detents)
-            .min(MAX_CUTOFF_STEP);
+        self.cutoff_step = turn_bounded(self.cutoff_step, detents, 1, 0..=MAX_CUTOFF_STEP);
     }
 
     pub(super) fn cutoff_hz(self) -> u16 {
@@ -715,7 +713,7 @@ impl Track {
                 Some(Control::Knob(knob)) => self.bass.turn(knob, detents),
                 Some(Control::Muffler) => self.bass.turn_muffler(detents),
                 Some(Control::Waveform) => {
-                    self.voice.waveform = self.voice.waveform.saturating_add_signed(detents).min(1);
+                    self.voice.waveform = turn_bounded(self.voice.waveform, detents, 1, 0..=1);
                 }
                 None => (),
             }
@@ -793,7 +791,7 @@ impl Track {
     fn adjust_parameter(&mut self, parameter: Parameter, delta: i8, page: Option<View>) {
         use Parameter::*;
         let part = self.assignment.part;
-        let add = |value: &mut u8, max| *value = value.saturating_add_signed(delta).min(max);
+        let add = |value: &mut u8, max| *value = turn_bounded(*value, delta, 1, 0..=max);
         match parameter {
             SynthCutoff if matches!(part, Part::Mono | Part::Polysynth) => {
                 self.voice.turn_cutoff(delta);
@@ -926,6 +924,19 @@ impl Track {
         &mut bank[usize::from(self.voice.waveform)]
     }
 
+    /// Apply one scan. SELECT owns the selection even when a dedicated knob moves.
+    pub(super) fn edit_instrument(
+        &mut self,
+        nav: &Navigation,
+        select: i8,
+        algorithm: i8,
+        knobs: [i8; 4],
+        sel: bool,
+    ) {
+        self.turn_algorithm(nav.view, nav.bass_control(), algorithm);
+        self.edit_panel(nav.view, select, knobs, sel);
+    }
+
     pub(super) fn edit_panel(&mut self, view: View, select: i8, knobs: [i8; 4], sel: bool) {
         let part = self.assignment.part;
         match (view, part) {
@@ -940,8 +951,7 @@ impl Track {
             (View::Envelope, Part::Hoover) => {
                 if let Bank::Hoover(p, page) = &mut self.bank {
                     *page = page.turn(i16::from(select).saturating_add(i16::from(sel)));
-                    let turn =
-                        |v: &mut u8, d: i8, max: u8| *v = v.saturating_add_signed(d).min(max);
+                    let turn = |v: &mut u8, d: i8, max: u8| *v = turn_bounded(*v, d, 1, 0..=max);
                     match page {
                         HooverPage::Times => {
                             for (v, d) in p.times.iter_mut().zip(knobs) {
@@ -1012,7 +1022,7 @@ impl Track {
                 };
                 if let Some(start) = mix.page.level_offset() {
                     for (level, delta) in mix.levels[start..].iter_mut().zip(&knobs[..3]) {
-                        *level = level.saturating_add_signed(*delta).min(127);
+                        *level = turn_bounded(*level, *delta, 1, 0..=127);
                     }
                 } else {
                     self.turn_bound_knobs(&part, view, knobs);
@@ -2042,10 +2052,6 @@ fn master_channels<const N: usize>(
     [&buses[usize::from(left)], &buses[usize::from(right)]]
 }
 
-fn master_frames<'a>(left: &'a [I24], right: &'a [I24]) -> impl ExactSizeIterator<Item = [i32; 2]> {
-    left.iter().zip(right).map(|(l, r)| [l.inner(), r.inner()])
-}
-
 // CPU0 reads these planes on every DAC half while CPU1 also needs the flash cache.
 #[cfg_attr(
     target_os = "none",
@@ -2058,13 +2064,7 @@ pub(super) fn write_master<const N: usize>(
     out: &mut [[i32; 2]; N],
 ) {
     let [left, right] = master_channels(buses, half_gain);
-    // For a 128-frame refill pi32v2 LLVM unrolls the inner loop, leaving one
-    // branch per eight stereo frames. A final short chunk needs no padding.
-    for ((dst, left), right) in out.chunks_mut(8).zip(left.chunks(8)).zip(right.chunks(8)) {
-        for (dst, frame) in dst.iter_mut().zip(master_frames(left, right)) {
-            *dst = frame;
-        }
-    }
+    fm1_audio::copy_stereo(out, left, right);
 }
 
 /// Offer one frame to the USB FIFO. If accepted, retain the remaining stereo
@@ -2077,11 +2077,7 @@ pub(super) fn stage_capture<'a, const N: usize>(
     write_first: impl FnOnce(&[[i32; 2]]) -> usize,
 ) -> &'a [[i32; 2]] {
     let [left, right] = master_channels(buses, half_gain);
-    if N == 0 || write_first(&[[left[0].inner(), right[0].inner()]]) == 0 {
-        return &[];
-    }
-    write_master(buses, half_gain, staging);
-    &staging[1..]
+    fm1_audio::stage_capture(staging, left, right, write_first)
 }
 
 impl Channel {
@@ -4099,6 +4095,49 @@ mod tests {
         assert_eq!(readouts(&track), [315, 82, 36, 330]);
         track.edit_panel(View::Envelope, 0, [1; 4], false);
         assert_eq!(readouts(&track), [354, 83, 37, 340]);
+    }
+
+    #[test]
+    fn dedicated_303_knobs_leave_algorithm_on_overdrive_until_home() -> Result<(), Error> {
+        let mut nav = Navigation::INITIAL;
+        let mut track = Track::new(nav.rack.assignments[0]);
+        track.voice.gate.note = Some(note(53, 100));
+        nav.turn(2, 0);
+        assert_eq!(nav.bass_knob(), Some(Knob::Overdrive));
+
+        for (algorithm, knobs) in [
+            (1, [1, 0, 0, 0]),
+            (0, [0, 1, 0, 0]),
+            (1, [0; 4]),
+            (0, [0, 0, 1, 1]),
+            (1, [0; 4]),
+        ] {
+            let before = track;
+            nav.turn_algorithm(algorithm);
+            track.edit_instrument(&nav, 0, algorithm, knobs, false);
+            let events = track.events(Some(&before))?;
+            for (knob, delta) in [
+                (Knob::Overdrive, algorithm),
+                (Knob::Cutoff, knobs[0]),
+                (Knob::Resonance, knobs[1]),
+                (Knob::EnvMod, knobs[2]),
+                (Knob::Decay, knobs[3]),
+            ] {
+                let value = track.bass.detent(knob);
+                assert_eq!(value != before.bass.detent(knob), delta != 0);
+                assert_eq!(events.contains(&at(knob.message(value))), delta != 0);
+            }
+            assert_eq!(nav.bass_knob(), Some(Knob::Overdrive));
+            assert_eq!(nav.bass_presets[0], PresetSelection::FIRST);
+        }
+        assert_eq!(track.bass.detent(Knob::Overdrive), 3);
+        nav.press(crate::panel::PageButton::Home);
+        nav.turn_algorithm(1);
+        track.sync_panel(nav.bass_presets[0], nav.insert_kinds[0]);
+        track.edit_instrument(&nav, 0, 1, [0; 4], false);
+        assert_eq!(nav.bass_control(), None);
+        assert_eq!(track.bass, PRESETS[1].controls);
+        Ok(())
     }
 
     #[test]

@@ -290,7 +290,7 @@ pub(crate) struct Edits {
     pub(super) preview: Preview,
 }
 
-#[cfg_attr(target_os = "none", unsafe(link_section = ".wavegraph.patterns"))]
+#[cfg_attr(target_os = "none", unsafe(link_section = ".fm1_plugins.patterns"))]
 pub(super) static SAVED: super::bank::SavedSteps = super::bank::SavedSteps::new();
 #[cfg(not(target_os = "none"))]
 pub(crate) static EDITS: Edits = Edits::with_saved(&SAVED);
@@ -306,7 +306,7 @@ static LIVE: core::sync::atomic::AtomicPtr<Edits> =
 pub(super) fn init_live() {
     use core::mem::MaybeUninit;
     static TAKEN: static_cell::StaticCell<()> = static_cell::StaticCell::new();
-    #[unsafe(link_section = ".wavegraph.patterns")]
+    #[unsafe(link_section = ".fm1_plugins.patterns")]
     static mut POOL: MaybeUninit<Edits> = MaybeUninit::uninit();
     TAKEN.init(());
     let ptr = (&raw mut POOL).cast::<Edits>();
