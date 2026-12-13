@@ -61,7 +61,7 @@ pub struct Observation {
 pub struct Subscription {
     target: Target,
     id: u16,
-    /// Initial full snapshot, updated by [`Client::poll`].
+    /// Initial snapshot, updated by [`Client::poll`] or [`Client::wait_for_change`].
     pub current: Observation,
 }
 
@@ -294,8 +294,8 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    /// Start with a full read. Subsequent [`Self::poll`] calls refresh the
-    /// latest state on demand without asynchronous traffic on the MIDI port.
+    /// Start with a full read. Refresh on demand with [`Self::poll`] or
+    /// [`Self::wait_for_change`]. Neither generates unsolicited MIDI messages.
     ///
     /// # Errors
     /// Reports the same errors as [`Self::get`].
@@ -327,6 +327,38 @@ impl<T: Transport> Client<T> {
         };
         let previous = core::mem::replace(&mut sub.current, next);
         Ok((next.state != previous.state).then_some(next))
+    }
+
+    /// Long poll a host advertising [`v2::WAIT`] for a change in base,
+    /// effective value, or owner. The host waits up to half the I/O timeout
+    /// (at most 500 ms), leaving time for transport and scheduling.
+    /// `Ok(None)` means the host answered without observing a change. Retry
+    /// with the same subscription. Intermediate changes can coalesce.
+    ///
+    /// # Errors
+    /// Reports timeouts below 2 ms, stale bindings, I/O errors, and invalid replies.
+    /// A failed exchange leaves the subscription untouched.
+    pub fn wait_for_change(
+        &mut self,
+        sub: &mut Subscription,
+        timeout: Duration,
+    ) -> io::Result<Option<Observation>> {
+        let current = sub.current;
+        let watch = v2::Watch {
+            state: current.state,
+            wait_ms: u16::try_from(timeout.as_millis() / 2)
+                .unwrap_or(u16::MAX)
+                .min(v2::MAX_WAIT_MS),
+        };
+        let query = Request::Wait(sub.target, sub.id, watch);
+        match self.begin(query, timeout)?.next()? {
+            Reply::Value { frame, state } if frame > current.frame && state != current.state => {
+                sub.current = Observation { frame, state };
+                Ok(Some(sub.current))
+            }
+            Reply::Unchanged => Ok(None),
+            _ => Err(invalid("expected changed state or unchanged marker")),
+        }
     }
 
     fn begin(&mut self, request: Request, timeout: Duration) -> io::Result<Stream<'_, T>> {

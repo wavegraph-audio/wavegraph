@@ -183,6 +183,94 @@ fn linked_mapping_can_be_previewed_without_editing() -> io::Result<()> {
 }
 
 #[test]
+fn a_wait_advances_only_on_a_new_observation_with_changed_state() -> io::Result<()> {
+    let mut peer = Peer::default();
+    let original = State::program(1.);
+    let changed = State {
+        owner: ParameterOwner::Clip,
+        ..original
+    };
+    peer.replies.extend([
+        Reply::Value {
+            frame: 128,
+            state: original,
+        },
+        Reply::Unchanged,
+        Reply::Value {
+            frame: 256,
+            state: original,
+        },
+        Reply::Value {
+            frame: 128,
+            state: changed,
+        },
+        Reply::Value {
+            frame: 384,
+            state: changed,
+        },
+        Reply::Error(Error::Stale),
+    ]);
+    let mut client = Client::new(peer);
+    let mut sub = client.subscribe(TARGET, 19, WAIT)?;
+    let first = sub.current;
+    assert_eq!(client.wait_for_change(&mut sub, WAIT)?, None);
+    for _ in 0..2 {
+        assert_eq!(
+            client
+                .wait_for_change(&mut sub, WAIT)
+                .expect_err("invalid change")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(sub.current, first);
+    }
+    let next = client
+        .wait_for_change(&mut sub, WAIT)?
+        .expect("owner changed");
+    assert_eq!(next.state, changed);
+    assert_eq!(
+        client
+            .wait_for_change(&mut sub, Duration::from_millis(200))
+            .expect_err("stale")
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(sub.current, next);
+    assert!(
+        client
+            .wait_for_change(&mut sub, Duration::from_millis(1))
+            .is_err()
+    );
+    let request = Request::Wait(
+        TARGET,
+        19,
+        v2::Watch {
+            state: original,
+            wait_ms: 500,
+        },
+    );
+    assert_eq!(
+        client.into_transport().calls,
+        [
+            Request::Get(TARGET, 19),
+            request,
+            request,
+            request,
+            request,
+            Request::Wait(
+                TARGET,
+                19,
+                v2::Watch {
+                    state: changed,
+                    wait_ms: 100
+                }
+            )
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn subscriptions_observe_ownership_and_do_not_follow_a_replacement() -> io::Result<()> {
     let mut peer = Peer::default();
     let base = State::program(1.);

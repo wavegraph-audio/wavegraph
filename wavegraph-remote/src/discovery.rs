@@ -89,14 +89,32 @@ pub fn record(
     }
 }
 
-/// Reply from one applied audio block. A watch cursor is meaningful only in
-/// the same session, revision, and assignment as its initial read.
+/// Reply immediately from one applied audio block. Use [`observe`] to hold a long poll.
 #[must_use]
 pub fn value(request: Request, frame: u64, state: State) -> Reply<'static> {
-    match request {
+    observe(request, frame, state, true).unwrap_or(Reply::Unchanged)
+}
+
+/// Check a read against an accepted block. Revalidate the binding before every
+/// observation. On `None`, await another block or the original deadline. Never
+/// extend that deadline because the audio clock advanced.
+#[must_use]
+pub fn observe(
+    request: Request,
+    frame: u64,
+    state: State,
+    expired: bool,
+) -> Option<Reply<'static>> {
+    if let Request::Wait(_, _, watch) = request {
+        if watch.state == state {
+            return expired.then_some(Reply::Unchanged);
+        }
+        return Some(Reply::Value { frame, state });
+    }
+    Some(match request {
         Request::Watch(_, _, after) if after == frame => Reply::Unchanged,
         Request::Watch(_, _, after) if after > frame => Reply::Error(Error::Stale),
         Request::Get(..) | Request::Watch(..) => Reply::Value { frame, state },
         _ => Reply::Error(Error::Invalid),
-    }
+    })
 }

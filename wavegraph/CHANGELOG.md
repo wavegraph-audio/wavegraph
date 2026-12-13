@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- Let remote v2 clients wait for an applied parameter change. MIDI and
+  other queries keep flowing on the same connection during a wait.
 - Serve remote v2 on existing control streams. Preserve scoped aliases,
   instance bindings, and named ports. Publish applied parameter state even
   when running without a graphical editor. Native edits target one instance

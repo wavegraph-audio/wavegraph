@@ -1115,6 +1115,10 @@ aliases such as `tb303_1` and `tb303_2` or `tb303` and `tb3032`. Use
 
 Use `inspect tb303.2` to see ports and controls, `set tb303.2 cutoff 315.125`
 to queue a native edit, and `watch tb303.2 cutoff` to follow applied state.
+After the initial read, the firmware can hold one watch request for up
+to 500 ms. It checks the base value, sounding value, and owner after
+audio submission. Notes, controllers, and transport keep working while
+the watch waits. Other remote queries share the single request slot.
 The 303, 808, 909, and organ publish their control definitions. Other
 parts still expose their signal connections and MIDI assignments.
 The 808, 909, and organ also respond to incoming CCs listed by `controls`.

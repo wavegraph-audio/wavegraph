@@ -80,6 +80,9 @@ impl Rpc {
     /// Serve one connected stream until EOF or engine shutdown.
     ///
     /// Each MIDI message (including graph discovery SysEx) has a one-byte length prefix.
+    /// Enable Tokio's time driver for parameter waits. One wait may be
+    /// outstanding per connection. MIDI and other queries continue on that
+    /// stream. Match replies by their request IDs.
     /// When enabled by [`Self::with_shutdown`], a shutdown request stops the whole session.
     /// Dropping this future ends this connection. The engine and other clients keep running.
     ///
@@ -158,18 +161,21 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
     let control = &rpc.control;
     let mut frame = [0; MAX_FRAME];
     let mut response = Vec::new();
+    let mut pending = None;
     #[cfg(feature = "media-player")]
     let mut cover = None;
     loop {
         let mut prefix = [0];
-        if stream.read(&mut prefix).await? == 0 {
+        if !read(&mut stream, &mut prefix, &mut pending, &mut response).await? {
             return Ok(());
         }
         let bytes = frame
             .get_mut(..usize::from(prefix[0]))
             .filter(|bytes| !bytes.is_empty())
             .ok_or_else(|| invalid("invalid MIDI frame length"))?;
-        stream.read_exact(bytes).await?;
+        if !read(&mut stream, bytes, &mut pending, &mut response).await? {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
         if let Some(command) = MidiCommand::decode(bytes) {
             tracing::info!(?command, "received MIDI command");
             control
@@ -185,9 +191,11 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
             let request = protocol::request_id(bytes).map_err(io::Error::other)?;
             response.clear();
             if v2::is_v2(bytes) {
-                discovery::response(control, bytes, request, &mut response)?;
-                stream.write_all(&response).await?;
-                stream.flush().await?;
+                discovery::response(control, bytes, request, &mut response, &mut pending)?;
+                if !response.is_empty() {
+                    stream.write_all(&response).await?;
+                    stream.flush().await?;
+                }
                 continue;
             }
             #[cfg(feature = "media-player")]
@@ -244,6 +252,38 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
             stream.flush().await?;
         }
     }
+}
+
+// Read exactly one prefix or payload, retaining partial input across a
+// simultaneous watch reply. A quiet client can still receive its timeout.
+async fn read<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    mut bytes: &mut [u8],
+    pending: &mut Option<discovery::Pending>,
+    response: &mut Vec<u8>,
+) -> io::Result<bool> {
+    while !bytes.is_empty() {
+        let n = if let Some(wait) = pending {
+            tokio::select! {
+                biased;
+                result = wait.reply(response) => {
+                    result?;
+                    *pending = None;
+                    stream.write_all(response).await?;
+                    stream.flush().await?;
+                    continue;
+                }
+                n = stream.read(bytes) => n?,
+            }
+        } else {
+            stream.read(bytes).await?
+        };
+        if n == 0 {
+            return Ok(false);
+        }
+        bytes = &mut bytes[n..];
+    }
+    Ok(true)
 }
 
 fn append(response: &mut Vec<u8>, request: u32, message: Message<'_>) -> io::Result<()> {

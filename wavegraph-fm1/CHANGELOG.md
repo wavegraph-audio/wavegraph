@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Let a remote watch wait up to 500 ms for an applied parameter change.
+  Continue processing ordinary MIDI while the request is pending.
 - Use the BSP for panel gestures, piano keys, dirty text cells, USB MIDI
   framing, stereo capture, and audio timing. Keep the 303's coarse and fine
   knob response and the selected ALGORITHM control independent.

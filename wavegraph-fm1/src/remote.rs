@@ -126,9 +126,9 @@ impl Responder {
         matches!(&self.reply, Some(Transfer::V2(service)) if service.reading())
     }
 
-    pub(super) fn poll_read(&mut self, snapshot: &mut Snapshot, session: u32, expired: bool) {
+    pub(super) fn poll_read(&mut self, snapshot: &mut Snapshot, session: u32, elapsed_ms: u32) {
         if let Some(Transfer::V2(service)) = &mut self.reply {
-            service.poll(snapshot, session, expired);
+            service.poll(snapshot, session, elapsed_ms);
         }
     }
 
@@ -143,6 +143,10 @@ impl Responder {
         self.receive_with_bank(packet, snapshot, session, |_| false, |_, _, _| 0);
     }
 
+    // Keep SysEx parsing out of the SOFT2 dispatcher. With the pi32v2
+    // Rust 1.100.0-1 backend, inlining this into the USB task can lose
+    // the queue pointer before the first dequeue, even at boot.
+    #[inline(never)]
     pub(super) fn receive_with_bank(
         &mut self,
         packet: [u8; 4],
@@ -531,7 +535,7 @@ mod tests {
                 Service::start(1, Request::Watch(target, 74, after), &current, 9, |_| {
                     panic!("watch cannot edit a parameter")
                 });
-            service.poll(&mut current, 9, false);
+            service.poll(&mut current, 9, 0);
             let mut probe = current.pending_probe().expect("requested watch");
             probe.state = Some(state);
             assert_eq!(service.prepare(&mut out), (0, false));
@@ -543,7 +547,7 @@ mod tests {
                 assert!(rack.replace(Channel::One, Part::Tr808));
                 current.publish(&rack, false, 512);
             }
-            service.poll(&mut current, 9, expired);
+            service.poll(&mut current, 9, if expired { 500 } else { 5 });
             assert!(current.probe.is_none());
             let (len, done) = service.prepare(&mut out);
             assert!(done);
@@ -551,6 +555,97 @@ mod tests {
                 v2::decode_reply(&out[..len], &mut scratch),
                 Ok((1, expected))
             );
+        }
+    }
+
+    #[test]
+    fn long_polls_rearm_until_a_change_deadline_or_replacement() {
+        use v2::{Error, Reply, Request, Target, Watch};
+        use wavegraph_core::parameter::{ParameterOwner, State};
+
+        let target = Target {
+            session: 9,
+            revision: 1,
+            node: 0,
+            generation: 0,
+        };
+        let state = State::program(315.125);
+        let clip = State {
+            owner: ParameterOwner::Clip,
+            ..state
+        };
+        let watch = Watch {
+            state,
+            wait_ms: 100,
+        };
+        for (samples, elapsed, last, replaced, expected) in [
+            (
+                2,
+                20,
+                Some(clip),
+                false,
+                Reply::Value {
+                    frame: 640,
+                    state: clip,
+                },
+            ),
+            (2, 100, Some(state), false, Reply::Unchanged),
+            (2, 100, None, false, Reply::Unchanged),
+            (2, 100, None, true, Reply::Error(Error::Stale)),
+            (0, 100, None, false, Reply::Error(Error::NotReady)),
+        ] {
+            let mut current = snapshot();
+            let mut responder = Responder::new();
+            send_v2(&mut responder, current, Request::Wait(target, 74, watch));
+            responder.poll_read(&mut current, 9, 0);
+            for (frame, ms) in [(384, 5), (512, 10)].into_iter().take(samples) {
+                let mut probe = current.pending_probe().expect("watching cutoff");
+                probe.state = Some(state);
+                current.accept(Some(probe), frame);
+                responder.poll_read(&mut current, 9, ms);
+                assert_eq!(
+                    responder.send_with(&mut [[0; 4]; 1], |events| events.len()),
+                    0
+                );
+                assert!(!responder.frame_open());
+                assert!(responder.reading());
+            }
+            let mut probe = current.pending_probe().expect("still watching");
+            if let Some(next) = last {
+                probe.state = Some(next);
+                current.accept(Some(probe), 640);
+            }
+            if replaced {
+                let mut rack = Navigation::INITIAL.rack;
+                assert!(rack.replace(Channel::One, Part::Tr808));
+                current.publish(&rack, false, 640);
+            }
+            responder.poll_read(&mut current, 9, elapsed);
+            assert!(current.probe.is_none());
+            let records = drain(&mut responder);
+            assert_eq!(records.len(), 1);
+            assert_eq!(
+                v2::decode_reply(&records[0], &mut [0; MAX_PAYLOAD]),
+                Ok((3, expected))
+            );
+        }
+    }
+
+    fn send_v2(target: &mut Responder, current: Snapshot, query: v2::Request) {
+        let mut frame = [0; MAX_FRAME];
+        let len = v2::encode_request(3, query, &mut frame).expect("request");
+        // EP1 receives at most sixteen four-byte USB MIDI events, each
+        // carrying three SysEx bytes. Include the terminating F7 in this bound.
+        assert!(len.div_ceil(3) <= 16);
+        for chunk in frame[..len].chunks(3) {
+            let mut packet = [0; 4];
+            packet[0] = if chunk.last() == Some(&0xf7) {
+                4 + u8::try_from(chunk.len()).expect("MIDI bytes")
+            } else {
+                4
+            };
+            packet[1..=chunk.len()].copy_from_slice(chunk);
+            target.receive(packet, current, 9);
         }
     }
 
@@ -880,7 +975,7 @@ mod tests {
             let timeout = Duration::from_secs(1);
             assert_eq!(
                 client.hello(timeout).expect("v2 hello"),
-                v2::READ | v2::WRITE | v2::WATCH
+                v2::READ | v2::WRITE | v2::WATCH | v2::WAIT
             );
             let graph = client.graph(timeout).expect("named graph");
             let first = graph.resolve("tb303.1").expect("first bass");
@@ -918,25 +1013,13 @@ mod tests {
             let mut current = applied;
             let tracks = crate::instrument::Track::rack(Navigation::INITIAL.rack.assignments);
             let mut target = Responder::new();
-            let query = v2::Request::Get(bass, 74);
-            let mut frame = [0; MAX_FRAME];
-            let len = v2::encode_request(3, query, &mut frame).expect("request");
-            for chunk in frame[..len].chunks(3) {
-                let mut packet = [0; 4];
-                packet[0] = if chunk.last() == Some(&0xf7) {
-                    4 + u8::try_from(chunk.len()).expect("MIDI bytes")
-                } else {
-                    4
-                };
-                packet[1..=chunk.len()].copy_from_slice(chunk);
-                target.receive(packet, current, 9);
-            }
+            send_v2(&mut target, current, v2::Request::Get(bass, 74));
             assert!(target.reading());
-            target.poll_read(&mut current, 9, false);
+            target.poll_read(&mut current, 9, 0);
             let mut probe = current.pending_probe().expect("requested read");
             probe.capture(&tracks, &instrument);
             current.accept(Some(probe), first_frame + 128);
-            target.poll_read(&mut current, 9, false);
+            target.poll_read(&mut current, 9, 5);
             let reply = drain(&mut target);
             let mut scratch = [0; MAX_PAYLOAD];
             let (3, v2::Reply::Value { frame, state }) =
