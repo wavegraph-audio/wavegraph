@@ -349,10 +349,7 @@ pub(super) async fn clipboard(
         )
         .expect("take");
     }
-    let source_hint = if matches!(
-        status.state,
-        State::Armed | State::Recording | State::Dubbing
-    ) {
+    let source_hint = if status.state.is_active() {
         if tape && status.mix {
             "MIX"
         } else {

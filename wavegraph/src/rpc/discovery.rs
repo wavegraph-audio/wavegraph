@@ -6,10 +6,8 @@ use wavegraph_instrument::{InstrumentDefinition, Message, Setting};
 use wavegraph_remote::{
     PortKind, discovery,
     protocol::{MAX_FRAME, MAX_PAYLOAD},
-    v2::{self, Error, READ, Reply, Request, Target, WATCH, WRITE},
+    v2::{self, ALL_OPERATIONS, Error, Reply, Request, Target},
 };
-
-const OPERATIONS: u8 = READ | WRITE | WATCH | v2::WAIT;
 
 pub(super) fn response(
     control: &Control,
@@ -136,10 +134,7 @@ impl Response<'_> {
     fn append(&mut self, message: Reply<'_>) -> Result<(), Error> {
         let mut frame = [0; MAX_FRAME];
         let n = v2::encode_reply(self.request, message, &mut frame).map_err(|_| Error::Invalid)?;
-        self.response
-            .push(u8::try_from(n).map_err(|_| Error::Invalid)?);
-        self.response.extend_from_slice(&frame[..n]);
-        Ok(())
+        super::append_frame(self.response, &frame[..n]).map_err(|_| Error::Invalid)
     }
 
     fn answer(
@@ -154,14 +149,14 @@ impl Response<'_> {
         }
         match query {
             Request::Hello => self.append(Reply::Hello {
-                operations: OPERATIONS,
+                operations: ALL_OPERATIONS,
             }),
             _ if !ready => Err(Error::NotReady),
             Request::Graph => self.graph(control.graph()),
             Request::Describe(target) | Request::Explain(target, ..) => {
                 let descriptors = resolve(control, target)?.descriptors;
                 for index in 0.. {
-                    let record = discovery::record(query, descriptors, OPERATIONS, index);
+                    let record = discovery::record(query, descriptors, ALL_OPERATIONS, index);
                     self.append(record)?;
                     if matches!(record, Reply::End | Reply::Error(_)) {
                         break;
@@ -169,16 +164,8 @@ impl Response<'_> {
                 }
                 Ok(())
             }
-            Request::Get(target, id)
-            | Request::Watch(target, id, _)
-            | Request::Wait(target, id, _) => {
-                let descriptors = resolve(control, target)?.descriptors;
-                let op = if matches!(query, Request::Get(..)) {
-                    READ
-                } else {
-                    WATCH
-                };
-                discovery::find(descriptors, id, op)?;
+            Request::Get(target, ..) | Request::Watch(target, ..) | Request::Wait(target, ..) => {
+                discovery::validate_parameter(query, resolve(control, target)?.descriptors)?;
                 if let Request::Wait(_, _, cursor) = query {
                     if pending.is_some() {
                         return Err(Error::Busy);
@@ -199,9 +186,9 @@ impl Response<'_> {
             }
             Request::Set(target, id, value) => {
                 let definition = resolve(control, target)?;
-                let descriptor = discovery::find(definition.descriptors, id, WRITE)?;
+                discovery::validate_parameter(query, definition.descriptors)?;
                 let setting = Setting { id, value };
-                if !descriptor.accepts(value) || !(definition.accepts)(setting) {
+                if !(definition.accepts)(setting) {
                     return Err(Error::Invalid);
                 }
                 control
@@ -280,7 +267,7 @@ mod tests {
         let server = tokio::spawn(async move { rpc.serve_unix_fd(stream.into()).await });
         tokio::task::spawn_blocking(move || {
             let mut client = Client::new(UnixTransport::from(peer));
-            assert_eq!(client.hello(TIMEOUT)?, OPERATIONS);
+            assert_eq!(client.hello(TIMEOUT)?, ALL_OPERATIONS);
             assert_eq!(
                 client
                     .graph(TIMEOUT)
@@ -363,7 +350,7 @@ mod tests {
                 Ok((
                     4,
                     Reply::Hello {
-                        operations: OPERATIONS
+                        operations: ALL_OPERATIONS
                     }
                 ))
             );

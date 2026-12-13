@@ -10,8 +10,7 @@ use crate::{
     bumper::Cue,
     envelope::{EnvelopeControls, EnvelopeTarget},
     fx::{BeatEffect, Device, FilterSettings, Fx, INSERT_SLOTS, Insert, InsertKind},
-    keys::HitLog,
-    keys::PolyKey,
+    keys::{HitLog, PolyKey, transpose},
     lfo::{ModulationRoute, ParameterOffset, Routes},
     mixer::Mixer,
     organ::Controls as OrganControls,
@@ -43,7 +42,7 @@ use wavegraph_hoover::{Hoover, Message as HooverMessage, Patch as HooverPatch};
 use wavegraph_monosynth::{
     FilterEnvelopeSource, Message as MonoMessage, Monosynth, Tuning, Waveform,
 };
-use wavegraph_organ::{Message as OrganMessage, Organ, POLYPHONY, Voicing};
+use wavegraph_organ::{Message as OrganMessage, Organ, POLYPHONY};
 use wavegraph_polysynth::{Chord, VoiceMode};
 use wavegraph_sample::I24;
 use wavegraph_sampler::{PitchedMessage as SampleMessage, PitchedSampler};
@@ -144,33 +143,20 @@ impl Part {
         }
     }
 
-    pub(super) fn note_on(
-        self,
-        Note {
+    pub(super) fn note_on(self, strike: Note, slide: bool) -> Message {
+        let Note {
             number: note,
             velocity,
-        }: Note,
-        slide: bool,
-    ) -> Message {
+        } = strike;
         match self {
-            Self::Sampler => Message::Sampler(SampleMessage::NoteOn(Note {
-                number: note,
-                velocity,
-            })),
+            Self::Sampler => Message::Sampler(SampleMessage::NoteOn(strike)),
             Self::Mono | Self::Polysynth => MonoMessage::NoteOn { note, velocity }.into(),
             Self::Organ => OrganMessage::NoteOn { note, velocity }.into(),
             Self::Wavetable => WaveMessage::NoteOn { note, velocity }.into(),
             Self::Fm => FmMessage::NoteOn { note, velocity }.into(),
             Self::Hoover => HooverMessage::NoteOn { note, velocity }.into(),
             Self::Supersaw => SawMessage::NoteOn { note, velocity }.into(),
-            Self::Bass => BassMessage::note_on(
-                Note {
-                    number: note,
-                    velocity,
-                },
-                slide,
-            )
-            .into(),
+            Self::Bass => BassMessage::note_on(strike, slide).into(),
             Self::Tr808 | Self::Tr909 => unreachable!("drum kits take triggers"),
         }
     }
@@ -324,10 +310,7 @@ impl Voice {
     }
 
     pub(super) fn sounding(self) -> Option<Note> {
-        self.gate.note.map(|mut note| {
-            note.number = note.number.saturating_add_signed(self.transpose).min(127);
-            note
-        })
+        self.gate.note.map(|note| transpose(note, self.transpose))
     }
 
     pub(super) fn note_name(self) -> [u8; 4] {
@@ -1322,11 +1305,7 @@ impl Track {
         if previous.is_none_or(|p| p.voice.waveform != shape) {
             push_control(
                 &mut events,
-                OrganMessage::Voicing(if shape == 0 {
-                    Voicing::House
-                } else {
-                    Voicing::Analog
-                }),
+                OrganMessage::Voicing(crate::organ::voicing(shape)),
             );
         }
         events
@@ -1385,12 +1364,7 @@ impl Track {
         let old_keys = previous.map_or([PolyKey::EMPTY; POLYPHONY], |p| p.poly_keys);
         let old_transpose = previous.map_or(0, Self::key_transpose);
         let now_transpose = self.key_transpose();
-        let sounding = |key: PolyKey, transpose: i8| {
-            key.note.map(|mut note| {
-                note.number = note.number.saturating_add_signed(transpose).min(127);
-                note
-            })
-        };
+        let sounding = |key: PolyKey, semitones| key.note.map(|note| transpose(note, semitones));
         let same = |left: PolyKey, right: PolyKey| {
             left.strike == right.strike
                 && sounding(left, old_transpose) == sounding(right, now_transpose)

@@ -55,6 +55,11 @@ impl Channel {
         ["CH 1", "CH 2", "CH 3", "CH 4"][self.index()]
     }
 
+    #[cfg(target_os = "none")]
+    pub(super) const fn short_label(self) -> &'static str {
+        ["CH1", "CH2", "CH3", "CH4"][self.index()]
+    }
+
     /// Each channel produces a mono source followed by its instrument-specific auxiliary signal.
     pub(super) const fn source_bus(self) -> usize {
         self.index() << 1

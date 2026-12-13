@@ -180,14 +180,11 @@ impl<'a> Hoover<'a> {
     }
     fn revoice(&mut self) {
         for (i, voice) in self.voices.slots_mut().iter_mut().enumerate() {
-            if let Some(note) = self.keyboard.voice(i) {
-                let step = self.keyboard.step(i, self.tuning.phase_step(note.number));
-                if step != 0 {
-                    *voice = Voice::strike(note, step, &self.timing, self.keyboard.mode);
-                    continue;
-                }
+            if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning) {
+                *voice = Voice::strike(note, step, &self.timing, self.keyboard.mode);
+            } else {
+                voice.env.release(&self.timing);
             }
-            voice.env.release(&self.timing);
         }
     }
 

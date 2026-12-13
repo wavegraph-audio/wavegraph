@@ -32,6 +32,32 @@ pub fn find(
     Ok(d)
 }
 
+/// Check a parameter request against the descriptors of its resolved target.
+/// A long poll needs the same parameter access as a single watch. Hosts still
+/// enforce instrument-specific edit constraints before queueing a write.
+///
+/// # Errors
+/// Returns [`Error::Unsupported`] for a disallowed operation and
+/// [`Error::Invalid`] for other requests, unknown IDs, or invalid values.
+pub fn validate_parameter(
+    request: Request,
+    descriptors: &'static [Descriptor],
+) -> Result<(), Error> {
+    let (id, operation) = match request {
+        Request::Get(_, id) => (id, READ),
+        Request::Watch(_, id, _) | Request::Wait(_, id, _) => (id, WATCH),
+        Request::Set(_, id, _) => (id, WRITE),
+        _ => return Err(Error::Invalid),
+    };
+    let descriptor = find(descriptors, id, operation)?;
+    if let Request::Set(_, _, value) = request
+        && !descriptor.accepts(value)
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
+
 /// Return the zero-based record of a description or MIDI explanation.
 /// Stop at the first End or Error.
 #[must_use]
@@ -39,21 +65,17 @@ pub fn record(
     request: Request,
     descriptors: &'static [Descriptor],
     operations: u8,
-    mut index: usize,
+    index: usize,
 ) -> Reply<'static> {
-    if index == 0 {
-        let count = match request {
-            Request::Describe(_) => descriptors.len(),
-            Request::Explain(_, cc @ 0..=127, 0..=127) => {
-                descriptors.iter().filter(|d| d.ccs.contains(&cc)).count()
-            }
-            _ => return Reply::Error(Error::Invalid),
-        };
-        return u16::try_from(count).map_or(Reply::Error(Error::Invalid), Reply::Count);
-    }
-    index = index.saturating_sub(1);
+    // Record zero reports the count. Use the same iterator for counting and
+    // selecting MIDI mappings, including controllers shared by several knobs.
+    let count = |n: usize| u16::try_from(n).map_or(Reply::Error(Error::Invalid), Reply::Count);
+    let item = index.checked_sub(1);
     match request {
         Request::Describe(_) => {
+            let Some(mut index) = item else {
+                return count(descriptors.len());
+            };
             for d in descriptors {
                 if index == 0 {
                     let Ok(choices) = u8::try_from(d.choices.len()) else {
@@ -80,11 +102,15 @@ pub fn record(
             }
             Reply::End
         }
-        Request::Explain(_, cc @ 0..=127, value @ 0..=127) => descriptors
-            .iter()
-            .filter(|d| d.ccs.contains(&cc))
-            .nth(index)
-            .map_or(Reply::End, |d| Reply::Mapped(d.id, (d.from_midi)(value))),
+        Request::Explain(_, cc @ 0..=127, value @ 0..=127) => {
+            let mut mapped = descriptors.iter().filter(|d| d.ccs.contains(&cc));
+            let Some(index) = item else {
+                return count(mapped.count());
+            };
+            mapped
+                .nth(index)
+                .map_or(Reply::End, |d| Reply::Mapped(d.id, (d.from_midi)(value)))
+        }
         _ => Reply::Error(Error::Invalid),
     }
 }
@@ -105,16 +131,13 @@ pub fn observe(
     state: State,
     expired: bool,
 ) -> Option<Reply<'static>> {
-    if let Request::Wait(_, _, watch) = request {
-        if watch.state == state {
+    Some(match request {
+        Request::Wait(_, _, watch) if watch.state == state => {
             return expired.then_some(Reply::Unchanged);
         }
-        return Some(Reply::Value { frame, state });
-    }
-    Some(match request {
         Request::Watch(_, _, after) if after == frame => Reply::Unchanged,
         Request::Watch(_, _, after) if after > frame => Reply::Error(Error::Stale),
-        Request::Get(..) | Request::Watch(..) => Reply::Value { frame, state },
+        Request::Get(..) | Request::Watch(..) | Request::Wait(..) => Reply::Value { frame, state },
         _ => Reply::Error(Error::Invalid),
     })
 }

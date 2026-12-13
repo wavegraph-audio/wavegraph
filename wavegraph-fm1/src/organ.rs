@@ -4,7 +4,15 @@ use crate::{
     envelope::EnvelopeControls,
     instrument::{EventBatch, push_control},
 };
-use wavegraph_organ::{Message, Organ, Params};
+use wavegraph_organ::{Message, Organ, Params, Voicing};
+
+pub(super) const fn voicing(waveform: u8) -> Voicing {
+    if waveform == 0 {
+        Voicing::House
+    } else {
+        Voicing::Analog
+    }
+}
 
 pub(super) const fn instrument(numerator: u32, denominator: u32) -> Organ {
     Organ::new(numerator, denominator)
@@ -43,11 +51,7 @@ impl Controls {
             percussion: self.percussion,
             decay_ms: self.decay_ms,
             release_ms: u16::try_from(self.envelope.adsr().release_us / 1_000).ok()?,
-            voicing: if waveform == 0 {
-                wavegraph_organ::Voicing::House
-            } else {
-                wavegraph_organ::Voicing::Analog
-            },
+            voicing: voicing(waveform),
         }
         .native_value(id)
     }
@@ -62,9 +66,7 @@ impl Controls {
                 adsr.release_us = u32::from(value) * 1_000;
                 self.envelope = EnvelopeControls::new(adsr);
             }
-            Message::Voicing(value) => {
-                *waveform = u8::from(value == wavegraph_organ::Voicing::Analog)
-            }
+            Message::Voicing(value) => *waveform = u8::from(value == Voicing::Analog),
             _ => (),
         }
     }

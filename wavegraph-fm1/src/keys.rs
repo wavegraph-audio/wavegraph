@@ -12,6 +12,14 @@ use wavegraph_arp::Chord;
 use wavegraph_dsp::bytecode::Error;
 use wavegraph_organ::POLYPHONY;
 
+/// Keep the strike velocity when a transposition lands outside the MIDI range.
+pub(super) fn transpose(note: Note, semitones: i8) -> Note {
+    Note {
+        number: note.number.saturating_add_signed(semitones).min(127),
+        ..note
+    }
+}
+
 /// Raw indices for the sequencer, mixer and beat FX key maps.
 const fn indices<const N: usize>(keys: [PianoKey; N]) -> [u8; N] {
     let mut out = [0; N];
@@ -183,26 +191,23 @@ impl<const KEYS: usize> Piano<KEYS> {
     }
 
     pub(super) fn mapped_note(&self, part: Part, key: Note) -> Option<Note> {
-        let number = if part.is_kit() {
+        if part.is_kit() {
             let pad = PianoKey::WHITE[..6]
                 .iter()
                 .position(|p| p.midi_note() == key.number)?;
             let drum = part.pads().get(pad)?;
-            part.pad_note(*drum)
+            Some(Note {
+                number: part.pad_note(*drum),
+                ..key
+            })
         } else {
             let octave = if part == Part::Bass {
                 self.octave.saturating_sub(1)
             } else {
                 self.octave
             };
-            key.number
-                .saturating_add_signed(octave.saturating_mul(12))
-                .min(127)
-        };
-        Some(Note {
-            number,
-            velocity: key.velocity,
-        })
+            Some(transpose(key, octave.saturating_mul(12)))
+        }
     }
 
     pub(super) fn press(

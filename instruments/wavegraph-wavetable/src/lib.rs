@@ -186,14 +186,11 @@ impl<'a> Wavetable<'a> {
     fn revoice(&mut self) {
         let position_timing = (self.scan.mode == Mode::Envelope).then_some(&self.position_timing);
         for (i, voice) in self.voices.slots_mut().iter_mut().enumerate() {
-            if let Some(note) = self.keyboard.voice(i) {
-                let step = self.keyboard.step(i, self.tuning.phase_step(note.number));
-                if step != 0 {
-                    voice.strike(note, step, &self.timing, position_timing);
-                    continue;
-                }
+            if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning) {
+                voice.strike(note, step, &self.timing, position_timing);
+            } else {
+                voice.release(&self.timing, &self.position_timing);
             }
-            voice.release(&self.timing, &self.position_timing);
         }
     }
 

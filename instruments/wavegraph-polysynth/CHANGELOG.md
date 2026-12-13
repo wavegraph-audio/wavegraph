@@ -9,8 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Export the four-voice `Keyboard`, `Chord` and `VoiceMode` types previously
+- Export the four-voice `Keyboard`, `Chord`, and `VoiceMode` types previously
   provided by `wavegraph-core`.
+- Use `Keyboard::tuned_voice` to resolve a slot's note and phase increment
+  with chord intervals, unison detuning, and Nyquist checks.
 
 ## 0.1.0 (2026-12-03)
 Initial release

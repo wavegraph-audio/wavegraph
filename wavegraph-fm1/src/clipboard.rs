@@ -140,6 +140,17 @@ pub(super) enum State {
     SelfInput,
 }
 
+impl State {
+    /// REC owns the next press while waiting for a start or writing a pass.
+    pub(super) const fn is_active(self) -> bool {
+        matches!(self, Self::Armed | Self::Recording | Self::Dubbing)
+    }
+}
+
+fn uses_clipboard(track: &Track) -> bool {
+    track.assignment.part == Part::Sampler && track.voice.waveform == CLIPBOARD_SLOT
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Take {
     serial: u32,
@@ -319,7 +330,7 @@ impl Recorder {
             self.status.state = State::Interrupted;
             return;
         }
-        if track.assignment.part == Part::Sampler && track.voice.waveform == CLIPBOARD_SLOT {
+        if uses_clipboard(track) {
             self.status.state = State::SelfInput;
             return;
         }

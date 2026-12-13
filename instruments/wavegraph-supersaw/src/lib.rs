@@ -441,14 +441,14 @@ impl<'a> Supersaw<'a> {
     fn revoice(&mut self) {
         self.order = [0, 1, 2, 3];
         for (i, voice) in self.voices.iter_mut().enumerate() {
-            if let Some(note) = self.keyboard.voice(i) {
-                let step = self.keyboard.step(i, self.tuning.phase_step(note.number));
-                if step > 1 {
-                    voice.strike(note, step, &self.params);
-                    continue;
-                }
+            // The internal oscillator halves the output step for 2x oversampling.
+            if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning)
+                && step > 1
+            {
+                voice.strike(note, step, &self.params);
+            } else {
+                voice.release(&self.params);
             }
-            voice.release(&self.params);
         }
     }
 

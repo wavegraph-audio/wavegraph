@@ -1,6 +1,6 @@
 //! Held-key priority and voicing for four-voice instruments.
 
-use wavegraph_core::midi::Note;
+use wavegraph_core::{Tuning, midi::Note};
 
 const CHORD_COUNT: u8 = 16;
 const CHORDS: [(&str, &[u8]); CHORD_COUNT as usize] = [
@@ -85,7 +85,8 @@ impl Keyboard {
         self.held[0] = Some(note);
     }
 
-    /// Forget a root. Returns true if removing it changes the active chord or unison root.
+    /// Forget a root. Returns true if it was the newest held key.
+    /// In chord and unison modes this means the voices need to be rebuilt.
     pub fn release(&mut self, note: u8) -> bool {
         let Some(index) = self
             .held
@@ -119,6 +120,17 @@ impl Keyboard {
         }
     }
 
+    /// Resolve a slot to its sounding note and phase advance in units of
+    /// `2^-32` turns per output frame, including any unison detuning.
+    /// Returns `None` for an empty slot, a pitch outside the MIDI range,
+    /// or a base or detuned pitch at or above Nyquist.
+    #[must_use]
+    pub fn tuned_voice(&self, slot: usize, tuning: &Tuning) -> Option<(Note, u32)> {
+        let note = self.voice(slot)?;
+        let step = self.step(slot, tuning.phase_step(note.number));
+        (step != 0).then_some((note, step))
+    }
+
     /// Detune the four unison slots approximately −7, −2, +2 and +7 cents.
     /// Return zero for increments reaching Nyquist.
     #[must_use]
@@ -133,5 +145,69 @@ impl Keyboard {
             _ => base.saturating_add(base >> 8),
         };
         if step < (1 << 31) { step } else { 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Chord, Keyboard, Note, Tuning, VoiceMode};
+
+    #[test]
+    fn tuned_slots_follow_held_notes_and_chord_intervals() {
+        let tuning = Tuning::new(44_100, 1).expect("valid clock");
+        let mut keys = Keyboard::EMPTY;
+        let root = Note {
+            number: 60,
+            velocity: 93,
+        };
+        keys.press(root);
+        let latest = Note {
+            number: 72,
+            velocity: 54,
+        };
+        keys.press(latest);
+        assert_eq!(
+            keys.tuned_voice(1, &tuning),
+            Some((root, tuning.phase_step(60)))
+        );
+
+        keys.mode = VoiceMode::Chord(Chord::MAJOR);
+        let third = Note {
+            number: 76,
+            ..latest
+        };
+        assert_eq!(
+            keys.tuned_voice(1, &tuning),
+            Some((third, tuning.phase_step(76)))
+        );
+        assert_eq!(keys.tuned_voice(3, &tuning), None);
+        keys.press(Note {
+            number: 124,
+            ..root
+        });
+        assert_eq!(keys.tuned_voice(1, &tuning), None);
+    }
+
+    #[test]
+    fn tuning_checks_nyquist_before_and_after_unison_detuning() {
+        let mut keys = Keyboard::EMPTY;
+        let note = Note {
+            number: 69,
+            velocity: 100,
+        };
+        keys.press(note);
+        keys.mode = VoiceMode::Unison;
+        // At 879 Hz even the base pitch of A4 exceeds Nyquist.
+        // At 882 Hz only the sharpest unison slot crosses it.
+        let low = Tuning::new(879, 1).expect("valid clock");
+        let high = Tuning::new(882, 1).expect("valid clock");
+        assert_eq!(keys.tuned_voice(0, &low), None);
+        for i in 0..3 {
+            assert_eq!(
+                keys.tuned_voice(i, &high),
+                Some((note, keys.step(i, high.phase_step(note.number))))
+            );
+        }
+        assert_eq!(keys.tuned_voice(3, &high), None);
     }
 }

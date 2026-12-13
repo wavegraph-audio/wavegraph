@@ -26,24 +26,46 @@ impl<T: Transport> Session<T> {
         )
     }
 
-    pub(super) fn controls(&mut self, target: &str, output: &mut impl Write) -> io::Result<()> {
+    // Resolve once per command. Retrying the description must keep the
+    // captured assignment, even if the host reuses the slot in the meantime.
+    fn resolve_controls(&mut self, name: &str) -> io::Result<(Target, Vec<Parameter>)> {
         let graph = self.graph()?;
-        self.describe(&graph, resolve(&graph, target)?, output)
+        self.parameters(&graph, resolve(&graph, name)?)
     }
 
-    pub(super) fn describe(
+    pub(super) fn parameters(
         &mut self,
         graph: &Graph,
         node: &Node,
+    ) -> io::Result<(Target, Vec<Parameter>)> {
+        if node.definition.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "{} has no advertised control definition",
+                    label(&node.alias)
+                ),
+            ));
+        }
+        let target = graph.target(node)?;
+        let parameters = self.read(|client, timeout| client.describe(target, timeout))?;
+        Ok((target, parameters))
+    }
+
+    pub(super) fn controls(&mut self, target: &str, output: &mut impl Write) -> io::Result<()> {
+        let (_, parameters) = self.resolve_controls(target)?;
+        Self::print_controls(&parameters, output)
+    }
+
+    pub(super) fn print_controls(
+        parameters: &[Parameter],
         output: &mut impl Write,
     ) -> io::Result<()> {
-        let target = binding(graph, node)?;
-        let parameters = self.read(|client, timeout| client.describe(target, timeout))?;
         writeln!(
             output,
             "  KEY             DOMAIN           UNIT      MIDI      OPERATIONS    LABEL"
         )?;
-        for p in &parameters {
+        for p in parameters {
             let controllers = p
                 .ccs
                 .iter()
@@ -70,9 +92,7 @@ impl<T: Transport> Session<T> {
         cc: Controller,
         output: &mut impl Write,
     ) -> io::Result<()> {
-        let graph = self.graph()?;
-        let target = binding(&graph, resolve(&graph, target)?)?;
-        let parameters = self.read(|client, timeout| client.describe(target, timeout))?;
+        let (target, parameters) = self.resolve_controls(target)?;
         let mapping =
             self.read(|client, timeout| client.explain(target, cc.controller, cc.value, timeout))?;
         writeln!(output, "CC{}  {}", cc.controller, cc.value)?;
@@ -93,10 +113,8 @@ impl<T: Transport> Session<T> {
         address: &commands::Parameter,
         flags: u8,
     ) -> io::Result<(Target, Parameter)> {
-        let graph = self.graph()?;
-        let target = binding(&graph, resolve(&graph, &address.target)?)?;
-        let p = self
-            .read(|client, timeout| client.describe(target, timeout))?
+        let (target, parameters) = self.resolve_controls(&address.target)?;
+        let p = parameters
             .into_iter()
             .find(|p| p.key == address.key)
             .ok_or_else(|| {
@@ -247,19 +265,6 @@ impl<T: Transport> Session<T> {
         }
         Ok(())
     }
-}
-
-fn binding(graph: &Graph, node: &Node) -> io::Result<Target> {
-    if node.definition.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "{} has no advertised control definition",
-                label(&node.alias)
-            ),
-        ));
-    }
-    graph.target(node)
 }
 
 fn operations(flags: u8) -> String {

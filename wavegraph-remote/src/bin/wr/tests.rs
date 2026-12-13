@@ -534,11 +534,20 @@ fn discovers_an_unknown_voice_and_previews_linked_cc_without_playing() -> io::Re
     assert_eq!(session.channel.number(), 4);
     let transport = session.client.into_transport();
     assert!(transport.sent.iter().all(|frame| v2::is_v2(frame)));
-    assert!(
-        !transport
-            .requests
-            .iter()
-            .any(|r| matches!(r, Request::Set(..)))
+    // Each graph command captures one snapshot. Controls and explain
+    // reuse the definition loaded by inspect for this revision.
+    assert_eq!(
+        transport.requests,
+        [
+            Request::Hello,
+            Request::Graph,
+            Request::Graph,
+            Request::Describe(TARGET),
+            Request::Graph,
+            Request::Graph,
+            Request::Explain(TARGET, 75, 64),
+            Request::Graph,
+        ]
     );
     Ok(())
 }

@@ -35,6 +35,10 @@ pub const WRITE: u8 = 2;
 pub const WATCH: u8 = 4;
 /// The host also accepts bounded long polls on parameters marked [`WATCH`].
 pub const WAIT: u8 = 8;
+const PARAMETER_OPERATIONS: u8 = READ | WRITE | WATCH;
+/// The full v2 Hello mask. Individual parameters advertise only read, write,
+/// and watch. The host negotiates long polling once for the whole connection.
+pub const ALL_OPERATIONS: u8 = PARAMETER_OPERATIONS | WAIT;
 /// Maximum time a host can hold a single [`Request::Wait`], in milliseconds.
 pub const MAX_WAIT_MS: u16 = 500;
 
@@ -398,10 +402,9 @@ pub(crate) fn valid_path(text: &str) -> bool {
 
 fn validate_reply(msg: Reply<'_>) -> Result<(), ProtocolError> {
     let visible = |s: &str| !s.is_empty() && !s.chars().any(char::is_control);
-    let flags = |ops: u8| ops & !(READ | WRITE | WATCH) == 0;
     let valid = match msg {
         Reply::Hello { operations } => {
-            flags(operations & !WAIT) && (operations & WAIT == 0 || operations & WATCH != 0)
+            operations & !ALL_OPERATIONS == 0 && (operations & WAIT == 0 || operations & WATCH != 0)
         }
         Reply::Begin {
             nodes,
@@ -446,7 +449,7 @@ fn validate_reply(msg: Reply<'_>) -> Result<(), ProtocolError> {
                 && min <= max
                 && (choices == 0
                     || (integer && min == 0. && max == f32::from(choices.saturating_sub(1))))
-                && flags(operations)
+                && operations & !PARAMETER_OPERATIONS == 0
                 && ccs
                     .iter()
                     .enumerate()
