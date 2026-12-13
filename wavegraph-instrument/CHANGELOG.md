@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-12)
 
 - Add the required `InstrumentDefinition::descriptors` field for discovery.
   Read the applied base, effective value, and owner through `Snapshot::state`.

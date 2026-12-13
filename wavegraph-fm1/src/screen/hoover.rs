@@ -10,7 +10,7 @@ impl Screen {
         lcd: &mut PanelDisplay<'_>,
         labels: &Labels,
     ) -> Result<(), Error> {
-        let p = labels.hoover;
+        let mut p = labels.hoover;
         let target = labels.hoover_page;
         let page = Page::HooverEnvelope(labels.channel, p, target);
         let previous = self.page.replace(page);
@@ -43,35 +43,19 @@ impl Screen {
             .await?;
         self.text.text(0, 0, b"HOOVER  DCO VCF VCA", LCD);
         self.text.text(0, 1, b"SEL TIME LVL DCO MOD", STRIPE);
-        let columns = match target {
-            HooverPage::Times => 4..8,
-            HooverPage::Levels => 9..12,
-            HooverPage::Dco => 13..16,
-            HooverPage::Tone => 17..20,
+        let (columns, names) = match target {
+            HooverPage::Times => (4..8, ["1 T1", "2 T2", "3 T3", "4 T4"]),
+            HooverPage::Levels => (9..12, ["1 L1", "2 L2", "3 L3", "4 RESO"]),
+            HooverPage::Dco => (13..16, ["1 PULSE", "2 SAW", "3 SUB", "4 SUB LVL"]),
+            HooverPage::Tone => (17..20, ["1 HPF", "2 VCF ENV", "3 PWM RATE", "4 NOISE"]),
         };
         self.text.highlight(1, columns, style::HOOVER.selected);
         use controls::{Actuator, Control};
-        let (names, values, maxima) = match target {
-            HooverPage::Times => (["1 T1", "2 T2", "3 T3", "4 T4"], p.times, [127; 4]),
-            HooverPage::Levels => (
-                ["1 L1", "2 L2", "3 L3", "4 RESO"],
-                [p.levels[0], p.levels[1], p.levels[2], p.resonance],
-                [127; 4],
-            ),
-            HooverPage::Tone => (
-                ["1 HPF", "2 VCF ENV", "3 PWM RATE", "4 NOISE"],
-                [p.hpf, p.filter_env, p.pwm_rate, p.noise],
-                [3, 127, 127, 3],
-            ),
-            HooverPage::Dco => (
-                ["1 PULSE", "2 SAW", "3 SUB", "4 SUB LVL"],
-                [p.pulse_wave, p.saw_wave, p.sub_wave, p.sub_level],
-                [3, 5, 5, 3],
-            ),
-        };
+        let knobs = target.knobs(&mut p).map(|(value, max)| (*value, max));
         let controls: [_; 4] = core::array::from_fn(|i| {
-            let c = Control::raw(names[i], values[i], maxima[i]);
-            if maxima[i] <= 5 {
+            let (value, max) = knobs[i];
+            let c = Control::raw(names[i], value, max);
+            if max <= 5 {
                 c.with(Actuator::Switch)
             } else {
                 c

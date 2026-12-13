@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-12)
 
 - Move saved-pattern addresses and songs to `bank` and add the packed and sparse
   bar codec used by both hosts. The `factory` module exposes the complete image
@@ -10,8 +10,5 @@
   complete playback catalog and synchronization metadata.
 - Expand all ten banks to sixteen slots. Slots 9–16 pair unused AfterBirth
   parts with original WaveGraph arrangements.
-
-## 0.1.0
-
-- Extract the ten factory MIDI banks, WGS1 compiler and zero-copy clip reader
+- Extract the ten factory MIDI banks, WGS1 compiler, and zero-copy clip reader
   used by WaveGraph FM-1 and WG-338.

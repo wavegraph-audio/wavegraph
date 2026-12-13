@@ -7,7 +7,10 @@ use super::{
     edit::{Address, Edits},
     pattern::{Clip, STEPS},
 };
-use crate::{instrument::Part, panel::Channel};
+use crate::{
+    instrument::Part,
+    panel::{Channel, turn_index},
+};
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use wavegraph_909::Voice;
 
@@ -62,13 +65,6 @@ pub(crate) struct Options {
     pub(crate) density: u8,
 }
 
-fn turn(index: u8, delta: i8, count: usize) -> u8 {
-    u8::try_from(
-        (i16::from(index) + i16::from(delta)).rem_euclid(i16::try_from(count).expect("short list")),
-    )
-    .expect("wrapped index")
-}
-
 impl Options {
     pub(crate) const INITIAL: Self = Self {
         mode: Mode::Scale,
@@ -107,14 +103,14 @@ impl Options {
             Mode::MELODIC
         };
         let index = modes.iter().position(|&m| m == self.mode).unwrap_or(0);
-        self.mode = modes[usize::from(turn(
+        self.mode = modes[usize::from(turn_index(
             u8::try_from(index).expect("five modes"),
             mode,
             modes.len(),
         ))];
         if self.pitched(part) {
-            self.root = turn(self.root, root, ROOTS.len());
-            self.scale = turn(self.scale, scale, SCALES.len());
+            self.root = turn_index(self.root, root, ROOTS.len());
+            self.scale = turn_index(self.scale, scale, SCALES.len());
         }
         if self.mode != Mode::Rhythm {
             self.density = fm1_controls::turn_bounded(self.density, density, 5, 0..=100);

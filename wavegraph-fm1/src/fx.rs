@@ -1,6 +1,7 @@
 //! Global rack and channel insert controls.
 
 use crate::instrument::{Message, Part, push_control};
+use crate::panel::turn_index;
 use heapless::Vec;
 use wavegraph_dsp::Event;
 use wavegraph_fx::{
@@ -141,17 +142,12 @@ impl Device {
     pub(super) const ALL: [Self; 4] = [Self::Reverb, Self::Delay, Self::Eq, Self::Dynamics];
 
     // The first clockwise detent selects the top row; anticlockwise starts at the bottom.
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "Four rows plus an i8 fit i16"
-    )]
     pub(super) fn select(current: Option<Self>, delta: i8) -> Option<Self> {
         if delta == 0 {
             return current;
         }
         let start = current.map_or(if delta > 0 { -1 } else { 0 }, |row| i16::from(row as u8));
-        let i = (start + i16::from(delta)).rem_euclid(4);
-        Some(Self::ALL[usize::try_from(i).expect("four devices")])
+        Some(Self::ALL[usize::from(turn_index(start, delta, Self::ALL.len()))])
     }
 }
 
@@ -178,14 +174,8 @@ impl KeySource {
         Self::Kit808,
     ];
 
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "An i8 delta and inlet index fit i16."
-    )]
     fn turn(&mut self, detents: i8) {
-        let index = (i16::from(*self as u8) + i16::from(detents))
-            .rem_euclid(i16::try_from(Self::ALL.len()).expect("small catalog"));
-        *self = Self::ALL[usize::try_from(index).expect("wrapped key source index")];
+        *self = Self::ALL[usize::from(turn_index(*self as u8, detents, Self::ALL.len()))];
     }
 
     #[cfg(target_os = "none")]
@@ -268,10 +258,7 @@ impl InsertKind {
     }
 
     pub(super) fn turn(self, detents: i8) -> Self {
-        let i = i16::from(self as u8)
-            .saturating_add(i16::from(detents))
-            .rem_euclid(i16::try_from(Self::ALL.len()).expect("small effect catalog"));
-        Self::ALL[usize::try_from(i).expect("wrapped effect index")]
+        Self::ALL[usize::from(turn_index(self as u8, detents, Self::ALL.len()))]
     }
 
     #[cfg(target_os = "none")]

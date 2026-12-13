@@ -26,7 +26,7 @@ Add the synth and the `wavegraph-core` types used to send events and render
 the audio block.
 
 ```sh
-cargo add wavegraph-polysynth@0.1 wavegraph-core@0.1
+cargo add wavegraph-polysynth@0.2 wavegraph-core@0.2
 ```
 
 ```rust

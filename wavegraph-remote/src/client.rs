@@ -4,7 +4,7 @@ mod media;
 use crate::{
     Channel, Graph, MidiCommand, Node, PortKind,
     graph::invalid,
-    protocol::{self, ErrorCode, Message, SnapshotMeta},
+    protocol::{self, ErrorCode, Message},
 };
 use alloc::vec::Vec;
 use core::{hash::BuildHasher as _, time::Duration};
@@ -56,6 +56,12 @@ impl<T: Transport> Client<T> {
         self.transport
     }
 
+    // Every exchange, including a fallback, needs its own correlation ID.
+    fn next_request(&mut self) -> u32 {
+        self.request = self.request.wrapping_add(1);
+        self.request
+    }
+
     /// Send an ordinary MIDI command, validating data bytes before transmission.
     ///
     /// This confirms transport submission only. It does not wait for audio
@@ -76,8 +82,8 @@ impl<T: Transport> Client<T> {
     /// # Errors
     /// Reports transport submission failures.
     pub fn request_shutdown(&mut self) -> io::Result<()> {
-        self.request = self.request.wrapping_add(1);
-        self.transport.send(&protocol::shutdown(self.request))
+        let request = self.next_request();
+        self.transport.send(&protocol::shutdown(request))
     }
 
     /// Query a v1 graph from older releases. Instance bindings and port names are unavailable.
@@ -91,8 +97,7 @@ impl<T: Transport> Client<T> {
     /// without this protocol), a target rejection, or invalid-data/transport errors.
     pub fn graph_v1(&mut self, timeout: Duration) -> io::Result<Graph> {
         let deadline = deadline(timeout)?;
-        self.request = self.request.wrapping_add(1);
-        let request = self.request;
+        let request = self.next_request();
         self.transport.send(&protocol::query_instances(request))?;
         match self.read_graph(deadline) {
             Err(error) if error.kind() == io::ErrorKind::Unsupported => (),
@@ -100,8 +105,7 @@ impl<T: Transport> Client<T> {
         }
         // Older endpoints reject the extension explicitly. Correlate the retry
         // separately and keep the deadline shared by both exchanges.
-        self.request = self.request.wrapping_add(1);
-        let request = self.request;
+        let request = self.next_request();
         let mut frame = [0; protocol::MAX_FRAME];
         let length =
             protocol::encode(request, Message::Query, &mut frame).map_err(invalid_protocol)?;
@@ -124,23 +128,20 @@ impl<T: Transport> Client<T> {
                     {
                         return Err(invalid("invalid or duplicate graph snapshot header"));
                     }
-                    snapshot = Some(Snapshot {
-                        meta,
-                        graph: Graph {
-                            session: meta.session,
-                            revision: meta.revision,
-                            first_frame: meta.first_frame,
-                            nodes: Vec::with_capacity(usize::from(meta.nodes)),
-                            program: Vec::with_capacity(usize::from(meta.code_len)),
-                            outputs: outputs.to_vec(),
-                        },
-                    });
+                    snapshot = Some(Snapshot::new(
+                        meta.session,
+                        meta.revision,
+                        meta.first_frame,
+                        usize::from(meta.nodes),
+                        meta.code_len,
+                        outputs,
+                    ));
                 }
                 Message::Node(node) => {
                     let snapshot = snapshot
                         .as_mut()
                         .ok_or_else(|| invalid("node arrived before snapshot header"))?;
-                    if snapshot.graph.nodes.len() >= usize::from(snapshot.meta.nodes)
+                    if snapshot.graph.nodes.len() >= snapshot.node_count
                         || !snapshot.graph.program.is_empty()
                         || snapshot
                             .graph
@@ -183,11 +184,7 @@ impl<T: Transport> Client<T> {
                     let snapshot = snapshot
                         .as_mut()
                         .ok_or_else(|| invalid("bytecode arrived before snapshot header"))?;
-                    if snapshot.graph.nodes.len() != usize::from(snapshot.meta.nodes)
-                        || usize::from(offset) != snapshot.graph.program.len()
-                        || snapshot.graph.program.len().saturating_add(bytes.len())
-                            > usize::from(snapshot.meta.code_len)
-                    {
+                    if !snapshot.accepts_code(offset, bytes) {
                         return Err(invalid(
                             "missing, reordered, or oversized graph bytecode chunk",
                         ));
@@ -195,15 +192,9 @@ impl<T: Transport> Client<T> {
                     snapshot.graph.program.extend_from_slice(bytes);
                 }
                 Message::End => {
-                    let snapshot =
-                        snapshot.ok_or_else(|| invalid("snapshot ended before its header"))?;
-                    if snapshot.graph.nodes.len() != usize::from(snapshot.meta.nodes)
-                        || snapshot.graph.program.len() != usize::from(snapshot.meta.code_len)
-                    {
-                        return Err(invalid("incomplete graph snapshot"));
-                    }
-                    snapshot.graph.connections()?;
-                    return Ok(snapshot.graph);
+                    return snapshot
+                        .ok_or_else(|| invalid("snapshot ended before its header"))?
+                        .finish();
                 }
                 Message::Error(code) => {
                     return Err(match code {
@@ -229,9 +220,52 @@ impl<T: Transport> Client<T> {
     }
 }
 
+// Both wire formats send all nodes before contiguous bytecode chunks.
+// The v2 count can represent all 256 node IDs, unlike the v1 header.
 struct Snapshot {
-    meta: SnapshotMeta,
+    node_count: usize,
+    code_len: usize,
     graph: Graph,
+}
+
+impl Snapshot {
+    fn new(
+        session: u32,
+        revision: u32,
+        first_frame: u64,
+        node_count: usize,
+        code_len: u16,
+        outputs: &[u8],
+    ) -> Self {
+        let code_len = usize::from(code_len);
+        Self {
+            node_count,
+            code_len,
+            graph: Graph {
+                session,
+                revision,
+                first_frame,
+                nodes: Vec::with_capacity(node_count),
+                program: Vec::with_capacity(code_len),
+                outputs: outputs.to_vec(),
+            },
+        }
+    }
+
+    fn accepts_code(&self, offset: u16, bytes: &[u8]) -> bool {
+        self.graph.nodes.len() == self.node_count
+            && usize::from(offset) == self.graph.program.len()
+            && !bytes.is_empty()
+            && self.graph.program.len().saturating_add(bytes.len()) <= self.code_len
+    }
+
+    fn finish(self) -> io::Result<Graph> {
+        if self.graph.nodes.len() != self.node_count || self.graph.program.len() != self.code_len {
+            return Err(invalid("incomplete graph snapshot"));
+        }
+        self.graph.connections()?;
+        Ok(self.graph)
+    }
 }
 
 fn invalid_protocol(error: protocol::ProtocolError) -> io::Error {

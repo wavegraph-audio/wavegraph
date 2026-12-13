@@ -1,6 +1,6 @@
 [package]
 name = "wg338"
-version = "0.1.2"
+version = "0.2.0"
 include = [
     "/src/**", "/build/**", "/build.rs", "/assets/**",
     "/release/bundle-macos.sh", "/release/Info.plist",

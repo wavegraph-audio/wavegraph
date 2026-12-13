@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-fm1-core"
 description = "Dual-core WaveGraph audio runtime for RTICX applications on the M-VAVE FM-1"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license.workspace = true

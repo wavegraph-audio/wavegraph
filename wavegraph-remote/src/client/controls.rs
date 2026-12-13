@@ -1,6 +1,6 @@
 //! V2 discovery, native edits, and pull subscriptions.
 
-use super::{Client, Transport, invalid, invalid_protocol};
+use super::{Client, Snapshot, Transport, invalid, invalid_protocol};
 use crate::{
     Channel, Graph, Node, Port, PortKind,
     protocol::{MAX_FRAME, MAX_PAYLOAD},
@@ -363,9 +363,8 @@ impl<T: Transport> Client<T> {
 
     fn begin(&mut self, request: Request, timeout: Duration) -> io::Result<Stream<'_, T>> {
         let deadline = super::deadline(timeout)?;
-        self.request = self.request.wrapping_add(1);
         let mut frame = [0; MAX_FRAME];
-        let n = v2::encode_request(self.request, request, &mut frame)
+        let n = v2::encode_request(self.next_request(), request, &mut frame)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         self.transport.send(&frame[..n])?;
         Ok(Stream {
@@ -422,33 +421,27 @@ impl<T: Transport> Stream<'_, T> {
         else {
             return Err(invalid("expected graph header"));
         };
-        let mut graph = Graph {
+        let mut snapshot = Snapshot::new(
             session,
             revision,
             first_frame,
-            nodes: Vec::with_capacity(usize::from(nodes)),
-            program: Vec::with_capacity(usize::from(code_len)),
-            outputs: outputs.to_vec(),
-        };
+            usize::from(nodes),
+            code_len,
+            outputs,
+        );
         for _ in 0..nodes {
-            graph.nodes.push(self.node()?);
+            snapshot.graph.nodes.push(self.node()?);
         }
-        while graph.program.len() < usize::from(code_len) {
+        while snapshot.graph.program.len() < snapshot.code_len {
             match self.next()? {
-                Reply::Code(offset, bytes)
-                    if usize::from(offset) == graph.program.len()
-                        && !bytes.is_empty()
-                        && graph.program.len().saturating_add(bytes.len())
-                            <= usize::from(code_len) =>
-                {
-                    graph.program.extend_from_slice(bytes)
+                Reply::Code(offset, bytes) if snapshot.accepts_code(offset, bytes) => {
+                    snapshot.graph.program.extend_from_slice(bytes)
                 }
                 _ => return Err(invalid("missing, reordered, or oversized signal program")),
             }
         }
         self.end()?;
-        graph.connections()?;
-        Ok(graph)
+        snapshot.finish()
     }
 
     fn node(&mut self) -> io::Result<Node> {

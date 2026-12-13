@@ -33,44 +33,48 @@ license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
 
 [workspace.dependencies]
-fm1 = "0.2.6"
+fm1 = "0.2.7"
 fm1-assets = { version = "0.2.1", default-features = false }
-fm1-audio = { version = "0.2.2", default-features = false }
+fm1-audio = { version = "0.2.3", default-features = false }
 fm1-controls = "0.2.1"
 fm1-graphics = { version = "0.2.1", features = ["embedded-graphics"] }
 fm1-rticx = "0.2.2"
 gpui = { version = "0.3.0", default-features = false }
 heapless = { version = "0.9.4", default-features = false }
-wavegraph = { version = "0.1.5", path = "wavegraph", default-features = false }
-wavegraph-arp = { version = "0.1", path = "wavegraph-arp" }
-wavegraph-audio = { version = "0.1.1", path = "wavegraph-audio" }
-wavegraph-compiler = { version = "0.1.1", path = "wavegraph-compiler" }
-wavegraph-controller = { version = "0.1", path = "wavegraph-controller" }
-wavegraph-lfo = { version = "0.1", path = "wavegraph-lfo" }
-wavegraph-media = { version = "0.1", path = "wavegraph-media", default-features = false }
+wavegraph = { version = "0.2.0", path = "wavegraph", default-features = false }
+wavegraph-arp = { version = "0.2.0", path = "wavegraph-arp" }
+wavegraph-audio = { version = "0.2.0", path = "wavegraph-audio" }
+wavegraph-compiler = { version = "0.2.0", path = "wavegraph-compiler" }
+wavegraph-controller = { version = "0.2.0", path = "wavegraph-controller" }
+wavegraph-lfo = { version = "0.2.0", path = "wavegraph-lfo" }
+wavegraph-media = { version = "0.2.0", path = "wavegraph-media", default-features = false }
 wavegraph-core = { version = "0.2.0", path = "wavegraph-core" }
-wavegraph-dsp = { version = "0.1.1", path = "wavegraph-dsp" }
-wavegraph-envelopes = { version = "0.1", path = "wavegraph-envelopes" }
-wavegraph-fm1-core = { version = "0.1.2", path = "wavegraph-fm1-core" }
-wavegraph-fx = { version = "0.1.2", path = "wavegraph-fx" }
-wavegraph-instrument = { version = "0.1", path = "wavegraph-instrument" }
-wavegraph-patterns = { version = "0.1", path = "wavegraph-patterns", default-features = false }
-wavegraph-rbox = { version = "0.1", path = "wavegraph-rbox", default-features = false }
-wavegraph-remote = { version = "0.1.3", path = "wavegraph-remote", default-features = false }
+wavegraph-dsp = { version = "0.2.0", path = "wavegraph-dsp" }
+wavegraph-envelopes = { version = "0.2.0", path = "wavegraph-envelopes" }
+wavegraph-fm1-core = { version = "0.2.0", path = "wavegraph-fm1-core" }
+wavegraph-fx = { version = "0.2.0", path = "wavegraph-fx" }
+wavegraph-instrument = { version = "0.2.0", path = "wavegraph-instrument" }
+wavegraph-patterns = { version = "0.2.0", path = "wavegraph-patterns", default-features = false }
+wavegraph-rbox = { version = "0.2.0", path = "wavegraph-rbox", default-features = false }
+wavegraph-remote = { version = "0.2.0", path = "wavegraph-remote", default-features = false }
 wavegraph-sample = { version = "0.2.0", path = "wavegraph-sample", default-features = false }
-wavegraph-sequencer = { version = "0.1", path = "wavegraph-sequencer" }
-wavegraph-ui = { version = "0.0.4", path = "wavegraph-ui" }
-wavegraph-303 = { version = "0.1.2", path = "instruments/wavegraph-303" }
-wavegraph-808 = { version = "0.1.1", path = "instruments/wavegraph-808" }
-wavegraph-909 = { version = "0.1.2", path = "instruments/wavegraph-909" }
-wavegraph-fm = { version = "0.1.1", path = "instruments/wavegraph-fm" }
-wavegraph-hoover = { version = "0.1.1", path = "instruments/wavegraph-hoover" }
-wavegraph-monosynth = { version = "0.1.2", path = "instruments/wavegraph-monosynth" }
-wavegraph-organ = { version = "0.1", path = "instruments/wavegraph-organ" }
-wavegraph-polysynth = { version = "0.1", path = "instruments/wavegraph-polysynth" }
-wavegraph-sampler = { version = "0.1.1", path = "instruments/wavegraph-sampler" }
-wavegraph-supersaw = { version = "0.1.2", path = "instruments/wavegraph-supersaw" }
-wavegraph-wavetable = { version = "0.1.1", path = "instruments/wavegraph-wavetable" }
+wavegraph-sequencer = { version = "0.2.0", path = "wavegraph-sequencer" }
+wavegraph-ui = { version = "0.2.0", path = "wavegraph-ui" }
+wavegraph-303 = { version = "0.2.0", path = "instruments/wavegraph-303" }
+wavegraph-808 = { version = "0.2.0", path = "instruments/wavegraph-808" }
+wavegraph-909 = { version = "0.2.0", path = "instruments/wavegraph-909" }
+wavegraph-fm = { version = "0.2.0", path = "instruments/wavegraph-fm" }
+wavegraph-hoover = { version = "0.2.0", path = "instruments/wavegraph-hoover" }
+wavegraph-monosynth = { version = "0.2.0", path = "instruments/wavegraph-monosynth" }
+wavegraph-organ = { version = "0.2.0", path = "instruments/wavegraph-organ" }
+wavegraph-polysynth = { version = "0.2.0", path = "instruments/wavegraph-polysynth" }
+wavegraph-sampler = { version = "0.2.0", path = "instruments/wavegraph-sampler" }
+wavegraph-supersaw = { version = "0.2.0", path = "instruments/wavegraph-supersaw" }
+wavegraph-wavetable = { version = "0.2.0", path = "instruments/wavegraph-wavetable" }
+
+[patch.crates-io]
+# Use one I24 type for the local graph and the published FM-1 driver.
+wavegraph-sample = { path = "wavegraph-sample" }
 
 [workspace.lints.clippy]
 arithmetic_side_effects = "warn"

@@ -69,10 +69,7 @@ pub(crate) const PRESETS: [Preset; FactoryPreset::ALL.len()] = {
 
 /// Wrap an encoder movement around the bank, including batched negative turns.
 pub(crate) fn turn(index: u8, detents: i8) -> u8 {
-    let index = i16::from(index)
-        .saturating_add(i16::from(detents))
-        .rem_euclid(i16::try_from(PRESETS.len()).expect("small preset bank"));
-    u8::try_from(index).expect("wrapped preset index")
+    crate::panel::turn_index(index, detents, PRESETS.len())
 }
 
 #[cfg(test)]

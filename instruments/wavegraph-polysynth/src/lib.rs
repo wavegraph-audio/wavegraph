@@ -15,6 +15,31 @@ pub use wavegraph_monosynth::{
 };
 use wavegraph_sample::{FromSample, I24};
 
+/// Render a mono instrument between sample-accurate control events.
+///
+/// Events at the same frame run in input order. The renderer receives
+/// empty spans too, including before a frame-zero event.
+///
+/// # Panics
+/// Panics if the first output is missing, the events are out of order,
+/// or an event falls beyond the end of the output.
+#[inline]
+pub fn render_mono_events<I, M: Copy, S>(
+    instrument: &mut I,
+    cx: &mut ProcessContext<'_, '_, M, S>,
+    apply: impl Fn(&mut I, M),
+    render: impl Fn(&mut I, &mut [S]),
+) {
+    let output = &mut cx.outputs[0];
+    let mut start = 0;
+    for event in cx.events {
+        render(instrument, &mut output[start..event.frame]);
+        apply(instrument, event.message);
+        start = event.frame;
+    }
+    render(instrument, &mut output[start..]);
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Slot {
     voice: usize,
@@ -134,14 +159,7 @@ impl<S: FromSample<i32>, const VOICES: usize> Process<Message, S> for Polysynth<
     }
 
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, S>) {
-        let output = &mut cx.outputs[0];
-        let mut start = 0;
-        for event in cx.events {
-            self.render(&mut output[start..event.frame]);
-            self.apply(event.message);
-            start = event.frame;
-        }
-        self.render(&mut output[start..]);
+        render_mono_events(self, cx, Self::apply, Self::render);
     }
 }
 

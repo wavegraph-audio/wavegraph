@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-dj"
 description = "A two-deck WaveGraph desktop audio player and mixer"
-version = "0.0.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license.workspace = true

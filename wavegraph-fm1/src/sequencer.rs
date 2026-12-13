@@ -3,7 +3,7 @@
 use crate::bass::{self, CC_SLIDE};
 use crate::{
     instrument::{Message, Note, Part, Track},
-    panel::{Assignment, CHANNELS, Channel, Navigation},
+    panel::{Assignment, CHANNELS, Channel, Navigation, turn_index},
 };
 use pattern::{Automation, BAR, ChannelSlots, Clip, Slot};
 use wavegraph_909::{Tr909, Voice};
@@ -135,20 +135,13 @@ impl Sequencer {
         }
     }
 
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "A bar index plus an i8 delta fits i16."
-    )]
     pub(super) fn turn_bar(&mut self, part: Part, house_m7: bool, detents: i8) {
         if !self.transport.playing() || self.page == Some(SeqPage::Step) {
             let bars = self
                 .slot(self.channel, part)
                 .factory_clip(part, self.channel, house_m7)
                 .bars;
-            self.bar = u8::try_from(
-                (i16::from(self.bar) + i16::from(detents)).rem_euclid(i16::from(bars)),
-            )
-            .expect("four bars");
+            self.bar = turn_index(self.bar, detents, usize::from(bars));
         }
     }
 

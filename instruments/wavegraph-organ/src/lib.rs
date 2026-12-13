@@ -391,7 +391,7 @@ impl Organ {
         self.voices[i] = Voice {
             note: Some(note.number),
             age: self.serial,
-            velocity: note.velocity.min(127),
+            velocity: note.velocity,
             step,
             transient: FULL,
             ..Voice::SILENT
@@ -413,8 +413,7 @@ impl Organ {
     fn apply(&mut self, message: Message) {
         match message {
             Message::VoiceMode(mode) => {
-                if self.keyboard.mode != mode {
-                    self.keyboard.mode = mode;
+                if self.keyboard.set_mode(mode) {
                     self.revoice();
                 }
             }
@@ -431,15 +430,10 @@ impl Organ {
                 }
             }
             Message::NoteOn { note, velocity } => {
-                let step = self.tuning.phase_step(note);
-                if step == 0 {
+                let Some((note, step)) = self.keyboard.press_tuned(note, velocity, &self.tuning)
+                else {
                     return;
-                }
-                let note = Note {
-                    number: note,
-                    velocity,
                 };
-                self.keyboard.press(note);
                 if self.keyboard.mode == VoiceMode::Poly {
                     self.strike(self.allocate(note.number), note, step);
                 } else {

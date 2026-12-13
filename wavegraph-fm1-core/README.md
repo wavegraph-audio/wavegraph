@@ -113,13 +113,13 @@ Keep the generated `[package]` section in `Cargo.toml` and replace the empty
 
 ```toml
 [dependencies]
-fm1-audio = { version = "0.2.2", default-features = false }
+fm1-audio = { version = "0.2.3", default-features = false }
 fm1-rticx = "0.2.2"
 static_cell = "2.1.1"
-wavegraph-dsp = "0.1"
-wavegraph-fm1-core = "0.1.1"
-wavegraph-monosynth = "0.1"
-wavegraph-sample = "0.1"
+wavegraph-dsp = "0.2"
+wavegraph-fm1-core = "0.2"
+wavegraph-monosynth = "0.2"
+wavegraph-sample = "0.2"
 
 [profile.firmware]
 inherits = "release"

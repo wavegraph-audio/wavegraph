@@ -480,8 +480,7 @@ impl<'a> Supersaw<'a> {
                 p.filter_timing = next;
             }
             Message::VoiceMode(mode) => {
-                if self.keyboard.mode != mode {
-                    self.keyboard.mode = mode;
+                if self.keyboard.set_mode(mode) {
                     self.revoice();
                 }
             }
@@ -570,13 +569,6 @@ impl<S: FromSample<f32>> Process<Message, S> for Supersaw<'_> {
     }
 
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, S>) {
-        let output = &mut cx.outputs[0];
-        let mut start = 0;
-        for event in cx.events {
-            self.render(&mut output[start..event.frame]);
-            self.apply(event.message);
-            start = event.frame;
-        }
-        self.render(&mut output[start..]);
+        wavegraph_polysynth::render_mono_events(self, cx, Self::apply, Self::render);
     }
 }

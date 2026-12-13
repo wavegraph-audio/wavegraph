@@ -7,7 +7,7 @@ mod ui;
 mod voice;
 use voice::{Frame, Modulation, Tone, Voice};
 pub use wavegraph_core::Tuning;
-use wavegraph_core::{Event, Port, Process, ProcessContext, midi::Note};
+use wavegraph_core::{Event, Port, Process, ProcessContext};
 use wavegraph_envelopes::linear::Timing;
 use wavegraph_fx::{Chorus, ChorusControls};
 pub use wavegraph_polysynth::VoiceMode;
@@ -193,8 +193,7 @@ impl<'a> Hoover<'a> {
         match message {
             Message::Patch(patch) => self.set_patch(patch),
             Message::VoiceMode(mode) => {
-                if self.keyboard.mode != mode {
-                    self.keyboard.mode = mode;
+                if self.keyboard.set_mode(mode) {
                     self.revoice();
                 }
             }
@@ -211,15 +210,10 @@ impl<'a> Hoover<'a> {
                 }
             }
             Message::NoteOn { note, velocity } => {
-                let step = self.tuning.phase_step(note);
-                if step == 0 {
+                let Some((note, step)) = self.keyboard.press_tuned(note, velocity, self.tuning)
+                else {
                     return;
-                }
-                let note = Note {
-                    number: note,
-                    velocity: velocity.min(127),
                 };
-                self.keyboard.press(note);
                 if self.keyboard.mode == VoiceMode::Poly {
                     if let Some(voice) = self.voices.assign(note.number, Voice::state) {
                         *voice = Voice::strike(note, step, &self.timing, self.keyboard.mode);

@@ -1,6 +1,6 @@
 {
   "name": "WaveGraph VIBEFM",
-  "version": "0.0.0",
+  "version": "0.2.0",
   "author": "WaveGraph Developers",
   "description": "Two 303 bass lines, an 808, and a 909 with a mixer, factory patterns, and an assignable MIDI and CV/gate output for live and sequenced bass.",
   "license": "(Apache-2.0 OR MIT) AND CC0-1.0",

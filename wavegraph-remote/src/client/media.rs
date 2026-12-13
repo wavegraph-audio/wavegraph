@@ -132,9 +132,9 @@ impl<T: Transport> Client<T> {
         if Instant::now() >= until {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.request = self.request.wrapping_add(1);
         let mut frame = [0; protocol::MAX_FRAME];
-        let n = media::encode(self.request, command, &mut frame).map_err(invalid_protocol)?;
+        let n =
+            media::encode(self.next_request(), command, &mut frame).map_err(invalid_protocol)?;
         self.transport.send(&frame[..n])?;
         let bytes = self.receive_reply(until)?;
         if !media::is_media(&bytes) {
