@@ -1,7 +1,7 @@
 //! Compare sample-accurate patch rendering with playing the instrument directly.
 use wavegraph_303::{Message, Tb303, VoiceParams, Waveform};
 use wavegraph_dsp::{Event, Port, Process, ProcessContext, bytecode::Program, dsp::Software};
-use wavegraph_sample::{I24, Sample, types::i24};
+use wavegraph_sample::{I24, Sample};
 
 const RATE: f32 = 24_000_000.0 / 544.0;
 const PROGRAM: &[u8] = &[1, 1, 0, 0, 1]; // Call object 0 with one signal output.
@@ -152,7 +152,7 @@ fn pcm_output_saturates_at_both_rails() {
     let program = Program::<1>::decode(PROGRAM).expect("303 patch");
     let mut objects: [&mut dyn Process<Message, I24>; 1] = [&mut bass];
     let mut patch = program.bind(&mut objects).expect("PCM source");
-    let mut bus = [[i24::MAX; 1024]];
+    let mut bus = [[I24::MAX; 1024]];
     patch
         .render(
             &mut Software,
@@ -178,7 +178,7 @@ fn pcm_output_saturates_at_both_rails() {
         let quantized = (x * 8_388_608.0) as i32;
         assert_eq!(
             pcm.inner(),
-            quantized.clamp(i24::MIN.inner(), i24::MAX.inner())
+            quantized.clamp(I24::MIN.inner(), I24::MAX.inner())
         );
     }
 }

@@ -274,7 +274,7 @@ impl<'a> Wavetable<'a> {
     fn render<S: FromSample<f32>>(&mut self, output: &mut [S]) {
         let voices = self.voices.sounding_prefix_mut(|v| !v.envelope.is_idle());
         if voices.is_empty() {
-            output.fill_with(|| S::from_sample_(0.0));
+            output.fill_with(|| S::from_sample(0.0));
             return;
         }
         for sample in output {
@@ -293,7 +293,7 @@ impl<'a> Wavetable<'a> {
                     self.travel.advance(&mut v.cursor);
                 }
             }
-            *sample = S::from_sample_(sum);
+            *sample = S::from_sample(sum);
         }
     }
 }

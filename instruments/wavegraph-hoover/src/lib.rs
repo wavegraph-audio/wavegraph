@@ -383,7 +383,7 @@ mod tests {
             if i >= 640 {
                 assert_eq!(left, right);
             }
-            assert_eq!(sample, I24::from_sample_((left + right) * 0.5));
+            assert_eq!(sample, I24::from_sample((left + right) * 0.5));
         }
         assert!(pcm[..17].iter().all(|s| s.inner() == 0));
         assert!(pcm[383..640].iter().any(|s| s.inner() != 0));

@@ -236,7 +236,7 @@ impl<'a> Sampler<'a> {
 
     fn render<S: FromSample<i16>>(&mut self, output: &mut [S]) {
         self.mix_into(output.iter_mut(), |out, sample| {
-            *out = S::from_sample_(sample)
+            *out = S::from_sample(sample)
         });
     }
 }

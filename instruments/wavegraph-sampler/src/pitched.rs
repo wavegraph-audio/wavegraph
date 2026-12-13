@@ -507,13 +507,13 @@ impl<'a, const CHANNELS: usize> ChannelSampler<'a, CHANNELS> {
         let mut active = self.voices.iter_mut().filter(|v| v.current.is_some());
         let Some(first) = active.next() else {
             for output in outputs {
-                output[frames.clone()].fill_with(|| S::from_sample_(0));
+                output[frames.clone()].fill_with(|| S::from_sample(0));
             }
             return;
         };
         let mut write = |i: usize, frame: [i16; CHANNELS]| {
             for (output, sample) in outputs.iter_mut().zip(frame) {
-                output[i] = S::from_sample_(sample);
+                output[i] = S::from_sample(sample);
             }
         };
         if active.next().is_none() {

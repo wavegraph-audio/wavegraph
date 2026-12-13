@@ -2,11 +2,14 @@
 use core::ops::Range;
 use heapless::Vec;
 use wavegraph_dsp::{Event, Port, Process, ProcessContext};
-use wavegraph_sample::{I24, Sample};
+use wavegraph_sample::{FromSample, I24, Sample};
 
 struct Gain(f32);
 
-impl<S: Sample<Float = f32>> Process<f32, S> for Gain {
+impl<S: Sample + FromSample<f32>> Process<f32, S> for Gain
+where
+    f32: FromSample<S>,
+{
     fn inlets(&self) -> &[Port] {
         &[Port::Signal, Port::Message]
     }
@@ -20,7 +23,7 @@ impl<S: Sample<Float = f32>> Process<f32, S> for Gain {
         let output = &mut *cx.outputs[0];
         let mut render = |span: Range<usize>, gain| {
             for (&sample, out) in input[span.clone()].iter().zip(&mut output[span]) {
-                *out = sample.mul_amp(gain);
+                *out = S::from_sample(sample.to_sample::<f32>() * gain);
             }
         };
 
@@ -36,7 +39,10 @@ impl<S: Sample<Float = f32>> Process<f32, S> for Gain {
     }
 }
 
-fn render<S: Sample<Float = f32>>(input: [S; 4]) -> [S; 4] {
+fn render<S: Sample + FromSample<f32>>(input: [S; 4]) -> [S; 4]
+where
+    f32: FromSample<S>,
+{
     let mut first = Gain(1.0);
     let mut second = Gain(1.0);
     let first: &mut dyn Process<f32, S> = &mut first;
@@ -50,7 +56,7 @@ fn render<S: Sample<Float = f32>>(input: [S; 4]) -> [S; 4] {
         message,
     });
     let mut inbox = Vec::<_, 3>::new();
-    let mut bus = [S::EQUILIBRIUM; 4];
+    let mut bus = [S::SILENCE; 4];
     first.process(&mut ProcessContext {
         frames: input.len(),
         inputs: &[&input],
@@ -61,7 +67,7 @@ fn render<S: Sample<Float = f32>>(input: [S; 4]) -> [S; 4] {
             inbox.push(Event { port: 1, ..event }).map_err(|_| event)
         },
     });
-    let mut output = [S::EQUILIBRIUM; 4];
+    let mut output = [S::SILENCE; 4];
     second.process(&mut ProcessContext {
         frames: bus.len(),
         inputs: &[&bus],

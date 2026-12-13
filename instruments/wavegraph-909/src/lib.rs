@@ -56,7 +56,7 @@ pub use controls::{Controls, DESCRIPTORS, Parameter, Setting};
 use core::ops::Range;
 pub use pattern::DEMO_PATTERN;
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::{FromSample, I24, types::i24};
+use wavegraph_sample::{FromSample, I24};
 use wavegraph_sampler::Sampler;
 
 /// A drum in the [note patch], and the message that strikes it on inlet zero.
@@ -536,7 +536,6 @@ impl<'a> Tr909<'a> {
 
         // PCM16 -> Q23 contributes 256 and the fader contributes gain / 64.
         // Fold the two factors together before visiting any kick frames.
-        let q23 = |s: i32| I24::new_unchecked(s.clamp(i24::MIN.inner(), i24::MAX.inner()));
         let kick_gain = i32::from(self.gains[Voice::Kick as usize]) << 2;
 
         const CHUNK: usize = 128;
@@ -544,7 +543,7 @@ impl<'a> Tr909<'a> {
             let mut sum = [0_i32; CHUNK];
             let kick_frames = sum.iter_mut().zip(key.iter_mut());
             if !self.mix_raw_stem(Voice::Kick, kick_frames, |(total, key), pcm| {
-                *key = q23(i32::from(pcm) * kick_gain);
+                *key = I24::from_pcm_i32(i32::from(pcm) * kick_gain);
                 *total = BassDrum::parallel_drive(pcm) * kick_gain;
             }) {
                 key.fill(I24::default());
@@ -560,7 +559,7 @@ impl<'a> Tr909<'a> {
             }
 
             for (out, s) in out.iter_mut().zip(sum) {
-                *out = q23(s);
+                *out = I24::from_pcm_i32(s);
             }
         }
     }
@@ -594,7 +593,7 @@ impl<'a> Tr909<'a> {
             let voices = self.next_voices();
             mixed[0][frame] = mix(&voices);
             for (pcm, stem) in voices.into_iter().zip(stems.iter_mut()) {
-                stem[frame] = S::from_sample_(i32::from(pcm) << 16);
+                stem[frame] = S::from_sample(i32::from(pcm) << 16);
             }
         }
     }
@@ -613,7 +612,7 @@ fn scale(pcm: i16, gain: u8) -> i16 {
 #[inline]
 fn mix<S: FromSample<i32>>(voices: &[i16; 6]) -> S {
     let sum: i32 = voices.iter().copied().map(i32::from).sum();
-    S::from_sample_(sum.saturating_mul(1 << 16))
+    S::from_sample(sum.saturating_mul(1 << 16))
 }
 
 impl<S: FromSample<i32>> Process<Voice, S> for Tr909<'_> {
@@ -651,13 +650,13 @@ macro_rules! impl_drum_process {
                 let mut start = 0;
                 for event in cx.events {
                     for sample in &mut output[start..event.frame] {
-                        *sample = S::from_sample_(self.next_frame());
+                        *sample = S::from_sample(self.next_frame());
                     }
                     self.trigger();
                     start = event.frame;
                 }
                 for sample in &mut output[start..cx.frames] {
-                    *sample = S::from_sample_(self.next_frame());
+                    *sample = S::from_sample(self.next_frame());
                 }
             }
         }

@@ -1,14 +1,11 @@
 [package]
-name = "wavegraph-sample" # Forked from RustAudio's `dasp_sample`
-version = "0.1.2"
+name = "wavegraph-sample"
+version = "0.2.0"
 authors = [
     "WaveGraph Developers",
     "mitchmindtree <mitchell.nordine@gmail.com>"
 ]
-description = """
-PCM audio sample types, traits and conversions, forked from `dasp_sample` with
-added `no_std` and `no_alloc` support.
-"""
+description = "Allocation-free conversions between PCM and floating-point audio samples"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -17,10 +14,5 @@ keywords = ["audio", "dsp", "no-alloc", "pcm", "sample"]
 edition = "2024"
 rust-version = "1.85"
 
-[features]
-std = []
-
-# Keep upstream's PCM conversion expressions and bounds checks verbatim.
-[lints.clippy]
-manual_range_contains = "allow"
-precedence = "allow"
+[lints]
+workspace = true

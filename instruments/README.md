@@ -37,8 +37,8 @@ For an instrument in its own repository, depend on the published crates instead.
 
 ```toml
 [dependencies]
-wavegraph-core = "0.1"
-wavegraph-sample = "0.1"
+wavegraph-core = "0.2"
+wavegraph-sample = "0.2"
 ```
 
 This click emits a one-sample pulse. Give it the following `src/lib.rs`.
@@ -51,25 +51,25 @@ use core::mem;
 use wavegraph_core::{Port, Process, ProcessContext};
 use wavegraph_sample::FromSample;
 
-/// Strike the instrument with a signed 8-bit pulse amplitude.
+/// Strike the instrument with a signed 16-bit pulse amplitude.
 #[derive(Clone, Copy, Debug)]
-pub struct Strike(pub i8);
+pub struct Strike(pub i16);
 
 /// Click generator, initially silent.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Click {
-    pending: i8,
+    pending: i16,
 }
 
 impl Click {
-    fn render<S: FromSample<i8>>(&mut self, output: &mut [S]) {
+    fn render<S: FromSample<i16>>(&mut self, output: &mut [S]) {
         for sample in output {
-            *sample = S::from_sample_(mem::take(&mut self.pending));
+            *sample = S::from_sample(mem::take(&mut self.pending));
         }
     }
 }
 
-impl<S: FromSample<i8>> Process<Strike, S> for Click {
+impl<S: FromSample<i16>> Process<Strike, S> for Click {
     fn inlets(&self) -> &[Port] {
         &[Port::Message]
     }

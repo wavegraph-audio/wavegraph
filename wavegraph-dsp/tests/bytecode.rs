@@ -6,7 +6,7 @@ use wavegraph_dsp::{
     dsp::{Dsp, Software},
 };
 use wavegraph_monosynth::{Message, Monosynth, Tuning, Waveform};
-use wavegraph_sample::{I24, types::i24};
+use wavegraph_sample::I24;
 
 const VOICE: &[u8] = &[1, 1, 0, 0, 1];
 
@@ -264,7 +264,7 @@ fn native_multiport_objects_share_buses_and_emit_frame_offsets() {
 
 #[test]
 fn software_dsp_saturates_both_rails() {
-    let rails = [i24::MIN, i24::MAX];
+    let rails = [I24::MIN, I24::MAX];
     let mut output = [I24::default(); 2];
     Software.gain(&rails, 255, &mut output);
     assert_eq!(output, rails);

@@ -2,7 +2,7 @@
 //! ramp interruption, control clamping, signed rounding and empty spans.
 
 use wavegraph_fx::{Saturator, SaturatorControls};
-use wavegraph_sample::{I24, types::i24};
+use wavegraph_sample::I24;
 
 const CONTROLS: [SaturatorControls; 7] = [
     SaturatorControls::INITIAL,
@@ -62,8 +62,8 @@ fn next(seed: &mut u32) -> u32 {
 fn samples(seed: &mut u32, count: usize) -> Vec<I24> {
     (0..count)
         .map(|i| match i % 9 {
-            0 => i24::MIN,
-            1 => i24::MAX,
+            0 => I24::MIN,
+            1 => I24::MAX,
             2 => I24::default(),
             3 => I24::new_unchecked(-1),
             4 => I24::new_unchecked(1),

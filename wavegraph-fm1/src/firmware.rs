@@ -612,9 +612,8 @@ mod app {
         let timer = Clock::start_with_slots(timers, COARSE.take());
         let clock = timer.clock();
         // Keep the DMA-sized buses out of the task initializer and its stack.
-        static BUSES: ConstStaticCell<[[I24; OUTPUT_FRAMES]; BUS_COUNT]> = ConstStaticCell::new(
-            [[wavegraph_sample::types::i24::EQUILIBRIUM; OUTPUT_FRAMES]; BUS_COUNT],
-        );
+        static BUSES: ConstStaticCell<[[I24; OUTPUT_FRAMES]; BUS_COUNT]> =
+            ConstStaticCell::new([[I24::SILENCE; OUTPUT_FRAMES]; BUS_COUNT]);
         let instrument = initialize_graph();
         // SAFETY: the reset prefix clears this linker-reserved SRAM, including
         // the StaticCell flag, before main. The unique slot moves between tasks.

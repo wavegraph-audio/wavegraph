@@ -245,7 +245,7 @@ impl Chorus {
     /// Render the chorus tail after the dry input has fallen silent.
     pub fn mono_silence<S: FromSample<f32>>(&mut self, output: &mut [S]) {
         if self.skip_silence(output.len()) {
-            output.fill_with(|| S::from_sample_(0.0));
+            output.fill_with(|| S::from_sample(0.0));
         } else {
             self.frames(core::iter::repeat(0.0).zip(output), mono);
         }
@@ -255,8 +255,8 @@ impl Chorus {
     pub fn mid_side_silence<S: FromSample<f32>>(&mut self, mid: &mut [S], side: &mut [S]) {
         let len = mid.len().min(side.len());
         if self.skip_silence(len) {
-            mid[..len].fill_with(|| S::from_sample_(0.0));
-            side[..len].fill_with(|| S::from_sample_(0.0));
+            mid[..len].fill_with(|| S::from_sample(0.0));
+            side[..len].fill_with(|| S::from_sample(0.0));
         } else {
             self.frames(
                 core::iter::repeat(0.0).zip(mid.iter_mut().zip(side)),
@@ -339,11 +339,11 @@ fn pcm_range(x: f32) -> f32 {
 
 #[inline]
 fn mono<S: FromSample<f32>>(out: &mut S, [l, r]: [f32; 2]) {
-    *out = S::from_sample_((l + r) * 0.5);
+    *out = S::from_sample((l + r) * 0.5);
 }
 
 #[inline]
 fn mid_side<S: FromSample<f32>>((mid, side): (&mut S, &mut S), [l, r]: [f32; 2]) {
-    *mid = S::from_sample_((l + r) * 0.5);
-    *side = S::from_sample_(pcm_range((l - r) * 0.5));
+    *mid = S::from_sample((l + r) * 0.5);
+    *side = S::from_sample(pcm_range((l - r) * 0.5));
 }

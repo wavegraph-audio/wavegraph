@@ -543,7 +543,7 @@ impl<'a> Supersaw<'a> {
             for voice in &mut self.voices {
                 voice.advance_idle(output.len(), &self.params);
             }
-            output.fill_with(|| S::from_sample_(0.0));
+            output.fill_with(|| S::from_sample(0.0));
             return;
         }
         let mut scratch = RenderScratch::new();
@@ -555,7 +555,7 @@ impl<'a> Supersaw<'a> {
                 voice.render_add(mix, &self.params, &mut scratch);
             }
             for (out, value) in chunk.iter_mut().zip(mix) {
-                *out = S::from_sample_(value.clamp(-1.0, 1.0 - f32::EPSILON));
+                *out = S::from_sample(value.clamp(-1.0, 1.0 - f32::EPSILON));
             }
         }
     }

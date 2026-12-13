@@ -441,7 +441,7 @@ impl<S: FromSample<f32>> Process<Strike, S> for SweptTone {
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, Strike, S>) {
         // One signed PCM16 count is the default tail cutoff for the graph node.
         let render = |tone: &mut Self, span: &mut [S]| {
-            span.fill_with(|| S::from_sample_(tone.next_frame(1.0 / 32768.0).unwrap_or(0.0)));
+            span.fill_with(|| S::from_sample(tone.next_frame(1.0 / 32768.0).unwrap_or(0.0)));
         };
 
         // Render up to each strike. The addressed frame starts the new tone,

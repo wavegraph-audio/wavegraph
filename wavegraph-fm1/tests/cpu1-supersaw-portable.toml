@@ -6,7 +6,7 @@ route = [
     "fm1_cpu1_probe_word",
     "wavegraph_dsp_main",
     "<wavegraph_fm1::firmware::render::Renderer>::render_graph",
-    "<wavegraph_fm1::instrument::Node as wavegraph_core::Process<wavegraph_fm1::instrument::Message, wavegraph_sample::types::i24::I24>>::process",
+    "<wavegraph_fm1::instrument::Node as wavegraph_core::Process<wavegraph_fm1::instrument::Message, wavegraph_sample::pcm::I24>>::process",
     "<wavegraph_fm1::instrument::Node>::assign",
     "<wavegraph_fm1::instrument::Node>::assign_supersaw",
     "<wavegraph_fm1::simd::PORTABLE::{closure#1} as core::ops::function::FnOnce<(&wavegraph_core::tuning::Tuning,)>>::call_once",
@@ -22,7 +22,7 @@ route = [
 [[edge]]
 caller = "<wavegraph_fm1::firmware::render::Renderer>::render_graph"
 slot = 20
-callee = "<wavegraph_fm1::instrument::Node as wavegraph_core::Process<wavegraph_fm1::instrument::Message, wavegraph_sample::types::i24::I24>>::process"
+callee = "<wavegraph_fm1::instrument::Node as wavegraph_core::Process<wavegraph_fm1::instrument::Message, wavegraph_sample::pcm::I24>>::process"
 
 # assign_supersaw invokes the constructor in the selected Operations table.
 [[edge]]

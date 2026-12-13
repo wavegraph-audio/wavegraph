@@ -5,27 +5,55 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-PCM sample types such as `I24`, format conversions, and the `Sample` trait
-from RustAudio's `dasp_sample`. The default build uses `core` and requires
-no allocator. Enable the `std` feature to use the standard library's
-floating-point square roots.
+WaveGraph instruments render to `i16`, `u16`, `I24`, `i32`, `f32`, or `f64`.
+The FM-1 mixer stores each signed 24-bit sample in one native `i32` word.
+This crate needs only `core`, with no dependencies, allocator, or feature flags.
 
-With `std` disabled, upstream's `FloatSample::sample_sqrt` uses a
-Newton approximation. It returns NaN for positive infinity and can lose
-precision on subnormal inputs.
+## Choose the input scale
 
-## Upstream
+Use `FromSample` or `Sample::to_sample` to preserve the level of a signal
+across formats. Signed PCM and floats have zero at silence. Unsigned PCM16
+has silence at 32768. Floats use normalized amplitudes.
 
-This crate is a fork of the [`dasp_sample` source and tests][source] at
-`d0892971a3b72dee9b3ff0d16f94b0962605e858`. WaveGraph is waiting for an upstream
-`dasp_sample` release containing the [stable `no_std` fix][stable]. The published
-0.11.0 release uses `core_intrinsics` with `std` disabled. [Upstream issue
-#187][release] requests a new release that includes the license files.
+```rust
+use wavegraph_sample::{FromSample, I24, Sample};
 
-The fork uses the name `wavegraph_sample` in Rust and makes `std`
-opt-in. It removes the unused `extern crate alloc` that makes a freestanding
-binary require a global allocator. To replace this fork, an upstream release
-must also work without a global allocator.
+let half = I24::from_sample(0.5_f32);
+assert_eq!(half.inner(), 1 << 22);
+assert_eq!(half.to_sample::<i16>(), 1 << 14);
+assert_eq!(I24::from_sample(1.0_f32), I24::MAX);
+```
+
+Use `I24::from_pcm_i32` for a sum already in 24-bit units. It clips at
+the output rails without shifting the signal. Accumulate in a wider type
+and clip once at the output. For floats in PCM units, use
+`I24::from_pcm_f32` or `pcm16_from_f32`.
+
+```rust
+use wavegraph_sample::{FromSample, I24};
+
+assert_eq!(I24::from_pcm_i32(256).inner(), 256);
+assert_eq!(I24::from_sample(256_i32).inner(), 1);
+assert_eq!(I24::from_pcm_f32(-1.75).inner(), -1);
+```
+
+## Migrating from 0.1
+
+Version 0.1 was a fork of [RustAudio's `dasp_sample`][source]. Version 0.2
+focuses on WaveGraph's renderers, mixer, and audio drivers.
+
+| In 0.1 | In 0.2 |
+| --- | --- |
+| `S::from_sample_(x)` or `Sample::from_sample(x)` | Import `FromSample` and use `S::from_sample(x)` |
+| `S: ToSample<T>` | `T: FromSample<S>` |
+| `types::i24::MIN`, `types::i24::MAX` | `I24::MIN`, `I24::MAX` |
+| `Sample::EQUILIBRIUM` | `Sample::SILENCE` |
+| `I24::from(word)` | Choose checked `I24::new` or clipping `I24::from_pcm_i32` |
+| `sample.mul_amp(gain)` | Convert to float, apply gain, and convert back |
+
+Remove the `std` feature from dependency declarations. Projects using
+`fm1-audio` should select 0.2.3 or later in the 0.2 series so the driver
+and graph share one `I24` type.
 
 ## License
 
@@ -53,7 +81,5 @@ license) under both licenses above, without additional terms or conditions.
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
 [source]: https://github.com/RustAudio/dasp/tree/d0892971a3b72dee9b3ff0d16f94b0962605e858/dasp_sample
-[stable]: https://github.com/RustAudio/dasp/pull/184
-[release]: https://github.com/RustAudio/dasp/issues/187
 [mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-sample/LICENSE-MIT
 [apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-sample/LICENSE-APACHE

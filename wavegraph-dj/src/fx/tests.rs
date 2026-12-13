@@ -11,7 +11,7 @@ fn timing(tenths: u16, first_transient: Option<usize>) -> BeatTiming {
 fn signal() -> I24 {
     I24::new_unchecked(16_384 << 8)
 }
-const ZERO: I24 = i24::EQUILIBRIUM;
+const ZERO: I24 = I24::SILENCE;
 
 #[test]
 fn fractional_bpm_and_dotted_division_set_the_stereo_echo_taps() {

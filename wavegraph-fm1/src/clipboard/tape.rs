@@ -9,7 +9,7 @@ use crate::{
     sequencer::Transport,
 };
 use core::sync::atomic::Ordering;
-use wavegraph_sample::{I24, types::i24};
+use wavegraph_sample::I24;
 
 // The transport ranges from 30 to 300 BPM. Q4.28 holds the largest (10x)
 // tape speed, with less than 0.003 PCM frame of rounding over the longest loop.
@@ -86,7 +86,7 @@ impl Playback {
             let fraction = (fraction >> (FRACTION_BITS - 15)).cast_signed();
             let sample = (a << 8) + (((b - a) * fraction) >> 7);
             let sum = out.inner() + (sample >> DRY_HEADROOM);
-            *out = I24::new_unchecked(sum.clamp(i24::MIN.inner(), i24::MAX.inner()));
+            *out = I24::from_pcm_i32(sum);
         }
     }
 }
