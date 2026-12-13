@@ -6,7 +6,6 @@ edition = "2024"
 rust-version = "1.100"
 license.workspace = true
 repository.workspace = true
-publish = false
 
 [features]
 waveform-mesh = ["dep:wgpu", "dep:pollster", "dep:objc2-quartz-core", "objc2-app-kit/objc2-quartz-core"]
