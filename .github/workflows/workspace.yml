@@ -43,6 +43,19 @@ jobs:
                 fi
               done
             done
+      - name: Check that one Trusted Publishing workflow handles each crates.io package
+        shell: bash
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq -r '.packages[] | select((.publish // ["crates-io"]) | index("crates-io"))
+              | "\(.name)/v*"' | sort > "$RUNNER_TEMP/expected-tags"
+
+          # Keep duplicate tags so two workflows claiming the same crate fail the check.
+          yq -N 'select(.jobs.publish.environment == "publish" and
+            .jobs.publish.permissions.id-token == "write" and
+            (.jobs.publish.steps | any_c((.uses // "") | test("^rust-lang/crates-io-auth-action@"))))
+            | .on.push.tags[]' .github/workflows/*.yml | sort > "$RUNNER_TEMP/publish-tags"
+          diff -u "$RUNNER_TEMP/expected-tags" "$RUNNER_TEMP/publish-tags"
       - &desktop-dependencies
         name: Install desktop audio and graphics dependencies
         uses: ./.github/actions/apt-install

@@ -1,5 +1,10 @@
 # wavegraph-instrument
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 A statically linked instrument interface for WaveGraph rack hosts. An instrument
 crate exports an `InstrumentDefinition`. The definition names its signal ports,
 clip note map, factory presets, controls, and faceplate. Calling `instantiate`
@@ -32,3 +37,12 @@ with a shared dial panel. Both implementations live behind the instrument
 crate's optional `catalog` feature.
 
 [Host registration example](../wavegraph/src/catalog.rs) | [303](../instruments/wavegraph-303/src/catalog.rs) | [M1 organ](../instruments/wavegraph-organ/src/catalog.rs)
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-instrument?logo=rust
+[crate]: https://crates.io/crates/wavegraph-instrument
+[docs-badge]: https://docs.rs/wavegraph-instrument/badge.svg
+[docs]: https://docs.rs/wavegraph-instrument/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-instrument.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-instrument.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5

@@ -1,5 +1,10 @@
 # wavegraph-media
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Progressive audio loading and clip analysis for WaveGraph. Analysis runs
 independently of playback, and the host owns component storage and scheduling.
 
@@ -173,3 +178,12 @@ one codec packet produces 1,152 frames. The cursor retains the unread tail.
 Use `Pending` to yield while an SD request is outstanding or playback needs the
 bus. The frame budget bounds detector input. The driver and codec must also
 bound their own work per refill.
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-media?logo=rust
+[crate]: https://crates.io/crates/wavegraph-media
+[docs-badge]: https://docs.rs/wavegraph-media/badge.svg
+[docs]: https://docs.rs/wavegraph-media/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-media.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-media.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5

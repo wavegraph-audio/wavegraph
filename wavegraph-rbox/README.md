@@ -1,5 +1,10 @@
 # wavegraph-rbox
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 An independent Rust reader and writer for rekordbox per-track analysis files.
 The default build uses only `core`. The `std` feature adds blocking adapters
 for ordinary files, pipes, and in-memory streams.
@@ -57,3 +62,12 @@ It records the source revision, sample rate, exact PCM frame count, BPM, and
 first transient. The payload also retains the signed minimum and maximum of
 each waveform bin. In `WG03`, each peak pair is followed by its bass,
 midrange, and treble amplitudes. A CRC-32 covers the header and bins.
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-rbox?logo=rust
+[crate]: https://crates.io/crates/wavegraph-rbox
+[docs-badge]: https://docs.rs/wavegraph-rbox/badge.svg
+[docs]: https://docs.rs/wavegraph-rbox/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-rbox.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-rbox.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
