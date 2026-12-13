@@ -51,7 +51,7 @@ on screen with a step editor for each and a live master oscilloscope.
 | [`wavegraph-ui`](wavegraph-ui/) | Portable controls for instrument panels | [![crates.io][ui-version]][ui-crate] | [![docs.rs][ui-docs-badge]][ui-docs] |
 | [`wavegraph-vibefm`](wavegraph-vibefm/) | Four-channel acid rack, mixer, and step sequencer for VIBE FM | Prototype | [Play and build](wavegraph-vibefm/README.md) |
 | [`wg338`](wg338/) | GPU-drawn four-instrument rack and step sequencer | [![crates.io][wg338-version]][wg338-crate] | [Play and edit](wg338/README.md) |
-| [`wavegraph-dj`](wavegraph-dj/) | Two stereo decks, stacked waveforms, and a music library | Prototype | [Load and mix tracks](wavegraph-dj/README.md) |
+| [`wavegraph-dj`](wavegraph-dj/) | Two stereo decks, stacked waveforms, and a music library | [![crates.io][dj-version]][dj-crate] | [Load and mix tracks](wavegraph-dj/README.md) |
 
 ## Instruments
 
@@ -180,6 +180,8 @@ bundled samples, wavetables and firmware assets.
 [ui-docs]: https://docs.rs/wavegraph-ui/
 [wg338-version]: https://img.shields.io/crates/v/wg338?logo=rust
 [wg338-crate]: https://crates.io/crates/wg338
+[dj-version]: https://img.shields.io/crates/v/wavegraph-dj?logo=rust
+[dj-crate]: https://crates.io/crates/wavegraph-dj
 [303-version]: https://img.shields.io/crates/v/wavegraph-303?logo=rust
 [303-crate]: https://crates.io/crates/wavegraph-303
 [303-docs-badge]: https://docs.rs/wavegraph-303/badge.svg
