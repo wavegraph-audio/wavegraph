@@ -47,7 +47,7 @@ wavegraph-compiler = { version = "0.1.1", path = "wavegraph-compiler" }
 wavegraph-controller = { version = "0.1", path = "wavegraph-controller" }
 wavegraph-lfo = { version = "0.1", path = "wavegraph-lfo" }
 wavegraph-media = { version = "0.1", path = "wavegraph-media", default-features = false }
-wavegraph-core = { version = "0.1.1", path = "wavegraph-core" }
+wavegraph-core = { version = "0.2.0", path = "wavegraph-core" }
 wavegraph-dsp = { version = "0.1.1", path = "wavegraph-dsp" }
 wavegraph-envelopes = { version = "0.1", path = "wavegraph-envelopes" }
 wavegraph-fm1-core = { version = "0.1.2", path = "wavegraph-fm1-core" }

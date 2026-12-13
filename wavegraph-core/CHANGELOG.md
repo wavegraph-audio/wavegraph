@@ -5,19 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.2.0 (2026-12-12)
 
 ### Added
 
-- Share `InstrumentId` between the compiler, sequencer, and hosts.
-- Support owned instrument names and publish native parameter descriptors,
-  MIDI mappings, and applied state without allocation.
+- Identify instrument instances with `InstrumentId`. Parse dotted IDs such as
+  `tb303.1` and accept legacy IDs when loading a saved project.
+- Browse and recall instrument presets with `Preset` and `PresetBank`.
+- Address parameters with `ParameterRef`, describe their MIDI mappings, and
+  track manual edits and automation without allocation.
+- Implement `Clone` for `Tuning`.
 
-### Changed
+### Removed
 
-- **Breaking:** `wavegraph_core::polyphony` moved to `wavegraph-polysynth`.
-  Import `Chord`, `Keyboard` and `VoiceMode` from `wavegraph_polysynth`.
-- Move `wavegraph_core::sine_q15` to `wavegraph_monosynth::sine_q15`.
+- **Breaking**. Import `Chord`, `Keyboard`, and `VoiceMode` from
+  `wavegraph_polysynth` 0.2 instead of `wavegraph_core::polyphony`.
+- **Breaking**. Import `sine_q15` from `wavegraph_monosynth` 0.2 instead of
+  `wavegraph_core`.
 
 ## 0.1.1 (2026-12-08)
 
