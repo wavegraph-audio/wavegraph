@@ -166,7 +166,8 @@
           <a href="https://www.youtube.com/watch?v=yKHGv6Es610">Listen on YouTube</a> · <a href="https://music.apple.com/us/album/acid-tracks-ep/885922990">Apple Music</a></figcaption>
       </figure>
     </section>
-    <p>Listen for those bells and whistles, then hum the bass line.
+    <p>Listen for those bells and whistles. When Pierre's 303 first comes in, hum the bass line.
+      Can you hear a hint of <a href="#accent">chirping resonance</a> riding above it?
       You can keep singing the same notes while Pierre makes them snarl.
       Follow Saw and Square through the circuit below, from oscillator to output jack.
       At each stop, play the sound beside the scope. Then hear both waveforms play the <a href="#finale">same two bars</a>.</p>
@@ -373,17 +374,29 @@
 
   <section id="accent" class="stop">
     <h2><span class="stage-number">03</span> Give the next accent a head start</h2>
-    <p class="lede">Play three C2s, 120 ms apart. Mark them all accented and the third strike reaches higher than the first. The note on the keyboard hasn't moved. Listen to the pitch of the resonant sweep inside the note.</p>
+    <p class="lede">Play three C2s, 120 ms apart, with resonance all the way up. Accent all three and listen for a bright chirp above the bass. How does the third chirp reach higher than the first when the note is still C2?</p>
     <p>Think back to the line you hummed on <a href="#acid-tracks"><cite>Acid Tracks</cite></a>.
       Pierre could change its sound by hand over many bars. Here you can hear what the accent circuit does in just three notes.</p>
     <figure class="circuit">
       <a class="diagram-link" href="images/x0xb0x-accent-sweep.svg"><img src="images/x0xb0x-accent-sweep.svg" alt="The two sections of the resonance knob connect to audio feedback and to the cutoff control node. C13 holds accent charge." loading="lazy"></a>
-      <figcaption><strong>One knob turns two pots.</strong> The first controls audio feedback. At high resonance the second picks up the voltage on C13 and sends it through R72 to the cutoff control at Q10. An accent arriving before C13 has drained starts the next sweep from a higher voltage.</figcaption>
+      <figcaption><strong>One knob turns two pots.</strong> The first feeds audio back through the filter, sharpening the resonant peak. The second helps move that peak. At full resonance it picks up the voltage on C13 and sends it through R72 to the cutoff control at Q10. An accent charges C13, lifting the cutoff. As C13 drains, the cutoff falls.</figcaption>
     </figure>
-    <figure class="circuit">
+    <figure class="circuit" id="c13">
       <a class="diagram-link" href="images/tour/c13.svg"><img src="images/tour/c13.svg" alt="The modeled C13 sweep reaches 1.84, 2.21, and 2.32 octaves on three successive accents. The gate spans and the charge held between notes are shown." loading="lazy"></a>
-      <figcaption><strong>One control signal for both waveforms.</strong> WaveGraph stores the remaining charge as an envelope value. Look at where the curve starts each new gate. Its contribution to cutoff peaks at 1.84, 2.21, and 2.32 octaves on this run. C13 carries a control voltage. The players below are taps on the audio coming out of the filter.</figcaption>
+      <figcaption><strong>Trace the first rise and fall with your finger.</strong> The solid line shows how many octaves the accent adds to cutoff. At 120 ms your finger is still well above the dashed line. WaveGraph carries the charge left on C13 into the next sweep, giving it a head start. The three peaks reach 1.84, 2.21, and 2.32 octaves. Saw and Square share this control signal.</figcaption>
     </figure>
+    <div class="after">
+      <h3>Why the 303 says <em>wow</em></h3>
+      <p>That first rise and fall is the 303's <strong>wow effect</strong>. On the <a href="https://www.firstpr.com.au/rwi/dfish/303-unique.html">Analogue Heaven mailing list</a>,
+        Robin Whittle drew the curve for one accent at full resonance and wrote, <q>The filter goes <q>Wow.</q></q>
+        His <a href="https://www.firstpr.com.au/rwi/dfish/Devil-Fish-Manual.pdf#page=4">Devil Fish manual</a> also calls it a <em>wapp</em>.</p>
+      <p>Sing <em>wow</em> on one low note. As your mouth opens and closes, different harmonics stand out.
+        Saw and Square do the same trick with the filter. Listen for the <strong>chirping resonance</strong> above the bass.
+        That's the sound of the peak picking out one harmonic of C2 after another as it sweeps up and back down.</p>
+      <p>Play <strong>Three accents</strong> below. You're hearing the filter output before the amplifier.
+        Listen for <em>wow, wow, WOW</em> as each sweep reaches a little higher.
+        Then <a href="#wow-effect">hear Josh Wink take that sound to the dance floor</a>.</p>
+    </div>
     <div class="voices">
       <article class="voice saw" aria-labelledby="accent-saw">
         <h3 id="accent-saw" title="acid!">Saw</h3>
@@ -402,7 +415,7 @@
       </article>
       <article class="voice square" aria-labelledby="accent-square">
         <h3 id="accent-square" title="blood sprinklers!">Square</h3>
-        <p>The same charge on C13 moves Square's resonant peak. Both edges of the pulse still make a burst. What changes from strike to strike is the frequency ringing inside each burst.</p>
+        <p>Play Square's three plain notes, then her three accents. Follow the <em>ow</em> in the last one. Both edges of the pulse still set the filter ringing. The closer ripples show how high that ring climbs.</p>
         <figure><a class="diagram-link" href="images/tour/accent-square.svg" title="blood sprinklers!"><img src="images/tour/accent-square.svg" alt="Filter output from plain and accented Square. At the third accent, higher-frequency ripples follow each pulse edge." loading="lazy"></a></figure>
         <div class="players">
           <div class="player">
@@ -417,18 +430,12 @@
       </article>
     </div>
     <aside class="after" aria-labelledby="wow-effect">
-      <h3 id="wow-effect">The wow effect on a dance floor</h3>
-      <p>Play Square's three accents and try singing <em>wow, wow, WOW</em> on one pitch.
-        Your mouth changes which harmonics stand out. Square does that with her filter.
-        With resonance up, C13 still holds charge when the second and third accents arrive,
-        so the vowel opens a little wider each time.
-        <a href="https://www.firstpr.com.au/rwi/dfish/303-unique.html">Robin Whittle's drawings of the accent sweep</a></p>
-      <p>Josh Wink names <a href="https://djmag.com/content/take-10-josh-wink-picks-tracks-have-inspired-him">Phuture's <cite>Acid Tracks</cite></a> as one of the records that drew him from DJing into production.
-        He learned his 303 without a manual and wanted to put Chicago acid over a UK breakbeat.</p>
-      <p>Keep time with the breakbeat at 2:32 in Wink's <cite>Higher State of Consciousness</cite>.
-        Follow the <em>ow</em> in the repeating acid line as he stretches it into a scream.
-        His label worried that the highs at the crescendo were too loud to cut to vinyl. Wink kept them.
-        <a href="https://articles.roland.com/josh-wink-three-decades-of-creativity-and-the-tb-303/">Wink on making the record</a></p>
+      <h3 id="wow-effect">Josh Wink turns a <em>wow</em> into a scream</h3>
+      <p>We got a taste of that chirping resonance when DJ Pierre's 303 first came in on
+        <a href="#acid-tracks"><cite>Acid Tracks</cite></a>. On <cite>Higher State of Consciousness</cite>,
+        Josh Wink makes that little chirp the centerpiece of what amounts to the drop.</p>
+      <p>Keep <a href="#accent-square">Square's third <em>wow</em></a> in your ear. Start at <strong>2:32</strong> and tap along
+        with the breakbeat. Follow the <em>ow</em> on each pass through the loop. How far into the scream can you still hear that vowel?</p>
       <figure>
         <iframe class="record-player" width="640" height="360" loading="lazy"
           title="Josh Wink, Higher State of Consciousness (official video starting at 2:32)"
@@ -437,6 +444,10 @@
           allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
         <figcaption><a href="https://www.youtube.com/watch?v=d3hAnAnJwyU&amp;t=152s">Watch Strictly Rhythm's video on YouTube from 2:32</a></figcaption>
       </figure>
+      <p>Wink names <a href="https://djmag.com/content/take-10-josh-wink-picks-tracks-have-inspired-him">Phuture's <cite>Acid Tracks</cite></a> as one of the records that drew him from DJing into production.
+        He learned his 303 without a manual and wanted to put Chicago acid over a UK breakbeat.</p>
+      <p>His label worried that the highs at the crescendo were too loud to cut to vinyl. Wink kept them.
+        <a href="https://articles.roland.com/josh-wink-three-decades-of-creativity-and-the-tb-303/">Wink on making the record</a></p>
       <p>And <a href="https://daily.redbullmusicacademy.com/2012/12/dj-pierre-interview/">what caught DJ Pierre's ear</a> on Wink's record? <q>I like the big, huge break.</q></p>
     </aside>
     <p class="choice"><strong>Keep all three accents.</strong> The moving peak is in the audio now. The amplifier still has to decide when that audio gets out.</p>
@@ -597,7 +608,7 @@
       Now click 2 in that bass line's pattern bank. The new phrase comes in on the next bar while the drums keep their place.
       With REC on, the rack captures both the knob moves and the pattern switch.
       <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wg338#pattern-banks">Play the WG-338 pattern banks</a></p>
-    <p>There's a route from that computer screen back to the circuit we started with. Limor Fried's x0xb0x gave builders the analog voice and a new sequencer, along with the drawings at the top of this page. Om Unit remembers ReBirth among his first encounters with the 303. On his <em>Acid Dub Studies</em> albums he used a x0xb0x, turned the internal cutoff trim down for a deeper low-end “wow” on the accents, and sequenced much of it over MIDI to get the phrasing of reggae and dancehall. Listen for that vowel in the bass. You've already met the capacitor that helps it speak. <a href="https://www.ladyada.net/make/x0xb0x/">Fried's x0xb0x project</a> · <a href="https://sonicstate.com/news/news-preview.cfm?newsid=41434">Om Unit on the sound of the records</a> · <a href="https://omunit.bandcamp.com/">Listen on Om Unit's Bandcamp</a></p>
+    <p>There's a route from that computer screen back to the circuit we started with. Limor Fried's x0xb0x gave builders the analog voice and a new sequencer, along with the drawings at the top of this page. Om Unit remembers ReBirth among his first encounters with the 303. On his <em>Acid Dub Studies</em> albums he used a x0xb0x, turned the internal cutoff trim down for a deeper low-end “wow” on the accents, and sequenced much of it over MIDI to get the phrasing of reggae and dancehall. Listen for that vowel in the bass. You've already met <a href="#c13">the capacitor that helps it speak</a>. <a href="https://www.ladyada.net/make/x0xb0x/">Fried's x0xb0x project</a> · <a href="https://sonicstate.com/news/news-preview.cfm?newsid=41434">Om Unit on the sound of the records</a> · <a href="https://omunit.bandcamp.com/">Listen on Om Unit's Bandcamp</a></p>
   </section>
   <footer>
     <h2>About the sounds and drawings</h2>

@@ -59,12 +59,15 @@
 //!
 //! # Why repeated accents squelch harder
 //!
-//! Robin Whittle's [single- and repeated-accent diagrams] show what happens
-//! if you play the same short accented note several times at high resonance.
-//! The first sweep rises and falls. Each of the next two reaches a higher
-//! peak, which Whittle likens to a creature crying out more insistently.
-//! The pitch of the note can stay fixed. What moves is the cutoff, which
-//! shifts the resonant peak across the oscillator's harmonics.
+//! A single accent at full resonance gives the quick rise and fall in cutoff
+//! that Robin Whittle calls a *wow*. In [Saw and Square's three C2s], listen
+//! for the chirping resonance above the steady bass. As the resonant peak
+//! moves up and back down, it picks out different harmonics of the same note.
+//!
+//! Whittle's [single- and repeated-accent diagrams] show what happens when
+//! the next accent arrives on the falling side of that curve. The next
+//! two sweeps reach successively higher peaks, which Whittle likens to
+//! a creature crying out more insistently.
 //!
 //! On the [schematic][Roland schematic, p. 5], follow the accented envelope
 //! from the accent pot VR7 through diode D24 and the 47 kOhm resistor R46
@@ -156,6 +159,7 @@
 //!
 //! [Roland schematic, p. 5]: https://www.synfo.nl/servicemanuals/Roland/ROLAND_TB-303_SERVICE_NOTES.pdf#page=5
 //! [Roland's explanation of VCF envelope modulation, p. 8]: https://www.synfo.nl/servicemanuals/Roland/ROLAND_TB-303_SERVICE_NOTES.pdf#page=8
+//! [Saw and Square's three C2s]: https://wavegraph.org/303/#c13
 //! [single- and repeated-accent diagrams]: https://www.firstpr.com.au/rwi/dfish/303-unique.html
 //! [Sweep Speed Normal]: https://www.firstpr.com.au/rwi/dfish/Devil-Fish-Manual.pdf#page=5
 //! [FM-1 envelope preview]: https://raw.githubusercontent.com/wavegraph-audio/wavegraph/1087a7264f099efa449892826f6ced840676ca60/wavegraph-fm1/assets/tb-303-accent-sweep.png
