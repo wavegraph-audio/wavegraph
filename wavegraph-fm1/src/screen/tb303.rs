@@ -11,9 +11,10 @@ use crate::{
 use core::{fmt::Write, str};
 use fm1_graphics::Rgb565;
 use fm1_graphics::embedded_graphics::{
+    Drawable,
     pixelcolor::IntoStorage,
-    prelude::{Point, Size},
-    primitives::Rectangle,
+    prelude::{Point, Primitive, Size},
+    primitives::{Line, PrimitiveStyle, Rectangle},
     text::Alignment,
 };
 use fm1_rticx::bsp::display::{Error, SIZE};
@@ -160,8 +161,21 @@ impl WaveSwitch {
         } else {
             GRAPHITE
         };
-        band.label("SAW", Point::new(2, 0), Alignment::Left, shade(ink));
-        band.label("SQR", Point::new(76, 0), Alignment::Right, shade(ink));
+        // Bold the waveform at the actuator, independently of SELECT focus.
+        let mut symbol = |active, points: &[(i32, i32)]| {
+            let stroke = PrimitiveStyle::with_stroke(shade(ink), if active { 2 } else { 1 });
+            for &[from, to] in points.array_windows() {
+                Line::new(from.into(), to.into())
+                    .into_styled(stroke)
+                    .draw(band)
+                    .expect("infallible strip");
+            }
+        };
+        symbol(!self.square, &[(4, 8), (19, 2), (19, 8)]);
+        symbol(
+            self.square,
+            &[(58, 8), (62, 8), (62, 2), (70, 2), (70, 8), (74, 8)],
+        );
         slider(
             band,
             selector,
@@ -421,7 +435,7 @@ impl Panel {
             } else {
                 paper
             };
-            let mut band = Band::new(pixels, 0, 0, 78, 11, fill).with_panel_type(true);
+            let mut band = Band::new(pixels, 0, 0, 78, 11, fill);
             switch.draw(&mut band, selector);
             lcd.write_rect(0, 21, 78, 11, band.pixels).await?;
         }
