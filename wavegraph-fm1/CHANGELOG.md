@@ -5,8 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.2.0 (2026-12-12)
 
+- Put Overdrive before Attack on the 303. One clockwise click of SELECT
+  from idle puts Overdrive on ALGORITHM in both the scope and ENV views.
+- Use the same `wavegraph-sample` 0.2 planes for graph output and
+  `fm1-audio` 0.2.3 stereo playback and USB capture.
 - Let a remote watch wait up to 500 ms for an applied parameter change.
   Continue processing ordinary MIDI while the request is pending.
 - Use the BSP for panel gestures, piano keys, dirty text cells, USB MIDI

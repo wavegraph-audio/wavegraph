@@ -5,6 +5,34 @@ use wavegraph_monosynth::Monosynth;
 use wavegraph_polysynth::{Adsr, FilterEnvelopeSource, Message, Polysynth, Tuning, Waveform};
 use wavegraph_sample::I24;
 
+#[test]
+fn mono_events_keep_input_order_and_empty_spans() {
+    let mut state = (0_u8, Vec::new());
+    let mut output = [0_u8; 4];
+    let events = [(0, 1), (2, 2), (2, 3), (4, 4)].map(|(frame, message)| Event {
+        frame,
+        port: 0,
+        message,
+    });
+    wavegraph_polysynth::render_mono_events(
+        &mut state,
+        &mut ProcessContext {
+            frames: output.len(),
+            inputs: &[],
+            outputs: &mut [&mut output],
+            events: &events,
+            emit: &mut Err,
+        },
+        |state, value| state.0 = value,
+        |state, span| {
+            state.1.push((state.0, span.len()));
+            span.fill(state.0);
+        },
+    );
+    assert_eq!(output, [1, 1, 3, 3]);
+    assert_eq!(state.1, [(0, 0), (1, 2), (2, 0), (3, 2), (4, 0)]);
+}
+
 fn at(frame: usize, message: Message) -> Event<Message> {
     Event {
         frame,

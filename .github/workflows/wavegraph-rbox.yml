@@ -37,11 +37,10 @@ jobs:
   rticx:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@c7ca320a36bb0e4c50cc504a0248ad83213f1cbc
     with:
-      # fm1 0.2.6 can pull in the stack painter through an unused reader.
-      # Opt in explicitly after the reusable workflow's -Tfm1.ld.
+      # The reusable workflow sets the target linker flags and runs in its own environment.
       args: |
         --config
-        target.pi32v2-none.rustflags=["-Dwarnings","-Clink-arg=-Tfm1-stack-watermark.x"]
+        target.pi32v2-none.rustflags=["-Dwarnings"]
         --locked
         -p
         wavegraph-rbox

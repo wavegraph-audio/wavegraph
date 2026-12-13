@@ -429,7 +429,7 @@ set `version` to the release version and `repo` to the repository that
 built it. Builds made before the transfer use `fm1-rust/wavegraph`.
 
 ```sh
-version=0.1.2
+version=0.2.0
 repo=wavegraph-audio/wavegraph
 gh attestation verify "wg338-$version-aarch64-apple-darwin.zip" \
   --bundle "wg338-$version.sigstore.json" \
@@ -449,7 +449,7 @@ to appear there before tagging its dependents.
 
 For a desktop release, update the version in `wg338/Cargo.toml` and the
 workspace lockfile, and add a matching section to `wg338/CHANGELOG.md`.
-Push a tag matching the package version, such as `wg338/v0.1.2`.
+Push a tag matching the package version, such as `wg338/v0.2.0`.
 The **Release WG-338** workflow runs the tests and the archived executables
 on Windows x64, Linux x64 and Intel macOS. The Intel Mac also cross-compiles
 the Apple Silicon app and its test binary. It checks the Mach-O architecture

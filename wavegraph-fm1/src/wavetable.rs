@@ -30,7 +30,7 @@ impl Program {
 
     #[allow(
         clippy::arithmetic_side_effects,
-        reason = "A signed detent times 50 or plus a mode index fits i16."
+        reason = "A signed detent times 50 fits i16."
     )]
     pub(super) fn adjust(&mut self, parameter: Parameter, delta: i8) {
         const MODES: [Mode; 5] = [
@@ -54,9 +54,8 @@ impl Program {
                     .clamp(50, 8_000);
             }
             Parameter::Mode => {
-                let i = (i16::from(scan.mode as u8) + i16::from(delta))
-                    .rem_euclid(i16::try_from(MODES.len()).expect("five scan modes"));
-                scan.mode = MODES[usize::try_from(i).expect("wrapped scan mode")];
+                let i = crate::panel::turn_index(scan.mode as u8, delta, MODES.len());
+                scan.mode = MODES[usize::from(i)];
             }
         }
     }

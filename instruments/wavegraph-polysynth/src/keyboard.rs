@@ -74,6 +74,32 @@ impl Keyboard {
         held: [None; 4],
     };
 
+    /// Select a voice mode. Returns true if the instrument needs to revoice.
+    pub fn set_mode(&mut self, mode: VoiceMode) -> bool {
+        core::mem::replace(&mut self.mode, mode) != mode
+    }
+
+    /// Remember a playable strike and return its note and base phase advance.
+    /// Clamp velocity to seven bits. Unplayable pitches and zero velocity
+    /// leave the held keys unchanged. Route MIDI note-offs to [`Self::release`].
+    pub fn press_tuned(
+        &mut self,
+        number: u8,
+        velocity: u8,
+        tuning: &Tuning,
+    ) -> Option<(Note, u32)> {
+        let step = tuning.phase_step(number);
+        if step == 0 || velocity == 0 {
+            return None;
+        }
+        let note = Note {
+            number,
+            velocity: velocity.min(127),
+        };
+        self.press(note);
+        Some((note, step))
+    }
+
     /// Remember a playable nonzero-velocity strike, moving restrikes to the front.
     pub fn press(&mut self, note: Note) {
         let index = self
@@ -151,6 +177,29 @@ impl Keyboard {
 #[cfg(test)]
 mod tests {
     use super::{Chord, Keyboard, Note, Tuning, VoiceMode};
+
+    #[test]
+    fn ignored_strikes_preserve_priority_and_repeated_modes_do_not_retrigger() {
+        let tuning = Tuning::new(8_000, 1).expect("valid clock");
+        let mut keys = Keyboard::EMPTY;
+        let root = Note {
+            number: 60,
+            velocity: 127,
+        };
+        assert_eq!(
+            keys.press_tuned(60, 255, &tuning),
+            Some((root, tuning.phase_step(60)))
+        );
+        assert_eq!(keys.press_tuned(62, 0, &tuning), None);
+        assert_eq!(keys.press_tuned(127, 90, &tuning), None);
+        assert_eq!(keys.press_tuned(128, 90, &tuning), None);
+        assert_eq!(keys.voice(0), Some(root));
+        assert_eq!(keys.voice(1), None);
+        assert!(!keys.set_mode(VoiceMode::Poly));
+        assert!(keys.set_mode(VoiceMode::Unison));
+        assert!(!keys.set_mode(VoiceMode::Unison));
+        assert_eq!(keys.voice(3), Some(root));
+    }
 
     #[test]
     fn tuned_slots_follow_held_notes_and_chord_intervals() {

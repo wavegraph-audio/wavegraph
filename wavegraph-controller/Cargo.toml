@@ -1,6 +1,6 @@
 [package]
 name = "wavegraph-controller"
-version = "0.1.0"
+version = "0.2.0"
 description = "Allocation-free external controller protocols for WaveGraph"
 edition = "2024"
 rust-version.workspace = true

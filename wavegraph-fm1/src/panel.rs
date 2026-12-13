@@ -4,15 +4,23 @@ use fm1_controls::{Gesture, TapHold};
 use wavegraph_polysynth::{Chord, VoiceMode};
 use wavegraph_sequencer::track::{InstanceCounter, InstrumentId, TrackId};
 
-#[cfg(test)]
-use crate::bass::Knob;
 use crate::{
-    bass::{Control, PresetSelection, presets::PRESETS},
+    bass::{Control, Knob, PresetSelection, presets::PRESETS},
     fx::{BeatEffect, Device, FilterPick, INSERT_SLOTS, InsertKind},
     instrument::Part,
 };
 
 pub(super) const CHANNELS: usize = 4;
+
+/// Wrap a batched encoder turn around a nonempty bank of up to 256 entries.
+/// A picker may start at -1 so its first clockwise detent selects entry zero.
+#[inline]
+pub(super) fn turn_index(start: impl Into<i16>, detents: i8, count: usize) -> u8 {
+    assert!((1..=256).contains(&count), "invalid panel bank size");
+    let count = i16::try_from(count).expect("small panel bank");
+    let next = start.into().saturating_add(i16::from(detents));
+    u8::try_from(next.rem_euclid(count)).expect("wrapped panel index")
+}
 
 /// Whether this picker is visible at the current 100 Hz panel tick.
 pub(super) fn preset_feedback_visible(since: u32, now: u32, role: PresetRole) -> bool {
@@ -65,13 +73,8 @@ impl Channel {
         self.index() << 1
     }
 
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "A channel index plus an i8 fits i16"
-    )]
     pub(super) fn turn(&mut self, detents: i8) {
-        let index = (i16::from(*self as u8) + i16::from(detents)).rem_euclid(4);
-        *self = Self::ALL[usize::try_from(index).expect("four channels")];
+        *self = Self::ALL[usize::from(turn_index(*self as u8, detents, Self::ALL.len()))];
     }
 }
 
@@ -675,14 +678,13 @@ impl Navigation {
             && matches!(self.view, View::Scope | View::Envelope)
             && self.part() == Part::Bass
         {
-            // Enter at Attack clockwise or the waveform switch counterclockwise.
-            const ATTACK_SLOT: i16 = 6; // Index in Knob::PANEL.
-            let start = self
-                .bass_slot
-                .map_or(if select > 0 { ATTACK_SLOT - 1 } else { 0 }, i16::from);
-            let count = i16::try_from(Control::COUNT).expect("small 303 panel");
-            let slot = start.saturating_add(i16::from(select)).rem_euclid(count);
-            self.bass_slot = Some(u8::try_from(slot).expect("wrapped knob index"));
+            // Enter at Overdrive clockwise or the waveform switch counterclockwise.
+            let start = self.bass_slot.unwrap_or(if select > 0 {
+                Knob::LOWER_ROW_START - 1
+            } else {
+                0
+            });
+            self.bass_slot = Some(turn_index(start, select, Control::COUNT));
         }
         if let View::BeatFx(effect) = self.view {
             self.beat_effect = effect.turn(select);
@@ -692,8 +694,7 @@ impl Navigation {
             let start = self
                 .insert_slot
                 .map_or(if select > 0 { -1 } else { 0 }, i16::from);
-            let slot = start.saturating_add(i16::from(select)).rem_euclid(2);
-            self.insert_slot = Some(u8::try_from(slot).expect("two insert slots"));
+            self.insert_slot = Some(turn_index(start, select, INSERT_SLOTS));
         }
         if let View::MasterFx(row) = self.view {
             self.view = View::MasterFx(Device::select(row, select));
@@ -728,6 +729,22 @@ impl Navigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_batches_wrap_before_narrowing_to_a_panel_index() {
+        assert_eq!(turn_index(-1_i8, 1, 5), 0);
+        assert_eq!(turn_index(0_u8, i8::MIN, 5), 2);
+        assert_eq!(turn_index(u8::MAX, i8::MAX, 5), 2);
+        assert_eq!(turn_index(0_u8, i8::MIN, 1), 0);
+        assert_eq!(turn_index(u8::MAX, 1, 256), 0);
+        assert_eq!(turn_index(0_u8, -1, 256), u8::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid panel bank size")]
+    fn encoder_rejects_empty_banks() {
+        let _ = turn_index(0_u8, 1, 0);
+    }
 
     #[test]
     fn home_shortcut_waits_until_the_instrument_editors_and_pickers_are_closed() {
@@ -1041,6 +1058,29 @@ mod tests {
         }
         assert_eq!(pattern_press_lamp(&mut since, start.wrapping_add(20)), None);
         assert_eq!(pattern_press_lamp(&mut since, start), None);
+    }
+
+    #[test]
+    fn bass_select_enters_the_lower_row_in_both_views() {
+        for view in [View::Scope, View::Envelope] {
+            let idle = Navigation {
+                view,
+                ..Navigation::INITIAL
+            };
+            let mut nav = idle;
+            nav.turn(1, 0);
+            assert_eq!(nav.bass_knob(), Some(Knob::Overdrive));
+            nav.turn(1, 0);
+            assert_eq!(nav.bass_knob(), Some(Knob::Attack));
+            let mut batched = idle;
+            batched.turn(2, 0);
+            assert_eq!(batched.bass_control(), nav.bass_control());
+            nav.turn(-1, 0);
+            assert_eq!(nav.bass_knob(), Some(Knob::Overdrive));
+            let mut reverse = idle;
+            reverse.turn(-1, 0);
+            assert_eq!(reverse.bass_control(), Some(Control::Waveform));
+        }
     }
 
     #[test]

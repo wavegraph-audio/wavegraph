@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-media"
 description = "Progressive audio loading and clip analysis for WaveGraph"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
@@ -31,7 +31,7 @@ wavegraph-rbox = { workspace = true, optional = true }
 crc32fast = { version = "1.3", optional = true }
 serde = { version = "1.0.113", default-features = false, features = ["alloc", "derive"], optional = true }
 serde_json = { version = "1", default-features = false, features = ["alloc"], optional = true }
-symphonia = { package = "wavegraph-symphonia", git = "https://github.com/wavegraph-audio/symphonia", rev = "7fb6efc4b80f3c8c3734e7349559f94bdda2f2e0", default-features = false, features = ["std", "id3v2"], optional = true }
+symphonia = { package = "wavegraph-symphonia", version = "0.6.0", default-features = false, features = ["std", "id3v2"], optional = true }
 
 [target.'cfg(any(unix, windows))'.dependencies]
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "limits", "hooks"], optional = true }

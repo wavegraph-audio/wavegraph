@@ -1,6 +1,6 @@
 [package]
 name = "wavegraph"
-version = "0.1.5"
+version = "0.2.0"
 description = "Embed the WaveGraph audio engine or run text patches with the command-line player"
 edition = "2024"
 rust-version = "1.95"

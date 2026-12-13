@@ -71,7 +71,7 @@ impl From<u8> for Position {
 pub const CELL_WIDTH: u16 = 40;
 /// Height of a cell including its legend.
 pub const CELL_HEIGHT: u16 = 31;
-/// The overdrive dial uses the wider cell beside the muffler switch.
+/// The overdrive dial needs a wider cell for its legend.
 pub const DRIVE_WIDTH: u16 = 56;
 
 /// Attack positions in microseconds, with fine steps around the stock 1.5 ms attack.
@@ -105,16 +105,21 @@ impl Cell {
 
 /// Walk the authored encoder faceplate in screen order.
 pub fn cells() -> impl Iterator<Item = Cell> {
-    (0u16..).zip(Knob::PANEL).map(|(i, knob)| Cell {
-        knob,
-        x: CELL_WIDTH.saturating_mul(i % 6),
-        y: if i < 6 { 0 } else { CELL_HEIGHT + 1 },
-        width: if knob == Knob::Overdrive {
-            DRIVE_WIDTH
+    (0u8..).zip(Knob::PANEL).map(|(i, knob)| {
+        let (x, y, width) = if i < Knob::LOWER_ROW_START {
+            (CELL_WIDTH.saturating_mul(u16::from(i)), 0, CELL_WIDTH)
+        } else if i == Knob::LOWER_ROW_START {
+            (0, CELL_HEIGHT + 1, DRIVE_WIDTH)
         } else {
-            CELL_WIDTH
-        },
-        encoder: i.checked_sub(1).filter(|&index| index < 4).map(usize::from),
+            (DRIVE_WIDTH, CELL_HEIGHT + 1, CELL_WIDTH)
+        };
+        Cell {
+            knob,
+            x,
+            y,
+            width,
+            encoder: i.checked_sub(1).filter(|&index| index < 4).map(usize::from),
+        }
     })
 }
 
@@ -190,7 +195,10 @@ impl Knob {
         }
     }
 
-    /// The six original dials, then Attack and Overdrive on the row below.
+    /// Index of the first dial below the six original controls in [`Self::PANEL`].
+    pub const LOWER_ROW_START: u8 = 6;
+
+    /// The six original dials, then Overdrive and Attack on the row below.
     pub const PANEL: [Self; 8] = [
         Self::Tuning,
         Self::Cutoff,
@@ -198,8 +206,8 @@ impl Knob {
         Self::EnvMod,
         Self::Decay,
         Self::Accent,
-        Self::Attack,
         Self::Overdrive,
+        Self::Attack,
     ];
 
     /// The four middle dials are wired to the numbered encoders in both 303 views.

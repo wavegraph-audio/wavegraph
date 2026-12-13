@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-909"
 description = "Six-voice TR-909-style drum machine with modeled drums and PCM cymbals"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version.workspace = true
 license = "(Apache-2.0 OR MIT) AND CC0-1.0"

@@ -226,6 +226,7 @@ fn misplaced_and_conflicting_records_are_rejected() {
         (7, Reply::Alias("rack.drums")),
         (12, Reply::Code(0, &[1, 1, 12])),
         (13, Reply::Code(2, &[0, 2])),
+        (13, Reply::Code(3, &[0; 12])), // One byte past the advertised program.
     ] {
         let mut replies = records();
         replies[index] = record;

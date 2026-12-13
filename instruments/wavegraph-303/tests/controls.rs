@@ -187,6 +187,19 @@ fn envelope_dials_follow_every_midi_value_and_stop_at_the_panel_limits() {
 }
 
 #[test]
+fn overdrive_and_attack_fill_the_lower_row_up_to_the_muffler() {
+    let mut row = encoder::cells().filter(|cell| cell.y != 0);
+    let drive = row.next().expect("overdrive");
+    let attack = row.next().expect("attack");
+    assert_eq!(drive.knob, encoder::Knob::Overdrive);
+    assert_eq!(attack.knob, encoder::Knob::Attack);
+    assert_eq!((drive.x, drive.y, drive.width), (0, 32, 56));
+    assert_eq!((attack.x, attack.y, attack.width), (56, 32, 40));
+    assert_eq!((drive.encoder, attack.encoder), (None, None));
+    assert!(row.next().is_none());
+}
+
+#[test]
 fn the_two_presentations_identify_cutoff_from_their_authored_geometry() {
     for layout in [
         rack::Layout::Folded,

@@ -33,21 +33,24 @@ on screen with a step editor for each and a live master oscilloscope.
 | [`wavegraph-arp`](wavegraph-arp/) | Frame-clocked MIDI arpeggiator | [![crates.io][arp-version]][arp-crate] | [![docs.rs][arp-docs-badge]][arp-docs] |
 | [`wavegraph-audio`](wavegraph-audio/) | Routed audio I/O for desktop hosts and the FM-1 | [![crates.io][audio-version]][audio-crate] | [![docs.rs][audio-docs-badge]][audio-docs] |
 | [`wavegraph-compiler`](wavegraph-compiler/) | Compile named signal connections to patch bytecode | [![crates.io][compiler-version]][compiler-crate] | [![docs.rs][compiler-docs-badge]][compiler-docs] |
-| [`wavegraph-controller`](wavegraph-controller/) | Allocation-free external controller protocols | In development | [Controller mappings](wavegraph-controller/README.md) |
+| [`wavegraph-controller`](wavegraph-controller/) | Allocation-free external controller protocols | [![crates.io][controller-version]][controller-crate] | [Controller mappings](wavegraph-controller/README.md) |
 | [`wavegraph-core`](wavegraph-core/) | Patch objects, events and bytecode instructions | [![crates.io][core-version]][core-crate] | [![docs.rs][core-docs-badge]][core-docs] |
 | [`wavegraph-dsp`](wavegraph-dsp/) | DSP and bytecode interpreter | [![crates.io][dsp-version]][dsp-crate] | [![docs.rs][dsp-docs-badge]][dsp-docs] |
 | [`wavegraph-envelopes`](wavegraph-envelopes/) | Sample-clocked ADSR and multistage envelopes, including Hoover’s MKS-50 contour | [![crates.io][envelopes-version]][envelopes-crate] | [![docs.rs][envelopes-docs-badge]][envelopes-docs] |
 | [`wavegraph-fm1`](wavegraph-fm1/) | Four-channel instrument and sequencer firmware for the FM-1 | [![Firmware release][fm1-version]][fm1-firmware] | [![controls][fm1-docs-badge]][fm1-docs] |
 | [`wavegraph-fm1-core`](wavegraph-fm1-core/) | Run your own DSP graph on CPU1 with RTICX and the FM-1 DAC on CPU0 | [![crates.io][fm1-core-version]][fm1-core-crate] | [![docs.rs][fm1-core-docs-badge]][fm1-core-docs] |
 | [`wavegraph-fx`](wavegraph-fx/) | Channel mixing and audio effects | [![crates.io][fx-version]][fx-crate] | [![docs.rs][fx-docs-badge]][fx-docs] |
+| [`wavegraph-instrument`](wavegraph-instrument/) | Instrument definitions, snapshots, and faceplates | [![crates.io][instrument-version]][instrument-crate] | [![docs.rs][instrument-docs-badge]][instrument-docs] |
 | [`wavegraph-lfo`](wavegraph-lfo/) | Frame-clocked modulation source with a float message outlet | [![crates.io][lfo-version]][lfo-crate] | [![docs.rs][lfo-docs-badge]][lfo-docs] |
+| [`wavegraph-media`](wavegraph-media/) | Progressive clip loading, decoding, and waveform analysis | [![crates.io][media-version]][media-crate] | [![docs.rs][media-docs-badge]][media-docs] |
 | [`wavegraph-patterns`](wavegraph-patterns/) | Factory MIDI clips for embedded and desktop sequencers | [![crates.io][patterns-version]][patterns-crate] | [![docs.rs][patterns-docs-badge]][patterns-docs] |
+| [`wavegraph-rbox`](wavegraph-rbox/) | Read and write rekordbox track analysis files | [![crates.io][rbox-version]][rbox-crate] | [![docs.rs][rbox-docs-badge]][rbox-docs] |
 | [`wavegraph-remote`](wavegraph-remote/) | MIDI client and `wr` CLI for live graph discovery and control | [![crates.io][remote-version]][remote-crate] | [![docs.rs][remote-docs-badge]][remote-docs] |
 | [`wavegraph-sample`](wavegraph-sample/) | PCM and float conversions for instruments and mixers | [![crates.io][sample-version]][sample-crate] | [![docs.rs][sample-docs-badge]][sample-docs] |
-| [`wavegraph-sequencer`](wavegraph-sequencer/) | Allocation-free clip playback, transport, scenes and takes | Unreleased | [API and usage](wavegraph-sequencer/README.md) |
+| [`wavegraph-sequencer`](wavegraph-sequencer/) | Allocation-free clip playback, transport, scenes, and takes | [![crates.io][sequencer-version]][sequencer-crate] | [API and usage](wavegraph-sequencer/README.md) |
 | [`wavegraph-ui`](wavegraph-ui/) | Portable controls for instrument panels | [![crates.io][ui-version]][ui-crate] | [![docs.rs][ui-docs-badge]][ui-docs] |
 | [`wavegraph-vibefm`](wavegraph-vibefm/) | Four-channel acid rack, mixer, and step sequencer for VIBE FM | Prototype | [Play and build](wavegraph-vibefm/README.md) |
-| [`wg338`](wg338/) | GPU-drawn four-instrument rack and step sequencer | Prototype | [Play and edit](wg338/README.md) |
+| [`wg338`](wg338/) | GPU-drawn four-instrument rack and step sequencer | [![crates.io][wg338-version]][wg338-crate] | [Play and edit](wg338/README.md) |
 | [`wavegraph-dj`](wavegraph-dj/) | Two stereo decks, stacked waveforms, and a music library | Prototype | [Load and mix tracks](wavegraph-dj/README.md) |
 
 ## Instruments
@@ -112,6 +115,8 @@ bundled samples, wavetables and firmware assets.
 [compiler-crate]: https://crates.io/crates/wavegraph-compiler
 [compiler-docs-badge]: https://docs.rs/wavegraph-compiler/badge.svg
 [compiler-docs]: https://docs.rs/wavegraph-compiler/
+[controller-version]: https://img.shields.io/crates/v/wavegraph-controller?logo=rust
+[controller-crate]: https://crates.io/crates/wavegraph-controller
 [core-version]: https://img.shields.io/crates/v/wavegraph-core?logo=rust
 [core-crate]: https://crates.io/crates/wavegraph-core
 [core-docs-badge]: https://docs.rs/wavegraph-core/badge.svg
@@ -139,14 +144,26 @@ bundled samples, wavetables and firmware assets.
 [fx-crate]: https://crates.io/crates/wavegraph-fx
 [fx-docs-badge]: https://docs.rs/wavegraph-fx/badge.svg
 [fx-docs]: https://docs.rs/wavegraph-fx/
+[instrument-version]: https://img.shields.io/crates/v/wavegraph-instrument?logo=rust
+[instrument-crate]: https://crates.io/crates/wavegraph-instrument
+[instrument-docs-badge]: https://docs.rs/wavegraph-instrument/badge.svg
+[instrument-docs]: https://docs.rs/wavegraph-instrument/
 [lfo-version]: https://img.shields.io/crates/v/wavegraph-lfo?logo=rust
 [lfo-crate]: https://crates.io/crates/wavegraph-lfo
 [lfo-docs-badge]: https://docs.rs/wavegraph-lfo/badge.svg
 [lfo-docs]: https://docs.rs/wavegraph-lfo/
+[media-version]: https://img.shields.io/crates/v/wavegraph-media?logo=rust
+[media-crate]: https://crates.io/crates/wavegraph-media
+[media-docs-badge]: https://docs.rs/wavegraph-media/badge.svg
+[media-docs]: https://docs.rs/wavegraph-media/
 [patterns-version]: https://img.shields.io/crates/v/wavegraph-patterns?logo=rust
 [patterns-crate]: https://crates.io/crates/wavegraph-patterns
 [patterns-docs-badge]: https://docs.rs/wavegraph-patterns/badge.svg
 [patterns-docs]: https://docs.rs/wavegraph-patterns/
+[rbox-version]: https://img.shields.io/crates/v/wavegraph-rbox?logo=rust
+[rbox-crate]: https://crates.io/crates/wavegraph-rbox
+[rbox-docs-badge]: https://docs.rs/wavegraph-rbox/badge.svg
+[rbox-docs]: https://docs.rs/wavegraph-rbox/
 [remote-version]: https://img.shields.io/crates/v/wavegraph-remote?logo=rust
 [remote-crate]: https://crates.io/crates/wavegraph-remote
 [remote-docs-badge]: https://docs.rs/wavegraph-remote/badge.svg
@@ -155,10 +172,14 @@ bundled samples, wavetables and firmware assets.
 [sample-crate]: https://crates.io/crates/wavegraph-sample
 [sample-docs-badge]: https://docs.rs/wavegraph-sample/badge.svg
 [sample-docs]: https://docs.rs/wavegraph-sample/
+[sequencer-version]: https://img.shields.io/crates/v/wavegraph-sequencer?logo=rust
+[sequencer-crate]: https://crates.io/crates/wavegraph-sequencer
 [ui-version]: https://img.shields.io/crates/v/wavegraph-ui?logo=rust
 [ui-crate]: https://crates.io/crates/wavegraph-ui
 [ui-docs-badge]: https://docs.rs/wavegraph-ui/badge.svg
 [ui-docs]: https://docs.rs/wavegraph-ui/
+[wg338-version]: https://img.shields.io/crates/v/wg338?logo=rust
+[wg338-crate]: https://crates.io/crates/wg338
 [303-version]: https://img.shields.io/crates/v/wavegraph-303?logo=rust
 [303-crate]: https://crates.io/crates/wavegraph-303
 [303-docs-badge]: https://docs.rs/wavegraph-303/badge.svg

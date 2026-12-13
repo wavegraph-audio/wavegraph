@@ -10,7 +10,7 @@ A heap-free, `no_std` bass voice for WaveGraph, modeled on the Roland TB-303.
 ## Follow a note
 
 **[Take Saw and Square's circuit tour][tour]** for a high level introduction to
-the TB-303's circuitry where you canhear each stage beside its waveform and
+the TB-303's circuitry where you can hear each stage beside its waveform and
 follow the 303 from bass-guitar accompaniment to Chicago house.
 
 Start at the oscillator and waveform switch (1) on Limor Fried's x0xb0x,

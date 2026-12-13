@@ -27,11 +27,7 @@ impl Controls {
         if detents == 0 {
             return;
         }
-        let count = i16::try_from(Patch::PRESETS.len()).expect("small program bank");
-        let next = i16::from(self.program)
-            .saturating_add(i16::from(detents))
-            .rem_euclid(count);
-        let next = u8::try_from(next).expect("wrapped program index");
+        let next = crate::panel::turn_index(self.program, detents, Patch::PRESETS.len());
         if self.program != next {
             self.program = next;
             self.patch = Patch::PRESETS[usize::from(next)].1;

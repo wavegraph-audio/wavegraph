@@ -238,8 +238,7 @@ impl<'a> Fm<'a> {
         match message {
             Message::Patch(patch) => self.set_patch(patch),
             Message::VoiceMode(mode) => {
-                if self.keyboard.mode != mode {
-                    self.keyboard.mode = mode;
+                if self.keyboard.set_mode(mode) {
                     self.revoice();
                 }
             }
@@ -256,15 +255,10 @@ impl<'a> Fm<'a> {
                 }
             }
             Message::NoteOn { note, velocity } => {
-                let step = self.tuning.phase_step(note);
-                if step == 0 {
+                let Some((note, step)) = self.keyboard.press_tuned(note, velocity, self.tuning)
+                else {
                     return;
-                }
-                let note = Note {
-                    number: note,
-                    velocity: velocity.min(127),
                 };
-                self.keyboard.press(note);
                 if self.keyboard.mode == VoiceMode::Poly {
                     if let Some(voice) = self.voices.assign(note.number, Voice::state) {
                         voice.strike(note, step, self.patch, self.pitch_span, &self.timing);
@@ -304,13 +298,6 @@ impl<S: FromSample<f32>> Process<Message, S> for Fm<'_> {
         &[Port::Signal]
     }
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, S>) {
-        let output = &mut cx.outputs[0];
-        let mut start = 0;
-        for event in cx.events {
-            self.render(&mut output[start..event.frame]);
-            self.apply(event.message);
-            start = event.frame;
-        }
-        self.render(&mut output[start..]);
+        wavegraph_polysynth::render_mono_events(self, cx, Self::apply, Self::render);
     }
 }

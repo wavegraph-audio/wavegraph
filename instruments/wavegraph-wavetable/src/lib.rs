@@ -98,7 +98,7 @@ impl Voice {
             note: note.number,
             step,
             level: Level::for_step(step),
-            gain: f32::from(note.velocity.min(127)) / (127.0 * 4.0 * 32768.0),
+            gain: f32::from(note.velocity) / (127.0 * 4.0 * 32768.0),
             ..Self::idle()
         };
         self.envelope.gate_on(timing);
@@ -221,8 +221,7 @@ impl<'a> Wavetable<'a> {
             }
 
             Message::VoiceMode(mode) => {
-                if self.keyboard.mode != mode {
-                    self.keyboard.mode = mode;
+                if self.keyboard.set_mode(mode) {
                     self.revoice();
                 }
             }
@@ -239,15 +238,10 @@ impl<'a> Wavetable<'a> {
                 }
             }
             Message::NoteOn { note, velocity } => {
-                let step = self.tuning.phase_step(note);
-                if step == 0 {
+                let Some((note, step)) = self.keyboard.press_tuned(note, velocity, self.tuning)
+                else {
                     return;
-                }
-                let note = Note {
-                    number: note,
-                    velocity,
                 };
-                self.keyboard.press(note);
                 if self.keyboard.mode == VoiceMode::Poly {
                     if let Some(voice) = self.voices.assign(note.number, Voice::state) {
                         voice.strike(
@@ -303,13 +297,6 @@ impl<S: FromSample<f32>> Process<Message, S> for Wavetable<'_> {
         &[Port::Signal]
     }
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, S>) {
-        let output = &mut cx.outputs[0];
-        let mut start = 0;
-        for event in cx.events {
-            self.render(&mut output[start..event.frame]);
-            self.apply(event.message);
-            start = event.frame;
-        }
-        self.render(&mut output[start..]);
+        wavegraph_polysynth::render_mono_events(self, cx, Self::apply, Self::render);
     }
 }

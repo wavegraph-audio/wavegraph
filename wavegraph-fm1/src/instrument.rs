@@ -14,7 +14,7 @@ use crate::{
     lfo::{ModulationRoute, ParameterOffset, Routes},
     mixer::Mixer,
     organ::Controls as OrganControls,
-    panel::{Assignment, CHANNELS, Channel, Navigation, View},
+    panel::{Assignment, CHANNELS, Channel, Navigation, View, turn_index},
     parameter::Parameter,
     sequencer::{
         BankPosition, DrumKits, DrumLamp, DrumMachine, DrumMessage, PatternPlayer, Position,
@@ -217,14 +217,9 @@ impl Part {
         i8::try_from(row).expect("small instrument catalog")
     }
 
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "A part index plus an i8 fits i16"
-    )]
     pub(super) fn turn(&mut self, detents: i8) {
-        let index = (i16::from(self.picker_index()) + i16::from(detents))
-            .rem_euclid(i16::try_from(Self::ALL.len()).expect("small catalog"));
-        *self = Self::ALL[usize::try_from(index).expect("wrapped instrument index")];
+        let index = turn_index(self.picker_index(), detents, Self::ALL.len());
+        *self = Self::ALL[usize::from(index)];
     }
 
     #[cfg(any(target_os = "none", test))]
@@ -274,21 +269,11 @@ impl Voice {
         transpose: 0,
     };
 
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "A u8 slot plus an i8 detent fits i16; the bank is nonempty."
-    )]
     pub(super) fn turn_waveform(&mut self, part: Part, detents: i8) {
-        let position = self.waveform.wrapping_add_signed(detents);
         self.waveform = match part {
-            Part::Mono | Part::Polysynth => position % 4,
-            Part::Sampler => {
-                let slots =
-                    i16::try_from(crate::assets::SAMPLE_NAMES.len()).expect("small catalog");
-                let index = (i16::from(self.waveform) + i16::from(detents)).rem_euclid(slots);
-                u8::try_from(index).expect("wrapped sample index")
-            }
-            Part::Organ | Part::Bass | Part::Wavetable => position % 2,
+            Part::Mono | Part::Polysynth => turn_index(self.waveform, detents, 4),
+            Part::Sampler => turn_index(self.waveform, detents, crate::assets::SAMPLE_NAMES.len()),
+            Part::Organ | Part::Bass | Part::Wavetable => turn_index(self.waveform, detents, 2),
             Part::Tr808 | Part::Tr909 | Part::Supersaw | Part::Fm | Part::Hoover => 0,
         };
     }
@@ -387,6 +372,29 @@ impl HooverPage {
         let pages = [Self::Times, Self::Levels, Self::Dco, Self::Tone];
         pages[usize::try_from((self as i16).saturating_add(delta).rem_euclid(4))
             .expect("wrapped panel page")]
+    }
+
+    // Keep the editable fields and their display ranges in physical knob order.
+    pub(super) fn knobs(self, patch: &mut HooverPatch) -> [(&mut u8, u8); 4] {
+        match self {
+            Self::Times => patch.times.each_mut().map(|time| (time, 127)),
+            Self::Levels => {
+                let [a, b, c] = &mut patch.levels;
+                [(a, 127), (b, 127), (c, 127), (&mut patch.resonance, 127)]
+            }
+            Self::Dco => [
+                (&mut patch.pulse_wave, 3),
+                (&mut patch.saw_wave, 5),
+                (&mut patch.sub_wave, 5),
+                (&mut patch.sub_level, 3),
+            ],
+            Self::Tone => [
+                (&mut patch.hpf, 3),
+                (&mut patch.filter_env, 127),
+                (&mut patch.pwm_rate, 127),
+                (&mut patch.noise, 3),
+            ],
+        }
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -712,12 +720,8 @@ impl Track {
             }
         } else if self.assignment.part == Part::Hoover {
             if view == View::Scope && detents != 0 {
-                let program = i16::from(self.voice.waveform)
-                    .saturating_add(i16::from(detents))
-                    .rem_euclid(
-                        i16::try_from(HooverPatch::PRESETS.len()).expect("small preset bank"),
-                    );
-                self.voice.waveform = u8::try_from(program).expect("wrapped program index");
+                self.voice.waveform =
+                    turn_index(self.voice.waveform, detents, HooverPatch::PRESETS.len());
                 self.bank = Bank::Hoover(
                     HooverPatch::PRESETS[usize::from(self.voice.waveform)].1,
                     HooverPage::Times,
@@ -934,31 +938,8 @@ impl Track {
             (View::Envelope, Part::Hoover) => {
                 if let Bank::Hoover(p, page) = &mut self.bank {
                     *page = page.turn(i16::from(select).saturating_add(i16::from(sel)));
-                    let turn = |v: &mut u8, d: i8, max: u8| *v = turn_bounded(*v, d, 1, 0..=max);
-                    match page {
-                        HooverPage::Times => {
-                            for (v, d) in p.times.iter_mut().zip(knobs) {
-                                turn(v, d, 127)
-                            }
-                        }
-                        HooverPage::Levels => {
-                            for (v, d) in p.levels.iter_mut().zip(knobs) {
-                                turn(v, d, 127)
-                            }
-                            turn(&mut p.resonance, knobs[3], 127);
-                        }
-                        HooverPage::Tone => {
-                            turn(&mut p.hpf, knobs[0], 3);
-                            turn(&mut p.filter_env, knobs[1], 127);
-                            turn(&mut p.pwm_rate, knobs[2], 127);
-                            turn(&mut p.noise, knobs[3], 3);
-                        }
-                        HooverPage::Dco => {
-                            turn(&mut p.pulse_wave, knobs[0], 3);
-                            turn(&mut p.saw_wave, knobs[1], 5);
-                            turn(&mut p.sub_wave, knobs[2], 5);
-                            turn(&mut p.sub_level, knobs[3], 3);
-                        }
+                    for ((value, max), delta) in page.knobs(p).into_iter().zip(knobs) {
+                        *value = turn_bounded(*value, delta, 1, 0..=max);
                     }
                 }
                 return;
@@ -2035,13 +2016,7 @@ pub(super) fn write_master<const N: usize>(
     out: &mut [[i32; 2]; N],
 ) {
     let [left, right] = master_channels(buses, half_gain);
-    // fm1-audio 0.2.2 still accepts the 0.1 sample type. Interleave directly
-    // until 0.2.3 can borrow these planes, keeping the same eight-frame loop.
-    for ((dst, left), right) in out.chunks_mut(8).zip(left.chunks(8)).zip(right.chunks(8)) {
-        for ((frame, l), r) in dst.iter_mut().zip(left).zip(right) {
-            *frame = [l.inner(), r.inner()];
-        }
-    }
+    fm1_audio::copy_stereo(out, left, right);
 }
 
 /// Offer one frame to the USB FIFO. If accepted, retain the remaining stereo
@@ -2054,11 +2029,7 @@ pub(super) fn stage_capture<'a, const N: usize>(
     write_first: impl FnOnce(&[[i32; 2]]) -> usize,
 ) -> &'a [[i32; 2]] {
     let [left, right] = master_channels(buses, half_gain);
-    if N == 0 || write_first(&[[left[0].inner(), right[0].inner()]]) == 0 {
-        return &[];
-    }
-    write_master(buses, half_gain, staging);
-    &staging[1..]
+    fm1_audio::stage_capture(staging, left, right, write_first)
 }
 
 impl Channel {
@@ -4083,7 +4054,7 @@ mod tests {
         let mut nav = Navigation::INITIAL;
         let mut track = Track::new(nav.rack.assignments[0]);
         track.voice.gate.note = Some(note(53, 100));
-        nav.turn(2, 0);
+        nav.turn(1, 0);
         assert_eq!(nav.bass_knob(), Some(Knob::Overdrive));
 
         for (algorithm, knobs) in [
@@ -4128,12 +4099,12 @@ mod tests {
         track.voice.gate.note = Some(note(53, 100));
         for (control, message) in [
             (
-                Control::Knob(Knob::Attack),
-                BassMessage::AttackSeconds(0.002),
-            ),
-            (
                 Control::Knob(Knob::Overdrive),
                 BassMessage::Overdrive(1.0 / 36.0),
+            ),
+            (
+                Control::Knob(Knob::Attack),
+                BassMessage::AttackSeconds(0.002),
             ),
             (
                 Control::Muffler,
@@ -6006,6 +5977,30 @@ mod tests {
 #[cfg(test)]
 mod hoover_tests {
     use super::*;
+
+    #[test]
+    fn envelope_knobs_reach_the_displayed_limits_on_each_page() {
+        let mut track = Track::new(Assignment::new(Part::Hoover));
+        for (page, select, limits) in [
+            (HooverPage::Times, 0, [127; 4]),
+            (HooverPage::Levels, 1, [127; 4]),
+            (HooverPage::Dco, 1, [3, 5, 5, 3]),
+            (HooverPage::Tone, 1, [3, 127, 127, 3]),
+        ] {
+            track.edit_panel(View::Envelope, select, [i8::MAX; 4], false);
+            let knobs = page
+                .knobs(&mut track.hoover_patch())
+                .map(|(value, max)| (*value, max));
+            assert_eq!(knobs, limits.map(|max| (max, max)));
+            track.edit_panel(View::Envelope, 0, [i8::MIN; 4], false);
+            assert_eq!(
+                page.knobs(&mut track.hoover_patch())
+                    .map(|(value, _)| *value),
+                [0; 4]
+            );
+        }
+    }
+
     #[test]
     fn editor_exposes_three_independent_levels_and_oscillator_programming() {
         let mut track = Track::new(Assignment::new(Part::Hoover));
