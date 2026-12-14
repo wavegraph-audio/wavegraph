@@ -148,7 +148,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Piano keys in ordinary play | At the default octave, the TB-303 plays F2 to G4 and the other chromatic instruments play F3 to G5. The first six white keys trigger drums on either kit. Each pressed key lights up. |
 | OCT− / OCT+ | Lower or raise the piano roll by one octave, up to three either way. The setting follows you across presets and pages. Held keys keep their pitch. The button for the active direction blinks slowly at one octave, blinks faster at two and stays lit at three. |
 | ALGORITHM encoder | Change the monosynth or polysynth waveform, switch organ House/Analog harmonic recipes, load a 303 sound preset with channel inserts and Beat FX settings, select a wavetable bank, load the next FM or Hoover program, or choose a sampler clip. While a 303 dial or waveform switch is selected, ALGORITHM adjusts that control. |
-| SELECT encoder on the scope | Transpose the monosynth, polysynth, FM, Hoover, organ, Super Saw, wavetable or sampler by ±12 semitones, or cycle through the eight 303 knobs and its SAW/SQR switch. |
+| SELECT encoder on the scope | Transpose the monosynth, polysynth, FM, Hoover, organ, Super Saw, wavetable, or sampler by ±12 semitones, or cycle through the eight 303 knobs, Muffler, and the waveform switch. |
 | Knobs 1–3 on the monosynth or polysynth scope | K1 sets the low-pass cutoff from 10 Hz to 20 kHz, at six detents per octave. K2 sets filter envelope depth (0–100%). K3 varies oscillator shape (0–100%). |
 | Knobs 1–4 on the organ scope | Tone, key percussion, transient decay (5–500 ms), release (0–1000 ms). The charcoal panel shows the last-touched value. |
 | Knobs 1–4 on the FM synth | Modulator-to-carrier frequency ratio, modulation index, modulator envelope decay (0–10 s), and modulator feedback. Harder strikes sound brighter. |
@@ -319,9 +319,11 @@ with SELECT and turn ALGORITHM. This gives one cutoff table step, one
 percentage point of Resonance, one semitone of Env Mod, or 10 ms of Decay.
 
 From idle, turn SELECT one click clockwise for **Overdrive** or two for
-**Attack**. Keep turning for Muffler, the **SAW/SQR** slide switch, and
-then the six original dials. One click counterclockwise from idle selects
-the waveform. Turn ALGORITHM left for saw or right for square.
+**Attack**. Keep turning for Muffler, the waveform switch, and then the six
+original dials. One click counterclockwise from idle goes straight to the
+waveform switch below the TB-303 logo. Turn ALGORITHM left for the rising
+sawtooth or right for the square wave. The heavier line marks the saved
+waveform, and the display spells out **SAW** or **SQUARE** while you edit.
 
 The control highlighted in oxide red is the ALGORITHM target. Selecting a
 dial lights HOME and shows **ALG SET / HOME** below **Bass Line**.
