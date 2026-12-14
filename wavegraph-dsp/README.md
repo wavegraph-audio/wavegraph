@@ -5,105 +5,125 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-`wavegraph-dsp` runs compiled audio patches on caller-owned buffers without a heap.
-It re-exports `Event`, `Op`, `Port`, `Process`, and `ProcessContext` from
-[`wavegraph-core`][core]. Instrument crates depend on that interface directly.
-An application supplies instances and selects the sample format and DSP
-implementation.
+`wavegraph-dsp` runs compiled audio patches on caller-owned buffers without a
+heap. The application supplies the instruments, sample format, and DSP backend.
+Each instrument keeps its state between blocks. The patch tells the renderer
+which instruments to run and how to combine their signals.
 
-## Rendering a compiled patch
+## Follow a note through two buses
 
-The following program plays the waveform monosynth through a half-gain stage.
-The note starts at frame 2. Its state carries over to the next block.
+A **frame** is one instant across all channels. A **bus** holds one channel
+for a whole block of frames. To put a monosynth on the left and a quieter
+copy on the right, run the voice once into bus 0. Scale those samples by
+`64 / 128` into bus 1. Both channels now hear the same oscillator phase.
 
 ```rust
-use wavegraph_dsp::{Event, bytecode::Program, dsp::Software};
+use wavegraph_dsp::{Event, Process, bytecode::Program, dsp::Software};
 use wavegraph_monosynth::{Message, Monosynth, Tuning, Waveform};
 use wavegraph_sample::I24;
 
-const TUNING: Tuning = Tuning::new(24_000_000, 544).unwrap();
-let mut voice = Monosynth::new(&TUNING);
+// Decode once, outside the audio callback. Each instruction appends
+// its output after the buses produced by earlier instructions.
 let program = [
     1,          // version
     1, 0, 0, 1, // call object 0 with no signal inputs and one output (bus 0)
     2, 0, 64,   // scale bus 0 by 64/128, producing bus 1
 ];
-let mut objects: [&mut dyn wavegraph_dsp::Process<Message, I24>; 1] = [&mut voice];
 let schedule = Program::<2>::decode(&program).unwrap();
+
+// The FM-1 sample clock produces one frame every 544 ticks at 24 MHz.
+// The voice uses that exact ratio to advance its oscillator.
+const TUNING: Tuning = Tuning::new(24_000_000, 544).unwrap();
+let mut voice = Monosynth::new(&TUNING);
+let mut objects: [&mut dyn Process<Message, I24>; 1] = [&mut voice];
 let mut patch = schedule.bind(&mut objects).unwrap();
+
+// Both events go to inlet 0 of object 0. Select the square wave
+// before striking A4, with no intervening sample.
 let notes = [
     Event { frame: 2, port: 0, message: Message::Waveform(Waveform::Square) },
     Event { frame: 2, port: 0, message: Message::NoteOn { note: 69, velocity: 100 } },
 ];
-let mut buses = [[I24::default(); 256]; 2];
+
+// The voice starts silent. Just before frame 2 it applies both
+// messages. The gain stage reads the new sound at that same frame.
+let mut buses = [[I24::SILENCE; 256]; 2];
 patch.render(&mut Software, &mut buses, &[&notes], |_, event| Err(event)).unwrap();
 assert_eq!(buses[1][1].inner(), 0);
 assert!(buses[1][2].inner() > 0);
+assert_eq!(buses[1][2].inner(), buses[0][2].inner() >> 1);
 ```
 
-The [bytecode module][bytecode] specifies the wire format. Load a plan outside
-the audio callback. Each call to `render` executes it once per block. Control
-events retain their frame offsets and ties retain their order. A second program can be
-decoded while the first plays. At a block boundary, `Patch::replace` validates
-its object layouts and buffer requirements and switches the schedule. The
-instances retain their state.
+The note starts `2 * 544 / 24_000_000` seconds into the block, about 45
+microseconds. The voice renders frames 0 and 1, applies both messages in
+order, then renders the rest of the block. That's how a single call to the
+voice can start a note at an exact sample within a 256-frame block.
 
-Hosts whose audio callbacks use runtime block lengths can call
-`Patch::render_slices` with borrowed mono slices and an explicit frame count.
-It uses the same interpreter and validation as the fixed-array `render` API.
+## Inside the renderer
 
-## Embedding from C
+- [From a patch to buses][bytecode] shows how a `.wg` file becomes the
+  two [wire instructions][wire] above and why a new output can never
+  overwrite a signal still in use.
+- [Gain and mixing][dsp] explains the signed shift in the last assertion,
+  why a negative half-count rounds to -1, and when mixing clips.
+- [Rerouting a held note][replace] changes the program partway through a
+  sawtooth cycle. The next sample shows how the voice keeps its phase.
+- [Variable block lengths][slices] use the same schedule with borrowed
+  slices when the host chooses the frame count at runtime.
 
-Enable the `ffi` feature for a generated C/C++ header and an allocation-free
-wrapper around this interpreter. C applications supply processor callbacks,
-immutable bytecode, program storage, frame-offset messages and planar `float`
-buffers. The FFI module is the only exception to the unsafe-code lint; without
-the feature, the crate forbids unsafe code. The independent `std` feature
-links the host runtime for standalone C libraries. See the
-[C embedding guide](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/FFI.md)
-for static/shared library builds, ownership requirements and a complete C
-example.
+## When does a live edit take effect?
 
-## Awaiting a program change
+An editor can decode a second program while the first plays. Between blocks,
+`Patch::replace` checks the new routing against the existing objects and
+buffers. If the first block rendered with the new program misses its deadline,
+the oscillator has already advanced, but the output has yet to accept the edit.
 
-Enable the `async` feature and split a `wavegraph_dsp::control::EditQueue` between
-the editor and the render host. The editor calls `control.commit(&next).await`
-with a predecoded program. At a block boundary, the host calls
-`host.begin_block(|plan| patch.replace(plan, buses.len()))` and keeps the
-returned revision with the block. When the output accepts it, the host calls
-`host.submitted(revision, first_frame)`. The editor receives that revision and
-frame, or the error from a rejected replacement. A missed block leaves the
-edit pending. Frame numbers come from the host's render timeline.
+With the `async` feature, split an [`EditQueue`][control] between the editor
+and the render host. The [held-note test][held] follows one edit through
+three blocks.
 
-The queue holds one edit in caller-owned storage. The render callback stays
-synchronous. Only the slot and waiter are accessed inside a critical section.
-Choose a backend and task waker that fit the audio deadline. On the FM-1 both
-endpoints run on CPU0, where the critical section masks interrupts. For desktop
-tests, `critical-section/std` uses a process-wide mutex.
-The [held-note test](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/tests/control.rs) exercises a route change during playback.
+1. The editor awaits `control.commit(&next)`.
+2. The host calls `host.begin_block(|plan| patch.replace(plan, buses.len()))`
+   and keeps the returned revision with the block. A rejected replacement
+   returns its error to the editor.
+3. When the output accepts a block, the host calls
+   `host.submitted(revision, first_frame)`. The editor receives the revision
+   and the first accepted frame on the host's render timeline.
 
-A host can delegate rendering to another core through two
-`wavegraph_dsp::mailbox::Mailbox` instances in coherent memory. Send a tagged,
-exclusively borrowed buffer through one mailbox and receive it back through
-the other. The worker keeps its patch and scratch buffers between blocks.
-If a deadline passes, ownership stays with the worker until it returns the
-buffer. Only a current block accepted by the output earns an edit receipt.
-The [mailbox test](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/tests/mailbox.rs) exercises this exchange on two threads.
+The queue holds one edit in caller-owned storage. Rendering stays synchronous.
+Choose a critical section and task waker that fit the audio deadline. On the
+FM-1 both endpoints run on CPU0, where the critical section masks interrupts.
+Desktop tests use the process-wide mutex from `critical-section/std`.
+
+To delegate rendering to another core, use [two mailboxes][mailbox] in
+coherent memory. Lend the worker a tagged buffer through one and receive it
+back through the other. A missed deadline leaves the buffer with its borrower.
+The [two-thread test][handoff] exercises this exchange.
 
 ## Platform DSP
 
 `dsp::Software` provides gain and saturating mix for `f32` and signed 24-bit
-PCM (`I24`). A board adapter can depend on `wavegraph-core` alone and implement
-`wavegraph_core::Dsp`. Pass it to
-`render` to select optimized block operations. Instruments can supply native
-processors through the same object table. The application owns the audio
-peripheral and its refill timing.
+PCM (`I24`). For optimized block operations, implement `wavegraph_core::Dsp`
+and pass that backend to `render`. Instruments and board adapters can depend
+directly on [`wavegraph-core`][core]. This crate re-exports its `Event`, `Op`,
+`Port`, `Process`, and `ProcessContext` types.
 
 For the FM-1, use the BSP's rational `FRAME_RATE` for tuning and render
 `BLOCK_FRAMES` at a time. Write `I24::inner()` into the left and right words
 of the stereo output block and submit it with `Stream::try_write`. Retain the
 rendered block on `WouldBlock` so a retry does not advance the synth twice.
 See the [FM-1 audio driver][fm1].
+
+## Embedding from C
+
+The [C embedding guide][c-guide] follows one sample through an oscillator,
+a gain stage, and a mix in a planar `float` buffer. It includes static and
+shared library builds, ownership rules, and a complete example.
+
+Enable `ffi` for the [C API][ffi] and use the generated C/C++ header.
+Only this module permits unsafe code. Without the feature the crate forbids
+unsafe code throughout. The independent `std` feature links the host runtime
+for standalone C libraries.
 
 ## License
 
@@ -129,7 +149,17 @@ license) under both licenses above, without additional terms or conditions.
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
 [core]: https://docs.rs/wavegraph-core/
-[bytecode]: https://docs.rs/wavegraph-core/latest/wavegraph_core/bytecode/
+[wire]: https://docs.rs/wavegraph-core/latest/wavegraph_core/bytecode/
+[bytecode]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/bytecode/
+[dsp]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/dsp/
+[replace]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/bytecode/struct.Patch.html#method.replace
+[slices]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/bytecode/struct.Patch.html#method.render_slices
+[control]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/control/
+[mailbox]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/mailbox/
+[ffi]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/ffi/
+[held]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/tests/control.rs
+[handoff]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/tests/mailbox.rs
+[c-guide]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/FFI.md
 [fm1]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/src/audio.rs
 [apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/LICENSE-APACHE
 [mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/LICENSE-MIT

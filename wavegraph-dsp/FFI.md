@@ -31,11 +31,31 @@ cc -std=c11 -Wall -Wextra -Werror -pedantic \
 ./target/wavegraph-c-example
 ```
 
-The example uses a C processor with application-owned state, applies a control
-message at its exact frame offset, and renders successive three- and five-frame
-blocks through gain and mix instructions. It prints the final output bus.
-The same render call can run inside an audio callback; initialization and
-printing belong outside it.
+### Follow one sample through the example
+
+The oscillator starts at phase `-1` and advances by `0.25` per frame, even
+while its level is zero. The event at frame 1 sets the level to `0.5` just
+before the oscillator writes that sample. The gain instruction measures
+level in units of `1 / 128`, so its operand `64` makes a half-strength copy.
+The mixer adds it to the original.
+
+For each bus `b`, look up frame `t` at `samples[b * frames + t]`. In the
+first block, `frames = 3`.
+
+| Bus | Operation | Sample at frame 1 | Index in `samples` |
+| --- | --- | ---: | ---: |
+| 0 | Oscillator, `-0.75 * 0.5` | -0.375 | 1 |
+| 1 | Gain, `-0.375 * 64 / 128` | -0.1875 | 4 |
+| 2 | Mix, `-0.375 + (-0.1875)` | -0.5625 | 7 |
+
+The example prints bus 2. Its first sample lives at `2 * frames`, so its
+starting index moves from 6 to 10 when the block length changes from three
+to five. The oscillator keeps its phase and level in `user`. The second
+block starts at phase `-0.25`, so bus 2 starts at `-0.1875` without a new
+event. You can render inside an audio callback. Keep initialization and
+printing outside it.
+
+### Other linking options
 
 For a shared library, use `--crate-type cdylib` instead. Rust produces the
 target's normal shared-library format. For static linking on another target,
@@ -95,22 +115,22 @@ layouts against the graph before calling any processor. Callbacks see a
 signal outlet. Message ports do not consume planes. A callback must completely
 overwrite every output plane and leave its inputs unchanged.
 
-The interpreter uses the same software gain/mix kernels as Rust callers; those
-operations saturate to `[-1, 1]`. Processor output is application-defined and
-is not automatically clipped. The application chooses output buses and performs
-any required device-format conversion or stereo interleaving.
+The interpreter uses the same [gain and mix operations][kernels] as Rust
+callers. Both clip their results to `[-1, 1]`. A processor callback controls
+its own output range. The application chooses output buses and performs any
+required device-format conversion or stereo interleaving.
 
 ### Events
 
 `WgDspRender.events[i]` contains events for processor `i`. Omitted trailing
 lists are empty. Events must be ordered by frame, with equal-frame events
 delivered in their input order. A nonempty block accepts offsets less than
-`frames`; a zero-frame call accepts only offset zero. The processor applies
-each message immediately before the specified frame. Message payloads are
-borrowed `const void *` values; WaveGraph does not interpret or dereference them.
+`frames`. A zero-frame call accepts only offset zero. The processor applies
+each message immediately before the specified frame. WaveGraph passes the
+borrowed `const void *` payload to the processor without dereferencing it.
 
 A callback can emit events through `context->emit`. The wrapper checks the
-frame, message outlet and accepted-event ordering, then synchronously calls
+frame, message outlet, and accepted-event ordering, then synchronously calls
 the optional host sink with the object index and original frame offset. Return
 one to accept an event or zero to reject it. A rejected event does not turn the
 whole render into an error. With no sink, emission returns zero. The host owns
@@ -129,10 +149,11 @@ internal scratch is disposable. Status codes distinguish bytecode, capacity,
 buffer, port, event and pointer-metadata errors. `(NULL, 0)` is accepted for
 empty arrays. An empty bytecode stream still fails version validation.
 
-The wrapper checks nullness, alignment, lengths and integer port tags before
-forming Rust references. These checks cannot establish that a non-null pointer
-refers to live storage. Callers must obey the validity, initialization and
-non-aliasing requirements documented in the generated header. Output parameters
+The wrapper checks nullness, alignment, and lengths before borrowing nonempty
+arrays. It validates each port tag before converting it to a Rust port.
+These checks cannot establish that a non-null pointer refers to live storage.
+Callers must obey the validity, initialization, and non-aliasing requirements
+documented in the generated header. Output parameters
 such as the program handle and bus count can be uninitialized C locals.
 
 Serialize all use of a program handle, including queries and deinitialization.
@@ -230,6 +251,7 @@ for inclusion in this work shall be dual licensed as above, without additional
 terms or conditions.
 
 [dsp]: https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dsp
+[kernels]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/dsp/
 [cbindgen]: https://github.com/mozilla/cbindgen/blob/main/docs.md
 [safer-ffi]: https://docs.rs/safer-ffi/latest/safer_ffi/
 [diplomat]: https://rust-diplomat.github.io/diplomat/basics

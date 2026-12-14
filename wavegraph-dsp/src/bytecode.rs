@@ -1,12 +1,9 @@
 //! A bounded interpreter for compiled, feed-forward signal graphs.
 //!
-//! [`wavegraph_core::bytecode`] defines the wire format and the [`Op`] enum
-//! re-exported here. Each instruction appends its outputs to the table of
-//! mono buses.
-//!
-//! Object indices name instances supplied by the application. Control messages
-//! use the patch's Rust payload type and are delivered separately from this
-//! instruction stream.
+//! A patch has two kinds of memory. An **object** such as an oscillator
+//! remembers its phase from one block to the next. A **bus** holds one
+//! block of samples for one signal. Several instructions can read the same
+//! bus, so the oscillator can feed both channels without running twice.
 //!
 //! # Compiling a `.wg` patch
 //!
@@ -23,15 +20,40 @@
 //! output right half.out
 //! ```
 //!
-//! To run the returned [`CompiledPatch`], decode its `bytecode` with
-//! [`Program::decode`]. Create a [`Process`] instance for each entry in
-//! `nodes` and pass the instances to [`Program::bind`] in that order. Use
-//! [`Program::buses`] to size the buffer table for [`Patch::render`]. After
-//! each block, `outputs` identifies the buffers for the left and right channels.
+//! The [`CompiledPatch`] contains the following [wire instructions] after
+//! the version byte. The output declarations select buses `[0, 1]` in
+//! `outputs`. Neither selection requires an instruction or a sample copy.
+//!
+//! | Bytes | Operation | Bus written at frame `t` |
+//! | --- | --- | --- |
+//! | `1, 0, 0, 1` | Call object 0 with no signal inlets and one signal outlet | Bus 0 gets the source sample `x[t]`. |
+//! | `2, 0, 64` | Apply gain 64 to bus 0 | Bus 1 gets `x[t] * 64 / 128`, [rounded and clipped for the sample format](crate::dsp). |
+//!
+//! Decode `bytecode` once with [`Program::decode`]. Create a [`Process`]
+//! for each entry in `nodes` and pass the instances to [`Program::bind`] in
+//! that order. Allocate [`Program::buses`] mono buffers. On each call to
+//! [`Patch::render`], pass any new events for object 0 and read the left
+//! and right signals from the two buses. The [crate example](crate)
+//! supplies a monosynth as the source.
 //!
 //! Compilation uses `alloc` and can run ahead of time on a host. An embedded
 //! target can bind and render the compiled patch without a heap.
 //!
+//! # Why an instruction can never overwrite its own input
+//!
+//! Before instruction `i`, let `B[i]` count the buses already produced.
+//! Start with `B[0] = 0`. A call produces one bus per signal outlet, while
+//! gain and mix each produce one bus. If the instruction produces `n` buses,
+//! its inputs must all be below `B[i]`, its outputs occupy the half-open
+//! range `B[i]..B[i] + n`, and the next count is `B[i + 1] = B[i] + n`.
+//!
+//! The decoder checks this rule once. The renderer then splits the buffer
+//! table at the same count for each instruction. The prefix can be shared
+//! freely, even by both inputs of a mix. Only the suffix can be written.
+//! A feedback loop that needs an earlier sample must keep that history
+//! inside a processor because the bus table starts over every block.
+//!
+//! [wire instructions]: https://docs.rs/wavegraph-core/latest/wavegraph_core/bytecode/
 //! [`wavegraph-compiler`]: https://docs.rs/wavegraph-compiler/
 //! [`compile`]: https://docs.rs/wavegraph-compiler/latest/wavegraph_compiler/fn.compile.html
 //! [`CompiledPatch`]: https://docs.rs/wavegraph-compiler/latest/wavegraph_compiler/struct.CompiledPatch.html
@@ -63,9 +85,13 @@ pub enum Error {
     Event,
 }
 
-/// A decoded, feed-forward block schedule. It can be prepared while another
-/// program plays. `OPS` bounds the stored instructions. `PORTS` bounds the
-/// signal inlets and outlets per object independently.
+/// A block schedule that can be prepared while another program plays.
+///
+/// The schedule stores up to `OPS` decoded instructions inline. Each
+/// [`Op::Call`] borrows its list of input bus numbers from the bytecode,
+/// so keep those bytes alive for the life of the program. `PORTS` bounds
+/// the number of signal inputs and outputs per call independently. It
+/// sizes the two temporary tables of slice references used during a call.
 #[derive(Debug)]
 pub struct Program<'code, const OPS: usize, const PORTS: usize = 8> {
     ops: Vec<Op<'code>, OPS>,
@@ -75,6 +101,9 @@ pub struct Program<'code, const OPS: usize, const PORTS: usize = 8> {
 impl<'code, const OPS: usize, const PORTS: usize> Program<'code, OPS, PORTS> {
     /// Decode the wire format and validate its routing and resource bounds.
     ///
+    /// This pass needs only the instructions. [`Self::bind`] checks the
+    /// actual processors later, once the application has constructed them.
+    ///
     /// # Errors
     /// Returns an error for invalid bytecode or exceeded capacities. Wire
     /// indices address up to 256 objects and 256 signal buses.
@@ -82,25 +111,39 @@ impl<'code, const OPS: usize, const PORTS: usize> Program<'code, OPS, PORTS> {
         let Some((&VERSION, mut code)) = code.split_first() else {
             return Err(Error::Version);
         };
+
+        // Before the first instruction no bus is readable. Object indices
+        // are bytes, so one flag per possible index covers every call.
         let mut ops = Vec::new();
         let mut buses: usize = 0;
         let mut called = [false; 256];
+
         while !code.is_empty() {
             let (op, next) = Op::decode(code).map_err(Error::Instruction)?;
             code = next;
+
+            // Keep buses fixed at B[i] through all the input checks. Even
+            // a call with several outlets cannot read one of its own results.
             let produced = match op {
                 Op::Call {
                     object,
                     inputs,
                     outputs,
                 } => {
+                    // Run each instance at most once per block. Calling a
+                    // voice again to feed a second listener would advance
+                    // its phase twice. Both listeners can read its bus.
                     if core::mem::replace(&mut called[usize::from(object)], true) {
                         return Err(Error::Object);
                     }
+
+                    // The renderer gathers one slice per signal port into
+                    // two fixed-size tables. Check each side separately.
                     let outputs = usize::from(outputs);
                     if inputs.len() > PORTS || outputs > PORTS {
                         return Err(Error::Capacity);
                     }
+
                     if inputs.iter().any(|&bus| usize::from(bus) >= buses) {
                         return Err(Error::Bus);
                     }
@@ -113,12 +156,17 @@ impl<'code, const OPS: usize, const PORTS: usize> Program<'code, OPS, PORTS> {
                     1
                 }
                 Op::Mix { left, right } => {
+                    // Both sources are in the prefix exactly when the
+                    // larger index is. They may name the same bus.
                     if usize::from(left.max(right)) >= buses {
                         return Err(Error::Bus);
                     }
                     1
                 }
             };
+
+            // B[i + 1] is a count. The last addressable bus is 255,
+            // so a program that ends with 256 buses still fits.
             buses = buses.saturating_add(produced);
             if buses > 256 {
                 return Err(Error::Capacity);
@@ -129,12 +177,21 @@ impl<'code, const OPS: usize, const PORTS: usize> Program<'code, OPS, PORTS> {
     }
 
     /// Number of mono block buffers required by this program.
+    ///
+    /// For `F` frames per block and sample type `S`, the sample storage
+    /// alone takes `buses() * F * size_of::<S>()` bytes. A two-bus,
+    /// 256-frame patch needs 2,048 bytes for either `f32` or `I24`. The
+    /// latter stores each [24-bit sample](crate::dsp) in a 32-bit word.
     #[must_use]
     pub fn buses(&self) -> usize {
         self.buses
     }
 
     /// Bind application-owned processor instances to the program's object indices.
+    ///
+    /// Extra instances may stay in the table for a later [`Patch::replace`].
+    /// A call always selects its instance by object index, even if the
+    /// compiler changed the order of the instructions to satisfy a dependency.
     ///
     /// # Errors
     /// Returns [`Error::Object`] for missing instances and [`Error::Ports`] for
@@ -177,6 +234,10 @@ impl<'code, const OPS: usize, const PORTS: usize> Program<'code, OPS, PORTS> {
             } = op
             {
                 let node = objects.get(usize::from(*object)).ok_or(Error::Object)?;
+
+                // Bus indices count only signals. For [Message, Signal],
+                // the sole input buffer feeds local inlet 1. An event
+                // addressed to inlet 0 needs no place in that table.
                 let signals = |ports: &[Port]| ports.iter().filter(|&&p| p == Port::Signal).count();
                 if inputs.len() != signals(node.inlets())
                     || usize::from(*outputs) != signals(node.outlets())
@@ -190,6 +251,10 @@ impl<'code, const OPS: usize, const PORTS: usize> Program<'code, OPS, PORTS> {
 }
 
 /// A decoded schedule bound to the stateful objects it will render.
+///
+/// The patch borrows both the instructions and the object table. Pass in
+/// fresh or reused audio buffers and event lists for each block. A voice
+/// can sustain a note across blocks even if the buffers change every time.
 pub struct Patch<'run, 'node, M, S, const PORTS: usize, P: ?Sized = dyn Process<M, S> + 'node> {
     ops: &'run [Op<'run>],
     buses: usize,
@@ -210,6 +275,54 @@ impl<M, S, const PORTS: usize, P: ?Sized> fmt::Debug for Patch<'_, '_, M, S, POR
 impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, M, S, PORTS, P> {
     /// Switch schedules between blocks, retaining every object's state.
     ///
+    /// Object indices still refer to the same instances. An omitted voice
+    /// receives no processing calls while disconnected. Bus numbers, however,
+    /// belong to the new schedule. Update the host's output selection too.
+    ///
+    /// # Rerouting a held note
+    ///
+    /// Slow the sample clock to 1,760 Hz so one cycle of A4 (440 Hz) takes
+    /// exactly four frames. A rising saw visits phases 0, 1/4, 1/2, and
+    /// 3/4. Render three frames, then insert a gain stage. The next sample
+    /// tells us whether the edit preserved the oscillator's phase.
+    ///
+    /// The monosynth takes the top 16 bits of phase and centers the ramp
+    /// on zero. At these quarter turns, phase `p` gives `65536 * p - 32768`.
+    /// With the default open filter and gate, velocity 8 cancels the voice's
+    /// scaling (`256 * 8 / 2048 = 1`), so we can read the ramp directly in
+    /// PCM counts.
+    ///
+    /// ```rust
+    /// use wavegraph_dsp::{Event, Process, bytecode::Program, dsp::Software};
+    /// use wavegraph_monosynth::{Message, Monosynth, Tuning, Waveform};
+    /// use wavegraph_sample::I24;
+    ///
+    /// // Both schedules call voice 0. Only the second writes bus 1.
+    /// let dry = Program::<1>::decode(&[1, 1, 0, 0, 1])?;
+    /// let half = Program::<2>::decode(&[1, 1, 0, 0, 1, 2, 0, 64])?;
+    /// let tuning = Tuning::new(1760, 1).unwrap();
+    /// let mut synth = Monosynth::new(&tuning);
+    /// let mut objects: [&mut dyn Process<Message, I24>; 1] = [&mut synth];
+    /// let mut patch = dry.bind(&mut objects)?;
+    /// let mut buses = [[I24::SILENCE; 3]; 2];
+    ///
+    /// // The first three samples land at phases 0, 1/4, and 1/2.
+    /// let notes = [
+    ///     Message::Waveform(Waveform::Sawtooth),
+    ///     Message::NoteOn { note: 69, velocity: 8 },
+    /// ].map(|message| Event { frame: 0, port: 0, message });
+    /// patch.render(&mut Software, &mut buses, &[&notes], |_, e| Err(e))?;
+    /// assert_eq!(buses[0].map(I24::inner), [-32768, -16384, 0]);
+    ///
+    /// // At phase 3/4 the ramp reaches +16384 counts before wrapping.
+    /// // Bus 1 starts at half that value. No second note was sent.
+    /// patch.replace(&half, buses.len())?;
+    /// patch.render(&mut Software, &mut buses, &[], |_, e| Err(e))?;
+    /// assert_eq!(buses[0].map(I24::inner), [16384, -32768, -16384]);
+    /// assert_eq!(buses[1].map(I24::inner), [8192, -16384, -8192]);
+    /// # Ok::<(), wavegraph_dsp::bytecode::Error>(())
+    /// ```
+    ///
     /// # Errors
     /// If the program needs more than `available_buses` or the object layouts
     /// are incompatible, the current schedule remains active.
@@ -218,26 +331,39 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
         program: &'run Program<'_, OPS, PORTS>,
         available_buses: usize,
     ) -> Result<(), Error> {
+        // Check both resources against the proposed schedule before
+        // changing either field. A rejected edit leaves the old bus count
+        // paired with the instructions that proved it sufficient.
         if program.buses > available_buses {
             return Err(Error::Buffers);
         }
         program.check_objects(self.objects)?;
+
         self.ops = &program.ops;
         self.buses = program.buses;
         Ok(())
     }
 
-    /// Render one block into caller-owned mono buses. The host chooses which
-    /// bus to send to each physical output. `events[i]` belongs to object
-    /// `i`; omitted trailing lists are empty. The `emit` sink receives the
-    /// emitting object's index and its unmodified local outlet event. The
-    /// host bounds the number of input events per block and the work in its
-    /// event sink to fit its audio deadline.
+    /// Render one block into caller-owned mono buses. The host chooses
+    /// which bus to send to each physical output.
+    ///
+    /// `events[i]` belongs to object `i`. Omitted trailing lists are empty.
+    /// Each list is in frame order. At offset `t`, the processor applies
+    /// all messages for `t` in slice order before producing sample `t`.
+    /// For example, a note at offset 2 leaves frames 0 and 1 untouched by
+    /// that note. An event at offset `FRAMES` in a nonempty block belongs
+    /// at offset 0 of the next block.
+    ///
+    /// Each processor runs for the whole block before the next one runs.
+    /// The `emit` sink receives the object's index and its unmodified local
+    /// outlet event. Emissions from different objects therefore need not
+    /// arrive in frame order. The host routes these messages and returns
+    /// the original event if it cannot accept it. Bound both the input
+    /// event count and the work in the sink to fit the audio deadline.
     ///
     /// # Errors
     /// Invalid events, events addressed to inactive objects, and insufficient
-    /// buffers are rejected before processing
-    /// any object or writing any output.
+    /// buffers are rejected before processing any object or writing any output.
     pub fn render<const FRAMES: usize>(
         &mut self,
         dsp: &mut impl Dsp<S>,
@@ -273,6 +399,8 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
         events: &[&[Event<M>]],
         emit: impl FnMut(u8, Event<M>) -> Result<(), Event<M>>,
     ) -> Result<(), Error> {
+        // Arrays carry their length in the type. For borrowed slices,
+        // prove that every bus in use covers the same time interval.
         if buffers.len() < self.buses || buffers[..self.buses].iter().any(|bus| bus.len() != frames)
         {
             return Err(Error::Buffers);
@@ -288,8 +416,12 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
         events: &[&[Event<M>]],
         mut emit: impl FnMut(u8, Event<M>) -> Result<(), Event<M>>,
     ) -> Result<(), Error> {
+        // Discover a bad message for the last object before the first
+        // object advances its phase or writes into a caller's buffer.
         self.check_events(frames, events)?;
 
+        // Replay the decoder's count B[i] as used. All inputs are in
+        // ready, and free has room for this and every later result.
         let mut used = 0;
         for op in self.ops {
             let (ready, free) = buffers.split_at_mut(used);
@@ -299,13 +431,24 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
                     inputs,
                     outputs,
                 } => {
+                    // Gather references in signal inlet order. Reading one
+                    // bus twice costs one more reference, regardless of the
+                    // block length. Decode already checked both PORTS limits.
                     let inputs: Vec<_, PORTS> = inputs
                         .iter()
                         .map(|&bus| ready[usize::from(bus)].as_ref())
                         .collect();
+
+                    // Each outlet gets a different writable bus. Processors
+                    // overwrite their whole block, so old samples in these
+                    // buffers need no clearing pass.
                     let count = usize::from(outputs);
                     let mut outputs: Vec<_, PORTS> =
                         free[..count].iter_mut().map(AsMut::as_mut).collect();
+
+                    // Signal ports use the compact slice tables above.
+                    // Events keep their local port numbers in both directions.
+                    // Add the object index at the boundary with the host.
                     let index = usize::from(object);
                     self.objects[index].process(&mut ProcessContext {
                         frames,
@@ -329,6 +472,8 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
                     1
                 }
             };
+
+            // Only completed outputs join the readable prefix.
             used = used.saturating_add(produced);
         }
         Ok(())
@@ -341,9 +486,11 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
         if events.len() > self.objects.len() {
             return Err(Error::Event);
         }
+        // Count nonempty batches still awaiting a matching call. Each
+        // object occurs at most once, so one counter suffices even when
+        // the program runs the objects in a different order.
         let mut addressed = events.iter().filter(|batch| !batch.is_empty()).count();
         for op in self.ops {
-            // The decoder allows each object only one call per program.
             if addressed == 0 {
                 return Ok(());
             }
@@ -354,6 +501,10 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
             let Some(&batch) = events.get(index).filter(|batch| !batch.is_empty()) else {
                 continue;
             };
+
+            // Offsets run from 0 through frames - 1. A zero-frame call
+            // still accepts control changes at 0. Equal offsets preserve
+            // slice order, and even signal inlets can receive messages.
             let mut previous = 0;
             let ports = self.objects[index].inlets().len();
             for event in batch {
@@ -364,6 +515,7 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
             }
             addressed = addressed.saturating_sub(1);
         }
+
         // A live edit may have disconnected an object that still has queued notes.
         if addressed == 0 {
             Ok(())
