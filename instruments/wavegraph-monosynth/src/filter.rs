@@ -1,6 +1,20 @@
 use micromath::F32;
 
 /// Four cascaded one-pole low-pass sections with a common coefficient.
+///
+/// Each section stores its previous output `y_old`. To move a fraction
+/// `g` of the way toward the current input `x`, set
+/// `y = (1 - g) * y_old + g * x`. Rearranging gives the update below.
+/// For a constant input, the error shrinks by a factor of `1 - g` on
+/// every frame. Thus a larger `g` follows faster changes in the input.
+///
+/// Each section feeds the next. At a fixed coefficient their frequency
+/// responses multiply, so a gain of 1/2 in one section gives `(1/2)^4`
+/// or 1/16 through the cascade. This describes the filter on its own.
+/// A voice can add resonance by feeding [`Self::output`] back into its
+/// next input, as the [Hoover] does.
+///
+/// [Hoover]: https://docs.rs/wavegraph-hoover/latest/wavegraph_hoover/struct.Hoover.html#the-filter-and-amplifier
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FourPoleLowPass {
     stages: [f32; 4],
@@ -21,6 +35,8 @@ impl FourPoleLowPass {
     /// A higher coefficient opens the filter. Zero holds the current state.
     #[inline]
     pub fn process(&mut self, mut input: f32, coefficient: f32) -> f32 {
+        // Update in signal order. The new value feeds the next pole
+        // immediately and also becomes this pole's memory for next time.
         for stage in &mut self.stages {
             *stage += coefficient * (input - *stage);
             input = *stage;

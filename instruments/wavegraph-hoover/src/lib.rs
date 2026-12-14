@@ -17,10 +17,73 @@ use wavegraph_sample::FromSample;
 /// Number of simultaneous oscillator and envelope pairs.
 pub const POLYPHONY: usize = 4;
 
-/// Parameters use the Alpha's 0..127 panel scale. Segment times and filter response are approximations.
+/// The sound shared by all four keys, in Alpha Juno panel units.
+///
+/// # Four times, three levels
+///
+/// Imagine drawing a line from silence to three points on a graph. For
+/// each point, choose how long it takes to get there (T1, T2, T3) and
+/// how high to go (L1, L2, L3). Keep the last height until key-up. The
+/// fourth time, T4, brings the line back to zero from wherever it is now.
+/// A short note can end before the first point.
+///
+/// The familiar attack, decay, sustain, and release (ADSR) contour is
+/// one choice. Put L1 at 127, choose the sustain level for both L2 and
+/// L3, and set T3 to zero. T1 is attack, T2 is decay, and T4 is release.
+/// Now leave the times alone and lower L1 below L2. What used to be the
+/// decay becomes a second rise. Give T3 some time and L3 its own level
+/// and the same envelope can climb, dip, and climb again on one key press.
+///
+/// | Contour | L1 | L2 | L3 | While the key stays down |
+/// | --- | ---: | ---: | ---: | --- |
+/// | Example ADSR | 127 | 64 | 64 | Peak, then hold at about half level |
+/// | What The and Fast Hoover | 68 | 127 | 127 | Two slopes up to full level |
+/// | Dominator | 24 | 127 | 87 | Wind up, overshoot, settle on pitch |
+/// | Twin Peak | 117 | 32 | 103 | Two distinct swells without a retrigger |
+///
+/// See [Roland's diagram, p. 25][env] and [the envelope implementation][timing].
+/// WaveGraph turns a panel time `t` into `8 * (t / 127)^3` seconds, rounded
+/// to whole frames. This is an approximation. Keeping the original panel
+/// numbers does not guarantee the timing of a particular Alpha Juno.
+///
+/// # How one contour plays three parts
+///
+/// Let `e` be the current level divided by 127, `r` the normalized
+/// [`pitch_reference`](Self::pitch_reference), and `d` the normalized
+/// [`sweep`](Self::sweep). For a key tuned to `f` Hz the main oscillator
+/// runs at `f * (1 + 0.75 * d * (e - r) / r)` Hz before phase quantization.
+/// The slope comes from two anchors. At `e = r` the key is in tune. At
+/// `e = 0` and full sweep it starts at `f / 4`, two octaves down. The rise
+/// from 1/4 to 1 accounts for the factor 0.75.
+///
+/// Meanwhile, the filter opens with `e` and the amplifier multiplies the
+/// filtered sample by `e`. The oscillator starts low while the amplifier
+/// is still closed. At full sweep, gain and pitch reach their maxima
+/// together.
+/// In [`Self::DOMINATOR`] the pitch reference is L3, so the note passes
+/// through its destination on the way up and lands on it again on the way
+/// down. At L2 the frequency ratio is `1 + 0.75 * (127 - 87) / 87`, about
+/// 1.345. In semitones, `12 * log2(1.345)` is about 5.1.
+///
+/// # What the factory numbers tell us
+///
+/// The [Alpha Juno tone dump] and [MKS-50 b86 settings] agree on the
+/// two PWM waves, sub 5, full pitch depth, chorus rate 92, and the seven
+/// envelope controls. [`Self::PRESETS`] includes that envelope as WHAT THE.
+/// The original has more ways to play it, including velocity control of
+/// pitch and filter, keyboard tracking, and aftertouch. Here velocity sets
+/// gain, the pitch reference is a WaveGraph control, and all three curves
+/// follow the same level. The sound on a record can also include pitch
+/// bends, sampling, and processing outside the synthesizer.
+///
+/// [env]: https://cdn.roland.com/assets/media/pdf/JUNO-1_OM.pdf#page=27
+/// [timing]: https://docs.rs/wavegraph-envelopes/latest/wavegraph_envelopes/linear/struct.Timing.html#method.mks50
+/// [Alpha Juno tone dump]: https://llamamusic.com/mks50/Alpha_HS_APR_Patch_Sample_Printout.PDF
+/// [MKS-50 b86 settings]: https://tinyloops.com/doc/roland_mks-50/what_the.html
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Patch {
-    /// Times from gate-on to L1, L2 and L3, then from key-up to silence.
+    /// Durations of three consecutive ramps, then the release from key-up.
+    /// Each number measures time from the start of its own segment.
     pub times: [u8; 4],
     /// Independent targets for the first three stages. L3 holds until key-up.
     pub levels: [u8; 3],
@@ -54,7 +117,12 @@ pub struct Patch {
     pub chorus: u8,
 }
 impl Patch {
-    /// Fast-playing interpretation of the factory What the tone.
+    /// The factory contour with shorter times for playing a riff.
+    ///
+    /// At 48 kHz, WHAT THE takes about 5.64 seconds to reach L2.
+    /// FAST HOOVER takes about 45.5 ms. The two patches share every
+    /// parameter except [`Self::times`]. Since L2 and L3 are both 127,
+    /// the third segment is flat in either case.
     pub const HOOVER: Self = Self {
         times: [10, 22, 38, 23],
         levels: [68, 127, 127],
@@ -73,7 +141,17 @@ impl Patch {
         pwm: 127,
         chorus: 92,
     };
-    /// Rave lead with a low wind-up, a fast upward sweep and a long key-up glide.
+    /// WaveGraph's take on the repeated sweep in Human Resource's
+    /// [Dominator]. The pulse at the played pitch is off. Listen for the
+    /// chopped saw against the quarter-duty sub two octaves below it.
+    ///
+    /// At 120 BPM a sixteenth lasts 125 ms. T1 and T2 together take
+    /// 126.5 ms at 48 kHz. Release after a sixteenth and the tail starts
+    /// just shy of the peak. Hold for two beats and it starts on pitch
+    /// at L3. The [key-up experiment] changes only the gate duration.
+    ///
+    /// [Dominator]: https://music.apple.com/us/song/dominator-extended-mix/1173863125
+    /// [key-up experiment]: https://docs.rs/wavegraph-envelopes/latest/wavegraph_envelopes/linear/struct.Timing.html#catch-the-sweep-just-before-its-peak
     pub const DOMINATOR: Self = Self {
         times: [20, 29, 49, 40],
         levels: [24, 127, 87],
@@ -82,7 +160,18 @@ impl Patch {
         cutoff: 72,
         ..Self::HOOVER
     };
-    /// Dominator, Fast Hoover, the factory envelope comparison and a two-peak poly pad.
+    /// Dominator, Fast Hoover, the factory envelope comparison, and a two-peak pad.
+    ///
+    /// Try the factory times on the faster voice. All of the sound
+    /// parameters, including both oscillator gates, still match.
+    ///
+    /// ```rust
+    /// use wavegraph_hoover::Patch;
+    ///
+    /// let (_, original) = Patch::PRESETS[2];
+    /// let slower = Patch { times: [99, 78, 75, 92], ..Patch::HOOVER };
+    /// assert_eq!(slower, original);
+    /// ```
     pub const PRESETS: [(&'static str, Self); 4] = [
         ("DOMINATOR", Self::DOMINATOR),
         ("FAST HOOVER", Self::HOOVER),
@@ -117,6 +206,8 @@ impl Patch {
     ];
 
     fn chorus_controls(self) -> ChorusControls {
+        // The panel doubles as an on/off switch at zero. Preserve
+        // the MKS-50 depth and return balance at every other setting.
         ChorusControls {
             rate: self.chorus,
             enabled: self.chorus != 0,
@@ -143,7 +234,68 @@ pub enum Message {
     VoiceMode(VoiceMode),
 }
 
-/// Four DCO voices and a shared stereo chorus.
+/// Four voices with one digitally controlled oscillator (DCO) each,
+/// mixed into a shared stereo chorus.
+///
+/// # One oscillator, three waves
+///
+/// In the rackmount MKS-50, an MB87123 (IC9) provides oscillator signals
+/// for six voices. The [service notes, pp. 4 and 6][circuit] show the
+/// saw, pulse, sub, and noise paths. [Roland's waveform chart][waves]
+/// shows what the player can select. WaveGraph models the patterns with
+/// a phase counter per key. The bit operations describe our synthesis
+/// technique, not the internal logic of the Roland chip.
+///
+/// For a note at frequency `f`, turn the counter at `f / 4`. With A3
+/// at 220 Hz that gives a 55 Hz sub. Reading the phase four times as
+/// fast gives the main ramp. During a pitch sweep the same counter
+/// drives both waves so their octave relationship survives the bend.
+///
+/// * **Pulse 3.** A moving threshold decides when the pulse goes high
+///   each cycle. Changing the fraction of time it stays high changes
+///   the balance of harmonics. This is pulse-width modulation (PWM).
+/// * **Saw 3.** Keep the rising ramp but interrupt it twice per cycle.
+///   The same width control moves both cuts. At half width the first
+///   and third quarters disappear. The second and fourth quarters still
+///   have different heights, so the original pitch survives the chopping.
+/// * **Sub 5.** Pass only the last quarter of the slow cycle. The strong
+///   sub gives the moving upper harmonics a bass line to pull against.
+///
+/// The model centers each shape by subtracting its expected mean. All
+/// keys share a triangle wave for PWM and one noise source. A new strike
+/// restarts the key's phase, but the PWM keeps moving during rests.
+/// These hard edges are sampled directly and can alias at high pitches.
+/// See [Boochow's oscillator analysis] for the component waveforms.
+///
+/// # The filter and amplifier
+///
+/// Roland's [main board, p. 11][board] gives each voice an IR3R05
+/// filter and amplifier (IC5A through IC5F). The voice outputs meet at
+/// the summing amplifier before the common high-pass stage. WaveGraph
+/// puts the high-pass or bass boost inside each voice, ahead of its
+/// resonant low-pass. That changes which signals share filter memory,
+/// particularly as the envelope moves or a key retriggers.
+///
+/// The model tracks the low band. For bass boost it adds half that band
+/// back to the signal. Flat passes the original signal. Both high-pass
+/// settings subtract the low band, cancelling a steady input.
+/// A [four-pole cascade] then smooths the signal. To add
+/// resonance, subtract a scaled copy of its last output from the next
+/// input. The factory comparison uses zero resonance. Its moving tone
+/// comes from the oscillator shapes and [envelope](Patch) even with the
+/// feedback path closed off.
+///
+/// After filtering, multiply by the envelope and strike velocity, sum
+/// the keys, and feed the [stereo chorus]. The panel curves, mix weights,
+/// and one-sample feedback are approximations. The model does not solve
+/// the analog circuit or its gain control component by component.
+///
+/// [circuit]: https://www.kiwitechnics.com/downloads/Kiwi-2/Roland%20MKS-50%20Service%20Manual.pdf#page=4
+/// [waves]: https://cdn.roland.com/assets/media/pdf/JUNO-1_OM.pdf#page=22
+/// [Boochow's oscillator analysis]: https://blog.boochow.com/article/hoover-for-nts1.html
+/// [board]: https://www.kiwitechnics.com/downloads/Kiwi-2/Roland%20MKS-50%20Service%20Manual.pdf#page=9
+/// [four-pole cascade]: https://docs.rs/wavegraph-monosynth/latest/wavegraph_monosynth/struct.FourPoleLowPass.html
+/// [stereo chorus]: https://docs.rs/wavegraph-fx/latest/wavegraph_fx/struct.Chorus.html#method.mks50
 #[derive(Debug)]
 pub struct Hoover<'a> {
     tuning: &'a Tuning,
@@ -158,10 +310,14 @@ impl<'a> Hoover<'a> {
     /// Start silent with the Dominator patch selected.
     #[must_use]
     pub fn new(tuning: &'a Tuning) -> Self {
+        // All clocks derive from the same seconds per frame. Preparing
+        // the contour and oscillator controls once keeps the panel
+        // conversions out of the per-sample path.
         let patch = Patch::DOMINATOR;
         let period = tuning.sample_period();
         let mut chorus = Chorus::mks50(period);
         chorus.set_controls(patch.chorus_controls());
+
         Self {
             tuning,
             keyboard: Keyboard::EMPTY,
@@ -172,13 +328,21 @@ impl<'a> Hoover<'a> {
             chorus,
         }
     }
+
     fn set_patch(&mut self, p: Patch) {
+        // Replace the controls in place. A ramp already in progress
+        // keeps its slope and target until the next segment. Neither
+        // the oscillator phases nor the chorus history start over.
         let period = self.tuning.sample_period();
         self.timing = Timing::mks50(p.times, p.levels, period);
         self.tone = Tone::new(p, period);
         self.chorus.set_controls(p.chorus_controls());
     }
+
     fn revoice(&mut self) {
+        // Chord and unison derive a set of pitches from the newest
+        // held key. Retrigger the assigned slots together and let the
+        // others finish T4 instead of cutting them off mid-wave.
         for (i, voice) in self.voices.slots_mut().iter_mut().enumerate() {
             if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning) {
                 *voice = Voice::strike(note, step, &self.timing, self.keyboard.mode);
@@ -189,6 +353,11 @@ impl<'a> Hoover<'a> {
     }
 
     /// Apply one control at the current frame.
+    ///
+    /// Each key in poly mode runs its own contour. In chord and unison
+    /// modes, releasing the newest key can bring a held key back as the
+    /// root and restart the whole attack. A velocity of zero releases
+    /// the key in any mode.
     pub fn apply(&mut self, message: Message) {
         match message {
             Message::Patch(patch) => self.set_patch(patch),
@@ -198,6 +367,9 @@ impl<'a> Hoover<'a> {
                 }
             }
             Message::NoteOff(note) | Message::NoteOn { note, velocity: 0 } => {
+                // A polyphonic key owns its release independently. In
+                // the grouped modes only losing the root changes which
+                // pitches the player should hear.
                 let newest = self.keyboard.release(note);
                 if self.keyboard.mode == VoiceMode::Poly {
                     for v in self.voices.slots_mut() {
@@ -214,6 +386,9 @@ impl<'a> Hoover<'a> {
                 else {
                     return;
                 };
+
+                // Only a valid, tuned key can claim a slot. A new
+                // strike replaces the old voice's complete local state.
                 if self.keyboard.mode == VoiceMode::Poly {
                     if let Some(voice) = self.voices.assign(note.number, Voice::state) {
                         *voice = Voice::strike(note, step, &self.timing, self.keyboard.mode);
@@ -227,6 +402,8 @@ impl<'a> Hoover<'a> {
 
     /// Render one stereo frame, including chorus tails after all keys are up.
     pub fn stereo_frame(&mut self) -> [f32; 2] {
+        // One tick of the common modulation clock belongs to the
+        // entire chord, however many keys are sounding.
         let frame = self.modulation.frame(&self.tone);
         let mut dry = 0.0;
         for v in self.voices.slots_mut() {
@@ -237,11 +414,18 @@ impl<'a> Hoover<'a> {
                 &self.timing,
             );
         }
+
+        // The delayed copies can outlast the last dry sample.
         self.chorus.stereo_frame(dry)
     }
 
-    /// Render the mono-compatible sum and the stereo difference of the ensemble.
-    /// Add the side to the mid for the left return and subtract it for the right.
+    /// Render the mono signal and the stereo width of the ensemble.
+    ///
+    /// Given left and right samples `L` and `R`, the mid signal is
+    /// `M = (L + R)/2` and the side signal is `S = (L - R)/2`. Rebuild
+    /// stereo with `M + S` on the left and `M - S` on the right. If neither
+    /// output clips, the common dry signal cancels in the difference.
+    /// The single `Process` outlet delivers just the mid signal.
     ///
     /// # Panics
     /// The two outputs must have equal lengths. Events must be ordered by frame
@@ -262,6 +446,9 @@ impl<'a> Hoover<'a> {
         mut side: Option<&mut [S]>,
         events: &[Event<Message>],
     ) {
+        // Render the half-open interval before each event with the
+        // old settings. Equal offsets leave an empty interval, so two
+        // edits at one frame take effect in order before its sample.
         let mut start = 0;
         for event in events {
             let range = start..event.frame;
@@ -272,6 +459,9 @@ impl<'a> Hoover<'a> {
             self.apply(event.message);
             start = event.frame;
         }
+
+        // The final event supplies the settings for the rest of the
+        // block. With no events this is the entire block.
         self.render(&mut mid[start..], side.map(|s| &mut s[start..]));
     }
 
@@ -279,6 +469,10 @@ impl<'a> Hoover<'a> {
         if out.is_empty() {
             return;
         }
+
+        // No envelopes are sounding. Jump both shared clocks ahead
+        // and drain any audio already in the chorus. The next note
+        // must sound the same as if we had ticked through the rest.
         if self.voices.slots().iter().all(|v| v.env.is_idle()) {
             self.modulation.advance(out.len(), &self.tone);
             if let Some(side) = side {
@@ -288,22 +482,30 @@ impl<'a> Hoover<'a> {
             }
             return;
         }
-        // Render each voice across a short span with its DCO and filter state hot.
-        // All four voices see exactly the same free-running PWM and noise.
+
+        // Work on one voice at a time with bounded scratch space.
+        // The 32-frame span changes the work order, never the rate at
+        // which we update the controls. The last span can be shorter.
         const SPAN: usize = 32;
         let mut frames = [Frame::ZERO; SPAN];
         let mut dry = [0.0; SPAN];
         let mut side_chunks = side.map(|s| s.chunks_mut(SPAN));
         for dst in out.chunks_mut(SPAN) {
+            // Record the common PWM and noise once so that each voice
+            // sees exactly the same values for a given sample.
             let frames = &mut frames[..dst.len()];
             let dry = &mut dry[..dst.len()];
             for frame in &mut *frames {
                 *frame = self.modulation.frame(&self.tone);
             }
+
+            // Each key adds its own filtered signal. Only the complete
+            // dry sum enters the two delay lines.
             dry.fill(0.0);
             for v in self.voices.slots_mut() {
                 v.mix(frames, dry, &self.tone, &self.timing);
             }
+
             if let Some(side) = side_chunks.as_mut().and_then(Iterator::next) {
                 self.chorus.mid_side_block(dry, dst, side);
             } else {
