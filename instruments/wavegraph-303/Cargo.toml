@@ -13,6 +13,7 @@ exclude = ["/tour.html", "/images/", "/media/"]
 wavegraph-instrument = { workspace = true, optional = true }
 micromath = { version = "2.2", default-features = false }
 wavegraph-core.workspace = true
+wavegraph-delay.workspace = true
 wavegraph-fx = { workspace = true, optional = true }
 wavegraph-sample.workspace = true
 wavegraph-ui = { workspace = true, optional = true }

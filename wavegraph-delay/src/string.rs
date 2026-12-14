@@ -1,0 +1,96 @@
+//! Plucked strings from a single recirculating delay.
+//!
+//! See Karplus and Strong, [Digital Synthesis of Plucked-String and Drum
+//! Timbres](https://users.soe.ucsc.edu/~karplus/papers/digitar.pdf#page=3),
+//! "Plucked-String Algorithm", p. 44. The tuning interpolation and adjustable
+//! round-trip loss below extend the original two-point average.
+
+use crate::DelayLine;
+
+/// A Karplus-Strong resonator. Each trip around the string loses more
+/// energy at high frequencies, so a bright attack settles into a pitched tone.
+///
+/// Supply the initial waveform with [`pluck`](Self::pluck) or drive a silent
+/// string through [`tick`](Self::tick). The caller chooses the excitation,
+/// pitch in samples, and feedback. No random generator or note policy is built in.
+#[derive(Debug)]
+pub struct KarplusStrong<'a> {
+    line: DelayLine<'a>,
+    gain: f32,
+    fraction: f32,
+    previous: f32,
+    last_average: f32,
+}
+
+impl<'a> KarplusStrong<'a> {
+    /// Prepare a silent string for a period of `sample_rate_hz / pitch_hz`
+    /// samples. Only the first `floor(period - 0.5)` slots are used and cleared.
+    ///
+    /// Return `None` for a nonfinite period, fewer than two required slots,
+    /// insufficient storage, or a gain outside `0..=1`. At unity gain the
+    /// average still darkens the tone, but a DC component can persist.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "The range check selects finite positive delays and the slice bounds the integer part"
+    )]
+    pub fn new(storage: &'a mut [f32], period: f32, gain: f32) -> Option<Self> {
+        // The two-point average is centered halfway between the samples.
+        // Its half-frame delay plus at least two stored frames requires
+        // a period of 2.5 or more. Split the rest into N frames and r.
+        if !period.is_finite() || period < 2.5 || !(0.0..=1.0).contains(&gain) {
+            return None;
+        }
+        let delay = period - 0.5;
+        let n = delay as usize;
+        Some(Self {
+            line: DelayLine::new(storage.get_mut(..n)?)?,
+            gain,
+            fraction: delay - n as f32,
+            previous: 0.0,
+            last_average: 0.0,
+        })
+    }
+
+    /// Replace the entire vibration, consuming one excitation sample per
+    /// slot, oldest first. The next tick returns the first such sample.
+    pub fn pluck(&mut self, mut excitation: impl FnMut() -> f32) {
+        for _ in 0..self.line.capacity() {
+            self.line.write(excitation());
+        }
+
+        // Join the end of the initial cycle to its beginning. Both filters
+        // need their left neighbor on the first tick, even after a retrigger.
+        self.previous = self.line.read(1);
+        self.last_average = 0.5 * (self.previous + self.line.read(2));
+    }
+
+    /// Return the vibrating string and inject a new sample into the loop.
+    /// Feed zero to let a pluck ring out.
+    #[inline]
+    pub fn tick(&mut self, input: f32) -> f32 {
+        // For delay N, average y[n-N] and y[n-N-1]. Adjacent samples of a
+        // slow wave nearly agree, but alternating signs cancel at Nyquist.
+        let sample = self.line.read(self.line.capacity());
+        let average = (sample + self.previous) * 0.5;
+        self.previous = sample;
+
+        // Weighting the preceding average by r adds roughly r frames of
+        // delay for slow waves. Unlike changing the averaging weights, this
+        // keeps the Nyquist zero at every pitch. It adds some treble loss,
+        // and tuning is approximate as the period approaches a few samples.
+        let tuned = average + self.fraction * (self.last_average - average);
+        self.last_average = average;
+        self.line.write(input + self.gain * tuned);
+        sample
+    }
+
+    /// Silence the string, including the two filter memories.
+    pub fn clear(&mut self) {
+        self.line.clear();
+        self.previous = 0.0;
+        self.last_average = 0.0;
+    }
+}

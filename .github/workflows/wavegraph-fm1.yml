@@ -16,6 +16,7 @@ on:
       - 'wavegraph-arp/**'
       - 'wavegraph-lfo/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-delay/**'
       - 'wavegraph-remote/**'
       - 'wavegraph-fx/**'
       - 'wavegraph-sample/**'

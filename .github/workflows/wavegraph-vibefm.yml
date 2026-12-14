@@ -12,6 +12,7 @@ on:
       - 'instruments/wavegraph-sampler/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-delay/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-fx/**'
       - 'wavegraph-lfo/**'

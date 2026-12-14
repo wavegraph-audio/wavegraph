@@ -1,0 +1,13 @@
+[package]
+name = "wavegraph-delay"
+description = "Allocation-free delay lines, filters, and digital waveguides for audio synthesis"
+version = "0.2.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["embedded", "multimedia::audio", "no-std"]
+keywords = ["audio", "dsp", "delay", "waveguide", "no-alloc"]
+
+[lints]
+workspace = true

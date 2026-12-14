@@ -8,6 +8,7 @@ on:
       - 'instruments/wavegraph-polysynth/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-delay/**'
       - 'wavegraph-fx/**'
       - 'wavegraph-sample/**'
       - 'Cargo.toml'
