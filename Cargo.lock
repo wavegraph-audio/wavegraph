@@ -7604,6 +7604,7 @@ version = "0.2.0"
 dependencies = [
  "micromath",
  "wavegraph-core",
+ "wavegraph-delay",
  "wavegraph-dsp",
  "wavegraph-fx",
  "wavegraph-instrument",
@@ -7681,6 +7682,10 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-core"
+version = "0.2.0"
+
+[[package]]
+name = "wavegraph-delay"
 version = "0.2.0"
 
 [[package]]
@@ -7811,6 +7816,7 @@ version = "0.2.0"
 dependencies = [
  "libm",
  "wavegraph-core",
+ "wavegraph-delay",
  "wavegraph-lfo",
  "wavegraph-sample",
 ]

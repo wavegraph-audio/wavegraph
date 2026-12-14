@@ -1,12 +1,13 @@
 //! Longer echo taps. Both rings continuously record the feedback signal, so
 //! changing time across a rate boundary can use the same live-tap crossfade.
 
+use wavegraph_delay::DelayLine;
+
 /// Box-filter at write time, store logarithmic eight-bit PCM, and interpolate
 /// adjacent group centers at read time. The native PCM16 tap covers short times.
 #[derive(Debug)]
 pub(super) struct History<'a, const STRIDE: usize> {
-    line: &'a mut [u8],
-    write: usize,
+    line: DelayLine<'a, u8>,
     phase: usize,
     sum: i32,
 }
@@ -20,24 +21,21 @@ impl<'a, const STRIDE: usize> History<'a, STRIDE> {
         if line.len() < 2 || line.len().checked_mul(STRIDE).is_none() {
             return None;
         }
-        line.fill(0);
         Some(Self {
-            line,
-            write: 0,
+            line: DelayLine::new(line)?,
             phase: 0,
             sum: 0,
         })
     }
 
     pub(super) fn capacity(&self) -> usize {
-        (self.line.len() - 1) * STRIDE
+        (self.line.capacity() - 1) * STRIDE
     }
 
     pub(super) fn clear(&mut self) {
-        self.line.fill(0);
+        self.line.clear();
         self.phase = 0;
         self.sum = 0;
-        self.write = 0;
     }
 
     // Rotating an empty ring is inaudible, but its averaging window is
@@ -51,11 +49,7 @@ impl<'a, const STRIDE: usize> History<'a, STRIDE> {
         self.phase += 1;
         if self.phase == STRIDE {
             let mean = self.sum >> STRIDE.trailing_zeros();
-            self.line[self.write] = encode(mean);
-            self.write += 1;
-            if self.write == self.line.len() {
-                self.write = 0;
-            }
+            self.line.write(encode(mean));
             self.phase = 0;
             self.sum = 0;
         }
@@ -64,15 +58,13 @@ impl<'a, const STRIDE: usize> History<'a, STRIDE> {
     pub(super) fn tap(&self, frames: usize) -> i32 {
         let age = frames.saturating_sub(self.phase + STRIDE / 2);
         let back = 1 + age / STRIDE;
-        let a = if self.write >= back {
-            self.write - back
-        } else {
-            self.line.len() - (back - self.write)
-        };
-        let b = if a == 0 { self.line.len() - 1 } else { a - 1 };
-        let near = decode(self.line[a]);
+        // Interpolate in linear PCM. Averaging the stored logarithmic
+        // codes would give the wrong level and can even flip the sign.
+        let (a, b) = self.line.read_pair(back);
+        let near = decode(a);
+        let far = decode(b);
         let fraction = i32::try_from(age % STRIDE).expect("fraction of one group");
-        near + (((decode(self.line[b]) - near) * fraction) >> STRIDE.trailing_zeros())
+        near + (((far - near) * fraction) >> STRIDE.trailing_zeros())
     }
 }
 

@@ -5,6 +5,7 @@ on:
     paths: &fx-paths
       - 'wavegraph-fx/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-delay/**'
       - 'wavegraph-sample/**'
       - Cargo.toml
       - Cargo.lock

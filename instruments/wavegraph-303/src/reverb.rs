@@ -57,6 +57,7 @@
 
 use crate::dsp::{fast_exp2, fast_sin, tau_to_coef};
 use core::{f32::consts::PI, mem};
+use wavegraph_delay::{AllpassFilter, DelayLine};
 
 /// A pair of left and right audio samples.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -147,7 +148,7 @@ impl Layout {
 pub struct Reverb<'a> {
     rate: f32,
     scale: f32,
-    output_taps: [[usize; 7]; 2],
+    output_taps: [[u16; 7]; 2],
     increments: [f32; 2],
     size: f32,
     max_size: f32,
@@ -156,8 +157,9 @@ pub struct Reverb<'a> {
     bandwidth: f32,
     bw1: f32,
     bw2: f32,
-    pre: Line<'a>,
-    input: [Line<'a>; 4],
+    pre: DelayLine<'a>,
+    pre_frames: usize,
+    input: [AllpassFilter<'a>; 4],
     tank: [Half<'a>; 2],
 }
 
@@ -199,31 +201,36 @@ impl<'a> Reverb<'a> {
     pub fn with_max_size(rate: f32, storage: &'a mut [f32], max_size: f32) -> Option<Self> {
         let layout = Layout::new(rate, max_size)?;
         let mut rest = storage.get_mut(..layout.frames()?)?;
-        rest.fill(0.0);
 
-        // Each line takes ownership of the next disjoint slice. The tank
-        // can retain independent write cursors without copying samples.
+        // Each delay clears its own slice. The layout reserves at least
+        // one frame per diffuser and at least 64 per tank line.
         let mut take = |capacity| {
             let (buf, tail) = mem::take(&mut rest).split_at_mut(capacity);
             rest = tail;
-            Line {
-                buf,
-                len: 0,
-                pos: 0,
-            }
+            buf
         };
-        let pre = take(layout.line(PRE));
-        let input = INPUT.map(|base| take(layout.diffuser(base)));
+        let pre = DelayLine::new(take(layout.line(PRE)))?;
+
+        // The four diffusers use their whole packed lines. The tank
+        // allpasses instead keep their memory as the room size moves.
+        let [a, b, c, d] = INPUT.map(|base| take(layout.diffuser(base)));
+        let input = [
+            AllpassFilter::new(a, 0.75)?,
+            AllpassFilter::new(b, 0.75)?,
+            AllpassFilter::new(c, 0.625)?,
+            AllpassFilter::new(d, 0.625)?,
+        ];
         let [first, second] = TANK.map(|bases| {
             let [mod_ap, d1, ap, d2] = bases.map(|base| take(layout.line(base)));
-            Half {
-                mod_ap,
-                d1,
-                ap,
-                d2,
+            Some(Half {
+                mod_ap: AllpassFilter::new(mod_ap, 0.7)?,
+                d1: DelayLine::new(d1)?,
+                ap: AllpassFilter::new(ap, -0.5)?,
+                d2: DelayLine::new(d2)?,
+                frames: [0; 4],
                 lp: 0.0,
                 phase: 0.0,
-            }
+            })
         });
         let mut rv = Self {
             rate,
@@ -238,8 +245,9 @@ impl<'a> Reverb<'a> {
             bw1: 0.0,
             bw2: 0.0,
             pre,
+            pre_frames: 0,
             input,
-            tank: [first, second],
+            tank: [first?, second?],
         };
         rv.tank[1].phase = 0.25;
         rv.set_size(0.5);
@@ -262,12 +270,8 @@ impl<'a> Reverb<'a> {
         let rt60 = 0.4 * fast_exp2(3.9 * size);
         let mut loop_length = 0.0;
         for (half, bases) in self.tank.iter_mut().zip(TANK) {
-            let [mod_ap, d1, ap, d2] = bases.map(|base| (base * self.scale * sc) as usize);
-            half.mod_ap.len = mod_ap;
-            half.d1.len = d1;
-            half.ap.len = ap;
-            half.d2.len = d2;
-            loop_length += (mod_ap + d1 + ap + d2) as f32;
+            half.frames = bases.map(|base| (base * self.scale * sc) as usize);
+            loop_length += half.frames.iter().sum::<usize>() as f32;
         }
 
         // RT60 is the target time for amplitude to fall to 0.001. A round
@@ -276,18 +280,18 @@ impl<'a> Reverb<'a> {
         let exponent = -3.0 * loop_length / (4.0 * rt60 * self.rate);
         self.decay = crate::dsp::decay_exp(exponent * core::f32::consts::LN_10).min(0.97);
 
-        self.pre.len = ((0.01 + 0.03 * size) * self.rate) as usize;
+        self.pre_frames = ((0.01 + 0.03 * size) * self.rate) as usize;
         self.damp = tau_to_coef(1.0 / (2.0 * PI * (6000.0 - 3500.0 * size)), self.rate);
         self.bandwidth = tau_to_coef(1.0 / (2.0 * PI * (8000.0 - 3000.0 * size)), self.rate);
 
-        // Each output tap is shorter than its tank line in TANK and uses the
-        // same scale. Fixed reads only need to wrap the write cursor once.
+        // Each output tap is shorter than its tank line, which shares the
+        // 65,536 slots with twelve other lines. The offsets fit in u16.
         let k = self.scale * sc;
         self.output_taps = [
             [266.0, 2974.0, 1913.0, 1996.0, 1990.0, 187.0, 1066.0],
             [353.0, 3627.0, 1228.0, 2673.0, 2111.0, 335.0, 121.0],
         ]
-        .map(|row| row.map(|tap| (tap * k) as usize));
+        .map(|row| row.map(|tap| (tap * k) as u16));
     }
 
     /// Add the wet return to an existing stereo block.
@@ -311,7 +315,7 @@ impl<'a> Reverb<'a> {
         }
 
         for (&sample, out) in input.iter().zip(output) {
-            let delayed = self.pre.read(self.pre.len);
+            let delayed = self.pre.read(self.pre_frames);
             self.pre.write(sample);
 
             // Two cascaded one-poles smooth the send before the diffusers
@@ -319,47 +323,46 @@ impl<'a> Reverb<'a> {
             self.bw1 += (delayed - self.bw1) * self.bandwidth;
             self.bw2 += (self.bw1 - self.bw2) * self.bandwidth;
             let mut x = self.bw2;
-            for (line, gain) in self.input.iter_mut().zip([0.75, 0.75, 0.625, 0.625]) {
-                x = line.allpass(x, gain, 0);
+            for diffuser in &mut self.input {
+                x = diffuser.tick(x);
             }
 
             // Read both tank ends before advancing either feedback path.
             let [a, b] = &self.tank;
-            let ends = [b.d2.read(b.d2.len), a.d2.read(a.d2.len)];
+            let ends = [b.d2.read(b.frames[3]), a.d2.read(a.frames[3])];
             for ((t, end), inc) in self.tank.iter_mut().zip(ends).zip(self.increments) {
+                let [mod_ap, d1, ap, _] = t.frames;
                 // Phase is in turns, so inc = modulation frequency / rate.
                 // The varying tap needs fractional samples for smooth motion.
                 t.phase += inc;
                 if t.phase >= 1.0 {
                     t.phase -= 1.0;
                 }
-                let m = t.mod_ap.len as f32 + 16.0 * self.scale * fast_sin(t.phase);
-                let d = t.mod_ap.read_frac(m);
+                let m = mod_ap as f32 + 16.0 * self.scale * fast_sin(t.phase);
 
                 // One half-trip crosses two decay gains. This first one
                 // feeds the opposite tank end into the modulated allpass.
-                let v = (x + self.decay * end) + 0.7 * d;
-                t.mod_ap.write(v);
-                t.d1.write(d - 0.7 * v);
+                t.d1.write(t.mod_ap.tick_with(x + self.decay * end, |line| {
+                    // At very low rates the nominal tap can truncate to
+                    // zero. Preserve the plate's signed modulation across
+                    // that seam. A negative m extrapolates from the write
+                    // slot using the last sample as its neighbor.
+                    let whole = m as usize;
+                    let (a, b) = line.read_pair(whole);
+                    a + (b - a) * (m - whole as f32)
+                }));
 
                 // Damp the first delay, then apply the second decay gain
                 // before the fixed allpass and the outgoing delay.
-                t.lp += (t.d1.read(t.d1.len) - t.lp) * self.damp;
-                t.d2.write(t.ap.allpass(t.lp * self.decay, -0.5, t.ap.len));
+                t.lp += (t.d1.read(d1) - t.lp) * self.damp;
+                t.d2.write(t.ap.tick_at(t.lp * self.decay, ap));
             }
 
+            // The two sums mirror each other. In both, take four taps
+            // from the opposite half and subtract three from this side.
             let [a, b] = &self.tank;
-            let [l, r] = self.output_taps;
-            let l = b.d1.read(l[0]) + b.d1.read(l[1]) - b.ap.read(l[2]) + b.d2.read(l[3])
-                - a.d1.read(l[4])
-                - a.ap.read(l[5])
-                - a.d2.read(l[6]);
-            let r = a.d1.read(r[0]) + a.d1.read(r[1]) - a.ap.read(r[2]) + a.d2.read(r[3])
-                - b.d1.read(r[4])
-                - b.ap.read(r[5])
-                - b.d2.read(r[6]);
-            out.left += 0.5 * l;
-            out.right += 0.5 * r;
+            out.left += 0.5 * a.output(b, &self.output_taps[0]);
+            out.right += 0.5 * b.output(a, &self.output_taps[1]);
         }
         Ok(())
     }
@@ -367,63 +370,33 @@ impl<'a> Reverb<'a> {
 
 #[derive(Debug)]
 struct Half<'a> {
-    mod_ap: Line<'a>,
-    d1: Line<'a>,
-    ap: Line<'a>,
-    d2: Line<'a>,
+    mod_ap: AllpassFilter<'a>,
+    d1: DelayLine<'a>,
+    ap: AllpassFilter<'a>,
+    d2: DelayLine<'a>,
+    // Tap distances in the same order as the four entries in TANK.
+    frames: [usize; 4],
     lp: f32,
     phase: f32,
 }
 
-#[derive(Debug)]
-struct Line<'a> {
-    buf: &'a mut [f32],
-    len: usize,
-    pos: usize,
-}
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    clippy::arithmetic_side_effects,
-    reason = "Each line is nonempty and uses nonnegative delays bounded by the validated layout."
-)]
-impl Line<'_> {
-    fn index(&self, delay: usize) -> usize {
-        debug_assert!(delay <= self.buf.len());
-        if self.pos >= delay {
-            self.pos - delay
-        } else {
-            self.buf.len() - (delay - self.pos)
-        }
-    }
-    fn read(&self, delay: usize) -> f32 {
-        self.buf[self.index(delay)]
-    }
-    fn read_frac(&self, delay: f32) -> f32 {
-        let whole = delay as usize;
-        let f = delay - whole as f32;
-        let size = self.buf.len();
-        let index = self.index(if whole > size { whole % size } else { whole });
-        let older = (if index == 0 { size } else { index }) - 1;
-        let a = self.buf[index];
-        a + (self.buf[older] - a) * f
-    }
-    fn write(&mut self, x: f32) {
-        self.buf[self.pos] = x;
-        self.pos += 1;
-        if self.pos == self.buf.len() {
-            self.pos = 0;
-        }
-    }
-    // If D delays by one traversal, d = D*v, v = x + gain*d, and
-    // y = d - gain*v. Thus y/x = (D - gain)/(1 - gain*D), whose magnitude
-    // is one for a fixed lossless delay. Delay zero in the packed input
-    // diffusers reads the write slot before overwriting it, a full lap.
-    fn allpass(&mut self, x: f32, gain: f32, delay: usize) -> f32 {
-        let d = self.read(delay);
-        let v = x + gain * d;
-        self.write(v);
-        d - gain * v
+impl Half<'_> {
+    // SAFETY: The FM-1 startup copies this code into executable SRAM.
+    // Both stereo sums run the same seven taps with the two sides swapped.
+    #[cfg_attr(
+        all(target_os = "none", feature = "fm1-ram-code"),
+        allow(unsafe_code),
+        unsafe(link_section = ".data.wavegraph_audio"),
+        inline(never)
+    )]
+    fn output(&self, other: &Self, taps: &[u16; 7]) -> f32 {
+        // Read the internal allpass state after its write, exactly like
+        // the two pure delays. Preserve the plate's signed summation order.
+        other.d1.read(taps[0].into()) + other.d1.read(taps[1].into())
+            - other.ap.line().read(taps[2].into())
+            + other.d2.read(taps[3].into())
+            - self.d1.read(taps[4].into())
+            - self.ap.line().read(taps[5].into())
+            - self.d2.read(taps[6].into())
     }
 }

@@ -10,6 +10,7 @@ on:
       - 'wavegraph-compiler/**'
       - 'wavegraph-controller/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-delay/**'
       - 'wavegraph-dsp/**'
       - 'wavegraph-fx/**'
       - 'wavegraph-lfo/**'

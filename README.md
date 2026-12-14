@@ -35,6 +35,7 @@ on screen with a step editor for each and a live master oscilloscope.
 | [`wavegraph-compiler`](wavegraph-compiler/) | Compile named signal connections to patch bytecode | [![crates.io][compiler-version]][compiler-crate] | [![docs.rs][compiler-docs-badge]][compiler-docs] |
 | [`wavegraph-controller`](wavegraph-controller/) | Allocation-free external controller protocols | [![crates.io][controller-version]][controller-crate] | [![docs.rs][controller-docs-badge]][controller-docs] |
 | [`wavegraph-core`](wavegraph-core/) | Patch objects, events and bytecode instructions | [![crates.io][core-version]][core-crate] | [![docs.rs][core-docs-badge]][core-docs] |
+| [`wavegraph-delay`](wavegraph-delay/) | Delay lines, comb and allpass filters, plucked strings, and waveguides | [![crates.io][delay-version]][delay-crate] | [![docs.rs][delay-docs-badge]][delay-docs] |
 | [`wavegraph-dsp`](wavegraph-dsp/) | DSP and bytecode interpreter | [![crates.io][dsp-version]][dsp-crate] | [![docs.rs][dsp-docs-badge]][dsp-docs] |
 | [`wavegraph-envelopes`](wavegraph-envelopes/) | Sample-clocked ADSR and multistage envelopes, including Hoover’s MKS-50 contour | [![crates.io][envelopes-version]][envelopes-crate] | [![docs.rs][envelopes-docs-badge]][envelopes-docs] |
 | [`wavegraph-fm1`](wavegraph-fm1/) | Four-channel instrument and sequencer firmware for the FM-1 | [![Firmware release][fm1-version]][fm1-firmware] | [![controls][fm1-docs-badge]][fm1-docs] |
@@ -150,6 +151,10 @@ bundled samples, wavetables and firmware assets.
 [core-crate]: https://crates.io/crates/wavegraph-core
 [core-docs-badge]: https://docs.rs/wavegraph-core/badge.svg
 [core-docs]: https://docs.rs/wavegraph-core/
+[delay-version]: https://img.shields.io/crates/v/wavegraph-delay?logo=rust
+[delay-crate]: https://crates.io/crates/wavegraph-delay
+[delay-docs-badge]: https://docs.rs/wavegraph-delay/badge.svg
+[delay-docs]: https://docs.rs/wavegraph-delay/
 [dsp-version]: https://img.shields.io/crates/v/wavegraph-dsp?logo=rust
 [dsp-crate]: https://crates.io/crates/wavegraph-dsp
 [dsp-docs-badge]: https://docs.rs/wavegraph-dsp/badge.svg

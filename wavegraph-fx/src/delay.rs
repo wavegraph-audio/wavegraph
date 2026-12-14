@@ -2,6 +2,7 @@ mod history;
 use super::{BeatClock, BeatFx, Message};
 use history::History;
 use wavegraph_core::{Port, Process, ProcessContext};
+use wavegraph_delay::DelayLine;
 use wavegraph_sample::I24;
 
 /// Mono digital delay with a wet-only Q23 output and a caller-owned PCM16 line.
@@ -9,12 +10,11 @@ use wavegraph_sample::I24;
 /// into the next fade. Changing the wet level or muting never clears the line.
 #[derive(Debug)]
 pub struct Delay<'a> {
-    line: &'a mut [i16],
+    line: DelayLine<'a, i16>,
     extended: Option<(History<'a, 4>, History<'a, 16>)>,
     capacity: usize,
     flush_frames: usize,
     rate: (u32, u32),
-    write: usize,
     // Upper bound on the number of zero writes needed to empty the ring.
     tail: usize,
     time: usize,
@@ -46,17 +46,16 @@ impl<'a> Delay<'a> {
     /// Returns `None` for an empty line or zero clock component.
     #[must_use]
     pub fn with_rate(line: &'a mut [i16], rate: (u32, u32)) -> Option<Self> {
-        if line.is_empty() || rate.0 == 0 || rate.1 == 0 {
+        if rate.0 == 0 || rate.1 == 0 {
             return None;
         }
-        line.fill(0);
+        let line = DelayLine::new(line)?;
         let mut delay = Self {
-            capacity: line.len(),
-            flush_frames: line.len(),
+            capacity: line.capacity(),
+            flush_frames: line.capacity(),
             extended: None,
             line,
             rate,
-            write: 0,
             tail: 0,
             time: 0,
             target: 0,
@@ -77,7 +76,7 @@ impl<'a> Delay<'a> {
     pub fn with_long_taps(mut self, mid: &'a mut [u8], long: &'a mut [u8]) -> Option<Self> {
         let mid = History::new(mid)?;
         let long = History::new(long)?;
-        if self.line.len() < 16
+        if self.line.capacity() < 16
             || mid.capacity() <= self.capacity
             || long.capacity() <= mid.capacity()
         {
@@ -94,7 +93,7 @@ impl<'a> Delay<'a> {
     /// Discard prior audio, retaining the selected repeat time, feedback and level.
     pub fn clear(&mut self) {
         if self.tail != 0 {
-            self.line.fill(0);
+            self.line.clear();
         }
         if let Some((mid, long)) = &mut self.extended {
             mid.clear();
@@ -137,26 +136,16 @@ impl<'a> Delay<'a> {
         }
     }
 
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "Both indices are bounded by the line length"
-    )]
     fn tap(&self, frames: usize) -> i32 {
-        if frames > self.line.len()
-            && let Some((mid, long)) = &self.extended
-        {
-            return if frames <= mid.capacity() {
-                mid.tap(frames)
-            } else {
-                long.tap(frames)
-            };
+        if frames <= self.line.capacity() {
+            return i32::from(self.line.read(frames));
         }
-        let index = if self.write >= frames {
-            self.write - frames
-        } else {
-            self.line.len() - (frames - self.write)
-        };
-        i32::from(self.line[index])
+        // set_time bounds the tap to the installed histories.
+        match &self.extended {
+            Some((mid, _)) if frames <= mid.capacity() => mid.tap(frames),
+            Some((_, long)) => long.tap(frames),
+            None => 0,
+        }
     }
 
     #[allow(
@@ -182,7 +171,7 @@ impl<'a> Delay<'a> {
         // Truncate toward zero so even the quietest negative repeats decay to silence.
         let sample = input.inner() / 256 + echo * i32::from(self.feedback) / 100;
         let stored = sample.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-        self.line[self.write] = stored;
+        self.line.write(stored);
         if let Some((mid, long)) = &mut self.extended {
             mid.push(stored);
             long.push(stored);
@@ -195,10 +184,6 @@ impl<'a> Delay<'a> {
                 self.time = self.target;
                 self.fade_frame = 0;
             }
-        }
-        self.write += 1;
-        if self.write == self.line.len() {
-            self.write = 0;
         }
         if self.enabled {
             // PCM16 to Q23 is x256, and the return gain is wet/128.
