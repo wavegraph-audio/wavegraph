@@ -240,13 +240,57 @@ define how late events, overflow, and disconnects affect held notes and
 controls. Test that Stop and releases still work under load and that old
 events cannot reach a replacement instrument.
 
-## Explaining instrument DSP
+## Mathematical Prose Comments
 
-Write for a reader who knows Rust and wants to learn how the instrument
-works. Give each substantial model a descriptive heading reachable from the
-instrument's public docs. Follow the [TB-303 diode ladder docs] as a reference.
-Carry the math far enough that a reader can match the terms
-of the final equation to the variables in the next lines of Rust.
+Write for a reader who knows Rust and wants to learn the algorithm.
+Treat the implementation as a mathematical exposition. Follow each step
+of the explanation immediately with the code that performs it.
+
+- Introduce the algorithm in crate, module, type, or function rustdoc.
+  Put the details beside the calculations they explain.
+- Within functions and methods, group statements by mathematical idea.
+  Put a `//` comment directly above each nontrivial group. Leave a blank
+  line before the next group. Let names and spacing carry simple steps.
+- Explain what each step computes, why it is needed, and how it follows
+  from the previous step. Avoid paraphrasing individual statements.
+- Define symbols, units, assumptions, and saved state before use. Derive
+  non-obvious equations and constants. Show enough intermediate steps
+  to match each term in the final equation to a Rust variable.
+- For an optimization or approximation, start with the original formula.
+  Explain why the shortcut works, what it preserves, and its limits.
+- Cite the relevant paper, section, or equation and credit upstream
+  implementations. Make the explanation self-contained.
+
+For example, consider one stage of the [TB-303 diode ladder]. For a pole
+at `f` Hz and an internal rate of `F` samples per second, the prewarped
+coefficient is `h = tan(pi * f / F)`. The caller approximates `h` by
+`p / q`, so it can compute the gain `g = h / (1 + h)` as `p / (p + q)`
+with a single division when the cutoff changes.
+
+```rust
+fn stage(x: f32, g: f32, z: &mut f32) -> f32 {
+    // For input x and saved state z, the output y satisfies
+    // y = z + h*(x - y). Rearranging gives (1 + h)*(y - z) = h*(x - z).
+    // With g precomputed, the change v = y - z takes one multiplication.
+    let v = g * (x - *z);
+    let y = v + *z;
+
+    // Save y + v so the next tick gives y_next = (y + v) + v_next.
+    // The change in output is then v + v_next, the sum of the two
+    // half-steps required by the trapezoidal rule.
+    *z = y + v;
+    y
+}
+```
+
+Read the comments alone. They should explain the algorithm coherently.
+Then check each comment against the code immediately below it.
+
+### Explaining instrument DSP
+
+Follow the [full wavegraph-303 documentation commit] from circuit to code.
+Give each substantial model a descriptive heading reachable from the
+instrument's public docs.
 
 Keep the instrument README short. Trace a note or strike from input to
 output, including the control paths that shape what the player hears.
@@ -257,31 +301,24 @@ implements it.
 
 For a hardware recreation, start with the original signal path. Name the
 components that determine its behavior, explain how they interact, and cite
-the relevant schematic page or circuit analysis. Then show how the circuit
-becomes a digital model. Trace significant constants to their sources,
-credit upstream implementations, and identify approximations, fits, and
-choices made by ear. Say which behavior an approximation preserves and
-where its agreement with the hardware is uncertain. For a measurement,
-say what produced it (hardware, WaveGraph, or another model) and under
-what conditions.
-
-Put the explanation where the question arises. Introduce the model in
-crate or module docs. Beside the calculation, define the quantities, units,
-and saved state a reader needs to follow one update. Explain a shortcut
-where it replaces a more recognizable formula. Keep these explanations in
-step with the implementation.
+the relevant schematic page or circuit analysis. Show how the circuit
+equations become digital updates. Trace significant constants to their
+sources. Identify approximations, fits, and choices made by ear. State
+where agreement with the hardware is uncertain. For a measurement, say
+what produced it (hardware, WaveGraph, or another model) and under what
+conditions.
 
 When the sound depends on earlier events, show which state carries over
 and how changing one input or its timing changes what the reader hears.
-A small worked example can make that prediction testable.
+Make the prediction testable. The [303 accent experiment] calls
+`sweep_peaks` twice, changing only the rests between identical accents.
+With 40 ms rests, each successive sweep peaks higher. With four-second
+rests, C13 has time to discharge and all three peaks are nearly equal.
 
-Within functions and methods, group the statements that perform one
-logical step. Put its explanation immediately above the group and leave a
-blank line before the next step. Let names and spacing carry straightforward
-operations.
-
-[TB-303 diode ladder docs]: https://github.com/wavegraph-audio/wavegraph/pull/345
+[TB-303 diode ladder]: https://github.com/wavegraph-audio/wavegraph/pull/345
+[full wavegraph-303 documentation commit]: https://github.com/wavegraph-audio/wavegraph/commit/08f9ee9a6baa3642f76388171b80a398b54993e5
 [303 signal path]: instruments/wavegraph-303/README.md#follow-a-note
+[303 accent experiment]: instruments/wavegraph-303/src/envelopes.rs
 
 ## Performance Instructions
 
