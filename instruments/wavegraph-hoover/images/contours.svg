@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 920 434" width="920" height="434" role="img" aria-labelledby="title desc">
+  <title id="title">Four contours from one Alpha Juno envelope</title>
+  <desc id="desc">Each drawing spaces the stages equally to compare levels, not elapsed time.
+    A conventional ADSR falls to a steady sustain. What The climbs twice, Dominator rises
+    past its hold level, and Twin Peak dips between two swells. The blue dashed line marks
+    key release. T4 always returns to zero.</desc>
+  <defs>
+    <style>
+      text { font-family: "DejaVu Sans", sans-serif; fill: #efebef; }
+      .name { font-size: 20px; font-weight: bold; letter-spacing: 1px; }
+      .label { font-size: 15px; fill: #bdcced; text-anchor: middle; }
+      .value { font-size: 16px; font-weight: bold; text-anchor: middle; fill: #bcffdf; }
+      .trace { fill: none; stroke: #73f3bd; stroke-width: 3.5; stroke-linejoin: round; }
+      .node { fill: #73f3bd; stroke: #181821; stroke-width: 1.5; }
+    </style>
+    <g id="grid">
+      <path d="M0 12H390 M0 62H390 M0 12V112 M78 12V112 M156 12V112 M234 12V112 M390 12V112"
+            fill="none" stroke="#37415d" stroke-width="1"/>
+      <path d="M0 112H390" stroke="#7486aa"/>
+      <path d="M312 8V112" stroke="#649fff" stroke-width="2" stroke-dasharray="5 4"/>
+      <text x="312" y="0" text-anchor="middle" font-size="14" style="fill:#99c3ff">KEY UP</text>
+      <g class="label">
+        <text class="label" x="39" y="136">T1</text>
+        <text class="label" x="117" y="136">T2</text>
+        <text class="label" x="195" y="136">T3</text>
+        <text class="label" x="273" y="136">HOLD</text>
+        <text class="label" x="351" y="136">T4</text>
+      </g>
+    </g>
+    <circle id="point" class="node" r="5"/>
+  </defs>
+  <rect width="920" height="434" fill="#181821"/>
+  <path d="M0 3H920" stroke="#428af7" stroke-width="6"/>
+  <path d="M460 24V410 M24 219H896" stroke="#485373" stroke-width="1.5"/>
+
+  <!-- The vertical coordinate of a level L is 112 - 100*L/127. -->
+  <g transform="translate(34 62)">
+    <text class="name" y="-23">ADSR</text>
+    <use xlink:href="#grid"/>
+    <path class="trace" d="M0 112L78 12 156 61.61H312L390 112"/>
+    <use xlink:href="#point" x="78" y="12"/>
+    <use xlink:href="#point" x="156" y="61.61"/>
+    <use xlink:href="#point" x="234" y="61.61"/>
+    <text class="value" x="78" y="0">127</text>
+    <text class="value" x="156" y="50">64</text>
+    <text class="value" x="234" y="50">64</text>
+  </g>
+  <g transform="translate(496 62)">
+    <text class="name" y="-23">WHAT THE</text>
+    <use xlink:href="#grid"/>
+    <path class="trace" d="M0 112L78 58.46 156 12H312L390 112"/>
+    <use xlink:href="#point" x="78" y="58.46"/>
+    <use xlink:href="#point" x="156" y="12"/>
+    <use xlink:href="#point" x="234" y="12"/>
+    <text class="value" x="78" y="46">68</text>
+    <text class="value" x="156" y="0">127</text>
+    <text class="value" x="234" y="0">127</text>
+  </g>
+  <g transform="translate(34 273)">
+    <text class="name" y="-23">DOMINATOR</text>
+    <use xlink:href="#grid"/>
+    <path class="trace" d="M0 112L78 93.10 156 12 234 43.50H312L390 112"/>
+    <use xlink:href="#point" x="78" y="93.10"/>
+    <use xlink:href="#point" x="156" y="12"/>
+    <use xlink:href="#point" x="234" y="43.50"/>
+    <text class="value" x="78" y="81">24</text>
+    <text class="value" x="156" y="0">127</text>
+    <text class="value" x="234" y="32">87</text>
+  </g>
+  <g transform="translate(496 273)">
+    <text class="name" y="-23">TWIN PEAK</text>
+    <use xlink:href="#grid"/>
+    <path class="trace" d="M0 112L78 19.87 156 86.80 234 30.90H312L390 112"/>
+    <use xlink:href="#point" x="78" y="19.87"/>
+    <use xlink:href="#point" x="156" y="86.80"/>
+    <use xlink:href="#point" x="234" y="30.90"/>
+    <text class="value" x="78" y="8">117</text>
+    <text class="value" x="156" y="74">32</text>
+    <text class="value" x="234" y="19">103</text>
+  </g>
+</svg>
