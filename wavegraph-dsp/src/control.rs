@@ -1,10 +1,32 @@
 //! Await a program change while a host continues to render synchronously.
 //!
-//! Split an [`EditQueue`] between a control task and the host that owns the
-//! patch. An edit can be a reference to a decoded program or a small preset ID.
-//! The host applies it between blocks using [`Patch::replace`], then reports
-//! the first accepted block. The application supplies its `critical-section`
-//! implementation and an interrupt-safe task waker if the host runs in an ISR.
+//! Suppose a musician holds a note while an editor routes the synth through
+//! a half-gain stage. [`Patch::replace`] keeps the oscillator running. When
+//! can the editor say which frame first went to the output at half gain?
+//!
+//! # Following an edit to the output
+//!
+//! [`EditQueue::split`] gives the editor a [`Controller`] and the renderer
+//! a [`Host`]. The editor awaits [`Controller::commit`] with a decoded program
+//! reference or a small preset ID. The host applies the edit between blocks
+//! and tags each block with the [`Revision`] returned by [`Host::begin_block`].
+//! Several blocks can share a revision. The host tracks their start frames
+//! separately and calls [`Host::submitted`] only when the output accepts one.
+//!
+//! For a three-frame block starting at frame `n`, the next block starts at
+//! `n + 3`. Suppose the first half-gain block misses its deadline.
+//!
+//! | First frame | Program | Effect on the pending edit |
+//! | --- | --- | --- |
+//! | 0 | Original | Even if this block arrives late, its revision cannot confirm the edit. |
+//! | 3 | Half gain | Rendering advances the oscillator. The edit stays pending. |
+//! | 6 | Half gain | The output accepts the block. The receipt gives `first_frame = 6`. |
+//!
+//! [`Applied::first_frame`] is on the host's timeline. Any time the device
+//! spends buffering the samples before playback is outside this protocol.
+//!
+//! The application supplies its `critical-section` implementation and an
+//! interrupt-safe task waker if the host runs in an interrupt handler.
 //!
 //! [`Patch::replace`]: crate::bytecode::Patch::replace
 
@@ -18,6 +40,8 @@ use core::{
 use critical_section::Mutex;
 
 /// Identifies the program used to render a block within one host session.
+/// Compare for equality. The counter starts at zero for the initial program
+/// and wraps after `2^64` successful replacements.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Revision(u64);
 
@@ -39,6 +63,10 @@ pub enum CommitError {
     Closed,
 }
 
+// One slot holds both the request and the reply. The controller can
+// queue a plan in an Idle or Finished slot. The host changes Queued to
+// Rendering before calling the application. Only a rejection or an
+// accepted block produces Finished. A missed block leaves it Rendering.
 #[derive(Debug)]
 enum Slot<P> {
     Idle,
@@ -91,10 +119,13 @@ impl<P> EditQueue<P> {
     }
 
     fn update_and_wake(&self, update: impl FnOnce(&mut State<P>)) {
+        // Publish the outcome and detach its waiter together. Waking a
+        // task may run executor code, so release the queue borrow first.
         let waiter = self.with(|state| {
             update(state);
             state.waiter.take()
         });
+
         if let Some(waiter) = waiter {
             waiter.wake();
         }
@@ -114,18 +145,27 @@ pub struct Controller<'a, P> {
 }
 
 impl<P: Copy> Controller<'_, P> {
-    /// Queue a replacement and await its first accepted output block. Dropping
-    /// the future after enqueue leaves the edit in flight. A subsequent commit
-    /// waits for that edit to finish before reusing the slot.
+    /// Queue a replacement and await its first accepted output block.
+    ///
+    /// Dropping the future while it waits for space abandons this request.
+    /// Once queued, the edit stays in flight even if the future is dropped.
+    /// A subsequent commit waits for that edit to finish and discards its
+    /// receipt before reusing the slot.
     ///
     /// # Errors
     /// Returns the host's replacement error or [`CommitError::Closed`].
     pub async fn commit(&mut self, plan: P) -> Result<Applied, CommitError> {
+        // The mutable borrow allows only one live commit. If this future
+        // has not sent a plan yet, a finished receipt belongs to an earlier
+        // future. Once sent, only this future can own the result.
         let mut sent = false;
         poll_fn(|cx| {
-            // Waker callbacks, including cloning and dropping, run outside the critical section.
+            // Clone before entering the critical section. The swap below
+            // moves any old waker out so its destructor also runs outside.
             let mut waiter = Some(cx.waker().clone());
             self.queue.with(|state| {
+                // A completed receipt survives the host closing between
+                // the wake and this poll. Check for it before closed.
                 match state.slot {
                     Slot::Finished(result) if sent => return Poll::Ready(result),
                     _ if state.closed => return Poll::Ready(Err(CommitError::Closed)),
@@ -135,6 +175,10 @@ impl<P: Copy> Controller<'_, P> {
                     }
                     Slot::Queued(_) | Slot::Rendering => {}
                 }
+
+                // Check the slot and register the waiter under one lock.
+                // Otherwise the host could finish between those operations,
+                // leaving this task asleep with its result already available.
                 mem::swap(&mut state.waiter, &mut waiter);
                 Poll::Pending
             })
@@ -161,6 +205,8 @@ impl<P: Copy> Host<'_, P> {
         &mut self,
         apply: impl FnOnce(P) -> Result<(), bytecode::Error>,
     ) -> Revision {
+        // Reserve the slot across the callback, but hold the critical
+        // section only long enough to copy out the plan and mark it taken.
         let plan = self.queue.with(|state| match state.slot {
             Slot::Queued(plan) => {
                 state.slot = Slot::Rendering;
@@ -168,6 +214,9 @@ impl<P: Copy> Host<'_, P> {
             }
             _ => None,
         });
+
+        // Rejection is final at this boundary. Success changes the tag
+        // now, but the receipt still needs an accepted block's frame.
         if let Some(plan) = plan {
             match apply(plan) {
                 Ok(()) => {
@@ -177,13 +226,17 @@ impl<P: Copy> Host<'_, P> {
                 Err(error) => self.finish(Err(CommitError::Rejected(error))),
             }
         }
+
         self.revision
     }
 
-    /// Report a block accepted by the output, with the revision used to render
-    /// it in this session and its first frame. Older revisions and repeat submissions are ignored.
-    /// Omit this call for a missed or unsubmitted block.
+    /// Report an accepted block with its original revision and start frame.
+    /// Skip missed or unsubmitted blocks. The host must check deadlines
+    /// because even a late block can carry the current revision.
     pub fn submitted(&mut self, revision: Revision, first_frame: u64) {
+        // Equality excludes blocks rendered before the switch. Clearing
+        // the flag makes the first matching submission win even if more
+        // blocks arrive before the controller polls again.
         if self.awaiting_output && revision == self.revision {
             self.awaiting_output = false;
             self.finish(Ok(Applied {

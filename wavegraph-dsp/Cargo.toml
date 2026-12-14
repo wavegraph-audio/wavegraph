@@ -30,5 +30,8 @@ critical-section = { version = "1.2", features = ["std"] }
 name = "ffi"
 required-features = ["ffi"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints]
 workspace = true

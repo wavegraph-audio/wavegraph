@@ -1,5 +1,25 @@
 //! Allocation-free C ABI for the graph interpreter.
-//! See the [C embedding guide](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/FFI.md).
+//!
+//! A C oscillator can keep its phase across blocks even when the host changes
+//! the block length or switches programs. Follow three different lifetimes
+//! through the [C embedding guide] and its oscillator example.
+//!
+//! * **Program.** [`wg_dsp_program_init`] decodes once into caller-owned
+//!   storage. A call instruction still borrows its input bus numbers from
+//!   the bytecode. Keep both allocations in place until
+//!   [`wg_dsp_program_deinit`] ends that borrow.
+//! * **Block.** [`wg_dsp_render_f32`] builds a temporary [`Patch`](crate::bytecode::Patch)
+//!   from the processor table in [`WgDspRender`]. Reusing the oscillator's
+//!   [`user`](WgDspProcessor::user) state preserves its phase. With `F` frames
+//!   per bus, frame `t` of bus `b` lives at `samples[b * F + t]`. Changing
+//!   the block length changes where each successive bus starts.
+//! * **Callback.** The interpreter passes the oscillator a [`WgDspContext`]
+//!   with just its planes, events, and a synchronous emitter. Signal planes
+//!   skip message ports. For outlets `[Signal, Message, Signal]`, the callback
+//!   writes `outputs[0]` and `outputs[1]` and emits on port 1. The pointers
+//!   in this view expire when the callback returns.
+//!
+//! [C embedding guide]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/FFI.md
 
 use core::{ffi::c_void, ptr, slice};
 use heapless::Vec;
@@ -234,9 +254,13 @@ pub unsafe extern "C" fn wg_dsp_program_init<'code>(
     if let Err(error) = check_pointer(output) {
         return error;
     }
+
+    // Publish a handle only after decoding succeeds. All early returns
+    // below leave a null result and the caller's program storage untouched.
     // SAFETY: The caller supplies writable output storage. Use a raw write:
     // C output parameters need not contain an initialized value on entry.
     unsafe { output.write(ptr::null_mut()) };
+
     let handle = storage.cast::<WgDspProgram<'code>>();
     if let Err(error) = check_pointer(handle) {
         return error;
@@ -244,6 +268,7 @@ pub unsafe extern "C" fn wg_dsp_program_init<'code>(
     if storage_len < wg_dsp_program_size() {
         return WgDspStatus::Buffers;
     }
+
     // SAFETY: The caller guarantees immutable bytecode for the handle lifetime.
     let code = match unsafe { checked_slice(code, code_len) } {
         Ok(code) => code,
@@ -253,6 +278,7 @@ pub unsafe extern "C" fn wg_dsp_program_init<'code>(
         Ok(program) => program,
         Err(error) => return error.into(),
     };
+
     // SAFETY: Storage has the queried size/alignment and no live Rust value.
     unsafe {
         handle.write(WgDspProgram {
@@ -339,6 +365,7 @@ pub unsafe extern "C" fn wg_dsp_render_f32(
         (Ok(program), Ok(render)) => (program, render),
         (Err(error), _) | (_, Err(error)) => return error,
     };
+
     // SAFETY: The caller guarantees all nested storage and callback contracts.
     match unsafe { render_block(program, render) } {
         Ok(()) => WgDspStatus::Ok,
@@ -367,16 +394,23 @@ impl Process<*const c_void, f32> for Node {
     }
 
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, *const c_void, f32>) {
-        // Program binding proved the signal arities fit the port capacity.
+        // Rust gives each slice its own length. C receives that shared
+        // frame count once and a compact table of pointers to the same
+        // samples. Binding proved both tables fit the port capacity.
         let inputs: Vec<_, WG_DSP_MAX_PORTS> = cx.inputs.iter().map(|b| b.as_ptr()).collect();
         let outputs: Vec<_, WG_DSP_MAX_PORTS> =
             cx.outputs.iter_mut().map(|b| b.as_mut_ptr()).collect();
+
+        // Pair the C function pointer with its per-call state. The sink
+        // already knows this object's ID. Keep the full outlet layout for
+        // checking message ports, including gaps between signal outlets.
         let mut emission = Emission {
             sink: cx.emit,
             outlets: &self.outlets,
             frames: cx.frames,
             previous: 0,
         };
+
         let context = WgDspContext {
             frames: cx.frames,
             inputs: inputs.as_ptr(),
@@ -388,6 +422,7 @@ impl Process<*const c_void, f32> for Node {
             emit: emit_event,
             emit_context: ptr::from_mut(&mut emission).cast(),
         };
+
         // SAFETY: Node is private and built only while validating a render call.
         // The caller promises the callback honors this view's exclusive borrows.
         unsafe { (self.process)(self.user, &context) };
@@ -414,12 +449,18 @@ unsafe extern "C" fn emit_event(context: *mut c_void, event: *const WgDspEvent) 
     let (Ok(context), Ok(event)) = (context, event) else {
         return 0;
     };
+
+    // A block covers offsets 0..frames. A zero-frame call still has
+    // one instant, offset zero. Check order within this processor only.
     if event.frame >= context.frames.max(1)
         || event.frame < context.previous
         || context.outlets.get(event.port) != Some(&Port::Message)
     {
         return 0;
     }
+
+    // Advance the ordering bound only on acceptance. A full host queue
+    // can reject an event without consuming its position in the block.
     let message = Event {
         frame: event.frame,
         port: event.port,
@@ -443,6 +484,10 @@ unsafe fn render_block(
     if render.event_list_count > render.processor_count {
         return Err(WgDspStatus::Event);
     }
+
+    // B buses of F frames occupy B * F floats. First check the count in
+    // elements against the host's capacity. checked_slice_mut later checks
+    // the byte span of just that prefix before borrowing it.
     let required = state
         .program
         .buses()
@@ -451,18 +496,27 @@ unsafe fn render_block(
     if render.sample_count < required {
         return Err(WgDspStatus::Buffers);
     }
+
     // SAFETY: Metadata is immutable and valid for the duration of rendering.
     let processors = unsafe { checked_slice(render.processors, render.processor_count)? };
     // SAFETY: As above; missing trailing lists are treated as empty below.
     let event_lists = unsafe { checked_slice(render.events, render.event_list_count)? };
+
+    // Reuse the decoded schedule but discard old pointers. The host may
+    // have replaced every descriptor and payload since the previous call.
     state.nodes.clear();
     state.events.clear();
+
     for (index, processor) in processors.iter().enumerate() {
         let process = processor.process.ok_or(WgDspStatus::Ports)?;
         // SAFETY: The caller supplies readable, immutable port arrays.
         let inlets = unsafe { ports(processor.inlets, processor.inlet_count)? };
         // SAFETY: Same contract as the inlet array.
         let outlets = unsafe { ports(processor.outlets, processor.outlet_count)? };
+
+        // Event capacity is shared by all processors. The number already
+        // copied is the sum of earlier list lengths, so it doubles as the
+        // start index of this processor's events in the flat scratch array.
         let events = event_lists.get(index).copied().unwrap_or(WgDspEvents {
             data: ptr::null(),
             len: 0,
@@ -471,6 +525,7 @@ unsafe fn render_block(
             return Err(WgDspStatus::Capacity);
         }
         let event_start = state.events.len();
+
         // SAFETY: The caller supplies valid immutable C events. Copy fields:
         // Rust Event<M> has no promised C representation.
         for event in unsafe { checked_slice(events.data, events.len)? } {
@@ -483,6 +538,10 @@ unsafe fn render_block(
                 })
                 .map_err(|_| WgDspStatus::Capacity)?;
         }
+
+        // The interpreter validates the Rust copies. The C callback reads
+        // the original immutable array at events.data. Both views carry
+        // the same payload pointers, so no payload storage changes hands.
         state
             .nodes
             .push(Node {
@@ -496,6 +555,9 @@ unsafe fn render_block(
             })
             .map_err(|_| WgDspStatus::Capacity)?;
     }
+
+    // Borrow the ranges only after the final append, since pushing
+    // another event would need exclusive access to the whole vector.
     let mut events: Vec<&[Event<*const c_void>], WG_DSP_MAX_OBJECTS> = Vec::new();
     for node in &state.nodes {
         let end = node.event_start.saturating_add(node.event_len);
@@ -503,12 +565,19 @@ unsafe fn render_block(
             .push(&state.events[node.event_start..end])
             .map_err(|_| WgDspStatus::Capacity)?;
     }
+
+    // Bind against this block's descriptors so even a change of processor
+    // table must satisfy the signal counts in the original instructions.
     let mut nodes: Vec<_, WG_DSP_MAX_OBJECTS> = state.nodes.iter_mut().collect();
     let mut patch = state.program.bind_nodes(&mut nodes)?;
+
     // SAFETY: The caller provides initialized exclusive sample storage disjoint
     // from all metadata, program storage, bytecode and callback state.
     let mut samples = unsafe { checked_slice_mut(render.samples, required)? };
     let mut buffers: Vec<_, WG_DSP_MAX_BUSES> = Vec::new();
+
+    // Before bus b, the remaining slice starts at b * F. Splitting off
+    // its first F samples gives a disjoint plane and advances to (b + 1) * F.
     for _ in 0..state.program.buses() {
         // Splitting at zero is intentional for control-only calls, and produces
         // valid empty slices without dereferencing a null C pointer.
@@ -516,6 +585,9 @@ unsafe fn render_block(
         buffers.push(bus).map_err(|_| WgDspStatus::Capacity)?;
         samples = rest;
     }
+
+    // render_slices checks all incoming events before the first callback
+    // or sample write. Sink rejection below affects only the outgoing event.
     patch.render_slices(
         &mut Software,
         &mut buffers,
@@ -525,11 +597,13 @@ unsafe fn render_block(
             let Some(sink) = render.sink else {
                 return Err(event);
             };
+
             let ffi_event = WgDspEvent {
                 frame: event.frame,
                 port: event.port,
                 message: event.message,
             };
+
             // SAFETY: The caller provides the synchronous sink and valid state;
             // ffi_event is borrowed only for this call, with no retained pointer.
             if unsafe { sink(render.sink_context, object, &ffi_event) } == 1 {
@@ -571,10 +645,16 @@ fn check_pointer<T>(data: *const T) -> Result<(), WgDspStatus> {
 }
 
 fn check_slice<T>(data: *const T, len: usize) -> Result<(), WgDspStatus> {
+    // The ABI permits (NULL, 0). The slice constructors below return Rust
+    // empty slices for that case, since from_raw_parts requires a non-null,
+    // aligned pointer even for an empty slice.
     if len == 0 {
         return Ok(());
     }
     check_pointer(data)?;
+
+    // Even if the unsigned byte count fits, a Rust slice must fit in a
+    // signed pointer offset. The caller still guarantees one live allocation.
     let bytes = len.checked_mul(size_of::<T>()).ok_or(WgDspStatus::Length)?;
     if bytes > isize::MAX as usize {
         Err(WgDspStatus::Length)
