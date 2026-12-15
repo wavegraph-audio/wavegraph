@@ -39,6 +39,7 @@ jobs:
           ALSA_CONFIG_PATH: ${{ runner.temp }}/wavegraph-asound.conf
         run: |
           echo 'pcm.!default { type null hint { show on description "WaveGraph virtual device" } }' > "$ALSA_CONFIG_PATH"
+          echo 'pcm.unused { type null hint { show on description "Unused device" } }' >> "$ALSA_CONFIG_PATH"
           cargo test --locked -p wavegraph-audio --features cpal -- --include-ignored
 
   windows:

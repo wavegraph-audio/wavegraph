@@ -31,11 +31,15 @@ impl SystemOutput {
     /// # Errors
     /// Returns an error if the native audio host cannot be initialized.
     pub fn new(rate: NonZeroU32) -> io::Result<Self> {
-        Ok(Self {
-            host: Host::new()?,
+        Ok(Self::with_host(rate, Host::new()?))
+    }
+
+    fn with_host(rate: NonZeroU32, host: Host) -> Self {
+        Self {
+            host,
             output: Output::new(rate),
             online: false,
-        })
+        }
     }
 
     /// Reconcile the playback stream with the current system default.
@@ -89,22 +93,51 @@ impl Playback for SystemOutput {
     }
 }
 
+// The ALSA default is a virtual PCM named "default". Scanning the hardware
+// cannot tell us where it routes. Reopen it after a stream failure, with a
+// fresh configuration in case the replacement has a different sample rate.
+#[cfg(target_os = "linux")]
+async fn open_alsa(
+    output: &mut Option<SystemOutput>,
+    open: impl FnOnce() -> io::Result<SystemOutput> + Send + 'static,
+) -> io::Result<Status> {
+    // ALSA plugins can block in initialization, format negotiation, or open.
+    // Leave the host executor free to process edit timeouts and shutdown.
+    // Await each attempt so a slow device never accumulates concurrent opens.
+    let previous = output.take();
+    let (next, status) = tokio::task::spawn_blocking(move || {
+        // A conversion failure can leave the old stream holding an exclusive PCM.
+        drop(previous);
+        let mut next = open()?;
+        let status = next.refresh()?;
+        Ok::<_, io::Error>((next, status))
+    })
+    .await
+    .map_err(io::Error::other)??;
+    *output = next.is_online().then_some(next);
+    Ok(status)
+}
+
 pub(crate) async fn play(
     rate: NonZeroU32,
     blocks: &mut mpsc::Receiver<Rendered>,
     publisher: &mut Publisher,
 ) -> io::Result<()> {
-    let mut output = SystemOutput::new(rate)?;
+    #[cfg(target_os = "linux")]
+    let mut output: Option<SystemOutput> = None;
+    #[cfg(not(target_os = "linux"))]
+    let mut output = Some(SystemOutput::new(rate)?);
     let mut scan = time::interval(Duration::from_millis(250));
     scan.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut pending: Option<Rendered> = None;
     let mut last_warning = None;
 
     loop {
-        if output.is_online()
+        if let Some(device) = &mut output
+            && device.is_online()
             && let Some(pcm) = &pending
         {
-            match output.render(|out, ()| *out = pcm.samples) {
+            match device.render(|out, ()| *out = pcm.samples) {
                 Ok(Submission::Written) => {
                     publisher.submit(pcm);
                     pending = None;
@@ -117,17 +150,30 @@ pub(crate) async fn play(
             }
         }
 
+        let online = output.as_ref().is_some_and(SystemOutput::is_online);
         tokio::select! {
             biased;
-            // WASAPI invalidates the stream when its default endpoint changes.
-            _ = scan.tick(), if !cfg!(windows) || !output.is_online() => {
-                match output.refresh() {
+            // Only CoreAudio needs to poll the identity of a live default.
+            // WASAPI invalidates the stream on a default endpoint change.
+            _ = scan.tick(), if cfg!(target_os = "macos") || !online => {
+                #[cfg(target_os = "linux")]
+                let result = {
+                    let status = open_alsa(&mut output, move || {
+                        Ok(SystemOutput::with_host(rate, Host::for_default_output()?))
+                    }).await;
+                    // Measure retries from completion, even after a slow open.
+                    scan.reset();
+                    status
+                };
+                #[cfg(not(target_os = "linux"))]
+                let result = output.as_mut().expect("initialized at startup").refresh();
+                match result {
                     Ok(Status::Opened) => last_warning = None,
                     Ok(Status::Running) => (),
                     Ok(Status::Offline) => warn(&mut last_warning, "waiting for a default output"),
                     Err(e) => warn(&mut last_warning, e),
                 }
-                if !output.is_online() && blocks.is_closed() {
+                if !output.as_ref().is_some_and(SystemOutput::is_online) && blocks.is_closed() {
                     return Ok(());
                 }
             }
@@ -136,7 +182,7 @@ pub(crate) async fn play(
                 None => return Ok(()),
             },
             // Retry when the device callback has had time to consume queued PCM.
-            _ = time::sleep(Duration::from_millis(1)), if output.is_online() && pending.is_some() => (),
+            _ = time::sleep(Duration::from_millis(1)), if online && pending.is_some() => (),
         }
     }
 }
@@ -145,5 +191,37 @@ fn warn(last: &mut Option<time::Instant>, detail: impl core::fmt::Display) {
     if last.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
         tracing::warn!(%detail, "retrying audio output");
         *last = Some(time::Instant::now());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stalled_open_leaves_the_edit_timeout_runnable() {
+        let (entered, opening) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let mut output = None;
+        let connect = open_alsa(&mut output, move || {
+            let _ = entered.send(());
+            // Bound the failure case if the open ever moves back onto the
+            // same executor as the timer that releases it.
+            gate.recv_timeout(Duration::from_secs(5))
+                .map_err(io::Error::other)?;
+            Err(io::ErrorKind::NotConnected.into())
+        });
+        let checkpoint = async {
+            opening.await.expect("open started");
+            let wait = core::future::pending::<()>();
+            assert!(time::timeout(Duration::from_millis(1), wait).await.is_err());
+            release.send(()).expect("open still pending");
+        };
+        let (result, ()) = tokio::join!(connect, checkpoint);
+        assert_eq!(
+            result.expect_err("offline").kind(),
+            io::ErrorKind::NotConnected
+        );
+        assert!(output.is_none());
     }
 }
