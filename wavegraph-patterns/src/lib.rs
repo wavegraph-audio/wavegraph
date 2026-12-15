@@ -70,6 +70,22 @@ impl Bank {
 pub struct Event([u8; 4]);
 
 impl Event {
+    /// Encode a clip event. Reject invalid MIDI data or a tick outside
+    /// WGS1's 12-bit field. Playback assigns the MIDI channel.
+    #[must_use]
+    pub const fn new(tick: u16, message: MidiMessage) -> Option<Self> {
+        if tick > 0x0fff {
+            return None;
+        }
+        let Some([status, key, value]) = message.encode(0) else {
+            return None;
+        };
+        // The low nibble stores the message kind in place of the four
+        // channel bits. The remaining twelve bits hold the clip tick.
+        let [lo, hi] = (tick << 4).to_le_bytes();
+        Some(Self([lo | (status >> 4), hi, key, value]))
+    }
+
     /// Tick relative to the beginning of the clip.
     #[must_use]
     pub const fn tick(self) -> u16 {

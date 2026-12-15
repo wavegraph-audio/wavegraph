@@ -34,6 +34,7 @@ on its instrument screen or in either GLO mixer view. Each channel can host
 any instrument, including the [monosynth](../instruments/wavegraph-monosynth/),
 [four-voice polysynth](../instruments/wavegraph-polysynth/),
 [M1-inspired organ](../instruments/wavegraph-organ/),
+[Guitar](#guitar),
 [Hoover](../instruments/wavegraph-hoover/),
 [two-operator FM synth](../instruments/wavegraph-fm/),
 [Super Saw](../instruments/wavegraph-supersaw/),
@@ -124,7 +125,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | SEL in LFO | Enable or bypass modulation. Each instrument starts bypassed with a 5 Hz sine at 25% depth. |
 | KNOBS 1–4 in LFO | Set waveform, rate, depth and destination. Knob 4 lists the controls available on the assigned instrument. |
 | SELECT in LFO | Clockwise selects tempo divisions from two bars to a sixteenth. Playback start resets the synced waveform. Counterclockwise selects 0.1–20 Hz. |
-| MIDI CC1 | The mod wheel sets the same depth as knob 3 on the addressed channel, from zero to full. SEL remains the bypass switch. |
+| MIDI CC1 | Bend a ringing Guitar note up to two semitones. On other instruments, set LFO depth as with knob 3. SEL remains the LFO bypass switch. |
 | ARP on an instrument | Open that channel’s arpeggiator. ARP or HOME returns to the instrument. PRESETS browses channels while the editor is open. |
 | SEL in ARP | Enable or bypass the displayed channel’s arpeggiator. Each channel starts bypassed. |
 | KNOBS 1–4 in ARP | Set order (up, down, up/down, as played, random), rate (1/4 through 1/32, including triplets), octave range (1–4), and gate (1–100%). |
@@ -147,8 +148,8 @@ to the same control. Put mix-wide edits on a visibly global page.
 | PRESETS encoder | Each detent focuses a channel immediately. Look for the large number in the upper left or the mint rule in the GLO mixer overview. New notes go to that channel. Held keys keep theirs. |
 | Piano keys in ordinary play | At the default octave, the TB-303 plays F2 to G4 and the other chromatic instruments play F3 to G5. The first six white keys trigger drums on either kit. Each pressed key lights up. |
 | OCT− / OCT+ | Lower or raise the piano roll by one octave, up to three either way. The setting follows you across presets and pages. Held keys keep their pitch. The button for the active direction blinks slowly at one octave, blinks faster at two and stays lit at three. |
-| ALGORITHM encoder | Change the monosynth or polysynth waveform, switch organ House/Analog harmonic recipes, load a 303 sound preset with channel inserts and Beat FX settings, select a wavetable bank, load the next FM or Hoover program, or choose a sampler clip. While a 303 dial or waveform switch is selected, ALGORITHM adjusts that control. |
-| SELECT encoder on the scope | Transpose the monosynth, polysynth, FM, Hoover, organ, Super Saw, wavetable, or sampler by ±12 semitones, or cycle through the eight 303 knobs, Muffler, and the waveform switch. |
+| ALGORITHM encoder | Change the monosynth or polysynth waveform, switch organ House/Analog harmonic recipes, load a 303 sound preset with channel inserts and Beat FX settings, select a wavetable bank, load the next FM, Guitar, or Hoover program, or choose a sampler clip. While a 303 dial or waveform switch is selected, ALGORITHM adjusts that control. |
+| SELECT encoder on the scope | Transpose the monosynth, polysynth, FM, Guitar, Hoover, organ, Super Saw, wavetable, or sampler by ±12 semitones, or cycle through the eight 303 knobs, Muffler, and the waveform switch. |
 | Knobs 1–3 on the monosynth or polysynth scope | K1 sets the low-pass cutoff from 10 Hz to 20 kHz, at six detents per octave. K2 sets filter envelope depth (0–100%). K3 varies oscillator shape (0–100%). |
 | Knobs 1–4 on the organ scope | Tone, key percussion, transient decay (5–500 ms), release (0–1000 ms). The charcoal panel shows the last-touched value. |
 | Knobs 1–4 on the FM synth | Modulator-to-carrier frequency ratio, modulation index, modulator envelope decay (0–10 s), and modulator feedback. Harder strikes sound brighter. |
@@ -345,10 +346,13 @@ so tails fade to a flat line. Press SEL to see the master mix (DAC) at its
 fixed scale.
 
 Hold a bass note on channel one, turn PRESETS to channel two, and play the
-upper voice. Each key keeps the channel it was pressed on. The 303 and
-monosynth use last-note priority. On the 303, velocity 96+ triggers accent,
-overlapping notes slide, and a fresh strike after release restarts the
-envelopes. On the FM, Hoover, organ, Super Saw and wavetable synths, the latest four physical keys take priority.
+upper voice. Each key keeps the channel it was pressed on. The 303,
+Guitar, and monosynth use last-note priority. On the 303 or Guitar,
+hold C and tap G repeatedly. Each press slides up and each release
+slides back to C. This works across panel and USB MIDI keys on the
+same channel. Lift every key to start the next note with a fresh attack.
+On the 303, velocity 100+ triggers accent.
+On the FM, Hoover, organ, Super Saw and wavetable synths, the latest four physical keys take priority.
 Releasing a newer key restores an older held key.
 
 Their scopes show the mode or the selected chord symbol. The M1 Organ starts in
@@ -379,6 +383,7 @@ Each channel runs its own control-rate LFO. Depth scales a bipolar sweep around 
 | Super Saw | Filter cutoff, resonance, detune, side-saw mix |
 | Wavetable | Scan start, scan end, travel time (attack in envelope mode), scan mode |
 | FM | Modulation index, feedback, frequency ratio, modulator decay |
+| Guitar | Bend depth, delay, rise, return (sampled at the next pick) |
 | Hoover | Cutoff, pitch sweep, PWM depth, chorus rate |
 | Sampler | Filter cutoff, resonance, filter envelope amount, velocity-to-cutoff depth |
 
@@ -411,6 +416,45 @@ For pulse-width modulation, choose **SQUARE**, set scope knob 3 to **50%**,
 then press **LFO**. Choose a triangle with K1, a slow rate with K2, raise
 depth with K3 and select **SHAPE** with K4. Enable the LFO with **SEL** and
 hold a note to hear the pulse width sweep around its starting point.
+
+## Guitar
+
+Hold **EDIT**, turn **PRESETS** to **GUITAR**, then tap **EDIT**.
+Guitar opens on **Straight**. Tap A4, then play A4 again and hold it.
+Press B4 while A4 is down to slide up. Lift B4 to slide back to A4.
+Lift both keys for a fresh pick. Strike velocity sets the level of
+the pick. Pressure on a held key has no effect.
+
+Each strip plays one lead at a time using the four Karplus-Strong loops
+in [wavegraph-guitar](../instruments/wavegraph-guitar/). Each slide
+covers about 95% of the interval in 60 ms, even on the way back. Tap
+faster to reverse direction mid-slide. The original pick keeps ringing
+and fading.
+
+For an automatic bend, turn **ALGORITHM** one click left to **9PM**.
+Hold A4 alone. After 262 ms it rises to B4 over 110 ms, holds for
+131 ms, and returns over 100 ms. Overlap a different key at any point
+to take over from the current pitch. The automatic bend waits for the
+next pick. Press **PLAY** on slot 1 to hear short and long picks.
+
+Guitar starts with 80/128 reverb send and zero Echo send on each channel.
+Press **FX** to adjust reverb with Knob 2 or add repeats with Knob 3.
+On the scope and ENV page, **DELAY** sets the wait before the pitch bend.
+
+| Page | ALGORITHM | Knobs 1 through 4 |
+| --- | --- | --- |
+| Scope | Recall 9PM, Straight, or Nylon | Depth, delay, rise, return |
+| ENV | Bend depth, -12 to +12 semitones | Delay, rise, hold, return |
+
+Straight and Nylon start with the automatic bend off. Set a negative
+depth for a fall. Timing knobs move in 5 ms steps. Edits apply at the
+next pick. The ENV curve shows the automatic bend over its full duration.
+
+USB MIDI pitch bend spans two semitones in either direction. CC1 covers
+the upward half. The most recent wheel movement offsets the pitch
+immediately, including during slides and bends. CC16 through CC20 set depth,
+delay, rise, hold, and return. CC74 chooses Glass or Nylon. Remote
+clients can address the same six controls on `guitar.1`.
 
 ## M1-inspired organ
 
@@ -855,6 +899,9 @@ AfterBirth AB-3389. Both 303 lines are transposed from C to D to sit alongside
 the factory bassline. The monosynth, M1 organ, Super Saw and wavetable each
 have sixteen clips per bank. The M1 uses house stab patterns in Chord mode.
 The polysynth uses the organ's Poly clips and saves edits in its own bank.
+Guitar has its own saved edits. Its [first clip](src/sequencer/pattern.rs)
+is a four-bar lead written for the FM-1. Slots 2 through 16 start from
+the corresponding monosynth clips.
 [Pattern sources and kit mappings](../wavegraph-patterns/midi/README.md)
 
 The melodic grid shows note lengths. On a 303, **A** marks an accent and **S**
@@ -988,8 +1035,11 @@ Press **REC** to finish the take while the loop continues. Leaving REC or
 changing channels also disarms it.
 
 Tap for a short note or hold a key across sixteenths for a single sustained
-note. On the 303, hold the first key into the next step, play a different
-pitch, then release the first key. The loop slides into the second pitch.
+note. On the 303 or Guitar, hold the first key into the next step, play
+a different pitch, then lift the second key while keeping the first down.
+The loop slides back to the first pitch on the next sixteenth. Live
+playing responds immediately. REC stores one pitch per sixteenth on
+these two instruments.
 For a chord, lift individual keys to leave just the pitches you want ringing.
 
 REC checks which keys are down at each sixteenth. A short tap and the final
@@ -1054,7 +1104,7 @@ local kit leaves silent. Reassigning an instrument resets that channel’s arp.
 
 ## MIDI files and USB MIDI
 
-Each bank has sixteen Standard MIDI Files under [the shared MIDI directory](../wavegraph-patterns/midi/).
+Each shared bank has sixteen Standard MIDI Files under [the shared MIDI directory](../wavegraph-patterns/midi/).
 For example, drag `wavegraph-patterns/midi/tb303-low/01.mid` into a DAW to hear or edit the
 original bassline. For import, save a clip over `01.mid` through `16.mid` in
 the desired bank, then [build and flash](#build-and-flash). MIDI files are the
@@ -1122,9 +1172,9 @@ After the initial read, the firmware can hold one watch request for up
 to 500 ms. It checks the base value, sounding value, and owner after
 audio submission. Notes, controllers, and transport keep working while
 the watch waits. Other remote queries share the single request slot.
-The 303, 808, 909, and organ publish their control definitions. Other
+The 303, 808, 909, guitar, and organ publish their control definitions. Other
 parts still expose their signal connections and MIDI assignments.
-The 808, 909, and organ also respond to incoming CCs listed by `controls`.
+The 808, 909, guitar, and organ also respond to incoming CCs listed by `controls`.
 For example, `explain tr909.1 cc 75 64` previews all three linked decays.
 The 303 reserves CC18 for external delay control. Edit its Muffler by name.
 
@@ -1258,8 +1308,11 @@ PRESETS moves focus in both the **GLO / LEVELS** overview and the **CH 1 / STRIP
 editor. To replace an instrument, hold EDIT until **CH 1 / ASSIGN** appears
 with your channel number, browse with PRESETS, then tap EDIT to finish.
 Any instrument can occupy any slot, including four independent TB-303s.
-The strip keeps its MIDI channel, activator, fader, sends, inserts and sequence
-mute. Reassigning a 303 also recalls that strip’s last 303 preset.
+The strip keeps its MIDI channel, activator, fader, inserts, and sequence
+mute. Its sends follow the strip, with a separate pair for Guitar. Switching
+away from Guitar restores the regular sends. Returning to Guitar recalls
+that channel's last Guitar sends for the session. Reassigning a 303 also
+recalls that strip’s last 303 preset.
 
 | Factory mix (128 = unity) | 303 bass | 303 harmony | TR-808 | TR-909 |
 | --- | ---: | ---: | ---: | ---: |

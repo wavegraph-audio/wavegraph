@@ -584,7 +584,7 @@ impl LaneVoice {
                 } else {
                     0
                 };
-                let strike = if part == Part::Organ {
+                let strike = if matches!(part, Part::Organ | Part::Guitar) {
                     crate::keys::transpose(n, route.track.voice.transpose)
                 } else {
                     n

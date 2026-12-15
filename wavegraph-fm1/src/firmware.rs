@@ -111,6 +111,7 @@ impl Settings {
             organ: track.organ,
             fm: track.fm,
             hoover: track.hoover_patch(),
+            guitar: track.guitar().0,
             hoover_page: track.hoover_page(),
             drums808: track.drums808,
             decay909: track.decay909,
@@ -225,6 +226,7 @@ pub(super) struct Labels {
     pub(super) organ: OrganControls,
     pub(super) hoover_page: crate::instrument::HooverPage,
     pub(super) hoover: wavegraph_hoover::Patch,
+    pub(super) guitar: wavegraph_guitar::Params,
     pub(super) fm: crate::fm::Controls,
     pub(super) drums808: wavegraph_808::Controls,
     pub(super) decay909: [u8; 3],
@@ -354,10 +356,10 @@ mod app {
         },
         keys::{
             BLACK_KEYS, DrumTap, Keys, MidiAction, MidiEvent, PanelPads, Piano, Press, STEP_KEYS,
-            decode_midi,
+            decode_input,
         },
         midi_out::OutputQueue,
-        mixer::Mixer,
+        mixer::{Mixer, Sends},
         overload::Overloads,
         panel::{
             CHANNELS, Channel, EditButton, Navigation, PageButton, SaveButton, SceneKey, SelButton,
@@ -453,6 +455,26 @@ mod app {
         }
     }
 
+    // Keep the four strings out of the channel player union and the render
+    // stack. The loader leaves this SRAM uninitialized even on a warm boot.
+    #[inline(never)]
+    fn take_guitars() -> [&'static mut crate::instrument::Lead; CHANNELS] {
+        use crate::instrument::Lead;
+        use core::mem::MaybeUninit;
+
+        static OWNER: StaticCell<()> = StaticCell::new();
+        #[unsafe(link_section = ".fm1_stage.guitar")]
+        static mut STRINGS: [MaybeUninit<Lead>; CHANNELS] =
+            [const { MaybeUninit::uninit() }; CHANNELS];
+        OWNER.init(());
+        // SAFETY: the cleared BSS guard grants exclusive access once. Each
+        // distinct slot receives a complete value before any reference escapes.
+        let slots = unsafe { &mut *(&raw mut STRINGS) };
+        slots
+            .each_mut()
+            .map(|slot| slot.write(Lead::new(RATE_HZ).expect("audio sample clock")))
+    }
+
     pub struct ScopeBlock {
         samples: Option<[i32; OUTPUT_FRAMES]>,
         clock: ScopeClock,
@@ -522,6 +544,7 @@ mod app {
         let programs = PROGRAMS.init_with(|| Programs::decode().expect("built-in programs"));
         let drums = DRUMS.init_with(|| DrumKits::new(FRAME_RATE));
         let kernels = crate::simd::Kernels::detect();
+        let mut guitars = take_guitars().into_iter();
         let [one, two, three, four] = PLAYERS.each_ref().map(|cell| {
             cell.init_with(|| {
                 Node::new(
@@ -530,6 +553,7 @@ mod app {
                     drums,
                     FRAME_RATE.0 as f32 / FRAME_RATE.1 as f32,
                     kernels,
+                    guitars.next().expect("one guitar per channel"),
                 )
             })
         });
@@ -750,6 +774,7 @@ mod app {
                 },
                 input: Input {
                     input,
+                    alternate_sends: [Sends::GUITAR; CHANNELS],
                     last_drum_row: None,
                     midi: midi_in,
                     keys: KEYS.take(),
@@ -1791,6 +1816,7 @@ mod app {
     #[async_task(priority = 2, shared = [settings, leds, drum_steps, midi_epoch, desired_gain])]
     struct Input {
         input: Receiver<'static, PanelFrame, SCANS>,
+        alternate_sends: [Sends; CHANNELS],
         last_drum_row: Option<(Address, wavegraph_909::Voice, u32)>,
         midi: Receiver<'static, MidiEvent, MIDI_EVENTS>,
         keys: &'static mut Keys<PIANO_KEYS>,
@@ -1881,19 +1907,15 @@ mod app {
                     self.settings.mixer.0[i].level,
                 ) = faders[i];
                 self.settings.fx.filters[i].pick = nav.filter_picks[i];
-                let assignment = nav.rack.assignments[i];
-                if tracks[i].assignment != assignment {
+                if tracks[i].sync_strip(
+                    channel,
+                    &nav,
+                    &mut self.settings.fx,
+                    &mut self.settings.mixer,
+                    &mut self.alternate_sends[i],
+                ) {
                     self.keys.clear(channel);
-                    tracks[i].reassign(channel, assignment);
                 }
-                // Recall channel-owned Beat FX controls exactly once, even after dropped scans.
-                if tracks[i].bass_preset != nav.bass_presets[i] {
-                    let sound =
-                        crate::bass::presets::PRESETS[usize::from(nav.bass_presets[i].index)];
-                    sound.apply_beat_fx(channel, &mut self.settings.fx, &mut self.settings.mixer);
-                }
-                // Recalls survive dropped scans; later explicit type choices still win.
-                tracks[i].sync_panel(nav.bass_presets[i], nav.insert_kinds[i]);
                 pads[i].apply(&mut tracks[i]);
             }
             if *self.held != held {
@@ -2497,8 +2519,10 @@ mod app {
                         }
                         ScopeClock::Voice { .. } => {
                             let scale = if voice_scope
-                                && matches!(labels.focus, Part::Wavetable | Part::Hoover | Part::Fm)
-                            {
+                                && matches!(
+                                    labels.focus,
+                                    Part::Wavetable | Part::Hoover | Part::Fm | Part::Guitar
+                                ) {
                                 Scale::Auto
                             } else {
                                 Scale::Fixed
@@ -2724,7 +2748,7 @@ mod app {
                         if overflow {
                             continue;
                         }
-                        let Some((channel, action)) = decode_midi(packet) else {
+                        let Some((channel, action)) = decode_input(packet, &assignments) else {
                             continue;
                         };
                         let generation = assignments[channel.index()].generation;
@@ -2734,7 +2758,7 @@ mod app {
                                 epoch,
                                 generation,
                                 channel,
-                                action: action.into(),
+                                action,
                             })
                             .is_err()
                         {

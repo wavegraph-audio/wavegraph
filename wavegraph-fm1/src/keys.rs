@@ -1,7 +1,7 @@
 //! Held-note ownership across panel keys, MIDI channels and instrument swaps.
 
 use crate::{
-    instrument::{Gate, Message, Note, Part, RoutedEvents, Track, at},
+    instrument::{Gate, GuitarWheel, Message, Note, Part, RoutedEvents, Track, at},
     panel::{Assignment, CHANNELS, Channel},
     sequencer::DrumMessage,
 };
@@ -289,6 +289,7 @@ pub(super) struct MidiEvent {
 
 pub(super) enum InputAction {
     Midi(MidiAction),
+    PitchBend(i16),
     Native(u16, f32),
 }
 
@@ -296,6 +297,25 @@ impl From<MidiAction> for InputAction {
     fn from(action: MidiAction) -> Self {
         Self::Midi(action)
     }
+}
+
+/// Keep live pitch bend out of the shared note/CC clip format. Ignore it
+/// before queuing on strips without a pitch wheel, even during a sweep.
+pub(super) fn decode_input(
+    packet: [u8; 4],
+    assignments: &[Assignment; CHANNELS],
+) -> Option<(Channel, InputAction)> {
+    if let [0x0e, status @ 0xe0..=0xef, lo @ 0..=127, hi @ 0..=127] = packet {
+        let channel = *Channel::ALL.get(usize::from(status & 15))?;
+        if assignments[channel.index()].part != Part::Guitar {
+            return None;
+        }
+        // MIDI sends the low seven bits first. Subtract the center
+        // (0x2000) from the 14-bit value to get -8192 through +8191.
+        let raw = (i16::from(hi) << 7) | i16::from(lo);
+        return Some((channel, InputAction::PitchBend(raw.saturating_sub(8192))));
+    }
+    decode_midi(packet).map(|(channel, action)| (channel, action.into()))
 }
 
 pub(super) fn decode_midi([header, status, key, value]: [u8; 4]) -> Option<(Channel, MidiAction)> {
@@ -480,6 +500,7 @@ impl<const PANEL: usize> Keys<PANEL> {
                 self.clear_midi();
                 for track in tracks.iter_mut() {
                     track.bass.slide = false;
+                    track.set_guitar_wheel(GuitarWheel::Mod(0));
                 }
                 self.midi_epoch = epoch;
             }
@@ -489,6 +510,9 @@ impl<const PANEL: usize> Keys<PANEL> {
             if event.epoch == epoch && event.generation == track.assignment.generation {
                 match event.action {
                     InputAction::Midi(action) => self.midi(event.channel, action, track),
+                    InputAction::PitchBend(value) => {
+                        track.set_guitar_wheel(GuitarWheel::Pitch(value))
+                    }
                     InputAction::Native(id, value) => track.set_native(id, value),
                 }
             }
@@ -511,6 +535,10 @@ impl<const PANEL: usize> Keys<PANEL> {
             MidiAction::Control(120 | 123, _) => {
                 keys.clear_midi();
                 track.bass.slide = false;
+                track.set_guitar_wheel(GuitarWheel::Mod(0));
+            }
+            MidiAction::Control(1, value) if track.assignment.part == Part::Guitar => {
+                track.set_guitar_wheel(GuitarWheel::Mod(value));
             }
             MidiAction::Control(1, value) => {
                 track.lfo.depth = value;

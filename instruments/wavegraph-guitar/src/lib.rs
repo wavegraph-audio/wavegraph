@@ -127,7 +127,7 @@ pub const PRESETS: &[FactoryPreset] = &[
     },
 ];
 
-impl PresetBank for Guitar {
+impl<const N: usize> PresetBank for GuitarVoices<N> {
     type Preset = FactoryPreset;
     fn presets(&self) -> &[FactoryPreset] {
         PRESETS
@@ -147,6 +147,15 @@ pub enum Message {
         /// MIDI velocity. Zero releases the key, and 100 is nominal level.
         velocity: u8,
     },
+    /// Slide the most recently picked, still-held string to a new key.
+    /// The slide takes over from the automatic bend at the current pitch.
+    /// The new key owns the gate. With no held string, pick normally.
+    Slide {
+        /// Target MIDI key (0 to 127). Higher keys are ignored.
+        note: u8,
+        /// Used for a fresh pick only. Zero releases the target key.
+        velocity: u8,
+    },
     /// Mute a held key over 42 ms.
     NoteOff(u8),
     /// Signed MIDI wheel units, -8192 to 8191, spanning two semitones each way.
@@ -161,15 +170,29 @@ pub enum Message {
     Reset,
 }
 
-/// A polyphonic, allocation-free plucked guitar with one dry mono outlet.
+impl Message {
+    /// Translate a pitched event and its incoming slide flag.
+    #[must_use]
+    pub const fn note_on(strike: wavegraph_core::midi::Note, slide: bool) -> Self {
+        let note = strike.number;
+        let velocity = strike.velocity;
+        if slide {
+            Self::Slide { note, velocity }
+        } else {
+            Self::NoteOn { note, velocity }
+        }
+    }
+}
+
+/// An allocation-free plucked guitar with `N` voices and one dry mono outlet.
 ///
 /// # Vibrating strings
 ///
 /// Each pick initializes four [Karplus-Strong loops](wavegraph_delay::FixedKarplusStrong).
 /// The returning wave loses high frequencies faster than low frequencies.
 /// A slightly faster clock on the upper bands approximates the stretched
-/// partials of a stiff string. The clock follows the note's [`Bend`] and
-/// the player's wheel without clearing the previous vibration.
+/// partials of a stiff string. The clock follows [`Message::Slide`], the
+/// pick's [`Bend`], and the player's wheel without clearing the vibration.
 ///
 /// # Body and damping
 ///
@@ -178,20 +201,24 @@ pub enum Message {
 /// of pitch are listening fits. They approximate an electronic guitar
 /// sound without modeling a particular soundboard or pickup.
 #[derive(Debug)]
-pub struct Guitar {
+pub struct GuitarVoices<const N: usize> {
     sample_rate: f32,
     release_frames: u32,
+    slide_decay: f32,
     params: Params,
     wheel: f32,
     // Rotate small indices on voice steals. Each voice owns about 3 KiB
     // of history and stays in place throughout playback.
-    order: VoiceBank<usize, POLYPHONY>,
-    voices: [Voice; POLYPHONY],
+    order: VoiceBank<usize, N>,
+    voices: [Voice; N],
 }
 
-impl Guitar {
+/// Four-note guitar. Use [`GuitarVoices<1>`] for a monophonic lead.
+pub type Guitar = GuitarVoices<POLYPHONY>;
+
+impl<const N: usize> GuitarVoices<N> {
     /// Start with [`Params::NINE_PM`] and a centered wheel. Return `None`
-    /// for a rate outside 8000 to 192000 Hz.
+    /// for an empty voice bank or a rate outside 8000 to 192000 Hz.
     #[must_use]
     #[allow(
         clippy::cast_precision_loss,
@@ -199,14 +226,23 @@ impl Guitar {
         reason = "Rates fit exactly in f32 and 192000 times 42 fits in u32."
     )]
     pub fn new(sample_rate: u32) -> Option<Self> {
-        if !(8_000..=192_000).contains(&sample_rate) {
+        if N == 0 || !(8_000..=192_000).contains(&sample_rate) {
             return None;
         }
+        // Match the default glide in wavegraph-303's VoiceParams. Model
+        // pitch in semitones like the voltage across C35 (Roland TB-303
+        // service notes, p. 5). For error e and time constant tau, solving
+        // de/dt = -e/tau gives e(t) = e(0) exp(-t/tau). At tau = 20 ms
+        // only exp(-3), about 5%, remains after 60 ms. Evaluate the decay
+        // for one frame (1 / sample_rate seconds) once per instrument.
+        let slide_decay = libm::expf(-1. / (0.020 * sample_rate as f32));
+
         // A 42 ms release lasts rate * 42 / 1000 frames. Round once
         // to the nearest whole frame, independently of the block size.
         Some(Self {
             sample_rate: sample_rate as f32,
             release_frames: (sample_rate * 42 + 500) / 1000,
+            slide_decay,
             params: Params::default(),
             wheel: 0.,
             order: VoiceBank::new(core::array::from_fn(|i| i)),
@@ -223,15 +259,27 @@ impl Guitar {
     /// Apply a message immediately before the next frame.
     pub fn apply(&mut self, message: Message) {
         match message {
-            Message::NoteOff(note) | Message::NoteOn { note, velocity: 0 } => {
+            Message::NoteOff(note)
+            | Message::NoteOn { note, velocity: 0 }
+            | Message::Slide { note, velocity: 0 } => {
                 for voice in &mut self.voices {
                     if voice.state == VoiceState::Held(note) {
                         voice.release(self.release_frames);
                     }
                 }
             }
-            Message::NoteOn { note, velocity } => {
+            Message::NoteOn { note, velocity } | Message::Slide { note, velocity } => {
                 if note > 127 {
+                    return;
+                }
+                if matches!(message, Message::Slide { .. })
+                    && let Some(&i) = self
+                        .order
+                        .slots()
+                        .iter()
+                        .find(|&&i| matches!(self.voices[i].state, VoiceState::Held(_)))
+                {
+                    self.voices[i].slide(note);
                     return;
                 }
                 if let Some(&mut i) = self.order.assign(note, |&i| self.voices[i].state) {
@@ -261,7 +309,12 @@ impl Guitar {
                     self.params.set(d.id, (d.from_midi)(value));
                 }
             }
-            Message::Program(params) => self.params = params.bounded(),
+            Message::Program(params) => {
+                self.params = Params {
+                    bend: params.bend.bounded(),
+                    ..params
+                }
+            }
         }
     }
 
@@ -272,14 +325,14 @@ impl Guitar {
             let sum: f32 = self
                 .voices
                 .iter_mut()
-                .map(|v| v.next(self.sample_rate, self.wheel))
+                .map(|v| v.next(self.sample_rate, self.wheel, self.slide_decay))
                 .sum();
             *sample = S::from_sample(sum);
         }
     }
 }
 
-impl<S: FromSample<f32>> Process<Message, S> for Guitar {
+impl<S: FromSample<f32>, const N: usize> Process<Message, S> for GuitarVoices<N> {
     fn inlets(&self) -> &[Port] {
         &[Port::Message]
     }

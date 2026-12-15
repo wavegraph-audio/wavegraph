@@ -1,6 +1,6 @@
 //! Exercise the public processor with the same gestures at several block sizes.
 use wavegraph_core::{Event, Preset, PresetBank, Process, ProcessContext};
-use wavegraph_guitar::{Bend, Guitar, Message, Params, Tone};
+use wavegraph_guitar::{Bend, Guitar, GuitarVoices, Message, Params, Tone};
 use wavegraph_sample::{FromSample, I24};
 
 fn on(note: u8) -> Message {
@@ -10,11 +10,103 @@ fn on(note: u8) -> Message {
     }
 }
 
+#[test]
+fn a_single_voice_keeps_the_full_pick_and_ignores_stale_note_offs() {
+    assert!(GuitarVoices::<0>::new(44_100).is_none());
+    let mut lead = GuitarVoices::<1>::new(44_100).expect("audio rate");
+    let mut single = Guitar::new(44_100).expect("audio rate");
+    lead.apply(on(65));
+    lead.render(&mut [0_f32; 509]);
+    lead.apply(on(69));
+    lead.apply(Message::NoteOff(65));
+    single.apply(on(69));
+    let mut output = vec![0.; 32_768];
+    lead.render(&mut output);
+    assert_eq!(output, span(&mut single, 32_768));
+}
+
+#[test]
+fn encoder_steps_preserve_off_grid_times_and_stop_at_the_native_endpoints() {
+    use wavegraph_guitar::parameter::{DELAY, DEPTH, HOLD, RETURN, RISE};
+    let mut params = Params::NINE_PM;
+    params.turn(DELAY, 1);
+    assert_eq!(params.native_value(DELAY), Some(267.));
+    for (id, min, max) in [
+        (DEPTH, -12., 12.),
+        (DELAY, 0., 1000.),
+        (RISE, 1., 1000.),
+        (HOLD, 0., 1000.),
+        (RETURN, 1., 1000.),
+    ] {
+        for _ in 0..2 {
+            params.turn(id, i8::MAX);
+        }
+        assert_eq!(params.native_value(id), Some(max));
+        for _ in 0..2 {
+            params.turn(id, i8::MIN);
+        }
+        assert_eq!(params.native_value(id), Some(min));
+    }
+}
+
+#[test]
+fn bend_plot_tracks_the_pick_and_returns_to_the_center() {
+    let bend = Params::NINE_PM.bend;
+    let up = bend.curve();
+    let down = Bend { depth: -2, ..bend }.curve();
+    for (ms, expected) in [(0., 0.), (250., 0.), (400., 2.), (500., 2.), (603., 0.)] {
+        let fraction = ms / 603.;
+        assert_eq!(up(fraction), expected);
+        assert_eq!(down(fraction), -expected);
+    }
+}
+
 fn span(guitar: &mut Guitar, frames: usize) -> Vec<f32> {
     let mut samples = vec![f32::NAN; frames];
     guitar.render(&mut samples);
     assert!(samples.iter().all(|s| s.is_finite()));
     samples
+}
+
+#[test]
+fn sliding_preserves_the_pick_and_moves_note_off_to_the_destination() {
+    let mut lead = Guitar::new(48_000).expect("audio rate");
+    let mut reference = Guitar::new(48_000).expect("audio rate");
+    let slide = |note| Message::Slide { note, velocity: 1 };
+    for g in [&mut lead, &mut reference] {
+        g.apply(on(69));
+        g.apply(Message::PitchBend(-4096));
+        span(g, 19_200); // 400 ms into the 9PM bend.
+        g.apply(Message::Program(Params::NYLON));
+    }
+    // An instantaneous round trip leaves the original glass string,
+    // velocity, phase, bend and wheel exactly as they were.
+    lead.apply(slide(74));
+    lead.apply(slide(69));
+    assert_eq!(span(&mut lead, 128), span(&mut reference, 128));
+
+    // The D has a different body response when picked. Sliding to it
+    // must leave the current sample alone and move subsequent samples.
+    lead.apply(slide(74));
+    lead.apply(Message::NoteOff(69));
+    let shifted = span(&mut lead, 4096);
+    let held = span(&mut reference, 4096);
+    assert_eq!(shifted[0], held[0]);
+    assert_ne!(shifted[0], 0.);
+    assert_ne!(shifted[1..], held[1..]);
+    assert!(shifted[3000..].iter().any(|x| x.abs() > 0.001));
+    lead.apply(Message::NoteOff(74));
+    assert!(span(&mut lead, 2400)[2016..].iter().all(|&v| v == 0.));
+
+    // A slide without a predecessor opens the gate with the new pick.
+    lead.apply(slide(65));
+    reference.apply(Message::AllNotesOff);
+    span(&mut reference, 2400);
+    reference.apply(Message::NoteOn {
+        note: 65,
+        velocity: 1,
+    });
+    assert_eq!(span(&mut lead, 1024), span(&mut reference, 1024));
 }
 
 fn perform(wheel: Message, block_size: usize) -> Vec<f32> {

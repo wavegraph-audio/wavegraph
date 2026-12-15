@@ -7779,6 +7779,7 @@ dependencies = [
  "wavegraph-fm",
  "wavegraph-fm1-core",
  "wavegraph-fx",
+ "wavegraph-guitar",
  "wavegraph-hoover",
  "wavegraph-lfo",
  "wavegraph-monosynth",

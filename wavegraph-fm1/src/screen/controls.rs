@@ -18,6 +18,7 @@ pub(super) const PERFORMANCE_TOP: u16 = 176;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Reading {
     Number(u16),
+    Semitones(i8),
     Percent(u8),
     Hertz(u16),
     Time(u32),
@@ -30,6 +31,7 @@ impl Reading {
         match self {
             Self::Text(s) => return s,
             Self::Number(v) => write!(buf, "{v}"),
+            Self::Semitones(v) => write!(buf, "{v:+} st"),
             Self::Percent(v) => write!(buf, "{v}%"),
             Self::Hertz(v) => write!(buf, "{v} Hz"),
             Self::Time(us) if us != 0 && us.is_multiple_of(1_000_000) => {

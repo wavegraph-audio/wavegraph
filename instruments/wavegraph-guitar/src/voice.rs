@@ -16,11 +16,16 @@ use crate::{Bend, Params, Tone};
 use wavegraph_delay::FixedKarplusStrong;
 use wavegraph_polysynth::VoiceState;
 
+#[cfg(feature = "compact")]
+type Amplitude = i16;
+#[cfg(not(feature = "compact"))]
+type Amplitude = f32;
+
 struct Pick {
-    root: [f32; 110],
-    body: [f32; 188],
-    edge: [f32; 224],
-    air: [f32; 224],
+    root: [Amplitude; 110],
+    body: [Amplitude; 188],
+    edge: [Amplitude; 224],
+    air: [Amplitude; 224],
 }
 
 include!(concat!(env!("OUT_DIR"), "/picks.rs"));
@@ -76,6 +81,18 @@ impl From<Bend> for Contour {
     }
 }
 
+impl Bend {
+    /// Build a plot of the automatic bend. Input is the fraction of the
+    /// complete gesture, from zero to one. Output is signed semitones.
+    pub fn curve(self) -> impl Fn(f32) -> f32 {
+        let contour = Contour::from(self.bounded());
+
+        // The clock starts at the pick and ends when the string returns
+        // to pitch. Use the same two ramps the oscillator follows.
+        move |fraction| contour.at(fraction * contour.home)
+    }
+}
+
 impl Contour {
     fn at(&self, t: f32) -> f32 {
         // Subtracting the second ramp cancels the first after the return.
@@ -104,7 +121,12 @@ impl<const N: usize> Band<N> {
         }
     }
 
-    fn excite(&mut self, cycle: &[f32; N], gain: f32, stretch: f32) {
+    fn excite(&mut self, cycle: &[Amplitude; N], gain: f32, stretch: f32) {
+        // Undo the build-time 2^17 scale once at the pick. Power-of-two
+        // division is exact here. All feedback still runs in f32.
+        #[cfg(feature = "compact")]
+        let cycle = &cycle.map(|v| f32::from(v) / 131_072.);
+
         // Copy exactly one cycle. Once primed, feed zero so all later
         // motion comes from the filtered wave returning through the delay.
         self.string = FixedKarplusStrong::pluck(cycle, gain).expect("stable string recipe");
@@ -142,6 +164,8 @@ impl<const N: usize> Band<N> {
 #[derive(Debug)]
 pub(super) struct Voice {
     pub state: VoiceState,
+    picked_key: u8,
+    slide_offset: f32,
     age: u32,
     end: u32,
     level: f32,
@@ -157,6 +181,8 @@ impl Voice {
     pub fn silent() -> Self {
         Self {
             state: VoiceState::Idle,
+            picked_key: 0,
+            slide_offset: 0.,
             age: 0,
             end: 0,
             level: 0.,
@@ -171,6 +197,8 @@ impl Voice {
 
     pub fn pick(&mut self, key: u8, velocity: u8, params: Params) {
         self.state = VoiceState::Held(key);
+        self.picked_key = key;
+        self.slide_offset = 0.;
         self.age = 0;
         self.level = f32::from(velocity) / 100.;
         self.tone = params.tone;
@@ -190,6 +218,17 @@ impl Voice {
         self.air.excite(&pick.air, other, r4);
     }
 
+    /// Change the destination without disturbing the vibrating strings.
+    pub fn slide(&mut self, target: u8) {
+        if let VoiceState::Held(old) = self.state {
+            // Pitch is target + offset, both in semitones. Equating the
+            // pitches either side of a key change gives offset' = offset
+            // + old - target. Keep the residual even on a fast reversal.
+            self.slide_offset += f32::from(old) - f32::from(target);
+            self.state = VoiceState::Held(target);
+        }
+    }
+
     pub fn release(&mut self, frames: u32) {
         if let VoiceState::Held(key) = self.state {
             self.state = VoiceState::Released(key);
@@ -197,12 +236,12 @@ impl Voice {
         }
     }
 
-    pub fn next(&mut self, rate: f32, wheel: f32) -> f32 {
+    pub fn next(&mut self, rate: f32, wheel: f32, slide_decay: f32) -> f32 {
         // Only the slow control envelopes use wall time. Freeze their
         // clock after the longest possible 4 s bend and body response.
         // The strings and live wheel continue running indefinitely.
         let t = self.age as f32 / rate;
-        let (key, mute) = match self.state {
+        let (target, mute) = match self.state {
             VoiceState::Idle => return 0.,
             VoiceState::Held(key) => {
                 if t < 5. {
@@ -220,15 +259,49 @@ impl Voice {
             }
         };
 
+        // The first audible slide takes over from the automatic bend.
+        // Wait until this frame so a round trip between samples leaves
+        // the original note alone. In semitones the current pitch is
+        // target + offset + bend. Moving the bend into the offset keeps
+        // that pitch continuous and lets the glide settle on the key.
+        let bend = if self.bend.depth == 0. {
+            0.
+        } else if target == self.picked_key {
+            self.bend.at(t)
+        } else {
+            self.slide_offset += self.bend.at(t);
+            self.bend.depth = 0.;
+            0.
+        };
+
+        // Advance the remaining interval after reading this frame. Scaling
+        // an offset toward zero avoids rounding tiny steps away at high
+        // MIDI notes. Settle within 0.001 cent to avoid subnormal tails.
+        let base = f32::from(target) + self.slide_offset;
+        if self.slide_offset != 0. {
+            self.slide_offset *= slide_decay;
+            if self.slide_offset.abs() < 0.000_01 {
+                self.slide_offset = 0.;
+            }
+        }
+
         // Twelve semitones double frequency. Add a sharp pick transient
         // with a 9 ms time constant and relax three cents after the attack.
         // Bound the clock at Nyquist even for an octave bend on MIDI 127.
         let tone = self.tone;
         let tuning = if tone == Tone::Glass { 0.048 } else { -0.04 };
-        let pitch =
-            f32::from(key) - 69. + tuning + self.bend.at(t) + wheel + 0.33 * libm::expf(-t / 0.009)
-                - 0.03 * rise(t, 0.068, 0.198);
-        let f = (440. * libm::exp2f(pitch / 12.)).min(rate * 0.5);
+        let pitch = base - 69. + tuning + bend + wheel + 0.33 * libm::expf(-t / 0.009)
+            - 0.03 * rise(t, 0.068, 0.198);
+        // On single-precision targets libm's exp2f uses software f64.
+        // The equivalent 2^x = exp(x ln 2) stays in hardware precision.
+        // Even at the MIDI extremes the exponent is less than 5 in
+        // magnitude, well within the normal range of expf.
+        let ratio = if cfg!(feature = "compact") {
+            libm::expf(pitch * (core::f32::consts::LN_2 / 12.))
+        } else {
+            libm::exp2f(pitch / 12.)
+        };
+        let f = (440. * ratio).min(rate * 0.5);
 
         // The four loop lengths are independent. Each group's highest
         // harmonic sets the frequency where that group starts rolling off.
@@ -236,6 +309,10 @@ impl Voice {
         let body = self.body.sample(f, rate, 4.);
         let edge = self.edge.sample(f, rate, 7.);
         let air = self.air.sample(f, rate, 13.);
+
+        // Keep the original pick's body response through every slide.
+        // Switching recipes at the target key would also jump in level.
+        let key = self.picked_key;
 
         // Let the fundamental swell into the bend. The envelope runs
         // 5% faster per semitone above A4, limited to 0.8..1.25 so
@@ -279,5 +356,80 @@ impl Voice {
             1.
         };
         self.level * voice * gate * accent
+    }
+}
+
+#[test]
+fn a_slide_takes_over_at_the_current_bend_and_ends_at_the_played_key() {
+    use crate::{GuitarVoices, Message};
+
+    // At 48 kHz there are 48 frames per ms. The two 9PM ramps reach
+    // half their depth at 317 and 553 ms. Include a delayed bend that
+    // hasn't started yet and a note already bent all the way to B4.
+    for (ms, depth, bend) in [(180, 2, 0.), (317, 2, 1.), (400, 2, 2.), (553, -2, -1.)] {
+        let mut g = GuitarVoices::<1>::new(48_000).expect("audio rate");
+        let mut params = Params::NINE_PM;
+        params.bend.depth = depth;
+        g.apply(Message::Program(params));
+        let pick = Message::NoteOn {
+            note: 69,
+            velocity: 100,
+        };
+        g.apply(pick);
+        for _ in 0..ms * 48 {
+            g.render(&mut [0_f32]);
+        }
+
+        // The distance from B4 at the transition is A4 + bend - B4.
+        // After one frame the glide has decayed by one sample's factor.
+        g.apply(Message::Slide {
+            note: 71,
+            velocity: 1,
+        });
+        g.render(&mut [0_f32]);
+        let voice = &g.voices[0];
+        assert!((voice.slide_offset - (bend - 2.) * g.slide_decay).abs() < 0.000_01);
+        assert_eq!(voice.bend.depth, 0.);
+
+        // Returning to A4 stays under finger control. The next actual
+        // pick gets its own copy of the unmodified program.
+        g.apply(Message::Slide {
+            note: 69,
+            velocity: 100,
+        });
+        g.render(&mut [0_f32]);
+        assert_eq!(g.voices[0].bend.depth, 0.);
+        g.apply(pick);
+        assert_eq!(g.voices[0].bend.depth, f32::from(depth));
+    }
+}
+
+#[test]
+fn reversing_a_slide_preserves_the_fractional_pitch_at_every_rate() {
+    use crate::{GuitarVoices, Message};
+
+    for rate in [8_000, 44_100, 48_000, 192_000] {
+        let mut g = GuitarVoices::<1>::new(rate).expect("audio rate");
+        let slide = |note| Message::Slide {
+            note,
+            velocity: 100,
+        };
+        g.apply(slide(60));
+        g.apply(slide(72));
+        assert_eq!(g.voices[0].slide_offset, -12.);
+
+        // One time constant into the octave, 12 / e semitones remain.
+        // A reversal here starts 12 - 12 / e semitones above the root.
+        for _ in 0..rate / 50 {
+            g.render(&mut [0_f32]);
+        }
+        let remaining = g.voices[0].slide_offset;
+        assert!((remaining + 12. / core::f32::consts::E).abs() < 0.001);
+        g.apply(slide(60));
+        assert_eq!(g.voices[0].slide_offset, 12. + remaining);
+        for _ in 0..3 * rate / 50 {
+            g.render(&mut [0_f32]);
+        }
+        assert!((g.voices[0].slide_offset - (12. + remaining) * libm::expf(-3.)).abs() < 0.002);
     }
 }

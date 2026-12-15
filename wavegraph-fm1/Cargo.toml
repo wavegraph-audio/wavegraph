@@ -41,6 +41,7 @@ wavegraph-909 = { workspace = true, features = ["ui"] }
 wavegraph-arp.workspace = true
 wavegraph-envelopes.workspace = true
 wavegraph-lfo.workspace = true
+wavegraph-guitar = { workspace = true, features = ["ui"] }
 wavegraph-hoover = { workspace = true, features = ["ui"] }
 wavegraph-fm = { workspace = true, features = ["ui"] }
 wavegraph-fx.workspace = true
@@ -57,6 +58,7 @@ wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
 wavegraph-wavetable = { workspace = true, features = ["ui"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
+wavegraph-guitar = { workspace = true, features = ["compact"] }
 wavegraph-fm1-core.workspace = true
 wavegraph-fx = { workspace = true, features = ["fm1-ram-code"] }
 wavegraph-303 = { workspace = true, features = ["fm1-ram-code"] }

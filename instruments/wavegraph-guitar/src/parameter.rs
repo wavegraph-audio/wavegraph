@@ -16,6 +16,9 @@ pub const RETURN: u16 = DESCRIPTORS[4].id;
 /// Glass or nylon string recipe.
 pub const TONE: u16 = DESCRIPTORS[5].id;
 
+/// Milliseconds per encoder click on the four bend timing controls.
+pub const TIME_STEP_MS: u8 = 5;
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -89,21 +92,19 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     },
 ];
 
-impl Params {
+impl Bend {
     pub(crate) fn bounded(self) -> Self {
-        let b = self.bend;
         Self {
-            bend: Bend {
-                depth: b.depth.clamp(-12, 12),
-                delay_ms: b.delay_ms.min(1000),
-                rise_ms: b.rise_ms.clamp(1, 1000),
-                hold_ms: b.hold_ms.min(1000),
-                return_ms: b.return_ms.clamp(1, 1000),
-            },
-            ..self
+            depth: self.depth.clamp(-12, 12),
+            delay_ms: self.delay_ms.min(1000),
+            rise_ms: self.rise_ms.clamp(1, 1000),
+            hold_ms: self.hold_ms.min(1000),
+            return_ms: self.return_ms.clamp(1, 1000),
         }
     }
+}
 
+impl Params {
     /// Apply a native edit, returning false without changing the program
     /// for an unknown ID, fraction, nonfinite value, or out-of-range edit.
     #[allow(
@@ -131,6 +132,27 @@ impl Params {
             _ => return false,
         }
         true
+    }
+
+    /// Turn a bend encoder. Depth moves in semitones and timing in 5 ms
+    /// increments. Clamp at the same endpoints as native program edits.
+    pub fn turn(&mut self, id: u16, detents: i8) {
+        let b = &mut self.bend;
+        let time = match id {
+            DEPTH => {
+                b.depth = b.depth.saturating_add(detents).clamp(-12, 12);
+                return;
+            }
+            DELAY => &mut b.delay_ms,
+            RISE => &mut b.rise_ms,
+            HOLD => &mut b.hold_ms,
+            RETURN => &mut b.return_ms,
+            _ => return,
+        };
+        let min = u16::from(matches!(id, RISE | RETURN));
+        *time = time
+            .saturating_add_signed(i16::from(detents).saturating_mul(i16::from(TIME_STEP_MS)))
+            .clamp(min, 1000);
     }
 
     /// Read a control in its published units.

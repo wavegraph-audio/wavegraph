@@ -139,10 +139,9 @@ impl Rack {
         use MidiMessage::{Control as C, Off, On};
         match input {
             Input::Midi(On(n)) | Input::Slide(n) => {
-                return self.guitar.apply(Message::NoteOn {
-                    note: n.number,
-                    velocity: n.velocity,
-                });
+                return self
+                    .guitar
+                    .apply(Message::note_on(n, matches!(input, Input::Slide(_))));
             }
             Input::Midi(Off(n)) => return self.guitar.apply(Message::NoteOff(n)),
             Input::Midi(C(1, v)) | Input::ClipControl(1, v) => {

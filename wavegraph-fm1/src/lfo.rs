@@ -10,6 +10,7 @@ use crate::{
 };
 use wavegraph_303::Destination;
 use wavegraph_core::component::ComponentStore;
+use wavegraph_guitar::parameter as guitar;
 use wavegraph_lfo::{Lfo, Shape};
 use wavegraph_supersaw::Parameter as SawParameter;
 
@@ -86,6 +87,13 @@ const WAVETABLE: &[Target] = &[
     offset("TIME / ATTACK", Parameter::Wave(WaveParameter::Time), 16),
     offset("SCAN MODE", Parameter::Wave(WaveParameter::Mode), 2),
 ];
+const GUITAR: &[Target] = &[
+    offset("BEND DEPTH", Parameter::Guitar(guitar::DEPTH), 2),
+    offset("BEND DELAY", Parameter::Guitar(guitar::DELAY), 30),
+    offset("BEND RISE", Parameter::Guitar(guitar::RISE), 15),
+    offset("BEND RETURN", Parameter::Guitar(guitar::RETURN), 15),
+];
+
 const HOOVER: &[Target] = &[
     offset("CUTOFF", Parameter::HooverCutoff, 64),
     offset("PITCH SWEEP", Parameter::HooverSweep, 64),
@@ -125,6 +133,7 @@ impl Part {
             Self::Supersaw => SUPERSAW,
             Self::Wavetable => WAVETABLE,
             Self::Hoover => HOOVER,
+            Self::Guitar => GUITAR,
             Self::Fm => FM,
             Self::Sampler => SAMPLER,
         }

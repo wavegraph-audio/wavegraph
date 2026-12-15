@@ -1,10 +1,10 @@
-use crate::Guitar;
+use crate::GuitarVoices;
 use wavegraph_ui::{
     ColorPair, ColorScheme, Colorable,
     palette::{DARK_INK, ScopeColors},
 };
 
-impl Colorable for Guitar {
+impl<const N: usize> Colorable for GuitarVoices<N> {
     // Midnight blue body, seafoam dials, and an amber selection lamp.
     const COLOR_SCHEME: ColorScheme = ColorScheme {
         face: 0x112939,

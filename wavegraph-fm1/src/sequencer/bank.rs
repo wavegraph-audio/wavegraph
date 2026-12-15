@@ -466,6 +466,79 @@ mod tests {
     }
 
     #[test]
+    fn recorded_trill_keeps_both_slides_after_save_and_reload() {
+        use crate::sequencer::{
+            Assignment, Message, Navigation, PatternPlayer, Sequencer, Track, edit::Recorder,
+        };
+        for id in [0x0210, 0x0c10] {
+            let start = address(id).expect("first 303 or guitar slot");
+            let low = Note {
+                number: 60,
+                velocity: 96,
+            };
+            let high = Note {
+                number: 67,
+                velocity: 112,
+            };
+            let edits = Edits::new();
+            let mut rec = Recorder::default();
+            rec.advance(&edits, Some(start));
+            assert!(rec.strike(&edits, 60, low));
+            rec.advance(&edits, Some(Address { step: 1, ..start }));
+            assert!(rec.strike(&edits, 67, high));
+            rec.release(67);
+            rec.advance(&edits, Some(Address { step: 2, ..start }));
+            rec.release(60);
+
+            let saved = Box::leak(Box::new(SavedSteps::new()));
+            commit(&edits, saved, &mut [0; CAPACITY]);
+            let mut player = PatternPlayer::new((3200, 1));
+            player.edits = Box::leak(Box::new(Edits::with_saved(saved)));
+            let mut tracks = Track::rack(Navigation::INITIAL.rack.assignments);
+            tracks[0] = Track::new(Assignment::new(start.part));
+            let mut seq = Sequencer::INITIAL;
+            seq.transport.bpm = 150;
+            seq.record();
+            let mut notes = Vec::new();
+            // At 150 BPM each sixteenth takes 320 frames. The last key
+            // closes three quarters of the way through the third step.
+            player
+                .render(
+                    960,
+                    seq.transport,
+                    &tracks,
+                    [true, false, false, false],
+                    |channel, event| {
+                        if channel == Channel::One
+                            && matches!(
+                                event.message,
+                                Message::Guitar(_)
+                                    | Message::Bass(
+                                        wavegraph_303::Message::NoteOn { .. }
+                                            | wavegraph_303::Message::NoteOff(_)
+                                    )
+                            )
+                        {
+                            notes.push((event.frame, event.message));
+                        }
+                        Ok(())
+                    },
+                    |_, _| {},
+                )
+                .expect("host event sinks");
+            assert_eq!(
+                notes,
+                [
+                    (0, start.part.note_on(low, false)),
+                    (320, start.part.note_on(high, true)),
+                    (640, start.part.note_on(low, true)),
+                    (880, start.part.note_off(60)),
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn recorded_holds_chord_releases_and_303_overlaps_survive_a_cold_mount() {
         use crate::sequencer::{
             Assignment, Message, Navigation, PatternPlayer, Sequencer, Track, edit::Recorder,
@@ -800,13 +873,14 @@ mod tests {
     }
 
     #[test]
-    fn old_house_chord_edits_and_polysynth_edits_keep_distinct_bank_ids() {
+    fn house_chords_polysynth_and_guitar_keep_distinct_bank_ids() {
         // Slot 1 on channel 1. Existing records use bank 10 for the sampler's
         // House m7 clips, even though Polysynth is now instrument 10.
         for (id, part, house_m7) in [
             (0x0110, Part::Organ, false),
             (0x0a10, Part::Sampler, true),
             (0x0b10, Part::Polysynth, false),
+            (0x0c10, Part::Guitar, false),
         ] {
             let at = address(id).expect("valid bank ID");
             assert_eq!((at.part, at.house_m7), (part, house_m7));

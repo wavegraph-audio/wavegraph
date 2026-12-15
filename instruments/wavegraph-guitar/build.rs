@@ -47,7 +47,7 @@ const PICKS: [(&str, [f32; 13]); 6] = [
     clippy::arithmetic_side_effects,
     reason = "All indices are bounded by the 224-sample cycle and the 13 harmonics."
 )]
-fn cycle<const N: usize>(first: usize, weights: &[f32]) -> [f32; N] {
+fn cycle<const N: usize>(first: usize, weights: &[f32]) -> impl core::fmt::Debug {
     // A cosine at harmonic h makes h turns in one period. Offset those
     // turns by ear to spread the initial peaks without changing the levels.
     const PHASES: [f32; 13] = [
@@ -56,7 +56,7 @@ fn cycle<const N: usize>(first: usize, weights: &[f32]) -> [f32; N] {
 
     // The feedback average contributes half a tick to the N stored
     // samples. At tick j the string is x = j/(N+1/2) cycles into the pluck.
-    core::array::from_fn(|j| {
+    let samples: [f32; N] = core::array::from_fn(|j| {
         let x = j as f32 / (N as f32 + 0.5);
         weights
             .iter()
@@ -66,7 +66,20 @@ fn cycle<const N: usize>(first: usize, weights: &[f32]) -> [f32; N] {
                 0.001 * a * (TAU * (h as f32 * x + PHASES[h - 1])).cos()
             })
             .sum()
-    })
+    });
+
+    // Each group peaks below 1/4. Multiplying by 2^17 maps that
+    // interval into i16, halving flash at a cost of at most 2^-18
+    // per sample. Fail the build if a future pick exceeds that range.
+    #[cfg(feature = "compact")]
+    let samples = samples.map(|value| {
+        let scaled = (value * 131_072.).round();
+        assert!((f32::from(i16::MIN)..=f32::from(i16::MAX)).contains(&scaled));
+        #[allow(clippy::cast_possible_truncation, reason = "Checked above.")]
+        let packed = scaled as i16;
+        packed
+    });
+    samples
 }
 
 fn main() -> io::Result<()> {

@@ -45,10 +45,12 @@ impl Panel {
         entering: bool,
     ) -> Result<(), Error> {
         let organ = labels.focus == Part::Organ;
+        let guitar = labels.focus == Part::Guitar;
+        let mono = labels.focus == Part::Mono || guitar;
         let theme = InstrumentStyle::for_part(labels.focus).colors;
         let voice = labels.voice;
         let patch = voice.waveform;
-        let voices = if labels.focus == Part::Mono {
+        let voices = if mono {
             u8::from(voice.gate.note.is_some())
         } else {
             labels.poly_keys.iter().filter(|k| k.note.is_some()).count() as u8
@@ -61,6 +63,8 @@ impl Panel {
                 "DAC"
             } else if organ {
                 "ORG"
+            } else if guitar {
+                "GTR"
             } else {
                 "VCA"
             },
@@ -69,10 +73,13 @@ impl Panel {
         if entering || self.program != Some(patch) {
             lcd.paint_bands(pixels, selector, (0, 0, 118, 40), theme.face, &|band| {
                 band.title(labels.focus.name(), Point::new(6, 3), theme.ink);
-                if organ {
+                if organ || guitar {
                     band.rect(Point::new(4, 19), Size::new(110, 17), theme.surface);
                     band.label(
-                        if patch == 0 {
+                        if guitar {
+                            use wavegraph_core::Preset;
+                            wavegraph_guitar::PRESETS[usize::from(patch)].name()
+                        } else if patch == 0 {
                             "PROG  HOUSE"
                         } else {
                             "PROG  ANALOG"
@@ -117,7 +124,7 @@ impl Panel {
                     Alignment::Left,
                     theme.muted,
                 );
-                for i in 0..if labels.focus == Part::Mono { 1 } else { 4 } {
+                for i in 0..if mono { 1 } else { 4 } {
                     let x = 181 + 10 * i32::from(i);
                     band.rect(
                         Point::new(x, 25),

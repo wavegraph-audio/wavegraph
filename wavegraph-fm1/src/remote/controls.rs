@@ -27,6 +27,7 @@ impl Part {
         match self {
             Self::Bass => BASS,
             Self::Organ => wavegraph_organ::DESCRIPTORS,
+            Self::Guitar => wavegraph_guitar::DESCRIPTORS,
             Self::Tr808 => wavegraph_808::DESCRIPTORS,
             Self::Tr909 => wavegraph_909::DESCRIPTORS,
             _ => &[],
@@ -71,6 +72,7 @@ impl Track {
                     self.bass.edit(message, &mut self.voice);
                 }
             }
+            Part::Guitar => self.set_guitar(id, value),
             Part::Organ => {
                 if let Some(message) = wavegraph_organ::Message::from_native(id, value) {
                     self.organ.edit(&mut self.voice.waveform, message);
@@ -120,6 +122,7 @@ impl Track {
                     .native_value()
             }
             Part::Organ => self.organ.value(self.voice.waveform, id),
+            Part::Guitar => self.guitar().0.native_value(id),
             Part::Tr808 => Some(f32::from(self.drums808.knobs()[knob808(id)?])),
             Part::Tr909 => {
                 use wavegraph_909::Parameter;
@@ -191,7 +194,13 @@ mod tests {
 
     #[test]
     fn every_advertised_native_domain_and_mapping_round_trips() {
-        for part in [Part::Bass, Part::Organ, Part::Tr808, Part::Tr909] {
+        for part in [
+            Part::Bass,
+            Part::Organ,
+            Part::Tr808,
+            Part::Tr909,
+            Part::Guitar,
+        ] {
             let mut track = Track::new(Assignment::new(part));
             for d in part.descriptors() {
                 assert!(track.value(d.id).is_some());

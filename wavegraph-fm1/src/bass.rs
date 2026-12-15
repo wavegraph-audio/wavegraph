@@ -401,10 +401,9 @@ impl Controls {
         let next = voice.sounding();
         if before != next || voice.gate.phrase != old_voice.gate.phrase {
             let message = match (before, next) {
-                (_, Some(note)) => Message::note_on(
-                    note,
-                    self.slide || (before.is_some() && voice.gate.phrase == old_voice.gate.phrase),
-                ),
+                (_, Some(note)) => {
+                    Message::note_on(note, self.slide || voice.gate.legato_from(old_voice.gate))
+                }
                 (Some(old), None) => Message::NoteOff(old.number),
                 (None, None) => return batch,
             };
