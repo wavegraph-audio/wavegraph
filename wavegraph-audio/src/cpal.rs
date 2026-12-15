@@ -137,6 +137,7 @@ struct Known {
 pub struct Host {
     backend: ::cpal::Host,
     known: RefCell<HashMap<DeviceId, Known>>,
+    default_output_only: bool,
 }
 
 impl fmt::Debug for Host {
@@ -160,6 +161,21 @@ impl Host {
         Ok(Self {
             backend: ::cpal::host_from_id(id).map_err(io::Error::other)?,
             known: RefCell::default(),
+            default_output_only: false,
+        })
+    }
+
+    /// Limit [`DeviceHost::devices`] to the system playback default.
+    ///
+    /// A player with no device selector can skip enumeration and capture
+    /// probes. On ALSA, even querying a format opens the corresponding PCM.
+    ///
+    /// # Errors
+    /// Returns backend initialization errors.
+    pub fn for_default_output() -> io::Result<Self> {
+        Ok(Self {
+            default_output_only: true,
+            ..Self::new()?
         })
     }
 
@@ -179,10 +195,23 @@ impl DeviceHost for Host {
 
     fn devices(&self) -> io::Result<Devices> {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
-        let defaults = [
-            self.backend.default_input_device(),
-            self.backend.default_output_device(),
-        ];
+        let (devices, defaults, directions): (_, _, &[Direction]) = if self.default_output_only {
+            (
+                None,
+                [None, self.backend.default_output_device()],
+                &[Direction::Output],
+            )
+        } else {
+            let defaults = [
+                self.backend.default_input_device(),
+                self.backend.default_output_device(),
+            ];
+            (
+                Some(self.backend.devices().map_err(io::Error::other)?),
+                defaults,
+                &[Direction::Input, Direction::Output],
+            )
+        };
         let default_ids = defaults
             .each_ref()
             .map(|d| d.as_ref().and_then(|d| d.id().ok()));
@@ -191,7 +220,7 @@ impl DeviceHost for Host {
         let mut previous = self.known.borrow_mut();
         let mut current = HashMap::new();
         // ALSA's synthetic "default" PCM need not appear in the list of hints.
-        let devices = self.backend.devices().map_err(io::Error::other)?;
+        let devices = devices.into_iter().flatten();
         for device in devices.chain(defaults.into_iter().flatten()) {
             let Ok(native) = device.id() else { continue };
             if current.contains_key(&native) {
@@ -208,7 +237,7 @@ impl DeviceHost for Host {
                     configs: [None; 2],
                 },
             };
-            for direction in [Direction::Input, Direction::Output] {
+            for &direction in directions {
                 let i = index(direction);
                 if matches!(
                     (description.direction(), direction),
@@ -573,6 +602,22 @@ mod tests {
             (2, 3)
         );
         assert!(devices.resolve(pinned, Direction::Input).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a virtual default recording and playback device"]
+    fn default_player_sees_only_the_playback_side_of_a_duplex_device() -> io::Result<()> {
+        let host = Host::for_default_output()?;
+        let devices = host.devices()?;
+        assert_eq!(devices.endpoints().len(), 1);
+        assert!(devices.default_input.is_none());
+        assert!(devices.resolve(Route::Default, Direction::Input).is_none());
+        let output = devices
+            .resolve(Route::Default, Direction::Output)
+            .expect("virtual playback device");
+        assert_eq!(output.id, devices.endpoints()[0].id);
+        assert_eq!(host.devices()?, devices);
+        Ok(())
     }
 
     #[test]
