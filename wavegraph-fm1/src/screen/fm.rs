@@ -42,6 +42,8 @@ impl Panel {
         let fm = labels.fm;
         let header = (fm.program, labels.channel, labels.mode, labels.voice_tap);
         if entering || self.header != Some(header) {
+            let program = panel_format!(11; "PROGRAM {:02}", u16::from(fm.program) + 1)
+                .expect("one-based program number");
             for y in (0..40).step_by(BAND) {
                 let mut band = Band::new(pixels, 0, y, HEADER_WIDTH, BAND as u16, FACE);
                 band.title("WAVEGRAPH FM", Point::new(6, 2), PRINT);
@@ -56,12 +58,7 @@ impl Panel {
                 }
                 band.rect(Point::new(93, 4), Size::new(87, 31), GREEN);
                 band.rect(Point::new(94, 5), Size::new(85, 29), LCD);
-                band.label(
-                    ["PROGRAM 01", "PROGRAM 02", "PROGRAM 03"][usize::from(fm.program)],
-                    Point::new(99, 7),
-                    Left,
-                    INK,
-                );
+                band.label(&program, Point::new(99, 7), Left, INK);
                 band.title(
                     Patch::PRESETS[usize::from(fm.program)].0,
                     Point::new(99, 18),

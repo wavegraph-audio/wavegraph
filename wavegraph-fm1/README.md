@@ -145,7 +145,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Black keys in the pattern bank | 1 starts a new bar, 2 duplicates the visible bar, and 3 returns to the original. With playback stopped, 3 undoes the latest unsaved variation. |
 | SELECT in the pattern bank | Turn right through Tempo (KNOB 3, 30–300 BPM), JAM and TAKE. Turn left to go back. |
 | PRESETS encoder | Each detent focuses a channel immediately. Look for the large number in the upper left or the mint rule in the GLO mixer overview. New notes go to that channel. Held keys keep theirs. |
-| Piano keys in ordinary play | At the default octave, the TB-303 plays F2 to G4 and the other chromatic instruments play F3 to G5. The first six white keys trigger drums on either kit. Each pressed key lights up. |
+| Piano keys in ordinary play | At the default octave, FM Marimba plays F5 to G7, the TB-303 plays F2 to G4, and the other chromatic sounds play F3 to G5. The first six white keys trigger drums on either kit. Each pressed key lights up. |
 | OCT− / OCT+ | Lower or raise the piano roll by one octave, up to three either way. The setting follows you across presets and pages. Held keys keep their pitch. The button for the active direction blinks slowly at one octave, blinks faster at two and stays lit at three. |
 | ALGORITHM encoder | Change the monosynth or polysynth waveform, load a 303 sound preset with channel inserts and Beat FX settings, load the next FM, Guitar, Hoover, or Wavetable program, or choose a sampler clip. While a 303 dial or waveform switch is selected, ALGORITHM adjusts that control. |
 | SELECT encoder on the scope | Transpose the monosynth, polysynth, FM, Guitar, Hoover, Super Saw, Wavetable, or sampler by ±12 semitones, or cycle through the eight 303 knobs, Muffler, and the waveform switch. |
@@ -190,10 +190,18 @@ For a stereo audition from the factory rack, assign HOOVER to channel 3 or 4. Th
 ![Fast Hoover playing a chord on the FM-1 rack panel](assets/hoover.png)
 
 To play FM, choose a channel with PRESETS on the instrument screen. Hold EDIT,
-turn PRESETS to **FM SYNTH**, then tap EDIT. ALGORITHM recalls **Tine EP**, **Glass Bell** or
-**Wire Bass**, including its knob values and three envelopes. The
-scope's two numbered boxes show operator 2 feeding operator 1. In SEQ the FM
-starts with sixteen voiced chord clips and has its own edits and slot selection.
+turn PRESETS to **FM SYNTH**, then tap EDIT. FM starts on **04 Marimba**.
+The panel keys play two octaves higher for a bright mallet sound. Press OCT−
+twice from the default octave to play the lower register. REC and the step
+editor store the pitch you play. Incoming MIDI and existing clips keep their
+original pitches.
+
+On the scope, turn ALGORITHM one click clockwise for **01 Tine EP**, then
+continue through **02 Glass Bell**, **03 Wire Bass**, and **04 Marimba**.
+Each program recalls the knob values and three envelopes. Use INDEX for
+mallet brightness and DECAY for how long the strike lasts. The scope's two
+numbered boxes show operator 2 feeding operator 1. In SEQ the FM starts with
+sixteen voiced chord clips and has its own edits and slot selection.
 
 Press **ENV**, then turn SELECT or press SEL to cycle through **OP1 CARRIER**
 (volume), **OP2 MOD** (brightness), and **PITCH**. Knobs 1–4 set attack, decay,

@@ -760,7 +760,7 @@ fn lit_pad_identity_survives_octave_transpose_and_seq_rec() {
     for pitch in crate::assets::PAD_NOTES.into_iter().chain([60]) {
         let key = note(pitch, 93);
         let played = piano
-            .keyboard_note(channel, assignment, key, track.amen_slices(), false)
+            .keyboard_note(channel, assignment, key, KeyMap::for_track(&track), false)
             .expect("lit key");
         assert_eq!(played, key);
         assert_eq!(track.key_transpose(), 0);
@@ -772,7 +772,13 @@ fn lit_pad_identity_survives_octave_transpose_and_seq_rec() {
         edits.restore(at);
     }
     assert_eq!(
-        piano.keyboard_note(channel, assignment, note(54, 127), true, false),
+        piano.keyboard_note(
+            channel,
+            assignment,
+            note(54, 127),
+            KeyMap::for_track(&track),
+            false
+        ),
         None
     );
     track.select_slice(55);

@@ -352,8 +352,8 @@ mod app {
             Part, Programs, RoutedEvents, Track,
         },
         keys::{
-            BLACK_KEYS, DrumTap, Keys, MidiAction, MidiEvent, PanelPads, Piano, Press, STEP_KEYS,
-            decode_input,
+            BLACK_KEYS, DrumTap, KeyMap, Keys, MidiAction, MidiEvent, PanelPads, Piano, Press,
+            STEP_KEYS, decode_input,
         },
         midi_out::OutputQueue,
         mixer::{Mixer, Sends},
@@ -483,7 +483,7 @@ mod app {
     struct Shared {
         settings: Performance,
         bumper: Bumper,
-        leds: (Leds, [bool; CHANNELS], [bool; CHANNELS]),
+        leds: (Leds, [KeyMap; CHANNELS], [bool; CHANNELS]),
         drum_steps: u16,
         frame: Frame,
         battery_low: bool,
@@ -696,7 +696,7 @@ mod app {
                     pending_tracks: 0,
                 },
                 bumper: Bumper::default(),
-                leds: (leds, [false; CHANNELS], [false; CHANNELS]),
+                leds: (leds, [KeyMap::Default; CHANNELS], [false; CHANNELS]),
                 drum_steps: 0,
                 frame: Frame {
                     trace: FLAT,
@@ -868,7 +868,7 @@ mod app {
                 let _ = self.draw_wake.try_send(());
             }
             // Start with the UI button lamps each sweep, then add the physical key lamps.
-            let (base, slice_keys, house_patterns) = self.shared().leds.lock(|leds| *leds);
+            let (base, key_maps, house_patterns) = self.shared().leds.lock(|leds| *leds);
             self.leds = base;
             let song = self.shared().motion.lock(|m| m.song);
             self.seq.follow_song(song, &self.nav.rack);
@@ -1154,7 +1154,8 @@ mod app {
                 self.seq.pressed_key_dark = false;
                 let jam = self.seq.page == Some(SeqPage::Jam);
                 let save = scan.is_down(Button::Save);
-                let slices = assignment.part == Part::Sampler && slice_keys[channel.index()];
+                let map = key_maps[channel.index()];
+                let slices = assignment.part == Part::Sampler && map == KeyMap::Slices;
                 if slices {
                     for note in crate::assets::PAD_NOTES.into_iter().chain([60]) {
                         let key = PianoKey::from_midi_note(note).expect("physical sampler pad");
@@ -1190,7 +1191,7 @@ mod app {
                             channel,
                             assignment,
                             physical,
-                            slices,
+                            map,
                             house_patterns[channel.index()],
                             &scan,
                         );
@@ -1787,14 +1788,14 @@ mod app {
             channel: Channel,
             assignment: crate::panel::Assignment,
             physical: Note,
-            slices: bool,
+            map: KeyMap,
             house_m7: bool,
             scan: &Scan,
         ) {
             let erase = self.seq.page == Some(SeqPage::Step) && scan.is_down(Button::Sel);
             let note = self
                 .piano
-                .keyboard_note(channel, assignment, physical, slices, erase);
+                .keyboard_note(channel, assignment, physical, map, erase);
             if self.seq.save != SaveStatus::Saving
                 && matches!(self.seq.page, Some(SeqPage::Record | SeqPage::Step))
                 && let Some(note) = note
@@ -2023,11 +2024,11 @@ mod app {
                 }
             });
             let sel_lamp = settings.sel_lamp();
-            let slices = settings.tracks.each_ref().map(Track::amen_slices);
+            let maps = settings.tracks.each_ref().map(KeyMap::for_track);
             let house = settings.tracks.each_ref().map(Track::uses_house_patterns);
             self.shared().leds.lock(|(leds, keys, patterns)| {
                 *patterns = house;
-                *keys = slices;
+                *keys = maps;
                 if old_lamp != sel_lamp {
                     leds.set(Button::Sel, sel_lamp);
                 }

@@ -134,6 +134,42 @@ fn harder_tine_strikes_have_more_harmonics_and_lose_them_over_time() {
 }
 
 #[test]
+fn marimba_strike_fades_to_a_sine_then_silence_even_with_the_key_held() {
+    let tuning = Tuning::new(48_000, 1).expect("clock");
+    let strike = |patch| {
+        let mut out = vec![0.0_f32; 16_000];
+        render(
+            &mut Fm::new(&tuning),
+            &mut out,
+            &[at(0, Message::Patch(patch)), at(0, on(88, 110))],
+        );
+        out
+    };
+    let marimba = strike(Patch::MARIMBA);
+    let sine = strike(Patch {
+        index: 0,
+        pitch_cents: 0,
+        ..Patch::MARIMBA
+    });
+
+    // At 48 frames per ms, compare the 125 ms strike with the same key
+    // at zero index. Phase modulation leaves the carrier phase intact,
+    // so both renders must agree exactly for the rest of the note.
+    let end = 125 * 48;
+    assert!(
+        marimba[..end]
+            .iter()
+            .zip(&sine)
+            .any(|(a, b)| (a - b).abs() > 0.02)
+    );
+    assert!(marimba[end..] == sine[end..]);
+    assert!(marimba[end..].iter().any(|s| s.abs() > 0.05));
+
+    // The 4 ms attack and 320 ms decay run to completion without key-up.
+    assert!(marimba[324 * 48..].iter().all(|&s| s == 0.0));
+}
+
+#[test]
 fn chord_mode_renders_the_three_pitches_and_fifth_key_steals_the_oldest() {
     let tuning = Tuning::new(44_100, 1).expect("clock");
     let mut chord = [0.0_f32; 256];

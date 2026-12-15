@@ -104,11 +104,37 @@ impl Patch {
         pitch_cents: 200,
     };
 
-    /// Original factory sounds in program order.
-    pub const PRESETS: [(&'static str, Self); 3] = [
+    /// A short mallet strike followed by a rounded, pitched decay.
+    ///
+    /// For a key at f Hz, the first sidebands are f + 2f = 3f and
+    /// f - 2f = -f. The latter folds back onto the fundamental. Play
+    /// another key two octaves up for a second pair at 4f and 12f.
+    /// See Chowning (1973), "The Synthesis of Complex Audio Spectra by
+    /// Means of Frequency Modulation", Fig. 4.
+    pub const MARIMBA: Self = Self {
+        ratio: Ratio::Two,
+        // At full velocity, 14 * 5 / 127 gives about 0.55 radians.
+        // A shallow index keeps higher sidebands quiet even on accents.
+        index: 14,
+        feedback: 0,
+        // Around 0.78 s in the opening of "Change" by Tears for Fears,
+        // the 3.9 kHz partial falls roughly 20 dB in 60 ms while the
+        // 1.3 kHz tone rings on. At low index the first sideband is
+        // nearly proportional to the index. From 20 to 80 ms, the
+        // quadratic modulator envelope falls by (45/105)^2, about
+        // 15 dB, and the slower carrier loses another 4 dB.
+        carrier: Shape::new(4_000, 320_000, 0, 200_000),
+        modulator: Shape::new(0, 125_000, 0, 64_000),
+        pitch: Shape::new(0, 32_000, 0, 20_000),
+        pitch_cents: 0,
+    };
+
+    /// Factory sounds in program order.
+    pub const PRESETS: [(&'static str, Self); 4] = [
         ("TINE EP", Self::TINE),
         ("GLASS BELL", Self::BELL),
         ("WIRE BASS", Self::BASS),
+        ("MARIMBA", Self::MARIMBA),
     ];
 }
 

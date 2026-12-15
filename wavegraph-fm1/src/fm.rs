@@ -18,10 +18,19 @@ pub(super) struct Controls {
 }
 
 impl Controls {
-    pub(super) const INITIAL: Self = Self {
-        program: 0,
-        patch: Patch::TINE,
-    };
+    const MARIMBA: u8 = 3;
+    pub(super) const INITIAL: Self = Self::from_program(Self::MARIMBA);
+
+    pub(super) fn is_marimba(&self) -> bool {
+        self.program == Self::MARIMBA
+    }
+
+    const fn from_program(program: u8) -> Self {
+        Self {
+            program,
+            patch: Patch::PRESETS[program as usize].1,
+        }
+    }
 
     pub(super) fn select(&mut self, detents: i8) {
         if detents == 0 {
@@ -29,8 +38,7 @@ impl Controls {
         }
         let next = crate::panel::turn_index(self.program, detents, Patch::PRESETS.len());
         if self.program != next {
-            self.program = next;
-            self.patch = Patch::PRESETS[usize::from(next)].1;
+            *self = Self::from_program(next);
         }
     }
 
