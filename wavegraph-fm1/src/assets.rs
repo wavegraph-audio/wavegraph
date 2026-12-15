@@ -6,10 +6,14 @@ use wavegraph_wavetable::{Bank, FACTORY_BANKS as BANKS};
 
 pub(crate) use fm1_assets::flash_asset;
 
-pub(super) const HOUSE_M7: u8 = 1;
-pub(super) const CLIPBOARD_SLOT: u8 = 8;
-pub(super) const SAMPLE_NAMES: [[u8; 9]; 9] = [
+pub(super) const HOUSE_M7: u8 = 4;
+// PitchedSampler reserves the last entry for replace_recording().
+pub(super) const CLIPBOARD_SLOT: u8 = 11;
+pub(super) const SAMPLE_NAMES: [[u8; 9]; CLIPBOARD_SLOT as usize + 1] = [
     *b"AMEN BRK ",
+    *b"SPEED GAR",
+    *b"TWO STEP ",
+    *b"LOOSE BRK",
     *b"MIN7 STAB",
     *b"RAVE RISE",
     *b"AIRHORN  ",
@@ -85,9 +89,9 @@ const BOUNDS: [(u32, u32); 8] = [
     (18_000, 20_978),
     (20_978, 23_980),
     (29_985, 35_981),
-    (125_967, 131_955),
-    (137_985, 143_961),
-    (173_963, 192_000),
+    (53_915, 59_916),
+    (71_915, 77_978),
+    (83_904, 96_000),
 ];
 #[cfg(not(all(
     feature = "packed-samples",
@@ -100,9 +104,9 @@ const BOUNDS: [(u32, u32); 8] = [
     (9_218, 10_748),
     (10_748, 12_291),
     (15_370, 18_438),
-    (64_558, 67_624),
-    (70_720, 73_781),
-    (89_168, 98_400),
+    (27_632, 30_704),
+    (36_866, 39_971),
+    (43_001, 49_200),
 ];
 pub(super) const AMEN_PADS: [wavegraph_sampler::Slice; 8] = {
     let mut pads = [wavegraph_sampler::Slice {
@@ -122,18 +126,32 @@ pub(super) const AMEN_PADS: [wavegraph_sampler::Slice; 8] = {
     pads
 };
 
+/// At C4, a four-beat bar lasts 240 / bpm seconds. All factory clocks
+/// give an integral frame count so the loop skips the final IMA padding.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Evaluated at compile time for at most two bars at 24,400 Hz and a nonzero tempo."
+)]
+const fn drum_loop(bytes: &'static [u8], hz: u32, bars: u32) -> wavegraph_sampler::Clip<'static> {
+    const BPM: u16 = 122;
+    let scaled = hz * 240 * bars;
+    assert!(scaled.is_multiple_of(BPM as u32));
+    wavegraph_sampler::Clip::from_ima_adpcm(bytes, scaled / BPM as u32, hz, 60)
+        .expect("valid factory break")
+        .with_native_tempo(BPM)
+}
+
 // Keep the small clip directory in app.bin. Each recording streams from assets.bin.
 pub(super) static RAVE_BANK: [wavegraph_sampler::Clip<'static>; SAMPLE_NAMES.len()] = [
     {
-        // The two encodings contain the same sixteen beats. Only one enters the image.
+        // Both encodings stop before the displaced backbeat in bar three.
         #[cfg(all(
             feature = "packed-samples",
             feature = "packed-cymbals",
             not(feature = "lofi-samples")
         ))]
-        let (bytes, frames, hz) = (
+        let (bytes, hz) = (
             flash_asset!(u8, include_bytes!("../samples/rave/amen.ima")).as_slice(),
-            192_000,
             24_400,
         );
         #[cfg(not(all(
@@ -141,16 +159,27 @@ pub(super) static RAVE_BANK: [wavegraph_sampler::Clip<'static>; SAMPLE_NAMES.len
             feature = "packed-cymbals",
             not(feature = "lofi-samples")
         )))]
-        let (bytes, frames, hz) = (
+        let (bytes, hz) = (
             flash_asset!(u8, include_bytes!("../samples/rave/amen-compact.ima")).as_slice(),
-            98_400,
             12_505,
         );
-        wavegraph_sampler::Clip::from_ima_adpcm(bytes, frames, hz, 60)
-            .expect("validated four-bar Amen break")
-            .with_native_tempo(122)
-            .with_slices(&AMEN_PADS)
+        drum_loop(bytes, hz, 2).with_slices(&AMEN_PADS)
     },
+    drum_loop(
+        flash_asset!(u8, include_bytes!("../samples/rave/speed.ima")),
+        10_980,
+        1,
+    ),
+    drum_loop(
+        flash_asset!(u8, include_bytes!("../samples/rave/two-step.ima")),
+        10_980,
+        1,
+    ),
+    drum_loop(
+        flash_asset!(u8, include_bytes!("../samples/rave/loose.ima")),
+        10_980,
+        1,
+    ),
     rave_hit!("house-m7", 62, 16_000, 8_000, 4_000),
     wavegraph_sampler::Clip::from_ima_adpcm(
         flash_asset!(u8, include_bytes!("../samples/rave/rise.ima")),

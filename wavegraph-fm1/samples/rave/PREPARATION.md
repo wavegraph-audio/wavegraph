@@ -1,6 +1,6 @@
 WaveGraph FM-1 factory rave samples
 
-All eight audio assets are available under CC0 1.0 Universal.
+All eleven audio assets are available under CC0 1.0 Universal.
 https://creativecommons.org/publicdomain/zero/1.0/
 
 horn.s16le   "DJ Airhorn" by neopolitansixth (Helm synthesizer)
@@ -26,11 +26,58 @@ amen.ima and amen-compact.ima
 https://freesound.org/people/JapanYoshiTheGamer/sounds/576561/
 The author programmed the remake from scratch in FL Studio. Rhythm after
 Gregory C. Coleman on The Winstons' "Amen, Brother". The firmware plays
-the opening four bars from the Ogg preview. At C4 their speed follows
-the transport (122 BPM by default). The default bank uses 98,400 frames
-at 12,505 Hz. The original-rate packed bank uses 192,000 at 24,400 Hz.
-Both use a single peak gain across all four bars and short boundary
-fades. The break and rise use 64-byte mono IMA ADPCM blocks.
+the opening two bars from the Ogg preview. The next two move the backbeat
+and drop a downbeat. At C4 the opening pair repeats twice over pattern 01.
+The default bank uses 49,200 frames at 12,505 Hz. The original-rate packed
+bank uses 96,000 at 24,400 Hz. Each 64-byte mono IMA ADPCM block starts
+with its own predictor and holds 121 frames. Keep the first 407 compact
+blocks or 794 original-rate blocks, ignoring the unused frames at the end.
+This preserves the original attack, levels, and groove without re-encoding.
+
+To repeat the cut from the four-bar masters in WaveGraph 0e84958da, run
+these commands from the repository root.
+
+    git show 0e84958da:wavegraph-fm1/samples/rave/amen-compact.ima | head -c 26048 > amen-compact.ima
+    git show 0e84958da:wavegraph-fm1/samples/rave/amen.ima | head -c 50816 > amen.ima
+
+speed.ima, two-step.ima, and loose.ima
+
+These three CC0 edits use the following sources. Download the Freesound
+high-quality Ogg previews to one directory using the names in the URLs.
+The SHA-256 values below identify the inputs to the offline renderer.
+
+- [djericmark, live Spaun kit](https://freesound.org/people/djericmark/sounds/724939/)
+  [Ogg](https://cdn.freesound.org/previews/724/724939_8772782-hq.ogg)
+  `7ea86367ef5e2a3ab9cd7f55220b5ae4724d8a6b156f4793b82066f8cab65516`
+- [astro_denticle, Loose Pants v6.3b](https://freesound.org/people/astro_denticle/sounds/846944/)
+  [Ogg](https://cdn.freesound.org/previews/846/846944_5338633-hq.ogg)
+  `aa8e829c9baa11f0f90d221113f6114bb65422cc954bfca13f19621a569c5782`
+- [Phazite Sounds v1](https://github.com/august-byrne/phazite-sounds/tree/fc8450d7f43b1bebccc4c37e674318c20ae4bc19/pack)
+  supplies House 124 BPM and ten drum hits. The pinned pack's
+  [source list](https://github.com/august-byrne/phazite-sounds/blob/fc8450d7f43b1bebccc4c37e674318c20ae4bc19/pack/sources.json)
+  credits Phazite, Versilian Studios and contributors, and Roberto (FreePats).
+
+**SPEED GAR** layers the first bar of the live kit over the first bar of
+Phazite's House 124 BPM. The kit is labeled 133 BPM, but the two bars
+occupy 170,667 frames at 48 kHz, or about 135 BPM. Use half that length
+for the cut. The high-pass filter leaves space for the house kick.
+
+**TWO STEP** is an original arrangement of Phazite drum hits. The kick
+skips the backbeats. The second sixteenth in each pair lands 63% of the
+way through the eighth, with the clap 3 ms ahead of the main snare.
+
+**LOOSE BRK** keeps the first bar of Loose Pants, a constructed break.
+The backbeat stays on two and four. The extra drive brings up the ghost hits.
+
+Run with Rust and FFmpeg (prepared with 7.1.6) from the repository root.
+
+    rustc --edition=2024 -O wavegraph-fm1/samples/rave/breaks.rs -o /tmp/wg-breaks
+    /tmp/wg-breaks /path/to/oggs /path/to/phazite-sounds/pack /tmp/wg-output
+
+Each mono file contains 179 IMA blocks (11,456 bytes). At 122 BPM a bar
+lasts 240/122 seconds, so the 10,980 Hz clock plays exactly 21,600 frames.
+The decoder skips the final 59 padding frames. C4 follows transport tempo
+by changing playback speed. All processing is printed into the assets.
 
 
 house-m7.s16le  "House m7" by WaveGraph contributors, dedicated to CC0.

@@ -253,12 +253,12 @@ fn sliders(program: Program, edit: bool, values: &mut [String<8>; 4]) -> [(&'sta
     }
 }
 
-// 96 RMS columns measured from the four-bar factory recording, computed off-device.
+// 96 equal windows of the two-bar compact Amen, scaled to 11 pixels at peak RMS.
 const AMEN_LEVEL: [u8; 96] = [
-    11, 7, 5, 10, 7, 5, 8, 2, 2, 2, 3, 2, 2, 3, 2, 11, 9, 8, 8, 4, 2, 2, 3, 2, 11, 7, 5, 10, 7, 5,
-    8, 3, 1, 2, 3, 2, 2, 3, 2, 11, 9, 8, 8, 4, 2, 2, 3, 2, 11, 7, 5, 10, 7, 5, 8, 2, 2, 2, 3, 2, 2,
-    3, 2, 11, 7, 5, 4, 2, 1, 8, 2, 1, 2, 3, 2, 11, 7, 5, 8, 3, 1, 2, 3, 2, 2, 3, 2, 10, 7, 5, 4, 2,
-    2, 7, 3, 1,
+    11, 10, 7, 7, 6, 4, 10, 10, 7, 7, 6, 4, 9, 5, 3, 2, 2, 1, 2, 1, 1, 4, 2, 1, 2, 2, 2, 4, 2, 1,
+    11, 10, 7, 10, 7, 8, 9, 6, 4, 3, 2, 1, 2, 1, 1, 4, 2, 1, 11, 10, 7, 7, 6, 4, 10, 10, 7, 7, 6,
+    4, 9, 5, 3, 2, 1, 1, 2, 1, 1, 4, 2, 1, 2, 2, 2, 4, 2, 1, 11, 10, 7, 10, 7, 8, 9, 6, 4, 3, 2, 1,
+    2, 1, 1, 4, 2, 1,
 ];
 
 fn overview(band: &mut Band<'_>, pad: Option<u8>, playback: wavegraph_sampler::Playback) {

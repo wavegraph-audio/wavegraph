@@ -10,7 +10,7 @@ use wavegraph_sampler::{FULL_SLICES, Playback, PlaybackMode, SliceTrims, Timbre}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Pads {
     pub(super) trims: SliceTrims,
-    // None is the complete four-bar loop on C4.
+    // None is the complete two-bar break on C4.
     pub(super) selected: Option<u8>,
 }
 
@@ -49,13 +49,20 @@ impl Program {
         timbre: Timbre::DRY,
     };
 
-    // The circular crossfade is already in the recording. Keep the vowel bright
-    // and level while held, with short key-boundary ramps for rhythmic chops.
-    const VOWEL_LOOP: Self = Self {
+    // Pattern 01 holds C4 through four bars. Repeat each shorter break
+    // for the duration of that note, preserving the first kick's attack.
+    const DRY_LOOP: Self = Self {
         playback: Playback {
             mode: PlaybackMode::Loop,
             ..Playback::INITIAL
         },
+        ..Self::DRY
+    };
+
+    // The circular crossfade is already in the recording. Keep the vowel bright
+    // and level while held, with short key-boundary ramps for rhythmic chops.
+    const VOWEL_LOOP: Self = Self {
+        playback: Self::DRY_LOOP.playback,
         timbre: Timbre {
             amp: Shape::new(3_000, 0, 100, 100_000),
             ..Timbre::DRY
@@ -63,14 +70,10 @@ impl Program {
     };
 
     pub(super) const BANK: [Self; crate::assets::SAMPLE_NAMES.len()] = [
-        // A single step can launch all four bars with the recorded drum transients intact.
-        Self {
-            playback: Playback {
-                mode: PlaybackMode::OneShot,
-                ..Playback::INITIAL
-            },
-            ..Self::DRY
-        },
+        Self::DRY_LOOP,
+        Self::DRY_LOOP,
+        Self::DRY_LOOP,
+        Self::DRY_LOOP,
         // The chord's layers and delay are printed. Let the release ring after key-up.
         Self {
             playback: Playback {

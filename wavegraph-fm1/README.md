@@ -658,11 +658,13 @@ to the same live view.
 
 On the instrument screen, choose a channel with **PRESETS**. Hold **EDIT**,
 turn **PRESETS** to **SAMPLER**, then tap **EDIT** to play. A new strip starts on **AMEN BRK**.
-Turn **ALGORITHM** one click for **MIN7 STAB**, then **RAVE RISE**, **AIRHORN**,
-**LASER ZAP**, **RAVE STAB**, **OH HO**, **OOH** and the shared **CLIPBOARD**.
+The first four **ALGORITHM** positions are drum loops. Turn clockwise from
+**AMEN BRK** through **SPEED GAR**, **TWO STEP**, and **LOOSE BRK**.
+Continue to **MIN7 STAB**, **RAVE RISE**, **AIRHORN**, **LASER ZAP**,
+**RAVE STAB**, **OH HO**, **OOH**, and the shared **CLIPBOARD**.
 Each strip plays four independent,
 velocity-sensitive sampler voices from the panel, MIDI or sequencer. The
-LCD shows the original-speed **ROOT** key. The break and effects use C4
+LCD shows the original-speed **ROOT** key. The breaks and effects use C4
 (MIDI 60), MIN7 STAB uses D4 (62), and RAVE STAB uses G2 (43). An octave up
 doubles the pitch and halves the duration.
 
@@ -722,30 +724,41 @@ whole region after a tap, GATE releases on key-up, and LOOP repeats the region
 while held. Mode and trim take effect on the next strike. On the instrument
 page **SELECT** transposes live keys and **SEL** switches the scope tap.
 
-To replace the 808 with the break, assign **SAMPLER** to its strip and press
-**PLAY** with pattern **01**. It triggers C4 at full velocity every four
-bars. The break follows tempo changes in place by varying playback speed
-and pitch together. The other seven recordings keep their keyboard tuning
-when the transport changes. Amen starts as a full-length one-shot with unity
-amplitude, a bypassed filter and the original relative levels of the drum
-hits. The filter and envelopes remain available if you want to reshape it.
+### Play a drum loop
 
-All eight CC0 sounds stream from upper flash. The default bank plays the four-bar
-Amen remake at 12,505 Hz, with eight chops cut for that recording. The house
+To replace the 909 or 808, assign **SAMPLER** to its strip, choose a break
+with **ALGORITHM**, and press **PLAY** with pattern **01**. The pattern holds
+C4 for four bars at full velocity. A new selection sounds on the next strike.
+For a quick audition, hold C4 yourself. Release it to stop, or choose **SHOT**
+on the EDIT page to play the cut once with a tap.
+
+| Slot | Break | Bars per loop | What to listen for |
+| --- | --- | --- | --- |
+| 01 | AMEN BRK | 2 | Opening groove of the remake, before the late snare and dropped kick |
+| 02 | SPEED GAR | 1 | Live kit and ghost notes over a four-on-the-floor kick |
+| 03 | TWO STEP | 1 | Skipping kick, layered snare and clap, and swung sixteenths |
+| 04 | LOOSE BRK | 1 | First bar of Loose Pants with a firm backbeat on two and four |
+
+All four breaks start in **LOOP** mode with the filter bypassed. They follow
+tempo changes in place by varying playback speed and pitch together. The
+other seven recordings keep their keyboard tuning when the transport changes.
+
+All eleven CC0 sounds stream from upper flash. The default bank plays the
+Amen remake at 12,505 Hz and the one-bar breaks at 10,980 Hz. The house
 minor seventh uses 8 kHz, the rave stab 7,353 Hz and the laser zap 14,706 Hz.
 Those three hits use 10-, 8- and 12-bit quantization respectively before IMA
 ADPCM encoding. The airhorn uses lossless PCM1 at 22,059 Hz and the rising
-siren uses its original 14,700 Hz IMA recording. The two vocal loops share that
-64-byte IMA decoder and occupy 7,616 bytes together. Their nominal 22,050 Hz
+siren uses its original 14,700 Hz IMA recording. The two vocals share that
+64-byte IMA decoder and occupy 20,224 bytes together. Their nominal 22,050 Hz
 masters use slightly adjusted playback clocks for concert-pitch tuning.
-[Sample credits and vocal preparation](samples/rave/NOTICE.txt)
+[Sample credits](samples/rave/NOTICE.txt) and [preparation](samples/rave/PREPARATION.md)
 
 ### Chop the Amen into SEQ REC
 
 On **AMEN BRK**, press **EDIT** and turn knob **1** clockwise to **SLICE**.
-**C4** plays the complete four bars at transport tempo. The other lit white keys,
+**C4** plays the opening two bars once at transport tempo. The other lit white keys,
 **F3 G3 A3 B3** and **D4 E4 F4 G4**, play eight cuts in source order. G3 gives
-you the first backbeat and G4 the final fill. A new pad cuts off the previous
+you the first backbeat and G4 the last beat of bar two. A new pad cuts off the previous
 one, including the full break. Lifting a finger lets the hit finish.
 
 Strike a chop to select it. Knobs **2** and **3** trim its start and end within
@@ -1803,18 +1816,13 @@ original `.s16le` files. In each group of 32 samples it stores only the bits
 needed to reproduce every signed PCM value. The three clips take 114,181 bytes
 in flash, down from 148,124, and each voice decodes one sample at a time.
 
-The default `lofi-samples` feature saves 81,563 bytes of sampler recordings.
-The compact Amen uses 52,096 bytes. The two stabs and zap share its existing
-64-byte IMA block decoder. To hear the original-rate bank with the same 909
-and airhorn, run
-`./wavegraph-fm1/build.sh --no-default-features --features packed-cymbals,packed-samples`.
-That build plays the Amen at 24,400 Hz and streams the other three hits as
-lossless PCM1. Both Amen renders contain exactly sixteen beats at 122 BPM.
-
-For a raw sampler comparison with the 909 packed, run
-`./wavegraph-fm1/build.sh --no-default-features --features packed-cymbals`.
-With both packing features off, the hardware image still packs the zap and
-both stabs to fit alongside the raw 909. Host builds can compare all four raw clips.
+The default `lofi-samples` bank stores the two-bar Amen in 26,048 bytes
+and the three one-bar breaks in 11,456 bytes each. The two stabs and zap
+share their 64-byte IMA block decoder. Keep the default packing for the FM-1.
+For a host comparison with the 24,400 Hz Amen and lossless PCM1 hits, run
+`cargo test -p wavegraph-fm1 --no-default-features --features packed-cymbals,packed-samples`.
+Both Amen renders contain eight beats at 122 BPM. A host build with all
+default features off uses raw PCM for the horn, zap, and both stabs.
 
 Set the three-digit `FM1_PRODUCT_PREFIX` variable in the GitHub `publish`
 environment before the first Hub release. To cut a release, update the version in `wavegraph-fm1/Cargo.toml` and
