@@ -54,11 +54,19 @@ assert!(block.iter().any(|x| x.abs() > 0.001));
 ## Play and edit
 
 [`CompactGuitar`] plays four notes in less than 4 KiB of writable memory.
-It samples the same pick cycles into 28, 47, 56, and 56 slots per note,
+The build samples the same pick cycles into 28, 47, 56, and 56 slots per note,
 about a quarter of the usual delay storage. A lighter two-tap filter
 approximates the original decay at low harmonics. Shorter loops change
 the brightest partials slightly. The `compact` Cargo feature independently
 reduces the size of the read-only pick tables.
+
+Each short string advances at audio rate. On a steady note the voice
+interpolates pitch and band gains between control points. At 44.1 kHz
+these are 16 frames apart during the attack and 64 frames apart after
+20 ms. New picks, wheel moves, slides, and releases take effect at the
+event frame, even inside a span. Slides and programmed bends compute
+pitch every frame. Rendering the same events in smaller blocks preserves
+the voice's interpolation clock.
 
 Use [`GuitarVoices::set_output_gain`] to leave headroom for chords before
 integer conversion. A gain of 0.5 compensates for the approximate doubling
@@ -107,14 +115,15 @@ G. Release C to damp the string. The pitch covers about 95% of the
 interval in 60 ms. A change of direction starts at the current pitch,
 even while the first slide is still moving.
 
-The optional `compact` feature stores three starting values per harmonic
-and reconstructs one cycle at each pick. The six recipes take
-6 x 13 x 3 x 4 = 936 bytes in place of 17,904 bytes of full cycles.
-The build checks every reconstructed sample against the direct cosine sum
-to within 2^-18 of full scale. Only the pick pays this extra processing
-cost. Tuning uses single-precision exponentials. The delay lines, feedback,
-and bend still run in single precision. Use [`Bend::curve`] to draw the
-same automatic gesture the voice follows.
+With `compact`, the long strings reconstruct a cycle from three starting
+values per harmonic. The six recipes use 6 x 13 x 3 x 4 = 936 bytes of
+oscillator data. The short strings read the finished cycles directly,
+so a chord never reconstructs four full plucks on the audio thread.
+Their signed 16-bit samples take 6 x 187 x 2 = 2,244 bytes before
+alignment and filter weights. Both formats limit the initial sample
+error to 2^-18 of full scale relative to their uncompressed cycles.
+Tuning uses single-precision exponentials. Use [`Bend::curve`] to draw
+the same automatic gesture the voice follows.
 
 ## License
 

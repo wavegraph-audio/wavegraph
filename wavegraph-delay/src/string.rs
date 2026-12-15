@@ -139,7 +139,7 @@ impl<const N: usize> FixedKarplusStrong<N> {
 
     /// Return one string sample and inject `input` into the feedback loop.
     /// Feed zero to let the string ring.
-    #[inline]
+    #[inline(always)]
     pub fn tick(&mut self, input: f32) -> f32 {
         // Borrow the ring only for this tick, keeping the cursor inline
         // between calls so moving the string cannot invalidate a reference.
@@ -147,10 +147,14 @@ impl<const N: usize> FixedKarplusStrong<N> {
             samples: &mut self.samples,
             next: self.next,
         };
+
+        // The tap is always one full trip back. That is exactly the slot
+        // about to be overwritten, so no circular offset is needed.
+        let sample = line.samples[line.next];
+
         // With weight a, the filter (1-a) + a exp(-jw) is approximately
         // 1 - jaw at low angular frequency w, a delay of a ticks. The
         // convex combination cannot increase the largest sample.
-        let sample = line.read(N);
         let filtered = (1. - self.weight) * sample + self.weight * self.previous;
         self.previous = sample;
         line.write(input + self.gain * filtered);
