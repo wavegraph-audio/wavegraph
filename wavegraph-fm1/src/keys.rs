@@ -156,6 +156,28 @@ impl PanelPads {
     }
 }
 
+/// Overrides to each instrument's starting key map, published to the scanner.
+/// A key can arrive in the same scan as an instrument swap, before the
+/// new track has published its settings. Only apply a matching override.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum KeyMap {
+    Default,
+    Slices,
+    FmUnshifted,
+}
+
+impl KeyMap {
+    pub(super) fn for_track(track: &Track) -> Self {
+        if track.amen_slices() {
+            Self::Slices
+        } else if track.assignment.part == Part::Fm && !track.fm.is_marimba() {
+            Self::FmUnshifted
+        } else {
+            Self::Default
+        }
+    }
+}
+
 pub(super) struct Piano<const KEYS: usize> {
     pub(super) octave: i8,
     pub(super) held: Vec<Press, KEYS>,
@@ -190,7 +212,7 @@ impl<const KEYS: usize> Piano<KEYS> {
         }
     }
 
-    pub(super) fn mapped_note(&self, part: Part, key: Note) -> Option<Note> {
+    fn mapped_note(&self, part: Part, key: Note, map: KeyMap) -> Option<Note> {
         if part.is_kit() {
             let pad = PianoKey::WHITE[..6]
                 .iter()
@@ -201,10 +223,12 @@ impl<const KEYS: usize> Piano<KEYS> {
                 ..key
             })
         } else {
-            let octave = if part == Part::Bass {
-                self.octave.saturating_sub(1)
-            } else {
-                self.octave
+            // Place Marimba in the upper register at the key edge so REC
+            // captures the sounding note and playback needs no extra shift.
+            let octave = match part {
+                Part::Bass => self.octave.saturating_sub(1),
+                Part::Fm if map != KeyMap::FmUnshifted => self.octave.saturating_add(2),
+                _ => self.octave,
             };
             Some(transpose(key, octave.saturating_mul(12)))
         }
@@ -216,7 +240,7 @@ impl<const KEYS: usize> Piano<KEYS> {
         assignment: Assignment,
         key: Note,
     ) -> Option<Note> {
-        self.keyboard_note(channel, assignment, key, false, false)
+        self.keyboard_note(channel, assignment, key, KeyMap::Default, false)
     }
 
     pub(super) fn keyboard_note(
@@ -224,16 +248,16 @@ impl<const KEYS: usize> Piano<KEYS> {
         channel: Channel,
         assignment: Assignment,
         key: Note,
-        slices: bool,
+        map: KeyMap,
         erase: bool,
     ) -> Option<Note> {
-        let note = if slices {
+        let note = if assignment.part == Part::Sampler && map == KeyMap::Slices {
             if key.number != 60 && !crate::assets::PAD_NOTES.contains(&key.number) {
                 return None;
             }
             key
         } else {
-            self.mapped_note(assignment.part, key)?
+            self.mapped_note(assignment.part, key, map)?
         };
         if !erase {
             self.press_mapped(channel, assignment, key.number, note);

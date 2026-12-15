@@ -2993,7 +2993,7 @@ mod tests {
     mod sampler;
     use super::*;
     use crate::{
-        keys::{Keys, MidiAction, Piano, decode_midi},
+        keys::{KeyMap, Keys, MidiAction, Piano, decode_midi},
         panel::Channel,
     };
     use wavegraph_fx::{Delay, Reverb, SidechainDucker};
@@ -3422,10 +3422,14 @@ mod tests {
 
         fn press(&mut self, note: Note) {
             let before = self.piano.held.clone();
-            self.piano.event(
-                self.nav.focus,
-                self.nav.rack.assignments[self.nav.focus.index()],
-                MidiAction::On(note),
+            let channel = self.nav.focus;
+            let i = channel.index();
+            self.piano.keyboard_note(
+                channel,
+                self.nav.rack.assignments[i],
+                note,
+                KeyMap::for_track(&self.tracks[i]),
+                false,
             );
             self.keys.panel(&before, &self.piano.held, &self.tracks);
             self.snapshot();
@@ -5562,22 +5566,25 @@ mod tests {
                 );
                 Ok(())
             };
+            assert_eq!(keys.tracks[i].fm.program, 3);
+            assert_eq!(keys.tracks[i].fm.patch, FmPatch::MARIMBA);
             keys.press(note(64, 72));
             keys.press(note(71, 110));
             check(
                 keys.tracks,
                 &[
+                    FmMessage::Patch(FmPatch::MARIMBA),
                     FmMessage::NoteOn {
-                        note: 64,
+                        note: 88,
                         velocity: 72,
                     },
                     FmMessage::NoteOn {
-                        note: 71,
+                        note: 95,
                         velocity: 110,
                     },
                 ],
             )?;
-            keys.tracks[i].turn_algorithm(keys.nav.view, None, 1);
+            keys.tracks[i].turn_algorithm(keys.nav.view, None, 2);
             assert_eq!(keys.tracks[i].fm.patch, FmPatch::BELL);
             keys.tracks[i].turn_knobs([1, -3, 1, 2]);
             assert_eq!(
@@ -5618,9 +5625,85 @@ mod tests {
             keys.release(71);
             check(
                 keys.tracks,
-                &[FmMessage::NoteOff(64), FmMessage::NoteOff(71)],
-            )
+                &[FmMessage::NoteOff(88), FmMessage::NoteOff(95)],
+            )?;
+
+            // Wrap from Marimba to Tine EP. The same physical key now
+            // starts a new voice in the regular keyboard register.
+            keys.nav.press(PageButton::Home);
+            keys.tracks[i].turn_algorithm(keys.nav.view, None, -2);
+            assert_eq!(keys.tracks[i].fm.patch, FmPatch::MARIMBA);
+            keys.tracks[i].turn_algorithm(keys.nav.view, None, 1);
+            assert_eq!(keys.tracks[i].fm.program, 0);
+            assert_eq!(keys.tracks[i].fm.patch, FmPatch::TINE);
+            keys.press(note(64, 64));
+            check(
+                keys.tracks,
+                &[
+                    FmMessage::Patch(FmPatch::TINE),
+                    FmMessage::NoteOn {
+                        note: 64,
+                        velocity: 64,
+                    },
+                ],
+            )?;
+            Ok(())
         })
+    }
+
+    #[test]
+    fn marimba_plays_in_the_upper_register_on_the_assignment_scan() {
+        let channel = Channel::One;
+        let fm = Assignment::new(Part::Fm);
+        let mut piano = Piano::<1>::new();
+        // The scanner can still have the sampler's slice map when EDIT
+        // commits a swap. This black key is outside the sampler pads.
+        let played = piano.keyboard_note(channel, fm, note(54, 90), KeyMap::Slices, false);
+        assert_eq!(played, Some(note(78, 90)));
+        piano.release(54);
+        assert!(piano.held.is_empty());
+    }
+
+    #[test]
+    fn marimba_register_follows_panel_octaves_and_edits_but_leaves_midi_at_pitch() {
+        use crate::sequencer::{Sequencer, edit};
+
+        let channel = Channel::One;
+        let assignment = Assignment::new(Part::Fm);
+        let mut track = Track::factory(channel, assignment);
+        track.turn_knobs([0, 1, 0, 0]);
+        let map = KeyMap::for_track(&track);
+        let mut piano = Piano::<4>::new();
+        for (physical, sounding) in [(53, 77), (60, 84), (64, 88), (79, 103)] {
+            let played = piano.keyboard_note(channel, assignment, note(physical, 93), map, false);
+            assert_eq!(played, Some(note(sounding, 93)));
+        }
+        assert_eq!(piano.held.len(), 4);
+
+        let mut seq = Sequencer::INITIAL;
+        seq.channel = channel;
+        seq.record();
+        let at = seq.edit_address(Part::Fm, false, None).expect("FM step");
+        let edits = edit::Edits::new();
+        let played = piano
+            .keyboard_note(channel, assignment, note(60, 93), map, false)
+            .expect("C4 key");
+        assert!(edits.write(at, played, false));
+        let step = edits.step(at);
+        assert!(edit::events(&step, 0).any(|msg| msg == MidiAction::On(note(84, 93))));
+        assert!(edit::events(&step, 6).any(|msg| msg == MidiAction::Off(84)));
+
+        piano.shift_octave(-2);
+        assert_eq!(
+            piano.keyboard_note(channel, assignment, note(60, 93), map, true),
+            Some(note(60, 93))
+        );
+        assert_eq!(piano.held.len(), 4);
+
+        let mut keys = Keys::<4>::new();
+        keys.midi(channel, MidiAction::On(note(60, 93)), &mut track);
+        keys.snapshot(channel, &mut track);
+        assert_eq!(track.poly_keys[0].note, Some(note(60, 93)));
     }
 
     #[test]

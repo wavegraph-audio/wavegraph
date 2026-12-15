@@ -18,10 +18,18 @@ operators together and preserves their frequency ratio. Set its depth from
 runs its own attack and release. The four ADSR parameters use WaveGraph's
 stepped times in microseconds and a sustain percentage.
 
-The three original patches are Tine EP (2:1 electric piano), Glass Bell
-(approximately √2:1) and Wire Bass (1:1 with feedback and a short two-semitone
-pitch drop). Zero index produces a sine. The engine reduces the index in the
-upper register and silences a carrier bent beyond Nyquist.
+The factory patches are Tine EP (2:1 electric piano), Glass Bell
+(approximately √2:1), Wire Bass (1:1 with feedback and a short two-semitone
+pitch drop), and Marimba (2:1 with a short strike). Zero index produces a sine.
+The engine reduces the index in the upper register and silences a carrier bent
+beyond Nyquist. `Fm::new` starts on Tine EP. The FM-1 app selects Marimba
+when you assign FM and maps the panel keys two octaves higher for that program.
+
+For the bright, hollow sound of the opening of "Change" by Tears for Fears,
+try [`Patch::MARIMBA`] in Poly mode. Play E4 softly and E6 harder at the same
+time. If the lower key sounds at f, the upper key supplies 4f and its short
+third harmonic adds 12f. The two keys use two of the four voices. Play either
+key by itself to hear how the strike fades into a pure tone.
 
 ```rust
 use wavegraph_core::{Event, Process, ProcessContext};
