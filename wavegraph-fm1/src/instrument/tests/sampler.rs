@@ -7,7 +7,7 @@ fn first_frames(pcm: &[u8]) -> [i32; 128] {
     core::array::from_fn(|i| i32::from(i16::from_le_bytes(frames[i])) << 8)
 }
 
-fn render_vocal(player: &mut PitchedSampler<'_>, samples: &mut [i16], messages: &[Msg]) {
+fn render_clip(player: &mut PitchedSampler<'_>, samples: &mut [i16], messages: &[Msg]) {
     let events: Vec<_, 3> = messages
         .iter()
         .copied()
@@ -27,9 +27,84 @@ fn render_vocal(player: &mut PitchedSampler<'_>, samples: &mut [i16], messages: 
 }
 
 #[test]
+fn factory_breaks_fill_four_bars_at_transport_tempo_and_stop_on_release() {
+    // At 128 BPM and 48 kHz a bar spans 48,000 * 240 / 128 frames.
+    const BAR: usize = 90_000;
+    let mut track = Track::factory(Channel::Four, Assignment::new(Part::Sampler));
+    for (slot, period) in [2 * BAR, BAR, BAR, BAR].into_iter().enumerate() {
+        assert_eq!(usize::from(track.voice.waveform), slot);
+        assert!(!track.uses_house_patterns());
+        let bank = [crate::assets::RAVE_BANK[slot]];
+        let program = track.sample_program();
+        assert_eq!(bank[0].root_note(), 60);
+        assert_eq!(program.timbre, Timbre::DRY);
+        assert_eq!(program.playback.mode, PlaybackMode::Loop);
+        let mut player = PitchedSampler::new(&bank, 48_000).expect("valid clock");
+        let mut pcm = vec![0; 4 * BAR];
+        render_clip(
+            &mut player,
+            &mut pcm,
+            &[
+                Msg::Tempo(128),
+                Msg::Playback(program.playback),
+                Msg::NoteOn(note(60, 127)),
+            ],
+        );
+        for bar in pcm.as_chunks::<BAR>().0 {
+            assert!(
+                bar[..1024].iter().any(|s| s.unsigned_abs() > 4000),
+                "slot {slot}"
+            );
+        }
+        // The f32 tempo ratio can move interpolation by a fraction of
+        // one source frame. Limit mean error to 32 PCM counts (-60 dBFS).
+        for repeat in pcm.chunks_exact(period).skip(1) {
+            let error: usize = repeat
+                .iter()
+                .zip(&pcm)
+                .map(|(a, b)| usize::from(a.abs_diff(*b)))
+                .sum();
+            assert!(
+                error < period.saturating_mul(32),
+                "drift or padding in slot {slot}: {error}"
+            );
+        }
+        let mut tail = [0; 128];
+        render_clip(&mut player, &mut tail, &[Msg::NoteOff(60)]);
+        assert_eq!(tail[64..], [0; 64]);
+        track.turn_algorithm(View::Scope, None, 1);
+    }
+    assert_eq!(track.voice.sample_name(), b"MIN7 STAB");
+    assert!(track.uses_house_patterns());
+}
+
+#[test]
+fn every_amen_pad_sounds_inside_the_shortened_break() {
+    let bank = [crate::assets::RAVE_BANK[0]];
+    let mut player = PitchedSampler::new(&bank, 24_400).expect("valid clock");
+    let playback = Playback {
+        mode: PlaybackMode::Slice,
+        ..Playback::INITIAL
+    };
+    for pad in crate::assets::AMEN_PADS {
+        let mut pcm = [0; 2048];
+        render_clip(
+            &mut player,
+            &mut pcm,
+            &[
+                Msg::Stop,
+                Msg::Playback(playback),
+                Msg::NoteOn(note(pad.note, 127)),
+            ],
+        );
+        assert!(pcm.iter().any(|s| s.unsigned_abs() > 1000), "pad {pad:?}");
+    }
+}
+
+#[test]
 fn factory_oh_ho_finishes_both_syllables_after_a_short_strike_and_does_not_wrap() {
-    let bank = [crate::assets::RAVE_BANK[6]];
-    let program = crate::sampler::Program::BANK[6];
+    let bank = [crate::assets::RAVE_BANK[9]];
+    let program = crate::sampler::Program::BANK[9];
     let strike = [
         Msg::Playback(program.playback),
         Msg::Timbre(program.timbre),
@@ -39,9 +114,9 @@ fn factory_oh_ho_finishes_both_syllables_after_a_short_strike_and_does_not_wrap(
     let mut tapped = PitchedSampler::new(&bank, 21_393).expect("factory vocal clock");
     let mut full = vec![0; 27_011 + 128];
     let mut released = full.clone();
-    render_vocal(&mut held, &mut full, &strike);
-    render_vocal(&mut tapped, &mut released[..128], &strike);
-    render_vocal(&mut tapped, &mut released[128..], &[Msg::NoteOff(70)]);
+    render_clip(&mut held, &mut full, &strike);
+    render_clip(&mut tapped, &mut released[..128], &strike);
+    render_clip(&mut tapped, &mut released[128..], &[Msg::NoteOff(70)]);
     assert_eq!(released, full, "key-up must preserve the complete phrase");
     assert!(
         full[20_000..26_000]
@@ -51,18 +126,18 @@ fn factory_oh_ho_finishes_both_syllables_after_a_short_strike_and_does_not_wrap(
     assert!(full[27_011..].iter().all(|&s| s == 0));
 
     let mut retriggered = [0; 128];
-    render_vocal(&mut tapped, &mut retriggered, &[Msg::NoteOn(note(70, 127))]);
+    render_clip(&mut tapped, &mut retriggered, &[Msg::NoteOn(note(70, 127))]);
     assert_eq!(retriggered, full[..128]);
 }
 
 #[test]
 fn factory_ooh_repeats_the_complete_grain_and_fades_after_key_up() {
     let (hz, frames, root) = (21_859, 11_096, 73);
-    let bank = [crate::assets::RAVE_BANK[7]];
-    let program = crate::sampler::Program::BANK[7];
+    let bank = [crate::assets::RAVE_BANK[10]];
+    let program = crate::sampler::Program::BANK[10];
     let mut player = PitchedSampler::new(&bank, hz).expect("factory vocal clock");
     let mut held = vec![0; 3 * frames];
-    render_vocal(
+    render_clip(
         &mut player,
         &mut held,
         &[
@@ -78,7 +153,7 @@ fn factory_ooh_repeats_the_complete_grain_and_fades_after_key_up() {
         assert!(block.iter().any(|&sample| sample.unsigned_abs() > 1000));
     }
     let mut tail = vec![0; usize::try_from(hz / 4).expect("short release")];
-    render_vocal(&mut player, &mut tail, &[Msg::NoteOff(root)]);
+    render_clip(&mut player, &mut tail, &[Msg::NoteOff(root)]);
     assert!(tail[..128].iter().any(|&sample| sample != 0));
     assert!(tail[tail.len() / 2..].iter().all(|&sample| sample == 0));
 }
@@ -313,7 +388,7 @@ fn panel_and_midi_play_the_same_clip_an_octave_apart_on_independent_strips() -> 
             assert_eq!(keys.nav.part(), Part::Sampler);
             keys.tracks[channel.index()] =
                 Track::factory(channel, keys.nav.rack.assignments[channel.index()]);
-            keys.tracks[channel.index()].turn_algorithm(View::Scope, None, 3);
+            keys.tracks[channel.index()].turn_algorithm(View::Scope, None, 6);
         }
         keys.nav.focus = Channel::One;
         keys.nav.view = View::Scope;
@@ -396,6 +471,9 @@ fn panel_and_midi_play_the_same_clip_an_octave_apart_on_independent_strips() -> 
             (1, b"OOH      "),
             (1, b"CLIPBOARD"),
             (1, b"AMEN BRK "),
+            (1, b"SPEED GAR"),
+            (1, b"TWO STEP "),
+            (1, b"LOOSE BRK"),
             (1, b"MIN7 STAB"),
             (1, b"RAVE RISE"),
             (1, b"AIRHORN  "),
@@ -413,7 +491,7 @@ fn a_one_shot_retriggers_on_a_new_strike_but_not_when_an_older_key_is_uncovered(
     let mut keys = Keyboard::<4>::new();
     keys.nav.rack.assignments[0] = Assignment::new(Part::Sampler);
     keys.tracks[0] = Track::new(keys.nav.rack.assignments[0]);
-    keys.tracks[0].edit_panel(View::SampleEdit, 0, [-1, 0, 0, 0], false);
+    keys.tracks[0].edit_panel(View::SampleEdit, 0, [-2, 0, 0, 0], false);
     keys.press(note(60, 80));
     keys.press(note(64, 90));
     let struck = keys.tracks[0];
@@ -441,6 +519,7 @@ fn releasing_the_fifth_key_does_not_relaunch_a_stolen_amen() {
     let mut keys = Keyboard::<5>::new();
     keys.nav.rack.assignments[0] = Assignment::new(Part::Sampler);
     keys.tracks[0] = Track::new(keys.nav.rack.assignments[0]);
+    keys.tracks[0].edit_panel(View::SampleEdit, 0, [-2, 0, 0, 0], false);
     for pitch in 60..65 {
         keys.press(note(pitch, 100));
     }
@@ -460,7 +539,6 @@ fn changing_to_one_shot_while_holding_a_loop_still_releases_the_loop() {
     let mut keys = Keyboard::<4>::new();
     keys.nav.rack.assignments[0] = Assignment::new(Part::Sampler);
     keys.tracks[0] = Track::new(keys.nav.rack.assignments[0]);
-    keys.tracks[0].edit_panel(View::SampleEdit, 0, [2, 0, 0, 0], false);
     keys.press(note(60, 80));
     keys.press(note(64, 90));
     keys.tracks[0].edit_panel(View::SampleEdit, 0, [-2, 0, 0, 0], false);
@@ -479,7 +557,7 @@ fn changing_to_one_shot_while_holding_a_loop_still_releases_the_loop() {
 fn edit_sliders_set_loop_trim_and_keyboard_tracking_on_the_audio_voice() {
     let mut track = Track::new(Assignment::new(Part::Sampler));
     let before = track;
-    track.edit_panel(View::SampleEdit, 0, [2, 18, -35, 10], false);
+    track.edit_panel(View::SampleEdit, 0, [0, 18, -35, 10], false);
     let playback = Playback {
         mode: PlaybackMode::Loop,
         start: 18,
@@ -512,7 +590,7 @@ fn sampler_env_selects_independent_contours_and_recalls_each_sounds_program() {
     nav.rack.assignments[0] = Assignment::new(Part::Sampler);
     nav.focus = Channel::One;
     let mut track = Track::factory(nav.focus, nav.rack.assignments[0]);
-    track.turn_algorithm(nav.view, None, 3);
+    track.turn_algorithm(nav.view, None, 6);
     let horn = track.sample_program();
     track.edit_panel(View::Scope, 0, [-8, 12, 9, -7], false);
     let edited = track.sample_program().timbre;
@@ -537,18 +615,19 @@ fn sampler_env_selects_independent_contours_and_recalls_each_sounds_program() {
     assert_eq!(program.timbre.amp, amp);
     assert_ne!(program.timbre.filter, horn.timbre.filter);
     track.turn_algorithm(nav.view, None, 1);
-    assert_eq!(track.voice.waveform, 3);
+    assert_eq!(track.voice.sample_name(), b"AIRHORN  ");
 
     nav.press(PageButton::Env);
-    track.turn_algorithm(nav.view, None, -3);
+    track.turn_algorithm(nav.view, None, -6);
+    assert_eq!(track.voice.sample_name(), b"AMEN BRK ");
     assert_eq!(track.sample_program().timbre, Timbre::DRY);
-    assert_eq!(track.sample_program().playback.mode, PlaybackMode::OneShot);
+    assert_eq!(track.sample_program().playback.mode, PlaybackMode::Loop);
     nav.press(PageButton::Edit);
     assert_eq!(nav.view, View::SampleEdit);
     track.edit_panel(nav.view, 0, [0, 7, -12, 25], false);
     nav.press(PageButton::Edit);
     assert_eq!(nav.view, View::Scope);
-    track.turn_algorithm(nav.view, None, 3);
+    track.turn_algorithm(nav.view, None, 6);
     assert_eq!(track.sample_program(), program);
 }
 
@@ -625,7 +704,8 @@ fn house_m7_stacks_panel_and_midi_keys_on_the_same_strip() -> Result<(), Error> 
             let mut keys = Keyboard::<4>::new();
             keys.nav.rack.assignments[0] = Assignment::new(Part::Sampler);
             keys.tracks[0] = Track::new(keys.nav.rack.assignments[0]);
-            keys.tracks[0].turn_algorithm(View::Scope, None, 1);
+            keys.tracks[0].turn_algorithm(View::Scope, None, 4);
+            assert_eq!(keys.tracks[0].voice.sample_name(), b"MIN7 STAB");
             for (i, (key, velocity)) in keys_and_velocity.into_iter().enumerate() {
                 if mask & (1 << i) == 0 {
                     continue;

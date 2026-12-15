@@ -17,8 +17,9 @@ A value of 0 follows knob 4, and 127 adds the full Shape range. This
 controller acts on a Saturator in slot 1 of that strip and stays local to
 the FM-1. Notes, slides and synth CCs still go to USB MIDI.
 
-Sampler pattern 01 holds C4 for the full four bars. The default AMEN BRK plays in time with the transport. At C4 the full take lasts sixteen
-beats at the current tempo (122 BPM by default). The other fifteen
+Sampler pattern 01 holds C4 for the full four bars. On the FM-1, AMEN BRK
+loops twice during that note. SPEED GAR, TWO STEP, and LOOSE BRK each
+loop four times at the current tempo (122 BPM by default). The other fifteen
 sampler patterns play D-minor phrases against the factory 303s.
 
 Selecting MIN7 STAB recalls the sixteen companion clips in `house-m7/`. Pattern 01

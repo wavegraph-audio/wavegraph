@@ -1,5 +1,5 @@
 WaveGraph FM-1 factory sampler recordings
-All eight recordings are CC0 1.0 Universal.
+All eleven recordings are CC0 1.0 Universal.
 https://creativecommons.org/publicdomain/zero/1.0/
 
 DJ Airhorn — neopolitansixth
@@ -14,6 +14,13 @@ https://freesound.org/people/Stereo%20Surgeon/sounds/265675/
 Amen Break: No Copyright Remake (120BPM) — JapanYoshiTheGamer
 Programmed in FL Studio. Rhythm after Gregory C. Coleman on the Winstons' “Amen, Brother”.
 https://freesound.org/people/JapanYoshiTheGamer/sounds/576561/
+
+SPEED GAR - djericmark, 133BPM BREAKBEAT (Live Acoustic Kit) Loop 01
+https://freesound.org/people/djericmark/sounds/724939/
+SPEED GAR and TWO STEP - Phazite Sounds v1, House 124 BPM and drum hits
+https://github.com/august-byrne/phazite-sounds
+LOOSE BRK - astro_denticle, loose-pants breakbeat v6.3b
+https://freesound.org/people/astro_denticle/sounds/846944/
 
 House m7 and Rave Rise — original synthesis by WaveGraph contributors.
 

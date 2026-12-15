@@ -506,7 +506,9 @@ mod app {
     // RTICX keeps its main frame while interrupt tasks run. Initialize the graph
     // in a separate frame and hand the audio task its permanent SRAM storage.
     #[inline(never)]
-    fn initialize_graph() -> &'static mut Instrument<'static> {
+    fn initialize_graph(
+        guitars: [&'static mut crate::instrument::Lead; CHANNELS],
+    ) -> &'static mut Instrument<'static> {
         for sample in &crate::clipboard::PCM {
             sample.store(0, core::sync::atomic::Ordering::Relaxed);
         }
@@ -541,7 +543,7 @@ mod app {
         let programs = PROGRAMS.init_with(|| Programs::decode().expect("built-in programs"));
         let drums = DRUMS.init_with(|| DrumKits::new(FRAME_RATE));
         let kernels = crate::simd::Kernels::detect();
-        let mut guitars = take_guitars().into_iter();
+        let mut guitars = guitars.into_iter();
         let [one, two, three, four] = PLAYERS.each_ref().map(|cell| {
             cell.init_with(|| {
                 Node::new(
@@ -634,7 +636,10 @@ mod app {
         // Keep the DMA-sized buses out of the task initializer and its stack.
         static BUSES: ConstStaticCell<[[I24; OUTPUT_FRAMES]; BUS_COUNT]> =
             ConstStaticCell::new([[I24::SILENCE; OUTPUT_FRAMES]; BUS_COUNT]);
-        let instrument = initialize_graph();
+        // Finish constructing the strings before allocating the graph's
+        // stack frame. Nesting the two leaves almost no CPU0 boot margin
+        // with a separate sampler program for every recording on each strip.
+        let instrument = initialize_graph(take_guitars());
         // SAFETY: the reset prefix clears this linker-reserved SRAM, including
         // the StaticCell flag, before main. The unique slot moves between tasks.
         #[unsafe(link_section = ".wavegraph.job")]
@@ -665,6 +670,12 @@ mod app {
         // Keep the input snapshot and scope capture out of the TaskInits
         // aggregate retained by main on CPU0's 16 KiB user stack.
         static INPUT_SETTINGS: StaticCell<Settings> = StaticCell::new();
+        // Derive the first display and shared state from the input task's
+        // snapshot instead of building another rack on the boot stack.
+        let initial = INPUT_SETTINGS.init_with(|| Settings {
+            seq,
+            ..Settings::INITIAL
+        });
         static CAPTURE: StaticCell<Capture> = StaticCell::new();
         let (tap, blocks) = make_channel!(ScopeBlock, 2);
         let (edit_wake, edit_requests) = make_channel!((), 1);
@@ -675,14 +686,11 @@ mod app {
         controls.enable_battery();
         let mut leds = Leds::default();
         leds.set_play(PlayLedState::Red);
-        leds.set(Button::Sel, Settings::INITIAL.sel_lamp());
+        leds.set(Button::Sel, initial.sel_lamp());
         (
             Shared {
                 settings: Performance {
-                    settings: Settings {
-                        seq,
-                        ..Settings::INITIAL
-                    },
+                    settings: *initial,
                     revision: 0,
                     chords: CHORDS.take(),
                     pending_tracks: 0,
@@ -692,11 +700,7 @@ mod app {
                 drum_steps: 0,
                 frame: Frame {
                     trace: FLAT,
-                    labels: Settings {
-                        seq,
-                        ..Settings::INITIAL
-                    }
-                    .labels(false),
+                    labels: initial.labels(false),
                 },
                 battery_low: false,
                 help_visible: false,
@@ -776,10 +780,7 @@ mod app {
                     keys: KEYS.take(),
                     held: HELD.take(),
                     edit_wake,
-                    settings: INPUT_SETTINGS.init_with(|| Settings {
-                        seq,
-                        ..Settings::INITIAL
-                    }),
+                    settings: initial,
                 },
                 edit: Edit {
                     editor,
