@@ -2,7 +2,7 @@
 
 #[cfg(not(feature = "packed-cymbals"))]
 use wavegraph_909::Samples;
-use wavegraph_wavetable::{BANKS, Bank};
+use wavegraph_wavetable::{Bank, FACTORY_BANKS as BANKS};
 
 pub(crate) use fm1_assets::flash_asset;
 
@@ -235,11 +235,15 @@ pub(super) fn tr909(rate: (u32, u32), decay: u8) -> Option<wavegraph_909::Tr909<
     wavegraph_909::Tr909::with_cymbals(CLIPS.map(Sampler::from_packed), rate.0, rate.1, decay)
 }
 
-// SAFETY: the catalog contains immutable references to the upper-flash banks.
-#[cfg_attr(target_os = "none", unsafe(link_section = ".fm1_assets"))]
-pub(crate) static WAVETABLES: [Bank<'static>; 2] = [
-    Bank::from_packed12(flash_asset!(u8, BANKS[0].as_packed12())).expect("resonant frames"),
-    Bank::from_packed12(flash_asset!(u8, BANKS[1].as_packed12())).expect("vocal frames"),
+// The small default bank and directory fit in the last application sector.
+// Keeping the other banks in upper flash saves a sector before the SEQ slots.
+pub(crate) static WAVETABLES: [Bank<'static>; BANKS.len()] = [
+    BANKS[0],
+    Bank::from_packed12(flash_asset!(u8, BANKS[1].as_packed12()))
+        .expect("analog frames")
+        .with_organ_response(),
+    Bank::from_packed12(flash_asset!(u8, BANKS[2].as_packed12())).expect("resonant frames"),
+    Bank::from_packed12(flash_asset!(u8, BANKS[3].as_packed12())).expect("vocal frames"),
 ];
 
 // Carry the font copyright and license with the raster assets in standalone images.

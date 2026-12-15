@@ -462,10 +462,10 @@ output right tb303_9.out",
 
     #[tokio::test]
     async fn a_registered_instrument_supplies_its_own_remote_controls() -> io::Result<()> {
-        const ORGAN: &[&InstrumentDefinition] = &[&wavegraph_organ::INSTRUMENT];
-        let catalog = crate::InstrumentCatalog::new(ORGAN)?;
+        const WAVETABLE: &[&InstrumentDefinition] = &[&wavegraph_wavetable::INSTRUMENT];
+        let catalog = crate::InstrumentCatalog::new(WAVETABLE)?;
         let patch = catalog.compile(
-            "node keys organ instance=organ.7 release=100
+            "node keys wavetable instance=wavetable.7 time=100
 output left keys.out
 output right keys.out",
         )?;
@@ -479,21 +479,15 @@ output right keys.out",
         )?;
         run(session, |session, client| {
             let graph = client.graph(TIMEOUT)?;
-            let target = graph.target(graph.resolve("organ.7").expect("organ"))?;
+            let target = graph.target(graph.resolve("wavetable.7").expect("wavetable"))?;
             let parameters = client.describe(target, TIMEOUT)?;
-            let release = parameters
-                .iter()
-                .find(|p| p.key == "release")
-                .expect("release");
-            assert_eq!(release.unit, "ms");
-            assert_eq!(client.get(target, release.id, TIMEOUT)?.state.base, 100.);
-            assert!(client.set(target, release.id, 10.5, TIMEOUT).is_err());
-            client.set(target, release.id, 127., TIMEOUT)?;
+            let time = parameters.iter().find(|p| p.key == "time").expect("time");
+            assert_eq!(time.unit, "ms");
+            assert_eq!(client.get(target, time.id, TIMEOUT)?.state.base, 100.);
+            assert!(client.set(target, time.id, 10.5, TIMEOUT).is_err());
+            client.set(target, time.id, 127., TIMEOUT)?;
             session.render_block()?;
-            assert_eq!(
-                client.get(target, release.id, TIMEOUT)?.state.effective,
-                127.
-            );
+            assert_eq!(client.get(target, time.id, TIMEOUT)?.state.effective, 127.);
             Ok(())
         })
         .await

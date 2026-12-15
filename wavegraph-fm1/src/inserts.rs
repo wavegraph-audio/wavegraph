@@ -120,7 +120,7 @@ impl ChannelInserts {
                 (KeySource::Kick, Part::Tr909) | (KeySource::Kick808, Part::Tr808) => pair[1],
                 (KeySource::Kit, Part::Tr909)
                 | (KeySource::Kit808, Part::Tr808)
-                | (KeySource::Organ, Part::Organ)
+                | (KeySource::Wavetable, Part::Wavetable)
                 | (KeySource::Mono, Part::Mono) => pair[0],
                 _ => continue,
             };

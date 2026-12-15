@@ -69,7 +69,6 @@ wavegraph-fm = { version = "0.2.0", path = "instruments/wavegraph-fm" }
 wavegraph-guitar = { version = "0.2.0", path = "instruments/wavegraph-guitar" }
 wavegraph-hoover = { version = "0.2.0", path = "instruments/wavegraph-hoover" }
 wavegraph-monosynth = { version = "0.2.0", path = "instruments/wavegraph-monosynth" }
-wavegraph-organ = { version = "0.2.0", path = "instruments/wavegraph-organ" }
 wavegraph-polysynth = { version = "0.2.0", path = "instruments/wavegraph-polysynth" }
 wavegraph-sampler = { version = "0.2.0", path = "instruments/wavegraph-sampler" }
 wavegraph-supersaw = { version = "0.2.0", path = "instruments/wavegraph-supersaw" }

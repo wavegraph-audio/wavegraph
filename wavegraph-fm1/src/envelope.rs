@@ -53,15 +53,6 @@ impl EnvelopeControls {
     pub(super) const SUPER_SAW_AMP: Self = Self(wavegraph_supersaw::DEFAULT_AMP_ENVELOPE);
     pub(super) const SUPER_SAW_FILTER: Self = Self(wavegraph_supersaw::DEFAULT_FILTER_ENVELOPE);
 
-    pub(super) const ORGAN: Self = Self(wavegraph_organ::DEFAULT_ENVELOPE);
-
-    pub(super) const HOUSE_CHORDS: Self = Self(Adsr {
-        attack_us: 4_000,
-        decay_us: 180_000,
-        sustain_percent: 92,
-        release_us: 200_000,
-    });
-
     fn turn_shape(&mut self, [a, d, s]: [i8; 3], attack: &[u32], decay: &[u32]) {
         self.0.attack_us = turn_time(self.0.attack_us, a, attack);
         self.0.decay_us = turn_time(self.0.decay_us, d, decay);
@@ -72,20 +63,6 @@ impl EnvelopeControls {
         // SH-101 panel ranges: attack starts at 1.5 ms; decay and release at 2 ms.
         self.turn_shape([a, d, s], &TIME_US[1..=34], &TIME_US[2..]);
         self.0.release_us = turn_time(self.0.release_us, r, &TIME_US[2..]);
-    }
-
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "An i8 delta times 5000 fits i32."
-    )]
-    pub(super) fn turn_organ(&mut self, [a, d, s, r]: [i8; 4]) {
-        self.turn_shape([a, d, s], &TIME_US[..=34], &TIME_US);
-        // The organ scope and ENV page both move release in 5 ms steps.
-        self.0.release_us = self
-            .0
-            .release_us
-            .saturating_add_signed(i32::from(r) * 5_000)
-            .min(1_000_000);
     }
 
     pub(super) const fn adsr(self) -> Adsr {

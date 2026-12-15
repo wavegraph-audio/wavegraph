@@ -20,8 +20,25 @@ const GATE: u16 = 6; // eighths of one sixteenth
 // Valid saved overrides always carry EDITED. Reserve this unused mask in
 // live SRAM so a complete removal can shadow the previous flash record.
 const LIVE_FACTORY: u8 = GENERATED;
-/// The alternate sampler bank predates the Polysynth and keeps its on-flash ID.
-pub(super) const HOUSE_M7_BANK: u8 = 10;
+/// The array index is the four-bit bank ID in a saved bar. The organ
+/// programs inherit bank 1. WaveEdit and the sampler keep their own edits
+/// in banks 6 and 8/10. Polysynth and Guitar keep IDs 11 and 12, independent
+/// of the instrument picker's order.
+pub(super) const BANKS: [(Part, bool); wavegraph_patterns::bank::EDIT_BANK_COUNT] = [
+    (Part::Mono, false),
+    (Part::Wavetable, true),
+    (Part::Bass, false),
+    (Part::Tr909, false),
+    (Part::Tr808, false),
+    (Part::Supersaw, false),
+    (Part::Wavetable, false),
+    (Part::Fm, false),
+    (Part::Sampler, false),
+    (Part::Hoover, false),
+    (Part::Sampler, true),
+    (Part::Polysynth, false),
+    (Part::Guitar, false),
+];
 
 pub(super) enum PadAction {
     Strike(Note),
@@ -41,14 +58,27 @@ pub(crate) struct Address {
 
 impl Address {
     pub(super) fn bank_part(self) -> u8 {
-        let part = self.part as u8;
-        if self.part == Part::Sampler && self.house_m7 {
-            HOUSE_M7_BANK
-        } else if part >= HOUSE_M7_BANK {
-            part.saturating_add(1)
-        } else {
-            part
-        }
+        // Build the inverse at compile time. The sequencer looks this up
+        // at every step, including on a strip whose program just changed.
+        const IDS: [[u8; 2]; Part::ALL.len()] = {
+            let mut ids = [[0; 2]; Part::ALL.len()];
+            let mut i = 0_u8;
+            while (i as usize) < BANKS.len() {
+                let (part, house) = BANKS[i as usize];
+                if !house {
+                    ids[part as usize] = [i; 2];
+                }
+                i = i.saturating_add(1);
+            }
+            i = 0;
+            while (i as usize) < BANKS.len() {
+                let (part, house) = BANKS[i as usize];
+                ids[part as usize][house as usize] = i;
+                i = i.saturating_add(1);
+            }
+            ids
+        };
+        IDS[self.part as usize][usize::from(self.house_m7)]
     }
 
     pub(super) fn bar_id(self) -> u16 {
@@ -598,7 +628,7 @@ mod tests {
     #[test]
     fn chords_restrike_erase_and_replace_by_pitch() {
         let pool = Edits::new();
-        let at = at(Part::Organ);
+        let at = at(Part::Polysynth);
         let note = |number, velocity| Note { number, velocity };
         for pitch in [60, 64, 67, 71] {
             assert!(pool.write(at, note(pitch, 65), false));

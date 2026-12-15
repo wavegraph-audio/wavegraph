@@ -7,6 +7,8 @@ on:
       - 'instruments/wavegraph-polysynth/**'
       - 'instruments/wavegraph-wavetable/**'
       - 'wavegraph-envelopes/**'
+      - 'wavegraph-instrument/**'
+      - 'wavegraph-ui/**'
       - 'wavegraph-core/**'
       - 'wavegraph-sample/**'
       - 'Cargo.toml'
@@ -38,6 +40,6 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --target thumbv7em-none-eabihf --no-self-update
       - name: Host tests
-        run: cargo +stable test -p wavegraph-wavetable --locked
+        run: cargo +stable test -p wavegraph-wavetable --all-features --locked
       - name: no_std build
         run: cargo +stable build -p wavegraph-wavetable --lib --release --no-default-features --target thumbv7em-none-eabihf --locked

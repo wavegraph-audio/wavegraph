@@ -21,7 +21,7 @@ const INK: Rgb565 = Rgb565::new(2, 8, 3);
 pub(super) struct Panel {
     bank: Option<u8>,
     frame: Option<u8>,
-    status: Option<(Channel, bool)>,
+    status: Option<(Channel, bool, wavegraph_wavetable::VoiceMode)>,
     controls: Option<Program>,
 }
 
@@ -32,7 +32,7 @@ impl Panel {
         pixels: &mut [[u8; 2]],
         selector: &mut Selector,
         labels: &Labels,
-        frame: u8,
+        position: u16,
         entering: bool,
     ) -> Result<(), Error> {
         use Alignment::{Center, Left};
@@ -45,7 +45,7 @@ impl Panel {
             lcd.write_rect(4, 0, 112, 16, top.pixels).await?;
             let mut sub = Band::new(pixels, 4, 16, 112, 16, ink(FACE));
             sub.label(
-                ["RESONANT SAW", "VOCAL FORMANTS"][usize::from(bank)],
+                wavegraph_wavetable::PRESETS[usize::from(bank)].name,
                 Point::new(8, 18),
                 Left,
                 ink(PRINT),
@@ -53,18 +53,26 @@ impl Panel {
             lcd.write_rect(4, 16, 112, 16, sub.pixels).await?;
             self.bank = Some(bank);
         }
-        if entering || self.frame != Some(frame) {
+        // The two-frame organ scan spends nearly all its time between
+        // frames. Show the mix on a 0..99 scale and keep the original
+        // frame number for 64-frame banks.
+        let (label, frame, max) = if crate::wavetable::is_organ(bank) {
+            ("MIX", ((position.min(256) * 99 + 128) / 256) as u8, 99)
+        } else {
+            ("FRAME", position.to_be_bytes()[0].min(63), 63)
+        };
+        if new_bank || self.frame != Some(frame) {
             let mut readout = Band::new(pixels, 119, 2, 68, 27, ink(FACE));
             readout.label("SCAN", Point::new(131, 4), Center, ink(PRINT));
             readout.rect(Point::new(119, 18), Size::new(26, 4), ink(SHADOW));
             readout.rect(
-                Point::new(119 + i32::from(frame) * 23 / 63, 17),
+                Point::new(119 + i32::from(frame) * 23 / max, 17),
                 Size::new(3, 6),
                 ink(RED),
             );
             readout.rect(Point::new(148, 3), Size::new(38, 24), ink(SHADOW));
             readout.rect(Point::new(149, 4), Size::new(36, 22), ink(LIME));
-            readout.label("FRAME", Point::new(167, 4), Center, ink(INK));
+            readout.label(label, Point::new(167, 4), Center, ink(INK));
             let digits = [b'0' + frame / 10, b'0' + frame % 10];
             readout.label(
                 core::str::from_utf8(&digits).expect("digits"),
@@ -75,7 +83,7 @@ impl Panel {
             lcd.write_rect(119, 2, 68, 27, readout.pixels).await?;
             self.frame = Some(frame);
         }
-        let status = (labels.channel, labels.voice_tap);
+        let status = (labels.channel, labels.voice_tap, labels.mode);
         if entering || self.status != Some(status) {
             let mut side = Band::new(pixels, 188, 2, 42, 27, ink(FACE));
             side.label(
@@ -222,8 +230,8 @@ fn edit_controls(program: Program) -> [super::controls::Control; 4] {
     } else {
         Control::new(
             "3 TIME",
-            ((s.travel_ms - 50) / 50) as u8,
-            159,
+            s.time_index(),
+            wavegraph_wavetable::Scan::LAST_TIME,
             Reading::Time(u32::from(s.travel_ms) * 1000),
         )
     };

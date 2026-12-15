@@ -10,11 +10,13 @@ categories = ["embedded", "multimedia::audio", "no-std"]
 keywords = ["audio", "dsp", "synthesizer", "wavetable"]
 
 [features]
+catalog = ["dep:wavegraph-instrument", "ui"]
 ui = ["dep:wavegraph-ui"]
 
 [dependencies]
 wavegraph-core.workspace = true
 wavegraph-envelopes.workspace = true
+wavegraph-instrument = { workspace = true, optional = true }
 wavegraph-polysynth.workspace = true
 wavegraph-sample.workspace = true
 wavegraph-ui = { workspace = true, optional = true }

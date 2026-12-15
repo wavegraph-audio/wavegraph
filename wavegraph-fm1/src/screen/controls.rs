@@ -246,22 +246,12 @@ impl Strip {
 pub(super) fn envelope(part: Part, adsr: wavegraph_envelopes::adsr::Adsr) -> [Control; 4] {
     use wavegraph_envelopes::adsr::TIMES_US as TIMES;
     // The FM and sampler programs use the full shared time table. The SH
-    // controls stop at four seconds on attack, and the M1 release is linear.
+    // controls stop at four seconds on attack.
     let (attack, decay): (&[u32], &[u32]) = match part {
         Part::Fm | Part::Sampler => (&TIMES, &TIMES),
-        Part::Organ => (&TIMES[..=34], &TIMES),
         _ => (&TIMES[1..=34], &TIMES[2..]),
     };
-    let release = if part == Part::Organ {
-        Control::new(
-            "4 RELEASE",
-            (adsr.release_us / 5_000) as u8,
-            200,
-            Reading::Time(adsr.release_us),
-        )
-    } else {
-        Control::time("4 RELEASE", adsr.release_us, decay)
-    };
+    let release = Control::time("4 RELEASE", adsr.release_us, decay);
     [
         Control::time("1 ATTACK", adsr.attack_us, attack),
         Control::time("2 DECAY", adsr.decay_us, decay),

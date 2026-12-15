@@ -296,7 +296,6 @@ impl Responder {
 fn kind(part: Part) -> (&'static str, &'static str) {
     match part {
         Part::Mono => ("mono", "wavegraph-monosynth"),
-        Part::Organ => ("organ", "wavegraph-organ"),
         Part::Bass => ("tb303", "wavegraph-303"),
         Part::Tr909 => ("tr909", "wavegraph-909"),
         Part::Tr808 => ("tr808", "wavegraph-808"),
@@ -864,12 +863,11 @@ mod tests {
         let rate = (44_100, 1);
         let kernels = crate::simd::Kernels::detect();
         let tuning = wavegraph_monosynth::Tuning::new(rate.0, rate.1).expect("sample clock");
-        let organ = crate::organ::instrument(rate.0, rate.1);
         let drums = DrumKits::new(rate);
         let mut leads = [(); 4].map(|_| crate::instrument::Lead::new(rate.0).expect("audio clock"));
         let [one, two, three, four] = &mut leads
             .each_mut()
-            .map(|lead| Node::new(&tuning, &organ, &drums, 44_100.0, kernels, lead));
+            .map(|lead| Node::new(&tuning, &drums, 44_100.0, kernels, lead));
         let mut mixer = FxMixer(
             ChannelMixer::new()
                 .with_boost()
@@ -1092,7 +1090,7 @@ mod tests {
     #[test]
     fn replacing_the_first_bass_keeps_the_second_bass_address_and_legacy_queries() {
         let mut rack = Navigation::INITIAL.rack;
-        assert!(rack.replace(Channel::One, Part::Organ));
+        assert!(rack.replace(Channel::One, Part::Wavetable));
         assert!(rack.replace(Channel::One, Part::Bass));
         assert!(!rack.replace(Channel::One, Part::Bass));
         let applied = Applied {

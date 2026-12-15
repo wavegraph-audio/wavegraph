@@ -87,7 +87,6 @@ or shape so each state is still identifiable on a small display.
 | 808 | Charcoal face, warm white type, four groups of red, orange, yellow and cream step keys, amber lamps. [23] |
 | 909 | Ivory face, graphite type, gray keys with orange lamps and a lighter reflection in each lens. [24] |
 | Monosynth / Polysynth | Group the VCF and VCO sliders on a neutral chassis. Give the caps index lines and the rails printed graduations. One gate lamp or four voice lamps distinguish the SH-101 and SH-01A arrangements. [13, 14] |
-| M1 Organ | Put the last-touched parameter in a workstation LCD. Light its cursor key and move one VALUE slider through the selected parameter's range. The sound refers to the M1 Organ 2 program. [15] |
 | Hoover | Pair an Alpha Juno tone dial and LCD with a compact PG-300 programmer. Give the envelope times and levels faders, and give the discrete DCO and high-pass choices switches with visible stops. [16, 17] |
 | FM Synth | Pair the DX7's brown panel and green membrane legends with vertical data-entry faders. Draw the actual two-operator route, including the modulator's feedback loop. [18] |
 | Super Saw | Use the JP-8080's blue panel, filter sliders, rotary OSC 1 controls and separate envelope faders. Cutoff and resonance are a pair, as are detune and mix. [19] |
@@ -96,7 +95,7 @@ or shape so each state is still identifiable on a small display.
 
 Start a faceplate by checking the engine's instrument guide, a straight-on
 photograph and the panel diagram. Find the gesture that gives that machine
-its character. On the M1 one slider edits the parameter under the cursor.
+its character. On the Microwave the red wheel follows the edit cursor. [15]
 On the JP-8080 a producer can read the filter and oscillator settings side
 by side. Preserve that difference when bringing both onto four encoders.
 
@@ -414,7 +413,7 @@ and frame scheduling. [7, 8, 9]
 12. Apple, [Cocoa View Programming Guide, resizing subviews](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/CocoaViewsGuide/WorkingWithAViewHierarchy/WorkingWithAViewHierarchy.html).
 13. Roland, [SH-101 owner's manual, front panel and patch sheets](https://synthfool.com/docs/Roland/SH_Series/Roland%20SH-101%20Owners%20%26%20Service%20Manuals.pdf).
 14. Roland, [SH-01A panel photographs and voice modes](https://www.roland.com/us/products/sh-01a/).
-15. Korg, [M1 guide, front and rear panel controls](https://cdn.korg.com/us/support/download/files/e9e67c8c8e643bbfdd7300867f2f1a58.pdf#page=6).
+15. WaveGraph, [Wavetable panel and scan controls](../wavegraph-fm1/README.md#wavetable).
 16. Roland, [Alpha Juno-2 owner's manual](https://cdn.roland.com/assets/media/pdf/JUNO-2_OM.pdf).
 17. Roland, [PG-300 programmer panel](https://cdn.roland.com/assets/media/pdf/PG-300_OM.pdf).
 18. Yamaha Design Laboratory, [DX7 photographs and designer's commentary](https://www.yamaha.com/en/tech-design/design/insights/id_009/).

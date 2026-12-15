@@ -1,14 +1,36 @@
 //! Assignable wavetable programs and their four FM-1 encoders.
 
-use crate::envelope::EnvelopeControls;
-use wavegraph_wavetable::{Mode, Scan};
+use crate::{envelope::EnvelopeControls, panel::Polyphony};
+pub(super) use wavegraph_wavetable::Parameter;
+use wavegraph_wavetable::{Mode, PRESETS, Preset, Scan};
 
+pub(super) const fn is_organ(bank: u8) -> bool {
+    matches!(bank, 0 | 1)
+}
+
+/// The organ pair shares keyboard and amp edits, as do the original
+/// WaveEdit banks. Keep the inactive pair here while the track owns the
+/// live controls. Each bank retains its own scan and position envelope.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Parameter {
-    Start,
-    End,
-    Time,
-    Mode,
+pub(super) struct Programs {
+    pub(super) programs: [Program; PRESETS.len()],
+    pub(super) transpose: i8,
+    pub(super) polyphony: Polyphony,
+    pub(super) amp: EnvelopeControls,
+}
+
+impl Programs {
+    pub(super) const INITIAL: Self = Self {
+        programs: [
+            Program::new(Preset::HOUSE.scan),
+            Program::new(Preset::ANALOG.scan),
+            Program::new(Preset::RESONANT.scan),
+            Program::new(Preset::VOCAL.scan),
+        ],
+        transpose: Preset::RESONANT.transpose,
+        polyphony: Polyphony::INITIAL,
+        amp: EnvelopeControls::WAVETABLE,
+    };
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,35 +50,11 @@ impl Program {
         }
     }
 
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "A signed detent times 50 fits i16."
-    )]
     pub(super) fn adjust(&mut self, parameter: Parameter, delta: i8) {
-        const MODES: [Mode; 5] = [
-            Mode::Stepped,
-            Mode::Smooth,
-            Mode::OneShot,
-            Mode::PingPong,
-            Mode::Envelope,
-        ];
-        let scan = &mut self.scan;
-        match parameter {
-            Parameter::Start => scan.start = scan.start.saturating_add_signed(delta).min(127),
-            Parameter::End => scan.end = scan.end.saturating_add_signed(delta).min(127),
-            Parameter::Time if scan.mode == Mode::Envelope => {
-                self.position_envelope.turn([delta, 0, 0, 0]);
-            }
-            Parameter::Time => {
-                scan.travel_ms = scan
-                    .travel_ms
-                    .saturating_add_signed(i16::from(delta) * 50)
-                    .clamp(50, 8_000);
-            }
-            Parameter::Mode => {
-                let i = crate::panel::turn_index(scan.mode as u8, delta, MODES.len());
-                scan.mode = MODES[usize::from(i)];
-            }
+        if parameter == Parameter::Time && self.scan.mode == Mode::Envelope {
+            self.position_envelope.turn([delta, 0, 0, 0]);
+        } else {
+            self.scan.turn(parameter, delta);
         }
     }
 }

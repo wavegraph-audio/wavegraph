@@ -584,7 +584,10 @@ impl LaneVoice {
                 } else {
                     0
                 };
-                let strike = if matches!(part, Part::Organ | Part::Guitar) {
+                let strike = if part == Part::Guitar
+                    || (part == Part::Wavetable
+                        && crate::wavetable::is_organ(route.track.voice.waveform))
+                {
                     crate::keys::transpose(n, route.track.voice.transpose)
                 } else {
                     n
@@ -1318,10 +1321,10 @@ mod tests {
 
     #[test]
     fn house_organ_releases_the_struck_root_after_a_transpose_edit() {
-        use wavegraph_organ::Message as Organ;
+        use wavegraph_wavetable::Message as Wave;
         let channel = Channel::Two;
         let mut tracks = Track::rack(Navigation::INITIAL.rack.assignments);
-        tracks[channel.index()].reassign(channel, Assignment::new(Part::Organ));
+        tracks[channel.index()].reassign(channel, Assignment::new(Part::Wavetable));
         let mut player = PatternPlayer::new((3200, 1));
         let mut notes = Vec::new();
         for (detents, frames) in [(0, 1), (12, 1_200)] {
@@ -1333,7 +1336,7 @@ mod tests {
                     &tracks,
                     [false, true, false, false],
                     |_, event| {
-                        if let Message::Organ(msg) = event.message {
+                        if let Message::Wavetable(msg) = event.message {
                             notes.push(msg);
                         }
                         Ok(())
@@ -1345,9 +1348,9 @@ mod tests {
         assert!(matches!(
             notes.as_slice(),
             [
-                Organ::NoteOn { note: 50, .. },
-                Organ::NoteOff(50),
-                Organ::NoteOn { note: 62, .. },
+                Wave::NoteOn { note: 38, .. },
+                Wave::NoteOff(38),
+                Wave::NoteOn { note: 50, .. },
                 ..
             ]
         ));

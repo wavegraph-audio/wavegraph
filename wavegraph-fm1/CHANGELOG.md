@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Fold the standalone organ into Wavetable. Assigning Wavetable now plays
+  House Organ in minor sevenths two octaves down. ALGORITHM also selects
+  Analog Organ, Resonant Saw, and Vocal Formants. Both organs preserve
+  light touches and leave about 6 dB more headroom on hard strikes.
+- Keep the house root phrases and the voiced Wavetable patterns in their
+  existing, separate sequence slots. Select WAVETABLE as the sidechain key
+  for any of these programs.
 - Start Guitar with reverb only. Keep its send edits separate on each
   channel and restore the regular sends when switching away.
 - Start Guitar on Straight for slides between overlapping keys. Turn

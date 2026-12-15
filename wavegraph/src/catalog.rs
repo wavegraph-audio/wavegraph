@@ -10,15 +10,15 @@
 //!
 //! const INVENTORY: &[&InstrumentDefinition] = &[
 //!     &wavegraph_303::INSTRUMENT,
-//!     &wavegraph_organ::INSTRUMENT,
+//!     &wavegraph_wavetable::INSTRUMENT,
 //! ];
 //! let catalog = InstrumentCatalog::new(INVENTORY)?;
 //! let patch = catalog.compile(
-//!     "node keys organ instance=organ.1 ch=1 steps=60+64+67
-//!      output left organ.1.out
-//!      output right organ.1.out",
+//!     "node keys wavetable instance=wavetable.1 ch=1 steps=62
+//!      output left wavetable.1.out
+//!      output right wavetable.1.out",
 //! )?;
-//! assert_eq!(patch.nodes[0].kind, "organ");
+//! assert_eq!(patch.nodes[0].kind, "wavetable");
 //! # Ok::<_, std::io::Error>(())
 //! ```
 //!

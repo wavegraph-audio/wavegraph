@@ -14,7 +14,6 @@ use crate::{
     instrument::{Part, SawControls, Track, Voice},
     keys::PolyKey,
     mixer::Mixer,
-    organ::Controls as OrganControls,
     panel::{CHANNELS, Channel, Navigation, PresetRole, View},
     sequencer::{
         BankPosition, DrumLamp, Position, SeqPage, Sequencer, Transport, pattern::Automation,
@@ -108,7 +107,6 @@ impl Settings {
             bass_control: self.nav.bass_control(),
             bass_preset: track.bass_preset.index,
             mode: track.polyphony.mode,
-            organ: track.organ,
             fm: track.fm,
             hoover: track.hoover_patch(),
             guitar: track.guitar().0,
@@ -223,7 +221,6 @@ pub(super) struct Labels {
     pub(super) bass_control: Option<Control>,
     pub(super) bass_preset: u8,
     pub(super) mode: VoiceMode,
-    pub(super) organ: OrganControls,
     pub(super) hoover_page: crate::instrument::HooverPage,
     pub(super) hoover: wavegraph_hoover::Patch,
     pub(super) guitar: wavegraph_guitar::Params,
@@ -236,7 +233,7 @@ pub(super) struct Labels {
     pub(super) saw: SawControls,
     pub(super) wave: WaveProgram,
     pub(super) envelope_target: EnvelopeTarget,
-    pub(super) poly_keys: [PolyKey; wavegraph_organ::POLYPHONY],
+    pub(super) poly_keys: [PolyKey; wavegraph_wavetable::POLYPHONY],
     pub(super) preset_since: Option<u32>,
     pub(super) preset_role: PresetRole,
     pub(super) view: View,
@@ -267,7 +264,7 @@ pub struct Motion {
     pub(super) arp_notes: [Option<u8>; CHANNELS],
     pub(super) reduction: u8,
     pub(super) drums: [[DrumLamp; 6]; CHANNELS],
-    pub(super) wave_frames: [u8; CHANNELS],
+    pub(super) wave_frames: [u16; CHANNELS],
 }
 
 impl Motion {
@@ -406,8 +403,8 @@ mod app {
         mailbox,
     };
     use wavegraph_fx::{ChannelMixer, Delay, REVERB_SAMPLES, Reverb};
-    use wavegraph_organ::Organ;
     use wavegraph_sample::I24;
+    use wavegraph_wavetable::Tuning;
 
     const SCANS: usize = 8;
     const MIDI_EVENTS: usize = 32;
@@ -513,9 +510,9 @@ mod app {
         for sample in &crate::clipboard::PCM {
             sample.store(0, core::sync::atomic::Ordering::Relaxed);
         }
-        // SAFETY: the organ template is immutable. Each player copies it into SRAM.
+        // SAFETY: all voices read the same immutable phase table from upper flash.
         #[unsafe(link_section = ".fm1_assets")]
-        static ORGAN: Organ = crate::organ::instrument(FRAME_RATE.0, FRAME_RATE.1);
+        static TUNING: Tuning = Tuning::new(FRAME_RATE.0, FRAME_RATE.1).expect("audio clock");
         static DRUMS: StaticCell<DrumKits> = StaticCell::new();
         static PLAYERS: [StaticCell<Node<'static>>; CHANNELS] =
             [const { StaticCell::new() }; CHANNELS];
@@ -548,8 +545,7 @@ mod app {
         let [one, two, three, four] = PLAYERS.each_ref().map(|cell| {
             cell.init_with(|| {
                 Node::new(
-                    ORGAN.tuning(),
-                    &ORGAN,
+                    &TUNING,
                     drums,
                     FRAME_RATE.0 as f32 / FRAME_RATE.1 as f32,
                     kernels,

@@ -10,12 +10,12 @@ use wavegraph_909::Tr909;
 use wavegraph_fm::Fm;
 use wavegraph_hoover::Hoover;
 use wavegraph_monosynth::Monosynth;
-use wavegraph_organ::{Organ, POLYPHONY};
+
 use wavegraph_polysynth::Polysynth;
 use wavegraph_sampler::PitchedSampler;
 use wavegraph_supersaw::Supersaw;
 use wavegraph_ui::{ColorPair, ColorScheme, Colorable};
-use wavegraph_wavetable::Wavetable;
+use wavegraph_wavetable::{POLYPHONY, Wavetable};
 
 type Color = Rgb565;
 pub(super) type RowColors = ColorPair<Color>;
@@ -24,7 +24,6 @@ pub(super) type PanelColors = ColorScheme<Color>;
 pub(super) const RACK: PanelColors = ColorScheme::RACK.to_rgb565();
 pub(super) const MONO: PanelColors = Monosynth::COLOR_SCHEME.to_rgb565();
 const POLY: PanelColors = Polysynth::<POLYPHONY>::COLOR_SCHEME.to_rgb565();
-const ORGAN: PanelColors = Organ::COLOR_SCHEME.to_rgb565();
 pub(super) const TB303: PanelColors = Tb303::COLOR_SCHEME.to_rgb565();
 pub(super) const TR808: PanelColors = Tr808::COLOR_SCHEME.to_rgb565();
 const TR909: PanelColors = Tr909::COLOR_SCHEME.to_rgb565();
@@ -84,7 +83,6 @@ impl InstrumentStyle {
         let (colors, stripes) = match part {
             Part::Mono => (&MONO, Stripes::Normal),
             Part::Polysynth => (&POLY, Stripes::Normal),
-            Part::Organ => (&ORGAN, Stripes::Fine),
             Part::Bass => (&TB303, Stripes::Fine),
             Part::Tr808 => (&TR808, Stripes::Wide),
             Part::Tr909 => (&TR909, Stripes::Wide),

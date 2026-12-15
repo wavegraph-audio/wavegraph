@@ -32,11 +32,11 @@ Override `Sound::state` if automation owns a parameter independently of the
 saved program. A single `Snapshot::state` read then returns the base, effective
 value, and owner together. The default reports the editable value as sounding.
 
-The 303 reuses its WG-338 dial artwork. The M1 organ shows a pitched instrument
+The 303 reuses its WG-338 dial artwork. Wavetable shows a pitched instrument
 with a shared dial panel. Both implementations live behind the instrument
 crate's optional `catalog` feature.
 
-[Host registration example](../wavegraph/src/catalog.rs) | [303](../instruments/wavegraph-303/src/catalog.rs) | [M1 organ](../instruments/wavegraph-organ/src/catalog.rs)
+[Host registration example](../wavegraph/src/catalog.rs) | [303](../instruments/wavegraph-303/src/catalog.rs) | [Wavetable](../instruments/wavegraph-wavetable/src/catalog.rs)
 
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-instrument?logo=rust
 [crate]: https://crates.io/crates/wavegraph-instrument

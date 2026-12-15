@@ -10,7 +10,7 @@ use heapless::Vec;
 use wavegraph_909::Voice as Drum;
 use wavegraph_arp::Chord;
 use wavegraph_dsp::bytecode::Error;
-use wavegraph_organ::POLYPHONY;
+use wavegraph_wavetable::POLYPHONY;
 
 /// Keep the strike velocity when a transposition lands outside the MIDI range.
 pub(super) fn transpose(note: Note, semitones: i8) -> Note {

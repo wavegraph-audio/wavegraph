@@ -7591,12 +7591,12 @@ dependencies = [
  "wavegraph-instrument",
  "wavegraph-lfo",
  "wavegraph-media",
- "wavegraph-organ",
  "wavegraph-remote",
  "wavegraph-sample",
  "wavegraph-sampler",
  "wavegraph-sequencer",
  "wavegraph-ui",
+ "wavegraph-wavetable",
 ]
 
 [[package]]
@@ -7783,7 +7783,6 @@ dependencies = [
  "wavegraph-hoover",
  "wavegraph-lfo",
  "wavegraph-monosynth",
- "wavegraph-organ",
  "wavegraph-patterns",
  "wavegraph-polysynth",
  "wavegraph-remote",
@@ -7889,19 +7888,6 @@ dependencies = [
  "micromath",
  "wavegraph-core",
  "wavegraph-envelopes",
- "wavegraph-sample",
- "wavegraph-ui",
-]
-
-[[package]]
-name = "wavegraph-organ"
-version = "0.2.0"
-dependencies = [
- "wavegraph-core",
- "wavegraph-envelopes",
- "wavegraph-instrument",
- "wavegraph-monosynth",
- "wavegraph-polysynth",
  "wavegraph-sample",
  "wavegraph-ui",
 ]
@@ -8220,6 +8206,7 @@ version = "0.2.0"
 dependencies = [
  "wavegraph-core",
  "wavegraph-envelopes",
+ "wavegraph-instrument",
  "wavegraph-polysynth",
  "wavegraph-sample",
  "wavegraph-ui",

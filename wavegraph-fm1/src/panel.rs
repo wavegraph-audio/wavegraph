@@ -458,11 +458,11 @@ impl Navigation {
         bass_presets: [PresetSelection::FIRST; CHANNELS],
         insert_kinds: [
             InsertKind::factory(Part::Mono),
-            InsertKind::factory(Part::Organ),
+            InsertKind::factory(Part::Wavetable),
             InsertKind::factory(Part::Bass),
             InsertKind::factory(Part::Tr909),
         ],
-        rack: RackBindings::new([Part::Mono, Part::Organ, Part::Bass, Part::Tr909]),
+        rack: RackBindings::new([Part::Mono, Part::Wavetable, Part::Bass, Part::Tr909]),
         ..Self::INITIAL
     };
 

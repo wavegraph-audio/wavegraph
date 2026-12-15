@@ -63,7 +63,7 @@ wavegraph-audio = { workspace = true, features = ["cpal"] }
 
 [dev-dependencies]
 wavegraph-guitar = { workspace = true, features = ["catalog"] }
-wavegraph-organ = { workspace = true, features = ["catalog"] }
+wavegraph-wavetable = { workspace = true, features = ["catalog"] }
 
 [lints]
 workspace = true
