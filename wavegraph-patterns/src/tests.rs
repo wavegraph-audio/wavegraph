@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn clip_event_packs_the_tick_without_touching_the_midi_kind() {
+    use wavegraph_core::midi::Note;
+    for message in [
+        MidiMessage::On(Note {
+            number: 69,
+            velocity: 98,
+        }),
+        MidiMessage::Off(69),
+        MidiMessage::Control(1, 127),
+    ] {
+        for tick in [0, 15, 16, 512, 4095] {
+            let event = Event::new(tick, message).expect("valid clip event");
+            assert_eq!((event.tick(), event.message()), (tick, message));
+        }
+        assert!(Event::new(4096, message).is_none());
+    }
+    assert!(Event::new(0, MidiMessage::Off(128)).is_none());
+}
+
+#[test]
 fn directory_contains_exactly_the_selected_slots() {
     assert_eq!(word(&IMAGE[4..]), Some(IMAGE.len()));
     let slots = Bank::ALL.len().saturating_mul(SLOTS);

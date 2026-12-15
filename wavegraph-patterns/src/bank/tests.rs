@@ -127,7 +127,7 @@ fn empty_ordered_and_invalid_records() {
     }
     for bad in [
         &[0x10, 0x40, 1, 0, EDITED][..],      // unknown channel
-        &[0x10, 0x0c, 1, 0, EDITED],          // unknown bank
+        &[0x10, 0x0d, 1, 0, EDITED],          // unknown bank
         &[0x10, 2, 0, 0],                     // zero sparse step mask
         &[0x10, 2, 1, 0, 1, 45, 100],         // missing edit flag
         &[0x10, 4, 1, 0, 0xa0, 0x10, 56, 80], // stored lane outside the replacement mask

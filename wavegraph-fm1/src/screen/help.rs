@@ -51,13 +51,27 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                 "SELECT    Choose a 303 dial",
                 "HOME      Clear dial / open JAM",
                 "Hold EDIT to assign an instrument",
-                "Tap GLO   Open four-strip mixer",
-                "Hold GLO  Mix while you play",
+                "GLO       Mixer / hold to mix live",
+                "Hold a key, tap another to slide",
                 "FX        Open Beat FX",
             ],
         ),
         View::Scope => {
             let local = match labels.focus {
+                Part::Guitar => {
+                    return (
+                        "GUITAR / BENT STRINGS",
+                        &[
+                            "ALGO      9PM / Straight / Nylon",
+                            "SELECT    Transpose",
+                            "K1        Bend depth in semitones",
+                            "K2-4      Delay, rise, return",
+                            "ENV       Edit bend and hold",
+                            "Wheel     +/-2 st or CC1 up 2 st",
+                            "Hold a key, tap another to slide",
+                        ],
+                    );
+                }
                 Part::Bass | Part::Hoover | Part::Fm => "ALGO      Recall a sound",
                 Part::Mono | Part::Polysynth => {
                     return (
@@ -238,6 +252,15 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                 "ALGO      Sound or selected value",
                 "HOME      Clear selection",
                 "K1-4      Cutoff, res, env, decay",
+            ],
+        ),
+        View::Envelope if labels.focus == Part::Guitar => (
+            "GUITAR BEND",
+            &[
+                "ALGO      Bend depth in semitones",
+                "K1-4      Delay, rise, hold, return",
+                "Edits take effect at the next pick",
+                "Hold a 9PM note to hear it bend",
             ],
         ),
         View::Envelope if labels.focus == Part::Hoover => (

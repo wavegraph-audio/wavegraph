@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Accept saved Guitar edits at bank ID 12 and expose `Event::new` for
+  host-defined clips. Existing bank IDs and factory fingerprints stay fixed.
+
 ## 0.2.0 (2026-12-12)
 
 - Move saved-pattern addresses and songs to `bank` and add the packed and sparse

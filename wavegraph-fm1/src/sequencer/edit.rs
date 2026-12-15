@@ -206,13 +206,28 @@ struct Bar {
 #[derive(Default)]
 pub(crate) struct Recorder {
     pub(crate) at: Option<Address>,
-    held: heapless::Vec<(u8, Note), 4>,
-    continued: bool,
+    // A monophonic slide can uncover any earlier finger, even when
+    // more than four keys went down. Each physical key appears once.
+    held: heapless::Vec<(u8, Note), { fm1_controls::PianoKey::COUNT as usize }>,
+    tied_from: Option<u8>,
 }
 
 impl Recorder {
     pub(crate) fn release(&mut self, key: u8) {
         self.held.retain(|&(k, _)| k != key);
+        if self.held.is_empty() {
+            self.tied_from = None;
+        }
+    }
+
+    // A sixteenth stores one destination. Compare it with the previous
+    // step, even when several taps replace one another in this step.
+    // Coming back to the same pitch under a tie sustains the note.
+    fn articulate(step: &mut Step, tied_from: Option<u8>) {
+        step.mask |= GENERATED;
+        if tied_from.is_some_and(|old| old != step.notes[0].to_le_bytes()[0] & 0x7f) {
+            step.notes[0] |= 0x8000;
+        }
     }
 
     /// A hold can cross a local bar line, never a loop wrap or a slot change.
@@ -223,7 +238,7 @@ impl Recorder {
         if at == Some(previous) {
             return None;
         }
-        self.continued = false;
+        self.tied_from = None;
         let next = Address {
             step: previous.step.wrapping_add(1) & 15,
             bar: previous.bar.wrapping_add(u8::from(previous.step == 15)),
@@ -237,21 +252,28 @@ impl Recorder {
         // for the chord, and only the pitches still down continue across it.
         let source = &edits.find(previous.bar_id())?.steps[usize::from(previous.step)];
         let mut destination = edits.committed_step(next);
-        if !self
-            .held
+        // For a sliding lead only the most recent finger sounds. If the
+        // player lifted it, the next step returns to the key underneath.
+        let (sounding, tied_from) = if next.part.slides() {
+            let old = source.notes[0].load(Ordering::Acquire).to_le_bytes()[0] & 0x7f;
+            (core::slice::from_ref(self.held.last()?), Some(old))
+        } else {
+            (self.held.as_slice(), None)
+        };
+        if !sounding
             .iter()
             .all(|&(_, n)| melodic(&mut destination, next.part, n, false))
         {
             self.held.clear();
             return Some(false);
         }
-        destination.mask |= GENERATED;
+        Self::articulate(&mut destination, tied_from);
         if !edits.install(next, destination) {
             self.held.clear();
             return Some(false);
         }
         source.notes[0].fetch_or(0x80, Ordering::Release);
-        self.continued = true;
+        self.tied_from = tied_from;
         Some(true)
     }
 
@@ -266,18 +288,15 @@ impl Recorder {
         }
         // An overlap replaces the continuation with a slide destination.
         // A separate strike overrides any incoming factory slide.
-        step.mask |= GENERATED;
-        if at.part == Part::Bass && self.continued && !self.held.is_empty() {
-            step.notes[0] |= 0x8000;
-        }
+        Self::articulate(&mut step, self.tied_from);
         if !edits.install(at, step) {
             return false;
         }
-        if !at.part.is_polyphonic() {
+        if !at.part.is_polyphonic() && !at.part.slides() {
             self.held.clear();
         }
         self.held
-            .retain(|&(k, n)| k != key && n.number != note.number);
+            .retain(|&(k, n)| k != key && (at.part.slides() || n.number != note.number));
         self.held.push((key, note)).is_ok()
     }
 }

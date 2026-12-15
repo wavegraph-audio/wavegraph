@@ -36,7 +36,7 @@ pub const fn slot_bar(key: u8) -> Option<(u8, u8)> {
 }
 
 /// Number of instrument bank IDs in the saved pattern format.
-pub const EDIT_BANK_COUNT: usize = 12;
+pub const EDIT_BANK_COUNT: usize = 13;
 /// Largest sparse record, including its tag and sixteen six-voice steps.
 pub const MAX_BAR_BYTES: usize = 4 + 16 * (2 + 6 * 2);
 /// A stored step overrides some or all of the factory events.

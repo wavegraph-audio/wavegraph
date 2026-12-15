@@ -31,8 +31,9 @@ use the same streaming processor in 128-frame blocks at 48 kHz.
 2. [`Tone`] selects one of six harmonic recipes. The build script sums
    thirteen cosines into four initial waveforms. Each seeds a
    [`wavegraph_delay::FixedKarplusStrong`] loop exactly once.
-3. [`Bend`] and [`Message::PitchBend`] change how fast the four strings
-   advance. Their phases and decaying overtones survive the gesture.
+3. [`Message::Slide`], [`Bend`], and [`Message::PitchBend`] change how fast
+   the four strings advance. Their phases and decaying overtones survive
+   the gesture.
 4. [`Guitar`] brings the body in behind the pick. [`Guitar::render`] mixes
    the dry voices to mono. Note-off damps a string over 42 ms. Leave
    headroom for chords and send the result to shared effects.
@@ -74,6 +75,31 @@ Enable `catalog` and add `&wavegraph_guitar::INSTRUMENT` to a host's
 instrument list to use the WGL kind `guitar`. Bind MIDI to `guitar.1` and
 connect `guitar.1.out` to a strip. The optional rack adapter allocates
 during setup. The core voice owns its history and renders without a heap.
+
+## Embedded leads
+
+[`Guitar`] is the four-voice default. Use [`GuitarVoices<1>`] for a lead
+with one independent string bank. Send [`Message::NoteOn`] for a fresh
+pick. [`Message::Slide`] moves the newest held voice to another pitch
+and transfers the gate to the new key. A slide into silence picks the
+note at the supplied velocity.
+
+The first slide to a different key takes over the automatic bend for
+the rest of the pick. If 9PM has already bent A4 up to B4, sliding to
+B4 holds that pitch. Slide back to A4 to bring it home. The live wheel
+still works throughout, and the next pick starts a fresh bend.
+
+The host tracks the keys that are still down. To play a trill, pick C,
+slide to G when the player presses G, and slide back to C when they lift
+G. Release C to damp the string. The pitch covers about 95% of the
+interval in 60 ms. A change of direction starts at the current pitch,
+even while the first slide is still moving.
+
+The optional `compact` feature halves the six pluck tables from 17,904
+to 8,952 bytes. It stores signed 16-bit amplitudes, expands them once per
+pick, and uses single-precision exponentials for tuning. The delay lines,
+feedback, and bend still run in single precision. Use [`Bend::curve`] to
+draw the same automatic gesture the voice follows.
 
 ## License
 

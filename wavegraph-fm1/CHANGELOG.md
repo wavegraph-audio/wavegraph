@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- Start Guitar with reverb only. Keep its send edits separate on each
+  channel and restore the regular sends when switching away.
+- Start Guitar on Straight for slides between overlapping keys. Turn
+  ALGORITHM one click left for the automatic 9PM bend. Record the
+  return to an earlier held key on both Guitar and the TB-303.
+- Add Guitar to all four channel pickers with the 9PM, Straight, and
+  Nylon programs, a bend editor, live USB MIDI wheel control, and a
+  four-bar lead in slot 1. Keep the starting rack and saved bank IDs.
+
 ## 0.2.0 (2026-12-12)
 
 - Put Overdrive before Attack on the 303. One clockwise click of SELECT

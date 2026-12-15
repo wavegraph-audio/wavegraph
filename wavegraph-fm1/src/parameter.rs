@@ -34,6 +34,7 @@ pub(super) enum Parameter {
     Snare909Decay,
     Clap909Decay,
     Wave(WaveParameter),
+    Guitar(u16),
     HooverCutoff,
     HooverSweep,
     HooverPwm,
@@ -48,6 +49,7 @@ impl ComponentStore<usize, Parameter> for Part {
     #[inline(never)]
     fn get(&self, encoder: usize) -> Option<&Parameter> {
         use Parameter::*;
+        use wavegraph_guitar::parameter as guitar;
         const BASS: [Parameter; 4] = [
             Bass(BassKnob::PANEL[1].destination()),
             Bass(BassKnob::PANEL[2].destination()),
@@ -78,6 +80,12 @@ impl ComponentStore<usize, Parameter> for Part {
                 Wave(WaveParameter::Mode),
             ],
             Self::Hoover => &[HooverCutoff, HooverSweep, HooverPwm, HooverChorus],
+            Self::Guitar => &[
+                Guitar(guitar::DEPTH),
+                Guitar(guitar::DELAY),
+                Guitar(guitar::RISE),
+                Guitar(guitar::RETURN),
+            ],
             Self::Fm => &[
                 Fm(FmParameter::Ratio),
                 Fm(FmParameter::Index),

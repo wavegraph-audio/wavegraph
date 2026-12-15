@@ -305,6 +305,7 @@ fn kind(part: Part) -> (&'static str, &'static str) {
         Part::Fm => ("fm", "wavegraph-fm"),
         Part::Sampler => ("sampler", "wavegraph-sampler"),
         Part::Hoover => ("hoover", "wavegraph-hoover"),
+        Part::Guitar => ("guitar", "wavegraph-guitar"),
         Part::Polysynth => ("polysynth", "wavegraph-polysynth"),
     }
 }
@@ -865,8 +866,10 @@ mod tests {
         let tuning = wavegraph_monosynth::Tuning::new(rate.0, rate.1).expect("sample clock");
         let organ = crate::organ::instrument(rate.0, rate.1);
         let drums = DrumKits::new(rate);
-        let [one, two, three, four] =
-            &mut core::array::from_fn(|_| Node::new(&tuning, &organ, &drums, 44_100.0, kernels));
+        let mut leads = [(); 4].map(|_| crate::instrument::Lead::new(rate.0).expect("audio clock"));
+        let [one, two, three, four] = &mut leads
+            .each_mut()
+            .map(|lead| Node::new(&tuning, &organ, &drums, 44_100.0, kernels, lead));
         let mut mixer = FxMixer(
             ChannelMixer::new()
                 .with_boost()

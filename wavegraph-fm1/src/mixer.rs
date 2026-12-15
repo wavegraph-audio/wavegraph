@@ -10,6 +10,27 @@ use wavegraph_sample::I24;
 pub(super) const UNITY: u8 = 128;
 pub(super) const MAX_LEVEL: u8 = 255;
 
+/// The input task keeps the inactive pair while the mixer and the panel
+/// share the active pair. Auditioning Guitar never overwrites a strip's mix.
+#[derive(Clone, Copy)]
+pub(super) struct Sends {
+    reverb: u8,
+    delay: u8,
+}
+
+impl Sends {
+    // Keep the room heard on the first factory strip, with no Echo repeats.
+    pub(super) const GUITAR: Self = Self {
+        reverb: 80,
+        delay: 0,
+    };
+
+    pub(super) fn swap(&mut self, strip: &mut Strip) {
+        core::mem::swap(&mut self.reverb, &mut strip.reverb);
+        core::mem::swap(&mut self.delay, &mut strip.delay);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Strip {
     pub(super) enabled: bool,

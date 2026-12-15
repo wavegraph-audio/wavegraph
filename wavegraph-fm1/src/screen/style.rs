@@ -31,6 +31,7 @@ const TR909: PanelColors = Tr909::COLOR_SCHEME.to_rgb565();
 pub(super) const JP8080: PanelColors = Supersaw::COLOR_SCHEME.to_rgb565();
 pub(super) const MICROWAVE: PanelColors = Wavetable::COLOR_SCHEME.to_rgb565();
 pub(super) const HOOVER: PanelColors = Hoover::COLOR_SCHEME.to_rgb565();
+pub(super) const GUITAR: PanelColors = crate::instrument::Lead::COLOR_SCHEME.to_rgb565();
 pub(super) const FM: PanelColors = Fm::COLOR_SCHEME.to_rgb565();
 pub(super) const SAMPLER: PanelColors = PitchedSampler::COLOR_SCHEME.to_rgb565();
 
@@ -90,6 +91,7 @@ impl InstrumentStyle {
             Part::Supersaw => (&JP8080, Stripes::Fine),
             Part::Wavetable => (&MICROWAVE, Stripes::Normal),
             Part::Hoover => (&HOOVER, Stripes::Normal),
+            Part::Guitar => (&GUITAR, Stripes::Normal),
             Part::Fm => (&FM, Stripes::Normal),
             Part::Sampler => (&SAMPLER, Stripes::Normal),
         };

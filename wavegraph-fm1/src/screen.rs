@@ -49,6 +49,7 @@ mod drums;
 mod envelope_plot;
 mod fm;
 mod grid;
+mod guitar;
 mod help;
 mod hoover;
 mod jam;
@@ -129,6 +130,7 @@ enum Page {
     Mixer,
     Sequencer(SeqPage, Channel, Part, u32),
     Envelope(Channel, Part, EnvelopeTarget, EnvelopeControls, bool, i16),
+    GuitarEnvelope(Channel, wavegraph_guitar::Bend),
     HooverEnvelope(
         Channel,
         wavegraph_hoover::Patch,
@@ -640,6 +642,7 @@ impl Screen {
             Part::Supersaw => b"SEQ JP-8080",
             Part::Wavetable => b"SEQ WAVE",
             Part::Hoover => b"SEQ HOOVER",
+            Part::Guitar => b"SEQ GUITAR",
             Part::Fm => b"SEQ FM",
             Part::Sampler => b"SEQ SAMPLER",
         };
@@ -1128,6 +1131,10 @@ impl Screen {
         if labels.view == View::Envelope {
             let mut display = PanelDisplay::new(lcd, clock, self.viewport())?;
             match labels.focus {
+                Part::Guitar => {
+                    let mut page = pin!(self.paint_guitar_env(&mut display, labels));
+                    return poll_fn(|cx| poll_page(page.as_mut(), cx)).await;
+                }
                 Part::Hoover => {
                     let mut page = pin!(self.paint_hoover_env(&mut display, labels));
                     return poll_fn(|cx| poll_page(page.as_mut(), cx)).await;
@@ -1382,6 +1389,12 @@ impl Screen {
             return self.text.paint_panel(display).await;
         }
         let knobs: &[_] = match labels.focus {
+            Part::Guitar => {
+                self.keyboard
+                    .paint(display, self.strip, self.selector, labels, changed_page)
+                    .await?;
+                &guitar::controls(labels.guitar.bend, false)
+            }
             Part::Hoover => {
                 if changed_page {
                     hoover::header(display, self.strip, self.selector, labels).await?;

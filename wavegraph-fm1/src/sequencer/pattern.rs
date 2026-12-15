@@ -68,7 +68,8 @@ impl Slot {
     )]
     pub(crate) fn factory_clip(self, part: Part, channel: Channel, house_m7: bool) -> Clip {
         let bank = match part {
-            Part::Mono => Bank::Mono,
+            Part::Guitar if self == Self::FIRST => return GUITAR_LEAD,
+            Part::Mono | Part::Guitar => Bank::Mono,
             Part::Organ | Part::Sampler if house_m7 => Bank::HouseM7,
             Part::Organ | Part::Fm | Part::Polysynth => Bank::Organ,
             Part::Bass if channel == Channel::Two => Bank::Tb303High,
@@ -82,6 +83,52 @@ impl Slot {
         super::bank::clip(bank as usize * SLOTS + usize::from(self.0))
     }
 }
+
+// A four-bar answer to the factory bass lines. Short notes stop before
+// the wheel rises. Six sixteenths at 122 BPM leave time for all 603 ms
+// of the automatic gesture. Keep the shared factory directory and its
+// saved-bank fingerprint intact when adding this host-specific clip.
+const GUITAR_LEAD: Clip = Clip {
+    bars: 4,
+    pitches: &[74, 72, 69, 67, 65, 64, 62],
+    events: &{
+        use wavegraph_core::midi::{MidiMessage, Note};
+        use wavegraph_patterns::Event;
+        use wavegraph_sequencer::TICKS_PER_STEP;
+
+        // Start and duration in sixteenths, MIDI key, pick velocity.
+        let notes = [
+            (0, 6, 69, 108),
+            (7, 1, 74, 93),
+            (10, 2, 65, 98),
+            (14, 1, 67, 81),
+            (16, 2, 69, 103),
+            (19, 1, 67, 78),
+            (22, 7, 62, 110),
+            (31, 1, 65, 80),
+            (32, 6, 69, 111),
+            (39, 1, 74, 91),
+            (42, 2, 72, 97),
+            (46, 1, 69, 79),
+            (48, 6, 65, 104),
+            (55, 1, 64, 89),
+            (58, 2, 62, 97),
+            (62, 1, 67, 82),
+        ];
+        let mut events = [Event::new(0, MidiMessage::Off(0)).expect("valid rest"); 32];
+        let mut i = 0;
+        while i < notes.len() {
+            let (step, duration, number, velocity) = notes[i];
+            let on = MidiMessage::On(Note { number, velocity });
+            events[i * 2] = Event::new(step * TICKS_PER_STEP, on).expect("valid pick");
+            events[i * 2 + 1] =
+                Event::new((step + duration) * TICKS_PER_STEP, MidiMessage::Off(number))
+                    .expect("valid release");
+            i += 1;
+        }
+        events
+    },
+};
 
 /// Clip ownership on this strip, including delay CCs forwarded to an external TB-03.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
