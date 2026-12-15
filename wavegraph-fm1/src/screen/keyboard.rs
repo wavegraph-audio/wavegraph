@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     firmware::Labels,
-    instrument::{MAX_CUTOFF_STEP, Part},
+    instrument::{GuitarMode, MAX_CUTOFF_STEP, Part},
 };
 use fm1_graphics::{
     Rgb565,
@@ -21,13 +21,14 @@ struct Status {
     pitch: [u8; 4],
     velocity: u8,
     voices: u8,
+    slots: u8,
     tap: &'static str,
     half: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Panel {
-    program: Option<u8>,
+    program: Option<(u8, GuitarMode)>,
     status: Option<Status>,
 }
 
@@ -41,10 +42,12 @@ impl Panel {
         entering: bool,
     ) -> Result<(), Error> {
         let guitar = labels.focus == Part::Guitar;
-        let mono = labels.focus == Part::Mono || guitar;
+        let mono =
+            labels.focus == Part::Mono || (guitar && labels.guitar_mode == GuitarMode::Slide);
         let theme = InstrumentStyle::for_part(labels.focus).colors;
         let voice = labels.voice;
         let patch = voice.waveform;
+        let program = (patch, labels.guitar_mode);
         let voices = if mono {
             u8::from(voice.gate.note.is_some())
         } else {
@@ -54,6 +57,7 @@ impl Panel {
             pitch: voice.note_name(),
             velocity: voice.gate.note.map_or(0, |n| n.velocity),
             voices,
+            slots: if mono { 1 } else { 4 },
             tap: if !labels.voice_tap {
                 "DAC"
             } else if guitar {
@@ -63,7 +67,7 @@ impl Panel {
             },
             half: labels.half_gain,
         };
-        if entering || self.program != Some(patch) {
+        if entering || self.program != Some(program) {
             lcd.paint_bands(pixels, selector, (0, 0, 118, 40), theme.face, &|band| {
                 band.title(labels.focus.name(), Point::new(6, 3), theme.ink);
                 if guitar {
@@ -74,6 +78,13 @@ impl Panel {
                         Point::new(9, 22),
                         Alignment::Left,
                         theme.ink,
+                    );
+                    band.label("EDIT", Point::new(47, 22), Alignment::Left, theme.muted);
+                    band.label(
+                        labels.guitar_mode.label(),
+                        Point::new(109, 22),
+                        Alignment::Right,
+                        theme.selected.fill,
                     );
                 } else {
                     band.slide_switch(Point::new(24, 28), patch, 3, theme);
@@ -86,7 +97,7 @@ impl Panel {
                 }
             })
             .await?;
-            self.program = Some(patch);
+            self.program = Some(program);
         }
         if entering || self.status != Some(status) {
             let pitch = core::str::from_utf8(&status.pitch).expect("pitch");
@@ -107,7 +118,7 @@ impl Panel {
                     Alignment::Left,
                     theme.muted,
                 );
-                for i in 0..if mono { 1 } else { 4 } {
+                for i in 0..status.slots {
                     let x = 181 + 10 * i32::from(i);
                     band.rect(
                         Point::new(x, 25),

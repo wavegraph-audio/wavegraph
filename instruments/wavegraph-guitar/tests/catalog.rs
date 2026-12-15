@@ -61,7 +61,7 @@ fn snapshots_preserve_the_program_and_release_clip_ownership() {
     let original = edit(voice, Message::ClipControl(16, 127));
     let state = original.state(DEPTH).expect("depth");
     assert_eq!(state.owner, ParameterOwner::Clip);
-    assert_eq!((state.base, state.effective), (2., 12.));
+    assert_eq!((state.base, state.effective), (0., 12.));
     assert_eq!(original.value(RISE), Some(93.));
 
     // Echoing a displayed value must leave the next clip event in charge.
@@ -103,7 +103,7 @@ fn snapshots_preserve_the_program_and_release_clip_ownership() {
     assert_eq!(edit(voice, Message::Reset).value(DEPTH), Some(-3.));
     voice.restore(&bytes).expect("valid saved program");
     let restored = edit(voice, Message::Reset);
-    assert_eq!(restored.value(DEPTH), Some(2.));
+    assert_eq!(restored.value(DEPTH), Some(0.));
     assert_eq!(restored.value(RISE), Some(93.));
     assert_eq!(restored.save(), bytes);
     assert!(

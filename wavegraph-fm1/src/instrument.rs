@@ -57,6 +57,7 @@ type Polysynth<'a> = wavegraph_polysynth::Polysynth<'a, POLYPHONY>;
 const _: () = assert!(wavegraph_fm::POLYPHONY == POLYPHONY);
 const _: () = assert!(wavegraph_hoover::POLYPHONY == POLYPHONY);
 const _: () = assert!(wavegraph_sampler::POLYPHONY == POLYPHONY);
+const _: () = assert!(wavegraph_guitar::POLYPHONY == POLYPHONY);
 
 const MONO_WAVEFORMS: [(Waveform, &[u8]); 4] = [
     (Waveform::Sine, b"SINE    "),
@@ -123,7 +124,7 @@ impl Part {
     pub(super) const fn has_voice_modes(self) -> bool {
         matches!(
             self,
-            Self::Supersaw | Self::Wavetable | Self::Fm | Self::Hoover
+            Self::Supersaw | Self::Wavetable | Self::Fm | Self::Hoover | Self::Guitar
         )
     }
 
@@ -360,17 +361,29 @@ pub(super) enum GuitarWheel {
     Pitch(i16),
 }
 
-// Start on Straight so a held key stays at the played pitch. Use the
-// same preset index for the panel label and the first sounding pick.
-const GUITAR_PROGRAM: u8 = 1;
-const GUITAR_PARAMS: GuitarParams = wavegraph_guitar::PRESETS[GUITAR_PROGRAM as usize].params;
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum GuitarMode {
+    #[default]
+    Slide,
+    Poly,
+}
+
+impl GuitarMode {
+    #[cfg(target_os = "none")]
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Slide => "SLIDE",
+            Self::Poly => "POLY",
+        }
+    }
+}
 
 // Only the assigned instrument uses this storage. Every channel snapshot carries a copy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Bank {
     Synth(SynthControls),
     Hoover(HooverPatch, HooverPage),
-    Guitar(GuitarParams, GuitarWheel),
+    Guitar(GuitarParams, GuitarWheel, GuitarMode),
     None,
     Kit(DrumHits, DrumMix),
     Wave(crate::wavetable::Programs),
@@ -495,10 +508,6 @@ impl Track {
                     cutoff_step: 34, // 496 Hz
                     ..Voice::INITIAL
                 },
-                Part::Guitar => Voice {
-                    waveform: GUITAR_PROGRAM,
-                    ..Voice::INITIAL
-                },
                 _ => Voice::INITIAL,
             },
             bass: Controls::INITIAL,
@@ -528,7 +537,11 @@ impl Track {
                     ..SynthControls::INITIAL
                 }),
                 Part::Hoover => Bank::Hoover(HooverPatch::DOMINATOR, HooverPage::Times),
-                Part::Guitar => Bank::Guitar(GUITAR_PARAMS, GuitarWheel::Mod(0)),
+                Part::Guitar => Bank::Guitar(
+                    GuitarParams::NINE_PM,
+                    GuitarWheel::Mod(0),
+                    GuitarMode::Slide,
+                ),
                 Part::Tr808 | Part::Tr909 => Bank::Kit(
                     DrumHits {
                         panel: HitLog::EMPTY,
@@ -628,19 +641,39 @@ impl Track {
 
     pub(super) const fn guitar(&self) -> (GuitarParams, GuitarWheel) {
         match self.bank {
-            Bank::Guitar(params, wheel) => (params, wheel),
-            _ => (GUITAR_PARAMS, GuitarWheel::Mod(0)),
+            Bank::Guitar(params, wheel, _) => (params, wheel),
+            _ => (GuitarParams::NINE_PM, GuitarWheel::Mod(0)),
+        }
+    }
+
+    pub(super) const fn guitar_mode(&self) -> GuitarMode {
+        match self.bank {
+            Bank::Guitar(_, _, mode) => mode,
+            _ => GuitarMode::Slide,
+        }
+    }
+
+    pub(super) fn edit_voice_mode(&mut self, select: i8, algorithm: i8, sel: bool, knob1: i8) {
+        if let Bank::Guitar(_, _, mode) = &mut self.bank {
+            if (select & 1 != 0) != sel {
+                *mode = match *mode {
+                    GuitarMode::Slide => GuitarMode::Poly,
+                    GuitarMode::Poly => GuitarMode::Slide,
+                };
+            }
+        } else {
+            self.polyphony.edit(select, algorithm, sel, knob1);
         }
     }
 
     pub(super) fn set_guitar_wheel(&mut self, value: GuitarWheel) {
-        if let Bank::Guitar(_, wheel) = &mut self.bank {
+        if let Bank::Guitar(_, wheel, _) = &mut self.bank {
             *wheel = value;
         }
     }
 
     pub(super) fn set_guitar(&mut self, id: u16, value: f32) {
-        if let Bank::Guitar(params, _) = &mut self.bank {
+        if let Bank::Guitar(params, ..) = &mut self.bank {
             params.set(id, value);
         }
     }
@@ -799,7 +832,7 @@ impl Track {
                     FilterEnvelopeSource::Filter
                 };
             }
-        } else if let Bank::Guitar(params, _) = &mut self.bank {
+        } else if let Bank::Guitar(params, _, mode) = &mut self.bank {
             if view == View::Scope && detents != 0 {
                 self.voice.waveform = turn_index(
                     self.voice.waveform,
@@ -807,6 +840,10 @@ impl Track {
                     wavegraph_guitar::PRESETS.len(),
                 );
                 *params = wavegraph_guitar::PRESETS[usize::from(self.voice.waveform)].params;
+                *mode = match params.tone {
+                    wavegraph_guitar::Tone::Glass => GuitarMode::Slide,
+                    wavegraph_guitar::Tone::Nylon => GuitarMode::Poly,
+                };
             } else if view == View::Envelope {
                 params.turn(guitar::DEPTH, detents);
             }
@@ -894,7 +931,7 @@ impl Track {
                 SawParameter::Mix => add(&mut self.saw.mix, 127),
             },
             Guitar(id) => {
-                if let Bank::Guitar(params, _) = &mut self.bank {
+                if let Bank::Guitar(params, ..) = &mut self.bank {
                     params.turn(id, delta);
                 }
             }
@@ -1046,7 +1083,7 @@ impl Track {
                 bank[usize::from(slot)].edit(knobs, (slot == 0).then_some(pads));
             }
             (View::Envelope, Part::Guitar) => {
-                if let Bank::Guitar(params, _) = &mut self.bank {
+                if let Bank::Guitar(params, ..) = &mut self.bank {
                     for (id, delta) in [guitar::DELAY, guitar::RISE, guitar::HOLD, guitar::RETURN]
                         .into_iter()
                         .zip(knobs)
@@ -1181,7 +1218,8 @@ impl Track {
     #[inline(never)]
     fn events(&self, old: Option<&Self>) -> Result<EventBatch, Error> {
         let mut events = match self.assignment.part {
-            Part::Mono | Part::Guitar => self.monophonic_events(old),
+            Part::Mono => self.monophonic_events(old),
+            Part::Guitar => self.guitar_events(old),
             Part::Polysynth => {
                 let mut events = self.mono_controls(old);
                 self.poly_key_events(old, &mut events);
@@ -1380,37 +1418,53 @@ impl Track {
         events
     }
 
-    fn monophonic_events(&self, previous: Option<&Self>) -> EventBatch {
-        let part = self.assignment.part;
-        let mut events = if let Bank::Guitar(params, wheel) = self.bank {
-            let mut batch = EventBatch::new();
-            let old = previous.map(Self::guitar);
-            // A pick snapshots its program, so edits must precede the gate.
-            if old.map(|p| p.0) != Some(params) {
-                push_control(&mut batch, Message::Guitar(GuitarMessage::Program(params)));
-            }
-            if old.map(|p| p.1) != Some(wheel) {
-                let movement = match wheel {
-                    GuitarWheel::Mod(v) => GuitarMessage::Control(1, v),
-                    GuitarWheel::Pitch(v) => GuitarMessage::PitchBend(v),
-                };
-                push_control(&mut batch, Message::Guitar(movement));
-            }
-            batch
+    fn guitar_events(&self, previous: Option<&Self>) -> EventBatch {
+        let mut events = EventBatch::new();
+        let mode = self.guitar_mode();
+        // A mode change replaces the strings. Reapply the wheel and program
+        // before striking exactly the keys that are still down.
+        let previous = previous.filter(|track| track.guitar_mode() == mode);
+        let old = previous.map(Self::guitar);
+        let (params, wheel) = self.guitar();
+        if old.map(|p| p.0) != Some(params) {
+            push_control(&mut events, Message::Guitar(GuitarMessage::Program(params)));
+        }
+        if previous.is_none() {
+            push_control(&mut events, Message::GuitarMode(mode));
+        }
+        if old.map(|p| p.1) != Some(wheel) {
+            let movement = match wheel {
+                GuitarWheel::Mod(v) => GuitarMessage::Control(1, v),
+                GuitarWheel::Pitch(v) => GuitarMessage::PitchBend(v),
+            };
+            push_control(&mut events, Message::Guitar(movement));
+        }
+        if mode == GuitarMode::Poly {
+            self.poly_key_events(previous, &mut events);
         } else {
-            self.mono_controls(previous)
-        };
+            self.mono_key_events(previous, &mut events);
+        }
+        events
+    }
+
+    fn monophonic_events(&self, previous: Option<&Self>) -> EventBatch {
+        let mut events = self.mono_controls(previous);
+        self.mono_key_events(previous, &mut events);
+        events
+    }
+
+    fn mono_key_events(&self, previous: Option<&Self>, events: &mut EventBatch) {
+        let part = self.assignment.part;
         let old = previous.map_or(Voice::INITIAL, |p| p.voice);
         let before = old.sounding();
         let next = self.voice.sounding();
         let legato = self.voice.gate.legato_from(old.gate);
         if let Some(last) = before.filter(|_| !legato) {
-            push_control(&mut events, part.note_off(last.number));
+            push_control(events, part.note_off(last.number));
         }
         if let Some(note) = next.filter(|_| !legato || next != before) {
-            push_control(&mut events, part.note_on(note, legato));
+            push_control(events, part.note_on(note, legato));
         }
-        events
     }
 
     pub(super) fn wave_program(&self) -> WaveProgram {
@@ -1515,6 +1569,7 @@ pub(super) enum Message {
     Fm(FmMessage),
     Hoover(HooverMessage),
     Guitar(GuitarMessage),
+    GuitarMode(GuitarMode),
     Wavetable(WaveMessage),
     Sampler(SampleMessage),
     Recording(Option<crate::clipboard::Take>),
@@ -1641,8 +1696,53 @@ enum Player<'a> {
 
 pub(super) type Lead = wavegraph_guitar::GuitarVoices<1>;
 
+// Each channel has one permanent slot in stage SRAM. The two layouts
+// occupy that same slot, so a chord never borrows another strip's voice.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "The FM-1 reserves one fixed SRAM slot per strip."
+)]
+pub(super) enum GuitarPlayer {
+    Empty,
+    Slide(Lead),
+    Poly(wavegraph_guitar::CompactGuitar),
+}
+
+impl GuitarPlayer {
+    // Keep the constructors in separate frames. Inlining both into this
+    // dispatch reserves space for both sets of strings on CPU1's stack.
+    #[inline(never)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "The hardware sample rate rounds to 44118 Hz. Host fixtures can run below 8 kHz."
+    )]
+    fn select(&mut self, mode: GuitarMode, rate: f32) {
+        let hz = (rate + 0.5).max(8000.) as u32;
+        match mode {
+            GuitarMode::Slide => self.select_slide(hz),
+            GuitarMode::Poly => self.select_poly(hz),
+        }
+    }
+
+    #[inline(never)]
+    fn select_slide(&mut self, hz: u32) {
+        *self = Self::Slide(Lead::new(hz).expect("audio clock"));
+    }
+
+    #[inline(never)]
+    fn select_poly(&mut self, hz: u32) {
+        *self = Self::Poly(wavegraph_guitar::CompactGuitar::new(hz).expect("audio clock"));
+        if let Self::Poly(bank) = self {
+            // Four independent notes roughly double RMS level. Reserve
+            // 6 dB before conversion to Q23, including release tails.
+            bank.set_output_gain(0.5);
+        }
+    }
+}
+
 pub(super) struct Node<'a> {
-    guitar: &'a mut Lead,
+    guitar: &'a mut GuitarPlayer,
     kernels: crate::simd::Kernels,
     tuning: &'a Tuning,
     drums: &'a DrumKits,
@@ -1658,7 +1758,7 @@ impl<'a> Node<'a> {
         drums: &'a DrumKits,
         sample_rate: f32,
         kernels: crate::simd::Kernels,
-        guitar: &'a mut Lead,
+        guitar: &'a mut GuitarPlayer,
     ) -> Self {
         Self {
             guitar,
@@ -1695,10 +1795,7 @@ impl<'a> Node<'a> {
             ),
             Part::Fm => Player::Fm(Fm::new(self.tuning)),
             Part::Hoover => Player::Hoover(Hoover::new(self.tuning)),
-            Part::Guitar => {
-                self.guitar.apply(GuitarMessage::Reset);
-                Player::Guitar
-            }
+            Part::Guitar => Player::Guitar,
             Part::Sampler => Player::Sampler(
                 PitchedSampler::at_sample_rate(&crate::assets::RAVE_BANK, self.sample_rate)
                     .expect("factory sample bank and audio clock"),
@@ -1740,6 +1837,16 @@ impl Process<Message, I24> for Node<'_> {
         }) = cx.events.first()
         {
             self.assign(assignment.part);
+        }
+        // Mode changes are block-boundary panel edits. Install the new
+        // bank before dispatching its program, wheel, and gates.
+        if matches!(self.player, Player::Guitar) {
+            for event in cx.events.iter().rev() {
+                if let Message::GuitarMode(mode) = event.message {
+                    self.guitar.select(mode, self.sample_rate);
+                    break;
+                }
+            }
         }
         self.render(cx);
     }
@@ -1840,10 +1947,17 @@ impl Node<'_> {
                     });
                 }
             }
-            Player::Guitar => dispatch(self.guitar, cx, |m| match m {
-                Message::Guitar(m) => Some(m),
-                _ => None,
-            }),
+            Player::Guitar => {
+                let unpack = |m| match m {
+                    Message::Guitar(m) => Some(m),
+                    _ => None,
+                };
+                match self.guitar {
+                    GuitarPlayer::Slide(bank) => dispatch(bank, cx, unpack),
+                    GuitarPlayer::Poly(bank) => dispatch(bank, cx, unpack),
+                    GuitarPlayer::Empty => unreachable!("Guitar assignment installs a mode"),
+                }
+            }
             Player::Bass(_) | Player::Drums(_) | Player::Hoover(_) => {
                 unreachable!("source rendered both outlets")
             }
@@ -3472,7 +3586,7 @@ mod tests {
         let tuning = Tuning::new(rate.0, rate.1).expect("audio sample clock");
         let drums = DrumKits::new(rate);
         // Some transport tests run below audio rates with the strings idle.
-        let mut leads = [(); CHANNELS].map(|_| Lead::new(rate_hz.max(8000)).expect("audio clock"));
+        let mut leads = [const { GuitarPlayer::Empty }; CHANNELS];
         let [one, two, three, four] = &mut leads
             .each_mut()
             .map(|lead| Node::new(&tuning, &drums, rate_hz as f32, kernels, lead));

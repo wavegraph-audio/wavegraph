@@ -84,9 +84,8 @@ impl Slot {
     }
 }
 
-// A four-bar answer to the factory bass lines. Short notes stop before
-// the wheel rises. Six sixteenths at 122 BPM leave time for all 603 ms
-// of the automatic gesture. Keep the shared factory directory and its
+// A four-bar answer to the factory bass lines. The longer notes leave
+// room for wheel moves. Keep the shared factory directory and its
 // saved-bank fingerprint intact when adding this host-specific clip.
 const GUITAR_LEAD: Clip = Clip {
     bars: 4,

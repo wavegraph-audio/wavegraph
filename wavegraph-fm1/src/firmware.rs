@@ -110,6 +110,7 @@ impl Settings {
             fm: track.fm,
             hoover: track.hoover_patch(),
             guitar: track.guitar().0,
+            guitar_mode: track.guitar_mode(),
             hoover_page: track.hoover_page(),
             drums808: track.drums808,
             decay909: track.decay909,
@@ -224,6 +225,7 @@ pub(super) struct Labels {
     pub(super) hoover_page: crate::instrument::HooverPage,
     pub(super) hoover: wavegraph_hoover::Patch,
     pub(super) guitar: wavegraph_guitar::Params,
+    pub(super) guitar_mode: crate::instrument::GuitarMode,
     pub(super) fm: crate::fm::Controls,
     pub(super) drums808: wavegraph_808::Controls,
     pub(super) decay909: [u8; 3],
@@ -348,8 +350,8 @@ mod app {
         capture::{Capture, FLAT, SLICER_SILENCE, Scale, ScopeUpdates},
         inserts::ChannelInserts,
         instrument::{
-            AudioProcess, BUS_COUNT, DRY_HEADROOM, FxMixer, FxNode, Instrument, Master, Node, Note,
-            Part, Programs, RoutedEvents, Track,
+            AudioProcess, BUS_COUNT, DRY_HEADROOM, FxMixer, FxNode, GuitarMode, GuitarPlayer,
+            Instrument, Master, Node, Note, Part, Programs, RoutedEvents,
         },
         keys::{
             BLACK_KEYS, DrumTap, KeyMap, Keys, MidiAction, MidiEvent, PanelPads, Piano, Press,
@@ -452,24 +454,30 @@ mod app {
         }
     }
 
-    // Keep the four strings out of the channel player union and the render
-    // stack. The loader leaves this SRAM uninitialized even on a warm boot.
+    // One bank per strip, outside the channel player union. The loader
+    // leaves this SRAM uninitialized even on a warm boot.
     #[inline(never)]
-    fn take_guitars() -> [&'static mut crate::instrument::Lead; CHANNELS] {
-        use crate::instrument::Lead;
+    fn take_guitars() -> [&'static mut GuitarPlayer; CHANNELS] {
         use core::mem::MaybeUninit;
 
         static OWNER: StaticCell<()> = StaticCell::new();
         #[unsafe(link_section = ".fm1_stage.guitar")]
-        static mut STRINGS: [MaybeUninit<Lead>; CHANNELS] =
+        static mut STRINGS: [MaybeUninit<GuitarPlayer>; CHANNELS] =
             [const { MaybeUninit::uninit() }; CHANNELS];
         OWNER.init(());
         // SAFETY: the cleared BSS guard grants exclusive access once. Each
         // distinct slot receives a complete value before any reference escapes.
         let slots = unsafe { &mut *(&raw mut STRINGS) };
-        slots
-            .each_mut()
-            .map(|slot| slot.write(Lead::new(RATE_HZ).expect("audio sample clock")))
+        slots.each_mut().map(|slot| slot.write(GuitarPlayer::Empty))
+    }
+
+    // The panel owns REC and STEP. Publish the same playing mode used by
+    // live keys so the recorder can distinguish a chord from a slide.
+    #[derive(Clone, Copy, Default)]
+    pub struct KeySettings {
+        map: KeyMap,
+        house: bool,
+        guitar: GuitarMode,
     }
 
     pub struct ScopeBlock {
@@ -483,7 +491,7 @@ mod app {
     struct Shared {
         settings: Performance,
         bumper: Bumper,
-        leds: (Leds, [KeyMap; CHANNELS], [bool; CHANNELS]),
+        leds: (Leds, [KeySettings; CHANNELS]),
         drum_steps: u16,
         frame: Frame,
         battery_low: bool,
@@ -507,7 +515,7 @@ mod app {
     // in a separate frame and hand the audio task its permanent SRAM storage.
     #[inline(never)]
     fn initialize_graph(
-        guitars: [&'static mut crate::instrument::Lead; CHANNELS],
+        guitars: [&'static mut GuitarPlayer; CHANNELS],
     ) -> &'static mut Instrument<'static> {
         for sample in &crate::clipboard::PCM {
             sample.store(0, core::sync::atomic::Ordering::Relaxed);
@@ -696,7 +704,7 @@ mod app {
                     pending_tracks: 0,
                 },
                 bumper: Bumper::default(),
-                leds: (leds, [KeyMap::Default; CHANNELS], [false; CHANNELS]),
+                leds: (leds, [KeySettings::default(); CHANNELS]),
                 drum_steps: 0,
                 frame: Frame {
                     trace: FLAT,
@@ -868,7 +876,7 @@ mod app {
                 let _ = self.draw_wake.try_send(());
             }
             // Start with the UI button lamps each sweep, then add the physical key lamps.
-            let (base, key_maps, house_patterns) = self.shared().leds.lock(|leds| *leds);
+            let (base, key_settings) = self.shared().leds.lock(|leds| *leds);
             self.leds = base;
             let song = self.shared().motion.lock(|m| m.song);
             self.seq.follow_song(song, &self.nav.rack);
@@ -1009,7 +1017,7 @@ mod app {
                     rec,
                     channel_changed,
                     edit.filter(|_| !other_page_button),
-                    house_patterns[self.nav.focus.index()],
+                    key_settings[self.nav.focus.index()].house,
                     self.seq.can_save(song),
                 );
             }
@@ -1120,7 +1128,9 @@ mod app {
                     .event(channel, assignment, MidiAction::Off(key.midi_note()));
             }
             if self.seq.page == Some(SeqPage::Record) || self.recorder.at.is_some() {
-                self.record_position(assignment.part, house_patterns[channel.index()]);
+                self.recorder
+                    .set_guitar_mode(key_settings[channel.index()].guitar);
+                self.record_position(assignment.part, key_settings[channel.index()].house);
             }
             if self.nav.view == View::BeatFx(crate::fx::BeatEffect::Filter) {
                 Self::filter_keys(
@@ -1144,7 +1154,7 @@ mod app {
                     &scan,
                     channel_changed,
                     now,
-                    house_patterns[channel.index()],
+                    key_settings[channel.index()].house,
                     quick_mix,
                 );
             } else if rows {
@@ -1154,8 +1164,8 @@ mod app {
                 self.seq.pressed_key_dark = false;
                 let jam = self.seq.page == Some(SeqPage::Jam);
                 let save = scan.is_down(Button::Save);
-                let map = key_maps[channel.index()];
-                let slices = assignment.part == Part::Sampler && map == KeyMap::Slices;
+                let keys = key_settings[channel.index()];
+                let slices = assignment.part == Part::Sampler && keys.map == KeyMap::Slices;
                 if slices {
                     for note in crate::assets::PAD_NOTES.into_iter().chain([60]) {
                         let key = PianoKey::from_midi_note(note).expect("physical sampler pad");
@@ -1187,14 +1197,7 @@ mod app {
                             None => continue,
                         };
                         let physical = Note { number, velocity };
-                        self.strike_key(
-                            channel,
-                            assignment,
-                            physical,
-                            map,
-                            house_patterns[channel.index()],
-                            &scan,
-                        );
+                        self.strike_key(channel, assignment, physical, keys, &scan);
                     }
                 }
                 if jam {
@@ -1788,14 +1791,13 @@ mod app {
             channel: Channel,
             assignment: crate::panel::Assignment,
             physical: Note,
-            map: KeyMap,
-            house_m7: bool,
+            settings: KeySettings,
             scan: &Scan,
         ) {
             let erase = self.seq.page == Some(SeqPage::Step) && scan.is_down(Button::Sel);
             let note = self
                 .piano
-                .keyboard_note(channel, assignment, physical, map, erase);
+                .keyboard_note(channel, assignment, physical, settings.map, erase);
             if self.seq.save != SaveStatus::Saving
                 && matches!(self.seq.page, Some(SeqPage::Record | SeqPage::Step))
                 && let Some(note) = note
@@ -1803,9 +1805,11 @@ mod app {
                 if self.seq.page == Some(SeqPage::Record) {
                     let ok = self.recorder.strike(&EDITS, physical.number, note);
                     self.seq.finish_edit(&EDITS, &self.saved_song, ok);
-                } else if let Some(at) = self.seq.edit_address(assignment.part, house_m7, None) {
+                } else if let Some(at) =
+                    self.seq.edit_address(assignment.part, settings.house, None)
+                {
                     self.seq
-                        .write_note(&EDITS, at, note, erase, &self.saved_song);
+                        .write_note(&EDITS, at, note, erase, settings.guitar, &self.saved_song);
                 }
             }
         }
@@ -1932,8 +1936,7 @@ mod app {
                     }
                 }
                 View::VoiceMode => self.settings.tracks[channel.index()]
-                    .polyphony
-                    .edit(select, algorithm, sel, knobs[0]),
+                    .edit_voice_mode(select, algorithm, sel, knobs[0]),
                 View::Channel => self
                     .settings
                     .mixer
@@ -2024,11 +2027,13 @@ mod app {
                 }
             });
             let sel_lamp = settings.sel_lamp();
-            let maps = settings.tracks.each_ref().map(KeyMap::for_track);
-            let house = settings.tracks.each_ref().map(Track::uses_house_patterns);
-            self.shared().leds.lock(|(leds, keys, patterns)| {
-                *patterns = house;
-                *keys = maps;
+            let key_settings = settings.tracks.each_ref().map(|track| KeySettings {
+                map: KeyMap::for_track(track),
+                house: track.uses_house_patterns(),
+                guitar: track.guitar_mode(),
+            });
+            self.shared().leds.lock(|(leds, keys)| {
+                *keys = key_settings;
                 if old_lamp != sel_lamp {
                     leds.set(Button::Sel, sel_lamp);
                 }

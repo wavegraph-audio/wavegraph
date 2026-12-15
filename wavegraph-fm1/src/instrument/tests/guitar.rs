@@ -18,7 +18,8 @@ fn guitar_opens_with_reverb_only_and_keeps_strip_edits_separate() -> Result<(), 
             select_instrument(&mut nav, Part::Guitar);
             assert!(tracks[i].sync_strip(channel, &nav, &mut fx, &mut mixer, &mut alternate));
             let program = wavegraph_guitar::PRESETS[usize::from(tracks[i].voice.waveform)];
-            assert_eq!(program.params, GuitarParams::STRAIGHT);
+            assert_eq!(program.params, GuitarParams::NINE_PM);
+            assert_eq!(program.params.bend.depth, 0);
             assert_eq!(tracks[i].guitar().0, program.params);
             assert_eq!((mixer.0[i].reverb, mixer.0[i].delay), (80, 0));
             assert_eq!(mixer.0[i].level, before.0[i].level);
@@ -152,7 +153,7 @@ fn guitar_replucks_a4_then_follows_the_overlapping_b4_and_back() -> Result<(), E
         // Compare the dry panel output to a single string with no timed
         // bend. Only the first two strikes should excite the string.
         let mut reference = Lead::new(44_100).expect("audio clock");
-        reference.apply(GuitarMessage::Program(GuitarParams::STRAIGHT));
+        assert_eq!(reference.params().bend.depth, 0);
         let mut buses = [[I24::default(); 128]; BUS_COUNT];
         let mut dry = [I24::default(); 128];
         let mut play = |keys: &Keyboard<2>, message, blocks| {
@@ -186,26 +187,108 @@ fn guitar_replucks_a4_then_follows_the_overlapping_b4_and_back() -> Result<(), E
 }
 
 #[test]
+fn guitar_mode_changes_repick_held_keys_and_keep_the_wheel() -> Result<(), Error> {
+    with_instrument(44_100, |rack| {
+        let mut keys = Keyboard::<5>::new();
+        select_instrument(&mut keys.nav, Part::Guitar);
+        keys.tracks[0] = Track::new(keys.nav.rack.assignments[0]);
+        let mut buses = [[I24::default(); 128]; BUS_COUNT];
+        let mut dry = [I24::default(); 128];
+        let channel = Channel::One;
+        let source = channel.source_bus();
+        let wheel = GuitarMessage::Control(1, 64);
+        let chord = [note(60, 97), note(64, 83), note(67, 91), note(71, 75)];
+
+        keys.tracks[0].turn_algorithm(View::Scope, None, 1);
+        assert_eq!(keys.tracks[0].guitar_mode(), GuitarMode::Poly);
+        keys.nav.press(PageButton::Edit);
+        assert_eq!(keys.nav.view, View::VoiceMode);
+        for n in &chord[..3] {
+            keys.press(*n);
+        }
+        for input in [MidiAction::On(chord[3]), MidiAction::Control(1, 64)] {
+            keys.keys.midi(channel, input, &mut keys.tracks[0]);
+        }
+        keys.snapshot();
+
+        // The fourth note comes from USB. All four have independent pick
+        // histories and share the same live pitch wheel.
+        let mut reference = wavegraph_guitar::CompactGuitar::new(44_100).expect("audio rate");
+        reference.set_output_gain(0.5);
+        reference.apply(GuitarMessage::Program(GuitarParams::NYLON));
+        reference.apply(wheel);
+        for n in chord {
+            reference.apply(GuitarMessage::note_on(n, false));
+        }
+        for _ in 0..40 {
+            rack.render(keys.tracks, &mut buses)?;
+            reference.render(&mut dry);
+            assert_eq!(buses[source], dry);
+        }
+        keys.release(64);
+        reference.apply(GuitarMessage::NoteOff(64));
+        for _ in 0..20 {
+            rack.render(keys.tracks, &mut buses)?;
+            reference.render(&mut dry);
+            assert_eq!(buses[source], dry);
+        }
+
+        // Changing the allocator must also work if no new key edge arrives.
+        keys.tracks[0].edit_voice_mode(1, 0, false, 0);
+        assert_eq!(keys.tracks[0].guitar_mode(), GuitarMode::Slide);
+        let mut lead = Lead::new(44_100).expect("audio clock");
+        lead.apply(GuitarMessage::Program(GuitarParams::NYLON));
+        lead.apply(wheel);
+        lead.apply(GuitarMessage::note_on(chord[3], false));
+        rack.render(keys.tracks, &mut buses)?;
+        lead.render(&mut dry);
+        assert_eq!(buses[source], dry);
+
+        keys.tracks[0].edit_voice_mode(0, 0, true, 0);
+        assert_eq!(keys.tracks[0].guitar_mode(), GuitarMode::Poly);
+        rack.render(keys.tracks, &mut buses)?;
+        assert_eq!(
+            rack.events[0]
+                .iter()
+                .filter(|e| matches!(e.message, Message::Guitar(GuitarMessage::NoteOn { .. })))
+                .count(),
+            3
+        );
+        keys.keys
+            .midi(channel, MidiAction::Off(71), &mut keys.tracks[0]);
+        keys.release(67);
+        keys.release(60);
+        for _ in 0..20 {
+            rack.render(keys.tracks, &mut buses)?;
+        }
+        assert_eq!(buses[source], [I24::default(); 128]);
+        keys.nav.press(PageButton::Edit);
+        assert_eq!(keys.nav.view, View::Scope);
+        keys.tracks[0].turn_algorithm(View::Scope, None, 1);
+        assert_eq!(keys.tracks[0].guitar_mode(), GuitarMode::Slide);
+        Ok(())
+    })
+}
+
+#[test]
 fn guitar_picker_program_and_bend_edits_reach_the_next_pick() -> Result<(), Error> {
     let mut nav = Navigation::SYNTH_RACK;
     select_instrument(&mut nav, Part::Guitar);
     assert_eq!(nav.part(), Part::Guitar);
     let mut track = Track::new(nav.rack.assignments[nav.focus.index()]);
-    assert_eq!(
-        track.guitar(),
-        (GuitarParams::STRAIGHT, GuitarWheel::Mod(0))
-    );
+    assert_eq!(track.guitar(), (GuitarParams::NINE_PM, GuitarWheel::Mod(0)));
     let scan = |track: &mut Track, nav: &mut Navigation, algorithm, knobs| {
         nav.turn_algorithm(algorithm);
         track.edit_instrument(nav, 0, algorithm, knobs, false);
     };
 
-    scan(&mut track, &mut nav, -1, [0; 4]);
-    assert_eq!(track.guitar().0, GuitarParams::NINE_PM);
+    scan(&mut track, &mut nav, 1, [0; 4]);
+    assert_eq!(track.guitar().0, GuitarParams::NYLON);
 
     // Recall and edit in one scan. A dedicated encoder edits the newly
     // selected program and leaves ALGORITHM on the program selector.
     scan(&mut track, &mut nav, 1, [-2, 1, 0, 0]);
+    assert_eq!(track.guitar().0.tone, GuitarParams::NINE_PM.tone);
     assert_eq!(track.guitar().0.bend.depth, -2);
     assert_eq!(track.guitar().0.bend.delay_ms, 267);
     scan(&mut track, &mut nav, 0, [0, 0, 1, -1]);
@@ -230,6 +313,10 @@ fn guitar_picker_program_and_bend_edits_reach_the_next_pick() -> Result<(), Erro
         }
     );
     track.voice.gate.note = Some(note(69, 103));
+    track.poly_keys[0] = PolyKey {
+        note: track.voice.gate.note,
+        strike: 1,
+    };
     let events = track.events(None)?;
     assert_eq!(events[0], at(Message::Assign(track.assignment)));
     assert_eq!(
@@ -322,12 +409,12 @@ fn four_guitars_keep_separate_strings_and_the_wheel_bends_a_held_note() -> Resul
 }
 
 #[test]
-fn selecting_9pm_bends_the_first_a_in_the_guitar_pattern() -> Result<(), Error> {
+fn the_first_guitar_pattern_holds_9pm_at_the_played_pitch() -> Result<(), Error> {
     with_instrument(44_100, |rack| {
         let mut tracks = Track::TEST_TRACKS;
         tracks[0] = Track::new(Assignment::new(Part::Guitar));
-        tracks[0].turn_algorithm(View::Scope, None, -1);
         assert_eq!(tracks[0].guitar().0, GuitarParams::NINE_PM);
+        assert_eq!(tracks[0].guitar().0.bend.depth, 0);
         let clip = Slot::FIRST.clip(Part::Guitar, Channel::One);
         assert_eq!(clip.bars, 4);
         assert_eq!(clip.events[0].message(), MidiMessage::On(note(69, 108)));
@@ -342,7 +429,7 @@ fn selecting_9pm_bends_the_first_a_in_the_guitar_pattern() -> Result<(), Error> 
             note: 69,
             velocity: 108,
         });
-        // 212 blocks cover 615 ms, including the entire return to A4.
+        // 212 blocks cover 615 ms, past the end of the former timed bend.
         for _ in 0..212 {
             let mut dry = [I24::default(); 128];
             reference.render(&mut dry);

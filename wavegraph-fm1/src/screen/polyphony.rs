@@ -1,7 +1,11 @@
 //! Voice mode selector for the four-voice instruments.
 
 use super::{BAND, PanelColors, WIDTH, mixer::Band};
-use crate::{firmware::Labels, panel::Channel};
+use crate::{
+    firmware::Labels,
+    instrument::{GuitarMode, Part},
+    panel::Channel,
+};
 use fm1_graphics::embedded_graphics::{
     prelude::{Point, Size},
     text::Alignment,
@@ -14,18 +18,39 @@ pub(super) async fn paint(
     pixels: &mut [[u8; 2]; BAND * WIDTH],
     labels: &Labels,
     theme: &PanelColors,
-    previous: Option<(Channel, VoiceMode)>,
+    previous: Option<(Channel, VoiceMode, GuitarMode)>,
 ) -> Result<(), Error> {
     let (face, ink, accent) = (theme.face, theme.ink, theme.accent);
-    let (selected, value) = match labels.mode {
-        VoiceMode::Poly => (0, "One voice per key"),
-        VoiceMode::Chord(chord) => (1, chord.name()),
-        VoiceMode::Unison => (2, "Four detuned voices"),
+    let guitar = labels.focus == Part::Guitar;
+    let (selected, value) = if guitar {
+        match labels.guitar_mode {
+            GuitarMode::Slide => (0, "Overlap keys to slide"),
+            GuitarMode::Poly => (1, "Play up to four notes"),
+        }
+    } else {
+        match labels.mode {
+            VoiceMode::Poly => (0, "One voice per key"),
+            VoiceMode::Chord(chord) => (1, chord.name()),
+            VoiceMode::Unison => (2, "Four detuned voices"),
+        }
+    };
+    // Fill the same 214 pixels with two buttons and a six-pixel gap
+    // or three buttons and two five-pixel gaps.
+    const GUITAR_MODES: &[&str] = &[GuitarMode::Slide.label(), GuitarMode::Poly.label()];
+    let (choices, button, stride): (&[&str], u16, i32) = if guitar {
+        (GUITAR_MODES, 104, 110)
+    } else {
+        (&["POLY", "CHORD", "UNISON"], 68, 73)
     };
     for y in (0..SIZE).step_by(BAND) {
         let (x, width) = match previous {
-            Some((channel, _)) if channel != labels.channel && (8..24).contains(&y) => (200, 25),
-            Some((_, old)) if old != labels.mode && (64..168).contains(&y) => (0, SIZE),
+            Some((channel, ..)) if channel != labels.channel && (8..24).contains(&y) => (200, 25),
+            Some((_, mode, guitar_mode))
+                if (mode != labels.mode || guitar_mode != labels.guitar_mode)
+                    && (64..168).contains(&y) =>
+            {
+                (0, SIZE)
+            }
             Some(_) => continue,
             None => (0, SIZE),
         };
@@ -47,27 +72,31 @@ pub(super) async fn paint(
                 band.title("VOICE MODE", Point::new(12, 29), ink);
             }
             64..104 => {
-                for (i, label) in ["POLY", "CHORD", "UNISON"].into_iter().enumerate() {
-                    let x = 12 + i32::try_from(i).expect("three modes") * 73;
+                for (i, &label) in choices.iter().enumerate() {
+                    let x = 12 + i32::try_from(i).expect("at most three modes") * stride;
                     let active = i == selected;
                     band.rect(
                         Point::new(x, 66),
-                        Size::new(68, 32),
+                        Size::new(u32::from(button), 32),
                         if active { theme.selected.fill } else { ink },
                     );
                     if !active {
-                        band.rect(Point::new(x + 1, 67), Size::new(66, 30), face);
+                        band.rect(
+                            Point::new(x + 1, 67),
+                            Size::new(u32::from(button - 2), 30),
+                            face,
+                        );
                     }
                     band.label(
                         label,
-                        Point::new(x + 34, 77),
+                        Point::new(x + i32::from(button / 2), 77),
                         Alignment::Center,
                         if active { theme.selected.ink } else { ink },
                     );
                 }
             }
             112..168 => {
-                if selected == 1 {
+                if !guitar && selected == 1 {
                     band.label(
                         "ALGORITHM / KNOB 1   CHORD TYPE",
                         Point::new(12, 117),

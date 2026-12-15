@@ -91,11 +91,39 @@ jobs:
           profile: wavegraph-fm1/tests/cpu1-supersaw-native.toml
           check-route: 'true'
           report: dist/cpu1-supersaw-native.json
+      - name: Check CPU1 stack when switching Guitar to Poly
+        if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
+        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
+        with:
+          elf: dist/wavegraph-fm1.elf
+          entry: fm1_cpu1_probe_word
+          stack-bottom: __cpu1_ustack_bottom
+          stack-top: __cpu1_ustack_top
+          profile: wavegraph-fm1/tests/cpu1-guitar-poly.toml
+          check-route: 'true'
+          report: dist/cpu1-guitar-poly.json
+      - name: Check CPU1 stack when switching Guitar to Slide
+        if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
+        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
+        with:
+          elf: dist/wavegraph-fm1.elf
+          entry: fm1_cpu1_probe_word
+          stack-bottom: __cpu1_ustack_bottom
+          stack-top: __cpu1_ustack_top
+          profile: wavegraph-fm1/tests/cpu1-guitar-slide.toml
+          check-route: 'true'
+          report: dist/cpu1-guitar-slide.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
         with:
           name: cpu1-supersaw-stack
           path: dist/cpu1-supersaw-*.json
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
+        with:
+          name: cpu1-guitar-stack
+          path: dist/cpu1-guitar-*.json
           if-no-files-found: ignore
 
   flash-layout:

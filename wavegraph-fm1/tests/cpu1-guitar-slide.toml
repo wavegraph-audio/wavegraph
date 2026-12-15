@@ -1,0 +1,17 @@
+# Keep the full-length lead out of the Poly setup frame.
+# This route ends just after the Slide constructor reserves its stack.
+route = [
+    "fm1_cpu1_probe_word",
+    "wavegraph_dsp_main",
+    "<wavegraph_fm1::firmware::render::Renderer>::render_graph",
+    "<wavegraph_fm1::instrument::Node as wavegraph_core::Process<wavegraph_fm1::instrument::Message, wavegraph_sample::pcm::I24>>::process",
+    "<wavegraph_fm1::instrument::GuitarPlayer>::select",
+    "<wavegraph_fm1::instrument::GuitarPlayer>::select_slide",
+]
+
+# The instrument node receives a message through the Process trait object.
+# In this linked vtable, process follows the two port-descriptor methods.
+[[edge]]
+caller = "<wavegraph_fm1::firmware::render::Renderer>::render_graph"
+slot = 20
+callee = "<wavegraph_fm1::instrument::Node as wavegraph_core::Process<wavegraph_fm1::instrument::Message, wavegraph_sample::pcm::I24>>::process"

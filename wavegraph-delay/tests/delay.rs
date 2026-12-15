@@ -4,6 +4,18 @@ use wavegraph_delay::{
 };
 
 #[test]
+fn weighted_string_wraps_the_filter_history_and_bounds_the_loss() {
+    let pick = [1., 0., -1., 0.];
+    for invalid in [-0.1, 1.1, f32::NAN] {
+        assert!(FixedKarplusStrong::pluck_weighted(&pick, 1., invalid).is_none());
+    }
+    let mut string = FixedKarplusStrong::pluck_weighted(&pick, 0.5, 0.25).expect("weighted");
+    for sample in [1., 0., -1., 0., 0.375, 0.125, -0.375, -0.125] {
+        assert_eq!(string.tick(0.), sample);
+    }
+}
+
+#[test]
 fn inline_and_borrowed_strings_match_through_wrap_and_retrigger() {
     assert!(FixedKarplusStrong::pluck(&[0.], 0.99).is_none());
     assert!(FixedKarplusStrong::pluck(&[0.; 4], f32::NAN).is_none());
