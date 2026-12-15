@@ -12,6 +12,7 @@ outlet 0. Each instance keeps its voice state between blocks.
 | [`wavegraph-polysynth`](wavegraph-polysynth/) | Route frame-timed messages to a fixed number of monosynth voices and mix their output. |
 | [`wavegraph-hoover`](wavegraph-hoover/) | Phase-locked saw, pulse and sub with a multi-stage envelope and dual-tap chorus. |
 | [`wavegraph-fm`](wavegraph-fm/) | Two sine operators per note, velocity-sensitive modulation, feedback and a separate brightness decay. |
+| [`wavegraph-guitar`](wavegraph-guitar/) | Plucked strings with four harmonic bands, a programmable bend, and live wheel control. |
 | [`wavegraph-supersaw`](wavegraph-supersaw/) | Seven detuned phase accumulators, a pitch-tracking high-pass and 2× oversampling. |
 | [`wavegraph-wavetable`](wavegraph-wavetable/) | Four independent scan clocks, stepped or interpolated frames, and two CC0 banks. |
 | [`wavegraph-organ`](wavegraph-organ/) | Polyphony with four preallocated voices and a note-stealing policy. |

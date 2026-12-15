@@ -66,6 +66,7 @@ wavegraph-303 = { version = "0.2.0", path = "instruments/wavegraph-303" }
 wavegraph-808 = { version = "0.2.0", path = "instruments/wavegraph-808" }
 wavegraph-909 = { version = "0.2.0", path = "instruments/wavegraph-909" }
 wavegraph-fm = { version = "0.2.0", path = "instruments/wavegraph-fm" }
+wavegraph-guitar = { version = "0.2.0", path = "instruments/wavegraph-guitar" }
 wavegraph-hoover = { version = "0.2.0", path = "instruments/wavegraph-hoover" }
 wavegraph-monosynth = { version = "0.2.0", path = "instruments/wavegraph-monosynth" }
 wavegraph-organ = { version = "0.2.0", path = "instruments/wavegraph-organ" }

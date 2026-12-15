@@ -1,4 +1,4 @@
-//! An embedding application adds the organ dependency and one catalog entry.
+//! An embedding application adds an instrument dependency and one catalog entry.
 use core::{convert::Infallible, time::Duration};
 use instrument::ui::{Painter, PathElement, PathPainter, Point, Rect, gesture::Gesture};
 use std::io;
@@ -33,6 +33,27 @@ fn save(host: &Host, editor: &mut Editor) -> io::Result<Vec<SavedInstrument>> {
             .await
             .map_err(io::Error::other)?
     })
+}
+
+// Both pitched test racks sequence the first voice on the left and
+// leave the second silent on the right.
+fn check_left_output(host: &Host, editor: &Editor) -> io::Result<()> {
+    let mut updates = editor.subscribe_playback();
+    editor.toggle_transport()?;
+    host.runtime()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while let Some(block) = updates.changed().await {
+                    if block.peaks[0] > 0. {
+                        assert_eq!(block.peaks[1], 0.);
+                        return Ok(());
+                    }
+                }
+                Err(io::Error::other("audio output closed"))
+            })
+            .await
+        })
+        .map_err(io::Error::other)?
 }
 
 // Record the index marks so the test can compare what each panel actually drew.
@@ -152,22 +173,7 @@ fn external_faceplate_edits_and_restores_two_independent_voices() -> io::Result<
             },
         ],
     )?;
-    let mut updates = editor.subscribe_playback();
-    editor.toggle_transport()?;
-    host.runtime()
-        .block_on(async {
-            tokio::time::timeout(Duration::from_secs(3), async {
-                while let Some(block) = updates.changed().await {
-                    if block.peaks[0] > 0. {
-                        assert_eq!(block.peaks[1], 0.);
-                        return Ok(());
-                    }
-                }
-                Err(io::Error::other("audio output closed"))
-            })
-            .await
-        })
-        .map_err(io::Error::other)??;
+    check_left_output(&host, &editor)?;
     host.shutdown()?;
 
     let catalog = InstrumentCatalog::new(REORDERED)?;
@@ -292,4 +298,49 @@ fn factory_rack_keeps_the_legacy_signal_program_and_outputs() -> io::Result<()> 
     }
     assert_eq!(compile(RACK_3389)?, compile(&legacy)?);
     Ok(())
+}
+
+#[test]
+fn guitar_presets_and_edits_address_one_instance_on_a_shared_channel() -> io::Result<()> {
+    use wavegraph_guitar::{INSTRUMENT, parameter::DEPTH};
+    const GUITARS: &[&InstrumentDefinition] = &[&INSTRUMENT];
+    let catalog = InstrumentCatalog::new(GUITARS)?;
+    let source = format!("{LEAD}\n{BASS}\n{MIXER}").replace("organ", "guitar");
+    let (host, mut editor) =
+        Host::start_with_catalog(catalog, &source, 126, OutputMode::Headless, vec![], vec![])?;
+    let a = InstrumentId::parse("guitar.1").expect("first guitar");
+    let b = InstrumentId::parse("guitar.2").expect("second guitar");
+    let first = editor.instrument_binding(a).expect("lead").voice;
+    let second = editor.instrument_binding(b).expect("response").voice;
+    assert_eq!((INSTRUMENT.preset)(0), Some("9PM"));
+    editor.recall_instrument_preset(b, 1)?;
+    editor.set_instrument_parameter(
+        a,
+        Setting {
+            id: DEPTH,
+            value: -3.,
+        },
+    )?;
+    let saved = save(&host, &mut editor)?;
+    assert_ne!(saved[0].sound, saved[1].sound);
+    let now = editor.playback();
+    assert_eq!(
+        now.instrument_controls(first).and_then(|s| s.value(DEPTH)),
+        Some(-3.)
+    );
+    assert_eq!(
+        now.instrument_controls(second).and_then(|s| s.value(DEPTH)),
+        Some(0.)
+    );
+    editor.recall_instrument_preset(a, 0)?;
+    save(&host, &mut editor)?;
+    assert_eq!(
+        editor
+            .playback()
+            .instrument_controls(first)
+            .and_then(|s| s.value(DEPTH)),
+        Some(2.)
+    );
+    check_left_output(&host, &editor)?;
+    host.shutdown()
 }

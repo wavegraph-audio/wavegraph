@@ -1,0 +1,26 @@
+[package]
+name = "wavegraph-guitar"
+description = "Pitch-bendable Karplus-Strong guitar for WaveGraph"
+version = "0.2.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["embedded", "multimedia::audio", "no-std"]
+keywords = ["audio", "guitar", "synthesis", "dsp", "no-std"]
+
+[features]
+catalog = ["dep:wavegraph-instrument", "ui"]
+ui = ["dep:wavegraph-ui"]
+
+[dependencies]
+libm = "0.2"
+wavegraph-core.workspace = true
+wavegraph-delay.workspace = true
+wavegraph-instrument = { workspace = true, optional = true }
+wavegraph-polysynth.workspace = true
+wavegraph-sample.workspace = true
+wavegraph-ui = { workspace = true, optional = true }
+
+[lints]
+workspace = true

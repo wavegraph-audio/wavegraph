@@ -62,6 +62,7 @@ on screen with a step editor for each and a live master oscilloscope.
 | [`wavegraph-808`](instruments/wavegraph-808/) | Synthesized 808 kick, snare, hats, handclap and cowbell with individual outputs | [![crates.io][808-version]][808-crate] | [![docs.rs][808-docs-badge]][808-docs] |
 | [`wavegraph-909`](instruments/wavegraph-909/) | Six-voice hybrid 909 with a mono mix and individual outputs | [![crates.io][909-version]][909-crate] | [![docs.rs][909-docs-badge]][909-docs] |
 | [`wavegraph-fm`](instruments/wavegraph-fm/) | Four-voice, two-operator FM electric piano, bell and bass | [![crates.io][fm-version]][fm-crate] | [![docs.rs][fm-docs-badge]][fm-docs] |
+| [`wavegraph-guitar`](instruments/wavegraph-guitar/) | Four-voice Karplus-Strong guitar with automatic and live pitch bends | [![crates.io][guitar-version]][guitar-crate] | [![docs.rs][guitar-docs-badge]][guitar-docs] |
 | [`wavegraph-hoover`](instruments/wavegraph-hoover/) | Four-voice PWM synth with a seven-parameter envelope and ensemble chorus | [![crates.io][hoover-version]][hoover-crate] | [![docs.rs][hoover-docs-badge]][hoover-docs] |
 | [`wavegraph-monosynth`](instruments/wavegraph-monosynth/) | Sine, triangle, sawtooth and square monosynth | [![crates.io][monosynth-version]][monosynth-crate] | [![docs.rs][monosynth-docs-badge]][monosynth-docs] |
 | [`wavegraph-organ`](instruments/wavegraph-organ/) | Four-voice, modeled M1-inspired house organ | [![crates.io][organ-version]][organ-crate] | [![docs.rs][organ-docs-badge]][organ-docs] |
@@ -240,6 +241,10 @@ bundled samples, wavetables and firmware assets.
 [fm-crate]: https://crates.io/crates/wavegraph-fm
 [fm-docs-badge]: https://docs.rs/wavegraph-fm/badge.svg
 [fm-docs]: https://docs.rs/wavegraph-fm/
+[guitar-version]: https://img.shields.io/crates/v/wavegraph-guitar?logo=rust
+[guitar-crate]: https://crates.io/crates/wavegraph-guitar
+[guitar-docs-badge]: https://docs.rs/wavegraph-guitar/badge.svg
+[guitar-docs]: https://docs.rs/wavegraph-guitar/
 [hoover-version]: https://img.shields.io/crates/v/wavegraph-hoover?logo=rust
 [hoover-crate]: https://crates.io/crates/wavegraph-hoover
 [hoover-docs-badge]: https://docs.rs/wavegraph-hoover/badge.svg

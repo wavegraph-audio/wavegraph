@@ -7,7 +7,7 @@ mod string;
 mod waveguide;
 
 pub use filter::{AllpassFilter, CombFilter};
-pub use string::KarplusStrong;
+pub use string::{FixedKarplusStrong, KarplusStrong};
 pub use waveguide::Waveguide;
 
 /// A circular history with one write cursor and any number of read taps.

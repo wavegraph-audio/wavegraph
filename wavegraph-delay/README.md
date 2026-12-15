@@ -10,7 +10,7 @@ consumers read that history at different ages before one write advances
 the clock. Change what you write back and the same buffer can produce an
 echo, disperse a transient, or sustain a note.
 
-This crate uses safe Rust, `no_std`, caller-owned slices, and no dependencies.
+This crate uses safe Rust, `no_std`, caller-owned storage, and no dependencies.
 Constructors return `None` for invalid storage or parameters. All processing
 is per sample, independent of the host's block size.
 
@@ -58,6 +58,11 @@ assert_eq!(wet, [0.0, 0.0, -0.5, 0.0, -0.25, 0.75]);
 ```
 
 ## Pluck a string
+
+Use [`FixedKarplusStrong<N>`](FixedKarplusStrong) to keep the delay storage
+inside a movable voice. Its fixed period is N + 0.5 ticks. To play at
+440 Hz, advance the string by 440 x (N + 0.5) ticks per second. Use
+[`KarplusStrong`] for a borrowed buffer and fractional tuning.
 
 At 44,100 Hz, a period of 200.5 samples gives 44,100 / 200.5 = 219.95 Hz,
 close to A3. [`KarplusStrong`] stores 200 samples and remembers the preceding
