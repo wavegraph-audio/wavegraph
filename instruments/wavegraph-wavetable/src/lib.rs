@@ -3,6 +3,14 @@
 #![doc = include_str!("../README.md")]
 
 mod bank;
+#[cfg(feature = "catalog")]
+mod catalog;
+#[cfg(feature = "catalog")]
+pub use catalog::INSTRUMENT;
+pub mod parameter;
+pub use parameter::{DESCRIPTORS, Parameter};
+mod preset;
+pub use preset::{FACTORY_BANKS, PRESETS, Preset};
 mod scan;
 #[cfg(feature = "ui")]
 mod ui;
@@ -14,6 +22,7 @@ pub use wavegraph_envelopes::adsr::Adsr;
 pub use wavegraph_polysynth::{Chord, VoiceMode};
 
 use bank::Level;
+use core::borrow::Borrow;
 use scan::{Cursor, Travel};
 use wavegraph_core::{Port, Process, ProcessContext, midi::Note};
 use wavegraph_envelopes::adsr::{Envelope, Timing};
@@ -23,7 +32,7 @@ use wavegraph_sample::FromSample;
 /// Simultaneous voices, each with an independent oscillator and scan clock.
 pub const POLYPHONY: usize = 4;
 
-/// Amplitude contour shared by the two factory sounds.
+/// Amplitude contour shared by the WaveEdit programs.
 pub const DEFAULT_ENVELOPE: Adsr = Adsr {
     attack_us: 12_000,
     decay_us: 125_000,
@@ -66,6 +75,7 @@ pub enum Message {
 #[derive(Clone, Copy, Debug)]
 struct Voice {
     note: u8,
+    velocity: u8,
     phase: u32,
     step: u32,
     level: Level,
@@ -79,6 +89,7 @@ impl Voice {
     fn idle() -> Self {
         Self {
             note: 0,
+            velocity: 0,
             phase: 0,
             step: 0,
             level: Level::for_step(0),
@@ -93,12 +104,20 @@ impl Voice {
         VoiceState::from_envelope(self.note, &self.envelope)
     }
 
-    fn strike(&mut self, note: Note, step: u32, timing: &Timing, position_timing: Option<&Timing>) {
+    fn strike(
+        &mut self,
+        note: Note,
+        step: u32,
+        bank: Bank<'_>,
+        timing: &Timing,
+        position_timing: Option<&Timing>,
+    ) {
         *self = Self {
             note: note.number,
+            velocity: note.velocity,
             step,
             level: Level::for_step(step),
-            gain: f32::from(note.velocity) / (127.0 * 4.0 * 32768.0),
+            gain: bank.gain(note.velocity),
             ..Self::idle()
         };
         self.envelope.gate_on(timing);
@@ -119,8 +138,8 @@ impl Voice {
 /// takes priority. Reuse a matching note, then an idle slot, then the oldest
 /// release tail, then the oldest held note.
 #[derive(Debug)]
-pub struct Wavetable<'a> {
-    tuning: &'a Tuning,
+pub struct Wavetable<'a, T = &'a Tuning> {
+    tuning: T,
     banks: &'a [Bank<'a>],
     bank: Bank<'a>,
     scan: Scan,
@@ -136,18 +155,26 @@ impl<'a> Wavetable<'a> {
     /// settings. Returns `None` for an empty catalog or more than 256 banks.
     #[must_use]
     pub fn new(tuning: &'a Tuning, banks: &'a [Bank<'a>]) -> Option<Self> {
+        Self::with_tuning(tuning, banks)
+    }
+}
+
+impl<'a, T: Borrow<Tuning>> Wavetable<'a, T> {
+    // A rack can own its tuning. Embedded voices still share a borrowed table.
+    fn with_tuning(tuning: T, banks: &'a [Bank<'a>]) -> Option<Self> {
         let &bank = banks.first()?;
         if banks.len() > 256 {
             return None;
         }
+        let period = tuning.borrow().sample_period();
         Some(Self {
             tuning,
             banks,
             bank,
             scan: Scan::RESONANT,
-            travel: Travel::new(Scan::RESONANT, bank.last, tuning.sample_period()),
-            timing: DEFAULT_ENVELOPE.at_sample_period(tuning.sample_period()),
-            position_timing: DEFAULT_POSITION_ENVELOPE.at_sample_period(tuning.sample_period()),
+            travel: Travel::new(Scan::RESONANT, bank.last, period),
+            timing: DEFAULT_ENVELOPE.at_sample_period(period),
+            position_timing: DEFAULT_POSITION_ENVELOPE.at_sample_period(period),
             keyboard: Keyboard::EMPTY,
             voices: VoiceBank::new([Voice::idle(); POLYPHONY]),
         })
@@ -157,6 +184,13 @@ impl<'a> Wavetable<'a> {
     /// when idle. Fractional positions report their lower neighbor.
     #[must_use]
     pub fn frame(&self) -> u8 {
+        self.frame_position().to_be_bytes()[0]
+    }
+
+    /// Position in 1/256 of a frame. Two-frame banks use the fractional
+    /// part to show the key transient while the whole frame still reads 0.
+    #[must_use]
+    pub fn frame_position(&self) -> u16 {
         let (cursor, level) = self
             .voices
             .slots()
@@ -165,11 +199,11 @@ impl<'a> Wavetable<'a> {
             .map_or((Cursor::default(), 0.0), |v| {
                 (v.cursor, v.position_envelope.level())
             });
-        self.travel.position(cursor, level).to_be_bytes()[0]
+        self.travel.position(cursor, level)
     }
 
     fn scan(&mut self, scan: Scan) {
-        let travel = Travel::new(scan, self.bank.last, self.tuning.sample_period());
+        let travel = Travel::new(scan, self.bank.last, self.tuning.borrow().sample_period());
         for voice in self.voices.slots_mut() {
             travel.retime(&mut voice.cursor, self.travel);
             if scan.mode == Mode::Envelope && self.scan.mode != Mode::Envelope {
@@ -186,8 +220,8 @@ impl<'a> Wavetable<'a> {
     fn revoice(&mut self) {
         let position_timing = (self.scan.mode == Mode::Envelope).then_some(&self.position_timing);
         for (i, voice) in self.voices.slots_mut().iter_mut().enumerate() {
-            if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning) {
-                voice.strike(note, step, &self.timing, position_timing);
+            if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning.borrow()) {
+                voice.strike(note, step, self.bank, &self.timing, position_timing);
             } else {
                 voice.release(&self.timing, &self.position_timing);
             }
@@ -200,18 +234,23 @@ impl<'a> Wavetable<'a> {
             Message::Bank(index) => {
                 if let Some(&bank) = self.banks.get(usize::from(index)) {
                     self.bank = bank;
+                    // Held notes and release tails switch frames in place.
+                    // Recover their gain from the original strike each time.
+                    for voice in self.voices.slots_mut() {
+                        voice.gain = bank.gain(voice.velocity);
+                    }
                     self.scan(self.scan);
                 }
             }
             Message::Envelope(adsr) => {
-                let timing = adsr.at_sample_period(self.tuning.sample_period());
+                let timing = adsr.at_sample_period(self.tuning.borrow().sample_period());
                 for voice in self.voices.slots_mut() {
                     voice.envelope.retime(&self.timing, &timing);
                 }
                 self.timing = timing;
             }
             Message::PositionEnvelope(adsr) => {
-                let timing = adsr.at_sample_period(self.tuning.sample_period());
+                let timing = adsr.at_sample_period(self.tuning.borrow().sample_period());
                 for voice in self.voices.slots_mut() {
                     voice
                         .position_envelope
@@ -238,7 +277,9 @@ impl<'a> Wavetable<'a> {
                 }
             }
             Message::NoteOn { note, velocity } => {
-                let Some((note, step)) = self.keyboard.press_tuned(note, velocity, self.tuning)
+                let Some((note, step)) =
+                    self.keyboard
+                        .press_tuned(note, velocity, self.tuning.borrow())
                 else {
                     return;
                 };
@@ -247,6 +288,7 @@ impl<'a> Wavetable<'a> {
                         voice.strike(
                             note,
                             step,
+                            self.bank,
                             &self.timing,
                             (self.scan.mode == Mode::Envelope).then_some(&self.position_timing),
                         );

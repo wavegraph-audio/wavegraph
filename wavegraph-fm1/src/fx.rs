@@ -157,7 +157,7 @@ pub(super) enum KeySource {
     Bass,
     Kick,
     Kit,
-    Organ,
+    Wavetable,
     Mono,
     Kick808,
     Kit808,
@@ -168,7 +168,7 @@ impl KeySource {
         Self::Bass,
         Self::Kick,
         Self::Kit,
-        Self::Organ,
+        Self::Wavetable,
         Self::Mono,
         Self::Kick808,
         Self::Kit808,
@@ -186,7 +186,7 @@ impl KeySource {
             Self::Kit => "909 KIT",
             Self::Kick808 => "808 KICK",
             Self::Kit808 => "808 KIT",
-            Self::Organ => "M1 ORGAN",
+            Self::Wavetable => "WAVETABLE",
             Self::Mono => "MONO",
         }
     }

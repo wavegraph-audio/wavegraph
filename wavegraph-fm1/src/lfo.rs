@@ -2,7 +2,6 @@
 use crate::{
     fm::Parameter as FmParameter,
     instrument::{Part, Track},
-    organ::Knob as OrganKnob,
     panel::CHANNELS,
     parameter::{InstrumentId, Parameter},
     sampler::Parameter as SampleParameter,
@@ -57,12 +56,6 @@ const SYNTH: &[Target] = &[
     offset("CUTOFF", Parameter::SynthCutoff, 18),
     offset("ENV DEPTH", Parameter::SynthEnvDepth, 50),
     offset("SHAPE", Parameter::SynthShape, 50),
-];
-const ORGAN: &[Target] = &[
-    offset("TONE", Parameter::Organ(OrganKnob::Tone), 64),
-    offset("PERCUSSION", Parameter::Organ(OrganKnob::Percussion), 64),
-    offset("CLICK DECAY", Parameter::Organ(OrganKnob::Decay), 40),
-    offset("RELEASE", Parameter::Organ(OrganKnob::Release), 64),
 ];
 const TR808: &[Target] = &[
     offset("KICK TONE", Parameter::Kick808Tone, 64),
@@ -127,7 +120,6 @@ impl Part {
         match self {
             Self::Bass => BASS,
             Self::Mono | Self::Polysynth => SYNTH,
-            Self::Organ => ORGAN,
             Self::Tr808 => TR808,
             Self::Tr909 => TR909,
             Self::Supersaw => SUPERSAW,

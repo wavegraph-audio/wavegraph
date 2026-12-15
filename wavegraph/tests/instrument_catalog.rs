@@ -8,22 +8,24 @@ use wavegraph::{
 };
 
 const INVENTORY: &[&InstrumentDefinition] =
-    &[&wavegraph_303::INSTRUMENT, &wavegraph_organ::INSTRUMENT];
+    &[&wavegraph_303::INSTRUMENT, &wavegraph_wavetable::INSTRUMENT];
 const REORDERED: &[&InstrumentDefinition] =
-    &[&wavegraph_organ::INSTRUMENT, &wavegraph_303::INSTRUMENT];
-const LEAD: &str = "node lead organ ch=1 track=1 instance=organ.1 strip=s1 mix=desk.a steps=60+64";
-const BASS: &str = "node bass organ ch=1 track=2 instance=organ.2 strip=s2 mix=desk.b steps=-";
+    &[&wavegraph_wavetable::INSTRUMENT, &wavegraph_303::INSTRUMENT];
+const LEAD: &str =
+    "node lead wavetable ch=1 track=1 instance=wavetable.1 strip=s1 mix=desk.a steps=60+64";
+const BASS: &str =
+    "node bass wavetable ch=1 track=2 instance=wavetable.2 strip=s2 mix=desk.b steps=-";
 const MIXER: &str = "node s1 strip
 node s2 strip
 node desk mixer4
-connect organ.1.out s1.in
-connect organ.2.out s2.in
+connect wavetable.1.out s1.in
+connect wavetable.2.out s2.in
 connect s1.out desk.a
 connect s2.out desk.b
-connect organ.1.out s1.key
-connect organ.2.out s2.key
-connect organ.2.out desk.c
-connect organ.2.out desk.d
+connect wavetable.1.out s1.key
+connect wavetable.2.out s2.key
+connect wavetable.2.out desk.c
+connect wavetable.2.out desk.d
 output left s1.out
 output right s2.out";
 
@@ -87,26 +89,26 @@ impl PathPainter for Drawing {
 #[test]
 fn external_faceplate_edits_and_restores_two_independent_voices() -> io::Result<()> {
     let catalog = InstrumentCatalog::new(INVENTORY)?;
-    assert!(BUILTINS.find("organ").is_none());
-    assert_eq!(catalog.definitions()[1].kind, "organ");
+    assert!(BUILTINS.find("wavetable").is_none());
+    assert_eq!(catalog.definitions()[1].kind, "wavetable");
     let source = format!("{LEAD}\n{BASS}\n{MIXER}");
     let (host, mut editor) =
         Host::start_with_catalog(catalog, &source, 122, OutputMode::Headless, vec![], vec![])?;
-    let lead = InstrumentId::parse("organ.1").expect("lead ID");
-    let bass = InstrumentId::parse("organ.2").expect("bass ID");
+    let lead = InstrumentId::parse("wavetable.1").expect("lead ID");
+    let bass = InstrumentId::parse("wavetable.2").expect("bass ID");
     let panel = editor.definition(lead).expect("registered").faceplate;
     let first = editor.instrument_binding(lead).expect("lead").voice;
     let second = editor.instrument_binding(bass).expect("bass").voice;
     let initial = editor.playback();
-    let state = initial.instrument_controls(first).expect("organ");
+    let state = initial.instrument_controls(first).expect("wavetable");
     let mut before = Drawing::default();
     let Ok(()) = instrument::paint(panel, Layout::Expanded, state, &mut before);
     assert!(!before.lines.is_empty());
-    let tone = panel
+    let start = panel
         .hit(Layout::Expanded, Point::new(42, 45))
-        .expect("tone dial");
-    assert_eq!(tone.label, "TONE");
-    let (mut drag, press) = tone.begin(lead, state, 100.).expect("capture");
+        .expect("start dial");
+    assert_eq!(start.label, "START");
+    let (mut drag, press) = start.begin(lead, state, 100.).expect("capture");
     assert_eq!(press.gesture, Gesture::Begin);
     let selected = bass; // Change selection while the lead still owns this drag.
     let change = drag.move_to(70., false).expect("changed");
@@ -126,14 +128,14 @@ fn external_faceplate_edits_and_restores_two_independent_voices() -> io::Result<
     assert_eq!(
         latest
             .instrument_controls(first)
-            .and_then(|s| s.value(tone.id)),
-        Some(110.)
+            .and_then(|s| s.value(start.id)),
+        Some(70.)
     );
     assert_eq!(
         latest
             .instrument_controls(second)
-            .and_then(|s| s.value(tone.id)),
-        Some(80.)
+            .and_then(|s| s.value(start.id)),
+        Some(40.)
     );
     let mut after = Drawing::default();
     let Ok(()) = instrument::paint(
@@ -153,7 +155,7 @@ fn external_faceplate_edits_and_restores_two_independent_voices() -> io::Result<
             .set_instrument_parameter(
                 lead,
                 Setting {
-                    id: tone.id,
+                    id: start.id,
                     value: 999.
                 }
             )
@@ -178,11 +180,11 @@ fn external_faceplate_edits_and_restores_two_independent_voices() -> io::Result<
 
     let catalog = InstrumentCatalog::new(REORDERED)?;
     let source = format!("{BASS}\n{LEAD}\n{MIXER}");
-    assert_eq!(saved[0].instance, "organ.1");
-    assert_eq!(saved[1].instance, "organ.2");
+    assert_eq!(saved[0].instance, "wavetable.1");
+    assert_eq!(saved[1].instance, "wavetable.2");
     // Import a saved sound in the original spelling, then save both canonically.
     let mut imported = saved.clone();
-    imported[0].instance = "organ_1".into();
+    imported[0].instance = "wavetable_1".into();
     let (host, mut reopened) = Host::start_with_catalog(
         catalog,
         &source,
@@ -239,27 +241,29 @@ fn built_in_controls_round_trip_at_native_precision() -> io::Result<()> {
 
 #[test]
 fn bad_registration_and_damaged_saved_sounds_fail_before_playback() -> io::Result<()> {
-    const DUPLICATES: &[&InstrumentDefinition] =
-        &[&wavegraph_organ::INSTRUMENT, &wavegraph_organ::INSTRUMENT];
+    const DUPLICATES: &[&InstrumentDefinition] = &[
+        &wavegraph_wavetable::INSTRUMENT,
+        &wavegraph_wavetable::INSTRUMENT,
+    ];
     assert!(InstrumentCatalog::new(DUPLICATES).is_err());
     let catalog = InstrumentCatalog::new(INVENTORY)?;
     let source = format!("{LEAD}\n{BASS}\n{MIXER}");
     for (saved, expected) in [
         vec![SavedInstrument {
-            instance: "organ.1".into(),
+            instance: "wavetable.1".into(),
             sound: vec![255],
         }],
         vec![SavedInstrument {
-            instance: "organ.3".into(),
+            instance: "wavetable.3".into(),
             sound: vec![1],
         }],
         vec![
             SavedInstrument {
-                instance: "organ_1".into(),
+                instance: "wavetable_1".into(),
                 sound: vec![1],
             },
             SavedInstrument {
-                instance: "organ.1".into(),
+                instance: "wavetable.1".into(),
                 sound: vec![1],
             },
         ],
@@ -305,7 +309,7 @@ fn guitar_presets_and_edits_address_one_instance_on_a_shared_channel() -> io::Re
     use wavegraph_guitar::{INSTRUMENT, parameter::DEPTH};
     const GUITARS: &[&InstrumentDefinition] = &[&INSTRUMENT];
     let catalog = InstrumentCatalog::new(GUITARS)?;
-    let source = format!("{LEAD}\n{BASS}\n{MIXER}").replace("organ", "guitar");
+    let source = format!("{LEAD}\n{BASS}\n{MIXER}").replace("wavetable", "guitar");
     let (host, mut editor) =
         Host::start_with_catalog(catalog, &source, 126, OutputMode::Headless, vec![], vec![])?;
     let a = InstrumentId::parse("guitar.1").expect("first guitar");

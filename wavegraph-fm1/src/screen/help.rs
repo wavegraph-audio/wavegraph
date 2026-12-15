@@ -87,17 +87,17 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                         ],
                     );
                 }
-                Part::Organ => {
+                Part::Wavetable if crate::wavetable::is_organ(labels.voice.waveform) => {
                     return (
-                        "M1 ORGAN / HOUSE STABS",
+                        "WAVETABLE / HOUSE STABS",
                         &[
                             "In CHORD, one key plays a chord",
                             "Tap D between the kick drums",
                             "Try G or A to move the stab",
-                            "K4 left   Shorter release",
+                            "K1        Key percussion",
                             "EDIT      Voice mode / chord",
                             "SELECT    Transpose on scope",
-                            "SEQ       Choose a groove",
+                            "ALGO      Wavetable bank",
                         ],
                     );
                 }

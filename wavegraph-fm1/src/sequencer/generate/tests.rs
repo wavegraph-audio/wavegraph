@@ -158,7 +158,7 @@ fn free_is_independent_of_key_and_scale_and_reaches_the_full_midi_register() {
 #[test]
 fn rhythm_reads_hand_edits_and_the_audition_and_cancel_restores_the_original() {
     let edits = Edits::new();
-    let at = base(Part::Organ);
+    let at = base(Part::Polysynth);
     let clip = at.slot.clip(at.part, at.channel);
     let chord = [59, 63, 66, 70].map(|number| Note {
         number,
@@ -198,7 +198,7 @@ fn rhythm_reads_hand_edits_and_the_audition_and_cancel_restores_the_original() {
 #[test]
 fn partial_roll_and_failed_keep_never_replace_an_existing_pattern() {
     let edits = Edits::new();
-    let at = base(Part::Organ);
+    let at = base(Part::Polysynth);
     let clip = at.slot.clip(at.part, at.channel);
     let note = Note {
         number: 70,
@@ -263,7 +263,7 @@ fn keeping_a_roll_only_writes_the_selected_slot_part_channel_and_bars() {
             },
             Address {
                 house_m7: false,
-                part: Part::Organ,
+                part: Part::Polysynth,
                 ..at
             },
         ];

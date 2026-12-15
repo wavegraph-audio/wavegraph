@@ -46,7 +46,6 @@ wavegraph-hoover = { workspace = true, features = ["ui"] }
 wavegraph-fm = { workspace = true, features = ["ui"] }
 wavegraph-fx.workspace = true
 wavegraph-monosynth = { workspace = true, features = ["ui"] }
-wavegraph-organ = { workspace = true, features = ["ui"] }
 wavegraph-patterns = { workspace = true, features = ["all-banks", "bank-sync"] }
 wavegraph-polysynth = { workspace = true, features = ["ui"] }
 wavegraph-remote.workspace = true

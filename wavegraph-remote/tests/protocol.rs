@@ -72,8 +72,8 @@ fn malformed_headers_and_truncated_records_are_rejected() {
         Message::Node(NodeRef {
             id: 0,
             generation: 7,
-            alias: "organ",
-            kind: "wavegraph-organ",
+            alias: "wavetable",
+            kind: "wavegraph-wavetable",
             midi_channel: Some(1),
             inlets: &[1],
             outlets: &[0],

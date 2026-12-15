@@ -352,7 +352,7 @@ impl Screen {
             let entering = !matches!(previous, Some(Page::Envelope(_, part, ..)) if part == focus);
             let style = style::waveform(theme);
             let (face, label, ink) = (theme.face, theme.ink, theme.accent);
-            let header = if focus == Part::Organ { 16 } else { 32 };
+            let header = 32;
             if entering {
                 self.change_view(theme.face);
             }
@@ -424,7 +424,6 @@ impl Screen {
                     Part::Supersaw => {
                         jp8080::envelope_header(lcd, self.strip, target, entering).await?
                     }
-                    Part::Organ => self.text.text(0, 0, b"ORGAN VCA ENV", ink),
                     _ => self.text.text(0, 0, b"VCA ENVELOPE", ink),
                 }
             }
@@ -634,7 +633,6 @@ impl Screen {
         let title: &[u8] = match part {
             Part::Mono => b"SEQ MONO",
             Part::Polysynth => b"SEQ POLY",
-            Part::Organ => b"SEQ M1 ORG",
             Part::Bass if seq.channel == Channel::Two => b"SEQ 303 HI ",
             Part::Bass => b"SEQ 303 LOW",
             Part::Tr909 => b"SEQ TR-909",
@@ -1144,14 +1142,12 @@ impl Screen {
                 }
                 Part::Mono
                 | Part::Polysynth
-                | Part::Organ
                 | Part::Supersaw
                 | Part::Wavetable
                 | Part::Fm
                 | Part::Sampler => {
                     let (target, controls) = match labels.focus {
                         Part::Mono | Part::Polysynth => (labels.envelope_target, labels.envelope),
-                        Part::Organ => (EnvelopeTarget::Amp, labels.organ.envelope),
                         Part::Sampler => {
                             let p = labels.sampler.timbre;
                             let shape = if labels.envelope_target == EnvelopeTarget::Amp {
@@ -1240,7 +1236,6 @@ impl Screen {
             Part::Bass => tb303::SCOPE_TOP..SIZE,
             Part::Wavetable => 32..controls::TOP,
             Part::Supersaw => 32..controls::PERFORMANCE_TOP,
-            Part::Organ => 40..184,
             _ => 40..controls::PERFORMANCE_TOP,
         };
         let (header, footer) = (rows.start, SIZE - rows.end);
@@ -1417,9 +1412,6 @@ impl Screen {
                 self.keyboard
                     .paint(display, self.strip, self.selector, labels, changed_page)
                     .await?;
-                if labels.focus == Part::Organ {
-                    return display.flush().await;
-                }
                 &keyboard::synth_controls(labels)
             }
         };

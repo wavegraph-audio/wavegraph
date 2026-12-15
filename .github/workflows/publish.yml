@@ -24,7 +24,6 @@ on:
       - 'wavegraph-lfo/v*'
       - 'wavegraph-media/v*'
       - 'wavegraph-monosynth/v*'
-      - 'wavegraph-organ/v*'
       - 'wavegraph-patterns/v*'
       - 'wavegraph-polysynth/v*'
       - 'wavegraph-rbox/v*'

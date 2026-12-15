@@ -14,7 +14,7 @@ on:
       - 'wavegraph-instrument/**'
       - 'wavegraph-ui/**'
       - 'instruments/wavegraph-guitar/**'
-      - 'instruments/wavegraph-organ/**'
+      - 'instruments/wavegraph-wavetable/**'
       - 'wavegraph-lfo/**'
       - 'wavegraph-media/**'
       - 'wavegraph-remote/**'

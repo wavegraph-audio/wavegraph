@@ -57,7 +57,7 @@ fn panel_and_usb_chords_emit_on_their_own_channels_and_release_on_bypass_or_swap
             t.arp.edit(0, [0, 0, 0, 40], true);
         }
         keys.tracks[0].voice.transpose = 12;
-        // Start from a panel C and USB E on the monosynth, plus an independent organ.
+        // The monosynth shifts up an octave, House Organ shifts down two.
         keys.press(note(60, 93));
         keys.keys.midi(
             Channel::One,
@@ -77,7 +77,7 @@ fn panel_and_usb_chords_emit_on_their_own_channels_and_release_on_bypass_or_swap
                 .collect::<Output<_>>(),
             [
                 (Channel::One, MidiAction::On(note(72, 93))),
-                (Channel::Two, MidiAction::On(note(67, 66)))
+                (Channel::Two, MidiAction::On(note(43, 66)))
             ]
         );
         assert_eq!(rack.arp_note(Channel::One), Some(72));
@@ -114,7 +114,7 @@ fn panel_and_usb_chords_emit_on_their_own_channels_and_release_on_bypass_or_swap
         keys.tracks[0].arp.enabled = false;
         let second = crate::panel::RackBindings::TRACKS[1];
         let old = keys.nav.rack.resolve(second).expect("second track");
-        assert_eq!(old.instrument.kind, Part::Organ);
+        assert_eq!(old.instrument.kind, Part::Wavetable);
         assert!(keys.nav.rack.replace(old.strip, Part::Bass));
         let replacement = keys.nav.rack.resolve(second).expect("same track");
         assert_eq!(
@@ -131,7 +131,7 @@ fn panel_and_usb_chords_emit_on_their_own_channels_and_release_on_bypass_or_swap
                 .collect::<Output<_>>(),
             [
                 (Channel::One, MidiAction::Off(76)),
-                (Channel::Two, MidiAction::Off(67))
+                (Channel::Two, MidiAction::Off(43))
             ]
         );
         assert!(rack.events[0].iter().any(|e| matches!(

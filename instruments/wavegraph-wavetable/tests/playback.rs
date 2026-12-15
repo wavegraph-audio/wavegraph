@@ -33,11 +33,125 @@ fn command(voice: &mut Wavetable<'_>, message: Message) {
     render::<f32>(voice, &mut [], &[event(0, message)]);
 }
 
+#[test]
+fn short_sweeps_are_reachable_by_midi_and_relative_encoders() {
+    use wavegraph_wavetable::{DESCRIPTORS, Parameter, Preset, parameter::TIME};
+
+    let mut scan = Preset::HOUSE.scan;
+    let time = DESCRIPTORS.iter().find(|d| d.id == TIME).expect("TIME");
+    assert_eq!((time.from_midi)(0), 50.);
+    assert_eq!((time.from_midi)(2), 70.);
+    assert_eq!((time.from_midi)(127), 8000.);
+    assert_eq!(scan.time_index(), 2);
+    assert!(scan.set(TIME, 115.));
+    scan.turn(Parameter::Time, 0);
+    assert_eq!(scan.travel_ms, 115);
+    scan.turn(Parameter::Time, -1);
+    assert_eq!(scan.travel_ms, 100);
+    scan.turn(Parameter::Time, 1);
+    assert_eq!(scan.travel_ms, 150);
+    scan.turn(Parameter::Time, i8::MIN);
+    assert_eq!(scan.travel_ms, 50);
+    for i in 0..=Scan::LAST_TIME {
+        assert_eq!(scan.time_index(), i);
+        scan.turn(Parameter::Time, 1);
+    }
+    assert_eq!(scan.travel_ms, 8000);
+    for i in (0..=Scan::LAST_TIME).rev() {
+        assert_eq!(scan.time_index(), i);
+        scan.turn(Parameter::Time, -1);
+    }
+    assert_eq!(scan.travel_ms, 50);
+}
+
+#[test]
+fn house_organ_matches_four_explicit_pitches_through_attack_sustain_and_release() {
+    use wavegraph_wavetable::{FACTORY_BANKS, PRESETS};
+
+    let tuning = Tuning::new(44_100, 1).expect("sample rate");
+    let preset = PRESETS[0];
+    let mut chord = Wavetable::new(&tuning, &FACTORY_BANKS).expect("factory banks");
+    let mut poly = Wavetable::new(&tuning, &FACTORY_BANKS).expect("factory banks");
+    for voice in [&mut chord, &mut poly] {
+        command(voice, Message::Scan(preset.scan));
+        command(voice, Message::Envelope(preset.envelope));
+    }
+    command(&mut chord, Message::VoiceMode(preset.mode));
+
+    // Trigger D4. Poly promotes the latest strike to slot zero, so play the
+    // expected D2, F2, A2, C3 from the top down for identical summation order.
+    let root = 62_u8.saturating_add_signed(preset.transpose);
+    command(&mut chord, on(root));
+    for note in [48, 45, 41, 38] {
+        command(&mut poly, on(note));
+    }
+    let mut actual = [I24::default(); 128];
+    let mut expected = actual;
+    for block in 0..160 {
+        if block == 80 {
+            command(&mut chord, Message::NoteOff(root));
+            for note in [38, 41, 45, 48] {
+                command(&mut poly, Message::NoteOff(note));
+            }
+        }
+        render(&mut chord, &mut actual, &[]);
+        render(&mut poly, &mut expected, &[]);
+        assert_eq!(actual, expected);
+        if block == 0 {
+            assert!(actual.iter().any(|s| s.inner() != 0));
+            assert!(chord.frame_position() > 0);
+        } else if block == 25 {
+            assert_eq!(chord.frame_position(), 0);
+        }
+    }
+    assert!(actual.iter().all(|s| s.inner() == 0));
+}
+
 // Constant frames make the crossfade audible as a level, independently of pitch.
 fn two_levels() -> [u8; 816 * 2] {
     let mut pcm = [0; 816 * 2];
     pcm[816..].as_chunks_mut::<3>().0.fill([0, 4, 64]); // two Q15 values of 16384
     pcm
+}
+
+#[test]
+fn bank_changes_reuse_the_original_strike_velocity() {
+    let pcm = two_levels();
+    let linear = Bank::from_packed12(&pcm).expect("two frames");
+    let banks = [linear, linear.with_organ_response()];
+    let tuning = Tuning::new(44_100, 1).expect("sample rate");
+    let mut voice = Wavetable::new(&tuning, &banks).expect("banks");
+    command(&mut voice, Message::Envelope(Adsr::GATE));
+    command(
+        &mut voice,
+        Message::Scan(Scan {
+            start: 127,
+            ..Scan::RESONANT
+        }),
+    );
+
+    // A half-scale cycle at one quarter gain gives 1/8 at full velocity.
+    // Changing banks twice must restore that level on the same held note.
+    let mut out = [0.0_f32; 5];
+    render(
+        &mut voice,
+        &mut out,
+        &[
+            event(0, on(62)),
+            event(1, Message::Bank(1)),
+            event(2, Message::Bank(0)),
+            event(3, Message::Bank(1)),
+            event(
+                4,
+                Message::NoteOn {
+                    note: 62,
+                    velocity: 0,
+                },
+            ),
+        ],
+    );
+    let organ = 0.125 * (64.0 / 127.0);
+    assert_eq!(out, [0.125, organ, 0.125, organ, 0.0]);
 }
 
 #[test]

@@ -73,6 +73,7 @@ fn a_resolved_offset_cannot_edit_another_channel_or_a_replacement() {
 fn wavetable_mode_is_applied_before_a_simultaneous_time_edit() {
     use wavegraph_wavetable::Mode;
     let mut track = Track::factory(Channel::One, Assignment::new(Part::Wavetable));
+    track.turn_algorithm(View::Scope, None, 2); // Resonant Saw
     let before = track.wave_program();
     assert_eq!(before.scan.mode, Mode::Stepped);
     track.turn_knobs([0, 0, 1, -1]);

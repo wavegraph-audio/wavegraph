@@ -70,8 +70,8 @@ impl Slot {
         let bank = match part {
             Part::Guitar if self == Self::FIRST => return GUITAR_LEAD,
             Part::Mono | Part::Guitar => Bank::Mono,
-            Part::Organ | Part::Sampler if house_m7 => Bank::HouseM7,
-            Part::Organ | Part::Fm | Part::Polysynth => Bank::Organ,
+            Part::Wavetable | Part::Sampler if house_m7 => Bank::HouseM7,
+            Part::Fm | Part::Polysynth => Bank::Organ,
             Part::Bass if channel == Channel::Two => Bank::Tb303High,
             Part::Bass => Bank::Tb303Low,
             Part::Tr909 => Bank::Tr909,

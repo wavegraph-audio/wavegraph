@@ -33,12 +33,11 @@ All four patterns start enabled. To change a channel’s instrument, hold **EDIT
 on its instrument screen or in either GLO mixer view. Each channel can host
 any instrument, including the [monosynth](../instruments/wavegraph-monosynth/),
 [four-voice polysynth](../instruments/wavegraph-polysynth/),
-[M1-inspired organ](../instruments/wavegraph-organ/),
 [Guitar](#guitar),
 [Hoover](../instruments/wavegraph-hoover/),
 [two-operator FM synth](../instruments/wavegraph-fm/),
 [Super Saw](../instruments/wavegraph-supersaw/),
-[wavetable synth](../instruments/wavegraph-wavetable/) and
+[wavetable synth](../instruments/wavegraph-wavetable/), and
 [chromatic sampler](#chromatic-sampler).
 The transport starts stopped. You can play the panel keys immediately.
 The standard image provides USB MIDI and stereo recording on the black FM-1
@@ -78,7 +77,7 @@ capture FIFO drops excess frames and local playback continues.
 ![Channel 1 with the TR-808 highlighted in the instrument list, then playing the TR-808 with the list closed and the mint frame still visible](assets/instrument-swap.png)
 
 A short **EDIT** press from the ordinary instrument screen opens voice mode on
-FM, Hoover, M1 Organ, Super Saw and Wavetable, or sample-region editing on Sampler.
+FM, Hoover, Super Saw, and Wavetable, or sample-region editing on Sampler.
 
 ## Panel conventions for new pages
 
@@ -134,7 +133,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Piano keys in the SEQ pattern view | The sixteen white keys select slots 1–16 from left to right. The active slot flashes. |
 | REC | In SAMPLE mode, REC outside the clipboard records notes into the current sequence. With TAPE LOOP selected, REC arms or punches out an audio pass from an instrument or FX page. On SEQ, REC ends an active tape pass first, then records notes. |
 | Hold EDIT on an instrument scope or in either GLO mixer view | [Swap the instrument on this channel](#swap-the-instrument-on-one-channel). While EDIT blinks, turn PRESETS and pause for 200 ms to audition. Tap EDIT to keep the displayed choice and exit. |
-| EDIT on an FM, Hoover, organ, Super Saw or wavetable scope | Open the voice mode page. Turn SELECT to choose Poly, Chord or Unison. In Chord, turn ALGORITHM to choose the displayed chord. SEL advances one mode and knob 1 also edits the chord. EDIT or HOME returns to the scope. |
+| EDIT on an FM, Hoover, Super Saw, or wavetable scope | Open the voice mode page. Turn SELECT to choose Poly, Chord or Unison. In Chord, turn ALGORITHM to choose the displayed chord. SEL advances one mode and knob 1 also edits the chord. EDIT or HOME returns to the scope. |
 | HOME on the instrument overview | Tap to open JAM. F/G/A/B launch the four scenes. Hold HOME for the page guide. |
 | REC in JAM | Record a take of scene changes. Press REC again to finish, or stop with PLAY. |
 | SAVE in SEQ | Stop playback, then tap SAVE once to store kept pattern edits, scenes and the take. Reinstalling the firmware restores the factory bank. |
@@ -148,16 +147,15 @@ to the same control. Put mix-wide edits on a visibly global page.
 | PRESETS encoder | Each detent focuses a channel immediately. Look for the large number in the upper left or the mint rule in the GLO mixer overview. New notes go to that channel. Held keys keep theirs. |
 | Piano keys in ordinary play | At the default octave, the TB-303 plays F2 to G4 and the other chromatic instruments play F3 to G5. The first six white keys trigger drums on either kit. Each pressed key lights up. |
 | OCT− / OCT+ | Lower or raise the piano roll by one octave, up to three either way. The setting follows you across presets and pages. Held keys keep their pitch. The button for the active direction blinks slowly at one octave, blinks faster at two and stays lit at three. |
-| ALGORITHM encoder | Change the monosynth or polysynth waveform, switch organ House/Analog harmonic recipes, load a 303 sound preset with channel inserts and Beat FX settings, select a wavetable bank, load the next FM, Guitar, or Hoover program, or choose a sampler clip. While a 303 dial or waveform switch is selected, ALGORITHM adjusts that control. |
-| SELECT encoder on the scope | Transpose the monosynth, polysynth, FM, Guitar, Hoover, organ, Super Saw, wavetable, or sampler by ±12 semitones, or cycle through the eight 303 knobs, Muffler, and the waveform switch. |
+| ALGORITHM encoder | Change the monosynth or polysynth waveform, load a 303 sound preset with channel inserts and Beat FX settings, load the next FM, Guitar, Hoover, or Wavetable program, or choose a sampler clip. While a 303 dial or waveform switch is selected, ALGORITHM adjusts that control. |
+| SELECT encoder on the scope | Transpose the monosynth, polysynth, FM, Guitar, Hoover, Super Saw, Wavetable, or sampler by ±12 semitones, or cycle through the eight 303 knobs, Muffler, and the waveform switch. |
 | Knobs 1–3 on the monosynth or polysynth scope | K1 sets the low-pass cutoff from 10 Hz to 20 kHz, at six detents per octave. K2 sets filter envelope depth (0–100%). K3 varies oscillator shape (0–100%). |
-| Knobs 1–4 on the organ scope | Tone, key percussion, transient decay (5–500 ms), release (0–1000 ms). The charcoal panel shows the last-touched value. |
 | Knobs 1–4 on the FM synth | Modulator-to-carrier frequency ratio, modulation index, modulator envelope decay (0–10 s), and modulator feedback. Harder strikes sound brighter. |
 | Knobs 1–4 on the wavetable | Set START, END, one-way TIME and scan MODE. In ENV mode knob 3 sets position attack. |
 | Knobs 1–4 on the Super Saw | Set low-pass cutoff (10 Hz–20 kHz), resonance, detune and side-saw mix. |
 | EDIT on the sampler | Open or close the sample region and keyboard tracking controls. |
 | ENV | Open or close the focused instrument’s envelope or drum shaping page. ENV stays lit while the page is open. |
-| Knobs 1–4 in monosynth, polysynth, FM, organ, Super Saw, wavetable or sampler ENV | Adjust attack, decay, sustain and release. Turn SELECT or press SEL to choose the envelope on FM (carrier, modulator, pitch), monosynth, polysynth, Super Saw or sampler (amp, filter), or wavetable (amp, position). |
+| Knobs 1–4 in monosynth, polysynth, FM, Super Saw, wavetable, or sampler ENV | Adjust attack, decay, sustain and release. Turn SELECT or press SEL to choose the envelope on FM (carrier, modulator, pitch), monosynth, polysynth, Super Saw or sampler (amp, filter), or wavetable (amp, position). |
 | Knobs 1–4 on the 303 | Adjust Cutoff, Resonance, Env Mod, and Decay, including while ALGORITHM edits another knob. |
 | HOME while editing a 303 control | Clear the selection and turn off the HOME lamp. ALGORITHM browses sound presets again. |
 | MASTER | Set the volume of the stereo mix (independent of the mixer faders). |
@@ -182,7 +180,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | FX or GLO in the global rack | FX returns to the mixer, keeping the selected strip if you entered from channel edit. GLO returns to the FX bank that opened the rack, or Beat FX if you entered from the mixer. |
 | SEL in a global device or 303 insert | Toggle that device. The SEL lamp shows its enabled state. |
 | ALGORITHM on the master FX overview | Turn left for half output (−6 dB) or right for full output (0 dB). If a device is selected, tap HOME first. |
-| Tap SEL on the instrument scope | Clear solo if this strip is soloed. Otherwise switch the scope between the selected voice (VCA for mono, ORG for organ, SRC for FM and 303, OSC for Super Saw and wavetable, KIT for either drum machine) and the post-MASTER DAC mix. |
+| Tap SEL on the instrument scope | Clear solo if this strip is soloed. Otherwise switch the scope between the selected voice (VCA for mono, SRC for FM and 303, OSC for Super Saw and wavetable, KIT for either drum machine) and the post-MASTER DAC mix. |
 | Both OCTAVE buttons | Press together to return the piano roll to its default octave. Hold both for two seconds to enter USB download mode. |
 
 For **HOOVER**, turn PRESETS to the destination channel on the instrument screen. Hold EDIT until it blinks, turn PRESETS to **HOOVER**, then tap EDIT to play. Use the four knobs for cutoff, pitch sweep, PWM depth and chorus rate. Press ENV to see the shared pitch/filter/amp contour. Turn SELECT or press SEL to cycle through times T1–T4, levels L1–L3 plus resonance, DCO pulse/saw/sub waveforms plus sub level, and filter/PWM/noise settings. Dominator opens with a low wind-up and sweeps about five semitones above the played note. Hold the key to hear it settle onto pitch, or lift early to catch the rev on its way up. On the scope, ALGORITHM recalls Dominator, Fast Hoover, What The and Twin Peak in that order. To replay a Hoover chord or phrase at another pitch, [sample it into the clipboard](#sample-a-chord-into-the-clipboard).
@@ -195,7 +193,7 @@ To play FM, choose a channel with PRESETS on the instrument screen. Hold EDIT,
 turn PRESETS to **FM SYNTH**, then tap EDIT. ALGORITHM recalls **Tine EP**, **Glass Bell** or
 **Wire Bass**, including its knob values and three envelopes. The
 scope's two numbered boxes show operator 2 feeding operator 1. In SEQ the FM
-starts with the organ's sixteen chord clips and has its own edits and slot selection.
+starts with sixteen voiced chord clips and has its own edits and slot selection.
 
 Press **ENV**, then turn SELECT or press SEL to cycle through **OP1 CARRIER**
 (volume), **OP2 MOD** (brightness), and **PITCH**. Knobs 1–4 set attack, decay,
@@ -352,11 +350,13 @@ hold C and tap G repeatedly. Each press slides up and each release
 slides back to C. This works across panel and USB MIDI keys on the
 same channel. Lift every key to start the next note with a fresh attack.
 On the 303, velocity 100+ triggers accent.
-On the FM, Hoover, organ, Super Saw and wavetable synths, the latest four physical keys take priority.
-Releasing a newer key restores an older held key.
+On the FM, Hoover, Super Saw, and Wavetable synths, the latest
+four physical keys take priority. Releasing a newer key restores an older
+held key.
 
-Their scopes show the mode or the selected chord symbol. The M1 Organ starts in
-**Chord** with **m7** selected. The others start in **Poly**, with one voice per key. **Chord** plays the
+Their scopes show the mode or the selected chord symbol. Wavetable opens on
+House Organ in **Chord** with **m7** selected. The others start in **Poly**,
+with one voice per key. **Chord** plays the
 selected voicing from a single root. **Unison** spreads all four voices
 around one pitch (approximately ±2 and ±7 cents). In either stacked mode the
 newest held root wins. Releasing it recalls the previous held root and its
@@ -376,7 +376,6 @@ Each channel runs its own control-rate LFO. Depth scales a bipolar sweep around 
 | Instrument | LFO destinations in knob 4 order |
 | --- | --- |
 | Monosynth and polysynth | Filter cutoff, filter envelope depth, oscillator shape |
-| M1 organ | Tone, percussion, click decay, release |
 | TB-303 | Pitch (±2 semitones), cutoff, resonance, env mod, decay, accent, attack, overdrive |
 | TR-808 | Kick tone, kick decay, snare tone, snappy |
 | TR-909 | Kick decay, snare decay, clap decay |
@@ -456,37 +455,6 @@ immediately, including during slides and bends. CC16 through CC20 set depth,
 delay, rise, hold, and return. CC74 chooses Glass or Nylon. Remote
 clients can address the same six controls on `guitar.1`.
 
-## M1-inspired organ
-
-For a house groove, keep the factory 909 on channel 4 and assign **M1 ORGAN**
-to channel 2. The House program opens in **m7** chord mode, one octave down.
-Tap D4 and you get D3, F3, A3, and C4 from one key. Start **PLAY** and tap
-short D stabs halfway between the kicks. Answer the last one with G or A.
-Turn **K4** left for a tighter release. Hold **HOME** for the playing guide.
-
-**SEQ** opens sixteen house patterns in Chord mode. Slot 1 plays syncopated
-Dm7 and Am7 stabs over the factory bassline. Tap **EDIT** on the organ scope
-and turn **ALGORITHM** to try another chord, or turn **SELECT** left from
-Chord to **Poly** for single-note bass riffs and hand-played chords. Poly
-recalls the original voiced clips. Your own step edits follow the organ
-across both modes. On the scope, **SELECT** adjusts the register in semitones.
-
-The organ is **modeled, not sampled**. ALGORITHM selects either a 1:3:6
-harmonic recipe (House) or a brighter 1:4:8 blend (Analog). Both include
-short key percussion with its own decay and a separate per-voice amplitude envelope.
-The modeling follows independent community recipes, not Korg's actual PCM
-multisample. No Korg ROM data is bundled. For a proper similarity check,
-compare a dry Organ 2 patch in the Korg M1 plug-in against both modes; a
-spectrum and envelope comparison would be more informative than a single
-house-music recording.
-
-Turn any of the four knobs and its cursor key lights below the organ's LCD.
-The VALUE slider follows that parameter and the display gives its precise
-setting, as on the original [M1 workstation][m1-panel]. Turn PRESETS
-to play another channel. The four-channel list appears over the dimmed
-waveform. An arrow and the destination instrument’s highlight color mark the
-selected row.
-
 ## Super Saw
 
 On the instrument screen, turn **PRESETS** to the destination channel. Hold
@@ -521,21 +489,37 @@ attack. Lengthening AMP release also lets you hear the filter close after key-up
 
 On the instrument screen, choose the channel with **PRESETS**. Hold **EDIT**,
 turn **PRESETS** to **WAVETABLE**, then tap **EDIT**.
-**ALGORITHM** switches between two 64-frame programs. Each remembers its
-scan settings and position envelope for as long as the instrument occupies the strip.
+Play D4 to hear D2, F2, A2, and C3 together. Turn **SELECT** 12 clicks
+clockwise to move up one octave, or tap **EDIT** and choose **Poly** for
+one note per key.
+**ALGORITHM** selects the four programs in the following order.
 
 | Program | Try it |
 | --- | --- |
+| House Organ (default) | Play short, syncopated stabs. Turn **START** up for more key percussion or **TIME** up to stretch its 70 ms decay. |
+| Analog Organ | Try the same riff with brighter octave layers. Set **START** to zero for the sustained sound alone. |
 | Resonant Saw | Hold a low note and turn knob 1 (**START**) to step through the resonances. Turn knob 4 (**MODE**) one click to SMOOTH for intermediate timbres. |
 | Vocal Formants | Roll a chord and let it ring. Each key starts its own sweep. Turn knob 3 (**TIME**) to slow the vowels down and knob 2 (**END**) to narrow the range. |
+
+Both organs preserve soft strikes through velocity 32. Harder strikes
+increase the level more gradually. A full strike sounds as loud as
+velocity 64 on the original linear curve, about 6 dB quieter at the same
+pitch. The curve applies before the channel effects and fader.
+
+The organ pair shares transpose (-24 to +12 semitones), voice mode, and
+AMP settings. Resonant Saw and Vocal Formants share their own settings,
+initially **Poly** at concert pitch. Each program remembers its own scan
+and position envelope while Wavetable occupies the strip.
 
 START and END run from 0 to 127. TIME covers 50 ms to 8 s per traversal.
 ONCE holds the end frame and PINGPONG returns through the same frames.
 The red VALUE wheel follows the numbered encoder you turn. Its parameter
-lights in the matrix. The separate SCAN strip and FRAME readout show the
-newest sounding voice's position (0–63). The 240 × 160 scope shows the channel's
+lights in the matrix. SCAN tracks the newest sounding voice. MIX shows the
+blend between the two organ frames (0–99). FRAME shows the position in
+either 64-frame bank (0–63). The 240 × 160 scope shows the channel's
 polyphonic output with automatic gain. **SEL** switches to the master mix at fixed gain.
-**PLAY** brings in a four-bar chord part with space for each voicing to evolve.
+**PLAY** triggers one root per stab for the organ programs in Chord mode.
+Other settings use the original voiced Wavetable patterns.
 
 For a vowel that opens on each keystroke, select **Vocal Formants** and turn
 knob 4 one click clockwise from **PINGPONG** to **ENV**. Knob 3 now sets
@@ -548,7 +532,7 @@ Lengthen AMP release to hear the sweep return to START after key-up.
 
 The blue face, red encoder and green readout draw on the original
 [Waldorf Microwave panel][microwave]. The [instrument guide][wavetable]
-covers the scan engine and the sources of both banks.
+covers the scan engine and the sources of all four banks.
 
 | Vocal Formants on the scope | Wavetable position envelope |
 | --- | --- |
@@ -575,16 +559,12 @@ depth with knob 2 on the scope. To hear the difference, play a sawtooth at
 a low cutoff, raise the depth, then give the filter a short decay and low
 sustain while the amp holds the note.
 
-| Knob | Parameter | Monosynth range (initial) | Organ range (initial) |
+| Knob | Parameter | Monosynth range (initial) | House Organ on Wavetable (initial) |
 | --- | --- | --- | --- |
-| 1 | Attack | 1.5 ms–4 s (8 ms) | 0–4 s (4 ms) |
-| 2 | Decay | 2 ms–10 s (160 ms) | 0–10 s (180 ms) |
-| 3 | Sustain | 0–100% (70%) | 0–100% (68%) |
-| 4 | Release | 2 ms–10 s (125 ms) | 0–1 s (180 ms) |
-
-On the organ, knob 4 edits the same release in either view, in 5 ms steps.
-Knob 3 on the scope sets the key click's decay. On the ENV page, lower sustain
-to hear knob 2 shape the decay of the whole note.
+| 1 | Attack | 1.5 ms–4 s (8 ms) | 1.5 ms–4 s (4 ms) |
+| 2 | Decay | 2 ms–10 s (160 ms) | 2 ms–10 s (180 ms) |
+| 3 | Sustain | 0–100% (70%) | 0–100% (92%) |
+| 4 | Release | 2 ms–10 s (125 ms) | 2 ms–10 s (200 ms) |
 
 The monosynth ranges follow the [Roland SH-101][sh101]. The editor scales each
 stage's width by knob position so you can see a short attack next to a long
@@ -896,9 +876,9 @@ pp. 19–21][rebirth] · [TB-03 owner's manual][tb03-manual]
 
 Slots 5–13 include parts from two demo songs by **verytired** from the MIT-licensed
 AfterBirth AB-3389. Both 303 lines are transposed from C to D to sit alongside
-the factory bassline. The monosynth, M1 organ, Super Saw and wavetable each
-have sixteen clips per bank. The M1 uses house stab patterns in Chord mode.
-The polysynth uses the organ's Poly clips and saves edits in its own bank.
+the factory bassline. Wavetable switches to the house root phrases when an
+organ program is in Chord mode. The other Wavetable settings play the voiced
+wavetable clips. The polysynth stores its chord edits independently.
 Guitar has its own saved edits. Its [first clip](src/sequencer/pattern.rs)
 is a four-bar lead written for the FM-1. Slots 2 through 16 start from
 the corresponding monosynth clips.
@@ -1064,7 +1044,7 @@ selects the bar in both layouts, even during playback.
 
 On melodic instruments, **KNOB 1** moves the cursor and **KNOB 2** selects
 the bar. Tap a key to audition and write there. A melodic edit replaces the
-factory notes at that step. Organ, Super Saw, and wavetable accept up to four
+factory notes at that step. Super Saw and Wavetable accept up to four
 pitches per step. Factory controller automation continues through edits.
 
 To correct one pitch in a recorded or edited chord, hold **SEL** and tap that
@@ -1172,9 +1152,9 @@ After the initial read, the firmware can hold one watch request for up
 to 500 ms. It checks the base value, sounding value, and owner after
 audio submission. Notes, controllers, and transport keep working while
 the watch waits. Other remote queries share the single request slot.
-The 303, 808, 909, guitar, and organ publish their control definitions. Other
-parts still expose their signal connections and MIDI assignments.
-The 808, 909, guitar, and organ also respond to incoming CCs listed by `controls`.
+The 303, 808, 909, Guitar, and Wavetable publish their control definitions.
+Other parts still expose their signal connections and MIDI assignments.
+The 808, 909, Guitar, and Wavetable also respond to incoming CCs listed by `controls`.
 For example, `explain tr909.1 cc 75 64` previews all three linked decays.
 The 303 reserves CC18 for external delay control. Edit its Muffler by name.
 
@@ -1454,7 +1434,7 @@ the channel inserts, Beat Flanger and PCF, before the fader and sends.
 
 | Punching in extra steps on a TB-303 | Holding an organ note through alternating steps |
 | --- | --- |
-| ![Playing 303 with Slicer enabled. White-key edits change the gates while the bottom trace follows the audio.](assets/slicer-live.gif) | ![The M1 organ sounds through the eight lit steps. The scope below shows eight bursts separated by silence.](assets/slicer-cycle.png) |
+| ![Playing 303 with Slicer enabled. White-key edits change the gates while the bottom trace follows the audio.](assets/slicer-live.gif) | ![The organ sounds through the eight lit steps. The scope below shows eight bursts separated by silence.](assets/slicer-cycle.png) |
 
 #### Play the pattern-controlled filter
 
@@ -1504,7 +1484,7 @@ the 303 dip on each quarter and come back between hits. Knob 3 moves the shelf
 up in frequency to duck more of the squelch as well. SEL compares the entire
 insert, including makeup gain, with the dry 303.
 
-With an organ assigned, try **M1 ORGAN** as the key. The bass makes room for chord stabs, even
+With House Organ selected, try **WAVETABLE** as the key. The bass makes room for chord stabs, even
 with the organ fader down. Muting its SEQ track lets its release finish and
 the ducking subside. **909 KIT** includes hats and claps in the detector.
 **808 KICK** and **808 KIT** select the corresponding 808 sources independently.
@@ -1731,7 +1711,7 @@ artwork. Both draw in buffered RGB565 strips. The scope stays live while the tra
 narrow phosphor pulse crosses the trace once per quarter note, starting at
 the left edge with the kick. It follows the audio master clock across tempo
 changes and clears on STOP. The live scope compares the old and new trace and
-pulse in six-column strips for the basses, organ and Super Saw, 24-column
+pulse in six-column strips for the basses and Super Saw, 24-column
 strips for the drum kits and 12-column strips for mono and wavetable. During
 channel selection, the waveform stays live behind the four-row list. When
 the list and number close, the faceplate returns to full brightness with the
@@ -1874,8 +1854,8 @@ used for saved edits and bank sync are unchanged.
 | Physical flash offsets (end exclusive) | Contents |
 | --- | --- |
 | `0x00000..0x04000` | Installed bootloader and unit configuration. M-Flasher preserves this area on a firmware install. |
-| From `0x04000` | Application directory and `app.bin` (entry at physical `0x04120`), including the sampler clip directory. The locked BSP still limits the end of `app.bin` to `0x93000`. |
-| Next sector after `app.bin`, up to `0xD6000` | The `assets.bin` file holds the 909 hats and ride, the rave sample bank and its credits, both wavetable banks and their catalog, the boot cue and its seek table, both splash bitmaps, the display font atlases and panel lettering, and the factory patterns and their credits. |
+| From `0x04000` | Application directory and `app.bin` (entry at physical `0x04120`), including the sampler clip directory, House Organ, and the wavetable directory. The locked BSP still limits the end of `app.bin` to `0x93000`. |
+| Next sector after `app.bin`, up to `0xD6000` | The `assets.bin` file holds the 909 hats and ride, the rave sample bank and its credits, Analog Organ and the two WaveEdit banks, the boot cue and its seek table, both splash bitmaps, the display font atlases and panel lettering, and the factory patterns and their credits. |
 | `0xD6000..0xDC000` | Two three-sector copies of the SEQ edits. Each copy holds an eight-byte factory identifier and up to 11,768 bytes of scenes, takes and step edits. The installer initializes the first and erases the second. |
 | `0xDC000..0x100000` | Outside the installed application image. During a Hub update the running firmware uses `0xE0000..0xE5000` to stage the incoming loader. The final unit-specific MAC sector stays reserved. |
 
@@ -1912,7 +1892,6 @@ license) under both licenses above, without additional terms or conditions.
 [sh101]: https://support.roland.com/hc/en-us/articles/201921519-SH-101-Technical-Specifications
 [drift]: https://www.ableton.com/en/live-manual/11/live-instrument-reference/#oscillator-1
 [tb03]: https://static.roland.com/assets/media/pdf/TB-03_e02_W.pdf
-[m1-panel]: https://cdn.korg.com/us/support/download/files/e9e67c8c8e643bbfdd7300867f2f1a58.pdf#page=6
 [fm1-graphics]: https://docs.rs/fm1-graphics/0.2.1/fm1_graphics/
 [firmware workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-fm1.yml
 [pi32v2-rust 1.100.0-1]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.0-1

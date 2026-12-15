@@ -65,11 +65,10 @@ on screen with a step editor for each and a live master oscilloscope.
 | [`wavegraph-guitar`](instruments/wavegraph-guitar/) | Four-voice Karplus-Strong guitar with automatic and live pitch bends | [![crates.io][guitar-version]][guitar-crate] | [![docs.rs][guitar-docs-badge]][guitar-docs] |
 | [`wavegraph-hoover`](instruments/wavegraph-hoover/) | Four-voice PWM synth with a seven-parameter envelope and ensemble chorus | [![crates.io][hoover-version]][hoover-crate] | [![docs.rs][hoover-docs-badge]][hoover-docs] |
 | [`wavegraph-monosynth`](instruments/wavegraph-monosynth/) | Sine, triangle, sawtooth and square monosynth | [![crates.io][monosynth-version]][monosynth-crate] | [![docs.rs][monosynth-docs-badge]][monosynth-docs] |
-| [`wavegraph-organ`](instruments/wavegraph-organ/) | Four-voice, modeled M1-inspired house organ | [![crates.io][organ-version]][organ-crate] | [![docs.rs][organ-docs-badge]][organ-docs] |
 | [`wavegraph-polysynth`](instruments/wavegraph-polysynth/) | A const-generic bank of monosynth voices | [![crates.io][polysynth-version]][polysynth-crate] | [![docs.rs][polysynth-docs-badge]][polysynth-docs] |
 | [`wavegraph-sampler`](instruments/wavegraph-sampler/) | Mono PCM one-shots and four-voice chromatic keyboard sampling | [![crates.io][sampler-version]][sampler-crate] | [![docs.rs][sampler-docs-badge]][sampler-docs] |
 | [`wavegraph-supersaw`](instruments/wavegraph-supersaw/) | JP-inspired seven-saw unison with detune and mix | [![crates.io][supersaw-version]][supersaw-crate] | [![docs.rs][supersaw-docs-badge]][supersaw-docs] |
-| [`wavegraph-wavetable`](instruments/wavegraph-wavetable/) | Four-voice wavetable scanning with resonant and vocal banks | [![crates.io][wavetable-version]][wavetable-crate] | [![docs.rs][wavetable-docs-badge]][wavetable-docs] |
+| [`wavegraph-wavetable`](instruments/wavegraph-wavetable/) | Four-voice wavetable scanning with house organ, analog organ, resonant saw, and vocal banks | [![crates.io][wavetable-version]][wavetable-crate] | [![docs.rs][wavetable-docs-badge]][wavetable-docs] |
 
 Most crates require Rust 1.88. `wavegraph-sample` supports Rust 1.85.
 The desktop host, `wg338`, `wavegraph-audio`, `wavegraph-fm1-core` and `wavegraph-fm1`
@@ -253,10 +252,6 @@ bundled samples, wavetables and firmware assets.
 [monosynth-crate]: https://crates.io/crates/wavegraph-monosynth
 [monosynth-docs-badge]: https://docs.rs/wavegraph-monosynth/badge.svg
 [monosynth-docs]: https://docs.rs/wavegraph-monosynth/
-[organ-version]: https://img.shields.io/crates/v/wavegraph-organ?logo=rust
-[organ-crate]: https://crates.io/crates/wavegraph-organ
-[organ-docs-badge]: https://docs.rs/wavegraph-organ/badge.svg
-[organ-docs]: https://docs.rs/wavegraph-organ/
 [polysynth-version]: https://img.shields.io/crates/v/wavegraph-polysynth?logo=rust
 [polysynth-crate]: https://crates.io/crates/wavegraph-polysynth
 [polysynth-docs-badge]: https://docs.rs/wavegraph-polysynth/badge.svg

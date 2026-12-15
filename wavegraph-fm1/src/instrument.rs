@@ -13,7 +13,6 @@ use crate::{
     keys::{HitLog, PolyKey, transpose},
     lfo::{ModulationRoute, ParameterOffset, Routes},
     mixer::{Mixer, Sends},
-    organ::Controls as OrganControls,
     panel::{Assignment, CHANNELS, Channel, Navigation, View, turn_index},
     parameter::Parameter,
     sequencer::{
@@ -43,16 +42,18 @@ use wavegraph_hoover::{Hoover, Message as HooverMessage, Patch as HooverPatch};
 use wavegraph_monosynth::{
     FilterEnvelopeSource, Message as MonoMessage, Monosynth, Tuning, Waveform,
 };
-use wavegraph_organ::{Message as OrganMessage, Organ, POLYPHONY};
-use wavegraph_polysynth::{Chord, VoiceMode};
+#[cfg(test)]
+use wavegraph_polysynth::Chord;
+use wavegraph_polysynth::VoiceMode;
 use wavegraph_sample::I24;
 use wavegraph_sampler::{PitchedMessage as SampleMessage, PitchedSampler};
 use wavegraph_supersaw::{Message as SawMessage, Parameter as SawParameter, Supersaw};
-use wavegraph_wavetable::{Message as WaveMessage, Scan, Wavetable};
+use wavegraph_wavetable::{
+    Message as WaveMessage, POLYPHONY, PRESETS as WAVE_PRESETS, Scan, Wavetable,
+};
 
 type Polysynth<'a> = wavegraph_polysynth::Polysynth<'a, POLYPHONY>;
 
-const _: () = assert!(wavegraph_wavetable::POLYPHONY == POLYPHONY);
 const _: () = assert!(wavegraph_fm::POLYPHONY == POLYPHONY);
 const _: () = assert!(wavegraph_hoover::POLYPHONY == POLYPHONY);
 const _: () = assert!(wavegraph_sampler::POLYPHONY == POLYPHONY);
@@ -73,13 +74,12 @@ pub(super) const CUTOFF_HZ: [u16; MAX_CUTOFF_STEP as usize + 1] = [
     7937, 8909, 10000, 11225, 12599, 14142, 15874, 17818, 20000,
 ];
 
-/// Keep these discriminants stable for sequencer banks and recorded edits.
+/// The saved pattern IDs live in sequencer::edit, independent of picker order.
 /// GLO uses `Part::ALL` for its alphabetical display order.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum Part {
     #[default]
     Mono,
-    Organ,
     Bass,
     Tr909,
     Tr808,
@@ -93,27 +93,11 @@ pub(super) enum Part {
 }
 
 impl Part {
-    pub(super) const BANK_ORDER: [Self; 12] = [
-        Self::Mono,
-        Self::Organ,
-        Self::Bass,
-        Self::Tr909,
-        Self::Tr808,
-        Self::Supersaw,
-        Self::Wavetable,
-        Self::Fm,
-        Self::Sampler,
-        Self::Hoover,
-        Self::Polysynth,
-        Self::Guitar,
-    ];
-
     /// Keep the GLO instrument list in alphabetical order by its on-screen name.
-    pub(super) const ALL: [Self; 12] = [
+    pub(super) const ALL: [Self; 11] = [
         Self::Fm,
         Self::Guitar,
         Self::Hoover,
-        Self::Organ,
         Self::Mono,
         Self::Polysynth,
         Self::Sampler,
@@ -139,13 +123,15 @@ impl Part {
     pub(super) const fn has_voice_modes(self) -> bool {
         matches!(
             self,
-            Self::Organ | Self::Supersaw | Self::Wavetable | Self::Fm | Self::Hoover
+            Self::Supersaw | Self::Wavetable | Self::Fm | Self::Hoover
         )
     }
 
     pub(super) const fn uses_house_patterns(self, waveform: u8, mode: VoiceMode) -> bool {
         match self {
-            Self::Organ => matches!(mode, VoiceMode::Chord(_)),
+            Self::Wavetable => {
+                crate::wavetable::is_organ(waveform) && matches!(mode, VoiceMode::Chord(_))
+            }
             Self::Sampler => waveform == crate::assets::HOUSE_M7,
             _ => false,
         }
@@ -159,7 +145,6 @@ impl Part {
         match self {
             Self::Sampler => Message::Sampler(SampleMessage::NoteOn(strike)),
             Self::Mono | Self::Polysynth => MonoMessage::NoteOn { note, velocity }.into(),
-            Self::Organ => OrganMessage::NoteOn { note, velocity }.into(),
             Self::Wavetable => WaveMessage::NoteOn { note, velocity }.into(),
             Self::Fm => FmMessage::NoteOn { note, velocity }.into(),
             Self::Guitar => Message::Guitar(GuitarMessage::note_on(strike, slide)),
@@ -174,7 +159,6 @@ impl Part {
         match self {
             Self::Sampler => Message::Sampler(SampleMessage::NoteOff(note)),
             Self::Mono | Self::Polysynth => MonoMessage::NoteOff(note).into(),
-            Self::Organ => OrganMessage::NoteOff(note).into(),
             Self::Wavetable => WaveMessage::NoteOff(note).into(),
             Self::Fm => FmMessage::NoteOff(note).into(),
             Self::Guitar => Message::Guitar(GuitarMessage::NoteOff(note)),
@@ -237,7 +221,6 @@ impl Part {
         match self {
             Self::Mono => "MONOSYNTH",
             Self::Polysynth => "POLYSYNTH",
-            Self::Organ => "M1 ORGAN",
             Self::Bass => "TB-303",
             Self::Tr909 => "TR-909",
             Self::Tr808 => "TR-808",
@@ -292,7 +275,9 @@ impl Voice {
         self.waveform = match part {
             Part::Mono | Part::Polysynth => turn_index(self.waveform, detents, 4),
             Part::Sampler => turn_index(self.waveform, detents, crate::assets::SAMPLE_NAMES.len()),
-            Part::Organ | Part::Bass | Part::Wavetable => turn_index(self.waveform, detents, 2),
+            Part::Bass => turn_index(self.waveform, detents, 2),
+            // Wavetable also changes the keyboard and amp in Track::select_wave.
+            Part::Wavetable => self.waveform,
             Part::Tr808 | Part::Tr909 | Part::Supersaw | Part::Fm | Part::Hoover | Part::Guitar => {
                 0
             }
@@ -388,7 +373,7 @@ enum Bank {
     Guitar(GuitarParams, GuitarWheel),
     None,
     Kit(DrumHits, DrumMix),
-    Wave([WaveProgram; 2]),
+    Wave(crate::wavetable::Programs),
     Sampler(
         [SampleProgram; crate::assets::SAMPLE_NAMES.len()],
         crate::sampler::Pads,
@@ -481,7 +466,6 @@ pub(super) struct Track {
     pub(super) bass_preset: PresetSelection,
     pub(super) inserts: [Insert; INSERT_SLOTS],
     pub(super) polyphony: crate::panel::Polyphony,
-    pub(super) organ: OrganControls,
     pub(super) fm: crate::fm::Controls,
     pub(super) saw: SawControls,
     pub(super) poly_keys: [PolyKey; POLYPHONY],
@@ -502,6 +486,10 @@ impl Track {
             arp_revision: 0,
             assignment,
             voice: match assignment.part {
+                Part::Wavetable => Voice {
+                    transpose: WAVE_PRESETS[0].transpose,
+                    ..Voice::INITIAL
+                },
                 Part::Polysynth => Voice {
                     waveform: 2,     // Sawtooth
                     cutoff_step: 34, // 496 Hz
@@ -516,13 +504,15 @@ impl Track {
             bass: Controls::INITIAL,
             bass_preset: PresetSelection::FIRST,
             inserts: Insert::factory(assignment.part),
-            polyphony: crate::panel::Polyphony::INITIAL,
-            organ: OrganControls::INITIAL,
+            polyphony: match (assignment.part, WAVE_PRESETS[0].mode) {
+                (Part::Wavetable, VoiceMode::Chord(chord)) => crate::panel::Polyphony::chord(chord),
+                _ => crate::panel::Polyphony::INITIAL,
+            },
             fm: crate::fm::Controls::INITIAL,
             poly_keys: [PolyKey::EMPTY; POLYPHONY],
             voice_envelope: match assignment.part {
                 Part::Supersaw => EnvelopeControls::SUPER_SAW_AMP,
-                Part::Wavetable => EnvelopeControls::WAVETABLE,
+                Part::Wavetable => EnvelopeControls::new(WAVE_PRESETS[0].envelope),
                 _ => EnvelopeControls::INITIAL,
             },
             bank: match assignment.part {
@@ -546,10 +536,7 @@ impl Track {
                     },
                     DrumMix::INITIAL,
                 ),
-                Part::Wavetable => Bank::Wave([
-                    WaveProgram::new(Scan::RESONANT),
-                    WaveProgram::new(Scan::VOCAL),
-                ]),
+                Part::Wavetable => Bank::Wave(crate::wavetable::Programs::INITIAL),
                 Part::Sampler => Bank::Sampler(SampleProgram::BANK, crate::sampler::Pads::INITIAL),
                 _ => Bank::None,
             },
@@ -616,7 +603,6 @@ impl Track {
             PresetSelection::FIRST
         };
         let sound = &PRESETS[selection.index as usize];
-        let organ = matches!(assignment.part, Part::Organ);
         let track = Self::new(assignment);
         Self {
             bass_preset: selection,
@@ -628,15 +614,8 @@ impl Track {
                 } else {
                     track.voice.waveform
                 },
-                transpose: if organ { -12 } else { track.voice.transpose },
                 ..track.voice
             },
-            polyphony: if organ {
-                crate::panel::Polyphony::chord(Chord::MINOR_SEVENTH)
-            } else {
-                track.polyphony
-            },
-            organ: OrganControls::DEEP_HOUSE,
             ..track
         }
     }
@@ -700,14 +679,22 @@ impl Track {
         match self.assignment.part {
             Part::Mono
             | Part::Polysynth
-            | Part::Organ
             | Part::Supersaw
             | Part::Wavetable
             | Part::Fm
             | Part::Hoover
             | Part::Guitar
             | Part::Sampler => {
-                self.voice.transpose = self.voice.transpose.saturating_add(detents).clamp(-12, 12);
+                // Allow the lower organ register in every voice mode. Even
+                // an idle SELECT scan must leave the factory pitch intact.
+                let low = if self.assignment.part == Part::Wavetable
+                    && crate::wavetable::is_organ(self.voice.waveform)
+                {
+                    WAVE_PRESETS[0].transpose
+                } else {
+                    -12
+                };
+                self.voice.transpose = self.voice.transpose.saturating_add(detents).clamp(low, 12);
             }
             Part::Bass | Part::Tr808 | Part::Tr909 => (),
         }
@@ -838,6 +825,8 @@ impl Track {
             } else if self.envelope_target == EnvelopeTarget::Pitch {
                 self.fm.turn_depth(detents);
             }
+        } else if self.assignment.part == Part::Wavetable {
+            self.select_wave(turn_index(self.voice.waveform, detents, WAVE_PRESETS.len()));
         } else if self.assignment.part != Part::Sampler || view != View::Envelope {
             self.voice.turn_waveform(self.assignment.part, detents);
         }
@@ -904,7 +893,6 @@ impl Track {
                 SawParameter::Detune => add(&mut self.saw.detune, 127),
                 SawParameter::Mix => add(&mut self.saw.mix, 127),
             },
-            Organ(knob) if part == Part::Organ => self.organ.adjust(knob, delta),
             Guitar(id) => {
                 if let Bank::Guitar(params, _) = &mut self.bank {
                     params.turn(id, delta);
@@ -1014,11 +1002,23 @@ impl Track {
         &mut bank[usize::from(self.voice.waveform)]
     }
 
-    fn wave_program_mut(&mut self) -> &mut WaveProgram {
+    fn select_wave(&mut self, index: u8) {
+        use crate::wavetable::is_organ;
+        if let Bank::Wave(bank) = &mut self.bank {
+            if is_organ(self.voice.waveform) != is_organ(index) {
+                core::mem::swap(&mut self.polyphony, &mut bank.polyphony);
+                core::mem::swap(&mut self.voice.transpose, &mut bank.transpose);
+                core::mem::swap(&mut self.voice_envelope, &mut bank.amp);
+            }
+            self.voice.waveform = index;
+        }
+    }
+
+    pub(super) fn wave_program_mut(&mut self) -> &mut WaveProgram {
         let Bank::Wave(bank) = &mut self.bank else {
             unreachable!("wavetable assignment")
         };
-        &mut bank[usize::from(self.voice.waveform)]
+        &mut bank.programs[usize::from(self.voice.waveform)]
     }
 
     /// Apply one scan. SELECT owns the selection even when a dedicated knob moves.
@@ -1127,7 +1127,6 @@ impl Track {
                 }
                 return;
             }
-            (View::Envelope, Part::Organ) => self.organ.envelope.turn_organ(knobs),
             _ => {
                 self.turn_select(select);
                 self.turn_bound_knobs(&part, view, knobs);
@@ -1214,7 +1213,6 @@ impl Track {
                 self.poly_events(old, &mut events);
                 events
             }
-            Part::Organ => self.organ_events(old),
             Part::Wavetable => self.wave_events(old),
             Part::Bass => self.bass_events(old)?,
             Part::Tr808 | Part::Tr909 => {
@@ -1415,21 +1413,9 @@ impl Track {
         events
     }
 
-    fn organ_events(&self, previous: Option<&Self>) -> EventBatch {
-        let mut events = self.organ.events(previous.map(|parts| parts.organ));
-        self.poly_events(previous, &mut events);
-        let shape = self.voice.waveform;
-        if previous.is_none_or(|p| p.voice.waveform != shape) {
-            push_control(
-                &mut events,
-                OrganMessage::Voicing(crate::organ::voicing(shape)),
-            );
-        }
-        events
-    }
     pub(super) fn wave_program(&self) -> WaveProgram {
         match &self.bank {
-            Bank::Wave(bank) => bank[usize::from(self.voice.waveform)],
+            Bank::Wave(bank) => bank.programs[usize::from(self.voice.waveform)],
             _ => WaveProgram::new(Scan::RESONANT),
         }
     }
@@ -1467,7 +1453,6 @@ impl Track {
             let msg = match self.assignment.part {
                 Part::Fm => Message::Fm(FmMessage::VoiceMode(mode)),
                 Part::Hoover => Message::Hoover(HooverMessage::VoiceMode(mode)),
-                Part::Organ => Message::Organ(OrganMessage::VoiceMode(mode)),
                 Part::Wavetable => Message::Wavetable(WaveMessage::VoiceMode(mode)),
                 Part::Supersaw => Message::Supersaw(SawMessage::VoiceMode(mode)),
                 _ => unreachable!("polyphonic instrument"),
@@ -1534,8 +1519,7 @@ pub(super) enum Message {
     Sampler(SampleMessage),
     Recording(Option<crate::clipboard::Take>),
     Tape(crate::clipboard::Playback),
-    WaveFrame(u8),
-    Organ(OrganMessage),
+    WaveFrame(u16),
     Bass(BassMessage),
     BassCycle,
     Mixer(MixerMessage),
@@ -1586,11 +1570,6 @@ impl From<FmMessage> for Message {
 impl From<SawMessage> for Message {
     fn from(value: SawMessage) -> Self {
         Self::Supersaw(value)
-    }
-}
-impl From<OrganMessage> for Message {
-    fn from(value: OrganMessage) -> Self {
-        Self::Organ(value)
     }
 }
 impl From<BassMessage> for Message {
@@ -1656,7 +1635,6 @@ enum Player<'a> {
     Guitar,
     Wavetable(Wavetable<'a>),
     Sampler(PitchedSampler<'a>),
-    Organ(Organ),
     Bass(Tb303),
     Drums(DrumMachine),
 }
@@ -1667,7 +1645,6 @@ pub(super) struct Node<'a> {
     guitar: &'a mut Lead,
     kernels: crate::simd::Kernels,
     tuning: &'a Tuning,
-    organ: &'a Organ,
     drums: &'a DrumKits,
     sample_rate: f32,
     player: Player<'a>,
@@ -1678,7 +1655,6 @@ pub(super) struct Node<'a> {
 impl<'a> Node<'a> {
     pub(super) fn new(
         tuning: &'a Tuning,
-        organ: &'a Organ,
         drums: &'a DrumKits,
         sample_rate: f32,
         kernels: crate::simd::Kernels,
@@ -1688,7 +1664,6 @@ impl<'a> Node<'a> {
             guitar,
             kernels,
             tuning,
-            organ,
             drums,
             sample_rate,
             player: Player::Empty,
@@ -1714,7 +1689,6 @@ impl<'a> Node<'a> {
     fn assign_other(&mut self, part: Part) {
         self.player = match part {
             Part::Mono => Player::Mono(Monosynth::new(self.tuning).with_idle_suspension()),
-            Part::Organ => Player::Organ(self.organ.clone()),
             Part::Wavetable => Player::Wavetable(
                 Wavetable::new(self.tuning, &crate::assets::WAVETABLES)
                     .expect("factory bank catalog"),
@@ -1862,16 +1836,12 @@ impl Node<'_> {
                     let _ = (cx.emit)(Event {
                         frame: last,
                         port: 2,
-                        message: Message::WaveFrame(node.frame()),
+                        message: Message::WaveFrame(node.frame_position()),
                     });
                 }
             }
             Player::Guitar => dispatch(self.guitar, cx, |m| match m {
                 Message::Guitar(m) => Some(m),
-                _ => None,
-            }),
-            Player::Organ(node) => dispatch(node, cx, |m| match m {
-                Message::Organ(m) => Some(m),
                 _ => None,
             }),
             Player::Bass(_) | Player::Drums(_) | Player::Hoover(_) => {
@@ -2366,7 +2336,7 @@ pub(super) struct Instrument<'a> {
     events: &'a mut [RoutedEvents; CHANNELS],
     pub(super) position: Option<Position>,
     pub(super) drums: [[DrumLamp; 6]; CHANNELS],
-    pub(super) wave_frames: [u8; CHANNELS],
+    pub(super) wave_frames: [u16; CHANNELS],
     pub(super) bass_cycles: [Option<usize>; CHANNELS],
     pub(super) reduction: u8,
     previous: Option<[Track; CHANNELS]>,
@@ -2996,7 +2966,6 @@ fn event_order(event: &Event<Message>) -> u8 {
         | Message::Hoover(HooverMessage::NoteOff(_))
         | Message::Guitar(GuitarMessage::NoteOff(_))
         | Message::Supersaw(SawMessage::NoteOff(_))
-        | Message::Organ(OrganMessage::NoteOff(_))
         | Message::Sampler(SampleMessage::NoteOff(_) | SampleMessage::Stop)
         | Message::Bass(BassMessage::NoteOff(_) | BassMessage::Reset)
         | Message::Drum(DrumMessage::Stop) => 1,
@@ -3006,7 +2975,6 @@ fn event_order(event: &Event<Message>) -> u8 {
         | Message::Hoover(HooverMessage::NoteOn { .. })
         | Message::Guitar(GuitarMessage::NoteOn { .. } | GuitarMessage::Slide { .. })
         | Message::Supersaw(SawMessage::NoteOn { .. })
-        | Message::Organ(OrganMessage::NoteOn { .. })
         | Message::Sampler(SampleMessage::NoteOn(_))
         | Message::Bass(BassMessage::NoteOn { .. })
         | Message::Drum(DrumMessage::Trigger(_, _)) => 3,
@@ -3064,15 +3032,16 @@ mod tests {
     }
 
     #[test]
-    fn assigning_the_organ_plays_a_minor_seventh_an_octave_below_one_key() {
+    fn assigning_the_organ_plays_a_minor_seventh_two_octaves_below_one_key() {
         let channel = Channel::Two;
         let mut keys = Keyboard::<1>::new();
         keys.nav.focus = channel;
-        keys.tracks[channel.index()].reassign(channel, Assignment::new(Part::Organ));
+        keys.tracks[channel.index()].reassign(channel, Assignment::new(Part::Wavetable));
         keys.press(note(62, 100));
         let track = &mut keys.tracks[channel.index()];
-        let mut organ = crate::organ::instrument(44_100, 1);
-        let events = track.organ_events(None);
+        let tuning = Tuning::new(44_100, 1).expect("clock");
+        let mut organ = Wavetable::new(&tuning, &crate::assets::WAVETABLES).expect("banks");
+        let events = track.wave_events(None);
         let mut out = [I24::default(); 128];
         dispatch(
             &mut organ,
@@ -3084,11 +3053,17 @@ mod tests {
                 emit: &mut Err,
             },
             |m| match m {
-                Message::Organ(m) => Some(m),
+                Message::Wavetable(m) => Some(m),
                 _ => None,
             },
         );
-        assert_eq!(organ.held_notes(), [50, 53, 57, 60].map(Some));
+        assert!(events.contains(&at(WaveMessage::NoteOn {
+            note: 38,
+            velocity: 100
+        })));
+        assert!(events.contains(&at(WaveMessage::VoiceMode(VoiceMode::Chord(
+            Chord::MINOR_SEVENTH
+        )))));
         assert!(out.iter().any(|s| s.inner() != 0));
         assert!(track.uses_house_patterns());
         track.polyphony.edit(-1, 0, false, 0);
@@ -3101,18 +3076,51 @@ mod tests {
     }
 
     #[test]
+    fn both_organ_programs_limit_hard_strikes_before_the_mixer() -> Result<(), Error> {
+        with_instrument(44_100, |instrument| {
+            let mut tracks = Track::rack(Navigation::INITIAL.rack.assignments);
+            let mut keys = Keys::<1>::new();
+            let mut buses = [[I24::default(); 128]; BUS_COUNT];
+            for (channel, (bank, velocity)) in
+                Channel::ALL
+                    .into_iter()
+                    .zip([(0, 32), (0, 127), (1, 32), (1, 127)])
+            {
+                let track = &mut tracks[channel.index()];
+                track.reassign(channel, Assignment::new(Part::Wavetable));
+                track.turn_algorithm(View::Scope, None, bank);
+                keys.midi(channel, MidiAction::On(note(62, velocity)), track);
+                keys.snapshot(channel, track);
+            }
+
+            // Velocity 127 should give twice the amplitude of 32 on both
+            // the resident House bank and the Analog bank in upper flash.
+            // Converting the two signals to Q23 can differ by one count.
+            instrument.render(tracks, &mut buses)?;
+            for [soft, hard] in [
+                [Channel::One, Channel::Two],
+                [Channel::Three, Channel::Four],
+            ] {
+                let quiet = &buses[soft.source_bus()];
+                assert!(quiet.iter().any(|s| s.inner() != 0));
+                for (a, b) in quiet.iter().zip(&buses[hard.source_bus()]) {
+                    assert!(b.inner().abs_diff(2 * a.inner()) <= 1);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn edit_page_cycles_each_polysynth_and_recalls_its_chord() {
         use crate::panel::PageButton;
-        for part in [
-            Part::Organ,
-            Part::Wavetable,
-            Part::Supersaw,
-            Part::Fm,
-            Part::Hoover,
-        ] {
+        for part in [Part::Wavetable, Part::Supersaw, Part::Fm, Part::Hoover] {
             let mut nav = Navigation::INITIAL;
             nav.rack.assignments[0] = Assignment::new(part);
             let mut track = Track::new(nav.rack.assignments[0]);
+            if part == Part::Wavetable {
+                track.turn_algorithm(View::Scope, None, 2); // Start in Poly on Resonant Saw.
+            }
             nav.press(PageButton::Edit);
             assert_eq!(nav.view, View::VoiceMode);
             let old = track;
@@ -3121,7 +3129,6 @@ mod tests {
             let msg = match part {
                 Part::Fm => at(FmMessage::VoiceMode(mode)),
                 Part::Hoover => at(HooverMessage::VoiceMode(mode)),
-                Part::Organ => at(OrganMessage::VoiceMode(mode)),
                 Part::Supersaw => at(SawMessage::VoiceMode(mode)),
                 _ => at(WaveMessage::VoiceMode(mode)),
             };
@@ -3459,13 +3466,12 @@ mod tests {
         let programs = Programs::decode()?;
         let kernels = crate::simd::Kernels::detect();
         let tuning = Tuning::new(rate.0, rate.1).expect("audio sample clock");
-        let organ = crate::organ::instrument(rate.0, rate.1);
         let drums = DrumKits::new(rate);
         // Some transport tests run below audio rates with the strings idle.
         let mut leads = [(); CHANNELS].map(|_| Lead::new(rate_hz.max(8000)).expect("audio clock"));
         let [one, two, three, four] = &mut leads
             .each_mut()
-            .map(|lead| Node::new(&tuning, &organ, &drums, rate_hz as f32, kernels, lead));
+            .map(|lead| Node::new(&tuning, &drums, rate_hz as f32, kernels, lead));
         let mut mixer = FxMixer(
             ChannelMixer::new()
                 .with_boost()
@@ -3539,9 +3545,9 @@ mod tests {
         keys.shift_octave(1);
         keys.press(note(53, 80)); // F3 plays F4 on the monosynth.
         keys.nav.turn(0, 1);
-        keys.press(note(57, 90)); // A3 plays A4 on the organ.
+        keys.press(note(57, 90)); // A4 before the organ's transpose.
         keys.shift_octave(-1);
-        keys.press(note(65, 95)); // F4 on the organ.
+        keys.press(note(65, 95)); // F4 before the organ's transpose.
         keys.nav.turn(0, 1);
         keys.shift_octave(-1);
         keys.press(note(77, 105)); // F5 plays F3 on the 303 with OCT−.
@@ -3574,7 +3580,7 @@ mod tests {
             let mut parts = Track::TEST_TRACKS;
             parts[0].turn_select(transpose);
             let voice = &mut parts[0].voice;
-            voice.gate = keys.gates()[Part::Mono as usize];
+            voice.gate = keys.gates()[Channel::One.index()];
             assert_eq!(voice.sounding(), Some(note(pitch, 100)));
             assert_eq!(voice.note_name(), name);
         }
@@ -3590,23 +3596,23 @@ mod tests {
             keys.press(note(53, 100));
             let mut parts = Track::TEST_TRACKS;
             parts[1].poly_keys = keys.poly_keys();
-            let strike = |velocity| at(OrganMessage::NoteOn { note: 65, velocity });
+            let strike = |velocity| at(WaveMessage::NoteOn { note: 41, velocity });
             assert_eq!(
                 parts[1]
-                    .organ_events(Some(&Track::TEST_TRACKS[1]))
+                    .wave_events(Some(&Track::TEST_TRACKS[1]))
                     .as_slice(),
                 &[strike(60), strike(100)]
             );
             let both = parts;
             keys.release(first);
             parts[1].poly_keys = keys.poly_keys();
-            assert!(parts[1].organ_events(Some(&both[1])).is_empty());
+            assert!(parts[1].wave_events(Some(&both[1])).is_empty());
             let remaining = parts;
             keys.release(last);
             parts[1].poly_keys = keys.poly_keys();
             assert_eq!(
-                parts[1].organ_events(Some(&remaining[1])).as_slice(),
-                &[at(OrganMessage::NoteOff(65))]
+                parts[1].wave_events(Some(&remaining[1])).as_slice(),
+                &[at(WaveMessage::NoteOff(41))]
             );
         }
     }
@@ -4423,12 +4429,12 @@ mod tests {
 
     #[test]
     fn compressor_panel_selects_the_named_pre_fader_signal() -> Result<(), Error> {
-        use crate::fx::KeySource::{Bass, Kick, Kit, Mono, Organ as OrganKeySource};
+        use crate::fx::KeySource::{Bass, Kick, Kit, Mono, Wavetable as WaveKeySource};
         for (turn, key, detector_bus) in [
             (-1, Bass, Channel::Three.source_bus()),
             (0, Kick, Channel::Four.source_bus() + 1),
             (1, Kit, Channel::Four.source_bus()),
-            (2, OrganKeySource, Channel::Two.source_bus()),
+            (2, WaveKeySource, Channel::Two.source_bus()),
             (3, Mono, Channel::One.source_bus()),
         ] {
             with_instrument(44_118, |instrument| {
@@ -4512,7 +4518,7 @@ mod tests {
                     .push(Drum::Kick, 127);
                 if block == 2 {
                     // Removing a ringing kit removes it from the key immediately.
-                    tracks[0] = Track::factory(Channel::One, Assignment::new(Part::Organ));
+                    tracks[0] = Track::factory(Channel::One, Assignment::new(Part::Wavetable));
                 }
                 instrument.render(tracks, &mut buses)?;
                 let first = &buses[Channel::One.source_bus() + 1];
@@ -5211,7 +5217,7 @@ mod tests {
             instrument.render(parts, &mut buses)?;
             keys.nav.focus = Channel::Three;
             keys.press(note(53, 100));
-            parts[2].voice.gate = keys.gates()[Part::Bass as usize];
+            parts[2].voice.gate = keys.gates()[Channel::Three.index()];
             instrument.render(parts, &mut buses)?;
             assert!(
                 buses[Channel::Two.source_bus()]
@@ -5241,7 +5247,7 @@ mod tests {
         let mut bass = Voice::INITIAL;
         let mut old = bass;
         keys.press(note(53, 99));
-        bass.gate = keys.gates()[Part::Bass as usize];
+        bass.gate = keys.gates()[Channel::Three.index()];
         assert_eq!(
             &*controls.events(controls, bass, old),
             &[at(BassMessage::NoteOn {
@@ -5253,7 +5259,7 @@ mod tests {
         old = bass;
         keys.shift_octave(1);
         keys.press(note(60, 100));
-        bass.gate = keys.gates()[Part::Bass as usize];
+        bass.gate = keys.gates()[Channel::Three.index()];
         assert_eq!(
             &*controls.events(controls, bass, old),
             &[at(BassMessage::NoteOn {
@@ -5267,7 +5273,7 @@ mod tests {
         keys.release(53);
         keys.shift_octave(-1);
         keys.press(note(60, 100));
-        bass.gate = keys.gates()[Part::Bass as usize];
+        bass.gate = keys.gates()[Channel::Three.index()];
         bass.turn_waveform(Part::Bass, -1);
         controls.turn_knobs([i8::MAX; 4]);
         assert_eq!(controls.readout(controls.last).1, 2000);
@@ -5772,8 +5778,56 @@ mod tests {
     }
 
     #[test]
+    fn select_reaches_two_octaves_down_only_on_the_organs() {
+        let mut track = Track::factory(Channel::One, Assignment::new(Part::Wavetable));
+        for (bank, initial, low) in [(0, -24, -24), (1, -24, -24), (2, 0, -12), (3, 0, -12)] {
+            assert_eq!(track.voice.waveform, bank);
+            track.turn_select(0);
+            assert_eq!(track.voice.transpose, initial);
+            track.turn_select(i8::MIN);
+            assert_eq!(track.voice.transpose, low);
+            track.turn_select(1);
+            assert_eq!(track.voice.transpose, low + 1);
+            track.turn_select(i8::MAX);
+            assert_eq!(track.voice.transpose, 12);
+            track.turn_select(initial - 12);
+            track.turn_algorithm(View::Scope, None, 1);
+        }
+    }
+
+    #[test]
+    fn wavetable_recalls_the_organ_keyboard_and_attack_after_a_waveedit_program() {
+        let mut track = Track::factory(Channel::One, Assignment::new(Part::Wavetable));
+        let initial = track.wave_program().scan;
+        assert_eq!(initial, WAVE_PRESETS[0].scan);
+        track.turn_knobs([0, 0, -2, 0]);
+        assert_eq!(track.wave_program().scan.travel_ms, 50);
+        track.turn_knobs([0, 0, 2, 0]);
+        assert_eq!(track.wave_program().scan, initial);
+        track.turn_select(5);
+        track.turn_knobs([2, 0, 0, 0]);
+        let edited = track;
+        track.turn_algorithm(View::Scope, None, 1);
+        assert_eq!(track.wave_program().scan, initial);
+        assert!(track.uses_house_patterns());
+        track.turn_algorithm(View::Scope, None, 1);
+        assert_eq!(track.wave_program().scan, Scan::RESONANT);
+        assert_eq!(track.polyphony.mode, VoiceMode::Poly);
+        assert_eq!(track.voice.transpose, 0);
+        assert_eq!(track.voice_envelope.adsr(), WAVE_PRESETS[2].envelope);
+        assert!(!track.uses_house_patterns());
+        track.turn_algorithm(View::Scope, None, -2);
+        assert_eq!(track.wave_program(), edited.wave_program());
+        assert_eq!(track.polyphony, edited.polyphony);
+        assert_eq!(track.voice.transpose, -19);
+        assert_eq!(track.voice_envelope, edited.voice_envelope);
+        assert!(track.uses_house_patterns());
+    }
+
+    #[test]
     fn wavetable_edit_wheel_follows_an_encoder_at_its_end_stop() -> Result<(), Error> {
         let mut track = Track::new(Assignment::new(Part::Wavetable));
+        track.turn_algorithm(View::Scope, None, 2);
         let initial = track;
         assert_eq!(track.wave_program().scan.end, 127);
         track.edit_panel(View::Scope, 0, [0, 1, 0, 0], false);
@@ -5788,6 +5842,7 @@ mod tests {
     fn wavetable_position_edits_follow_the_selected_program_and_leave_amp_independent()
     -> Result<(), Error> {
         let mut track = Track::new(Assignment::new(Part::Wavetable));
+        track.turn_algorithm(View::Scope, None, 2);
         let initial = track;
         // One click left from STEP wraps to ENV. Knob 3 now edits its attack.
         track.edit_panel(View::Scope, 0, [0, 0, 1, -1], false);
@@ -5811,7 +5866,7 @@ mod tests {
             ]
         );
         let before = track;
-        track.voice.turn_waveform(Part::Wavetable, 1);
+        track.turn_algorithm(View::Scope, None, 1);
         assert_eq!(track.wave_program(), WaveProgram::new(Scan::VOCAL));
         assert!(
             track
@@ -5820,7 +5875,7 @@ mod tests {
                     EnvelopeControls::WAVETABLE_POSITION.adsr()
                 )))
         );
-        track.voice.turn_waveform(Part::Wavetable, -1);
+        track.turn_algorithm(View::Scope, None, -1);
         assert_eq!(track.wave_program(), resonant);
         let before = track;
         track.edit_panel(View::Envelope, 0, [2, 0, 0, 0], true);
@@ -5833,7 +5888,8 @@ mod tests {
     }
 
     #[test]
-    fn each_strip_can_play_a_wavetable_chord_and_recall_its_two_programs() -> Result<(), Error> {
+    fn each_strip_can_play_a_wavetable_chord_and_recall_its_waveedit_programs() -> Result<(), Error>
+    {
         use crate::panel::PageButton;
         use wavegraph_wavetable::{Mode, Scan};
         with_instrument(44_100, |instrument| {
@@ -5849,6 +5905,7 @@ mod tests {
                 assert_eq!((nav.focus, nav.part()), (channel, Part::Wavetable));
                 let track = &mut tracks[i];
                 *track = Track::factory(channel, nav.rack.assignments[i]);
+                track.turn_algorithm(View::Scope, None, 2);
                 track.turn_knobs([5, -10, -2, 1]);
                 assert_eq!(
                     track.wave_program().scan,
@@ -5859,7 +5916,7 @@ mod tests {
                         mode: Mode::Smooth,
                     }
                 );
-                track.voice.turn_waveform(nav.part(), 1);
+                track.turn_algorithm(View::Scope, None, 1);
                 assert_eq!(track.wave_program().scan, Scan::VOCAL);
                 track.turn_knobs([0, 0, -127, 0]); // One traversal in 50 ms.
                 for key in [57, 60, 64] {
@@ -5887,7 +5944,7 @@ mod tests {
                     .windows(2)
                     .all(|pair| pair[0] > pair[1])
             );
-            tracks[0].voice.turn_waveform(Part::Wavetable, -1);
+            tracks[0].turn_algorithm(View::Scope, None, -1);
             keys.midi(Channel::One, MidiAction::Off(60), &mut tracks[0]);
             keys.snapshot(Channel::One, &mut tracks[0]);
             instrument.render(tracks, &mut buses)?;
@@ -5896,7 +5953,7 @@ mod tests {
                 instrument.events[0]
                     .contains(&at(WaveMessage::Scan(tracks[0].wave_program().scan)))
             );
-            assert_eq!(instrument.wave_frames[0], 20);
+            assert_eq!(instrument.wave_frames[0] >> 8, 20);
             assert!(
                 instrument.events[1..]
                     .iter()

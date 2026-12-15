@@ -14,8 +14,7 @@ outlet 0. Each instance keeps its voice state between blocks.
 | [`wavegraph-fm`](wavegraph-fm/) | Two sine operators per note, velocity-sensitive modulation, feedback and a separate brightness decay. |
 | [`wavegraph-guitar`](wavegraph-guitar/) | Plucked strings with four harmonic bands, a programmable bend, and live wheel control. |
 | [`wavegraph-supersaw`](wavegraph-supersaw/) | Seven detuned phase accumulators, a pitch-tracking high-pass and 2× oversampling. |
-| [`wavegraph-wavetable`](wavegraph-wavetable/) | Four independent scan clocks, stepped or interpolated frames, and two CC0 banks. |
-| [`wavegraph-organ`](wavegraph-organ/) | Polyphony with four preallocated voices and a note-stealing policy. |
+| [`wavegraph-wavetable`](wavegraph-wavetable/) | Four independent scan clocks, two synthesized organ programs, and two WaveEdit banks. |
 | [`wavegraph-303`](wavegraph-303/) | A TB-303 voice that handles accent, slide and live parameter changes. |
 | [`wavegraph-sampler`](wavegraph-sampler/) | One-shot PCM playback from borrowed sample data. |
 | [`wavegraph-808`](wavegraph-808/) | Six synthesized drum voices, with pulse-excited bodies, a metal oscillator bank shared by the hats and cowbell, and individual and mixed outputs. |

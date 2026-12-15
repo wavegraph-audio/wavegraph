@@ -45,6 +45,7 @@ const FRAME_BYTES: usize = 544 / 2 * 3;
 pub struct Bank<'a> {
     frames: &'a [[u8; FRAME_BYTES]],
     pub(super) last: u8,
+    organ_response: bool,
 }
 
 impl<'a> Bank<'a> {
@@ -66,7 +67,35 @@ impl<'a> Bank<'a> {
         Some(Self {
             frames,
             last: frames.len().saturating_sub(1) as u8,
+            organ_response: false,
         })
+    }
+
+    /// Use the organ touch response for these frames. Velocities through 32
+    /// keep their original gain. A full strike has the gain of velocity 64.
+    /// Packed PCM stores only the cycles, so reapply this when loading a copy.
+    #[must_use]
+    pub const fn with_organ_response(mut self) -> Self {
+        self.organ_response = true;
+        self
+    }
+
+    pub(super) fn gain(self, velocity: u8) -> f32 {
+        // Keep the bottom quarter of the keyboard's velocity range intact.
+        // For the organs, map the remaining 95 steps onto 32 units of gain.
+        // The line from (32, 32) to (127, 64) leaves 20*log10(127/64),
+        // about 6 dB, for hard chord attacks. Keep the fractional part so
+        // every harder strike still raises the level.
+        let v = f32::from(velocity);
+        let level = if self.organ_response && velocity > 32 {
+            32.0 + (v - 32.0) * ((64.0 - 32.0) / (127.0 - 32.0))
+        } else {
+            v
+        };
+
+        // Normalize velocity and Q15 samples, reserving a quarter of the
+        // output range per voice even when all four phases line up.
+        level / (127.0 * 4.0 * 32768.0)
     }
 
     // Position is a frame index with eight fractional bits. Interpolate phase
@@ -125,6 +154,29 @@ pub static BANKS: [Bank<'static>; 2] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_organ_banks_reduce_hard_strikes_and_every_step_still_counts() {
+        let linear = Bank::from_packed12(&[0; FRAME_BYTES]).expect("one frame");
+        let [house, analog, saw, vocal] = crate::FACTORY_BANKS;
+        for velocity in 0..=127 {
+            let original = linear.gain(velocity);
+            assert_eq!(saw.gain(velocity), original);
+            assert_eq!(vocal.gain(velocity), original);
+            for organ in [house, analog] {
+                let gain = organ.gain(velocity);
+                if velocity <= 32 {
+                    assert_eq!(gain, original);
+                } else {
+                    assert!(gain < original);
+                    assert!(gain > organ.gain(velocity - 1));
+                }
+                if velocity == 127 {
+                    assert_eq!(gain, linear.gain(64));
+                }
+            }
+        }
+    }
 
     #[test]
     fn packed_samples_interpolate_through_the_wrap_and_across_frames() {

@@ -5,7 +5,7 @@
     reason = "The edit bank is under 16 KiB and address fields are validated before indexing."
 )]
 use super::{
-    edit::{Address, Edits, HOUSE_M7_BANK, Step, drum_notes},
+    edit::{Address, BANKS, Edits, Step, drum_notes},
     pattern::{Clip, SLOTS},
     song::Song,
 };
@@ -32,7 +32,7 @@ const PACKED: &[u8] =
 #[used]
 static EDIT_SEED: [u8; EDIT_HEADER.len()] = EDIT_HEADER;
 
-const EDIT_BANKS: usize = Part::BANK_ORDER.len() + 1;
+const EDIT_BANKS: usize = BANKS.len();
 const BARS: usize = crate::panel::CHANNELS * EDIT_BANKS * SLOTS * 4;
 const _: () = assert!(EDIT_BANKS == pattern_bank::EDIT_BANK_COUNT);
 const _: () = assert!(TAIL < u16::MAX as usize);
@@ -64,19 +64,9 @@ pub(super) fn clip(index: usize) -> Clip {
     Clip::read(factory::IMAGE, index).expect("compiled factory clip")
 }
 
-/// Decode the instrument nibble in ascending order when writing or mounting a bank.
-fn bank_part(index: usize) -> Option<(Part, bool)> {
-    let house_m7 = usize::from(HOUSE_M7_BANK);
-    if index == house_m7 {
-        return Some((Part::Sampler, true));
-    }
-    let part = *Part::BANK_ORDER.get(index - usize::from(index > house_m7))?;
-    Some((part, false))
-}
-
 fn address(id: u16) -> Option<Address> {
     let channel = *Channel::ALL.get(usize::from(id >> 12))?;
-    let (part, house_m7) = bank_part(usize::from((id >> 8) & 15))?;
+    let &(part, house_m7) = BANKS.get(usize::from((id >> 8) & 15))?;
     let (slot, bar) = pattern_bank::slot_bar(id.to_le_bytes()[0])?;
     let slot = super::pattern::Slot::at(slot);
     Some(Address {
@@ -173,13 +163,13 @@ fn encode(edits: &Edits, song: &Song, buffer: &mut [u8]) -> Option<usize> {
     let mut used = pattern_bank::write_song(song, tail)?;
     for channel in Channel::ALL {
         // Stable numeric order for the serialized bar identities.
-        for (part, house_m7) in (0..EDIT_BANKS).filter_map(bank_part) {
+        for (part, house_m7) in BANKS {
             for (_, slot) in super::pattern::Slot::KEYS {
                 let bars = slot.factory_clip(part, channel, house_m7).bars;
-                // Both organ voicings play the same user edits. An imported
-                // bank can give the root phrase and the voiced clip different lengths.
-                let bars = if part == Part::Organ {
-                    bars.max(slot.factory_clip(part, channel, true).bars)
+                // Older organ patches shared edits between voiced and
+                // root clips. Preserve later bars even for a short root clip.
+                let bars = if part == Part::Wavetable && house_m7 {
+                    bars.max(slot.factory_clip(Part::Polysynth, channel, false).bars)
                 } else {
                     bars
                 };
@@ -854,8 +844,8 @@ mod tests {
             seq.bank_action(
                 BankAction::Duplicate,
                 &pool,
-                Part::Organ,
-                false,
+                Part::Wavetable,
+                true,
                 None,
                 &Song::INITIAL,
             );
@@ -873,11 +863,19 @@ mod tests {
     }
 
     #[test]
-    fn house_chords_polysynth_and_guitar_keep_distinct_bank_ids() {
-        // Slot 1 on channel 1. Existing records use bank 10 for the sampler's
-        // House m7 clips, even though Polysynth is now instrument 10.
+    fn saved_bar_ids_stay_independent_of_instrument_picker_order() {
+        // Slot 1 on channel 1. House Organ inherits the old organ ID.
         for (id, part, house_m7) in [
-            (0x0110, Part::Organ, false),
+            (0x0010, Part::Mono, false),
+            (0x0110, Part::Wavetable, true),
+            (0x0210, Part::Bass, false),
+            (0x0310, Part::Tr909, false),
+            (0x0410, Part::Tr808, false),
+            (0x0510, Part::Supersaw, false),
+            (0x0610, Part::Wavetable, false),
+            (0x0710, Part::Fm, false),
+            (0x0810, Part::Sampler, false),
+            (0x0910, Part::Hoover, false),
             (0x0a10, Part::Sampler, true),
             (0x0b10, Part::Polysynth, false),
             (0x0c10, Part::Guitar, false),
@@ -885,16 +883,6 @@ mod tests {
             let at = address(id).expect("valid bank ID");
             assert_eq!((at.part, at.house_m7), (part, house_m7));
             assert_eq!(at.bar_id(), id);
-            if part == Part::Organ {
-                assert_eq!(
-                    Address {
-                        house_m7: true,
-                        ..at
-                    }
-                    .bar_id(),
-                    id
-                );
-            }
         }
     }
 
@@ -946,7 +934,7 @@ mod tests {
         let at = Address {
             house_m7: false,
             channel: Channel::Four,
-            part: Part::Organ,
+            part: Part::Polysynth,
             slot: super::super::pattern::Slot::FIRST,
             bar: 0,
             step: 15,
@@ -991,13 +979,10 @@ mod tests {
         let mut bytes = vec![0; CAPACITY];
         let mut expected = Vec::new();
         let mut len = 0;
-        for (part, channel, house_m7) in Part::BANK_ORDER
+        for (part, channel, house_m7) in BANKS
             .into_iter()
-            .map(|part| (part, Channel::One, false))
-            .chain([
-                (Part::Bass, Channel::Two, false),
-                (Part::Sampler, Channel::One, true),
-            ])
+            .map(|(part, house)| (part, Channel::One, house))
+            .chain([(Part::Bass, Channel::Two, false)])
         {
             for (_, slot) in super::super::pattern::Slot::KEYS {
                 let at = Address {
@@ -1061,7 +1046,7 @@ mod tests {
         let at = Address {
             house_m7: false,
             channel: Channel::Three,
-            part: Part::Organ,
+            part: Part::Polysynth,
             slot: super::super::pattern::Slot::FIRST,
             bar: 0,
             step: 7,

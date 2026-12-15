@@ -6,7 +6,6 @@ use crate::{
     bass::Knob as BassKnob,
     fm::Parameter as FmParameter,
     instrument::Part,
-    organ::Knob as OrganKnob,
     panel::{Assignment, Channel},
     sampler::Parameter as SampleParameter,
     wavetable::Parameter as WaveParameter,
@@ -25,7 +24,6 @@ pub(super) enum Parameter {
     SynthCutoff,
     SynthEnvDepth,
     SynthShape,
-    Organ(OrganKnob),
     Kick808Tone,
     Kick808Decay,
     Snare808Tone,
@@ -59,12 +57,6 @@ impl ComponentStore<usize, Parameter> for Part {
         let bindings: &[Parameter] = match self {
             Self::Bass => &BASS,
             Self::Mono | Self::Polysynth => &[SynthCutoff, SynthEnvDepth, SynthShape],
-            Self::Organ => &[
-                Organ(OrganKnob::Tone),
-                Organ(OrganKnob::Percussion),
-                Organ(OrganKnob::Decay),
-                Organ(OrganKnob::Release),
-            ],
             Self::Tr808 => &[Kick808Tone, Kick808Decay, Snare808Tone, Snappy808],
             Self::Tr909 => &[Kick909Decay, Snare909Decay, Clap909Decay],
             Self::Supersaw => &[

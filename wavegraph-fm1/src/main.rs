@@ -44,7 +44,6 @@ mod midi_out;
 #[cfg(any(target_os = "none", test))]
 mod mixer;
 #[cfg(any(target_os = "none", test))]
-mod organ;
 #[cfg(any(target_os = "none", test))]
 mod overload;
 #[cfg(any(target_os = "none", test))]

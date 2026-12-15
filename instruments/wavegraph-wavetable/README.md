@@ -11,6 +11,51 @@ selects the frame, so notes played an octave apart traverse a bank in the same
 number of milliseconds. Stagger the notes in a chord to hear different vowels
 on each key.
 
+## Factory programs
+
+The FM-1 and the optional `catalog` instrument open on **House Organ**.
+One D4 key plays D2, F2, A2, and C3. Transpose the root down two octaves
+before the keyboard expands it to a minor seventh (0, 3, 7, 10 semitones).
+The chord uses all four voices. The newest key takes priority.
+
+| Program | Single-cycle frames | Initial scan |
+| --- | --- | --- |
+| House Organ | Triangle at the root, sines at 3x and 6x | OneShot, 40 to 0 in 70 ms |
+| Analog Organ | Triangle/saw blend at the root, triangle at 4x, square at 8x | OneShot, 40 to 0 in 70 ms |
+| Resonant Saw | 64 WaveEdit frames | Stepped |
+| Vocal Formants | 64 WaveEdit frames | PingPong |
+
+The two organ programs use the former FM-1 organ's oscillator mixes.
+All layers repeat at integer multiples of the root, so their sum fits
+in one cycle. The build script stores this cycle twice, once dry and
+once with a 16x square pulse. Scanning back to the dry frame fades out
+the pulse while the body sustains. START controls the initial percussion
+and TIME sets its decay. The old tone setting is baked into the cycles.
+At high pitches the band-limited tables omit upper harmonics, including
+the pulse when it no longer fits.
+
+Both organs keep the usual gain through velocity 32. Above that point,
+the gain rises more slowly, reaching the equivalent of velocity 64 at
+127. This leaves about 6 dB more headroom for a hard stab. The player
+applies the curve once per strike, before mixing the four voices. A bank
+change uses the original strike velocity for any notes still sounding.
+The WaveEdit banks retain their linear velocity response.
+
+`PRESETS` supplies the keyboard, envelope, and scan settings in
+`FACTORY_BANKS` order. The low-level player still accepts custom banks,
+and `BANKS` keeps the two original WaveEdit indices for existing callers.
+Hosts using the optional instrument definition register the kind
+`wavetable`. Replace old `organ` nodes with `wavetable` and set the new
+scan controls explicitly. The previous organ controls and saved sounds
+have a different format.
+
+## Scan controls
+
+MIDI CCs 16, 74, 75, and 80 set START, END, TIME, and MODE, respectively.
+For TIME, values 0 through 5 cover 50 to 100 ms in 10 ms increments.
+Send CC 75 with value 2 to return to the organ's 70 ms decay. The remaining
+values extend the sweep to 8 seconds.
+
 | Scan mode | Behavior while a note sounds |
 | --- | --- |
 | Stepped | START selects the nearest frame. |
@@ -53,8 +98,8 @@ requires neither a heap nor an operating system.
 
 The Waldorf WAVE's stepped/smooth control inspired the position modes. The
 FIZMO manual describes a Transwave as ordered frames whose selection can be
-modulated. The timed modes are our own take on that idea. The two supplied
-banks come from WaveEdit Online. [WAVE parameter reference][wave] ·
+modulated. The timed modes are our own take on that idea. Resonant Saw and
+Vocal Formants come from WaveEdit Online. [WAVE parameter reference][wave] ·
 [FIZMO User’s Guide, printed pp. 26–27][fizmo] · [Bank sources and importer](https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-wavetable/banks/README.md).
 
 [wave]: https://unofficial.waldorf-wave.de/os/OS_1-900_WAVE_Sysex_manual.pdf
@@ -69,7 +114,7 @@ The Rust code is licensed under either of
 
 at your option.
 
-The bundled wavetable banks are available under [CC0 1.0][cc0].
+The two WaveEdit banks are available under [CC0 1.0][cc0].
 
 ### Contribution
 

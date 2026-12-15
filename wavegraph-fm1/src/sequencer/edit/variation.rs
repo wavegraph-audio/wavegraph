@@ -32,7 +32,7 @@ impl Sequencer {
     }
 
     // Every slot has a factory clip. Start at 16, leaving the live and queued
-    // choices, both organ voicings, user edits, and scene references intact.
+    // choices, user edits, and scene references intact.
     fn destination(&self, edits: &Edits, source: Address) -> Option<Address> {
         let song = &self.jam.song;
         let channel = source.channel;
@@ -46,7 +46,6 @@ impl Sequencer {
             if slot == source.slot
                 || slot == self.slot(channel, part)
                 || slot.factory_clip(part, channel, at.house_m7).bars != 1
-                || (part == Part::Organ && slot.factory_clip(part, channel, !at.house_m7).bars != 1)
                 || edits.has_bar(at)
                 || song
                     .scenes
