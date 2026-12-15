@@ -70,22 +70,24 @@ fn a_pending_303_recall_updates_the_sends_under_the_guitar_audition() {
 
 #[test]
 fn bass_and_guitar_slide_both_ways_while_the_first_key_stays_down() -> Result<(), Error> {
-    for part in [Part::Bass, Part::Guitar] {
+    // The same C4 and G4 keys play three different registers. USB notes
+    // below must stay at their original pitch in all three cases.
+    for (part, program, low, high) in [
+        (Part::Bass, 0, 48, 55),
+        (Part::Guitar, 0, 60, 67),
+        (Part::Guitar, 2, 36, 43),
+    ] {
         with_instrument(44_100, |rack| {
             let mut keys = Keyboard::<3>::new();
             select_instrument(&mut keys.nav, part);
             keys.tracks[0] = Track::new(keys.nav.rack.assignments[0]);
+            keys.tracks[0].turn_algorithm(View::Scope, None, program);
             let mut buses = [[I24::default(); 128]; BUS_COUNT];
             rack.render(keys.tracks, &mut buses)?;
             let mut check = |keys: &Keyboard<3>, expected: &[Event<Message>]| {
                 rack.render(keys.tracks, &mut buses)?;
                 assert_eq!(rack.events[0].as_slice(), expected, "{part:?}");
                 Ok::<_, Error>(())
-            };
-            let (low, high) = if part == Part::Bass {
-                (48, 55)
-            } else {
-                (60, 67)
             };
             let slide = |pitch, velocity| match part {
                 Part::Bass => at(BassMessage::NoteOn {
@@ -271,6 +273,53 @@ fn guitar_mode_changes_repick_held_keys_and_keep_the_wheel() -> Result<(), Error
 }
 
 #[test]
+fn bass_guitar_poly_lets_earlier_picks_ring_until_their_own_release() -> Result<(), Error> {
+    with_instrument(44_100, |rack| {
+        let mut keys = Keyboard::<4>::new();
+        select_instrument(&mut keys.nav, Part::Guitar);
+        keys.tracks[0] = Track::new(keys.nav.rack.assignments[0]);
+        keys.tracks[0].turn_algorithm(View::Scope, None, 2);
+        assert_eq!(keys.tracks[0].guitar().0, GuitarParams::BASS);
+        assert_eq!(keys.tracks[0].guitar_mode(), GuitarMode::Slide);
+        keys.tracks[0].edit_voice_mode(1, 0, false, 0);
+        assert_eq!(keys.tracks[0].guitar_mode(), GuitarMode::Poly);
+
+        // Add A1, E2, A2, and C#3 a pick at a time. The reference receives
+        // only the new edge, so a retrigger of any held note changes the mix.
+        let mut reference = wavegraph_guitar::CompactGuitar::new(44_100).expect("audio clock");
+        reference.apply(GuitarMessage::Program(GuitarParams::BASS));
+        reference.set_output_gain(0.5);
+        let mut buses = [[I24::default(); 128]; BUS_COUNT];
+        let source = Channel::One.source_bus();
+        let mut dry = [I24::default(); 128];
+        let mut play = |keys: &Keyboard<4>, message| {
+            reference.apply(message);
+            for _ in 0..48 {
+                rack.render(keys.tracks, &mut buses)?;
+                reference.render(&mut dry);
+                assert_eq!(buses[source], dry);
+            }
+            assert_eq!(dry == [I24::default(); 128], keys.piano.held.is_empty());
+            Ok::<_, Error>(())
+        };
+        for (key, pitch) in [(57, 33), (64, 40), (69, 45), (73, 49)] {
+            keys.press(note(key, 90));
+            play(&keys, GuitarMessage::note_on(note(pitch, 90), false))?;
+        }
+
+        // Returning to Nylon restores the panel register. Each release
+        // must still damp its original pitch. Leave the low A ringing last.
+        keys.tracks[0].turn_algorithm(View::Scope, None, -1);
+        assert_eq!(keys.tracks[0].guitar().0, GuitarParams::NYLON);
+        for (key, pitch) in [(64, 40), (73, 49), (69, 45), (57, 33)] {
+            keys.release(key);
+            play(&keys, GuitarMessage::NoteOff(pitch))?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn guitar_picker_program_and_bend_edits_reach_the_next_pick() -> Result<(), Error> {
     let mut nav = Navigation::SYNTH_RACK;
     select_instrument(&mut nav, Part::Guitar);
@@ -284,6 +333,9 @@ fn guitar_picker_program_and_bend_edits_reach_the_next_pick() -> Result<(), Erro
 
     scan(&mut track, &mut nav, 1, [0; 4]);
     assert_eq!(track.guitar().0, GuitarParams::NYLON);
+    scan(&mut track, &mut nav, 1, [0; 4]);
+    assert_eq!(track.guitar().0, GuitarParams::BASS);
+    assert_eq!(track.guitar_mode(), GuitarMode::Slide);
 
     // Recall and edit in one scan. A dedicated encoder edits the newly
     // selected program and leaves ALGORITHM on the program selector.
@@ -328,7 +380,7 @@ fn guitar_picker_program_and_bend_edits_reach_the_next_pick() -> Result<(), Erro
         Some(&at(Part::Guitar.note_on(note(69, 103), false)))
     );
     nav.press(PageButton::Home);
-    scan(&mut track, &mut nav, 1, [0; 4]);
+    scan(&mut track, &mut nav, 2, [0; 4]);
     assert_eq!(track.guitar().0, GuitarParams::NINE_PM);
     Ok(())
 }

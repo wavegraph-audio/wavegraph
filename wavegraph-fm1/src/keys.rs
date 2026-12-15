@@ -165,6 +165,7 @@ pub enum KeyMap {
     Default,
     Slices,
     FmUnshifted,
+    BassGuitar,
 }
 
 impl KeyMap {
@@ -173,6 +174,8 @@ impl KeyMap {
             Self::Slices
         } else if track.assignment.part == Part::Fm && !track.fm.is_marimba() {
             Self::FmUnshifted
+        } else if track.guitar().0.tone == wavegraph_guitar::Tone::Bass {
+            Self::BassGuitar
         } else {
             Self::Default
         }
@@ -224,11 +227,13 @@ impl<const KEYS: usize> Piano<KEYS> {
                 ..key
             })
         } else {
-            // Place Marimba in the upper register at the key edge so REC
-            // captures the sounding note and playback needs no extra shift.
+            // Place Marimba and fretless bass in their playing registers
+            // at the key edge. REC captures the sounding note, so playback
+            // and incoming MIDI need no extra octave shift.
             let octave = match part {
                 Part::Bass => self.octave.saturating_sub(1),
                 Part::Fm if map != KeyMap::FmUnshifted => self.octave.saturating_add(2),
+                Part::Guitar if map == KeyMap::BassGuitar => self.octave.saturating_sub(2),
                 _ => self.octave,
             };
             Some(transpose(key, octave.saturating_mul(12)))

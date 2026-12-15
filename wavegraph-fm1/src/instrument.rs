@@ -37,7 +37,9 @@ use wavegraph_fx::{
     BeatClock, ChannelMixer, FlangerControls, MasterBus, MasterControls, Message as FxMessage,
     MixerMessage, Slicer, SlicerControls, StepPattern,
 };
-use wavegraph_guitar::{Message as GuitarMessage, Params as GuitarParams, parameter as guitar};
+use wavegraph_guitar::{
+    Message as GuitarMessage, Params as GuitarParams, Tone as GuitarTone, parameter as guitar,
+};
 use wavegraph_hoover::{Hoover, Message as HooverMessage, Patch as HooverPatch};
 use wavegraph_monosynth::{
     FilterEnvelopeSource, Message as MonoMessage, Monosynth, Tuning, Waveform,
@@ -841,8 +843,8 @@ impl Track {
                 );
                 *params = wavegraph_guitar::PRESETS[usize::from(self.voice.waveform)].params;
                 *mode = match params.tone {
-                    wavegraph_guitar::Tone::Glass => GuitarMode::Slide,
-                    wavegraph_guitar::Tone::Nylon => GuitarMode::Poly,
+                    GuitarTone::Glass | GuitarTone::Bass => GuitarMode::Slide,
+                    GuitarTone::Nylon => GuitarMode::Poly,
                 };
             } else if view == View::Envelope {
                 params.turn(guitar::DEPTH, detents);
@@ -3208,7 +3210,7 @@ mod tests {
             }
 
             // Velocity 127 should give twice the amplitude of 32 on both
-            // the resident House bank and the Analog bank in upper flash.
+            // the House and Analog banks in upper flash.
             // Converting the two signals to Q23 can differ by one count.
             instrument.render(tracks, &mut buses)?;
             for [soft, hard] in [

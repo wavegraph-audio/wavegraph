@@ -2,12 +2,15 @@
 
 ## Unreleased
 
+- Add HOOKY for fretless slides and independently ringing strings. Native
+  tone values 0 and 1 still select Glass and Nylon, and 2 selects Bass.
+  CC74 now selects Glass at 0-42, Nylon at 43-84, and Bass at 85-127.
 - Add `CompactGuitar` for four independent picks in under 4 KiB and
   `set_output_gain` for headroom before integer PCM conversion.
 - Precompute the short plucks and interpolate steady-note controls to
   reduce the cost of playing and sustaining chords. In `compact` builds
   store the short cycles as signed 16-bit samples and reconstruct only
-  the long cycles from 936 bytes of oscillator starting values.
+  the long cycles from 1,092 bytes of oscillator starting values.
 - Add legato slides that take over from the automatic bend at the current
   pitch and retain the original pick and string history.
 - Allow smaller voice banks through `GuitarVoices<N>`, add an optional

@@ -28,6 +28,8 @@ pub enum Tone {
     Glass,
     /// A shorter, rounder pluck with a pronounced upper-register attack.
     Nylon,
+    /// Fingered fretless bass with a sustained root and swelling overtones.
+    Bass,
 }
 
 /// A single automatic wheel gesture, timed relative to each pick.
@@ -75,6 +77,11 @@ impl Params {
         tone: Tone::Nylon,
         ..Self::NINE_PM
     };
+    /// HOOKY fretless bass at concert pitch. Use overlapping keys for slides.
+    pub const BASS: Self = Self {
+        tone: Tone::Bass,
+        ..Self::NINE_PM
+    };
 }
 
 impl Default for Params {
@@ -112,6 +119,11 @@ pub const PRESETS: &[FactoryPreset] = &[
         name: "Nylon",
         description: "Softer, faster-decaying pluck with manual wheel control.",
         params: Params::NYLON,
+    },
+    FactoryPreset {
+        name: "HOOKY",
+        description: "Fretless bass with a round attack and singing sustain.",
+        params: Params::BASS,
     },
 ];
 

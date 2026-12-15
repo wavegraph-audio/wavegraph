@@ -13,7 +13,7 @@ pub const RISE: u16 = DESCRIPTORS[2].id;
 pub const HOLD: u16 = DESCRIPTORS[3].id;
 /// Travel back to the unbent pitch, in ms.
 pub const RETURN: u16 = DESCRIPTORS[4].id;
-/// Glass or nylon string recipe.
+/// Glass, nylon, or fretless bass string recipe.
 pub const TONE: u16 = DESCRIPTORS[5].id;
 
 /// Milliseconds per encoder click on the four bend timing controls.
@@ -46,7 +46,14 @@ pub(crate) fn ramp(v: f32) -> f32 {
 }
 
 pub(crate) fn tone(v: f32) -> f32 {
-    if v < 63.5 { 0. } else { 1. }
+    // Divide the 128 MIDI positions into three zones of 43, 42, and 43.
+    if v < 42.5 {
+        0.
+    } else if v < 84.5 {
+        1.
+    } else {
+        2.
+    }
 }
 
 /// Native controls in dial order. A ramp always takes at least 1 ms.
@@ -85,8 +92,8 @@ pub const DESCRIPTORS: &[Descriptor] = &[
         ..Descriptor::controller::<20>("return", "RETURN")
     },
     Descriptor {
-        max: 1.,
-        choices: &["glass", "nylon"],
+        max: 2.,
+        choices: &["glass", "nylon", "bass"],
         from_midi: |v| tone(f32::from(v)),
         ..Descriptor::controller::<74>("tone", "TONE")
     },
@@ -123,11 +130,11 @@ impl Params {
             HOLD => self.bend.hold_ms = value as u16,
             RETURN => self.bend.return_ms = value as u16,
             TONE => {
-                self.tone = if value == 0. {
-                    Tone::Glass
-                } else {
-                    Tone::Nylon
-                }
+                self.tone = match value as u8 {
+                    0 => Tone::Glass,
+                    1 => Tone::Nylon,
+                    _ => Tone::Bass,
+                };
             }
             _ => return false,
         }
@@ -164,13 +171,11 @@ impl Params {
             RISE => f32::from(self.bend.rise_ms),
             HOLD => f32::from(self.bend.hold_ms),
             RETURN => f32::from(self.bend.return_ms),
-            TONE => {
-                if self.tone == Tone::Glass {
-                    0.
-                } else {
-                    1.
-                }
-            }
+            TONE => match self.tone {
+                Tone::Glass => 0.,
+                Tone::Nylon => 1.,
+                Tone::Bass => 2.,
+            },
             _ => return None,
         })
     }

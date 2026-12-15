@@ -74,7 +74,7 @@ fn span(guitar: &mut Guitar, frames: usize) -> Vec<f32> {
 #[test]
 fn compact_strings_keep_the_fundamental_and_decay_of_the_full_bank() {
     assert!(size_of::<CompactGuitar>() < 4096);
-    for params in [Params::NINE_PM, Params::NYLON] {
+    for params in [Params::NINE_PM, Params::NYLON, Params::BASS] {
         let mut full = Guitar::new(44_100).expect("audio clock");
         let mut small = CompactGuitar::new(44_100).expect("audio clock");
         for event in [Message::Program(params), on(69)] {
@@ -102,11 +102,12 @@ fn compact_strings_keep_the_fundamental_and_decay_of_the_full_bank() {
 
 #[test]
 fn compact_chords_keep_headroom_before_integer_conversion() {
-    for params in [Params::NINE_PM, Params::NYLON] {
+    for params in [Params::NINE_PM, Params::NYLON, Params::BASS] {
         let mut guitar = CompactGuitar::new(44_100).expect("audio clock");
         guitar.set_output_gain(0.5);
         guitar.apply(Message::Program(params));
         for chord in [
+            [28, 35, 40, 47],
             [53, 57, 60, 64],
             [60, 64, 67, 71],
             [69, 72, 76, 79],
@@ -130,6 +131,45 @@ fn compact_chords_keep_headroom_before_integer_conversion() {
             assert!(output[2048..].iter().all(|&x| x == 0.));
         }
     }
+}
+
+#[test]
+fn bass_rearticulates_one_string_while_the_other_rings() {
+    let bass = || {
+        let mut bank = CompactGuitar::new(44_100).expect("audio clock");
+        bank.apply(Message::Program(Params::BASS));
+        bank
+    };
+    let mut pair = bass();
+    let mut lower = bass();
+    let mut upper = bass();
+    // Pick F3, add C4 after 420 ms, then alternate fingers without
+    // damping the other string. Compare each interval with two soloists.
+    for (note, frames) in [(53, 18_522), (60, 9261), (53, 9702), (60, 22_050)] {
+        pair.apply(on(note));
+        if note == 53 {
+            lower.apply(on(note));
+        } else {
+            upper.apply(on(note));
+        }
+        let mut expected = vec![0_f32; frames];
+        let mut high = vec![0_f32; frames];
+        let mut actual = vec![0_f32; frames];
+        lower.render(&mut expected);
+        upper.render(&mut high);
+        for (sum, sample) in expected.iter_mut().zip(high) {
+            *sum += sample;
+        }
+        pair.render(&mut actual);
+        assert_eq!(actual, expected);
+    }
+    pair.apply(Message::NoteOff(60));
+    let mut tail = [0_f32; 4410];
+    let mut solo = [0_f32; 4410];
+    pair.render(&mut tail);
+    lower.render(&mut solo);
+    assert_eq!(&tail[2048..], &solo[2048..]);
+    assert!(tail[2048..].iter().any(|x| x.abs() > 0.1));
 }
 
 #[test]
@@ -327,9 +367,11 @@ fn wheel_changes_the_clock_without_restarting_the_pick() {
 fn program_is_latched_at_the_pick_and_recall_restores_the_default() {
     let mut a = Guitar::new(44_100).expect("CD rate");
     let mut b = Guitar::new(44_100).expect("CD rate");
-    assert_eq!(a.presets().len(), 2);
+    assert_eq!(a.presets().len(), 3);
     assert_eq!(a.presets()[0].name(), "9PM");
     assert_eq!(a.presets()[1].name(), "Nylon");
+    assert_eq!(a.presets()[2].name(), "HOOKY");
+    assert_eq!(a.presets()[2].params, Params::BASS);
     assert!(a.presets().iter().all(|p| p.params.bend.depth == 0));
     assert_eq!(a.params(), a.presets()[0].params);
     a.apply(on(69));

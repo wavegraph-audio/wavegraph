@@ -62,7 +62,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                     return (
                         "GUITAR",
                         &[
-                            "ALGO      9PM / Nylon",
+                            "ALGO      9PM / Nylon / HOOKY",
                             "EDIT      Slide / Poly",
                             "SELECT    Transpose",
                             "K1        Bend depth in semitones",
