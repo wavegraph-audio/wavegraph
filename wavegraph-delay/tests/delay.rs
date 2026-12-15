@@ -1,5 +1,25 @@
 //! Check the public sample clock, filter recurrences, and physical models.
-use wavegraph_delay::{AllpassFilter, CombFilter, DelayLine, KarplusStrong, Waveguide};
+use wavegraph_delay::{
+    AllpassFilter, CombFilter, DelayLine, FixedKarplusStrong, KarplusStrong, Waveguide,
+};
+
+#[test]
+fn inline_and_borrowed_strings_match_through_wrap_and_retrigger() {
+    assert!(FixedKarplusStrong::pluck(&[0.], 0.99).is_none());
+    assert!(FixedKarplusStrong::pluck(&[0.; 4], f32::NAN).is_none());
+    assert!(FixedKarplusStrong::pluck(&[0.; 4], 1.1).is_none());
+    let mut storage = [0.; 4];
+    let mut borrowed = KarplusStrong::new(&mut storage, 4.5, 0.98).expect("borrowed string");
+    for pick in [[1., -0.5, 0., 0.25], [-0.2, 0., 0.1, 0.3]] {
+        let mut copy = pick.into_iter();
+        let mut owned = FixedKarplusStrong::pluck(&pick, 0.98).expect("fixed string");
+        borrowed.pluck(|| copy.next().expect("four samples"));
+        for i in 0..101 {
+            let drive = if i == 23 { 0.125 } else { 0. };
+            assert_eq!(owned.tick(drive), borrowed.tick(drive));
+        }
+    }
+}
 
 #[test]
 fn read_all_ages_then_write_once_per_frame() {

@@ -1,0 +1,91 @@
+# wavegraph-guitar
+
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
+A four-voice, `no_std` plucked guitar for WaveGraph. Hold A4 in **001 9PM**
+and the string bends up a whole tone, hangs there, then falls back. Tap the
+same key and you hear the pick before the bend can start. The sound is an
+original synthesis inspired by late-1990s dance leads. It uses no recordings.
+
+## Listen
+
+From the workspace root, print four bars at 126 BPM.
+
+```sh
+cargo run --release -p wavegraph-guitar --example nine_pm -- target/guitar
+```
+
+Compare `WaveGraph-Guitar-Dry.wav` with `WaveGraph-Guitar-Straight.wav` for
+the bend alone. `WaveGraph-Guitar-9PM.wav` adds the stereo room and echoes.
+`WaveGraph-Guitar-Nylon.wav` plays the same gestures through the nylon tone.
+The example varies the bend timing on individual picks. All four prints
+use the same streaming processor in 128-frame blocks at 48 kHz.
+
+## Follow a note
+
+1. [`Guitar::apply`] assigns a key with [`wavegraph_polysynth::VoiceBank`].
+   A new strike on the same key replaces its vibration. Other notes overlap.
+2. [`Tone`] selects one of six harmonic recipes. The build script sums
+   thirteen cosines into four initial waveforms. Each seeds a
+   [`wavegraph_delay::FixedKarplusStrong`] loop exactly once.
+3. [`Bend`] and [`Message::PitchBend`] change how fast the four strings
+   advance. Their phases and decaying overtones survive the gesture.
+4. [`Guitar`] brings the body in behind the pick. [`Guitar::render`] mixes
+   the dry voices to mono. Note-off damps a string over 42 ms. Leave
+   headroom for chords and send the result to shared effects.
+
+```rust
+use wavegraph_guitar::{Guitar, Message, Params};
+
+let mut guitar = Guitar::new(48_000).expect("supported rate");
+guitar.apply(Message::Program(Params::STRAIGHT));
+guitar.apply(Message::NoteOn { note: 69, velocity: 100 });
+let mut block = [0_f32; 128];
+guitar.render(&mut block);
+guitar.apply(Message::Control(1, 64));
+guitar.render(&mut block);
+assert!(block.iter().any(|x| x.abs() > 0.001));
+```
+
+## Play and edit
+
+[`PRESETS`] starts with 9PM. Straight and Nylon leave the bend to the
+player. CC1 runs from center to +2 semitones. The typed pitch wheel spans
+-2 to +2. Both write the same live offset, added to the automatic bend on
+every ringing note. WaveGraph's shared MIDI input currently routes CC1.
+A caller with signed 14-bit wheel data can send [`Message::PitchBend`]
+directly. CC123 releases the keys, and CC120 silences them immediately.
+
+[`DESCRIPTORS`] gives the native controls. Edits take effect on the next pick.
+
+| Control | CC | Range | 9PM |
+| --- | --- | --- | --- |
+| Depth | 16 | -12 to +12 semitones | +2 |
+| Delay | 17 | 0 to 1000 ms | 262 |
+| Rise | 18 | 1 to 1000 ms | 110 |
+| Hold | 19 | 0 to 1000 ms | 131 |
+| Return | 20 | 1 to 1000 ms | 100 |
+| Tone | 74 | Glass or Nylon | Glass |
+
+Enable `catalog` and add `&wavegraph_guitar::INSTRUMENT` to a host's
+instrument list to use the WGL kind `guitar`. Bind MIDI to `guitar.1` and
+connect `guitar.1.out` to a strip. The optional rack adapter allocates
+during setup. The core voice owns its history and renders without a heap.
+
+## License
+
+Licensed under either [Apache-2.0][apache] or [MIT][mit].
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-guitar?logo=rust
+[crate]: https://crates.io/crates/wavegraph-guitar
+[docs-badge]: https://docs.rs/wavegraph-guitar/badge.svg
+[docs]: https://docs.rs/wavegraph-guitar/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-guitar.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-guitar.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-guitar/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-guitar/LICENSE-MIT

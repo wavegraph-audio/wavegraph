@@ -71,20 +71,21 @@ impl<'a> KarplusStrong<'a> {
     /// Feed zero to let a pluck ring out.
     #[inline]
     pub fn tick(&mut self, input: f32) -> f32 {
-        // For delay N, average y[n-N] and y[n-N-1]. Adjacent samples of a
-        // slow wave nearly agree, but alternating signs cancel at Nyquist.
-        let sample = self.line.read(self.line.capacity());
-        let average = (sample + self.previous) * 0.5;
-        self.previous = sample;
-
-        // Weighting the preceding average by r adds roughly r frames of
-        // delay for slow waves. Unlike changing the averaging weights, this
-        // keeps the Nyquist zero at every pitch. It adds some treble loss,
-        // and tuning is approximate as the period approaches a few samples.
-        let tuned = average + self.fraction * (self.last_average - average);
-        self.last_average = average;
-        self.line.write(input + self.gain * tuned);
-        sample
+        tick(
+            &mut self.line,
+            &mut self.previous,
+            self.gain,
+            input,
+            |average| {
+                // Weighting the preceding average by r adds roughly r frames of
+                // delay for slow waves. Unlike changing the averaging weights, this
+                // keeps the Nyquist zero at every pitch. It adds some treble loss,
+                // and tuning is approximate as the period approaches a few samples.
+                let tuned = average + self.fraction * (self.last_average - average);
+                self.last_average = average;
+                tuned
+            },
+        )
     }
 
     /// Silence the string, including the two filter memories.
@@ -93,4 +94,71 @@ impl<'a> KarplusStrong<'a> {
         self.previous = 0.0;
         self.last_average = 0.0;
     }
+}
+
+/// A movable Karplus-Strong string with its own `N` slots. The two-point
+/// average adds half a tick, so the period is always `N + 0.5`. Vary the
+/// tick rate to bend a sounding string without moving its delay tap.
+#[derive(Debug)]
+pub struct FixedKarplusStrong<const N: usize> {
+    samples: [f32; N],
+    next: usize,
+    gain: f32,
+    previous: f32,
+}
+
+impl<const N: usize> FixedKarplusStrong<N> {
+    /// Copy a cycle into a new string, oldest sample first. Replacing
+    /// a voice with this value also resets its cursor and filter history.
+    /// Return `None` for fewer than two samples or a gain outside 0..=1.
+    #[must_use]
+    pub fn pluck(cycle: &[f32; N], gain: f32) -> Option<Self> {
+        if N < 2 || !(0.0..=1.0).contains(&gain) {
+            return None;
+        }
+
+        // The left neighbor of the first sample is the last sample
+        // in this cycle. The half-tick period needs no further tuning.
+        Some(Self {
+            samples: *cycle,
+            next: 0,
+            gain,
+            previous: *cycle.last()?,
+        })
+    }
+
+    /// Return one string sample and inject `input` into the feedback loop.
+    /// Feed zero to let the string ring.
+    #[inline]
+    pub fn tick(&mut self, input: f32) -> f32 {
+        // Borrow the ring only for this tick, keeping the cursor inline
+        // between calls so moving the string cannot invalidate a reference.
+        let mut line = DelayLine {
+            samples: &mut self.samples,
+            next: self.next,
+        };
+        let sample = tick(&mut line, &mut self.previous, self.gain, input, |x| x);
+        self.next = line.next;
+        sample
+    }
+}
+
+#[inline]
+fn tick(
+    line: &mut DelayLine<'_>,
+    previous: &mut f32,
+    gain: f32,
+    input: f32,
+    tune: impl FnOnce(f32) -> f32,
+) -> f32 {
+    // For delay N, average y[n-N] and y[n-N-1]. Adjacent samples of a
+    // slow wave nearly agree, but alternating signs cancel at Nyquist.
+    let sample = line.read(line.capacity());
+    let average = (sample + *previous) * 0.5;
+    *previous = sample;
+
+    // Apply any extra fractional delay, lose energy on the return trip,
+    // and inject the next drive sample before advancing the ring.
+    line.write(input + gain * tune(average));
+    sample
 }

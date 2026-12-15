@@ -13,6 +13,7 @@ on:
       - 'wavegraph-fx/**'
       - 'wavegraph-instrument/**'
       - 'wavegraph-ui/**'
+      - 'instruments/wavegraph-guitar/**'
       - 'instruments/wavegraph-organ/**'
       - 'wavegraph-lfo/**'
       - 'wavegraph-media/**'

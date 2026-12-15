@@ -7587,6 +7587,7 @@ dependencies = [
  "wavegraph-core",
  "wavegraph-dsp",
  "wavegraph-fx",
+ "wavegraph-guitar",
  "wavegraph-instrument",
  "wavegraph-lfo",
  "wavegraph-media",
@@ -7819,6 +7820,19 @@ dependencies = [
  "wavegraph-delay",
  "wavegraph-lfo",
  "wavegraph-sample",
+]
+
+[[package]]
+name = "wavegraph-guitar"
+version = "0.2.0"
+dependencies = [
+ "libm",
+ "wavegraph-core",
+ "wavegraph-delay",
+ "wavegraph-instrument",
+ "wavegraph-polysynth",
+ "wavegraph-sample",
+ "wavegraph-ui",
 ]
 
 [[package]]

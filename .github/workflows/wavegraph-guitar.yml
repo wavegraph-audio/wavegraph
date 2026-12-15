@@ -1,0 +1,52 @@
+name: wavegraph-guitar
+
+on:
+  pull_request:
+    paths: &wavegraph-guitar-paths
+      - 'instruments/wavegraph-guitar/**'
+      - 'instruments/wavegraph-monosynth/**'
+      - 'instruments/wavegraph-polysynth/**'
+      - 'wavegraph-core/**'
+      - 'wavegraph-delay/**'
+      - 'wavegraph-envelopes/**'
+      - 'wavegraph-instrument/**'
+      - 'wavegraph-sample/**'
+      - 'wavegraph-ui/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/wavegraph-guitar.yml'
+  push:
+    branches: [main]
+    paths: *wavegraph-guitar-paths
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target thumbv7em-none-eabihf --no-self-update
+      - name: Host tests
+        run: cargo +stable test -p wavegraph-guitar --all-features --locked
+      - name: Audition tests
+        run: cargo +stable test -p wavegraph-guitar --example nine_pm --locked
+      - name: no_std build
+        run: cargo +stable build -p wavegraph-guitar --lib --release --no-default-features --target thumbv7em-none-eabihf --locked
+      - name: Minimum Rust version
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --no-self-update
+          cargo +1.88.0 test -p wavegraph-guitar --all-features --locked

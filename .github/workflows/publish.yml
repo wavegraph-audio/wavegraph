@@ -18,6 +18,7 @@ on:
       - 'wavegraph-fm/v*'
       - 'wavegraph-fm1-core/v*'
       - 'wavegraph-fx/v*'
+      - 'wavegraph-guitar/v*'
       - 'wavegraph-instrument/v*'
       - 'wavegraph-hoover/v*'
       - 'wavegraph-lfo/v*'
