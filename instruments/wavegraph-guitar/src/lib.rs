@@ -307,9 +307,9 @@ impl<const N: usize, const R: usize, const B: usize, const H: usize> GuitarVoice
                 // MIDI has one more negative step than positive. Scale each
                 // side independently so center and both stops are exact.
                 let v = f32::from(value.clamp(-8192, 8191));
-                self.wheel = 2. * v / if v < 0. { 8192. } else { 8191. };
+                self.set_wheel(2. * v / if v < 0. { 8192. } else { 8191. });
             }
-            Message::Control(1, value) => self.wheel = 2. * f32::from(value.min(127)) / 127.,
+            Message::Control(1, value) => self.set_wheel(2. * f32::from(value.min(127)) / 127.),
             Message::Control(120, _) | Message::Reset => {
                 self.wheel = 0.;
                 for voice in &mut self.voices {
@@ -332,6 +332,13 @@ impl<const N: usize, const R: usize, const B: usize, const H: usize> GuitarVoice
                     ..params
                 }
             }
+        }
+    }
+
+    fn set_wheel(&mut self, semitones: f32) {
+        self.wheel = semitones;
+        for voice in &mut self.voices {
+            voice.refresh();
         }
     }
 

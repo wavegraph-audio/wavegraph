@@ -4,8 +4,10 @@
 
 - Add `CompactGuitar` for four independent picks in under 4 KiB and
   `set_output_gain` for headroom before integer PCM conversion.
-- Store 936 bytes of oscillator starting values for the six plucks in
-  `compact` builds. Reconstruct each cycle once per pick.
+- Precompute the short plucks and interpolate steady-note controls to
+  reduce the cost of playing and sustaining chords. In `compact` builds
+  store the short cycles as signed 16-bit samples and reconstruct only
+  the long cycles from 936 bytes of oscillator starting values.
 - Add legato slides that take over from the automatic bend at the current
   pitch and retain the original pick and string history.
 - Allow smaller voice banks through `GuitarVoices<N>`, add an optional

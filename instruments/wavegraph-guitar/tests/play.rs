@@ -191,8 +191,6 @@ fn sliding_preserves_the_pick_and_moves_note_off_to_the_destination() {
 }
 
 fn perform(wheel: Message, block_size: usize) -> Vec<f32> {
-    let mut guitar = Guitar::new(48_000).expect("valid sample rate");
-    let mut out = vec![f32::NAN; 8192];
     // Program and pick share a frame. Only that pick should hear this
     // program, even when the player selects another one immediately.
     let events = [
@@ -205,6 +203,19 @@ fn perform(wheel: Message, block_size: usize) -> Vec<f32> {
         (3072, Message::PitchBend(0)),
         (5101, Message::AllNotesOff),
     ];
+    render_events(
+        Guitar::new(48_000).expect("audio clock"),
+        block_size,
+        &events,
+    )
+}
+
+fn render_events(
+    mut guitar: impl Process<Message>,
+    block_size: usize,
+    events: &[(usize, Message)],
+) -> Vec<f32> {
+    let mut out = vec![f32::NAN; 8192];
     for (block, dst) in out.chunks_mut(block_size).enumerate() {
         let start = block.saturating_mul(block_size);
         let end = start.saturating_add(dst.len());
@@ -226,6 +237,74 @@ fn perform(wheel: Message, block_size: usize) -> Vec<f32> {
         });
     }
     out
+}
+
+#[test]
+fn nylon_chords_follow_the_wheel_between_control_updates_at_any_block_size() {
+    let play = |block_size, wheel| {
+        let mut guitar = CompactGuitar::new(44_118).expect("FM-1 clock");
+        guitar.set_output_gain(0.5);
+        let events = [
+            (0, Message::Program(Params::NYLON)),
+            (0, on(60)),
+            (128, on(64)),
+            (256, on(67)),
+            (1027, wheel),
+            (1531, on(71)),
+            (2048, Message::NoteOff(64)),
+            (2753, Message::PitchBend(0)),
+            (5101, Message::AllNotesOff),
+        ];
+        render_events(guitar, block_size, &events)
+    };
+    let up = play(8192, Message::PitchBend(8191));
+    assert_eq!(up, play(128, Message::Control(1, 127)));
+    assert_eq!(up, play(113, Message::PitchBend(8191)));
+
+    // The wheel changes the next phase advance during the triad, before
+    // the next regular control update. The current sample is unchanged.
+    let down = play(1, Message::PitchBend(-8192));
+    assert_eq!(&up[..=1027], &down[..=1027]);
+    assert_ne!(up[1028], down[1028]);
+    assert!(up[7000..].iter().all(|&x| x == 0.));
+}
+
+#[test]
+fn restriking_a_releasing_nylon_string_cancels_its_old_gate_deadline() {
+    let nylon = || {
+        let mut guitar = CompactGuitar::new(44_118).expect("FM-1 clock");
+        guitar.apply(Message::Program(Params::NYLON));
+        guitar
+    };
+    // A third key must add its own pluck without disturbing either held note.
+    let mut chord = nylon();
+    let mut sum = [0_f32; 509];
+    let mut attack = [0_f32; 509];
+    for note in [60, 64, 67] {
+        chord.apply(on(note));
+        let mut single = nylon();
+        single.apply(on(note));
+        single.render(&mut attack);
+        for (total, sample) in sum.iter_mut().zip(attack) {
+            *total += sample;
+        }
+    }
+    chord.render(&mut attack);
+    assert_eq!(attack, sum);
+    chord.apply(Message::AllNotesOff);
+    chord.render(&mut [0_f32; 91]);
+
+    // Repick G during release. Once the other two tails have ended,
+    // only the new, still held G should remain, exactly as if played solo.
+    let mut solo = nylon();
+    let mut expected = [0_f32; 4096];
+    let mut actual = [0_f32; 4096];
+    solo.apply(on(67));
+    solo.render(&mut expected);
+    chord.apply(on(67));
+    chord.render(&mut actual);
+    assert!(expected[2048..].iter().any(|x| x.abs() > 0.01));
+    assert_eq!(&actual[2048..], &expected[2048..]);
 }
 
 #[test]

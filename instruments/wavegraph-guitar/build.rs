@@ -51,7 +51,7 @@ const PICKS: [(&str, [f32; 13]); 6] = [
     clippy::arithmetic_side_effects,
     reason = "All indices are bounded by the 224-sample cycle and the 13 harmonics."
 )]
-fn cycle<const N: usize>(first: usize, weights: &[f32]) -> impl core::fmt::Debug {
+fn cycle<const N: usize, const S: usize>(first: usize, weights: &[f32]) -> String {
     // A cosine at harmonic h makes h turns in one period. Offset those
     // turns by ear to spread the initial peaks without changing the levels.
     const PHASES: [f32; 13] = [
@@ -70,6 +70,44 @@ fn cycle<const N: usize>(first: usize, weights: &[f32]) -> impl core::fmt::Debug
                 0.001 * a * (TAU * (h as f32 * x + PHASES[h - 1])).cos()
             })
             .sum()
+    });
+
+    // A feedback average with previous-sample weight a passes squared
+    // amplitude 1 - 4a(1-a) sin²(w/2) at w radians/tick. For harmonic h
+    // of a loop of period P ticks, w = 2 pi h / P. Approximating sin(x)
+    // by x matches losses on the two loops when 4a(1-a)/(S+a)² = 1/P²,
+    // since the full string uses a = 1/2. The short string's a is about
+    // 0.016, so approximate S+a by S and take the smaller quadratic root.
+    let period = N as f32 + 0.5;
+    let ratio = S as f32 / period;
+    let weight = 0.5 * (1. - (1. - ratio * ratio).sqrt());
+
+    // Do the polyphonic pick's resampling once, off the audio thread.
+    // Equal fractions of the two periods give x/P = j/(S+a). Interpolate
+    // the adjacent long-string ticks. Both approximations are least
+    // accurate for the brightest partials, closest to Nyquist.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "Each short loop has 0 <= x < N - 1."
+    )]
+    let short: [f32; S] = core::array::from_fn(|j| {
+        let x = j as f32 * (period / (S as f32 + weight));
+        let i = x as usize;
+        samples[i] + (samples[i + 1] - samples[i]) * (x - i as f32)
+    });
+
+    // The pluck bands fit in [-1/4, 1/4). Use units of 2^-17 so the
+    // error at each tick is at most 2^-18 while halving table space.
+    #[cfg(feature = "compact")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Checked before conversion."
+    )]
+    let short = short.map(|x| {
+        let scaled = (x * 131_072.).round();
+        assert!((f32::from(i16::MIN)..=f32::from(i16::MAX)).contains(&scaled));
+        scaled as i16
     });
 
     #[cfg(feature = "compact")]
@@ -100,7 +138,7 @@ fn cycle<const N: usize>(first: usize, weights: &[f32]) -> impl core::fmt::Debug
         }
         partials
     };
-    samples
+    format!("Cycle {{ full: {samples:?}, short: {short:?}, weight: {weight:?} }}")
 }
 
 fn main() -> io::Result<()> {
@@ -113,10 +151,10 @@ fn main() -> io::Result<()> {
         // neighbors then removes less treble per trip. Use more slots
         // for the upper groups so their attacks remain audible.
         writeln!(out, "static {name}: Pick = Pick {{")?;
-        writeln!(out, "root: Cycle({:?}),", cycle::<110>(1, &a[..1]))?;
-        writeln!(out, "body: Cycle({:?}),", cycle::<188>(2, &a[1..4]))?;
-        writeln!(out, "edge: Cycle({:?}),", cycle::<224>(5, &a[4..7]))?;
-        writeln!(out, "air: Cycle({:?}),", cycle::<224>(8, &a[7..]))?;
+        writeln!(out, "root: {},", cycle::<110, 28>(1, &a[..1]))?;
+        writeln!(out, "body: {},", cycle::<188, 47>(2, &a[1..4]))?;
+        writeln!(out, "edge: {},", cycle::<224, 56>(5, &a[4..7]))?;
+        writeln!(out, "air: {},", cycle::<224, 56>(8, &a[7..]))?;
         writeln!(out, "}};")?;
     }
     out.flush()
