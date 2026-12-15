@@ -1,6 +1,6 @@
 //! Exercise the public processor with the same gestures at several block sizes.
 use wavegraph_core::{Event, Preset, PresetBank, Process, ProcessContext};
-use wavegraph_guitar::{Bend, Guitar, GuitarVoices, Message, Params, Tone};
+use wavegraph_guitar::{Bend, CompactGuitar, Guitar, GuitarVoices, Message, Params, Tone};
 use wavegraph_sample::{FromSample, I24};
 
 fn on(note: u8) -> Message {
@@ -51,7 +51,10 @@ fn encoder_steps_preserve_off_grid_times_and_stop_at_the_native_endpoints() {
 
 #[test]
 fn bend_plot_tracks_the_pick_and_returns_to_the_center() {
-    let bend = Params::NINE_PM.bend;
+    let bend = Bend {
+        depth: 2,
+        ..Params::NINE_PM.bend
+    };
     let up = bend.curve();
     let down = Bend { depth: -2, ..bend }.curve();
     for (ms, expected) in [(0., 0.), (250., 0.), (400., 2.), (500., 2.), (603., 0.)] {
@@ -69,14 +72,92 @@ fn span(guitar: &mut Guitar, frames: usize) -> Vec<f32> {
 }
 
 #[test]
+fn compact_strings_keep_the_fundamental_and_decay_of_the_full_bank() {
+    assert!(size_of::<CompactGuitar>() < 4096);
+    for params in [Params::NINE_PM, Params::NYLON] {
+        let mut full = Guitar::new(44_100).expect("audio clock");
+        let mut small = CompactGuitar::new(44_100).expect("audio clock");
+        for event in [Message::Program(params), on(69)] {
+            full.apply(event);
+            small.apply(event);
+        }
+        // After the pick, compare against the same A4 over five successive
+        // 100 ms windows. A 440 Hz fundamental makes 44 cycles per window.
+        // A small tuning error grows into a phase error as the note rings.
+        let mut a = [0_f32; 4410];
+        let mut b = [0_f32; 4410];
+        for _ in 0..5 {
+            full.render(&mut a);
+            small.render(&mut b);
+            let energy = a.iter().map(|x| x * x).sum::<f32>();
+            let error = a
+                .iter()
+                .zip(b)
+                .map(|(&x, y)| (x - y) * (x - y))
+                .sum::<f32>();
+            assert!(error < 0.05 * energy, "{params:?}: {error} vs {energy}");
+        }
+    }
+}
+
+#[test]
+fn compact_chords_keep_headroom_before_integer_conversion() {
+    for params in [Params::NINE_PM, Params::NYLON] {
+        let mut guitar = CompactGuitar::new(44_100).expect("audio clock");
+        guitar.set_output_gain(0.5);
+        guitar.apply(Message::Program(params));
+        for chord in [
+            [53, 57, 60, 64],
+            [60, 64, 67, 71],
+            [69, 72, 76, 79],
+            [72, 73, 74, 75],
+        ] {
+            for note in chord {
+                guitar.apply(Message::NoteOn {
+                    note,
+                    velocity: 127,
+                });
+            }
+            let mut output = vec![0_f32; 22_050];
+            guitar.render(&mut output);
+            let peak = output.iter().map(|x| x.abs()).fold(0_f32, f32::max);
+            assert!(
+                (0.1..1.).contains(&peak),
+                "{params:?} {chord:?} peak {peak}"
+            );
+            guitar.apply(Message::AllNotesOff);
+            guitar.render(&mut output);
+            assert!(output[2048..].iter().all(|&x| x == 0.));
+        }
+    }
+}
+
+#[test]
+fn a_harder_d5_scales_the_whole_9pm_note_without_changing_pitch() {
+    let play = |velocity| {
+        let mut guitar = Guitar::new(48_000).expect("audio rate");
+        guitar.apply(Message::NoteOn { note: 74, velocity });
+        // Compare 750 ms, including the entire former bend and return.
+        span(&mut guitar, 36_000)
+    };
+    let soft = play(50);
+    let loud = play(100);
+    assert!(loud.iter().any(|v| v.abs() > 0.01));
+    assert!(loud.iter().zip(soft).all(|(a, b)| *a == 2. * b));
+}
+
+#[test]
 fn sliding_preserves_the_pick_and_moves_note_off_to_the_destination() {
     let mut lead = Guitar::new(48_000).expect("audio rate");
     let mut reference = Guitar::new(48_000).expect("audio rate");
     let slide = |note| Message::Slide { note, velocity: 1 };
     for g in [&mut lead, &mut reference] {
+        let mut program = Params::NINE_PM;
+        program.bend.depth = 2;
+        g.apply(Message::Program(program));
         g.apply(on(69));
         g.apply(Message::PitchBend(-4096));
-        span(g, 19_200); // 400 ms into the 9PM bend.
+        span(g, 19_200); // 400 ms into the programmed bend.
         g.apply(Message::Program(Params::NYLON));
     }
     // An instantaneous round trip leaves the original glass string,
@@ -115,7 +196,7 @@ fn perform(wheel: Message, block_size: usize) -> Vec<f32> {
     // Program and pick share a frame. Only that pick should hear this
     // program, even when the player selects another one immediately.
     let events = [
-        (17, Message::Program(Params::STRAIGHT)),
+        (17, Message::Program(Params::NINE_PM)),
         (17, on(69)),
         (18, Message::Program(Params::NYLON)),
         (2048, wheel),
@@ -167,10 +248,14 @@ fn wheel_changes_the_clock_without_restarting_the_pick() {
 fn program_is_latched_at_the_pick_and_recall_restores_the_default() {
     let mut a = Guitar::new(44_100).expect("CD rate");
     let mut b = Guitar::new(44_100).expect("CD rate");
+    assert_eq!(a.presets().len(), 2);
     assert_eq!(a.presets()[0].name(), "9PM");
+    assert_eq!(a.presets()[1].name(), "Nylon");
+    assert!(a.presets().iter().all(|p| p.params.bend.depth == 0));
+    assert_eq!(a.params(), a.presets()[0].params);
     a.apply(on(69));
     b.apply(on(69));
-    a.load_preset(a.presets()[2]);
+    a.load_preset(a.presets()[1]);
     assert_eq!(a.params().tone, Tone::Nylon);
     assert_eq!(span(&mut a, 22_050), span(&mut b, 22_050));
     a.apply(on(69));

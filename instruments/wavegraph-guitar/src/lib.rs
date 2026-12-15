@@ -6,13 +6,14 @@
 mod catalog;
 #[cfg(feature = "catalog")]
 pub use catalog::INSTRUMENT;
+#[cfg(feature = "compact")]
+mod excitation;
 pub mod parameter;
 #[cfg(feature = "ui")]
 mod ui;
 mod voice;
 
 pub use parameter::DESCRIPTORS;
-use voice::Voice;
 use wavegraph_core::{Port, Preset, PresetBank, Process, ProcessContext};
 use wavegraph_polysynth::{VoiceBank, VoiceState};
 use wavegraph_sample::FromSample;
@@ -58,29 +59,21 @@ pub struct Params {
 }
 
 impl Params {
-    /// The long A in the listening example. A short stab ends before the bend.
+    /// Glass pluck. The player sets the interval with a slide or the wheel.
     pub const NINE_PM: Self = Self {
         tone: Tone::Glass,
         bend: Bend {
-            depth: 2,
+            depth: 0,
             delay_ms: 262,
             rise_ms: 110,
             hold_ms: 131,
             return_ms: 100,
         },
     };
-    /// Identical pick and body, leaving the whole gesture to the player.
-    pub const STRAIGHT: Self = Self {
-        bend: Bend {
-            depth: 0,
-            ..Self::NINE_PM.bend
-        },
-        ..Self::NINE_PM
-    };
     /// A softer keyboard sound for live wheel moves.
     pub const NYLON: Self = Self {
         tone: Tone::Nylon,
-        ..Self::STRAIGHT
+        ..Self::NINE_PM
     };
 }
 
@@ -112,13 +105,8 @@ impl Preset for FactoryPreset {
 pub const PRESETS: &[FactoryPreset] = &[
     FactoryPreset {
         name: "9PM",
-        description: "Glass pluck with a delayed whole-tone bend and return.",
+        description: "Glass pluck with finger slides and manual wheel control.",
         params: Params::NINE_PM,
-    },
-    FactoryPreset {
-        name: "Straight",
-        description: "Glass pluck with manual wheel control.",
-        params: Params::STRAIGHT,
     },
     FactoryPreset {
         name: "Nylon",
@@ -127,7 +115,9 @@ pub const PRESETS: &[FactoryPreset] = &[
     },
 ];
 
-impl<const N: usize> PresetBank for GuitarVoices<N> {
+impl<const N: usize, const R: usize, const B: usize, const H: usize> PresetBank
+    for GuitarVoices<N, R, B, H>
+{
     type Preset = FactoryPreset;
     fn presets(&self) -> &[FactoryPreset] {
         PRESETS
@@ -200,25 +190,40 @@ impl Message {
 /// These gains, the small pitch kick at the pick, and the slow relaxation
 /// of pitch are listening fits. They approximate an electronic guitar
 /// sound without modeling a particular soundboard or pickup.
+///
+/// The root, body and two treble loops hold R, B, H and H samples.
+/// Use the default lengths for full resolution or [`CompactGuitar`] for
+/// the shorter layout. Both use the same pluck and voice allocator.
 #[derive(Debug)]
-pub struct GuitarVoices<const N: usize> {
+pub struct GuitarVoices<
+    const N: usize,
+    const R: usize = 110,
+    const B: usize = 188,
+    const H: usize = 224,
+> {
     sample_rate: f32,
     release_frames: u32,
     slide_decay: f32,
     params: Params,
     wheel: f32,
-    // Rotate small indices on voice steals. Each voice owns about 3 KiB
-    // of history and stays in place throughout playback.
+    gain: f32,
+    // Rotate small indices on steals so the string histories stay in place.
     order: VoiceBank<usize, N>,
-    voices: [Voice; N],
+    voices: [voice::Voice<R, B, H>; N],
 }
+
+/// Four independently plucked notes in under 4 KiB. Shorter delay lines
+/// use a lighter loss filter to approximate the full guitar's decay.
+/// The brightest partials can differ in tuning and level.
+pub type CompactGuitar = GuitarVoices<POLYPHONY, 28, 47, 56>;
 
 /// Four-note guitar. Use [`GuitarVoices<1>`] for a monophonic lead.
 pub type Guitar = GuitarVoices<POLYPHONY>;
 
-impl<const N: usize> GuitarVoices<N> {
+impl<const N: usize, const R: usize, const B: usize, const H: usize> GuitarVoices<N, R, B, H> {
     /// Start with [`Params::NINE_PM`] and a centered wheel. Return `None`
-    /// for an empty voice bank or a rate outside 8000 to 192000 Hz.
+    /// for an empty voice bank, a rate outside 8000 to 192000 Hz, or
+    /// lengths (R, B, H) other than (110, 188, 224) or (28, 47, 56).
     #[must_use]
     #[allow(
         clippy::cast_precision_loss,
@@ -226,7 +231,10 @@ impl<const N: usize> GuitarVoices<N> {
         reason = "Rates fit exactly in f32 and 192000 times 42 fits in u32."
     )]
     pub fn new(sample_rate: u32) -> Option<Self> {
-        if N == 0 || !(8_000..=192_000).contains(&sample_rate) {
+        if N == 0
+            || !matches!((R, B, H), (110, 188, 224) | (28, 47, 56))
+            || !(8_000..=192_000).contains(&sample_rate)
+        {
             return None;
         }
         // Match the default glide in wavegraph-303's VoiceParams. Model
@@ -245,9 +253,18 @@ impl<const N: usize> GuitarVoices<N> {
             slide_decay,
             params: Params::default(),
             wheel: 0.,
+            gain: 1.,
             order: VoiceBank::new(core::array::from_fn(|i| i)),
-            voices: core::array::from_fn(|_| Voice::silent()),
+            voices: core::array::from_fn(|_| voice::Voice::silent()),
         })
+    }
+
+    /// Set the linear gain before PCM conversion. Use a value below one
+    /// to reserve headroom for the sum of simultaneous plucks.
+    pub fn set_output_gain(&mut self, gain: f32) {
+        if (0.0..=1.0).contains(&gain) {
+            self.gain = gain;
+        }
     }
 
     /// Settings that the next note will use.
@@ -327,12 +344,14 @@ impl<const N: usize> GuitarVoices<N> {
                 .iter_mut()
                 .map(|v| v.next(self.sample_rate, self.wheel, self.slide_decay))
                 .sum();
-            *sample = S::from_sample(sum);
+            *sample = S::from_sample(sum * self.gain);
         }
     }
 }
 
-impl<S: FromSample<f32>, const N: usize> Process<Message, S> for GuitarVoices<N> {
+impl<S: FromSample<f32>, const N: usize, const R: usize, const B: usize, const H: usize>
+    Process<Message, S> for GuitarVoices<N, R, B, H>
+{
     fn inlets(&self) -> &[Port] {
         &[Port::Message]
     }

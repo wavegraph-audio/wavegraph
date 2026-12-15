@@ -380,6 +380,7 @@ pub(crate) mod flash {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instrument::GuitarMode;
     use crate::sequencer::generate::{Options, Roll};
     use wavegraph_dsp::midi::Note;
 
@@ -460,7 +461,8 @@ mod tests {
         use crate::sequencer::{
             Assignment, Message, Navigation, PatternPlayer, Sequencer, Track, edit::Recorder,
         };
-        for id in [0x0210, 0x0c10] {
+        // A single-string 9PM trill still transfers its gate on Nylon.
+        for (id, nylon) in [(0x0210, false), (0x0c10, false), (0x0c10, true)] {
             let start = address(id).expect("first 303 or guitar slot");
             let low = Note {
                 number: 60,
@@ -486,6 +488,10 @@ mod tests {
             player.edits = Box::leak(Box::new(Edits::with_saved(saved)));
             let mut tracks = Track::rack(Navigation::INITIAL.rack.assignments);
             tracks[0] = Track::new(Assignment::new(start.part));
+            if nylon {
+                tracks[0].turn_algorithm(crate::panel::View::Scope, None, 1);
+                assert_eq!(tracks[0].guitar_mode(), GuitarMode::Poly);
+            }
             let mut seq = Sequencer::INITIAL;
             seq.transport.bpm = 150;
             seq.record();
@@ -526,6 +532,104 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn guitar_chord_releases_and_mode_changes_survive_a_cold_mount() {
+        use crate::sequencer::{
+            Assignment, Message, Navigation, PatternPlayer, Sequencer, Track, edit::Recorder,
+        };
+        use wavegraph_dsp::midi::MidiMessage::{Off, On};
+        use wavegraph_guitar::Message as Guitar;
+
+        let start = address(0x0c10).expect("first Guitar slot");
+        let at = |step| Some(Address { step, ..start });
+        let note = |number| Note {
+            number,
+            velocity: 90,
+        };
+        let pool = Edits::new();
+        let mut rec = Recorder::default();
+        rec.set_guitar_mode(GuitarMode::Poly);
+        rec.advance(&pool, at(0));
+        for key in [60, 64, 67, 71] {
+            assert!(rec.strike(&pool, key, note(key)));
+        }
+        assert!(!rec.strike(&pool, 72, note(72)));
+
+        // Lift E and add F. Only those two voices should change at step 1.
+        rec.release(64);
+        assert_eq!(rec.advance(&pool, at(1)), Some(true));
+        assert!(rec.strike(&pool, 65, note(65)));
+        for step in [2, 3] {
+            assert_eq!(rec.advance(&pool, at(step)), Some(true));
+        }
+        let saved = Box::leak(Box::new(SavedSteps::new()));
+        commit(&pool, saved, &mut [0; CAPACITY]);
+        let mut player = PatternPlayer::new((3200, 1));
+        player.edits = Box::leak(Box::new(Edits::with_saved(saved)));
+        let mut tracks = Track::rack(Navigation::INITIAL.rack.assignments);
+        tracks[0] = Track::new(Assignment::new(Part::Guitar));
+        let mut seq = Sequencer::INITIAL;
+        seq.transport.bpm = 150;
+        seq.record();
+
+        // Each sixteenth lasts 320 frames. Change modes halfway through
+        // a held chord, then return to Poly in time for the last step.
+        let mut graph = Vec::new();
+        let mut wire = Vec::new();
+        for (frame, frames) in [(0, 480), (480, 480), (960, 320)] {
+            tracks[0].turn_algorithm(crate::panel::View::Scope, None, 1);
+            player
+                .render(
+                    frames,
+                    seq.transport,
+                    &tracks,
+                    [true, false, false, false],
+                    |_, event| {
+                        if let Message::Guitar(message) = event.message {
+                            graph.push((frame + event.frame, message));
+                        }
+                        Ok(())
+                    },
+                    |_, event| {
+                        if matches!(event.message, On(_) | Off(_)) {
+                            wire.push((frame + event.frame, event.message));
+                        }
+                    },
+                )
+                .expect("host event sinks");
+        }
+
+        // Each mode switch closes the old bank's gates. Slide reads just
+        // C, while the next Poly step still has all four saved pitches.
+        let mut expected = Vec::new();
+        for (frame, released, picked) in [
+            (0, &[][..], &[60, 64, 67, 71][..]),
+            (320, &[64], &[65]),
+            (480, &[60, 65, 67, 71], &[]),
+            (640, &[], &[60]),
+            (960, &[60], &[60, 67, 71, 65]),
+            (1200, &[60, 67, 71, 65], &[]),
+        ] {
+            expected.extend(released.iter().map(|&key| (frame, Off(key))));
+            expected.extend(picked.iter().map(|&key| (frame, On(note(key)))));
+        }
+        assert_eq!(wire, expected);
+        let picks: Vec<_> = expected
+            .iter()
+            .map(|&(frame, msg)| {
+                (
+                    frame,
+                    match msg {
+                        On(n) => Guitar::note_on(n, false),
+                        Off(n) => Guitar::NoteOff(n),
+                        _ => unreachable!(),
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(graph, picks);
     }
 
     #[test]
@@ -570,12 +674,20 @@ mod tests {
         );
         rec.advance(&pool, None);
         let mut seq = Sequencer::INITIAL;
-        seq.write_note(&pool, chord, note(71), true, &Song::INITIAL);
+        seq.write_note(
+            &pool,
+            chord,
+            note(71),
+            true,
+            GuitarMode::Slide,
+            &Song::INITIAL,
+        );
         seq.write_note(
             &pool,
             Address { step: 1, ..chord },
             note(71),
             true,
+            GuitarMode::Slide,
             &Song::INITIAL,
         );
 
@@ -689,7 +801,7 @@ mod tests {
             let mut midi = Vec::new();
             let source = PatternSource {
                 clip: &clip,
-                edits: Some((&edits, at)),
+                edits: Some((&edits, at, GuitarMode::Slide)),
             };
             for tick in 0..16 {
                 lane.advance(
@@ -786,7 +898,7 @@ mod tests {
                 velocity: 72,
             };
             let revision = seq.edit_revision;
-            seq.write_note(&edits, at, snare, false, &Song::INITIAL);
+            seq.write_note(&edits, at, snare, false, GuitarMode::Slide, &Song::INITIAL);
             assert!(!seq.full);
             assert_ne!(seq.edit_revision, revision);
             commit(&edits, saved, &mut bytes);

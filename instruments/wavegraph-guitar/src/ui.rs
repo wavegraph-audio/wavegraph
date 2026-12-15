@@ -4,7 +4,9 @@ use wavegraph_ui::{
     palette::{DARK_INK, ScopeColors},
 };
 
-impl<const N: usize> Colorable for GuitarVoices<N> {
+impl<const N: usize, const R: usize, const B: usize, const H: usize> Colorable
+    for GuitarVoices<N, R, B, H>
+{
     // Midnight blue body, seafoam dials, and an amber selection lamp.
     const COLOR_SCHEME: ColorScheme = ColorScheme {
         face: 0x112939,

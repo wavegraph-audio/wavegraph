@@ -10,10 +10,10 @@ use super::TextGrid;
 use super::{PanelColors, drums, mixer::Band, style::ACID_LANES};
 use crate::{
     bass::CC_SLIDE,
-    instrument::Part,
+    instrument::{GuitarMode, Part},
     sequencer::{
         BankPosition, Position, SeqPage,
-        edit::{Address, EDITS, Step, Suppressed},
+        edit::{Address, EDITS, Step, Suppressed, polyphonic},
         pattern::{BAR, Clip, SLOTS, Slot},
         save::SaveStatus,
     },
@@ -81,15 +81,16 @@ impl Roll {
             .saturating_sub(1)
     }
 
-    fn read(&mut self, clip: &Clip, at: Address) {
+    fn read(&mut self, clip: &Clip, at: Address, guitar_mode: GuitarMode) {
         let part = at.part;
+        let poly = polyphonic(part, guitar_mode);
         self.cells = [[Cell::default(); 16]; 10];
         self.curves.fill([255; 3]);
         if !part.is_kit() {
             let mut used = [false; 128];
             let mut inherits = false;
             for step in 0..16 {
-                let edit = EDITS.step(Address { step, ..at });
+                let edit = EDITS.playing_step(Address { step, ..at }, guitar_mode);
                 inherits |= !edit.edited();
                 for note in edit.notes() {
                     used[usize::from(note.number)] = true;
@@ -128,11 +129,14 @@ impl Roll {
             if phase == 0 {
                 let from_factory = !edited.edited();
                 let tied = edited.tied();
-                edited = EDITS.step(Address {
-                    bar: (tick / BAR) as u8,
-                    step: step as u8,
-                    ..at
-                });
+                edited = EDITS.playing_step(
+                    Address {
+                        bar: (tick / BAR) as u8,
+                        step: step as u8,
+                        ..at
+                    },
+                    guitar_mode,
+                );
                 if (edited.edited() || tied) && !part.is_kit() {
                     if from_factory {
                         for &n in held.iter().flatten() {
@@ -157,10 +161,10 @@ impl Roll {
                     if tick >= start {
                         let cell = &mut self.cells[row][step];
                         cell.accent |= n.velocity >= 100;
-                        cell.slide |=
-                            edited.slide().unwrap_or(slide) || held.iter().any(Option::is_some);
+                        cell.slide |= edited.slide().unwrap_or(slide)
+                            || (!poly && held.iter().any(Option::is_some));
                     }
-                    if part.is_polyphonic() {
+                    if poly {
                         if !held.contains(&Some(n.number))
                             && let Some(v) = held.iter_mut().find(|v| v.is_none())
                         {
@@ -352,7 +356,7 @@ struct BankButton {
 }
 
 pub(super) struct Grid {
-    previous: Option<(crate::panel::Channel, Slot, u8, bool, u32, bool)>,
+    previous: Option<(crate::panel::Channel, Slot, u8, bool, u32, bool, GuitarMode)>,
     cursor: Option<u8>,
     drum_row: Option<Voice>,
     buttons: [Option<BankButton>; SLOTS],
@@ -552,6 +556,7 @@ impl Grid {
                         bar,
                         step: 0,
                     },
+                    labels.guitar_mode,
                 );
             }
             let rows = self.roll.rows(part);
@@ -616,7 +621,15 @@ impl Grid {
             .filter(|_| bank.slot == slot && bank.bar == bar)
             .map(|p| p.step % 16);
         let enabled = seq.enabled[seq.channel.index()];
-        let key = (seq.channel, slot, bar, enabled, seq.edit_revision, house_m7);
+        let key = (
+            seq.channel,
+            slot,
+            bar,
+            enabled,
+            seq.edit_revision,
+            house_m7,
+            labels.guitar_mode,
+        );
         let changed = self.previous != Some(key);
         let mut lcd = lcd.as_async(clock)?;
         if seq.page == Some(SeqPage::Pattern) {
@@ -720,6 +733,7 @@ impl Grid {
                     bar,
                     step: 0,
                 },
+                labels.guitar_mode,
             );
             reset_labels |= old_labels != (self.roll.pitch_count, self.roll.pitches);
         }

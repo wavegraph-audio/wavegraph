@@ -2,7 +2,7 @@
 
 use crate::bass::{self, CC_SLIDE};
 use crate::{
-    instrument::{Message, Note, Part, Track},
+    instrument::{GuitarMode, Message, Note, Part, Track},
     panel::{Assignment, CHANNELS, Channel, Navigation, turn_index},
 };
 use pattern::{Automation, BAR, ChannelSlots, Clip, Slot};
@@ -215,9 +215,11 @@ impl Sequencer {
         at: Address,
         note: Note,
         erase: bool,
+        guitar_mode: GuitarMode,
         saved_song: &song::Song,
     ) {
-        self.finish_edit(edits, saved_song, edits.write(at, note, erase));
+        let written = edits.write_in_mode(at, note, erase, guitar_mode);
+        self.finish_edit(edits, saved_song, written);
     }
 
     pub(super) fn finish_edit(&mut self, edits: &Edits, saved_song: &song::Song, written: bool) {
@@ -577,9 +579,12 @@ impl LaneVoice {
                 .map(|v| Message::Drum(DrumMessage::Trigger(v, n.velocity))),
             MidiMessage::Off(_) if part.is_kit() => None,
             MidiMessage::On(n) => {
-                let legato =
-                    edited.slide().unwrap_or(self.slide) || self.held.iter().any(Option::is_some);
-                let slot = if part.is_polyphonic() {
+                // A chord needs a fresh pick for each pitch. Only a recorded
+                // handoff between single notes can slide a polyphonic guitar.
+                let poly = edit::polyphonic(part, route.track.guitar_mode());
+                let legato = edited.slide().unwrap_or(self.slide)
+                    || (!poly && self.held.iter().any(Option::is_some));
+                let slot = if poly {
                     self.held.slot(n.number).ok_or(Error::Capacity)?
                 } else {
                     0
@@ -629,7 +634,7 @@ impl LaneVoice {
 
 struct PatternSource<'a> {
     clip: &'a Clip,
-    edits: Option<(&'a Edits, Address)>,
+    edits: Option<(&'a Edits, Address, GuitarMode)>,
 }
 
 impl Source for PatternSource<'_> {
@@ -644,12 +649,15 @@ impl Source for PatternSource<'_> {
     }
 
     fn edit(&self, step: u16) -> Step {
-        self.edits.map_or(Step::EMPTY, |(edits, at)| {
-            edits.step(Address {
-                bar: u8::try_from(step / 16).unwrap_or(0),
-                step: u8::try_from(step % 16).unwrap_or(0),
-                ..at
-            })
+        self.edits.map_or(Step::EMPTY, |(edits, at, mode)| {
+            edits.playing_step(
+                Address {
+                    bar: u8::try_from(step / 16).unwrap_or(0),
+                    step: u8::try_from(step % 16).unwrap_or(0),
+                    ..at
+                },
+                mode,
+            )
         })
     }
 }
@@ -678,15 +686,19 @@ impl Playback<Step> for LanePlayback<'_, '_> {
                     self.voice.suppressed.cut(n.written);
                 }
             }
+            // One remaining voice after a chord need not occupy slot zero.
+            // A slide transfers a single gate and must never orphan a chord.
+            let mut held = self.voice.held.iter().flatten();
+            let mut targets = next.notes();
             if previous.tied()
                 && next.slide() == Some(true)
-                && self
-                    .voice
-                    .held
-                    .get(0)
-                    .is_some_and(|n| !next.notes().any(|next| next.number == n.written))
+                && let Some(from) = held.next().map(|note| note.written)
+                && held.next().is_none()
+                && targets.next().is_some_and(|target| target.number != from)
+                && targets.next().is_none()
             {
-                self.slide_from = self.voice.held.take(0).map(|n| n.written);
+                self.voice.held.clear();
+                self.slide_from = Some(from);
             } else {
                 // A recorded tie into the same pitch continues its envelope.
                 // Retire only the pitches that left the chord at this boundary.
@@ -715,14 +727,19 @@ impl Playback<Step> for LanePlayback<'_, '_> {
     }
 
     fn edited(&mut self, at: clip::Position, edit: &Step) -> Result<(), Error> {
-        for message in edit::events(edit, at.phase) {
+        let mut played = *edit;
+        if self.route.track.assignment.part == Part::Guitar && self.slide_from.is_none() {
+            // An earlier edit or a mode change can remove a slide's source.
+            played.notes[0] &= !0x8000;
+        }
+        for message in edit::events(&played, at.phase) {
             if let MidiMessage::On(n) = message
                 && self.voice.held.find(n.number).is_some()
             {
                 continue;
             }
             self.voice
-                .dispatch(message, *edit, self.enabled, self.route)?;
+                .dispatch(message, played, self.enabled, self.route)?;
         }
         if let Some(note) = self.slide_from.take() {
             // Strike the new note while its gate is open, then pair the outgoing
@@ -768,6 +785,7 @@ pub(super) struct PatternPlayer {
     clock: StepClock,
     transport: Transport,
     assignments: [Assignment; CHANNELS],
+    guitar_modes: [GuitarMode; CHANNELS],
     enabled: [bool; CHANNELS],
     lanes: [Lane; CHANNELS],
     pub(super) requested: [Slot; CHANNELS],
@@ -789,6 +807,7 @@ impl PatternPlayer {
             clock: StepClock::new(rate.0, rate.1),
             transport: Transport::INITIAL,
             assignments: Navigation::INITIAL.rack.assignments,
+            guitar_modes: [GuitarMode::Slide; CHANNELS],
             enabled: [false; CHANNELS],
             lanes: [Lane::EMPTY; CHANNELS],
             requested: [Slot::FIRST; CHANNELS],
@@ -899,8 +918,17 @@ impl PatternPlayer {
                 wire,
             };
             let changed = self.assignments[i] != tracks[i].assignment;
+            // Switching the string bank clears its voices. Retire the clip's
+            // ownership and pair the USB releases without rewinding its clock.
+            let guitar_mode = tracks[i].guitar_mode();
+            let switched =
+                tracks[i].assignment.part == Part::Guitar && self.guitar_modes[i] != guitar_mode;
+            self.guitar_modes[i] = guitar_mode;
             let lane = &mut self.lanes[i];
-            if self.transport.playing() && self.enabled[i] && (restart || changed || !enabled[i]) {
+            if self.transport.playing()
+                && self.enabled[i]
+                && (restart || changed || switched || !enabled[i])
+            {
                 route.wire(MidiMessage::Control(123, 0));
                 if changed {
                     route.wire(MidiMessage::Control(CC_SLIDE, 0));
@@ -1025,6 +1053,7 @@ impl PatternPlayer {
                                 bar: lane.position.bar,
                                 step: 0,
                             },
+                            self.guitar_modes[i],
                         )),
                     };
                     lane.advance(&source, enabled[i], &mut route)?;

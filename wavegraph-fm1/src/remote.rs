@@ -864,7 +864,7 @@ mod tests {
         let kernels = crate::simd::Kernels::detect();
         let tuning = wavegraph_monosynth::Tuning::new(rate.0, rate.1).expect("sample clock");
         let drums = DrumKits::new(rate);
-        let mut leads = [(); 4].map(|_| crate::instrument::Lead::new(rate.0).expect("audio clock"));
+        let mut leads = [const { crate::instrument::GuitarPlayer::Empty }; 4];
         let [one, two, three, four] = &mut leads
             .each_mut()
             .map(|lead| Node::new(&tuning, &drums, 44_100.0, kernels, lead));

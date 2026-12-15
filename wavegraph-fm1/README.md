@@ -77,7 +77,7 @@ capture FIFO drops excess frames and local playback continues.
 ![Channel 1 with the TR-808 highlighted in the instrument list, then playing the TR-808 with the list closed and the mint frame still visible](assets/instrument-swap.png)
 
 A short **EDIT** press from the ordinary instrument screen opens voice mode on
-FM, Hoover, Super Saw, and Wavetable, or sample-region editing on Sampler.
+FM, Guitar, Hoover, Super Saw, and Wavetable, or sample-region editing on Sampler.
 
 ## Panel conventions for new pages
 
@@ -134,6 +134,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | REC | In SAMPLE mode, REC outside the clipboard records notes into the current sequence. With TAPE LOOP selected, REC arms or punches out an audio pass from an instrument or FX page. On SEQ, REC ends an active tape pass first, then records notes. |
 | Hold EDIT on an instrument scope or in either GLO mixer view | [Swap the instrument on this channel](#swap-the-instrument-on-one-channel). While EDIT blinks, turn PRESETS and pause for 200 ms to audition. Tap EDIT to keep the displayed choice and exit. |
 | EDIT on an FM, Hoover, Super Saw, or wavetable scope | Open the voice mode page. Turn SELECT to choose Poly, Chord or Unison. In Chord, turn ALGORITHM to choose the displayed chord. SEL advances one mode and knob 1 also edits the chord. EDIT or HOME returns to the scope. |
+| EDIT on the Guitar scope | Turn SELECT or tap SEL to switch between Slide and Poly. Tap EDIT or HOME to return. |
 | HOME on the instrument overview | Tap to open JAM. F/G/A/B launch the four scenes. Hold HOME for the page guide. |
 | REC in JAM | Record a take of scene changes. Press REC again to finish, or stop with PLAY. |
 | SAVE in SEQ | Stop playback, then tap SAVE once to store kept pattern edits, scenes and the take. Reinstalling the firmware restores the factory bank. |
@@ -353,7 +354,7 @@ fixed scale.
 
 Hold a bass note on channel one, turn PRESETS to channel two, and play the
 upper voice. Each key keeps the channel it was pressed on. The 303,
-Guitar, and monosynth use last-note priority. On the 303 or Guitar,
+Guitar in Slide, and monosynth use last-note priority. On the 303 or Guitar in Slide,
 hold C and tap G repeatedly. Each press slides up and each release
 slides back to C. This works across panel and USB MIDI keys on the
 same channel. Lift every key to start the next note with a fresh attack.
@@ -427,22 +428,29 @@ hold a note to hear the pulse width sweep around its starting point.
 ## Guitar
 
 Hold **EDIT**, turn **PRESETS** to **GUITAR**, then tap **EDIT**.
-Guitar opens on **Straight**. Tap A4, then play A4 again and hold it.
+Guitar opens on **9PM**. Tap A4, then play A4 again and hold it.
 Press B4 while A4 is down to slide up. Lift B4 to slide back to A4.
 Lift both keys for a fresh pick. Strike velocity sets the level of
 the pick. Pressure on a held key has no effect.
 
-Each strip plays one lead at a time using the four Karplus-Strong loops
-in [wavegraph-guitar](../instruments/wavegraph-guitar/). Each slide
+Tap **EDIT** and turn **SELECT** or tap **SEL** to switch between **Slide**
+and **Poly**. Tap **EDIT** or **HOME** to return. The scope shows the current
+mode and one or four voice lamps. Changing modes picks the keys still held
+on that channel again. Recalling a program restores its starting mode.
+
+**9PM** starts in **Slide**. Each strip plays one lead at a time using the
+four Karplus-Strong loops in [wavegraph-guitar](../instruments/wavegraph-guitar/). Each slide
 covers about 95% of the interval in 60 ms, even on the way back. Tap
 faster to reverse direction mid-slide. The original pick keeps ringing
 and fading.
 
-For an automatic bend, turn **ALGORITHM** one click left to **9PM**.
-Hold A4 alone. After 262 ms it rises to B4 over 110 ms, holds for
-131 ms, and returns over 100 ms. Overlap a different key at any point
-to take over from the current pitch. The automatic bend waits for the
-next pick. Press **PLAY** on slot 1 to hear short and long picks.
+For a wider slide, hold A4 and play E5. The interval follows the keys.
+Turn **ALGORITHM** to **Nylon** for a rounder pluck. It starts in **Poly**.
+Try C4, E4, G4, and B4 together, then lift just the E. Each key gets its
+own attack, velocity, and release. The four most recent keys across the
+panel and USB MIDI sound together. Release a newer key to bring back an
+older one. The wheel moves the whole chord. Press **PLAY** on slot 1 to
+hear short and long picks.
 
 Guitar starts with 80/128 reverb send and zero Echo send on each channel.
 Press **FX** to adjust reverb with Knob 2 or add repeats with Knob 3.
@@ -450,12 +458,13 @@ On the scope and ENV page, **DELAY** sets the wait before the pitch bend.
 
 | Page | ALGORITHM | Knobs 1 through 4 |
 | --- | --- | --- |
-| Scope | Recall 9PM, Straight, or Nylon | Depth, delay, rise, return |
+| Scope | Recall 9PM or Nylon | Depth, delay, rise, return |
 | ENV | Bend depth, -12 to +12 semitones | Delay, rise, hold, return |
 
-Straight and Nylon start with the automatic bend off. Set a negative
-depth for a fall. Timing knobs move in 5 ms steps. Edits apply at the
-next pick. The ENV curve shows the automatic bend over its full duration.
+Both programs start with depth at zero. To add a timed bend, raise
+depth for a rise or lower it for a fall. Timing knobs move in 5 ms
+steps. Edits apply at the next pick. The ENV curve shows the full
+bend. In Slide, overlap a different key to take over from the current pitch.
 
 USB MIDI pitch bend spans two semitones in either direction. CC1 covers
 the upward half. The most recent wheel movement offsets the pitch
@@ -1036,11 +1045,13 @@ Press **REC** to finish the take while the loop continues. Leaving REC or
 changing channels also disarms it.
 
 Tap for a short note or hold a key across sixteenths for a single sustained
-note. On the 303 or Guitar, hold the first key into the next step, play
+note. On the 303 or Guitar in Slide, hold the first key into the next step, play
 a different pitch, then lift the second key while keeping the first down.
 The loop slides back to the first pitch on the next sixteenth. Live
 playing responds immediately. REC stores one pitch per sixteenth on
-these two instruments.
+these two leads. In Guitar's Poly mode, REC and STEP store up to four
+pitches per step. Slide plays the first saved pitch. Switching back to
+Poly restores the chord unless you replaced that step in Slide.
 For a chord, lift individual keys to leave just the pitches you want ringing.
 
 REC checks which keys are down at each sixteenth. A short tap and the final
@@ -1762,8 +1773,10 @@ The release also includes a raw `.bin` for emulators. To play it in the browser,
 open the [WaveGraph browser emulator].
 
 The [firmware workflow] provides development builds as Actions artifacts.
-Its CPU1 stack checks use the linked ELF and the portable and native
-Super Saw assignment routes in `wavegraph-fm1/tests/cpu1-supersaw-*.toml`.
+Its CPU1 stack checks use the linked ELF to trace the portable and native
+Super Saw assignment paths and the two Guitar mode constructors. The
+profiles live in `wavegraph-fm1/tests/cpu1-*.toml`. The Guitar checks end
+at each constructor's entry frame, before calls to its helper functions.
 Each check compares the stack usage along its named route with the CPU1
 user-stack allocation. The job uploads the analyzer's JSON reports when available.
 

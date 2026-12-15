@@ -32,7 +32,7 @@ fn phrase(tone: Tone, bends: bool) -> Vec<f32> {
         // the end of each note so the release fits inside its duration.
         let frame = ((step * BEAT / 4. + 0.005) * SR).round() as usize;
         let off = frame + ((ms - 42) * 48) as usize;
-        let bend = bend.filter(|_| bends).unwrap_or(Params::STRAIGHT.bend);
+        let bend = bend.filter(|_| bends).unwrap_or(Params::NINE_PM.bend);
         events.push(Event {
             frame,
             port: 0,
@@ -50,8 +50,8 @@ fn phrase(tone: Tone, bends: bool) -> Vec<f32> {
         });
     };
 
-    // The first held A uses preset 001 unchanged. The other extended
-    // notes reach the same interval with different wheel timings.
+    // Write each whole-tone bend into the performance. Both factory
+    // programs leave a held key at its played pitch.
     let gesture = |delay_ms, rise_ms, hold_ms, return_ms| {
         Some(Bend {
             depth: 2,
@@ -62,7 +62,7 @@ fn phrase(tone: Tone, bends: bool) -> Vec<f32> {
         })
     };
     play(2., 69, 155, 98, None);
-    play(4., 69, 824, 100, Some(Params::NINE_PM.bend));
+    play(4., 69, 824, 100, gesture(262, 110, 131, 100));
     play(12., 72, 125, 104, None);
     play(16., 72, 130, 107, None);
     play(20., 72, 310, 100, None);

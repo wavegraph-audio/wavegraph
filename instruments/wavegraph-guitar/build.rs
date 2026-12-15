@@ -1,5 +1,9 @@
-//! Prepare one cycle of each pluck at build time so a key strike only
-//! copies numbers into the strings. No recordings or sample files are read.
+//! Prepare each pluck as a cycle or a set of oscillator starting values.
+//! No recordings or sample files are read.
+#[cfg(feature = "compact")]
+#[path = "src/excitation.rs"]
+mod excitation;
+
 use core::f32::consts::TAU;
 use std::{
     env,
@@ -68,22 +72,40 @@ fn cycle<const N: usize>(first: usize, weights: &[f32]) -> impl core::fmt::Debug
             .sum()
     });
 
-    // Each group peaks below 1/4. Multiplying by 2^17 maps that
-    // interval into i16, halving flash at a cost of at most 2^-18
-    // per sample. Fail the build if a future pick exceeds that range.
     #[cfg(feature = "compact")]
-    let samples = samples.map(|value| {
-        let scaled = (value * 131_072.).round();
-        assert!((f32::from(i16::MIN)..=f32::from(i16::MAX)).contains(&scaled));
-        #[allow(clippy::cast_possible_truncation, reason = "Checked above.")]
-        let packed = scaled as i16;
-        packed
-    });
+    let samples = {
+        // At harmonic h the oscillator advances w = 2 pi h / (N + 1/2)
+        // radians per tick. Store x[0], x[0] - x[-1], and the coefficient
+        // derived in excitation::excite. No trigonometry runs at key-down.
+        let partials: Vec<_> = weights
+            .iter()
+            .enumerate()
+            .map(|(i, &a)| {
+                let h = first + i;
+                let w = TAU * h as f32 / (N as f32 + 0.5);
+                let phase = TAU * PHASES[h - 1];
+                let amplitude = 0.001 * a;
+                let x = amplitude * phase.cos();
+                let delta = x - amplitude * (phase - w).cos();
+                [x, delta, 4. * (0.5 * w).sin().powi(2)]
+            })
+            .collect();
+
+        // The old signed 16-bit tables rounded amplitudes in units of
+        // 2^-17. Keep drift over this single cycle below half that step.
+        let mut actual = [0.; N];
+        excitation::excite(&mut actual, &partials);
+        for (x, reference) in actual.into_iter().zip(samples) {
+            assert!((x - reference).abs() <= 1. / 262_144.);
+        }
+        partials
+    };
     samples
 }
 
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/excitation.rs");
     let path = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
     let mut out = BufWriter::new(File::create(path.join("picks.rs"))?);
     for (name, a) in PICKS {
@@ -91,10 +113,10 @@ fn main() -> io::Result<()> {
         // neighbors then removes less treble per trip. Use more slots
         // for the upper groups so their attacks remain audible.
         writeln!(out, "static {name}: Pick = Pick {{")?;
-        writeln!(out, "root: {:?},", cycle::<110>(1, &a[..1]))?;
-        writeln!(out, "body: {:?},", cycle::<188>(2, &a[1..4]))?;
-        writeln!(out, "edge: {:?},", cycle::<224>(5, &a[4..7]))?;
-        writeln!(out, "air: {:?},", cycle::<224>(8, &a[7..]))?;
+        writeln!(out, "root: Cycle({:?}),", cycle::<110>(1, &a[..1]))?;
+        writeln!(out, "body: Cycle({:?}),", cycle::<188>(2, &a[1..4]))?;
+        writeln!(out, "edge: Cycle({:?}),", cycle::<224>(5, &a[4..7]))?;
+        writeln!(out, "air: Cycle({:?}),", cycle::<224>(8, &a[7..]))?;
         writeln!(out, "}};")?;
     }
     out.flush()

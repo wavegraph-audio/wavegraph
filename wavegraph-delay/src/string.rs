@@ -96,14 +96,15 @@ impl<'a> KarplusStrong<'a> {
     }
 }
 
-/// A movable Karplus-Strong string with its own `N` slots. The two-point
-/// average adds half a tick, so the period is always `N + 0.5`. Vary the
+/// A movable Karplus-Strong string with its own `N` slots. The default
+/// average adds half a tick, giving a period of `N + 0.5`. Vary the
 /// tick rate to bend a sounding string without moving its delay tap.
 #[derive(Debug)]
 pub struct FixedKarplusStrong<const N: usize> {
     samples: [f32; N],
     next: usize,
     gain: f32,
+    weight: f32,
     previous: f32,
 }
 
@@ -113,16 +114,25 @@ impl<const N: usize> FixedKarplusStrong<N> {
     /// Return `None` for fewer than two samples or a gain outside 0..=1.
     #[must_use]
     pub fn pluck(cycle: &[f32; N], gain: f32) -> Option<Self> {
-        if N < 2 || !(0.0..=1.0).contains(&gain) {
+        Self::pluck_weighted(cycle, gain, 0.5)
+    }
+
+    /// Pluck with an adjustable two-tap loss filter. A weight of 0.5 gives
+    /// the usual average. Smaller values retain more treble on short loops.
+    /// The period at low frequencies is approximately `N + weight` ticks.
+    /// Return `None` for an invalid [pluck](Self::pluck) or weight outside 0..=1.
+    #[must_use]
+    pub fn pluck_weighted(cycle: &[f32; N], gain: f32, weight: f32) -> Option<Self> {
+        if N < 2 || !(0.0..=1.0).contains(&gain) || !(0.0..=1.0).contains(&weight) {
             return None;
         }
 
-        // The left neighbor of the first sample is the last sample
-        // in this cycle. The half-tick period needs no further tuning.
+        // Wrap the left neighbor across the end of the initial cycle.
         Some(Self {
             samples: *cycle,
             next: 0,
             gain,
+            weight,
             previous: *cycle.last()?,
         })
     }
@@ -137,7 +147,13 @@ impl<const N: usize> FixedKarplusStrong<N> {
             samples: &mut self.samples,
             next: self.next,
         };
-        let sample = tick(&mut line, &mut self.previous, self.gain, input, |x| x);
+        // With weight a, the filter (1-a) + a exp(-jw) is approximately
+        // 1 - jaw at low angular frequency w, a delay of a ticks. The
+        // convex combination cannot increase the largest sample.
+        let sample = line.read(N);
+        let filtered = (1. - self.weight) * sample + self.weight * self.previous;
+        self.previous = sample;
+        line.write(input + self.gain * filtered);
         self.next = line.next;
         sample
     }

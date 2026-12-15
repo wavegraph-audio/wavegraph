@@ -4,7 +4,10 @@ use super::{
     generate::{Packed, Preview},
     pattern::{BAR, Clip, Slot},
 };
-use crate::{instrument::Part, panel::Channel};
+use crate::{
+    instrument::{GuitarMode, Part},
+    panel::Channel,
+};
 use core::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 pub(crate) use variation::BankAction;
 use wavegraph_909::Voice;
@@ -181,13 +184,32 @@ impl Cell {
     }
 }
 
+/// Guitar stores four pitches like the other chord instruments. Its Slide
+/// setting plays and records a single line in that same bank.
+pub(crate) fn polyphonic(part: Part, mode: GuitarMode) -> bool {
+    part.is_polyphonic() && (part != Part::Guitar || mode == GuitarMode::Poly)
+}
+
 /// Work on a copy so an overdub that exceeds four pitches leaves the step intact.
-fn melodic(step: &mut Step, part: Part, note: Note, erase: bool) -> bool {
+fn melodic(step: &mut Step, poly: bool, note: Note, erase: bool) -> bool {
+    if !poly {
+        // Replacing a chord with a single strike also retires its other
+        // pitches, even if Poly is selected again after this edit.
+        *step = Step {
+            mask: EDITED,
+            ..Step::EMPTY
+        };
+        if !erase {
+            step.mask |= 1;
+            step.notes[0] = u16::from_le_bytes([note.number, note.velocity]);
+        }
+        return true;
+    }
     let existing = (0..4).find(|&i| {
         step.mask & (1 << i) != 0 && step.notes[i].to_le_bytes()[0] & 127 == note.number
     });
     if erase {
-        if part.is_polyphonic() && step.edited() {
+        if step.edited() {
             if let Some(i) = existing {
                 // Keep the articulation bits in the first word when removing the root.
                 step.mask &= !(1 << i);
@@ -207,19 +229,15 @@ fn melodic(step: &mut Step, part: Part, note: Note, erase: bool) -> bool {
         }
         return true;
     }
-    let voice = if part.is_polyphonic() {
-        let Some(i) = existing.or_else(|| (0..4).find(|&i| step.mask & (1 << i) == 0)) else {
-            return false;
-        };
-        i
-    } else {
-        0
+    let Some(voice) = existing.or_else(|| (0..4).find(|&i| step.mask & (1 << i) == 0)) else {
+        return false;
     };
     let tied = step.tied();
     step.notes[voice] = u16::from_le_bytes([note.number, note.velocity]);
-    if !part.is_polyphonic() {
-        step.mask &= !GENERATED;
-    } else if tied {
+    // Adding a pitch to a previously sliding step turns the destination
+    // into a chord. Keep the outgoing tie but clear its incoming slide.
+    step.notes[0] &= !0x8000;
+    if tied {
         step.notes[0] |= 0x80;
     }
     step.mask |= EDITED | (1 << voice);
@@ -236,6 +254,7 @@ struct Bar {
 #[derive(Default)]
 pub(crate) struct Recorder {
     pub(crate) at: Option<Address>,
+    guitar_mode: GuitarMode,
     // A monophonic slide can uncover any earlier finger, even when
     // more than four keys went down. Each physical key appears once.
     held: heapless::Vec<(u8, Note), { fm1_controls::PianoKey::COUNT as usize }>,
@@ -243,6 +262,14 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
+    pub(crate) fn set_guitar_mode(&mut self, mode: GuitarMode) {
+        if self.guitar_mode != mode && self.at.is_some_and(|at| at.part == Part::Guitar) {
+            self.held.clear();
+            self.tied_from = None;
+        }
+        self.guitar_mode = mode;
+    }
+
     pub(crate) fn release(&mut self, key: u8) {
         self.held.retain(|&(k, _)| k != key);
         if self.held.is_empty() {
@@ -284,7 +311,8 @@ impl Recorder {
         let mut destination = edits.committed_step(next);
         // For a sliding lead only the most recent finger sounds. If the
         // player lifted it, the next step returns to the key underneath.
-        let (sounding, tied_from) = if next.part.slides() {
+        let poly = polyphonic(next.part, self.guitar_mode);
+        let (sounding, tied_from) = if next.part.slides() && !poly {
             let old = source.notes[0].load(Ordering::Acquire).to_le_bytes()[0] & 0x7f;
             (core::slice::from_ref(self.held.last()?), Some(old))
         } else {
@@ -292,7 +320,7 @@ impl Recorder {
         };
         if !sounding
             .iter()
-            .all(|&(_, n)| melodic(&mut destination, next.part, n, false))
+            .all(|&(_, n)| melodic(&mut destination, poly, n, false))
         {
             self.held.clear();
             return Some(false);
@@ -313,7 +341,8 @@ impl Recorder {
             return edits.write(at, note, false);
         }
         let mut step = edits.committed_step(at);
-        if !melodic(&mut step, at.part, note, false) {
+        let poly = polyphonic(at.part, self.guitar_mode);
+        if !melodic(&mut step, poly, note, false) {
             return false;
         }
         // An overlap replaces the continuation with a slide destination.
@@ -322,11 +351,12 @@ impl Recorder {
         if !edits.install(at, step) {
             return false;
         }
-        if !at.part.is_polyphonic() && !at.part.slides() {
+        let slide = at.part.slides() && !poly;
+        if !poly && !slide {
             self.held.clear();
         }
         self.held
-            .retain(|&(k, n)| k != key && (at.part.slides() || n.number != note.number));
+            .retain(|&(k, n)| k != key && (slide || n.number != note.number));
         self.held.push((key, note)).is_ok()
     }
 }
@@ -402,6 +432,16 @@ impl Edits {
             return Step::from_packed(packed.0, drum_notes(at.part));
         }
         self.committed_step(at)
+    }
+
+    /// The roll and playback both read the first stored pitch in Slide.
+    /// Switching back to Poly restores all four without a bank write.
+    pub(crate) fn playing_step(&self, at: Address, mode: GuitarMode) -> Step {
+        let mut step = self.step(at);
+        if at.part == Part::Guitar && mode == GuitarMode::Slide {
+            step.mask &= EDITED | GENERATED | 1;
+        }
+        step
     }
 
     /// An attack anywhere in the sixteenth, after applying per-voice overrides.
@@ -482,6 +522,16 @@ impl Edits {
     }
 
     pub(crate) fn write(&self, at: Address, note: Note, erase: bool) -> bool {
+        self.write_in_mode(at, note, erase, GuitarMode::Slide)
+    }
+
+    pub(super) fn write_in_mode(
+        &self,
+        at: Address,
+        note: Note,
+        erase: bool,
+        mode: GuitarMode,
+    ) -> bool {
         if at.part.is_kit() {
             let Some(voice) = at.part.drum(note.number) else {
                 return false;
@@ -495,7 +545,8 @@ impl Edits {
         }
         let old = self.committed_step(at);
         let mut step = old;
-        melodic(&mut step, at.part, note, erase) && (old == step || self.install(at, step))
+        melodic(&mut step, polyphonic(at.part, mode), note, erase)
+            && (old == step || self.install(at, step))
     }
 
     fn install(&self, at: Address, step: Step) -> bool {
@@ -656,6 +707,43 @@ mod tests {
         pool.restore(at);
         assert!(!pool.step(at).edited());
         assert!(!pool.has_changes());
+    }
+
+    #[test]
+    fn guitar_step_edits_replace_a_slide_with_a_chord_and_back() {
+        let pool = Edits::new();
+        let mut rec = Recorder::default();
+        let first = at(Part::Guitar);
+        let next = Address {
+            bar: 1,
+            step: 0,
+            ..first
+        };
+        let note = |number| Note {
+            number,
+            velocity: 85,
+        };
+        rec.advance(&pool, Some(first));
+        assert!(rec.strike(&pool, 60, note(60)));
+        assert_eq!(rec.advance(&pool, Some(next)), Some(true));
+        assert!(rec.strike(&pool, 67, note(67)));
+        assert_eq!(pool.step(next).slide(), Some(true));
+
+        // Overdub B on the original G destination. A polyphonic step
+        // must pick both notes, even after a previously recorded slide.
+        rec.set_guitar_mode(GuitarMode::Poly);
+        assert!(rec.held.is_empty());
+        assert!(pool.write_in_mode(next, note(71), false, GuitarMode::Poly));
+        assert_eq!(pool.step(next).slide(), Some(false));
+        assert_eq!(
+            pool.step(next).notes().collect::<Vec<_>>(),
+            [note(67), note(71)]
+        );
+        assert!(pool.write_in_mode(next, note(67), true, GuitarMode::Poly));
+        assert_eq!(pool.step(next).notes().next(), Some(note(71)));
+        assert!(pool.write_in_mode(next, note(76), false, GuitarMode::Poly));
+        assert!(pool.write_in_mode(next, note(60), false, GuitarMode::Slide));
+        assert_eq!(pool.step(next).notes().collect::<Vec<_>>(), [note(60)]);
     }
 
     #[test]

@@ -16,16 +16,17 @@ use crate::{Bend, Params, Tone};
 use wavegraph_delay::FixedKarplusStrong;
 use wavegraph_polysynth::VoiceState;
 
-#[cfg(feature = "compact")]
-type Amplitude = i16;
-#[cfg(not(feature = "compact"))]
-type Amplitude = f32;
+// Both representations describe H harmonics over the same N string ticks.
+struct Cycle<const N: usize, const H: usize>(
+    #[cfg(feature = "compact")] [[f32; 3]; H],
+    #[cfg(not(feature = "compact"))] [f32; N],
+);
 
 struct Pick {
-    root: [Amplitude; 110],
-    body: [Amplitude; 188],
-    edge: [Amplitude; 224],
-    air: [Amplitude; 224],
+    root: Cycle<110, 1>,
+    body: Cycle<188, 3>,
+    edge: Cycle<224, 3>,
+    air: Cycle<224, 6>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/picks.rs"));
@@ -105,6 +106,7 @@ impl Contour {
 struct Band<const N: usize> {
     string: FixedKarplusStrong<N>,
     ticks_per_cycle: f32,
+    stretch: f32,
     last: f32,
     next: f32,
     phase: f32,
@@ -115,28 +117,74 @@ impl<const N: usize> Band<N> {
         Self {
             string: FixedKarplusStrong::pluck(&[0.; N], 0.).expect("at least two slots"),
             ticks_per_cycle: 0.,
+            stretch: 0.,
             last: 0.,
             next: 0.,
             phase: 0.,
         }
     }
 
-    fn excite(&mut self, cycle: &[Amplitude; N], gain: f32, stretch: f32) {
-        // Undo the build-time 2^17 scale once at the pick. Power-of-two
-        // division is exact here. All feedback still runs in f32.
-        #[cfg(feature = "compact")]
-        let cycle = &cycle.map(|v| f32::from(v) / 131_072.);
+    fn excite<const FULL: usize, const H: usize>(
+        &mut self,
+        cycle: &Cycle<FULL, H>,
+        gain: f32,
+        stretch: f32,
+    ) {
+        // For a wave at w radians/tick, the weighted average with previous
+        // weight a passes squared amplitude 1 - 4a(1-a) sin²(w/2). At
+        // harmonic h, w = 2 pi h / period. Matching the low-frequency
+        // loss of the full string (a = 1/2, period P = FULL + 1/2) gives
+        // 4a(1-a) / (N+a)² = 1/P². On the short loops a is about 0.016,
+        // so use N for N+a on the first pass and take the smaller root.
+        // This matches decay best for the low partials. Near Nyquist the
+        // small-angle approximation and linear interpolation lose accuracy.
+        let period = FULL as f32 + 0.5;
+        let weight = if FULL == N {
+            0.5
+        } else {
+            let ratio = N as f32 / period;
+            0.5 * (1. - libm::sqrtf(1. - ratio * ratio))
+        };
 
-        // Copy exactly one cycle. Once primed, feed zero so all later
-        // motion comes from the filtered wave returning through the delay.
-        self.string = FixedKarplusStrong::pluck(cycle, gain).expect("stable string recipe");
+        // Generate only this band's initial cycle. Once picked, the string
+        // itself carries the vibration, so oscillator errors cannot build
+        // up over the duration of the note.
+        #[cfg(feature = "compact")]
+        let samples = {
+            let mut samples = [0.; FULL];
+            crate::excitation::excite(&mut samples, &cycle.0);
+            samples
+        };
+        #[cfg(not(feature = "compact"))]
+        let samples = &cycle.0;
+
+        // Sample the same excitation at equal fractions of a cycle. The
+        // full loops keep every sample. The short loops are about 1/4 as
+        // long, with at least 56 ticks for the highest (13th) harmonic.
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "For the short loops, 0 <= j * P / (N+a) < FULL - 1."
+        )]
+        let pick = core::array::from_fn(|j| {
+            if FULL == N {
+                return samples[j];
+            }
+            let x = j as f32 * (period / (N as f32 + weight));
+            let i = x as usize;
+            samples[i] + (samples[i + 1] - samples[i]) * (x - i as f32)
+        });
+
+        // The filter adds about a ticks at low frequencies. Match the
+        // playback clock to that period so the shortened loop stays in tune.
+        self.string =
+            FixedKarplusStrong::pluck_weighted(&pick, gain, weight).expect("stable string recipe");
         self.last = self.string.tick(0.);
         self.next = self.string.tick(0.);
         self.phase = 0.;
 
-        // The feedback average contributes half a tick of delay.
-        // Speed up this group's clock by its fitted stretch ratio.
-        self.ticks_per_cycle = (N as f32 + 0.5) * stretch;
+        self.ticks_per_cycle = (N as f32 + weight) * stretch;
+        self.stretch = stretch;
     }
 
     #[inline]
@@ -156,13 +204,13 @@ impl<const N: usize> Band<N> {
         // across the last 10% of the passband. Keep advancing muted groups
         // so the wheel can bend back into range. This limits obvious foldover
         // at the cost of darkening very high notes. It isn't a brickwall filter.
-        let partial = highest * self.ticks_per_cycle / (N as f32 + 0.5) * f;
+        let partial = highest * self.stretch * f;
         out * (1. - rise(partial, 0.45 * rate, 0.5 * rate))
     }
 }
 
 #[derive(Debug)]
-pub(super) struct Voice {
+pub(super) struct Voice<const R: usize, const B: usize, const H: usize> {
     pub state: VoiceState,
     picked_key: u8,
     slide_offset: f32,
@@ -171,13 +219,13 @@ pub(super) struct Voice {
     level: f32,
     tone: Tone,
     bend: Contour,
-    root: Band<110>,
-    body: Band<188>,
-    edge: Band<224>,
-    air: Band<224>,
+    root: Band<R>,
+    body: Band<B>,
+    edge: Band<H>,
+    air: Band<H>,
 }
 
-impl Voice {
+impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
     pub fn silent() -> Self {
         Self {
             state: VoiceState::Idle,

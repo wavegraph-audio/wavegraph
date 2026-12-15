@@ -5,9 +5,9 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-A four-voice, `no_std` plucked guitar for WaveGraph. Hold A4 in **001 9PM**
-and the string bends up a whole tone, hangs there, then falls back. Tap the
-same key and you hear the pick before the bend can start. The sound is an
+A four-voice, `no_std` plucked guitar for WaveGraph. **001 9PM** starts
+with a metallic pluck that swells as it rings. Hold a key for a steady
+note and use slides or the pitch wheel to bend it. The sound is an
 original synthesis inspired by late-1990s dance leads. It uses no recordings.
 
 ## Listen
@@ -21,15 +21,15 @@ cargo run --release -p wavegraph-guitar --example nine_pm -- target/guitar
 Compare `WaveGraph-Guitar-Dry.wav` with `WaveGraph-Guitar-Straight.wav` for
 the bend alone. `WaveGraph-Guitar-9PM.wav` adds the stereo room and echoes.
 `WaveGraph-Guitar-Nylon.wav` plays the same gestures through the nylon tone.
-The example varies the bend timing on individual picks. All four prints
+The example programs bends on individual picks. All four prints
 use the same streaming processor in 128-frame blocks at 48 kHz.
 
 ## Follow a note
 
 1. [`Guitar::apply`] assigns a key with [`wavegraph_polysynth::VoiceBank`].
    A new strike on the same key replaces its vibration. Other notes overlap.
-2. [`Tone`] selects one of six harmonic recipes. The build script sums
-   thirteen cosines into four initial waveforms. Each seeds a
+2. [`Tone`] selects one of six harmonic recipes. Thirteen cosines
+   form four initial waveforms. Each seeds a
    [`wavegraph_delay::FixedKarplusStrong`] loop exactly once.
 3. [`Message::Slide`], [`Bend`], and [`Message::PitchBend`] change how fast
    the four strings advance. Their phases and decaying overtones survive
@@ -42,7 +42,7 @@ use the same streaming processor in 128-frame blocks at 48 kHz.
 use wavegraph_guitar::{Guitar, Message, Params};
 
 let mut guitar = Guitar::new(48_000).expect("supported rate");
-guitar.apply(Message::Program(Params::STRAIGHT));
+guitar.apply(Message::Program(Params::NINE_PM));
 guitar.apply(Message::NoteOn { note: 69, velocity: 100 });
 let mut block = [0_f32; 128];
 guitar.render(&mut block);
@@ -53,8 +53,20 @@ assert!(block.iter().any(|x| x.abs() > 0.001));
 
 ## Play and edit
 
-[`PRESETS`] starts with 9PM. Straight and Nylon leave the bend to the
-player. CC1 runs from center to +2 semitones. The typed pitch wheel spans
+[`CompactGuitar`] plays four notes in less than 4 KiB of writable memory.
+It samples the same pick cycles into 28, 47, 56, and 56 slots per note,
+about a quarter of the usual delay storage. A lighter two-tap filter
+approximates the original decay at low harmonics. Shorter loops change
+the brightest partials slightly. The `compact` Cargo feature independently
+reduces the size of the read-only pick tables.
+
+Use [`GuitarVoices::set_output_gain`] to leave headroom for chords before
+integer conversion. A gain of 0.5 compensates for the approximate doubling
+of RMS level when four equally loud, uncorrelated notes sound together.
+Coincident peaks can still be louder.
+
+[`PRESETS`] contains 9PM and Nylon. Both start with bend depth at zero.
+CC1 runs from center to +2 semitones. The typed pitch wheel spans
 -2 to +2. Both write the same live offset, added to the automatic bend on
 every ringing note. WaveGraph's shared MIDI input currently routes CC1.
 A caller with signed 14-bit wheel data can send [`Message::PitchBend`]
@@ -64,7 +76,7 @@ directly. CC123 releases the keys, and CC120 silences them immediately.
 
 | Control | CC | Range | 9PM |
 | --- | --- | --- | --- |
-| Depth | 16 | -12 to +12 semitones | +2 |
+| Depth | 16 | -12 to +12 semitones | 0 |
 | Delay | 17 | 0 to 1000 ms | 262 |
 | Rise | 18 | 1 to 1000 ms | 110 |
 | Hold | 19 | 0 to 1000 ms | 131 |
@@ -85,7 +97,7 @@ and transfers the gate to the new key. A slide into silence picks the
 note at the supplied velocity.
 
 The first slide to a different key takes over the automatic bend for
-the rest of the pick. If 9PM has already bent A4 up to B4, sliding to
+the rest of the pick. If a programmed bend has taken A4 up to B4, sliding to
 B4 holds that pitch. Slide back to A4 to bring it home. The live wheel
 still works throughout, and the next pick starts a fresh bend.
 
@@ -95,11 +107,14 @@ G. Release C to damp the string. The pitch covers about 95% of the
 interval in 60 ms. A change of direction starts at the current pitch,
 even while the first slide is still moving.
 
-The optional `compact` feature halves the six pluck tables from 17,904
-to 8,952 bytes. It stores signed 16-bit amplitudes, expands them once per
-pick, and uses single-precision exponentials for tuning. The delay lines,
-feedback, and bend still run in single precision. Use [`Bend::curve`] to
-draw the same automatic gesture the voice follows.
+The optional `compact` feature stores three starting values per harmonic
+and reconstructs one cycle at each pick. The six recipes take
+6 x 13 x 3 x 4 = 936 bytes in place of 17,904 bytes of full cycles.
+The build checks every reconstructed sample against the direct cosine sum
+to within 2^-18 of full scale. Only the pick pays this extra processing
+cost. Tuning uses single-precision exponentials. The delay lines, feedback,
+and bend still run in single precision. Use [`Bend::curve`] to draw the
+same automatic gesture the voice follows.
 
 ## License
 

@@ -159,8 +159,9 @@ impl PanelPads {
 /// Overrides to each instrument's starting key map, published to the scanner.
 /// A key can arrive in the same scan as an instrument swap, before the
 /// new track has published its settings. Only apply a matching override.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub enum KeyMap {
+    #[default]
     Default,
     Slices,
     FmUnshifted,
