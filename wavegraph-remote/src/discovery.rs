@@ -121,9 +121,64 @@ pub fn value(request: Request, frame: u64, state: State) -> Reply<'static> {
     observe(request, frame, state, true).unwrap_or(Reply::Unchanged)
 }
 
-/// Check a read against an accepted block. Revalidate the binding before every
-/// observation. On `None`, await another block or the original deadline. Never
-/// extend that deadline because the audio clock advanced.
+/// Decide whether an accepted audio block answers a parameter read.
+///
+/// Revalidate the target before each observation. [`Request::Get`] always
+/// reads the current state. [`Request::Watch`] compares frame numbers, so a
+/// new block can produce a value even when the knob stayed still.
+/// [`Request::Wait`] compares the state itself.
+///
+/// # Following one filter across blocks
+///
+/// Suppose the editable program sets the cutoff to 721 Hz. At first this
+/// is also the effective value sent to the voice. A clip then takes over
+/// at the same frequency. A controller needs to light its automation
+/// indicator even though the dial hasn't moved.
+///
+/// ```
+/// use wavegraph_core::parameter::{ParameterOwner, State};
+/// use wavegraph_remote::discovery::observe;
+/// use wavegraph_remote::v2::{Reply, Request, Target, Watch};
+///
+/// # let target = Target { session: 1, revision: 1, node: 0, generation: 1 };
+/// # let cutoff_id = 74;
+/// let program = State::program(721.0);
+/// let cursor = Watch {
+///     state: program,
+///     wait_ms: 500,
+/// };
+/// let wait = Request::Wait(target, cutoff_id, cursor);
+///
+/// // At frame 128 the state still matches. Keep the request pending.
+/// assert_eq!(observe(wait, 128, program, false), None);
+///
+/// // At frame 256 only the owner changes. Return the complete observation.
+/// let clip = State {
+///     owner: ParameterOwner::Clip,
+///     ..program
+/// };
+/// let reply = Reply::Value {
+///     frame: 256,
+///     state: clip,
+/// };
+/// assert_eq!(observe(wait, 256, clip, false), Some(reply));
+///
+/// // Renew with the new state. If it holds until expiry, acknowledge the
+/// // quiet interval so the client can distinguish it from a lost reply.
+/// let cursor = Watch {
+///     state: clip,
+///     ..cursor
+/// };
+/// let next = Request::Wait(target, cutoff_id, cursor);
+/// assert_eq!(observe(next, 384, clip, false), None);
+///
+/// // Even if the audio clock stops at frame 384, the deadline still arrives.
+/// assert_eq!(observe(next, 384, clip, true), Some(Reply::Unchanged));
+/// ```
+///
+/// The host supplies `expired` from its own clock. Keep the original
+/// deadline while this function returns `None`. Restarting the timer on
+/// every block could postpone the reply forever.
 #[must_use]
 pub fn observe(
     request: Request,

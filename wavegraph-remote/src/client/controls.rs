@@ -55,8 +55,21 @@ pub struct Observation {
     pub state: State,
 }
 
-/// A pull subscription to one binding. Drop it to stop polling.
-/// On reconnect or assignment change, resolve a new target and subscribe again.
+/// The client's last observation of one parameter on one instrument binding.
+///
+/// [`Client::subscribe`] starts with a [`Client::get`]. The host keeps no
+/// registration. Each refresh uses a different part of [`Self::current`].
+///
+/// - [`Client::poll`] sends the **frame**. A newer block advances the frame
+///   even if the method returns `Ok(None)` because the state was identical.
+/// - [`Client::wait_for_change`] sends the **state**. An idle reply returns
+///   `Ok(None)` and leaves the frame untouched. A changed reply must advance
+///   the frame as well as change the state.
+///
+/// Both paths can skip intermediate values. After a lost reply, the next
+/// read can use the same observation. After a reconnect or reassignment,
+/// resolve a fresh [`Graph::target`] and subscribe again so a gesture cannot
+/// follow a slot to its replacement. Stop refreshing to unsubscribe.
 #[derive(Clone, Copy, Debug)]
 pub struct Subscription {
     target: Target,
