@@ -9,6 +9,8 @@ A four-voice, `no_std` plucked guitar for WaveGraph. **001 9PM** starts
 with a metallic pluck that swells as it rings. Hold a key for a steady
 note and use slides or the pitch wheel to bend it. The sound is an
 original synthesis inspired by late-1990s dance leads. It uses no recordings.
+**002 Nylon** gives chords a softer attack. **003 HOOKY** models a fretless
+bass with a round fundamental and a swell of upper harmonics after the pluck.
 
 ## Listen
 
@@ -28,7 +30,7 @@ use the same streaming processor in 128-frame blocks at 48 kHz.
 
 1. [`Guitar::apply`] assigns a key with [`wavegraph_polysynth::VoiceBank`].
    A new strike on the same key replaces its vibration. Other notes overlap.
-2. [`Tone`] selects one of six harmonic recipes. Thirteen cosines
+2. [`Tone`] selects one of seven harmonic recipes. Thirteen cosines
    form four initial waveforms. Each seeds a
    [`wavegraph_delay::FixedKarplusStrong`] loop exactly once.
 3. [`Message::Slide`], [`Bend`], and [`Message::PitchBend`] change how fast
@@ -73,7 +75,14 @@ integer conversion. A gain of 0.5 compensates for the approximate doubling
 of RMS level when four equally loud, uncorrelated notes sound together.
 Coincident peaks can still be louder.
 
-[`PRESETS`] contains 9PM and Nylon. Both start with bend depth at zero.
+For a fretless slide, load HOOKY with [`Params::BASS`], pick A1 (MIDI 33), and send
+[`Message::Slide`] to E2 (40). Slide back to 33 before releasing it.
+For independent strings, send successive [`Message::NoteOn`] events.
+Hold F3 (53) as you pick C4 (60), then pick F3 again. Only F3 restarts.
+Each string rings until damped by its own release or stolen by a new pick.
+The instrument follows the incoming MIDI pitches in every register.
+
+All three [`PRESETS`] start with bend depth at zero.
 CC1 runs from center to +2 semitones. The typed pitch wheel spans
 -2 to +2. Both write the same live offset, added to the automatic bend on
 every ringing note. WaveGraph's shared MIDI input currently routes CC1.
@@ -89,7 +98,7 @@ directly. CC123 releases the keys, and CC120 silences them immediately.
 | Rise | 18 | 1 to 1000 ms | 110 |
 | Hold | 19 | 0 to 1000 ms | 131 |
 | Return | 20 | 1 to 1000 ms | 100 |
-| Tone | 74 | Glass or Nylon | Glass |
+| Tone | 74 | Glass (0-42), Nylon (43-84), or Bass (85-127) | Glass |
 
 Enable `catalog` and add `&wavegraph_guitar::INSTRUMENT` to a host's
 instrument list to use the WGL kind `guitar`. Bind MIDI to `guitar.1` and
@@ -116,10 +125,10 @@ interval in 60 ms. A change of direction starts at the current pitch,
 even while the first slide is still moving.
 
 With `compact`, the long strings reconstruct a cycle from three starting
-values per harmonic. The six recipes use 6 x 13 x 3 x 4 = 936 bytes of
+values per harmonic. The seven recipes use 7 x 13 x 3 x 4 = 1,092 bytes of
 oscillator data. The short strings read the finished cycles directly,
 so a chord never reconstructs four full plucks on the audio thread.
-Their signed 16-bit samples take 6 x 187 x 2 = 2,244 bytes before
+Their signed 16-bit samples take 7 x 187 x 2 = 2,618 bytes before
 alignment and filter weights. Both formats limit the initial sample
 error to 2^-18 of full scale relative to their uncompressed cycles.
 Tuning uses single-precision exponentials. Use [`Bend::curve`] to draw

@@ -52,6 +52,10 @@ fn recipe(tone: Tone, key: u8) -> (&'static Pick, [f32; 4]) {
         (Tone::Nylon, 0..=65) => (&NYLON_LOW, NYLON),
         (Tone::Nylon, 66..=70) => (&NYLON_MID, NYLON),
         (Tone::Nylon, _) => (&NYLON_HIGH, NYLON),
+        // Keep the partials close to integer multiples on the bass.
+        // A slight stretch in the upper bands gives a held fifth some
+        // motion without detuning its two fundamentals.
+        (Tone::Bass, _) => (&BASS, [1., 1.00004, 1.00016, 1.0005]),
     }
 }
 
@@ -208,8 +212,12 @@ struct Controls {
 struct Ramp {
     current: Controls,
     delta: Controls,
-    remaining: u8,
-    valid: bool,
+    // Count both endpoints. Zero invalidates the prediction, one leaves
+    // just the shared endpoint, and larger counts can advance in place.
+    // A separate bool here let the embedded compiler put the optional
+    // bank's discriminant deep inside the first voice and copy the
+    // remaining voices through another stack temporary during setup.
+    points: u8,
 }
 
 impl Ramp {
@@ -226,8 +234,7 @@ impl Ramp {
             edge: (b.edge - a.edge) * scale,
             air: (b.air - a.air) * scale,
         };
-        self.remaining = n;
-        self.valid = true;
+        self.points = n + 1;
     }
 
     #[inline(always)]
@@ -238,7 +245,7 @@ impl Ramp {
         self.current.body += self.delta.body;
         self.current.edge += self.delta.edge;
         self.current.air += self.delta.air;
-        self.remaining -= 1;
+        self.points -= 1;
         out
     }
 }
@@ -297,6 +304,19 @@ impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
         let (root, other) = match self.tone {
             Tone::Glass => (0.9996, 0.9984),
             Tone::Nylon => (0.9967, 0.9953),
+            Tone::Bass => {
+                // For a small loss L per trip, (1-L)^(f t) is roughly
+                // exp(-L f t) at f Hz. Aim for exp(-0.32 t), about 3 dB
+                // per second, so a stopped low string can ring underneath
+                // the next pick. Invert f = 440 * 2^((key-69)/12) once
+                // per pick. The filter adds some loss of its own. Bound
+                // the fit outside the bass register and damp upper bands
+                // three times faster. Slides keep the picked damping.
+                let octaves = (69. - f32::from(key)) / 12.;
+                let loss = ((0.32 / 440.) * libm::expf(octaves * core::f32::consts::LN_2))
+                    .clamp(0.001, 0.012);
+                (1. - loss, 1. - 3. * loss)
+            }
         };
         self.root.excite(&pick.root, root, r1);
         self.body.excite(&pick.body, other, r2);
@@ -326,8 +346,7 @@ impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
 
     /// A new event can change a control before the next scheduled update.
     pub fn refresh(&mut self) {
-        self.ramp.remaining = 0;
-        self.ramp.valid = false;
+        self.ramp.points = 0;
     }
 
     pub fn next(&mut self, rate: f32, wheel: f32, slide_decay: f32) -> f32 {
@@ -338,7 +357,7 @@ impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
 
         // Only the short strings use the ramp. Keep feedback, fractional
         // string reads and the actual note-off boundary at audio rate.
-        let c = if R == 28 && self.ramp.remaining != 0 {
+        let c = if R == 28 && self.ramp.points > 1 {
             self.ramp.next()
         } else {
             self.controls(target, rate, wheel, slide_decay)
@@ -410,7 +429,7 @@ impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
         }
         // An uninterrupted span has already reached the start of the
         // next one. A new event invalidates that prediction immediately.
-        let here = if self.ramp.valid {
+        let here = if self.ramp.points != 0 {
             self.ramp.current
         } else {
             at(self.age)
@@ -435,12 +454,15 @@ impl Controls {
     // Share the envelope computation between all string layouts.
     #[inline(never)]
     fn at(tone: Tone, key: u8, base: f32, t: f32, rate: f32, end: u32) -> Self {
-        // Twelve semitones double frequency. Add a sharp pick transient
-        // with a 9 ms time constant and relax three cents after the attack.
-        // Bound the clock at Nyquist even for an octave bend on MIDI 127.
-        let tuning = if tone == Tone::Glass { 0.048 } else { -0.04 };
-        let pitch =
-            base - 69. + tuning + 0.33 * libm::expf(-t / 0.009) - 0.03 * rise(t, 0.068, 0.198);
+        // A fingered bass starts on the played pitch. For the two picked
+        // guitars, add a sharp transient with a 9 ms time constant and
+        // relax three cents after the attack. Twelve semitones double f.
+        let pitch = if tone == Tone::Bass {
+            base - 69.
+        } else {
+            let tuning = if tone == Tone::Glass { 0.048 } else { -0.04 };
+            base - 69. + tuning + 0.33 * libm::expf(-t / 0.009) - 0.03 * rise(t, 0.068, 0.198)
+        };
         // On single-precision targets libm's exp2f uses software f64.
         // The equivalent 2^x = exp(x ln 2) stays in hardware precision.
         // The bounded MIDI range keeps the result normal.
@@ -450,6 +472,42 @@ impl Controls {
             libm::exp2f(pitch / 12.)
         };
         let f = (440. * ratio).min(rate * 0.5);
+
+        // The final 42 ms damp only this string. Fade each group as its
+        // highest partial reaches the last 10% below Nyquist. Muted strings
+        // keep advancing so a downward slide can bring them back.
+        let mute = if end == 0 {
+            1.
+        } else {
+            let stop = end as f32 / rate;
+            1. - rise(t, stop - 0.042, stop)
+        };
+        let gate = rise(t, 0., 0.004) * mute;
+        let [r1, r2, r3, r4] = recipe(tone, key).1;
+        let audible = |highest: f32| 1. - rise(highest * f, 0.45 * rate, 0.5 * rate);
+        if tone == Tone::Bass {
+            // On a fretless neck a vibrating string can graze the board
+            // beside the stopping finger. Approximate the resulting
+            // "mwah" by swelling harmonics 2-7 after the fingertip lets
+            // go. The middle bands peak at 95 ms and recede by 440 ms.
+            // The brief upper-band scrape fades as the root takes over.
+            // This shapes the spectrum without bending or repicking.
+            let bloom = rise(t, 0.008, 0.095) - rise(t, 0.095, 0.44);
+            // A pickup samples the string at a fixed distance from the
+            // bridge. As a finger shortens the vibrating length, some
+            // partials move away from a node at the pickup. Fit this
+            // change by ear: ease back the fifth around F3 (53) and let
+            // it sing near C4 (60). Latch the color to the picked key.
+            let edge =
+                1. - 0.68 * (1. - rise(f32::from(key), 53., 60.)) * rise(f32::from(key), 45., 53.);
+            return Self {
+                cycles: f / rate,
+                root: gate * audible(r1) * rise(t, 0., 0.009),
+                body: gate * audible(4. * r2) * (0.76 + 0.48 * bloom),
+                edge: gate * audible(7. * r3) * edge * (0.68 + 0.99 * bloom),
+                air: gate * audible(13. * r4) * (1.65 - 1.39 * rise(t, 0.004, 0.045)),
+            };
+        }
 
         // Keep the original pick's body response through every slide.
         // Let the fundamental swell into the bend. The envelope runs
@@ -480,25 +538,14 @@ impl Controls {
             1.
         };
 
-        // Smooth the pick over 4 ms. Give the upper nylon notes a short
-        // accent that decays to 91% by 49 ms, then let the strings ring.
-        let mute = if end == 0 {
-            1.
-        } else {
-            let stop = end as f32 / rate;
-            1. - rise(t, stop - 0.042, stop)
-        };
-        let gate = rise(t, 0., 0.004) * mute;
+        // Give the upper nylon notes a short accent that decays to 91%
+        // by 49 ms, then let the strings ring.
         let accent = if tone == Tone::Nylon && key >= 72 {
             0.91 + 0.61 * (1. - rise(t, 0.012, 0.049))
         } else {
             1.
         };
-        // Fold the attack and gate into each band's gain. Fade a group
-        // as its highest partial crosses the last 10% below Nyquist.
-        // Muted strings still advance so a wheel move can bring them back.
-        let [r1, r2, r3, r4] = recipe(tone, key).1;
-        let gain = |highest: f32| gate * accent * (1. - rise(highest * f, 0.45 * rate, 0.5 * rate));
+        let gain = |highest: f32| gate * accent * audible(highest);
         Self {
             cycles: f / rate,
             root: gain(r1) * lift * swell * rise(t, 0., 0.017),

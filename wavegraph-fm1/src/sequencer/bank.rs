@@ -574,12 +574,13 @@ mod tests {
         seq.transport.bpm = 150;
         seq.record();
 
-        // Each sixteenth lasts 320 frames. Change modes halfway through
-        // a held chord, then return to Poly in time for the last step.
+        // Each sixteenth lasts 320 frames. Change from Nylon to HOOKY
+        // halfway through a held chord, then turn back to Nylon. HOOKY
+        // must play the saved C4 without applying its panel octave shift.
         let mut graph = Vec::new();
         let mut wire = Vec::new();
-        for (frame, frames) in [(0, 480), (480, 480), (960, 320)] {
-            tracks[0].turn_algorithm(crate::panel::View::Scope, None, 1);
+        for (frame, frames, turn) in [(0, 480, 1), (480, 480, 1), (960, 320, -1)] {
+            tracks[0].turn_algorithm(crate::panel::View::Scope, None, turn);
             player
                 .render(
                     frames,

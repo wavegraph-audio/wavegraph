@@ -28,7 +28,7 @@ const CONTROLS: &[Control] = &[
     Control::new(&DESCRIPTORS[2], |v| (v - 1.) * 127. / 999., parameter::ramp),
     Control::new(&DESCRIPTORS[3], |v| v * 127. / 1000., parameter::time),
     Control::new(&DESCRIPTORS[4], |v| (v - 1.) * 127. / 999., parameter::ramp),
-    Control::new(&DESCRIPTORS[5], |v| v * 127., parameter::tone),
+    Control::new(&DESCRIPTORS[5], |v| v * 63.5, parameter::tone),
 ];
 
 /// Link this definition into a rack to make the WGL kind `guitar` available.

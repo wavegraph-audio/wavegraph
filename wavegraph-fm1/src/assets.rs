@@ -264,10 +264,12 @@ pub(super) fn tr909(rate: (u32, u32), decay: u8) -> Option<wavegraph_909::Tr909<
     wavegraph_909::Tr909::with_cymbals(CLIPS.map(Sampler::from_packed), rate.0, rate.1, decay)
 }
 
-// The small default bank and directory fit in the last application sector.
-// Keeping the other banks in upper flash saves a sector before the SEQ slots.
+// Keep only the directory in the application. Both organs and both
+// WaveEdit banks fit in upper flash before the SEQ slots.
 pub(crate) static WAVETABLES: [Bank<'static>; BANKS.len()] = [
-    BANKS[0],
+    Bank::from_packed12(flash_asset!(u8, BANKS[0].as_packed12()))
+        .expect("house frames")
+        .with_organ_response(),
     Bank::from_packed12(flash_asset!(u8, BANKS[1].as_packed12()))
         .expect("analog frames")
         .with_organ_response(),

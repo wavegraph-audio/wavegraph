@@ -452,16 +452,25 @@ panel and USB MIDI sound together. Release a newer key to bring back an
 older one. The wheel moves the whole chord. Press **PLAY** on slot 1 to
 hear short and long picks.
 
+Turn **ALGORITHM** one more click to **HOOKY** for a fretless bass.
+It starts in **Slide** with the panel keys two octaves lower. Hold the
+C4 key and tap G4 to slide from C2 to G2 and back. **REC** stores the
+sounding notes. Playback and incoming USB MIDI use those pitches directly.
+
+Switch **HOOKY** to **Poly** to let one string ring under the next.
+Press A3, E4, A4, and C#5 one at a time, keeping each key down.
+Lift the upper three in any order to leave just the low A ringing.
+
 Guitar starts with 80/128 reverb send and zero Echo send on each channel.
 Press **FX** to adjust reverb with Knob 2 or add repeats with Knob 3.
 On the scope and ENV page, **DELAY** sets the wait before the pitch bend.
 
 | Page | ALGORITHM | Knobs 1 through 4 |
 | --- | --- | --- |
-| Scope | Recall 9PM or Nylon | Depth, delay, rise, return |
+| Scope | Recall 9PM, Nylon, or HOOKY | Depth, delay, rise, return |
 | ENV | Bend depth, -12 to +12 semitones | Delay, rise, hold, return |
 
-Both programs start with depth at zero. To add a timed bend, raise
+All three programs start with depth at zero. To add a timed bend, raise
 depth for a rise or lower it for a fall. Timing knobs move in 5 ms
 steps. Edits apply at the next pick. The ENV curve shows the full
 bend. In Slide, overlap a different key to take over from the current pitch.
@@ -469,8 +478,9 @@ bend. In Slide, overlap a different key to take over from the current pitch.
 USB MIDI pitch bend spans two semitones in either direction. CC1 covers
 the upward half. The most recent wheel movement offsets the pitch
 immediately, including during slides and bends. CC16 through CC20 set depth,
-delay, rise, hold, and return. CC74 chooses Glass or Nylon. Remote
-clients can address the same six controls on `guitar.1`.
+delay, rise, hold, and return. CC74 chooses Glass (0-42), Nylon (43-84),
+or Bass (85-127) without changing the voice mode. Remote clients can
+address the same six controls on `guitar.1`.
 
 ## Super Saw
 
@@ -1883,8 +1893,8 @@ used for saved edits and bank sync are unchanged.
 | Physical flash offsets (end exclusive) | Contents |
 | --- | --- |
 | `0x00000..0x04000` | Installed bootloader and unit configuration. M-Flasher preserves this area on a firmware install. |
-| From `0x04000` | Application directory and `app.bin` (entry at physical `0x04120`), including the sampler clip directory, House Organ, and the wavetable directory. The locked BSP still limits the end of `app.bin` to `0x93000`. |
-| Next sector after `app.bin`, up to `0xD6000` | The `assets.bin` file holds the 909 hats and ride, the rave sample bank and its credits, Analog Organ and the two WaveEdit banks, the boot cue and its seek table, both splash bitmaps, the display font atlases and panel lettering, and the factory patterns and their credits. |
+| From `0x04000` | Application directory and `app.bin` (entry at physical `0x04120`), including the sampler clip and wavetable directories. The locked BSP still limits the end of `app.bin` to `0x93000`. |
+| Next sector after `app.bin`, up to `0xD6000` | The `assets.bin` file holds the 909 hats and ride, the rave sample bank and its credits, the House and Analog Organ banks, both WaveEdit banks, the boot cue and its seek table, both splash bitmaps, the display font atlases and panel lettering, and the factory patterns and their credits. |
 | `0xD6000..0xDC000` | Two three-sector copies of the SEQ edits. Each copy holds an eight-byte factory identifier and up to 11,768 bytes of scenes, takes and step edits. The installer initializes the first and erases the second. |
 | `0xDC000..0x100000` | Outside the installed application image. During a Hub update the running firmware uses `0xE0000..0xE5000` to stage the incoming loader. The final unit-specific MAC sector stays reserved. |
 

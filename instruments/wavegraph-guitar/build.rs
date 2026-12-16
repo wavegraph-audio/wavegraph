@@ -16,8 +16,10 @@ use std::{
 // These are listening fits to the first 40 ms of a separated dance lead
 // (Glass) and a keyboard performance (Nylon). The low F leans on harmonic
 // two, while the upper D has more energy in harmonics three and six.
-// Keep the six recipes independent of the phrase used to audition them.
-const PICKS: [(&str, [f32; 13]); 6] = [
+// Bass starts with a strong fundamental under the finger and enough
+// fifth harmonic to carry the singing attack into the upper register.
+// These are synthesized partials, independent of any recorded phrase.
+const PICKS: [(&str, [f32; 13]); 7] = [
     (
         "GLASS_LOW",
         [
@@ -43,6 +45,10 @@ const PICKS: [(&str, [f32; 13]); 6] = [
     (
         "NYLON_HIGH",
         [144., 104., 8., 60., 6., 20., 6., 21., 19., 14., 12., 4., 3.],
+    ),
+    (
+        "BASS",
+        [190., 44., 33., 13., 69., 15., 8., 16., 8., 15., 7., 5., 6.],
     ),
 ];
 

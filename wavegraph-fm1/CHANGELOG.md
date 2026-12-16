@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   channel and restore the regular sends when switching away.
 - Tap EDIT on Guitar to choose Slide or four-voice Poly. Start 9PM in
   Slide and Nylon in Poly. Record and edit chords in the same bank.
+- Add HOOKY, a fretless bass program for Guitar. Start in Slide with the panel
+  two octaves lower, or select Poly to let held strings ring independently.
 - Slide between overlapping keys and record the return to an earlier
   held key on both Guitar and the TB-303.
 - Add Guitar to all four channel pickers with the 9PM and
