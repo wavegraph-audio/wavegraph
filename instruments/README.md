@@ -8,17 +8,17 @@ outlet 0. Each instance keeps its voice state between blocks.
 
 | Crate | What to look at |
 | --- | --- |
-| [`wavegraph-monosynth`](wavegraph-monosynth/) | A single oscillator with a filter and a gate-controlled ADSR envelope. |
-| [`wavegraph-polysynth`](wavegraph-polysynth/) | Route frame-timed messages to a fixed number of monosynth voices and mix their output. |
-| [`wavegraph-hoover`](wavegraph-hoover/) | Phase-locked saw, pulse and sub with a multi-stage envelope and dual-tap chorus. |
-| [`wavegraph-fm`](wavegraph-fm/) | Two sine operators per note, velocity-sensitive modulation, feedback and a separate brightness decay. |
-| [`wavegraph-guitar`](wavegraph-guitar/) | Plucked strings with four harmonic bands, a programmable bend, and live wheel control. |
-| [`wavegraph-supersaw`](wavegraph-supersaw/) | Seven detuned phase accumulators, a pitch-tracking high-pass and 2× oversampling. |
-| [`wavegraph-wavetable`](wavegraph-wavetable/) | Four independent scan clocks, two synthesized organ programs, and two WaveEdit banks. |
 | [`wavegraph-303`](wavegraph-303/) | A TB-303 voice that handles accent, slide and live parameter changes. |
-| [`wavegraph-sampler`](wavegraph-sampler/) | One-shot PCM playback from borrowed sample data. |
 | [`wavegraph-808`](wavegraph-808/) | Six synthesized drum voices, with pulse-excited bodies, a metal oscillator bank shared by the hats and cowbell, and individual and mixed outputs. |
 | [`wavegraph-909`](wavegraph-909/) | Six-voice 909 kit with modeled drums, sampled cymbals, individual outputs and hi-hat choke. |
+| [`wavegraph-fm`](wavegraph-fm/) | Two sine operators per note, velocity-sensitive modulation, feedback and a separate brightness decay. |
+| [`wavegraph-guitar`](wavegraph-guitar/) | Plucked strings with four harmonic bands, a programmable bend, and live wheel control. |
+| [`wavegraph-hoover`](wavegraph-hoover/) | Phase-locked saw, pulse and sub with a multi-stage envelope and dual-tap chorus. |
+| [`wavegraph-monosynth`](wavegraph-monosynth/) | A single oscillator with a filter and a gate-controlled ADSR envelope. |
+| [`wavegraph-polysynth`](wavegraph-polysynth/) | Route frame-timed messages to a fixed number of monosynth voices and mix their output. |
+| [`wavegraph-sampler`](wavegraph-sampler/) | One-shot PCM playback from borrowed sample data. |
+| [`wavegraph-supersaw`](wavegraph-supersaw/) | Seven detuned phase accumulators, a pitch-tracking high-pass and 2× oversampling. |
+| [`wavegraph-wavetable`](wavegraph-wavetable/) | Four independent scan clocks, two synthesized organ programs, and two WaveEdit banks. |
 
 ## Implement a new instrument
 
