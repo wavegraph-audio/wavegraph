@@ -42,9 +42,28 @@ pub const ALL_OPERATIONS: u8 = PARAMETER_OPERATIONS | WAIT;
 /// Maximum time a host can hold a single [`Request::Wait`], in milliseconds.
 pub const MAX_WAIT_MS: u16 = 500;
 
-/// Last accepted state and time budget for a single long poll.
-/// The client echoes the entire state so a host needs no subscription table.
-/// Keeping the frame on the client lets Wait fit in one USB MIDI transfer.
+/// Last accepted state and time budget for one [`Request::Wait`] (tag 39).
+///
+/// [`Request::Watch`] carries a frame number. Despite its name, this struct
+/// belongs to **Wait**. The client sends the state it last saw so the host
+/// can [compare it](crate::discovery::observe) on the very first block,
+/// even if the knob moved between requests. The host can forget the client's
+/// observation as soon as it replies.
+///
+/// # Why keep the frame number on the client?
+///
+/// A [`Target`] takes 13 bytes (three `u32` fields and a node byte). Add a
+/// two-byte parameter ID, two four-byte values, one owner byte, and a
+/// two-byte hold time in milliseconds. That gives 26 bytes before packing.
+/// The [SysEx envelope](crate::protocol) adds a mask for each group of up
+/// to seven bytes, an 11-byte header, and one terminator. The result is
+/// `26 + 4 + 11 + 1 = 42` bytes.
+///
+/// USB MIDI carries three SysEx bytes per four-byte event. Those 42 bytes
+/// fill 14 events, or 56 bytes of the FM-1's 64-byte transfer. Adding the
+/// eight-byte frame would take the packed message to 51 bytes, or 17 events
+/// (68 bytes). Instead, the client checks the frame in [`Reply::Value`]
+/// against its local copy before accepting a change.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Watch {
     /// A change to any of the three fields wakes the caller.

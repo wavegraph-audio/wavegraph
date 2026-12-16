@@ -14,6 +14,37 @@ instrument in its native units. Install the [WaveGraph firmware][firmware] on
 an FM-1 for graph discovery and Start/Stop. Earlier MIDI firmware can still
 receive ordinary notes and control changes.
 
+## Two 303s, one MIDI channel
+
+Suppose two 303s play a bass line in unison. Send CC74 on their shared
+channel and both filters sweep. How can a controller open just the second
+filter, then follow it when the sequencer takes over?
+
+Remote v2 borrows its approach to discovery from [OSCQuery][oscquery]. A control
+surface can ask the running rack which controls exist, how to label them,
+and what values they accept. It can draw a cutoff dial in Hz without
+knowing anything about a 303 in advance.
+
+OSCQuery describes an Open Sound Control (OSC) address space in JSON over
+HTTP. WaveGraph describes a signal graph and its controls over MIDI SysEx.
+An OSCQuery client would need a bridge to speak to a WaveGraph host.
+
+You can try the same edits on the stock 3389 rack. Its two 303s use
+separate channels, but the instance names work either way.
+
+```sh
+wr controls tb303.2
+wr explain tb303.2 cc 74 64
+wr set tb303.2 cutoff 721
+wr watch tb303.2 cutoff
+```
+
+`controls` lists the second 303's parameters. `explain` shows that CC74 at
+64 maps to 721 Hz without sending a CC. `set` queues that frequency for
+one instance. `watch` reads back what the engine applied. Reading a value
+is safe during automation. Sending it back as a CC could take control
+away from a playing clip.
+
 ## Features
 
 | Features | Contents |
@@ -253,22 +284,41 @@ An Error ends any exchange. A Set timeout leaves the result unknown.
 Read the applied state before deciding whether another edit is appropriate.
 The client caches descriptors by definition within the active graph, so two
 303s share the same metadata. Values always belong to one binding.
-`Client::subscribe` captures a full observation. If `Client::hello` includes
-`v2::WAIT`, use `Client::wait_for_change` on parameters marked `v2::WATCH`.
-Otherwise, call `Client::poll` at the desired interval. Both report the
-latest state and can coalesce intermediate changes. A repeat after a lost
-reply needs only the last observation. Drop the subscription to stop.
 
-Wait (tag 39) carries the target, parameter ID, the Value record's base,
-effective value, and owner, then a little-endian `u16` hold time in
-milliseconds (1 through 500). The client keeps the full frame cursor and
-checks that each changed Value advances it. This keeps Wait to 42 SysEx
-bytes, or 14 USB MIDI events, within one 64-byte FM-1 transfer. The host compares the
-applied state against that observation even on the first check. A newer
-frame alone leaves the request pending. The deadline stays fixed across
-unchanged blocks. `Unchanged` keeps the client's previous observation.
-The Rust client reserves at least half of each attempt's timeout for I/O.
-An I/O timeout is an error and leaves the observation intact.
+### Why does `wr watch` keep asking?
+
+OSCQuery supports optional **push** feedback over WebSockets. Send
+`LISTEN` once and the server forwards OSC messages sent to that address.
+Send `IGNORE` to stop.
+
+WaveGraph follows **applied state**. Suppose a clip takes over a filter
+at exactly 721 Hz, the same cutoff the program had set. The dial stays
+put, but its automation light should come on. Only the *owner* changed.
+On the next step the clip can raise the *effective* cutoff to 808 Hz
+while the program's *base* value stays at 721 Hz.
+
+The subscription lives in the client. `Client::subscribe` reads the first
+observation. For a parameter marked `v2::WATCH`, the client has two ways
+to refresh it.
+
+| Client call | What the host checks | When the host answers |
+| --- | --- | --- |
+| `poll` (Watch) | Has the audio frame advanced? | On the first observation. The client filters out identical state. |
+| `wait_for_change` (Wait) | Has the base value, effective value, or owner changed? | On the first difference, or with `Unchanged` at the deadline. |
+
+By default, `wr watch` sends **Wait** when `Client::hello` advertises
+`v2::WAIT`. Otherwise it calls `poll` periodically. With **long polling**,
+a knob turn can wake the request on the next observed block. A stationary
+knob can go 500 ms between replies. Each Wait carries the previous state,
+so the host needs no subscriber list or notification queue.
+
+Renew after either reply, retry a lost read from the last good observation,
+or stop asking to unsubscribe. A sweep that returns to its starting state
+between observations can go unnoticed. This works well for a display but
+can lose gestures in a recording.
+
+See [`discovery::observe`][observe] for a block-by-block example and
+[`v2::Watch`][watch] for how a Wait fits in one FM-1 USB transfer.
 
 Each desktop connection can hold one Wait while serving MIDI and other
 queries. The FM-1 shares its single SysEx request slot across operations.
@@ -325,6 +375,9 @@ intentionally submit for inclusion in this work (as defined in the Apache-2.0
 license) under both licenses above, without additional terms or conditions.
 
 [host]: https://crates.io/crates/wavegraph
+[oscquery]: https://github.com/Vidvox/OSCQueryProposal
+[observe]: https://docs.rs/wavegraph-remote/latest/wavegraph_remote/discovery/fn.observe.html
+[watch]: https://docs.rs/wavegraph-remote/latest/wavegraph_remote/v2/struct.Watch.html
 [firmware]: https://github.com/wavegraph-audio/wavegraph/releases/latest
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-remote?logo=rust
 [crate]: https://crates.io/crates/wavegraph-remote
