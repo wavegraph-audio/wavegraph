@@ -17,7 +17,8 @@ required-features = ["cli"]
 default = ["cli"]
 cli = ["dep:clap", "dep:tracing-appender", "dep:tracing-subscriber", "tokio/signal"]
 ffi = ["dep:libc", "dep:socket2"]
-media = ["mp3", "wav", "aiff", "vorbis", "flac", "aac", "alac"]
+media = ["mp3", "wav", "aiff", "vorbis", "flac", "aac", "alac", "hardware"]
+hardware = ["wav", "wavegraph-media/midi", "wavegraph-media/record", "dep:midir"]
 media-player = ["dep:wavegraph-media", "dep:wavegraph-sampler", "wavegraph-remote/library"]
 onelibrary = ["media-player", "wavegraph-media/onelibrary-db"]
 mp3 = ["media-player", "wavegraph-media/mp3"]
@@ -47,6 +48,11 @@ wavegraph-sample.workspace = true
 wavegraph-sampler = { workspace = true, optional = true, features = ["stereo"] }
 wavegraph-sequencer.workspace = true
 
+# Match the Unix desktop audio targets. Portable builds can still serve
+# MIDI files and record the graph master without a native MIDI driver.
+[target.'cfg(any(target_os = "macos", all(target_os = "linux", target_pointer_width = "64")))'.dependencies]
+midir = { version = "0.11.2", optional = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 socket2 = { version = "0.6", optional = true }
@@ -62,6 +68,7 @@ tracing-subscriber = { version = "0.3.10", features = ["env-filter"], optional =
 wavegraph-audio = { workspace = true, features = ["cpal"] }
 
 [dev-dependencies]
+tempfile = "3"
 wavegraph-guitar = { workspace = true, features = ["catalog"] }
 wavegraph-wavetable = { workspace = true, features = ["catalog"] }
 

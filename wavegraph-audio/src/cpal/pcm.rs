@@ -13,7 +13,7 @@ use ::cpal::{
 };
 use core::{
     num::NonZeroU32,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 use rubato::{Async, FixedAsync, Resampler, audioadapter_buffers::direct::InterleavedSlice};
@@ -90,13 +90,11 @@ fn stream_error(
     failures: &mut Producer<::cpal::Error>,
     output: Option<&OutputCounters>,
 ) {
-    match error.kind() {
-        ErrorKind::Xrun => {
-            if let Some(counters) = output {
-                counters.xruns.fetch_add(1, Ordering::Relaxed);
-            }
+    match (error.kind(), output) {
+        (ErrorKind::Xrun, Some(counters)) => {
+            counters.xruns.fetch_add(1, Ordering::Relaxed);
         }
-        ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => (),
+        (ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied, _) => (),
         _ => {
             // Return the first fatal error to the application without blocking the callback.
             let _ = failures.push(error);
@@ -106,7 +104,7 @@ fn stream_error(
 
 enum Callback {
     Output(Handoff<Consumer<Frame>>, Arc<OutputCounters>),
-    Input(Handoff<Producer<Frame>>),
+    Input(Handoff<Producer<Frame>>, Arc<AtomicBool>),
 }
 
 impl Callback {
@@ -160,7 +158,7 @@ impl Callback {
         let width = usize::from(config.channels);
         let counters = match &self {
             Self::Output(_, counters) => Some(counters.clone()),
-            Self::Input(_) => None,
+            Self::Input(..) => None,
         };
         let on_error = move |error| stream_error(error, &mut failures, counters.as_deref());
         let mut started = false;
@@ -178,11 +176,11 @@ impl Callback {
                 on_error,
                 None,
             ),
-            Self::Input(mut handoff) => device.build_input_stream(
+            Self::Input(mut handoff, overflow) => device.build_input_stream(
                 config,
                 move |data: &[T], _| {
                     if let Some(sink) = handoff.get() {
-                        read_input(sink, data, width, channels);
+                        read_input(sink, &overflow, data, width, channels);
                     }
                 },
                 on_error,
@@ -229,20 +227,30 @@ fn write_output<T: Sample + FromSample<i32>>(
 
 fn read_input<T: Sample>(
     sink: &mut Producer<Frame>,
+    overflow: &AtomicBool,
     data: &[T],
     width: usize,
     (left, right): (usize, usize),
 ) where
     i32: FromSample<T>,
 {
+    // Only this callback sets the flag. Once a frame is lost, keep the
+    // remaining queue contiguous even if the reader frees up space later.
+    if overflow.load(Ordering::Relaxed) {
+        return;
+    }
     let frames = data.chunks_exact(width);
-    let available = frames.len().min(sink.slots());
+    let requested = frames.len();
+    let available = requested.min(sink.slots());
     let chunk = sink
         .write_chunk_uninit(available)
         .expect("single producer owns the free slots");
     chunk.fill_from_iter(
         frames.map(|frame| [frame[left], frame[right]].map(|sample| i32::from_sample(sample) >> 8)),
     );
+    if available < requested {
+        overflow.store(true, Ordering::Release);
+    }
 }
 
 struct Converter {
@@ -335,12 +343,25 @@ impl OutputQueue {
 }
 
 pub(super) struct InputQueue {
+    overflow: Arc<AtomicBool>,
     queue: Consumer<Frame>,
     converter: Option<Converter>,
 }
 
 impl InputQueue {
     pub(super) fn read(&mut self, block: &mut Block) -> io::Result<bool> {
+        // Observe the producer's final write before testing for a full block.
+        // Return every complete block preceding the gap, including when the
+        // device outruns the reader before its first poll (e.g. ALSA null).
+        let overflow = self.overflow.load(Ordering::Acquire);
+        let complete = self.read_block(block)?;
+        if overflow && !complete {
+            return Err(io::Error::other("audio input queue overflow"));
+        }
+        Ok(complete)
+    }
+
+    fn read_block(&mut self, block: &mut Block) -> io::Result<bool> {
         let Some(converter) = &mut self.converter else {
             return Ok(self.queue.pop_entire_slice(block).is_ok());
         };
@@ -404,7 +425,9 @@ pub(super) fn open_input(
 ) -> io::Result<(Stream, InputQueue)> {
     let converter = Converter::new(config.sample_rate(), rate.get(), FixedAsync::Output)?;
     let (init, handoff) = Handoff::new();
-    let stream = Callback::Input(handoff).build(device, &config, channels, failures)?;
+    let overflow = Arc::default();
+    let stream = Callback::Input(handoff, Arc::clone(&overflow))
+        .build(device, &config, channels, failures)?;
     let block = converter
         .as_ref()
         .map_or(FRAMES, |c| c.sinc.input_frames_max());
@@ -412,12 +435,62 @@ pub(super) fn open_input(
         RingBuffer::new(queue_capacity(stream.buffer_size().unwrap_or(512), block)?);
     init(producer);
     stream.play().map_err(io::Error::other)?;
-    Ok((stream, InputQueue { queue, converter }))
+    Ok((
+        stream,
+        InputQueue {
+            queue,
+            converter,
+            overflow,
+        },
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_reports_backend_xruns() {
+        let (mut failures, mut received) = RingBuffer::new(1);
+        stream_error(ErrorKind::Xrun.into(), &mut failures, None);
+        assert_eq!(received.pop().expect("input xrun").kind(), ErrorKind::Xrun);
+    }
+
+    #[test]
+    fn capture_drains_whole_blocks_before_reporting_the_first_gap() -> io::Result<()> {
+        for converter in [None, Converter::new(48_000, 44_100, FixedAsync::Output)?] {
+            let needed = converter
+                .as_ref()
+                .map_or(FRAMES, |c| c.sinc.input_frames_next());
+            let (mut send, queue) = RingBuffer::new(needed.saturating_add(1));
+            let overflow = Arc::default();
+            let mut input = InputQueue {
+                overflow: Arc::clone(&overflow),
+                queue,
+                converter,
+            };
+            // Keep one extra frame before the gap. A later callback must
+            // never be allowed to complete a block with that leftover frame.
+            read_input(
+                &mut send,
+                &overflow,
+                &vec![0.5_f32; needed.saturating_add(2)],
+                1,
+                (0, 0),
+            );
+            let mut block = [[42; 2]; FRAMES];
+            assert!(input.read(&mut block)?);
+            if input.converter.is_none() {
+                assert_eq!(block, [[1 << 22; 2]; FRAMES]);
+            }
+            let previous = block;
+            read_input(&mut send, &overflow, &[-0.5_f32; FRAMES * 2], 1, (0, 0));
+            assert_eq!(input.queue.slots(), 1);
+            assert!(input.read(&mut block).is_err());
+            assert_eq!(block, previous);
+        }
+        Ok(())
+    }
 
     #[test]
     fn backend_xruns_are_reported_once_and_leave_the_stream_running() {
@@ -516,7 +589,8 @@ mod tests {
             device,
             [0, 0, i32::MIN, MAX_Q23 << 8, 0, 0, -256, 256, 0, 0, 0, 0]
         );
-        read_input(&mut send, &device, 4, (2, 3));
+        let overflow = AtomicBool::new(false);
+        read_input(&mut send, &overflow, &device, 4, (2, 3));
         assert_eq!(recv.pop(), Ok([MIN_Q23, MAX_Q23]));
         assert_eq!(recv.pop(), Ok([-1, 1]));
         assert_eq!(recv.pop(), Ok([0, 0]));
@@ -536,7 +610,7 @@ mod tests {
                 u32::EQUILIBRIUM
             ]
         );
-        read_input(&mut send, &mono, 2, (1, 1));
+        read_input(&mut send, &overflow, &mono, 2, (1, 1));
         assert_eq!(recv.pop(), Ok([4_000_000; 2]));
         assert_eq!(recv.pop(), Ok([0; 2]));
     }
@@ -585,20 +659,26 @@ mod tests {
             3
         );
 
-        let (mut send, recv) = RingBuffer::new(FRAMES);
+        // Both callbacks fit. Keep the 95 surplus frames for the next block.
+        let (mut send, recv) = RingBuffer::new(2 * FRAMES);
         let mut input = InputQueue {
+            overflow: Arc::default(),
             queue: recv,
             converter: None,
         };
         let mut block = [[42; 2]; FRAMES];
-        read_input(&mut send, &[0.5_f32; 3], 1, (0, 0));
+        read_input(&mut send, &input.overflow, &[0.5_f32; 3], 1, (0, 0));
         assert!(!input.read(&mut block)?);
         assert_eq!(block, [[42; 2]; FRAMES]);
-        read_input(&mut send, &[-0.25_f32; 220], 1, (0, 0));
+        read_input(&mut send, &input.overflow, &[-0.25_f32; 220], 1, (0, 0));
         assert!(input.read(&mut block)?);
         assert_eq!(block[..3], [[1 << 22; 2]; 3]);
         assert_eq!(block[3..], [[-(1 << 21); 2]; 125]);
         assert!(!input.read(&mut block)?);
+        read_input(&mut send, &input.overflow, &[0.0_f32; 33], 1, (0, 0));
+        assert!(input.read(&mut block)?);
+        assert_eq!(block[..95], [[-(1 << 21); 2]; 95]);
+        assert_eq!(block[95..], [[0; 2]; 33]);
         Ok(())
     }
 
@@ -612,6 +692,7 @@ mod tests {
             period_frames: None,
         };
         let mut input = InputQueue {
+            overflow: Arc::default(),
             queue: recv,
             converter: Converter::new(48_000, 44_100, FixedAsync::Output)?,
         };

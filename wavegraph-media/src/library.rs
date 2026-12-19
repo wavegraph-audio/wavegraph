@@ -78,9 +78,126 @@ impl LibraryEntry {
 #[derive(Debug, Default)]
 pub struct DirectoryStorage {
     entries: Vec<LibraryEntry>,
+    #[cfg(all(feature = "midi", feature = "record"))]
+    sections: Option<(usize, usize)>,
     #[cfg(feature = "onelibrary-db")]
     catalog: Option<crate::onelibrary::OneLibrary>,
     notice: Option<String>,
+}
+
+/// Host-opened roots. The audio and MIDI directories are read-only.
+/// Only the separate recording handle can create a new file.
+#[cfg(all(feature = "midi", feature = "record"))]
+#[derive(Debug, Default)]
+pub struct Exports {
+    audio: Option<Dir>,
+    midi: Option<Arc<Dir>>,
+    recordings: Option<crate::record::Recordings>,
+}
+
+#[cfg(all(feature = "midi", feature = "record"))]
+impl Exports {
+    /// Open the chosen directories once. Passing the same directory for
+    /// audio and MIDI exports both sets of formats.
+    /// # Errors
+    /// Reports errors opening any requested root.
+    pub fn open(
+        audio: Option<&Path>,
+        midi: Option<&Path>,
+        recorded: Option<&Path>,
+    ) -> io::Result<Self> {
+        let dir = |path: &Path| Dir::open_ambient_dir(path, ambient_authority());
+        Ok(Self {
+            audio: audio.map(dir).transpose()?,
+            midi: midi.map(dir).transpose()?.map(Arc::new),
+            recordings: recorded.map(crate::record::Recordings::open).transpose()?,
+        })
+    }
+
+    /// The optional create-only recording destination.
+    #[must_use]
+    pub fn recordings(&self) -> Option<crate::record::Recordings> {
+        self.recordings.clone()
+    }
+
+    /// Re-enumerate through the same handles, assigning a new generation.
+    /// A OneLibrary database only controls membership in the audio collection.
+    /// # Errors
+    /// Reports root enumeration errors.
+    pub fn scan(&self, key: Option<&str>) -> io::Result<SongLibrary> {
+        #[cfg(not(feature = "onelibrary-db"))]
+        let _ = key;
+        let mut library = match &self.audio {
+            Some(root) => {
+                #[cfg(feature = "onelibrary-db")]
+                {
+                    SongLibrary::from_dir_with_key(root.try_clone()?, key)?
+                }
+                #[cfg(not(feature = "onelibrary-db"))]
+                {
+                    SongLibrary::from_dir(root.try_clone()?)?
+                }
+            }
+            None => SongLibrary::default(),
+        };
+        let entries = &mut library.storage.entries;
+        let midi = entries.len();
+        if let Some(root) = &self.midi {
+            let tracks =
+                SongLibrary::scan_files(root, crate::midi::supports_path, |root, path| {
+                    let title = path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let track = Track {
+                        path,
+                        title,
+                        artist: String::new(),
+                        album: String::new(),
+                    };
+                    Ok(SongLibrary::row(
+                        root,
+                        TrackMetadata::new(track, true, None),
+                    ))
+                })?;
+            entries.extend(tracks.storage.entries);
+        }
+        let recorded = entries.len();
+        if let Some(folder) = &self.recordings {
+            let tracks = SongLibrary::scan_files(
+                &folder.0,
+                |path| {
+                    path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+                        && supports_path(path)
+                },
+                SongLibrary::index,
+            )?;
+            entries.extend(tracks.storage.entries);
+        }
+        library.storage.sections = Some((midi, recorded));
+        Ok(library)
+    }
+}
+
+#[cfg(all(feature = "midi", feature = "record"))]
+impl SongLibrary {
+    /// Display-only section for an exported row. Never used to resolve a filename.
+    #[must_use]
+    pub fn section(&self, index: u32) -> &'static str {
+        let Some((midi, recorded)) = self.storage.sections else {
+            return "";
+        };
+        let i = index as usize;
+        if i >= recorded {
+            "recorded/"
+        } else if i >= midi {
+            "midi/"
+        } else {
+            ""
+        }
+    }
 }
 
 /// A desktop song library rooted in an open directory.
@@ -236,6 +353,14 @@ impl SongLibrary {
     }
 
     fn scan_directory(root: &Arc<Dir>) -> io::Result<Self> {
+        Self::scan_files(root, supports_path, Self::index)
+    }
+
+    fn scan_files(
+        root: &Arc<Dir>,
+        accepts: impl Fn(&Path) -> bool,
+        index: impl Fn(&Arc<Dir>, PathBuf) -> io::Result<LibraryEntry>,
+    ) -> io::Result<Self> {
         let mut pending = vec![PathBuf::new()];
         let mut entries = Vec::new();
         while let Some(parent) = pending.pop() {
@@ -252,8 +377,8 @@ impl SongLibrary {
                 if kind.is_dir() {
                     pending.push(name);
                 } else if kind.is_file()
-                    && supports_path(&name)
-                    && let Ok(entry) = Self::index(root, name)
+                    && accepts(&name)
+                    && let Ok(entry) = index(root, name)
                 {
                     entries.push(entry);
                 }
@@ -304,8 +429,12 @@ impl SongLibrary {
 
     fn index(root: &Arc<Dir>, name: PathBuf) -> io::Result<LibraryEntry> {
         let source = TrackSource::scoped(root.clone(), name);
-        Ok(LibraryEntry {
-            metadata: Arc::new(source.read_metadata(false)?),
+        Ok(Self::row(root, source.read_metadata(false)?))
+    }
+
+    fn row(root: &Arc<Dir>, metadata: TrackMetadata) -> LibraryEntry {
+        LibraryEntry {
+            metadata: Arc::new(metadata),
             #[cfg(feature = "onelibrary-db")]
             catalog_musical: None,
             root: root.clone(),
@@ -313,7 +442,7 @@ impl SongLibrary {
             analysis: None,
             #[cfg(feature = "rbox")]
             vendor_analysis: None,
-        })
+        }
     }
 
     /// Snapshot entries, with library-relative names and normalized display tags.

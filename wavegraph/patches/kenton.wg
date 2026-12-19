@@ -1,0 +1,10 @@
+# Edit ch to match the converter. Connect the synth's audio out to a line input.
+# Select the MIDI port and the mono return channel when starting WaveGraph.
+node kenton external ch=1
+
+# Leave song stopped for an isolated take. Cue audio with wr play-media song ID.
+node song media
+mix leftBus kenton.left song.left
+mix rightBus kenton.right song.right
+output left leftBus.out
+output right rightBus.out

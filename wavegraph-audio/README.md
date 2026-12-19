@@ -69,10 +69,12 @@ periodic scan. The example scans every 250 ms and services PCM between scans.
   queue accepted PCM. It provides no DAC timestamp. Changing the selected route
   can discard queued samples. Keep synth state outside the port.
 - `Capture::read` yields a complete stereo block or leaves the destination alone.
-  Open an input only when recording is desired, drain it regularly and drop it when
-  finished. When the input queue fills, new frames are dropped. Opening a microphone requires macOS
-  permission. Input and output can have independent clocks. This release does not
-  provide drift-compensated monitoring between two devices.
+  Open the input when recording starts, drain it regularly, and drop it when
+  finished. If the desktop input queue overflows, reads return complete blocks
+  up to the first lost frame. The next read reports an error and closes the
+  stream. Use `Input::sync` to reopen it for a new take. Opening a microphone
+  requires macOS permission. Input and output can have independent clocks.
+  This release does not provide drift-compensated monitoring between two devices.
 - On FM-1, service `Dac(output, master).render(...)` in the ALNK0 task.
   It passes the BSP's exact `RefillInterval` before sample selection, preserves
   `Written`, `Late` and `WouldBlock`, and borrows the existing staging block.

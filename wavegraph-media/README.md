@@ -59,6 +59,22 @@ clients, the DSP host resolves a catalog ID to a `LibraryEntry` and opens
 that entry's source. The [player guide](../wavegraph/src/guide/player.md)
 shows the command-line workflow.
 
+### MIDI files and master recording
+
+The `midi` feature adds `midi::Performance`, a single part with ordered
+note and controller events timed from the file's tempo map. The `record`
+feature adds a stereo Q23 input tap and a 24-bit PCM WAV writer on Unix
+and Windows. Pass a `record::Recordings` directory and the master rate
+to `record::Recorder::<128>::new`. Submit each accepted master block once
+to the returned tap. Start a take on a control worker and call
+`Take::finish` there to drain the queue and finalize the WAV.
+
+With `midi,record,wav`, `Exports::open` accepts independent audio, MIDI,
+and recording directories. Only the recording handle can create a file.
+Every `Exports::scan` enumerates the original handles into a fresh
+`SongLibrary`. MIDI and recorded rows follow the audio rows, preserving
+the audio catalog's order. A client sees IDs and relative display names.
+
 ## Mounted libraries
 
 `Library<S>` binds a storage backend to a mount generation. `Storage::entry`

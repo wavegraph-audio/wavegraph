@@ -430,6 +430,8 @@ impl<Q> Port<Q> {
 /// One graph master routed to a desktop output.
 pub struct Output(Port<pcm::OutputQueue>);
 /// One independent capture stream. Drop it to stop recording.
+/// After a queue overflow, reads deliver complete blocks up to the gap,
+/// then return an error and take the port offline. Call [`Self::sync`] to reopen it.
 pub struct Input(Port<pcm::InputQueue>);
 
 macro_rules! port {
@@ -538,10 +540,10 @@ impl Capture for Input {
     type Error = io::Error;
 
     fn read(&mut self, out: &mut Block) -> io::Result<bool> {
-        match self.0.queue()? {
-            Some(queue) => queue.read(out),
-            None => Ok(false),
-        }
+        let Some(queue) = self.0.queue()? else {
+            return Ok(false);
+        };
+        queue.read(out).inspect_err(|_| self.0.link = None)
     }
 }
 

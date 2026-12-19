@@ -398,6 +398,18 @@ embedded cover and report its format and size. `wr play-media ALIAS ID`
 plays the selected recording on that graph node. The [host player
 guide](../wavegraph/src/guide/player.md) shows how to export a directory.
 
+With a media-enabled desktop host, use `wr play-media kenton ID` for
+MIDI playback or `wr take kenton ID` to record one pass through the
+external instrument. Use `wr recording` for status and `wr stop` to end
+a pass early. For a continuous master recording, use `wr record` and
+`wr finish`. Manual recording continues when the transport stops.
+After importing a file or saving a take, `wr rescan` refreshes the open
+directories. Run `wr library` again to get current IDs.
+
+`Client::media_action` sends a `media::Action` and returns a short status.
+The desktop host accepts operations only for resources the host operator
+enabled. The request carries no filename, port name, or sample data.
+
 `Client::library_entry` reads one filename per call. Start at
 `media::TrackId::FIRST` and advance with the returned ID's `next()`.
 `Client::track_metadata` returns the same `TrackMetadata` type as the

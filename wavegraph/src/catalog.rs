@@ -53,6 +53,7 @@ impl InstrumentCatalog {
             if !InstrumentId::valid_kind(entry.kind)
                 || entries[..i].iter().any(|other| other.kind == entry.kind)
                 || entry.kind == "media"
+                || (cfg!(feature = "hardware") && entry.kind == "external")
                 || crate::effects::spec(entry.kind).is_some()
             {
                 return Err(io::Error::new(

@@ -161,6 +161,19 @@ pub(super) enum Command {
     },
     /// List the tracks exported by the connected target.
     Library,
+    /// Rescan exported directories. Run library again for fresh IDs.
+    Rescan,
+    /// Begin a new WAV of the graph master.
+    Record,
+    /// Finalize a recording started with record.
+    Finish,
+    /// Show the current performance and recording status.
+    Recording,
+    /// Record an external instrument through the end of a MIDI file and its tail.
+    Take {
+        alias: String,
+        id: wavegraph_remote::media::TrackId,
+    },
     /// Show tags for a library track.
     Metadata {
         id: wavegraph_remote::media::TrackId,

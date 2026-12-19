@@ -135,6 +135,8 @@ pub(crate) fn with_renderer_observed<R>(
     let mut tracks = Vec::with_capacity(storage.len());
     let mut controls = Vec::new();
     let mut effect_settings = Vec::new();
+    #[cfg(feature = "hardware")]
+    let mut input = None;
     for (mut node, storage) in compiled.nodes.into_iter().zip(&mut storage) {
         let at_node = |msg: String| invalid(format!("line {} ({}): {msg}", node.line, node.alias));
         let instance = node
@@ -175,6 +177,15 @@ pub(crate) fn with_renderer_observed<R>(
         #[cfg(feature = "media-player")]
         let mut media = None;
         let (object, sequence): (Box<Object<'_>>, _) = match catalog.find(&node.kind) {
+            #[cfg(feature = "hardware")]
+            None if node.kind == "external" => {
+                if channel.is_none() || !node.options.is_empty() || input.is_some() {
+                    return Err(at_node("use one external node with ch=1..16".into()));
+                }
+                let instrument = crate::media_player::External::default();
+                input = Some(instrument.0.clone());
+                (Box::new(instrument), None)
+            }
             #[cfg(feature = "media-player")]
             None if node.kind == "media" => {
                 if !node.options.is_empty() {
@@ -261,6 +272,8 @@ pub(crate) fn with_renderer_observed<R>(
     };
     run(
         &mut Renderer {
+            #[cfg(feature = "hardware")]
+            input,
             patch,
             tracks,
             buffers,
@@ -416,6 +429,8 @@ fn push_event(events: &mut Vec<Event<Message>>, event: Event<Message>) -> io::Re
 }
 
 pub(crate) struct Renderer<'run, 'node> {
+    #[cfg(feature = "hardware")]
+    pub(crate) input: Option<crate::media_player::Return>,
     patch: Patch<'run, 'node, Message, I24, MAX_PORTS>,
     tracks: Vec<Track>,
     buffers: Vec<[I24; FRAMES]>,
