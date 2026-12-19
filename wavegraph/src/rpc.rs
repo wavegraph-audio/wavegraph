@@ -1,6 +1,10 @@
 //! Serve the same MIDI and graph-discovery messages as the FM-1 over a byte stream.
 
 mod discovery;
+#[cfg(all(unix, feature = "hardware"))]
+mod hardware;
+#[cfg(all(unix, feature = "hardware"))]
+pub use hardware::midi_outputs;
 #[cfg(feature = "media-player")]
 mod media;
 #[cfg(unix)]
@@ -178,6 +182,12 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
         }
         if let Some(command) = MidiCommand::decode(bytes) {
             tracing::info!(?command, "received MIDI command");
+            #[cfg(all(unix, feature = "hardware"))]
+            if command == MidiCommand::Stop
+                && let Some(export) = &rpc.media
+            {
+                export.stop().await;
+            }
             control
                 .commands
                 .send(Command::Midi(command))
@@ -195,7 +205,10 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
                     discovery::response(control, query, request, &mut response, &mut pending)?;
                 }
                 #[cfg(feature = "media-player")]
-                query if wavegraph_remote::media::is_media(query) => {
+                query
+                    if wavegraph_remote::media::is_media(query)
+                        || wavegraph_remote::media::Action::is_request(query) =>
+                {
                     media::response(rpc, query, request, &mut cover, &mut response).await?;
                 }
                 query => legacy_response(control, query, request, &mut response)?,

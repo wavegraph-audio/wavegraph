@@ -4,6 +4,9 @@
 use clap::Parser;
 use std::{fs, io, path::PathBuf, process::ExitCode};
 
+#[cfg(all(unix, feature = "hardware"))]
+mod ports;
+
 /// Play a WaveGraph text patch. With no file, play the included 3389 rack.
 #[derive(Parser)]
 #[command(version, about)]
@@ -14,6 +17,9 @@ struct Args {
     #[cfg(all(unix, feature = "media-player"))]
     #[arg(long, conflicts_with_all = ["no_socket", "check", "list_outputs"])]
     media_library: Option<PathBuf>,
+    #[cfg(all(unix, feature = "hardware"))]
+    #[command(flatten)]
+    ports: ports::Ports,
     /// Clock tempo in beats per minute.
     #[arg(long, default_value_t = 122, value_parser = clap::value_parser!(u16).range(30..=300))]
     tempo: u16,
@@ -49,6 +55,10 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Args) -> io::Result<()> {
+    #[cfg(all(unix, feature = "hardware"))]
+    if args.ports.list()? {
+        return Ok(());
+    }
     if args.list_outputs {
         #[cfg(any(
             target_os = "macos",
@@ -80,6 +90,12 @@ fn run(args: Args) -> io::Result<()> {
     #[cfg(all(unix, feature = "media-player"))]
     let default_patch = if args.media_library.is_some() {
         ("media.wg", wavegraph::MEDIA_PLAYER)
+    } else {
+        default_patch
+    };
+    #[cfg(all(unix, feature = "hardware"))]
+    let default_patch = if args.ports.midi_library.is_some() || args.ports.audio_input.is_some() {
+        ("kenton.wg", include_str!("../patches/kenton.wg"))
     } else {
         default_patch
     };
@@ -123,7 +139,7 @@ fn run(args: Args) -> io::Result<()> {
         } else {
             wavegraph::OutputMode::Device
         };
-        #[cfg(all(unix, feature = "media-player"))]
+        #[cfg(all(unix, feature = "media-player", not(feature = "hardware")))]
         let library = args
             .media_library
             .as_deref()
@@ -141,14 +157,19 @@ fn run(args: Args) -> io::Result<()> {
                 }
             })
             .transpose()?;
-        #[cfg(all(unix, feature = "media-player"))]
+        #[cfg(all(unix, feature = "media-player", not(feature = "hardware")))]
         if let Some(notice) = library
             .as_ref()
             .and_then(wavegraph::media::SongLibrary::notice)
         {
             tracing::warn!("{notice}");
         }
+        #[cfg(all(unix, feature = "hardware"))]
+        args.ports
+            .validate(patch.nodes.iter().any(|n| n.kind == "external"))?;
         let session = wavegraph::Session::new(patch, args.tempo, mode)?;
+        #[cfg(all(unix, feature = "hardware"))]
+        let mut session = session;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -159,8 +180,13 @@ fn run(args: Args) -> io::Result<()> {
                         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
                     let server = match socket {
                         Some(path) => {
+                            #[cfg(feature = "hardware")]
+                            let rpc = args
+                                .ports
+                                .export(&mut session, args.media_library.as_deref())?;
+                            #[cfg(not(feature = "hardware"))]
                             let rpc = session.control().rpc()?;
-                            #[cfg(feature = "media-player")]
+                            #[cfg(all(feature = "media-player", not(feature = "hardware")))]
                             let rpc = match library {
                                 Some(library) => rpc.with_media_library(library.into()),
                                 None => rpc,
@@ -186,6 +212,17 @@ fn run(args: Args) -> io::Result<()> {
                 };
                 #[cfg(windows)]
                 let interrupt = tokio::signal::ctrl_c();
+                #[cfg(all(
+                    feature = "hardware",
+                    any(
+                        target_os = "macos",
+                        all(target_os = "linux", target_pointer_width = "64")
+                    )
+                ))]
+                if let Some(name) = &args.ports.audio_input {
+                    let input = ports::capture(name, args.ports.input_channel)?;
+                    return session.run_input_until(input, interrupt).await;
+                }
                 session.run_until(interrupt).await
             })?;
         tracing::info!("playback stopped");

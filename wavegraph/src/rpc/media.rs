@@ -11,20 +11,31 @@ use wavegraph_remote::{
 
 #[derive(Debug)]
 pub(super) struct Export {
-    library: Arc<SongLibrary>,
-    workers: Semaphore,
+    pub(super) library: std::sync::RwLock<Arc<SongLibrary>>,
+    pub(super) workers: Semaphore,
+    #[cfg(all(unix, feature = "hardware"))]
+    pub(super) hardware: Option<super::hardware::Hardware>,
 }
 
 impl Export {
     pub(super) fn new(library: Arc<SongLibrary>) -> Self {
         Self {
-            library,
+            library: std::sync::RwLock::new(library),
             workers: Semaphore::new(2),
+            #[cfg(all(unix, feature = "hardware"))]
+            hardware: None,
         }
     }
 
+    pub(super) fn snapshot(&self) -> Result<Arc<SongLibrary>, Failure> {
+        self.library
+            .read()
+            .map(|s| s.clone())
+            .map_err(|_| Failure::Unavailable)
+    }
+
     async fn reply(
-        &self,
+        self: &Arc<Self>,
         request: Record<'_>,
         control: &Control,
         cover: &mut Option<(TrackId, Option<CoverArt>)>,
@@ -33,7 +44,8 @@ impl Export {
     ) -> Result<usize, Failure> {
         let filename;
         let fallback;
-        let reply = match media::resolve(&self.library, request)? {
+        let library = self.snapshot()?;
+        let reply = match media::resolve(&library, request)? {
             media::Selection::End => Record::End,
             media::Selection::Read {
                 track: id,
@@ -43,7 +55,18 @@ impl Export {
             } => {
                 let value: &[u8] = match field {
                     Field::Filename => {
-                        filename = meta.track.path.to_string_lossy();
+                        #[cfg(feature = "hardware")]
+                        {
+                            filename = format!(
+                                "{}{}",
+                                library.section(id.index),
+                                meta.track.path.to_string_lossy()
+                            );
+                        }
+                        #[cfg(not(feature = "hardware"))]
+                        {
+                            filename = meta.track.path.to_string_lossy();
+                        }
                         filename.as_bytes()
                     }
                     Field::Title => meta.track.title.as_bytes(),
@@ -54,10 +77,15 @@ impl Export {
                         &fallback
                     }
                     Field::CoverType | Field::CoverArt => {
+                        #[cfg(feature = "hardware")]
+                        if wavegraph_media::midi::supports_path(&meta.track.path) {
+                            let chunk = media::field_chunk(id, field, offset, &[])?;
+                            return media::encode(correlation, chunk, out)
+                                .map_err(|_| Failure::Invalid);
+                        }
                         if cover.as_ref().map(|(track, _)| *track) != Some(id) {
                             let _worker = self.workers.try_acquire().map_err(|_| Failure::Busy)?;
-                            let Ok(Some(source)) =
-                                self.library.select(self.library.generation(), id.index)
+                            let Ok(Some(source)) = library.select(library.generation(), id.index)
                             else {
                                 return Err(Failure::Unavailable);
                             };
@@ -85,6 +113,15 @@ impl Export {
                 media::field_chunk(id, field, offset, value)?
             }
             media::Selection::Play { node, source } => {
+                #[cfg(all(unix, feature = "hardware"))]
+                if wavegraph_media::midi::supports_path(source.name())
+                    && let Record::Play { track, .. } = request
+                {
+                    self.action(media::Action::Take { track, node }, false)
+                        .await?;
+                    return media::encode(correlation, Record::Accepted, out)
+                        .map_err(|_| Failure::Invalid);
+                }
                 let _worker = self.workers.try_acquire().map_err(|_| Failure::Busy)?;
                 control
                     .play_media(node, source)
@@ -111,6 +148,15 @@ pub(super) async fn response(
     let mut frame = [0; protocol::MAX_FRAME];
     let mut scratch = [0; protocol::MAX_PAYLOAD];
     let result = match (&rpc.media, media::decode(bytes, &mut scratch)) {
+        #[cfg(all(unix, feature = "hardware"))]
+        (Some(export), _) if media::Action::is_request(bytes) => match media::Action::decode(bytes)
+        {
+            Ok((_, action)) => export.action(action, true).await.and_then(|status| {
+                media::report(id, &status, &mut frame).map_err(|_| Failure::TooLarge)
+            }),
+            Err(_) => Err(Failure::Invalid),
+        },
+        (None, _) if media::Action::is_request(bytes) => Err(Failure::Disabled),
         (_, Err(_)) => Err(Failure::Invalid),
         (None, _) => Err(Failure::Disabled),
         (Some(export), Ok((_, request))) => {

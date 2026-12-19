@@ -21,6 +21,32 @@ impl PartialEq for Recording {
 // take effect at the block boundary in the same queue order as transport events.
 pub(crate) type Selection = Rc<Cell<Option<Recording>>>;
 
+/// The input service supplies exactly one return block for each render it requests.
+#[cfg(feature = "hardware")]
+pub(crate) type Return = Rc<Cell<Option<wavegraph_audio::Block>>>;
+
+#[cfg(feature = "hardware")]
+#[derive(Default)]
+pub(crate) struct External(pub Return);
+
+#[cfg(feature = "hardware")]
+impl Process<Message, I24> for External {
+    fn inlets(&self) -> &[Port] {
+        &[Port::Message]
+    }
+    fn outlets(&self) -> &[Port] {
+        &[Port::Signal; 2]
+    }
+    fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, I24>) {
+        let samples = self.0.take().unwrap_or([[0; 2]; FRAMES]);
+        for (channel, out) in cx.outputs.iter_mut().enumerate() {
+            for (dest, frame) in out[..cx.frames].iter_mut().zip(&samples) {
+                *dest = I24::from_pcm_i32(frame[channel]);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Player {
     pub selection: Selection,

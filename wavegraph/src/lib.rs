@@ -99,6 +99,8 @@ pub use host::{Control, Host, OutputMode, Session};
 pub use rpc::Rpc;
 #[cfg(unix)]
 pub use rpc::UnixServer;
+#[cfg(all(unix, feature = "hardware"))]
+pub use rpc::midi_outputs;
 #[cfg(any(unix, windows))]
 pub use scope::Waveform;
 pub use sequencer::performance_events::{BAR_TICKS, BarLaunch, BassMotion, BassPoint, TakeEvents};

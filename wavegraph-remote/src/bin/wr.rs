@@ -21,7 +21,9 @@ use std::{
     thread,
     time::Instant,
 };
-use wavegraph_remote::{Channel, Client, Graph, MidiCommand, Node, PortKind, Transport};
+use wavegraph_remote::{
+    Channel, Client, Graph, MidiCommand, Node, PortKind, Transport, media::Action,
+};
 
 fn main() -> ExitCode {
     let args = Args::parse();
@@ -192,6 +194,11 @@ impl<T: Transport> Session<T> {
         Ok(false)
     }
 
+    fn media_action(&mut self, action: Action, output: &mut impl Write) -> io::Result<()> {
+        let status = self.client.media_action(action, self.timeout)?;
+        writeln!(output, "{}", label(&status))
+    }
+
     // A true result means that the user requested a graceful exit.
     fn execute(&mut self, command: Command, output: &mut impl Write) -> io::Result<bool> {
         if self.v1
@@ -277,6 +284,18 @@ impl<T: Transport> Session<T> {
                     self.channel = Channel::new(number)?;
                 }
                 writeln!(output, "Channel {}", self.channel.number())?;
+            }
+            Command::Rescan => self.media_action(Action::Rescan, output)?,
+            Command::Record => self.media_action(Action::Record, output)?,
+            Command::Finish => self.media_action(Action::Finish, output)?,
+            Command::Recording => self.media_action(Action::Status, output)?,
+            Command::Take { alias, id } => {
+                let node = self
+                    .graph()?
+                    .node(&alias)
+                    .ok_or(io::ErrorKind::NotFound)?
+                    .id;
+                self.media_action(Action::Take { track: id, node }, output)?;
             }
             Command::Library => {
                 let mut cursor = wavegraph_remote::media::TrackId::FIRST;

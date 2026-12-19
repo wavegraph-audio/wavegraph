@@ -189,12 +189,18 @@ pub(crate) struct Applied {
 
 #[derive(Debug)]
 pub(crate) struct Publisher {
+    #[cfg(feature = "hardware")]
+    recording: Option<wavegraph_media::record::Tap<FRAMES>>,
     accepted: watch::Sender<Applied>,
     monitor: Option<Box<Monitor>>,
 }
 
 impl Publisher {
     pub(crate) fn submit(&mut self, block: &Rendered) {
+        #[cfg(feature = "hardware")]
+        if let Some(tap) = &mut self.recording {
+            tap.submit(&block.samples);
+        }
         // Publish on the output service task, outside the DSP worker and
         // device callback. The block owns the same observations as the UI.
         self.accepted.send_modify(|applied| {
@@ -207,6 +213,12 @@ impl Publisher {
             monitor.submit(&block.playback, &block.samples, &block.taps);
         }
     }
+}
+
+#[derive(Default)]
+struct Pull {
+    #[cfg(feature = "hardware")]
+    input: Option<Block>,
 }
 
 /// A bound graph ready to run on the caller's Tokio runtime.
@@ -239,7 +251,7 @@ impl Publisher {
 pub struct Session {
     mode: OutputMode,
     control: Control,
-    render_requests: Option<std_mpsc::SyncSender<()>>,
+    render_requests: Option<std_mpsc::SyncSender<Pull>>,
     blocks: mpsc::Receiver<Rendered>,
     publisher: Publisher,
     dsp: Option<thread::JoinHandle<io::Result<()>>>,
@@ -436,7 +448,7 @@ impl Session {
         // Two queued blocks, one pending output, and one producer-owned block.
         const IN_FLIGHT: usize = 4;
         let (pcm, blocks) = mpsc::channel(QUEUED);
-        let (render_requests, requests) = std_mpsc::sync_channel(1);
+        let (render_requests, requests) = std_mpsc::sync_channel::<Pull>(1);
         let (ready, startup) = std_mpsc::sync_channel(1);
         let dsp = thread::Builder::new()
             .name("wavegraph-dsp".into())
@@ -480,9 +492,16 @@ impl Session {
                     // Each offline pull advances exactly one block. When live output
                     // takes over, the request sender closes and the PCM queue paces
                     // the worker. Both paths use the same renderer and voice state.
-                    for () in requests.iter().chain(core::iter::repeat(())) {
+                    for _request in requests
+                        .iter()
+                        .chain(core::iter::repeat_with(Pull::default))
+                    {
                         if pcm.is_closed() {
                             break;
+                        }
+                        #[cfg(feature = "hardware")]
+                        if let Some(input) = &renderer.input {
+                            input.set(_request.input);
                         }
 
                         let commands = core::iter::from_fn(|| events.try_recv().ok())
@@ -573,6 +592,8 @@ impl Session {
                 render_requests: Some(render_requests),
                 blocks,
                 publisher: Publisher {
+                    #[cfg(feature = "hardware")]
+                    recording: None,
                     accepted: publisher,
                     monitor: None,
                 },
@@ -601,7 +622,7 @@ impl Session {
         if let Some(requests) = &self.render_requests {
             // A closed request channel also closes the PCM stream. Read it
             // below so a rendering error is recovered from the worker.
-            let _ = requests.send(());
+            let _ = requests.send(Pull::default());
         }
 
         let Some(block) = self.blocks.blocking_recv() else {
@@ -610,6 +631,72 @@ impl Session {
         };
         self.publisher.submit(&block);
         Ok((block.samples, block.playback.step.is_some()))
+    }
+
+    /// Tap submitted stereo master blocks for a recorder.
+    #[cfg(feature = "hardware")]
+    pub fn set_recording_tap(&mut self, tap: wavegraph_media::record::Tap<FRAMES>) {
+        self.publisher.recording = Some(tap);
+    }
+
+    /// Pace the graph from the interface input and send the result to the
+    /// master tap. Monitor directly at the interface to avoid a feedback loop.
+    /// An independent output clock could consume samples faster than the ADC
+    /// supplies them, or let a slow output silently overflow the input queue.
+    ///
+    /// # Errors
+    /// Reports missing external nodes, stalled input, capture and DSP errors.
+    #[cfg(feature = "hardware")]
+    pub async fn run_input_until(
+        mut self,
+        mut input: impl wavegraph_audio::Capture<Error = io::Error>,
+        shutdown: impl Future<Output = io::Result<()>>,
+    ) -> io::Result<()> {
+        if !self
+            .control
+            .graph
+            .nodes
+            .iter()
+            .any(|n| n.kind == "external")
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "missing external node",
+            ));
+        }
+        let requests = self
+            .render_requests
+            .as_ref()
+            .ok_or(io::ErrorKind::BrokenPipe)?;
+        let capture = async {
+            let mut block = [[0; 2]; FRAMES];
+            let mut last = Instant::now();
+            loop {
+                if !input.read(&mut block)? {
+                    if last.elapsed() >= Duration::from_secs(2) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "audio input stalled",
+                        ));
+                    }
+                    time::sleep(Duration::from_micros(500)).await;
+                    continue;
+                }
+                last = Instant::now();
+                requests
+                    .try_send(Pull { input: Some(block) })
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                let rendered = self.blocks.recv().await.ok_or(io::ErrorKind::BrokenPipe)?;
+                self.publisher.submit(&rendered);
+            }
+        };
+        let result = tokio::select! {
+            result = capture => result,
+            result = shutdown => result,
+            () = self.control.shutdown.notified() => Ok(()),
+        };
+        self.close()?;
+        result
     }
 
     /// Service audio on the current Tokio runtime until shutdown completes.

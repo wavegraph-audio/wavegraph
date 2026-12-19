@@ -36,6 +36,10 @@ pub mod analysis_files;
 
 pub mod cursor;
 pub mod key;
+#[cfg(feature = "midi")]
+pub mod midi;
+#[cfg(all(feature = "record", any(unix, windows)))]
+pub mod record;
 pub mod tempo;
 pub mod waveform;
 
@@ -56,6 +60,13 @@ mod track;
 
 #[cfg(feature = "std")]
 pub use clip::{Clip, ClipPages, ClipWriter, Extent};
+#[cfg(all(
+    feature = "decode",
+    feature = "midi",
+    feature = "record",
+    any(unix, windows)
+))]
+pub use library::Exports;
 #[cfg(all(feature = "decode", any(unix, windows)))]
 pub use library::{DirectoryStorage, LibraryEntry, SongLibrary};
 #[cfg(feature = "decode")]

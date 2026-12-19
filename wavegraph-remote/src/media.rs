@@ -2,6 +2,8 @@
 //! The target assigns a fresh nonzero catalog ID when it mounts a library. A client
 //! starts with [`TrackId::FIRST`] and echoes the returned catalog for subsequent reads
 //! and playback. Records contain no caller-supplied filenames or file content.
+mod action;
+pub use action::{Action, report};
 #[cfg(feature = "library")]
 mod catalog;
 use crate::protocol::{self, ProtocolError};

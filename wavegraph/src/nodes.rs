@@ -33,7 +33,7 @@ pub(crate) enum Message {
 /// Named signal ports used by the compiler. MIDI and transport share inlet zero.
 pub(crate) fn spec(catalog: InstrumentCatalog, kind: &str) -> Option<NodeSpec> {
     #[cfg(feature = "media-player")]
-    if kind == "media" {
+    if kind == "media" || (cfg!(feature = "hardware") && kind == "external") {
         return Some(NodeSpec {
             inputs: &[],
             outputs: &["left", "right"],

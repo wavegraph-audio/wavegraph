@@ -22,6 +22,11 @@ requires Rust 1.95+. On Debian or Ubuntu, install `libasound2-dev` and
 `pkg-config`. See the [player guide][player] for listing audio outputs, checking
 a patch and controlling a running rack with `wr` on Unix.
 
+The `media` feature adds read-only audio and MIDI exports, external MIDI
+playback, and stereo master recording. The [player guide][player] walks
+through a MIDI-to-CV setup using [kenton.wg](patches/kenton.wg) and
+shows how to record a software mix.
+
 ## Embed the host
 
 ```toml

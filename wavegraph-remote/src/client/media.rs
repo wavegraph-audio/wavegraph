@@ -8,6 +8,28 @@ use std::{io, time::Instant};
 use wavegraph_media::{CoverArt, Track, TrackMetadata};
 
 impl<T: Transport> Client<T> {
+    /// Request a media operation and read its immediate status.
+    /// # Errors
+    /// Reports rejection, an unsupported peer, invalid status, or timeout.
+    pub fn media_action(&mut self, action: media::Action, timeout: Duration) -> io::Result<String> {
+        let until = deadline(timeout)?;
+        let mut frame = [0; protocol::MAX_FRAME];
+        let n = action
+            .encode(self.next_request(), &mut frame)
+            .map_err(invalid_protocol)?;
+        self.transport.send(&frame[..n])?;
+        let reply = self.receive_reply(until)?;
+        let mut scratch = [0; protocol::MAX_PAYLOAD];
+        match protocol::decode_record(&reply, &mut scratch).map_err(invalid_protocol)? {
+            (_, 26, bytes) => utf8(bytes.to_vec()),
+            (_, 24, _) => match media::decode(&reply, &mut scratch).map_err(invalid_protocol)? {
+                (_, Record::Error(reason)) => Err(rejection(reason)),
+                _ => Err(invalid("invalid media response")),
+            },
+            _ => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
     /// Read one library-relative filename. Start with [`TrackId::FIRST`] and use
     /// [`TrackId::next`] on each returned ID until the endpoint returns `None`.
     ///
@@ -159,12 +181,18 @@ fn utf8(bytes: Vec<u8>) -> io::Result<String> {
 
 fn rejection(reason: Failure) -> io::Error {
     let (kind, message) = match reason {
-        Failure::Disabled => (io::ErrorKind::Unsupported, "no media library exported"),
+        Failure::Disabled => (
+            io::ErrorKind::Unsupported,
+            "requested library, MIDI output, or recording directory is not enabled",
+        ),
         Failure::Stale => (
             io::ErrorKind::NotFound,
             "library changed; list its tracks again",
         ),
-        Failure::Unavailable => (io::ErrorKind::NotFound, "track unavailable"),
+        Failure::Unavailable => (
+            io::ErrorKind::NotFound,
+            "media unavailable. Check the host log and file format",
+        ),
         Failure::WrongNode => (
             io::ErrorKind::InvalidInput,
             "selected node cannot play media",
