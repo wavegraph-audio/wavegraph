@@ -39,8 +39,8 @@ module WaveGraph
       raise ArgumentError, "#{name} must be an integer in #{range}"
     end
 
-    def write_midi(*bytes)
-      socket.write([bytes.length, *bytes].pack("C*"))
+    def write_midi(status, key = 0, value = 0)
+      @client.call(:midi, status, key, value)
       self
     end
   end

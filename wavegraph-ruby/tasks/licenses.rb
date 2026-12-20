@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "fileutils"
-require "json"
 require "open3"
 
 module WaveGraphLicenses
@@ -10,24 +9,25 @@ module WaveGraphLicenses
   # (including its original objc-rs MIT notice from 9961247).
   FALLBACKS = File.join(__dir__, "notices")
 
-  def self.copy(host_dir, rust_target, destination)
-    flags = ["--locked", "--no-default-features", "--features", "ffi"]
-    tree = output("cargo", "tree", "--color", "never", *flags, "--target", rust_target,
-                  "--edges", "normal,no-proc-macro", "--prefix", "none", chdir: host_dir)
-    metadata = output("cargo", "metadata", *flags, "--format-version", "1",
-                      "--filter-platform", rust_target, chdir: host_dir)
-    # Cargo metadata can cover a whole workspace. Cargo tree selects the actual
-    # normal dependencies of the host for this target and feature set.
-    packages = JSON.parse(metadata).fetch("packages").to_h do |pkg|
-      label = "#{pkg.fetch('name')} v#{pkg.fetch('version')}"
-      label += " (#{File.dirname(pkg.fetch('manifest_path'))})" unless pkg["source"]
-      [label, pkg]
+  def self.copy(host_dir, rust_target, manifests, destination)
+    # Cargo tree selects the normal dependencies of each binary. Match
+    # registry packages to their actual builds without fetching metadata
+    # for unrelated applications in the workspace.
+    registry = {}
+    manifests.each do |id, directory|
+      next unless id.start_with?("registry+")
+
+      name, version = id.split("#").last.split("@")
+      registry["#{name} v#{version}"] = directory
     end
 
-    tree.lines.map { |l| l.chomp.delete_suffix(" (*)") }.uniq.sort.each do |label|
-      pkg = packages.fetch(label)
-      name = pkg.fetch("name")
-      directory = File.dirname(pkg.fetch("manifest_path"))
+    tree = ["cargo", "tree", "--locked", "--color", "never", "--target", rust_target,
+            "--edges", "normal,no-proc-macro", "--prefix", "none"]
+    host = output(*tree, "--no-default-features", "--features", "ffi", chdir: host_dir)
+    client = output(*tree, chdir: File.expand_path("..", __dir__))
+    (host + client).lines.map { |l| l.chomp.delete_suffix(" (*)") }.uniq.sort.each do |label|
+      name, version, path = label.match(/\A(\S+) v(\S+)(?: \((.*)\))?\z/).captures
+      directory = path || registry.fetch(label)
       files = Dir.children(directory).grep(/\A(?:licen[cs]e|copying|copyright|notice|unlicense)(?:$|[._-])/i)
                  .map { |f| File.join(directory, f) }.select { |f| File.file?(f) }
       if files.empty?
@@ -44,7 +44,7 @@ module WaveGraphLicenses
         files.concat(%w[samples/README.md samples/LICENSE-CC0].map { |f| File.join(directory, f) })
       end
 
-      crate_dir = File.join(destination, "#{name}-#{pkg.fetch('version')}")
+      crate_dir = File.join(destination, "#{name}-#{version}")
       FileUtils.mkdir_p(crate_dir)
       FileUtils.cp(files, crate_dir)
     end

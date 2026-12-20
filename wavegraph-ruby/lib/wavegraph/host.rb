@@ -3,10 +3,9 @@
 require "socket"
 
 module WaveGraph
+  # An embedded engine with the same Remote v2 controls as Remote.
   class Host
-    include Performance
-
-    attr_reader :socket
+    include Controller
 
     # A nil source selects the bundled 3389 rack.
     def self.start(source = nil, bpm: 122, headless: false)
@@ -27,7 +26,7 @@ module WaveGraph
     private_class_method :new
 
     # The closure owns only the native slot. Copies of a Host share its
-    # mutex, slot and socket, and the last owner triggers this fallback.
+    # mutex, slot, and client. The last owner triggers this fallback.
     def self.reaper(slot, pid)
       proc do
         next if Process.pid != pid || slot.read_pointer.null?
@@ -56,6 +55,7 @@ module WaveGraph
       ObjectSpace.define_finalizer(@lock, Host.send(:reaper, @slot, @pid))
       server, peer = UNIXSocket.pair
       begin
+        @client = Native::Client.new(peer, keeper: @lock)
         case source
         when nil
           Native.check(Native.host_start(server.fileno, nil, bpm, headless, @slot))
@@ -68,10 +68,11 @@ module WaveGraph
             Native.check(Native.host_start_source(server.fileno, buffer, length, bpm, headless, @slot))
           end
         end
-        @socket = peer
       ensure
-        server.close # The host duplicated this end on success.
-        peer.close unless @socket
+        # Both native owners duplicate their endpoint on success.
+        server.close
+        peer.close
+        @client&.close if @slot.read_pointer.null?
       end
     end
 
@@ -86,7 +87,7 @@ module WaveGraph
         status = Native.host_shutdown(@slot, timeout_ms)
         return false if status == Native::TIMEOUT
 
-        @socket.close if @slot.read_pointer.null? && !@socket.closed?
+        @client.close if @slot.read_pointer.null?
         Native.check(status)
         true
       end

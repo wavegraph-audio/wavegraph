@@ -1,0 +1,20 @@
+[package]
+name = "wavegraph-ruby"
+version = "0.1.2"
+description = "Remote v2 client binding for the WaveGraph RubyGem"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = "1"
+wavegraph-core.workspace = true
+wavegraph-remote = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

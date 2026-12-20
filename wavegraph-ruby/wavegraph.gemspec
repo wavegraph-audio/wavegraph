@@ -6,14 +6,14 @@ Gem::Specification.new do |spec|
   spec.name = "wavegraph"
   spec.version = WaveGraph::VERSION
   spec.authors = ["WaveGraph Developers"]
-  spec.summary = "Embed the WaveGraph audio engine in a Ruby application"
+  spec.summary = "Embed the WaveGraph audio engine or control a running rack from Ruby"
   spec.description = <<~TEXT
-    wavegraph.rb runs WaveGraph synths, drum machines and effects inside your
-    Ruby process. Play the factory 3389 rack with two TB-303 bass lines, a
-    TR-808 and a TR-909, or wire up your own instruments in a .wg patch.
+    Run WaveGraph synths, drum machines, and effects inside your Ruby
+    process or connect to a desktop host with Remote v2. Play the factory
+    3389 rack or wire up your own instruments in a .wg patch.
 
-    Send MIDI notes, sweep a filter and start or stop the sequencer from Ruby.
-    The native engine times the notes on its audio sample clock. Platform
+    Send MIDI notes, discover instrument controls, set one filter in Hz,
+    and follow automation on the engine's audio sample clock. Platform
     gems bundle the engine for CoreAudio on macOS, ALSA on Linux, or
     headless playback on either system.
   TEXT
@@ -22,7 +22,7 @@ Gem::Specification.new do |spec|
   tag = "wavegraph-ruby/v#{spec.version}"
   spec.metadata = {
     "bug_tracker_uri" => "#{repo}/issues",
-    "documentation_uri" => "#{repo}/blob/#{tag}/wavegraph-ruby/README.md#play-a-bass-line",
+    "documentation_uri" => "#{repo}/blob/#{tag}/wavegraph-ruby/README.md#two-303s-one-midi-channel",
     "source_code_uri" => "#{repo}/tree/#{tag}/wavegraph-ruby",
     "changelog_uri" => "#{repo}/blob/#{tag}/wavegraph-ruby/CHANGELOG.md"
   }

@@ -7936,6 +7936,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wavegraph-ruby"
+version = "0.1.2"
+dependencies = [
+ "serde_json",
+ "wavegraph-core",
+ "wavegraph-remote",
+]
+
+[[package]]
 name = "wavegraph-sample"
 version = "0.2.0"
 

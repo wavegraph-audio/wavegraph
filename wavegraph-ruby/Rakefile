@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "json"
 require "rake/testtask"
 require "rubygems/package"
 require "tmpdir"
@@ -10,7 +11,7 @@ WORKSPACE_HOST = File.join(WORKSPACE_ROOT, "wavegraph")
 WORKSPACE_TARGET = File.expand_path(ENV.fetch("CARGO_TARGET_DIR", "target"), WORKSPACE_ROOT)
 PKG_DIR = File.join(__dir__, "pkg")
 
-def build_host(host_dir, target_dir = WORKSPACE_TARGET)
+def build_libraries(host_dir, target_dir = WORKSPACE_TARGET)
   target = ENV.fetch("CARGO_BUILD_TARGET") do
     IO.popen(["rustc", "-vV"], &:read)[/^host: (\S+)$/, 1]
   end
@@ -18,11 +19,9 @@ def build_host(host_dir, target_dir = WORKSPACE_TARGET)
   when /\A(x86_64|aarch64)-apple-darwin\z/
     cpu = Regexp.last_match(1) == "aarch64" ? "arm64" : "x86_64"
     platform = Gem::Platform.new("#{cpu}-darwin")
-    library = "libwavegraph.dylib"
   when /\A(x86_64|aarch64)-unknown-linux-(gnu|musl)\z/
     cpu, libc = Regexp.last_match.captures
     platform = Gem::Platform.new([cpu, "linux", libc])
-    library = "libwavegraph.so"
   else
     abort "Unsupported native WaveGraph gem target: #{target.inspect}"
   end
@@ -32,17 +31,35 @@ def build_host(host_dir, target_dir = WORKSPACE_TARGET)
     # Rust's musl targets default to a static CRT, which disables cdylib.
     cargo_options = ["--config", "target.#{target}.rustflags=['-Ctarget-feature=-crt-static']"]
   end
-  Dir.chdir(host_dir) do
-    sh "cargo", "rustc", *cargo_options, "--locked", "--release", "--target", target,
-      "--target-dir", target_dir, "-p", "wavegraph", "--lib",
-      "--no-default-features", "--features", "ffi", "--crate-type", "cdylib"
+  # Build the host with its own lockfile and the gem's client with the
+  # workspace lockfile. Cargo reports the exact paths even for cross builds.
+  manifests = {}
+  libraries = [host_dir, __dir__].map do |directory|
+    options = ["cargo", "rustc", *cargo_options, "--locked", "--release", "--target", target,
+               "--target-dir", target_dir, "--lib", "--message-format=json-render-diagnostics"]
+    options += ["--no-default-features", "--features", "ffi", "--crate-type", "cdylib"] if directory == host_dir
+    library = nil
+    IO.popen(options, chdir: directory) do |io|
+      io.each_line do |line|
+        artifact = JSON.parse(line)
+        next unless artifact["reason"] == "compiler-artifact"
+
+        path = artifact.fetch("manifest_path")
+        manifests[artifact.fetch("package_id")] = File.dirname(path)
+        next unless File.identical?(path, File.join(directory, "Cargo.toml"))
+
+        library = artifact.fetch("filenames").find { |file| file.end_with?(".so", ".dylib") }
+      end
+    end
+    abort "Could not build native library in #{directory}" unless $?.success? && library
+    library
   end
-  [target, platform, File.join(target_dir, target, "release", library)]
+  [target, platform, libraries, manifests]
 end
 
 def build_gem(host_dir, target_dir: WORKSPACE_TARGET, pkg: PKG_DIR)
   require_relative "tasks/licenses"
-  target, platform, library = build_host(host_dir, target_dir)
+  target, platform, libraries, manifests = build_libraries(host_dir, target_dir)
   spec = Gem::Specification.load(File.join(__dir__, "wavegraph.gemspec"))
   spec.platform = platform
   # Earlier RubyGems can select a glibc binary for a musl host.
@@ -55,12 +72,12 @@ def build_gem(host_dir, target_dir: WORKSPACE_TARGET, pkg: PKG_DIR)
       FileUtils.mkdir_p(File.dirname(dest))
       FileUtils.cp(File.join(__dir__, file), dest)
     end
-    native = File.join("lib", "wavegraph", "native", File.basename(library))
-    FileUtils.mkdir_p(File.dirname(File.join(stage, native)))
-    FileUtils.cp(library, File.join(stage, native))
-    WaveGraphLicenses.copy(host_dir, target, File.join(stage, "licenses"))
+    native = File.join(stage, "lib", "wavegraph", "native")
+    FileUtils.mkdir_p(native)
+    FileUtils.cp(libraries, native)
+    WaveGraphLicenses.copy(host_dir, target, manifests, File.join(stage, "licenses"))
     Dir.chdir(stage) do
-      spec.files += [native] + Dir["licenses/**/*"].select { |path| File.file?(path) }
+      spec.files += Dir["lib/wavegraph/native/*", "licenses/**/*"].select { |path| File.file?(path) }
       Gem::Package.build(spec)
       File.rename(spec.file_name, File.join(pkg, spec.file_name))
     end
@@ -76,8 +93,8 @@ namespace :build do
   desc "Build a platform gem in pkg/release/ using the published Rust host and its Cargo.lock"
   task :release do
     require "digest"
-    crate = "wavegraph-0.1.3"
-    sha256 = "e99521a2029adc8d53bd4a3cd5c6b1b74cd8396bd93bccfbed43729f7f113584"
+    crate = "wavegraph-0.2.0"
+    sha256 = "79985c1e6da474cfd5b8276fa94075abddd7488a5d2c49260e5d6abf502919ed"
 
     Dir.mktmpdir("wavegraph-release") do |dir|
       archive = File.join(dir, "#{crate}.crate")
@@ -91,7 +108,11 @@ namespace :build do
 end
 
 task :test_host do
-  ENV["WAVEGRAPH_LIBRARY"] ||= build_host(WORKSPACE_HOST).last
+  unless ENV["WAVEGRAPH_LIBRARY"] && ENV["WAVEGRAPH_REMOTE_LIBRARY"]
+    _, _, libraries = build_libraries(WORKSPACE_HOST)
+    ENV["WAVEGRAPH_LIBRARY"] ||= libraries.first
+    ENV["WAVEGRAPH_REMOTE_LIBRARY"] ||= libraries.last
+  end
 end
 
 Rake::TestTask.new(test: :test_host) do |t|

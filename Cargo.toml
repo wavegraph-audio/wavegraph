@@ -21,6 +21,7 @@ members = [
     "wavegraph-patterns",
     "wavegraph-rbox",
     "wavegraph-remote",
+    "wavegraph-ruby",
     "wavegraph-sample",
     "wavegraph-sequencer",
     "wavegraph-ui",
