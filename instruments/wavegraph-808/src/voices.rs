@@ -1,9 +1,9 @@
 //! Persistent voice state, from a trigger pulse to a dry PCM16 stem.
 
 use core::f32::consts::TAU;
+use wavegraph_core::sample::{FromSample, pcm16_from_f32};
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_monosynth::percussion::{BandPass, DampedResonator, LfsrNoise};
-use wavegraph_sample::{FromSample, pcm16_from_f32};
+use wavegraph_voices::percussion::{BandPass, DampedResonator, LfsrNoise};
 
 // Limit the driven resonator state to the strength of one fully accented hit.
 const PULSE_LIMIT: f32 = 1.25;

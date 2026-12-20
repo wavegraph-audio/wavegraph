@@ -10,14 +10,14 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll, Waker},
 };
+use wavegraph_core::sample::I24;
 use wavegraph_dsp::{
     Event, Process,
     bytecode::{Error, Program},
     control::{Applied, CommitError, EditQueue},
     dsp::Software,
 };
-use wavegraph_monosynth::{Message, Monosynth, Tuning, Waveform};
-use wavegraph_sample::I24;
+use wavegraph_voices::{SubtractiveMessage as Message, SubtractiveVoice, Tuning, Waveform};
 
 #[derive(Default)]
 struct Notify(AtomicBool);
@@ -33,7 +33,7 @@ fn a_held_note_survives_rejection_and_a_late_first_block() -> Result<(), Error> 
     let dry = Program::<2, 1>::decode(&[1, 1, 0, 0, 1])?;
     let half = Program::<2, 1>::decode(&[1, 1, 0, 0, 1, 2, 0, 64])?;
     let tuning = Tuning::new(1760, 1).expect("four samples per A4 cycle");
-    let mut synth = Monosynth::new(&tuning);
+    let mut synth = SubtractiveVoice::new(&tuning);
     let mut nodes: [&mut dyn Process<Message, I24>; 1] = [&mut synth];
     let mut patch = dry.bind(&mut nodes)?;
     let mut buses = [[I24::default(); 3]; 2];

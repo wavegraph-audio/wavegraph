@@ -4,11 +4,9 @@ on:
   pull_request:
     paths: &wavegraph-fm-paths
       - 'instruments/wavegraph-fm/**'
-      - 'instruments/wavegraph-monosynth/**'
-      - 'instruments/wavegraph-polysynth/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-core/**'
-      - 'wavegraph-sample/**'
+      - 'wavegraph-voices/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/wavegraph-fm.yml'

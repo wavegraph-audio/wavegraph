@@ -1,12 +1,12 @@
 //! Exercise a running program through the same entry points as a device.
 use core::cell::Cell;
+use wavegraph_core::sample::I24;
 use wavegraph_dsp::{
     Event, Op, Port, Process, ProcessContext,
     bytecode::{DecodeError, Error, Patch, Program},
     dsp::{Dsp, Software},
 };
-use wavegraph_monosynth::{Message, Monosynth, Tuning, Waveform};
-use wavegraph_sample::I24;
+use wavegraph_voices::{SubtractiveMessage as Message, SubtractiveVoice, Tuning, Waveform};
 
 const VOICE: &[u8] = &[1, 1, 0, 0, 1];
 
@@ -23,8 +23,8 @@ fn live_edits_keep_oscillator_phase_and_reject_invalid_replacements() {
     fn assert_send(_: &impl Send) {}
     // At four samples per A4 cycle, restarting the voice is unambiguous.
     let tuning = Tuning::new(1760, 1).expect("clock");
-    let mut voice = Monosynth::new(&tuning);
-    let mut parked = Monosynth::new(&tuning);
+    let mut voice = SubtractiveVoice::new(&tuning);
+    let mut parked = SubtractiveVoice::new(&tuning);
     let mut objects: [&mut (dyn Process<Message, I24> + Send); 2] = [&mut voice, &mut parked];
     let first = Program::<1>::decode(VOICE).expect("plain voice");
     let mut edit = [0; 8];
@@ -115,7 +115,7 @@ fn rebind_borrowed_nodes_while_a_note_is_held() -> Result<(), Error> {
     ])?;
     // A three-frame block and a four-frame cycle expose a phase reset at an edit.
     let tuning = Tuning::new(1760, 1).expect("clock");
-    let mut voice = Monosynth::new(&tuning);
+    let mut voice = SubtractiveVoice::new(&tuning);
     let mut buses = [[I24::default(); 3]; 2];
     {
         let mut objects: [&mut dyn Process<Message, I24>; 1] = [&mut voice];
@@ -215,7 +215,7 @@ fn native_multiport_objects_share_buses_and_emit_frame_offsets() {
     ])
     .expect("signal graph");
     let tuning = Tuning::new(44100, 1).expect("clock");
-    let mut voice = Monosynth::new(&tuning);
+    let mut voice = SubtractiveVoice::new(&tuning);
     let mut stereo = Stereo;
     let mut objects: [&mut dyn Process<Message, f32>; 2] = [&mut voice, &mut stereo];
     let mut patch = program.bind(&mut objects).expect("matching objects");

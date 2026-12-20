@@ -7,13 +7,13 @@ use crate::{
 use wavegraph_303::{FactoryPreset, Message, Parameter, Performance, Program, Tb303};
 use wavegraph_808::Tr808;
 use wavegraph_909::Tr909;
+use wavegraph_core::sample::{FromSample, I24};
 use wavegraph_core::{
     Process, ProcessContext,
     midi::{MidiMessage, Note},
     parameter::ManualPolicy,
 };
 use wavegraph_fx::{ChannelMixer, MixerMessage};
-use wavegraph_sample::{FromSample, I24};
 use wavegraph_sequencer::track::{NoteRoute, TrackId};
 
 struct Bass {

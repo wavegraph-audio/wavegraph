@@ -4,12 +4,12 @@ extern crate alloc;
 use crate::{Controls, Parameter, Samples, Setting, Tr909, Voice};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::ops::Range;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext, midi::MidiMessage};
 use wavegraph_instrument::{
     self as catalog, Control, DRUM_GAIN_CCS, DialPanel, Instrument, InstrumentDefinition, Message,
     Notes, Setting as Edit, Snapshot, Sound,
 };
-use wavegraph_sample::I24;
 use wavegraph_ui::Colorable;
 
 const CONTROLS: [Control; 10] = catalog::drum_controls(

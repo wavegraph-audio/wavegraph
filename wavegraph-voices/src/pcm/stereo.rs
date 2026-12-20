@@ -1,12 +1,11 @@
-use crate::{Message, RawPcm};
-use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::FromSample;
+use super::{Message, RawPcm};
+use wavegraph_core::{Port, Process, ProcessContext, sample::FromSample};
 
 /// One stereo PCM voice with left and right signal outlets and a single playhead.
 #[derive(Clone, Copy, Debug)]
-pub struct StereoSampler<'a>(RawPcm<'a, 2>);
+pub struct StereoOneShot<'a>(RawPcm<'a, 2>);
 
-impl<'a> StereoSampler<'a> {
+impl<'a> StereoOneShot<'a> {
     /// Borrow interleaved signed PCM16LE at the output rate, left sample first.
     /// An empty clip is valid. An incomplete four-byte frame returns `None`.
     /// The voice starts silent until triggered.
@@ -48,7 +47,7 @@ impl<'a> StereoSampler<'a> {
     }
 }
 
-impl<S: FromSample<i16>> Process<Message, S> for StereoSampler<'_> {
+impl<S: FromSample<i16>> Process<Message, S> for StereoOneShot<'_> {
     fn inlets(&self) -> &[Port] {
         &[Port::Message]
     }

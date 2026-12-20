@@ -34,7 +34,7 @@
 //! that order. Allocate [`Program::buses`] mono buffers. On each call to
 //! [`Patch::render`], pass any new events for object 0 and read the left
 //! and right signals from the two buses. The [crate example](crate)
-//! supplies a monosynth as the source.
+//! supplies a subtractive voice as the source.
 //!
 //! Compilation uses `alloc` and can run ahead of time on a host. An embedded
 //! target can bind and render the compiled patch without a heap.
@@ -286,7 +286,7 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
     /// 3/4. Render three frames, then insert a gain stage. The next sample
     /// tells us whether the edit preserved the oscillator's phase.
     ///
-    /// The monosynth takes the top 16 bits of phase and centers the ramp
+    /// The voice takes the top 16 bits of phase and centers the ramp
     /// on zero. At these quarter turns, phase `p` gives `65536 * p - 32768`.
     /// With the default open filter and gate, velocity 8 cancels the voice's
     /// scaling (`256 * 8 / 2048 = 1`), so we can read the ramp directly in
@@ -294,14 +294,14 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
     ///
     /// ```rust
     /// use wavegraph_dsp::{Event, Process, bytecode::Program, dsp::Software};
-    /// use wavegraph_monosynth::{Message, Monosynth, Tuning, Waveform};
-    /// use wavegraph_sample::I24;
+    /// use wavegraph_voices::{SubtractiveMessage as Message, SubtractiveVoice, Tuning, Waveform};
+    /// use wavegraph_core::sample::I24;
     ///
     /// // Both schedules call voice 0. Only the second writes bus 1.
     /// let dry = Program::<1>::decode(&[1, 1, 0, 0, 1])?;
     /// let half = Program::<2>::decode(&[1, 1, 0, 0, 1, 2, 0, 64])?;
     /// let tuning = Tuning::new(1760, 1).unwrap();
-    /// let mut synth = Monosynth::new(&tuning);
+    /// let mut synth = SubtractiveVoice::new(&tuning);
     /// let mut objects: [&mut dyn Process<Message, I24>; 1] = [&mut synth];
     /// let mut patch = dry.bind(&mut objects)?;
     /// let mut buses = [[I24::SILENCE; 3]; 2];

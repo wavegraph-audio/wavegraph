@@ -3,9 +3,9 @@ use crate::nodes::Message;
 use alloc::{rc::Rc, sync::Arc};
 use core::{cell::Cell, ops::Range};
 use wavegraph_audio::FRAMES;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
 use wavegraph_media::{FRAME_BYTES, Load};
-use wavegraph_sample::I24;
 use wavegraph_sampler::StereoSampler;
 
 #[derive(Debug)]

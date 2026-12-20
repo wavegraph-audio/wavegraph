@@ -5,11 +5,12 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-Play chords with the same oscillator, four-pole filter and VCA envelope as
-[`wavegraph-monosynth`][monosynth]. `Polysynth<'_, N>` holds `N` monosynths
-and borrows one tuning table. Four voices give an SH-01A-inspired setup.
+Play chords with the same oscillator, four-pole filter, and VCA envelope as
+[`wavegraph-monosynth`][monosynth]. `Polysynth<'_, N>` holds `N` independent
+[subtractive voices][shared] and borrows one tuning table. Four voices give
+an SH-01A-inspired setup.
 
-The message inlet accepts the monosynth's own `Message` type. Waveform,
+Both instruments export `wavegraph_voices::SubtractiveMessage` as `Message`. Waveform,
 cutoff and envelope edits reach every voice at the event's frame, including
 voices in release and voices waiting for their first note. The mono outlet
 sums the voices at their original level and clips the final mix to the
@@ -26,7 +27,7 @@ Add the synth and the `wavegraph-core` types used to send events and render
 the audio block.
 
 ```sh
-cargo add wavegraph-polysynth@0.2 wavegraph-core@0.2
+cargo add wavegraph-polysynth@0.3.0-pre wavegraph-core@0.3.0-pre
 ```
 
 ```rust
@@ -59,7 +60,7 @@ When every key is held, the oldest strike gives up its voice. Note-off and
 zero-velocity note-on release only the matching held key. Its tail rings
 until the envelope finishes or the voice is reassigned.
 
-`VoiceBank<V, N>` also supports instruments with their own voices. On a
+`wavegraph-voices` supplies `VoiceBank<V, N>` for other instruments too. On a
 strike, the instrument reports each slot as idle, held or released and
 starts its own envelope on the selected slot. FM uses the carrier envelope
 and Wavetable uses the amplitude envelope to decide when a slot is free.
@@ -99,6 +100,7 @@ intentionally submit for inclusion in this work (as defined in the Apache-2.0
 license) under both licenses above, without additional terms or conditions.
 
 [monosynth]: https://docs.rs/wavegraph-monosynth/
+[shared]: https://docs.rs/wavegraph-voices/latest/wavegraph_voices/struct.SubtractiveVoice.html
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-polysynth?logo=rust
 [crate]: https://crates.io/crates/wavegraph-polysynth
 [docs-badge]: https://docs.rs/wavegraph-polysynth/badge.svg

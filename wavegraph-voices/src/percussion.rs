@@ -18,8 +18,8 @@
 //! [kick]: https://docs.rs/wavegraph-909/latest/wavegraph_909/struct.BassDrum.html
 //! [snare]: https://docs.rs/wavegraph-909/latest/wavegraph_909/struct.SnareDrum.html
 
+use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::FromSample;
 
 /// Two-pole state-variable band-pass for coloring a percussion source.
 ///
@@ -134,7 +134,7 @@ impl BandPass {
 /// to see both outcomes with a cycle of exactly six samples.
 ///
 /// ```
-/// use wavegraph_monosynth::percussion::DampedResonator;
+/// use wavegraph_voices::percussion::DampedResonator;
 ///
 /// let mut body = DampedResonator::new(1.0, 1.0);
 /// body.excite(1.0, 2.0);
@@ -340,7 +340,7 @@ impl RoundedTriangle {
 /// removes the bend for the remaining frames.
 ///
 /// ```
-/// use wavegraph_monosynth::percussion::{Strike, SweptTone};
+/// use wavegraph_voices::percussion::{Strike, SweptTone};
 ///
 /// let mut tone = SweptTone::new(1.0 / 16.0, 0.5, 0.0);
 /// let hit = Strike { bend: 3.0, hold_frames: 1 };

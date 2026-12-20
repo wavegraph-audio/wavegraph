@@ -5,12 +5,12 @@ use crate::{
     rack::{Edit, StripSettings},
     telemetry::InsertMeter,
 };
+use wavegraph_core::sample::I24;
 use wavegraph_fx::{
     BeatClock, BeatFx, Flanger, FlangerControls, PatternFilter, PatternFilterControls, Slicer,
     SlicerControls,
 };
 use wavegraph_lfo::Phase;
-use wavegraph_sample::I24;
 
 pub(super) struct Strip {
     rate: u32,

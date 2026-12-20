@@ -2,7 +2,7 @@
 
 use super::{blend, pcm};
 use core::f32::consts::{LN_10, PI, SQRT_2};
-use wavegraph_sample::I24;
+use wavegraph_core::sample::I24;
 
 /// Filter output for the two-pole state-variable filter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

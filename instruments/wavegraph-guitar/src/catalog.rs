@@ -4,6 +4,7 @@ extern crate alloc;
 use crate::{DESCRIPTORS, Guitar, Message, PRESETS, Params, parameter};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::ops::Range;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{
     Port, Preset, Process, ProcessContext,
     midi::MidiMessage,
@@ -13,7 +14,6 @@ use wavegraph_instrument::{
     self as catalog, Control, DialPanel, Instrument, InstrumentDefinition, Message as Input, Notes,
     Setting, Snapshot, Sound,
 };
-use wavegraph_sample::I24;
 use wavegraph_ui::Colorable;
 
 // Invert the parameter scales before rounding at the receiving dial.

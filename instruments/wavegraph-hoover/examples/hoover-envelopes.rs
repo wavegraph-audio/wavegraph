@@ -10,8 +10,8 @@
 //! Each of the last three plays a sixteenth at 120 BPM, then a two-second note.
 
 use std::io::{self, BufWriter, Write};
+use wavegraph_core::sample::{FromSample, I24};
 use wavegraph_hoover::{Hoover, Message, Patch, Tuning};
-use wavegraph_sample::{FromSample, I24};
 
 const RATE: u32 = 48_000;
 const TUNING: Tuning = Tuning::new(RATE, 1).unwrap();

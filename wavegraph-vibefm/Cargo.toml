@@ -1,6 +1,6 @@
 [package]
 name = "wavegraph-vibefm"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
@@ -15,7 +15,6 @@ wavegraph-909 = { workspace = true, features = ["ui", "resample"] }
 wavegraph-core.workspace = true
 wavegraph-fx.workspace = true
 wavegraph-patterns = { workspace = true, features = ["acid-rack"] }
-wavegraph-sample.workspace = true
 wavegraph-sequencer.workspace = true
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
 

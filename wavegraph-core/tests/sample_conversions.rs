@@ -1,6 +1,6 @@
 //! Check PCM alignment, bias, and quantization against known sample values.
 
-use wavegraph_sample::{FromSample, I24, Sample};
+use wavegraph_core::sample::{FromSample, I24, Sample};
 
 #[test]
 fn pcm16_round_trips_through_every_format() {

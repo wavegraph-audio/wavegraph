@@ -6,9 +6,9 @@ use wavegraph::{
     SAMPLE_RATE, Scheduler, Step, compile_phrase,
 };
 use wavegraph_303::{INSTRUMENT, Parameter};
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, ProcessContext, parameter::Descriptor};
 use wavegraph_instrument::{Message, Setting};
-use wavegraph_sample::I24;
 
 const ROOT: Note = Note {
     number: 36,

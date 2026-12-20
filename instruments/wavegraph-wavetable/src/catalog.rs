@@ -4,12 +4,12 @@ use crate::{
     DESCRIPTORS, FACTORY_BANKS, Message, PRESETS, Scan, Tuning, Voice, Wavetable, parameter,
 };
 use alloc::{boxed::Box, string::String, vec::Vec};
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext, midi::MidiMessage};
 use wavegraph_instrument::{
     self as catalog, Control, DialPanel, Instrument, InstrumentDefinition, Message as Input, Notes,
     Setting, Snapshot, Sound, nearest_integer,
 };
-use wavegraph_sample::I24;
 use wavegraph_ui::Colorable;
 
 const CONTROLS: &[Control] = &[

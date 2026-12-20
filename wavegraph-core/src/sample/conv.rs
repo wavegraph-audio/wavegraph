@@ -5,7 +5,7 @@
     reason = "Narrowing deliberately drops low bits, rounds to f32, or truncates and saturates floats."
 )]
 
-use crate::{I24, pcm16_from_f32};
+use super::{I24, pcm16_from_f32};
 
 /// A sample that can be converted to another format by [`FromSample`].
 pub trait Sample: Copy {
@@ -67,6 +67,9 @@ macro_rules! convert {
     };
 }
 
+// The negative rail of a signed N-bit word is -2^(N-1). Matching
+// normalized levels across a change in width therefore takes a shift
+// by the difference in widths. Arithmetic right shifts preserve the sign.
 convert!(s: i16 => I24, I24::new_unchecked(i32::from(s) << 8));
 convert!(s: i16 => i32, i32::from(s) << 16);
 convert!(s: I24 => i16, (s.inner() >> 8) as i16);
@@ -74,6 +77,9 @@ convert!(s: I24 => i32, s.inner() << 8);
 convert!(s: i32 => i16, (s >> 16) as i16);
 convert!(s: i32 => I24, I24::new_unchecked(s >> 8));
 
+// Divide by the magnitude of the negative rail to map it to -1. The
+// three divisors are 2^15, 2^23, and 2^31. The inverse scales first,
+// then clips so that +1 lands on the positive rail without wrapping.
 convert!(s: i16 => f32, f32::from(s) / 32_768.0);
 convert!(s: I24 => f32, s.inner() as f32 / 8_388_608.0);
 convert!(s: i32 => f32, s as f32 / 2_147_483_648.0);

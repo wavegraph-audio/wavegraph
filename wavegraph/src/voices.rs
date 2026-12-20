@@ -2,9 +2,9 @@
 use crate::nodes::Message;
 use alloc::rc::Rc;
 use core::cell::RefCell;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Port, Process, ProcessContext};
 use wavegraph_instrument::{Instrument, InstrumentDefinition, Message as Input, Snapshot};
-use wavegraph_sample::I24;
 
 pub(crate) type ControlProbe = Rc<RefCell<InstrumentBuffer>>;
 
@@ -137,8 +137,8 @@ mod tests {
             });
         }
     }
+    use wavegraph_core::sample::FromSample;
     use wavegraph_core::{Event, midi::Note};
-    use wavegraph_sample::FromSample;
     #[test]
     fn recall_preserves_clip_automation_and_restores_the_new_preset() {
         use wavegraph_303::FactoryPreset;

@@ -1,6 +1,6 @@
 [package]
 name = "wavegraph"
-version = "0.2.0"
+version.workspace = true
 description = "Embed the WaveGraph audio engine or run text patches with the command-line player"
 edition = "2024"
 rust-version = "1.95"
@@ -48,7 +48,6 @@ wavegraph-instrument.workspace = true
 wavegraph-lfo.workspace = true
 wavegraph-media = { workspace = true, optional = true, features = ["decode"] }
 wavegraph-remote = { workspace = true, features = ["std"] }
-wavegraph-sample.workspace = true
 wavegraph-sampler = { workspace = true, optional = true, features = ["stereo"] }
 wavegraph-sequencer.workspace = true
 

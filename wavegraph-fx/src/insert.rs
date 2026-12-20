@@ -14,8 +14,8 @@ pub use scatter::Scatter;
 pub use slicer::{Slicer, SlicerControls};
 
 use super::{Message, clamp_pcm, pcm};
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::I24;
 
 /// Saturator controls, all in 0..=128 units.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

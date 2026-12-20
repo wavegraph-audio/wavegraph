@@ -9,8 +9,9 @@ pub use tone::Timbre;
 use tone::VoiceTone;
 
 use pcm::{Cursor, Pcm};
+use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Port, Process, ProcessContext, midi::Note};
-use wavegraph_sample::FromSample;
+use wavegraph_voices::pcm::{interpolate_pcm16, pcm16le_frames};
 
 /// Independent sample voices per chromatic player.
 pub const POLYPHONY: usize = 4;
@@ -136,7 +137,7 @@ impl<'a> StereoClip<'a> {
 
 impl<'a, const CHANNELS: usize> ChannelClip<'a, CHANNELS> {
     const fn interleaved(bytes: &'a [u8], source_hz: u32, root: u8) -> Option<Self> {
-        let Some(frames) = crate::pcm16le_frames::<CHANNELS>(bytes) else {
+        let Some(frames) = pcm16le_frames::<CHANNELS>(bytes) else {
             return None;
         };
         Self::new(Pcm::Raw(frames), source_hz, root)
@@ -689,7 +690,7 @@ impl<'a, const CHANNELS: usize> Voice<'a, CHANNELS> {
         };
         let next = self.next.unwrap_or([0; CHANNELS]);
         let mut frame = core::array::from_fn(|channel| {
-            let value = super::interpolate_pcm16(first[channel], next[channel], self.fraction);
+            let value = interpolate_pcm16(first[channel], next[channel], self.fraction);
             ((value * self.gain) >> FRAC_BITS) as i16
         });
         let (phase, carry) = self.fraction.overflowing_add(self.step_fraction);

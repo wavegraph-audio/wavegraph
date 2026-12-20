@@ -162,7 +162,7 @@ fn factory_ooh_repeats_the_complete_grain_and_fades_after_key_up() {
 fn tape_prints_post_fx_and_loops_on_the_sample_while_other_strips_play() -> Result<(), Error> {
     use crate::clipboard::{PCM, State};
     use core::sync::atomic::Ordering;
-    use wavegraph_sample::Sample;
+    use wavegraph_core::sample::Sample;
     let _slot = crate::clipboard::test_slot();
     with_instrument(2048, |engine| {
         let assignment = Assignment::new(Part::Mono);

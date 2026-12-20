@@ -5,7 +5,7 @@ use wavegraph_dsp::{
     bytecode::{Error, Program},
     dsp::Software,
 };
-use wavegraph_monosynth::{Message, Monosynth, Tuning, Waveform};
+use wavegraph_voices::{SubtractiveMessage as Message, SubtractiveVoice, Tuning, Waveform};
 
 #[test]
 fn varying_callback_sizes_match_a_fixed_block() {
@@ -16,8 +16,8 @@ fn varying_callback_sizes_match_a_fixed_block() {
     ])
     .expect("graph");
     let tuning = Tuning::new(1760, 1).expect("clock");
-    let mut fixed_voice = Monosynth::new(&tuning);
-    let mut sliced_voice = Monosynth::new(&tuning);
+    let mut fixed_voice = SubtractiveVoice::new(&tuning);
+    let mut sliced_voice = SubtractiveVoice::new(&tuning);
     let mut fixed_objects: [&mut dyn Process<Message, f32>; 1] = [&mut fixed_voice];
     let mut sliced_objects: [&mut dyn Process<Message, f32>; 1] = [&mut sliced_voice];
     let mut fixed_patch = program.bind(&mut fixed_objects).expect("fixed voice");

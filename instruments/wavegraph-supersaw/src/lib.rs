@@ -13,16 +13,16 @@ mod ui;
 
 pub use wavegraph_core::Tuning;
 pub use wavegraph_envelopes::adsr::Adsr;
-pub use wavegraph_polysynth::VoiceMode;
+pub use wavegraph_voices::VoiceMode;
 
 use core::f32::consts::PI;
 use decimator::{Decimator, Scratch};
 use filter::{Coefficients, FilterParams, LowPass};
 use micromath::F32;
+use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Port, Process, ProcessContext, midi::Note};
 use wavegraph_envelopes::adsr::{Envelope, Timing};
-use wavegraph_polysynth::Keyboard;
-use wavegraph_sample::FromSample;
+use wavegraph_voices::Keyboard;
 
 /// Initial detune on the 0–127 panel scale.
 pub const DEFAULT_DETUNE: u8 = 80;
@@ -569,6 +569,6 @@ impl<S: FromSample<f32>> Process<Message, S> for Supersaw<'_> {
     }
 
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, S>) {
-        wavegraph_polysynth::render_mono_events(self, cx, Self::apply, Self::render);
+        wavegraph_voices::render_mono_events(self, cx, Self::apply, Self::render);
     }
 }

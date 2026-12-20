@@ -1,13 +1,13 @@
 //! Exercise the public catalog adapter with the same input as a rack.
 #![cfg(feature = "catalog")]
 
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, ProcessContext, midi::MidiMessage, parameter::ParameterOwner};
 use wavegraph_guitar::{
     INSTRUMENT,
     parameter::{DEPTH, RISE},
 };
 use wavegraph_instrument::{Instrument, Message, Setting, Snapshot};
-use wavegraph_sample::I24;
 
 fn edit(voice: &mut dyn Instrument, message: Message) -> Snapshot {
     voice.process(&mut ProcessContext {

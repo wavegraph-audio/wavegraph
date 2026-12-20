@@ -1,5 +1,6 @@
 //! Compare a scheduled MIDI slide with the same glide played directly on a TB-303.
 
+use wavegraph_core::sample::I24;
 use wavegraph_core::{
     Event, ProcessContext,
     midi::{
@@ -8,7 +9,6 @@ use wavegraph_core::{
     },
 };
 use wavegraph_instrument::{Instrument, Message, Message::Midi};
-use wavegraph_sample::I24;
 use wavegraph_sequencer::{Beat, Clock, Scheduler, Timed};
 
 const RATE: u32 = 44_100;

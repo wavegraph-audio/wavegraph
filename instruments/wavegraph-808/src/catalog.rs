@@ -3,12 +3,12 @@ extern crate alloc;
 use crate::{Controls, Message, Tr808, Voice};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::ops::Range;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext, midi::MidiMessage};
 use wavegraph_instrument::{
     self as catalog, Control, DRUM_GAIN_CCS, DialPanel, Instrument, InstrumentDefinition,
     Message as Input, Notes, Setting, Snapshot, Sound,
 };
-use wavegraph_sample::I24;
 use wavegraph_ui::Colorable;
 
 const fn dial(index: usize) -> Control {

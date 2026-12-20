@@ -80,7 +80,14 @@ impl<V, const N: usize> VoiceBank<V, N> {
         Some(self.promote(i))
     }
 
-    pub(super) fn promote(&mut self, i: usize) -> &mut V {
+    /// Move the newest matching slot to the front, preserving the order
+    /// of the others. Use this on key-up to steal tails in release order.
+    pub fn promote_matching(&mut self, matches: impl Fn(&V) -> bool) -> Option<&mut V> {
+        let i = self.slots.iter().position(matches)?;
+        Some(self.promote(i))
+    }
+
+    fn promote(&mut self, i: usize) -> &mut V {
         self.slots[..=i].rotate_right(1);
         &mut self.slots[0]
     }

@@ -9,6 +9,7 @@ on:
       - 'instruments/wavegraph-909/**'
       - 'wavegraph/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-voices/**'
       - 'wavegraph-delay/**'
       - 'wavegraph-instrument/**'
       - 'wavegraph-remote/**'

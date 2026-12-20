@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-sampler"
 description = "One-shot PCM sample player for WaveGraph"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
@@ -10,20 +10,20 @@ categories = ["embedded", "multimedia::audio", "no-std"]
 keywords = ["audio", "sampler", "pcm", "no-std"]
 
 [features]
-resample = []
+resample = ["wavegraph-voices/resample"]
 ui = ["dep:wavegraph-ui"]
 stereo = []
 recording = []
 ima-adpcm = []
-packed-pcm = ["dep:fm1-assets"]
+packed-pcm = ["dep:fm1-assets", "wavegraph-voices/packed-pcm"]
 
 [dependencies]
 micromath = "2.2"
 fm1-assets = { workspace = true, optional = true }
 wavegraph-core.workspace = true
 wavegraph-envelopes.workspace = true
-wavegraph-sample.workspace = true
 wavegraph-ui = { workspace = true, optional = true }
+wavegraph-voices = { workspace = true, features = ["pcm"] }
 
 [dev-dependencies]
 wavegraph-dsp.workspace = true

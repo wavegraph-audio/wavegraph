@@ -1,8 +1,8 @@
 //! Response and sample-timed retriggering of the pattern-controlled filter.
 
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
 use wavegraph_fx::{FILTER_PATTERNS, FilterMode, Message, PatternFilter, PatternFilterControls};
-use wavegraph_sample::I24;
 
 const LEVEL: i32 = 1 << 18;
 

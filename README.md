@@ -28,6 +28,21 @@ on screen with a step editor for each and a live master oscilloscope.
 
 ## Crates
 
+### Migrating to 0.3
+
+Use `wavegraph-core` for the processing contract and sample formats. Replace
+`wavegraph_sample::I24` with `wavegraph_core::sample::I24` and move imports
+of `FromSample`, `Sample`, and `pcm16_from_f32` the same way. The conversions
+and the signed 24-bit PCM layout are unchanged.
+
+Only hosts and apps select concrete instruments. To build a new instrument,
+use [wavegraph-voices](wavegraph-voices/) for the shared oscillator, filter,
+percussion, voice allocation, and one-shot playback components. The
+[DSP interpreter](wavegraph-dsp/) binds processors through `Process`.
+It can run a new instrument without a dependency on its crate.
+
+### Workspace packages
+
 | Crate | Description | Release | Documentation |
 | --- | --- | --- | --- |
 | [`wavegraph`](wavegraph/) | Embeddable Tokio patch host and command-line player | [![crates.io][host-version]][host-crate] | [![docs.rs][host-docs-badge]][host-docs] |
@@ -35,7 +50,7 @@ on screen with a step editor for each and a live master oscilloscope.
 | [`wavegraph-audio`](wavegraph-audio/) | Routed audio I/O for desktop hosts and the FM-1 | [![crates.io][audio-version]][audio-crate] | [![docs.rs][audio-docs-badge]][audio-docs] |
 | [`wavegraph-compiler`](wavegraph-compiler/) | Compile named signal connections to patch bytecode | [![crates.io][compiler-version]][compiler-crate] | [![docs.rs][compiler-docs-badge]][compiler-docs] |
 | [`wavegraph-controller`](wavegraph-controller/) | Allocation-free external controller protocols | [![crates.io][controller-version]][controller-crate] | [![docs.rs][controller-docs-badge]][controller-docs] |
-| [`wavegraph-core`](wavegraph-core/) | Patch objects, events and bytecode instructions | [![crates.io][core-version]][core-crate] | [![docs.rs][core-docs-badge]][core-docs] |
+| [`wavegraph-core`](wavegraph-core/) | Patch objects, events, PCM samples, and bytecode instructions | [![crates.io][core-version]][core-crate] | [![docs.rs][core-docs-badge]][core-docs] |
 | [`wavegraph-delay`](wavegraph-delay/) | Delay lines, comb and allpass filters, plucked strings, and waveguides | [![crates.io][delay-version]][delay-crate] | [![docs.rs][delay-docs-badge]][delay-docs] |
 | [`wavegraph-dsp`](wavegraph-dsp/) | DSP and bytecode interpreter | [![crates.io][dsp-version]][dsp-crate] | [![docs.rs][dsp-docs-badge]][dsp-docs] |
 | [`wavegraph-envelopes`](wavegraph-envelopes/) | Sample-clocked ADSR and multistage envelopes, including Hoover’s MKS-50 contour | [![crates.io][envelopes-version]][envelopes-crate] | [![docs.rs][envelopes-docs-badge]][envelopes-docs] |
@@ -48,10 +63,10 @@ on screen with a step editor for each and a live master oscilloscope.
 | [`wavegraph-patterns`](wavegraph-patterns/) | Factory MIDI clips for embedded and desktop sequencers | [![crates.io][patterns-version]][patterns-crate] | [![docs.rs][patterns-docs-badge]][patterns-docs] |
 | [`wavegraph-rbox`](wavegraph-rbox/) | Read and write rekordbox track analysis files | [![crates.io][rbox-version]][rbox-crate] | [![docs.rs][rbox-docs-badge]][rbox-docs] |
 | [`wavegraph-remote`](wavegraph-remote/) | MIDI client and `wr` CLI for live graph discovery and control | [![crates.io][remote-version]][remote-crate] | [![docs.rs][remote-docs-badge]][remote-docs] |
-| [`wavegraph-sample`](wavegraph-sample/) | PCM and float conversions for instruments and mixers | [![crates.io][sample-version]][sample-crate] | [![docs.rs][sample-docs-badge]][sample-docs] |
 | [`wavegraph-sequencer`](wavegraph-sequencer/) | Allocation-free clip playback, transport, scenes, and takes | [![crates.io][sequencer-version]][sequencer-crate] | [![docs.rs][sequencer-docs-badge]][sequencer-docs] |
 | [`wavegraph-ui`](wavegraph-ui/) | Portable controls for instrument panels | [![crates.io][ui-version]][ui-crate] | [![docs.rs][ui-docs-badge]][ui-docs] |
 | [`wavegraph-vibefm`](wavegraph-vibefm/) | Four-channel acid rack, mixer, and step sequencer for VIBE FM | Prototype | [![play][vibefm-docs-badge]][vibefm-docs] |
+| [`wavegraph-voices`](wavegraph-voices/) | Oscillators, filters, percussion, PCM playback, and voice allocation | [![crates.io][voices-version]][voices-crate] | [![docs.rs][voices-docs-badge]][voices-docs] |
 | [`wg338`](wg338/) | GPU-drawn four-instrument rack and step sequencer | [![crates.io][wg338-version]][wg338-crate] | [![controls][wg338-docs-badge]][wg338-docs] |
 | [`wavegraph-dj`](wavegraph-dj/) | Two stereo decks, stacked waveforms, and a music library | [![crates.io][dj-version]][dj-crate] | [![docs.rs][dj-docs-badge]][dj-docs] |
 
@@ -71,7 +86,7 @@ on screen with a step editor for each and a live master oscilloscope.
 | [`wavegraph-supersaw`](instruments/wavegraph-supersaw/) | JP-inspired seven-saw unison with detune and mix | [![crates.io][supersaw-version]][supersaw-crate] | [![docs.rs][supersaw-docs-badge]][supersaw-docs] |
 | [`wavegraph-wavetable`](instruments/wavegraph-wavetable/) | Four-voice wavetable scanning with house organ, analog organ, resonant saw, and vocal banks | [![crates.io][wavetable-version]][wavetable-crate] | [![docs.rs][wavetable-docs-badge]][wavetable-docs] |
 
-Most crates require Rust 1.88. `wavegraph-sample` supports Rust 1.85.
+Most crates require Rust 1.88.
 The desktop host, `wg338`, `wavegraph-audio`, `wavegraph-fm1-core` and `wavegraph-fm1`
 require Rust 1.95. The `wavegraph-dj` desktop app requires Rust 1.100.
 The DSP engine, instruments and FM-1 audio backend run
@@ -80,7 +95,7 @@ To build the API documentation from a checkout, run `cargo doc --workspace --no-
 
 ## Patch example
 
-The [engine example](wavegraph-dsp/README.md#rendering-a-compiled-patch) runs the
+The [engine example](wavegraph-dsp/README.md#follow-a-note-through-two-buses) runs the
 monosynth from bytecode at the FM-1 sample rate.
 
 The [patch integration test](wavegraph-dsp/tests/patch.rs) connects two gain objects.
@@ -203,10 +218,10 @@ bundled samples, wavetables and firmware assets.
 [remote-crate]: https://crates.io/crates/wavegraph-remote
 [remote-docs-badge]: https://docs.rs/wavegraph-remote/badge.svg
 [remote-docs]: https://docs.rs/wavegraph-remote/
-[sample-version]: https://img.shields.io/crates/v/wavegraph-sample?logo=rust
-[sample-crate]: https://crates.io/crates/wavegraph-sample
-[sample-docs-badge]: https://docs.rs/wavegraph-sample/badge.svg
-[sample-docs]: https://docs.rs/wavegraph-sample/
+[voices-version]: https://img.shields.io/crates/v/wavegraph-voices?logo=rust
+[voices-crate]: https://crates.io/crates/wavegraph-voices
+[voices-docs-badge]: https://docs.rs/wavegraph-voices/badge.svg
+[voices-docs]: https://docs.rs/wavegraph-voices/
 [sequencer-version]: https://img.shields.io/crates/v/wavegraph-sequencer?logo=rust
 [sequencer-crate]: https://crates.io/crates/wavegraph-sequencer
 [sequencer-docs-badge]: https://docs.rs/wavegraph-sequencer/badge.svg

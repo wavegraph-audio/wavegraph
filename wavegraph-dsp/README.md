@@ -8,19 +8,21 @@
 `wavegraph-dsp` runs compiled audio patches on caller-owned buffers without a
 heap. The application supplies the instruments, sample format, and DSP backend.
 Each instrument keeps its state between blocks. The patch tells the renderer
-which instruments to run and how to combine their signals.
+which instruments to run and how to combine their signals. Bind any voice
+that implements `wavegraph_core::Process` for the patch's message and sample
+types. Only the application needs to know which instruments it connects.
 
 ## Follow a note through two buses
 
 A **frame** is one instant across all channels. A **bus** holds one channel
-for a whole block of frames. To put a monosynth on the left and a quieter
+for a whole block of frames. To put a voice on the left and a quieter
 copy on the right, run the voice once into bus 0. Scale those samples by
 `64 / 128` into bus 1. Both channels now hear the same oscillator phase.
 
 ```rust
 use wavegraph_dsp::{Event, Process, bytecode::Program, dsp::Software};
-use wavegraph_monosynth::{Message, Monosynth, Tuning, Waveform};
-use wavegraph_sample::I24;
+use wavegraph_voices::{SubtractiveMessage as Message, SubtractiveVoice, Tuning, Waveform};
+use wavegraph_core::sample::I24;
 
 // Decode once, outside the audio callback. Each instruction appends
 // its output after the buses produced by earlier instructions.
@@ -34,7 +36,7 @@ let schedule = Program::<2>::decode(&program).unwrap();
 // The FM-1 sample clock produces one frame every 544 ticks at 24 MHz.
 // The voice uses that exact ratio to advance its oscillator.
 const TUNING: Tuning = Tuning::new(24_000_000, 544).unwrap();
-let mut voice = Monosynth::new(&TUNING);
+let mut voice = SubtractiveVoice::new(&TUNING);
 let mut objects: [&mut dyn Process<Message, I24>; 1] = [&mut voice];
 let mut patch = schedule.bind(&mut objects).unwrap();
 

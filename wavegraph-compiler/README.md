@@ -152,7 +152,7 @@ and the PEG parser.
 
 ## Compile a patch in Rust
 
-Add the compiler to your application with `cargo add wavegraph-compiler@0.2`.
+Add the compiler to your application with `cargo add wavegraph-compiler@0.3.0-pre`.
 The catalog below defines one object type with a single signal outlet.
 
 ```rust

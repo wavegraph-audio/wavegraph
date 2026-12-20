@@ -1,37 +1,9 @@
-//! Exercise voice allocation and compare the graph output to independent monosynths.
+//! Exercise voice allocation and compare the graph output to independent subtractive voices.
 
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
-use wavegraph_monosynth::Monosynth;
 use wavegraph_polysynth::{Adsr, FilterEnvelopeSource, Message, Polysynth, Tuning, Waveform};
-use wavegraph_sample::I24;
-
-#[test]
-fn mono_events_keep_input_order_and_empty_spans() {
-    let mut state = (0_u8, Vec::new());
-    let mut output = [0_u8; 4];
-    let events = [(0, 1), (2, 2), (2, 3), (4, 4)].map(|(frame, message)| Event {
-        frame,
-        port: 0,
-        message,
-    });
-    wavegraph_polysynth::render_mono_events(
-        &mut state,
-        &mut ProcessContext {
-            frames: output.len(),
-            inputs: &[],
-            outputs: &mut [&mut output],
-            events: &events,
-            emit: &mut Err,
-        },
-        |state, value| state.0 = value,
-        |state, span| {
-            state.1.push((state.0, span.len()));
-            span.fill(state.0);
-        },
-    );
-    assert_eq!(output, [1, 1, 3, 3]);
-    assert_eq!(state.1, [(0, 0), (1, 2), (2, 0), (3, 2), (4, 0)]);
-}
+use wavegraph_voices::SubtractiveVoice;
 
 fn at(frame: usize, message: Message) -> Event<Message> {
     Event {
@@ -65,7 +37,7 @@ fn pcm<const N: usize>(
 }
 
 #[test]
-fn chord_matches_two_monosynths_through_live_edits_and_release() {
+fn chord_matches_two_voices_through_live_edits_and_release() {
     let tuning = Tuning::new(48_000, 1).expect("clock");
     let shape = at(3, Message::Waveform(Waveform::Sawtooth));
     let env = at(
@@ -103,7 +75,7 @@ fn chord_matches_two_monosynths_through_live_edits_and_release() {
         Message::FilterEnvelopeSource(FilterEnvelopeSource::Filter),
     );
     let left = pcm::<257>(
-        &mut Monosynth::new(&tuning),
+        &mut SubtractiveVoice::new(&tuning),
         &[
             filter,
             shape,
@@ -118,7 +90,7 @@ fn chord_matches_two_monosynths_through_live_edits_and_release() {
         ],
     );
     let right = pcm::<257>(
-        &mut Monosynth::new(&tuning),
+        &mut SubtractiveVoice::new(&tuning),
         &[
             filter,
             shape,
@@ -200,8 +172,11 @@ fn the_oldest_release_is_reused_before_a_fresher_tail() {
     let off_b = at(9, Message::NoteOff(55));
     let off_a = at(12, Message::NoteOff(48));
     let c = at(16, on(60, 65));
-    let left = pcm::<97>(&mut Monosynth::new(&tuning), &[shape, env, a, off_a]);
-    let right = pcm::<97>(&mut Monosynth::new(&tuning), &[shape, env, b, off_b, c]);
+    let left = pcm::<97>(&mut SubtractiveVoice::new(&tuning), &[shape, env, a, off_a]);
+    let right = pcm::<97>(
+        &mut SubtractiveVoice::new(&tuning),
+        &[shape, env, b, off_b, c],
+    );
     let actual = pcm::<97>(
         &mut Polysynth::<2>::new(&tuning),
         &[shape, env, a, b, off_b, off_a, c],
@@ -216,7 +191,7 @@ fn the_oldest_release_is_reused_before_a_fresher_tail() {
 fn one_voice_accepts_zero_frame_messages_and_ignores_unplayable_strikes() {
     let tuning = Tuning::new(8_000, 1).expect("clock");
     let mut synth = Polysynth::<1>::new(&tuning);
-    let mut reference = Monosynth::new(&tuning);
+    let mut reference = SubtractiveVoice::new(&tuning);
     let setup = [
         at(0, Message::Waveform(Waveform::Triangle)),
         at(0, on(64, 103)),
@@ -293,7 +268,7 @@ fn a_repeated_pitch_attacks_from_its_own_release_tail() {
     ];
     assert_eq!(
         pcm::<130>(&mut Polysynth::<4>::new(&tuning), &events),
-        pcm::<130>(&mut Monosynth::new(&tuning), &events)
+        pcm::<130>(&mut SubtractiveVoice::new(&tuning), &events)
     );
 }
 
@@ -307,7 +282,7 @@ fn a_large_chord_clips_only_after_all_voices_have_been_summed() {
         for note in 36..68 {
             let key = at(0, on(note, 127));
             events.push(key);
-            let voice = pcm::<513>(&mut Monosynth::new(&tuning), &[shape, key]);
+            let voice = pcm::<513>(&mut SubtractiveVoice::new(&tuning), &[shape, key]);
             for (dst, sample) in sum.iter_mut().zip(voice) {
                 *dst = dst.saturating_add(sample);
             }

@@ -10,6 +10,10 @@ velocity, waveform, filter cutoff and envelopes, and one mono signal outlet. Sin
 sawtooth and square share a continuous 32-bit phase accumulator. Events take
 effect at their frame offset. The oscillator keeps advancing through note-off.
 
+The mono and polyphonic instruments use the same [subtractive voice][shared].
+To put it in a custom voice bank, use `wavegraph_voices::SubtractiveVoice`
+directly. The original `Message` name still works in this crate.
+
 For pitched percussion, `percussion::SweptTone` combines a phase-reset
 rounded triangle with independent pitch and amplitude decay. A `Strike`
 sets the initial bend and the length of the full-level attack. It runs as a
@@ -72,7 +76,7 @@ The oscillator and its output level come from the [FM-1 waveform example][voice]
 Full velocity peaks at about −24 dBFS. Sawtooth and square have sharp edges
 and can alias at high pitches. Supply a `Tuning` for the output sample rate.
 The same oscillator can render to `f32` or directly to signed 24-bit PCM.
-The [engine example][engine] plays the synth from a compiled patch.
+The [engine example][engine] plays the shared voice from a compiled patch.
 
 ## License
 
@@ -94,8 +98,9 @@ intentionally submit for inclusion in this work (as defined in the Apache-2.0
 license) under both licenses above, without additional terms or conditions.
 
 [voice]: https://github.com/fm1-rust/fm1-rust/blob/a4a770c8743cee972cfbfb5478145e5198be4550/fm1-rticx/examples/rticx-waveform/voice.rs
-[engine]: https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dsp#rendering-a-compiled-patch
-[percussion]: https://docs.rs/wavegraph-monosynth/latest/wavegraph_monosynth/percussion/
+[engine]: https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dsp#follow-a-note-through-two-buses
+[percussion]: https://docs.rs/wavegraph-voices/latest/wavegraph_voices/percussion/
+[shared]: https://docs.rs/wavegraph-voices/latest/wavegraph_voices/struct.SubtractiveVoice.html
 [SH-101]: https://support.roland.com/hc/en-us/articles/201921519-SH-101-Technical-Specifications
 [apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-monosynth/LICENSE-APACHE
 [mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-monosynth/LICENSE-MIT

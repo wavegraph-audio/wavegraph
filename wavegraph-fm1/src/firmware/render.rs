@@ -9,7 +9,7 @@ use crate::{
 };
 use fm1_audio::OUTPUT_FRAMES;
 use wavegraph_arp::Chord;
-use wavegraph_sample::I24;
+use wavegraph_core::sample::I24;
 
 const _: () = assert!(OUTPUT_FRAMES == 128);
 

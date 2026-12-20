@@ -1,8 +1,8 @@
 //! Three-band EQ, feed-forward compression and sample-peak limiting on the dry/wet sum.
 
 use crate::eq::{Bands, GainRamp, band_gain};
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::I24;
 
 /// Master compressor and final limiter controls, in whole dB except for the ratio.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

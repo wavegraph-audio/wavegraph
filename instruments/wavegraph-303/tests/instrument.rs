@@ -1,7 +1,7 @@
 //! Compare sample-accurate patch rendering with playing the instrument directly.
 use wavegraph_303::{Message, Tb303, VoiceParams, Waveform};
+use wavegraph_core::sample::{I24, Sample};
 use wavegraph_dsp::{Event, Port, Process, ProcessContext, bytecode::Program, dsp::Software};
-use wavegraph_sample::{I24, Sample};
 
 const RATE: f32 = 24_000_000.0 / 544.0;
 const PROGRAM: &[u8] = &[1, 1, 0, 0, 1]; // Call object 0 with one signal output.

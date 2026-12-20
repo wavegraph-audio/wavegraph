@@ -1,5 +1,5 @@
 #![no_std]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
 mod instrument;
@@ -10,6 +10,8 @@ pub mod bytecode;
 pub mod component;
 pub mod midi;
 pub mod parameter;
+pub mod sample;
+
 pub use bytecode::Op;
 pub use instrument::InstrumentId;
 pub use preset::{Preset, PresetBank};

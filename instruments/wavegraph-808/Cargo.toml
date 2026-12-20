@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-808"
 description = "Six synthesized TR-808-style drum voices and a playable kit"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
@@ -16,8 +16,7 @@ ui = ["dep:wavegraph-ui"]
 [dependencies]
 wavegraph-instrument = { workspace = true, optional = true }
 wavegraph-core.workspace = true
-wavegraph-monosynth.workspace = true
-wavegraph-sample.workspace = true
+wavegraph-voices.workspace = true
 wavegraph-ui = { workspace = true, optional = true }
 
 [build-dependencies]

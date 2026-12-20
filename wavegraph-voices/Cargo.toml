@@ -1,0 +1,27 @@
+[package]
+name = "wavegraph-voices"
+description = "Reusable synthesis voices, percussion, PCM playback, and voice allocation for WaveGraph"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["embedded", "multimedia::audio", "no-std"]
+keywords = ["audio", "dsp", "pcm", "synthesis", "polyphony"]
+
+[features]
+pcm = []
+resample = ["pcm"]
+packed-pcm = ["pcm", "dep:fm1-assets"]
+
+[dependencies]
+fm1-assets = { workspace = true, optional = true }
+micromath = { version = "2.2", default-features = false }
+wavegraph-core.workspace = true
+wavegraph-envelopes.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true

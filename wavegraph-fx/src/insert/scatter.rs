@@ -1,7 +1,7 @@
 //! Beat-synchronized replay of slices from the preceding cycle.
 
 use crate::{BeatClock, BeatFx};
-use wavegraph_sample::I24;
+use wavegraph_core::sample::I24;
 
 /// A mono insert that repeats, reverses and reorders the previous beat division.
 ///

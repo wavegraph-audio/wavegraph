@@ -15,12 +15,12 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{fmt, ops::Range};
 pub use panel::{Canvas, Capture, Control, DialPanel, Faceplate, Layout, label, paint};
 pub use snapshot::{Snapshot, Sound};
+use wavegraph_core::sample::I24;
 use wavegraph_core::{
     InstrumentId, Process, ProcessContext,
     midi::{MidiMessage, Note},
     parameter::Descriptor,
 };
-use wavegraph_sample::I24;
 pub use wavegraph_ui as ui;
 
 /// One native-unit edit. The stable key is scoped to its instrument kind.

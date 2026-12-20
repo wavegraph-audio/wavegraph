@@ -49,15 +49,15 @@ pub static COMPACT_BANKS: [&[u32]; 4] = [
 pub use scan::{Mode, Scan};
 pub use wavegraph_core::Tuning;
 pub use wavegraph_envelopes::adsr::Adsr;
-pub use wavegraph_polysynth::{Chord, VoiceMode};
+pub use wavegraph_voices::{Chord, VoiceMode};
 
 use bank::Level;
 use core::borrow::Borrow;
 use scan::{Cursor, Travel};
+use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Port, Process, ProcessContext, midi::Note};
 use wavegraph_envelopes::adsr::{Envelope, Timing};
-use wavegraph_polysynth::{Keyboard, VoiceBank, VoiceState};
-use wavegraph_sample::FromSample;
+use wavegraph_voices::{Keyboard, VoiceBank, VoiceState};
 
 /// Simultaneous voices, each with an independent oscillator and scan clock.
 pub const POLYPHONY: usize = 4;
@@ -382,6 +382,6 @@ impl<'a, S: FromSample<f32>, W: bank::ReadCycle> Process<Message, S>
         &[Port::Signal]
     }
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, S>) {
-        wavegraph_polysynth::render_mono_events(self, cx, Self::apply, Self::render);
+        wavegraph_voices::render_mono_events(self, cx, Self::apply, Self::render);
     }
 }

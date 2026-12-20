@@ -2,8 +2,8 @@
 //! constructs a processor in that slot. Ordinary edits keep its audio history.
 use super::{cc_scale, eq_db, set};
 use crate::rack::{Insert, Key};
+use wavegraph_core::sample::I24;
 use wavegraph_fx::{Chorus, Flanger, Message, Phaser, Saturator, SidechainDucker, ThreeBandEq};
-use wavegraph_sample::I24;
 
 #[allow(
     clippy::large_enum_variant,

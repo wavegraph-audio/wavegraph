@@ -3,7 +3,7 @@
 
 use std::io::{self, Write};
 use wavegraph_909::{Samples, Tr909, Voice};
-use wavegraph_sample::{I24, Sample};
+use wavegraph_core::sample::{I24, Sample};
 
 fn main() -> io::Result<()> {
     let mut kit = Tr909::new(Samples::X0XPROC1).expect("valid factory kit");

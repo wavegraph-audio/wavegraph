@@ -10,7 +10,7 @@
 use super::Patch;
 use wavegraph_core::midi::Note;
 use wavegraph_envelopes::linear::{Envelope, Timing};
-use wavegraph_polysynth::{FourPoleLowPass, VoiceMode, VoiceState};
+use wavegraph_voices::{FourPoleLowPass, VoiceMode, VoiceState};
 
 #[derive(Debug)]
 pub(super) struct Tone {

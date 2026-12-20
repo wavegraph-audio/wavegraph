@@ -1,7 +1,7 @@
 //! Playback contracts observable from a patch.
 
+use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Event, Process, ProcessContext};
-use wavegraph_sample::FromSample;
 use wavegraph_sampler::{Message, Sampler};
 
 fn event(frame: usize, message: Message) -> Event<Message> {

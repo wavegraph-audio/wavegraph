@@ -4,7 +4,7 @@ mod mks50;
 use mks50::WetPath;
 
 const PCM_MAX: f32 = f32::from_bits(1.0_f32.to_bits() - 1);
-use wavegraph_sample::{FromSample, I24};
+use wavegraph_core::sample::{FromSample, I24};
 
 /// Panel controls for the MKS-50-inspired parallel delay paths.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

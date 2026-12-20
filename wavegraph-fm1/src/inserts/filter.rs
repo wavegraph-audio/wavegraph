@@ -1,9 +1,9 @@
 //! Retrigger a strip's filter on the same sixteen cells shown by the Beat FX playhead.
 
 use crate::fx::FilterSettings;
+use wavegraph_core::sample::I24;
 use wavegraph_fx::{PatternFilter, Slicer};
 use wavegraph_lfo::Phase;
-use wavegraph_sample::I24;
 
 #[derive(Clone, Copy)]
 pub(super) struct ClockedFilter {

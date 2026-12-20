@@ -1,8 +1,8 @@
 //! A transport-synchronized, sixteen-step amplitude gate.
 use super::mul_q15;
 use crate::{BeatClock, BeatFx, StepPattern};
+use wavegraph_core::sample::I24;
 use wavegraph_lfo::{Phase, PhaseControl};
-use wavegraph_sample::I24;
 
 /// Slice depth and bypass for one input. The step mask is independently editable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

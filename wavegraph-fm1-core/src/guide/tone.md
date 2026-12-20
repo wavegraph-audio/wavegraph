@@ -23,7 +23,7 @@ simulate the other CPU. To hear the result, [build the firmware](#build-the-firm
 
 Open [`Tone::new` and `Tone::render`][source]. There are three pieces.
 
-1. **A voice.** `Monosynth` owns oscillator phase, filter history, and an
+1. **A voice.** `SubtractiveVoice` owns oscillator phase, filter history, and an
    envelope. Tune it to [`FRAME_RATE`](fm1_audio::FRAME_RATE). The nominal
    24 MHz clock takes 544 ticks per sample frame. Passing both numbers
    preserves the ratio instead of rounding it to 44,100 Hz.

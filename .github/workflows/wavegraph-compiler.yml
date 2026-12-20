@@ -6,7 +6,6 @@ on:
       - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
       - 'wavegraph-dsp/**'
-      - 'wavegraph-sample/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'

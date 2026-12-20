@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-dj"
 description = "A two-deck WaveGraph desktop audio player and mixer"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
 rust-version = "1.100"
 license.workspace = true
@@ -44,7 +44,6 @@ wavegraph-core.workspace = true
 wavegraph-dsp.workspace = true
 wavegraph-fx.workspace = true
 wavegraph-media = { workspace = true, features = ["decode", "rbox"] }
-wavegraph-sample.workspace = true
 wavegraph-sampler = { workspace = true, features = ["stereo"] }
 wavegraph-ui = { workspace = true, features = ["gpui"] }
 

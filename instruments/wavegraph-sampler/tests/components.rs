@@ -1,5 +1,6 @@
 //! Clip metadata shared by two running samplers.
 
+use wavegraph_core::sample::{I24, Sample};
 use wavegraph_core::{
     Event, Process,
     bytecode::VERSION,
@@ -7,7 +8,6 @@ use wavegraph_core::{
     midi::Note,
 };
 use wavegraph_dsp::{bytecode::Program, dsp::Software};
-use wavegraph_sample::{I24, Sample};
 use wavegraph_sampler::{Clip, PitchedMessage, PitchedSampler};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

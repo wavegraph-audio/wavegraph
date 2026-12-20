@@ -10,12 +10,12 @@ use alloc::boxed::Box;
 use filter::Filter;
 use wavegraph::SAMPLE_RATE;
 use wavegraph_audio::FRAMES;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
 use wavegraph_fx::{
     BeatClock, BeatDivision, Delay, Flanger, FlangerControls, Message, REVERB_SAMPLES, Reverb,
     Slicer, SlicerControls,
 };
-use wavegraph_sample::I24;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BeatEffect {

@@ -6,11 +6,11 @@ use crate::{
     panel::{CHANNELS, Channel},
 };
 use heapless::Vec;
+use wavegraph_core::sample::I24;
 use wavegraph_dsp::{Event, Port, Process, ProcessContext, dsp::Dsp};
 use wavegraph_fx::{
     Chorus, Flanger, Message as FxMessage, Phaser, Saturator, SidechainDucker, Slicer, ThreeBandEq,
 };
-use wavegraph_sample::I24;
 
 mod filter;
 use filter::ClockedFilter;

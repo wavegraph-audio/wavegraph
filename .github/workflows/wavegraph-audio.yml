@@ -4,6 +4,10 @@ on:
   pull_request:
     paths: &audio-paths
       - 'wavegraph-audio/**'
+      - 'wavegraph-core/**'
+      - 'wavegraph-dsp/**'
+      - 'wavegraph-envelopes/**'
+      - 'wavegraph-voices/**'
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/wavegraph-audio.yml

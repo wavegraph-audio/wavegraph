@@ -4,7 +4,7 @@
     reason = "Rust's saturating float casts are the reference quantizer."
 )]
 
-use wavegraph_sample::I24;
+use wavegraph_core::sample::{I24, pcm16_from_f32};
 
 #[test]
 fn i24_slice_borrows_the_original_words() {
@@ -49,7 +49,7 @@ fn floating_pcm_matches_truncation_and_clipping() {
         f32::NAN,
         -f32::NAN,
     ] {
-        assert_eq!(wavegraph_sample::pcm16_from_f32(sample), sample as i16);
+        assert_eq!(pcm16_from_f32(sample), sample as i16);
         assert_eq!(
             I24::from_pcm_f32(sample).inner(),
             (sample as i32).clamp(I24::MIN.inner(), I24::MAX.inner())

@@ -7,8 +7,8 @@ use crate::{
 };
 use pattern::{Automation, BAR, ChannelSlots, Clip, KnobHolds, Slot};
 use wavegraph_909::{Tr909, Voice};
+use wavegraph_core::sample::I24;
 use wavegraph_dsp::{Event, Port, Process, ProcessContext, bytecode::Error, midi::MidiMessage};
-use wavegraph_sample::I24;
 use wavegraph_sequencer::clip::{self, Cursor, HeldNote, Notes, Playback, Source};
 
 pub(super) mod bank;

@@ -7,12 +7,12 @@ mod ui;
 mod voice;
 use voice::{Frame, Modulation, Tone, Voice};
 pub use wavegraph_core::Tuning;
+use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Event, Port, Process, ProcessContext};
 use wavegraph_envelopes::linear::Timing;
 use wavegraph_fx::{Chorus, ChorusControls};
-pub use wavegraph_polysynth::VoiceMode;
-use wavegraph_polysynth::{Keyboard, VoiceBank};
-use wavegraph_sample::FromSample;
+pub use wavegraph_voices::VoiceMode;
+use wavegraph_voices::{Keyboard, VoiceBank};
 
 /// Number of simultaneous oscillator and envelope pairs.
 pub const POLYPHONY: usize = 4;
@@ -294,7 +294,7 @@ pub enum Message {
 /// [waves]: https://cdn.roland.com/assets/media/pdf/JUNO-1_OM.pdf#page=22
 /// [Boochow's oscillator analysis]: https://blog.boochow.com/article/hoover-for-nts1.html
 /// [board]: https://www.kiwitechnics.com/downloads/Kiwi-2/Roland%20MKS-50%20Service%20Manual.pdf#page=9
-/// [four-pole cascade]: https://docs.rs/wavegraph-monosynth/latest/wavegraph_monosynth/struct.FourPoleLowPass.html
+/// [four-pole cascade]: https://docs.rs/wavegraph-voices/latest/wavegraph_voices/struct.FourPoleLowPass.html
 /// [stereo chorus]: https://docs.rs/wavegraph-fx/latest/wavegraph_fx/struct.Chorus.html#method.mks50
 #[derive(Debug)]
 pub struct Hoover<'a> {
@@ -533,7 +533,7 @@ mod tests {
     #[test]
     fn fm1_pcm_outlet_folds_the_stereo_chorus_at_the_event_offsets() {
         use wavegraph_core::Event;
-        use wavegraph_sample::I24;
+        use wavegraph_core::sample::I24;
 
         let tuning = Tuning::new(24_000_000, 544).expect("FM-1 sample clock");
         let mut mono = Hoover::new(&tuning);

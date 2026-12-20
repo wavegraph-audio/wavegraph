@@ -27,6 +27,7 @@ use wavegraph_303::{Message as BassMessage, Tb303};
 use wavegraph_909::Voice as Drum;
 use wavegraph_arp::{Destination as ArpDestination, NoteLane, NoteSource};
 use wavegraph_core::component::ComponentStore;
+use wavegraph_core::sample::I24;
 use wavegraph_dsp::{
     Event, Port, Process, ProcessContext,
     bytecode::{Error, Patch, Program},
@@ -47,7 +48,6 @@ use wavegraph_monosynth::{
 #[cfg(test)]
 use wavegraph_polysynth::Chord;
 use wavegraph_polysynth::VoiceMode;
-use wavegraph_sample::I24;
 use wavegraph_sampler::{PitchedMessage as SampleMessage, PitchedSampler};
 use wavegraph_supersaw::{Message as SawMessage, Parameter as SawParameter, Supersaw};
 use wavegraph_wavetable::{

@@ -6,7 +6,6 @@ on:
       - 'wavegraph-fx/**'
       - 'wavegraph-core/**'
       - 'wavegraph-delay/**'
-      - 'wavegraph-sample/**'
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/wavegraph-fx.yml

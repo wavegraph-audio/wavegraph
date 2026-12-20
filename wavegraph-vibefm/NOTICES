@@ -10,7 +10,7 @@ wavegraph-303
     Copyright (c) 2026 CHOMPI Club
     The bass voice is adapted from theotherson's CHOMPI x0x.
     https://github.com/theotherson/chompi-x0x
-wavegraph-sample (derived from dasp_sample)
+wavegraph-core::sample (derived from dasp_sample)
     Copyright (c) 2016 RustAudio Developers
     Copyright (c) 2026 WaveGraph Developers
 AfterBirth AB-3389 arrangements

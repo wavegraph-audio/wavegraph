@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-fm1-core"
 description = "Dual-core WaveGraph audio runtime for RTICX applications on the M-VAVE FM-1"
-version = "0.3.0-pre"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 license.workspace = true
@@ -23,8 +23,8 @@ fm1-assets.workspace = true
 fm1-rticx = { workspace = true, features = ["audio", "cpu1-probe"] }
 
 [dev-dependencies]
-wavegraph-monosynth.workspace = true
-wavegraph-sample.workspace = true
+wavegraph-core.workspace = true
+wavegraph-voices.workspace = true
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 critical-section = { version = "1.2", features = ["std"] }

@@ -38,7 +38,7 @@
 //!
 //! [`Tr808`] connects these paths. See [`Voice::outlet`] for the dry stems,
 //! [`Message::note_on`] for MIDI input, and [`Controls`] for the panel.
-//! The [shared percussion primitives](wavegraph_monosynth::percussion)
+//! The [shared percussion primitives](wavegraph_voices::percussion)
 //! derive the resonator and filter updates used by these voices.
 
 #![no_std]
@@ -57,8 +57,8 @@ mod voices;
 
 use core::ops::Range;
 pub use voices::{BassDrum, Cowbell, HandClap, HiHat, Metal, SnareDrum};
+use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::FromSample;
 
 /// The drum voices in signal-outlet order. Outlet 0 carries the mono mix.
 ///

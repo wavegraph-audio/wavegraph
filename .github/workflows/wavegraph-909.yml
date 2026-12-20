@@ -4,12 +4,10 @@ on:
   pull_request:
     paths: &tr909-paths
       - 'instruments/wavegraph-909/**'
-      - 'instruments/wavegraph-monosynth/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-envelopes/**'
-      - 'instruments/wavegraph-sampler/**'
       - 'wavegraph-core/**'
-      - 'wavegraph-sample/**'
+      - 'wavegraph-voices/**'
       - 'wavegraph-dsp/**'
       - Cargo.toml
       - Cargo.lock
