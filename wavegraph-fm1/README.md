@@ -1900,10 +1900,23 @@ used for saved edits and bank sync are unchanged.
 | Physical flash offsets (end exclusive) | Contents |
 | --- | --- |
 | `0x00000..0x04000` | Installed bootloader and unit configuration. M-Flasher preserves this area on a firmware install. |
-| From `0x04000` | Application directory and `app.bin` (entry at physical `0x04120`), including the sampler clip and wavetable directories. The locked BSP still limits the end of `app.bin` to `0x93000`. |
+| From `0x04000` | Application directory and `app.bin` (entry at physical `0x04120`), including the sampler clip and wavetable directories. |
 | Next sector after `app.bin`, up to `0xD6000` | The `assets.bin` file holds the 909 hats and ride, the rave sample bank and its credits, the House and Analog Organ banks, both WaveEdit banks, the boot cue and its seek table, both splash bitmaps, the display font atlases and panel lettering, and the factory patterns and their credits. |
 | `0xD6000..0xDC000` | Two three-sector copies of the SEQ edits. Each copy holds an eight-byte factory identifier and up to 11,768 bytes of scenes, takes and step edits. The installer initializes the first and erases the second. |
 | `0xDC000..0x100000` | Outside the installed application image. During a Hub update the running firmware uses `0xE0000..0xE5000` to stage the incoming loader. The final unit-specific MAC sector stays reserved. |
+
+The two files share the sectors below `0xD6000`. Growth in the application
+first consumes the padding up to the next 4 KiB boundary, then moves all of
+`assets.bin` by whole sectors. Assets can also use the last sector's padding.
+`tests/flash-layout.mjs` reports both growth limits. They share the same
+unused sectors, so adding them would count those sectors twice. The fixed
+end of the installed SEQ bank keeps the raw image length constant.
+
+Each sound uses a layout suited to its playback pattern. The 909 reads
+its hats and ride sequentially, so WGR1 can predict samples across block
+boundaries and restart on trigger. Seekable chromatic samples retain PCM1.
+The [wavetable directory](../instruments/wavegraph-wavetable/README.md#reading-compressed-cycles-from-flash)
+supports direct phase and frame lookup without a decompressed bank in RAM.
 
 M-Flasher installs through the end of the SEQ bank. A first install can
 overwrite stock settings or Felucca projects, samples, and presets in that range.

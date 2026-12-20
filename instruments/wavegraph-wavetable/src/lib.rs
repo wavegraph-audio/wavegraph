@@ -16,6 +16,36 @@ mod scan;
 mod ui;
 
 pub use bank::{BANKS, Bank};
+// Give the compiler the alignment of the XIP data. A byte slice would
+// require four separate byte loads for every word on the FM-1.
+#[cfg(feature = "compact")]
+macro_rules! compact {
+    ($file:literal) => {{
+        const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $file));
+        const WORDS: &[u32] = &{
+            let (chunks, tail) = BYTES.as_chunks::<4>();
+            assert!(tail.is_empty());
+            let mut words = [0; BYTES.len() / 4];
+            let mut i = 0;
+            while i < words.len() {
+                words[i] = u32::from_le_bytes(chunks[i]);
+                i += 1;
+            }
+            words
+        };
+        WORDS
+    }};
+}
+
+/// WTD1 words in the same order as [`FACTORY_BANKS`]. Each bank can be
+/// placed in its own flash section and borrowed with [`Bank::from_delta12`].
+#[cfg(feature = "compact")]
+pub static COMPACT_BANKS: [&[u32]; 4] = [
+    compact!("house.wtd"),
+    compact!("analog.wtd"),
+    compact!("reso-saw.wtd"),
+    compact!("vocal-formants.wtd"),
+];
 pub use scan::{Mode, Scan};
 pub use wavegraph_core::Tuning;
 pub use wavegraph_envelopes::adsr::Adsr;
@@ -104,11 +134,11 @@ impl Voice {
         VoiceState::from_envelope(self.note, &self.envelope)
     }
 
-    fn strike(
+    fn strike<W: Copy>(
         &mut self,
         note: Note,
         step: u32,
-        bank: Bank<'_>,
+        bank: Bank<'_, W>,
         timing: &Timing,
         position_timing: Option<&Timing>,
     ) {
@@ -138,10 +168,10 @@ impl Voice {
 /// takes priority. Reuse a matching note, then an idle slot, then the oldest
 /// release tail, then the oldest held note.
 #[derive(Debug)]
-pub struct Wavetable<'a, T = &'a Tuning> {
+pub struct Wavetable<'a, T = &'a Tuning, W = u8> {
     tuning: T,
-    banks: &'a [Bank<'a>],
-    bank: Bank<'a>,
+    banks: &'a [Bank<'a, W>],
+    bank: Bank<'a, W>,
     scan: Scan,
     travel: Travel,
     timing: Timing,
@@ -159,9 +189,17 @@ impl<'a> Wavetable<'a> {
     }
 }
 
-impl<'a, T: Borrow<Tuning>> Wavetable<'a, T> {
+impl<'a> Wavetable<'a, &'a Tuning, u32> {
+    /// Like [`Wavetable::new`], using an all-WTD1 catalog.
+    #[must_use]
+    pub fn from_delta_banks(tuning: &'a Tuning, banks: &'a [Bank<'a, u32>]) -> Option<Self> {
+        Self::with_tuning(tuning, banks)
+    }
+}
+
+impl<'a, T: Borrow<Tuning>, W: Copy> Wavetable<'a, T, W> {
     // A rack can own its tuning. Embedded voices still share a borrowed table.
-    fn with_tuning(tuning: T, banks: &'a [Bank<'a>]) -> Option<Self> {
+    fn with_tuning(tuning: T, banks: &'a [Bank<'a, W>]) -> Option<Self> {
         let &bank = banks.first()?;
         if banks.len() > 256 {
             return None;
@@ -304,7 +342,10 @@ impl<'a, T: Borrow<Tuning>> Wavetable<'a, T> {
         clippy::cast_precision_loss,
         reason = "Interpolated PCM16 fits exactly in f32."
     )]
-    fn render<S: FromSample<f32>>(&mut self, output: &mut [S]) {
+    fn render<S: FromSample<f32>>(&mut self, output: &mut [S])
+    where
+        W: bank::ReadCycle,
+    {
         let voices = self.voices.sounding_prefix_mut(|v| !v.envelope.is_idle());
         if voices.is_empty() {
             output.fill_with(|| S::from_sample(0.0));
@@ -331,7 +372,9 @@ impl<'a, T: Borrow<Tuning>> Wavetable<'a, T> {
     }
 }
 
-impl<S: FromSample<f32>> Process<Message, S> for Wavetable<'_> {
+impl<'a, S: FromSample<f32>, W: bank::ReadCycle> Process<Message, S>
+    for Wavetable<'a, &'a Tuning, W>
+{
     fn inlets(&self) -> &[Port] {
         &[Port::Message]
     }

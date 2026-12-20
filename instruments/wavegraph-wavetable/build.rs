@@ -4,15 +4,34 @@
 //! Its sustained mixture B and key pulse P therefore repeat once per root
 //! cycle. Interpolating from B + P to B gives B + (1 - t)P, the original
 //! linear percussion decay. The voice still plays its own amplitude envelope.
+//! Compact builds also encode all four banks for direct reads from flash.
 
 use core::f64::consts::{PI, TAU};
 use std::{env, fs, path::PathBuf};
 
+mod pack;
+
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=pack.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
-    fs::write(out.join("house.wt12"), bank(false))?;
-    fs::write(out.join("analog.wt12"), bank(true))
+    let house = bank(false);
+    let analog = bank(true);
+    fs::write(out.join("house.wt12"), &house)?;
+    fs::write(out.join("analog.wt12"), &analog)?;
+    if env::var_os("CARGO_FEATURE_COMPACT").is_some() {
+        fs::write(out.join("house.wtd"), pack::bank(&house))?;
+        fs::write(out.join("analog.wtd"), pack::bank(&analog))?;
+        for name in ["reso-saw", "vocal-formants"] {
+            let source = format!("banks/{name}.wt12");
+            println!("cargo:rerun-if-changed={source}");
+            fs::write(
+                out.join(format!("{name}.wtd")),
+                pack::bank(&fs::read(source)?),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Evaluate a cycle at phase `x` in radians. Each pitch range retains at most

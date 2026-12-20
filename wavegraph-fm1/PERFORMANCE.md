@@ -5,6 +5,70 @@ section apply to the firmware and workload named there. The
 [runtime-selected audio kernels](#runtime-selected-audio-kernels) cover the
 graph, keyed inserts, stereo return and Super Saw.
 
+## Flash and playback after the Guitar repair
+
+Both builds start from `0a6545ef5`. The byte counts below come from
+`app.bin` and `assets.bin` in the packaged images. The installer reserves
+the SEQ bank at `0xD6000` and aligns assets to 4 KiB. The app and assets
+can spend the same free sectors. The final two columns show how far one
+file could grow with the other held fixed.
+
+| Build | App (B) | Assets (B) | Free sectors | App room (B) | Asset room (B) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standard, before | 432,252 | 421,305 | 1 | 5,732 | 4,679 |
+| Standard, after | 425,796 | 387,921 | 10 | 44,956 | 42,159 |
+| Firmware Hub, before | 437,848 | 421,305 | 0 | 136 | 583 |
+| Firmware Hub, after | 431,404 | 387,921 | 9 | 39,348 | 38,063 |
+
+The three 909 cymbals went from 114,181 to 99,079 bytes. WGR1 chooses
+a Rice parameter for each group of 128 frames and carries the predictor
+across groups. On those same takes, coding the samples directly cost
+108,857 bytes, first differences 105,976, and second differences 107,326.
+The chosen three-sample predictor saves another 6,897 bytes over first
+differences. This only works well for sequential playback. The pitched
+sampler retains independent seeks.
+
+The four wavetable banks went from 107,712 to 89,432 bytes. All 128
+WaveEdit frames are distinct. WTD1 shares harmonic cycles across frames
+and codes differences using one bit width per cycle. Each lookup reads
+an anchor and at most one difference, including during a frame sweep.
+The installer test decodes the seven assets independently and checks the
+result against the source PCM or the two generated organ digests. Rust
+tests compare every wavetable point and interpolated reads with WT12.
+The other two bytes of savings come from alignment.
+
+The rest of the asset file contains 142,672 bytes of sampler clips,
+21,208 of boot audio and seek offsets, 17,156 of artwork and fonts,
+10,837 of factory patterns, 7,021 of notices, and 516 of tuning data.
+The application savings include the cost of both decoders. The guide
+shares common line prefixes, and the FM-1 effects reuse single-precision
+math instead of linking double-precision helpers. The filter prewarp
+sweep is monotone and within two f32 steps of `libm::tanf` at 65,536
+inputs. This last change can alter the low bits of filter coefficients.
+
+Replay the factory rack in the strict 240 MHz emulator (`3e94cf0`, timed
+LCD, `Machine::run(32)`). Start playback and change channel 1 to House
+Organ, then Resonant Saw and Vocal Formants. Read SAVE at 6,130 ms.
+
+```text
+1520:12,1580:12^,1840:6,1900:e6:3,2070:6^,3000:e1:2,4030:e1:1,5750:9,6300:9^
+```
+
+| Standard image | Peak render (microseconds) | Silent halves | Discarded jobs |
+| --- | ---: | ---: | ---: |
+| Before | 2,244 | 0 | 0 |
+| First byte-oriented decoder | 3,040 | 28 | 14 |
+| Aligned word loads and direct calls | 2,303 | 0 | 0 |
+| Before, +20% CPU1 cost | 2,691 | 0 | 0 |
+| Aligned word loads and direct calls, +20% CPU1 cost | 2,763 | 0 | 0 |
+
+The Hub replay peaked at 2,289 microseconds. The standard 9PM replay
+below peaked at 2,591 microseconds with the extra 20% CPU1 cost. Both
+had zero silent halves and zero discarded jobs. These are simulated
+deadlines for those patches. Hardware timing and other racks may differ.
+The Hub link leaves 1,120 bytes between stacks. The largest of the four
+checked CPU1 routes is Guitar Poly at 9,960 of 12,288 bytes.
+
 ## Guitar on channel 1 during playback
 
 At `c086e5816`, the 9PM lead evaluated pitch and four band gains for every

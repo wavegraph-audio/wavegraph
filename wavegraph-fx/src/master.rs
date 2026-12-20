@@ -121,7 +121,7 @@ impl MasterBus {
                 self.dynamics = true;
                 self.inv_threshold = 1.0 / (FULL * gain(d.threshold_db.clamp(-36, 0)));
                 let slope = 2.0 / f32::from(d.ratio_x2.clamp(2, 16)) - 1.0;
-                self.curve = [libm::powf(1.5, slope), libm::exp2f(slope)];
+                self.curve = [libm::powf(1.5, slope), crate::octave_ratio(slope)];
                 gains[3] = gain(d.makeup_db.min(12).cast_signed());
                 self.ceiling = FULL * gain(d.ceiling_db.clamp(-12, 0));
             }

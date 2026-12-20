@@ -1693,7 +1693,7 @@ enum Player<'a> {
     Fm(Fm<'a>),
     Hoover(Hoover<'a>),
     Guitar,
-    Wavetable(Wavetable<'a>),
+    Wavetable(Wavetable<'a, &'a Tuning, u32>),
     Sampler(PitchedSampler<'a>),
     Bass(Tb303),
     Drums(DrumMachine),
@@ -1795,7 +1795,7 @@ impl<'a> Node<'a> {
         self.player = match part {
             Part::Mono => Player::Mono(Monosynth::new(self.tuning).with_idle_suspension()),
             Part::Wavetable => Player::Wavetable(
-                Wavetable::new(self.tuning, &crate::assets::WAVETABLES)
+                Wavetable::from_delta_banks(self.tuning, &crate::assets::WAVETABLES)
                     .expect("factory bank catalog"),
             ),
             Part::Fm => Player::Fm(Fm::new(self.tuning)),
@@ -3188,7 +3188,8 @@ mod tests {
         keys.press(note(62, 100));
         let track = &mut keys.tracks[channel.index()];
         let tuning = Tuning::new(44_100, 1).expect("clock");
-        let mut organ = Wavetable::new(&tuning, &crate::assets::WAVETABLES).expect("banks");
+        let mut organ =
+            Wavetable::from_delta_banks(&tuning, &crate::assets::WAVETABLES).expect("banks");
         let events = track.wave_events(None);
         let mut out = [I24::default(); 128];
         dispatch(

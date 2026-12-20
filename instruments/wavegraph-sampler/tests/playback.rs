@@ -72,6 +72,48 @@ fn empty_clips_are_silent_and_partial_frames_are_rejected() {
     assert_eq!(out, [32768; 2]);
 }
 
+#[cfg(feature = "packed-pcm")]
+#[test]
+fn rice_retrigger_resets_prediction_even_after_pcm_wrap() {
+    // A short final group, k = 14. The first prediction after -32768
+    // is -49152, so reaching +32767 requires modular reconstruction.
+    let bytes = b"WGR1\x06\0\0\0\xe1\xff\xfd\xff\xf9\x00\x10\xff\xff\xff\xf8\x80\x04\0\0\0";
+    let mut voice = Sampler::from_rice(bytes).expect("short group");
+    assert_eq!(voice.next_frame(), 0);
+    voice.trigger();
+    assert_eq!(voice.next_frame(), i16::MIN);
+    assert_eq!(voice.next_frame(), i16::MAX);
+    let mut block = [99_i16; 8];
+    process(&mut voice, &mut block, &[event(1, Message::Trigger)]);
+    assert_eq!(block, [i16::MIN, i16::MIN, i16::MAX, i16::MIN, 1, 0, -1, 0]);
+    assert!(!voice.is_active());
+    voice.trigger();
+    voice.stop();
+    assert_eq!(voice.next_frame(), 0);
+}
+
+#[cfg(feature = "packed-pcm")]
+#[test]
+fn rice_limits_the_unary_prefix_and_stops_on_truncation() {
+    // With k = 0 the longest legal code is 23 zeros and a one.
+    // Folded value 23 maps to -12 with no remainder bits.
+    let mut voice = Sampler::from_rice(b"WGR1\x01\0\0\0\0\0\0\x10\0\0\0").expect("24 bits");
+    voice.trigger();
+    assert_eq!(voice.next_frame(), -12);
+    assert!(!voice.is_active());
+    for stream in [
+        b"WGR1\x01\0\0\0\0\0\0\x08\0\0\0".as_slice(),
+        b"WGR1\x01\0\0\0\xf8\0\0\0",
+    ] {
+        let mut voice = Sampler::from_rice(stream).expect("valid header");
+        voice.trigger();
+        assert_eq!(voice.next_frame(), 0);
+        assert!(!voice.is_active());
+    }
+    assert!(Sampler::from_rice(b"WGR1").is_none());
+    assert!(Sampler::from_rice(b"PCM1\x01\0\0\0\0\0\0").is_none());
+}
+
 #[cfg(feature = "resample")]
 #[test]
 fn one_shot_keeps_recorded_duration_across_output_rates() {

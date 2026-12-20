@@ -11,6 +11,7 @@ keywords = ["audio", "dsp", "synthesizer", "wavetable"]
 
 [features]
 catalog = ["dep:wavegraph-instrument", "ui"]
+compact = []
 ui = ["dep:wavegraph-ui"]
 
 [dependencies]

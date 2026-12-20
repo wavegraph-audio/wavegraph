@@ -149,11 +149,11 @@ impl PatternFilter {
     pub fn set_controls(&mut self, controls: PatternFilterControls) {
         self.mode = controls.mode;
         self.enabled = controls.enabled;
-        let warp = |hz: f32| libm::tanf(PI * (hz / self.sample_rate).min(0.4));
+        let warp = |hz: f32| crate::prewarp(PI * (hz / self.sample_rate).min(0.4));
         let cutoff = f32::from(controls.cutoff_hz.max(1));
         let octaves = f32::from(controls.amount.min(128)) * (5.0 / 128.0);
         self.base = warp(cutoff);
-        self.span = warp(cutoff * libm::exp2f(octaves)) - self.base;
+        self.span = warp(cutoff * crate::octave_ratio(octaves)) - self.base;
         self.damping = SQRT_2 - (SQRT_2 - 0.25) * f32::from(controls.resonance.min(128)) / 128.0;
         let samples = self.sample_rate * f32::from(controls.decay_ms.max(1)) / 1000.0;
         self.decay = libm::expf(-2.0 * LN_10 / samples);
