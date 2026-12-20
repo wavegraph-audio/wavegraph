@@ -1,4 +1,6 @@
 //! Session edits to individual sixteenths of the flash-backed clips.
+mod capture;
+mod phrase;
 mod variation;
 use super::{
     generate::{Packed, Preview},
@@ -9,6 +11,7 @@ use crate::{
     panel::Channel,
 };
 use core::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+pub(crate) use phrase::Entry;
 pub(crate) use variation::BankAction;
 use wavegraph_909::Voice;
 use wavegraph_dsp::midi::{MidiMessage, Note};
@@ -249,6 +252,15 @@ struct Bar {
     steps: [Cell; 16],
 }
 
+impl Bar {
+    const fn new() -> Self {
+        Self {
+            id: AtomicU16::new(0),
+            steps: [const { Cell::new() }; 16],
+        }
+    }
+}
+
 /// Keys struck during this take, paired by physical key even across octave changes.
 /// Only the panel owns these. Playback reads the same bank as the step editor.
 #[derive(Default)]
@@ -366,6 +378,7 @@ impl Recorder {
 pub(crate) struct Edits {
     saved: Option<&'static super::bank::SavedSteps>,
     bars: [Bar; BARS],
+    phrase: phrase::Phrase,
     pub(super) preview: Preview,
 }
 
@@ -412,12 +425,8 @@ impl Edits {
         Self {
             saved: None,
             preview: Preview::new(),
-            bars: [const {
-                Bar {
-                    id: AtomicU16::new(0),
-                    steps: [const { Cell::new() }; 16],
-                }
-            }; BARS],
+            bars: [const { Bar::new() }; BARS],
+            phrase: phrase::Phrase::new(),
         }
     }
 
@@ -512,6 +521,7 @@ impl Edits {
     }
 
     pub(super) fn saved(&self) {
+        self.phrase.forget();
         for bar in &self.bars {
             if bar.id.swap(0, Ordering::AcqRel) != 0 {
                 for step in &bar.steps {

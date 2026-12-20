@@ -46,6 +46,7 @@ pub(super) struct Sequencer {
     pub(super) channel: Channel,
     pub(super) bar: u8,
     pub(super) cursor: u8,
+    pub(super) entry: edit::Entry,
     pub(super) drum_voice: Voice,
     pub(super) drum_pads: bool,
     pub(super) variation: Option<(Address, Slot)>,
@@ -71,6 +72,7 @@ impl Sequencer {
         channel: Channel::One,
         bar: 0,
         cursor: 0,
+        entry: edit::Entry::INITIAL,
         drum_voice: Voice::Kick,
         drum_pads: false,
         variation: None,
@@ -92,12 +94,14 @@ impl Sequencer {
     }
 
     pub(super) fn choose(&mut self, part: Part, slot: Slot) {
+        self.entry = edit::Entry::INITIAL;
         self.full = false;
         self.selected[part as usize].set(self.channel, slot);
         self.bar = 0;
     }
 
     pub(super) fn toggle_page(&mut self) {
+        self.entry = edit::Entry::INITIAL;
         self.jam_from_home = false;
         self.page = if self.page.is_none() {
             Some(SeqPage::Pattern)
@@ -112,6 +116,7 @@ impl Sequencer {
     }
 
     pub(super) fn back(&mut self) -> bool {
+        self.entry = edit::Entry::INITIAL;
         if self.page == Some(SeqPage::Take) {
             self.page = Some(SeqPage::Jam);
             return true;
@@ -141,11 +146,16 @@ impl Sequencer {
                 .slot(self.channel, part)
                 .factory_clip(part, self.channel, house_m7)
                 .bars;
-            self.bar = turn_index(self.bar, detents, usize::from(bars));
+            let bar = turn_index(self.bar, detents, usize::from(bars));
+            if self.bar != bar {
+                self.entry.leave_bar();
+                self.bar = bar;
+            }
         }
     }
 
     pub(super) fn record(&mut self) {
+        self.entry = edit::Entry::INITIAL;
         if self.page == Some(SeqPage::Record) {
             self.page = Some(SeqPage::Pattern);
         } else {
@@ -164,6 +174,7 @@ impl Sequencer {
     }
 
     pub(super) fn step_edit(&mut self) {
+        self.entry = edit::Entry::INITIAL;
         self.page = if self.page == Some(SeqPage::Step) {
             Some(SeqPage::Pattern)
         } else {
@@ -174,6 +185,9 @@ impl Sequencer {
     }
 
     pub(super) fn turn_cursor(&mut self, delta: i8) {
+        if delta != 0 {
+            self.entry.clear_message();
+        }
         self.cursor = self.cursor.wrapping_add_signed(delta) & 15;
     }
 
@@ -218,8 +232,19 @@ impl Sequencer {
         guitar_mode: GuitarMode,
         saved_song: &song::Song,
     ) {
+        if self.save == save::SaveStatus::Saving {
+            return;
+        }
+        self.entry.clear_message();
+        if self.entry.active() && !erase {
+            self.write_phrase(edits, at, note.number, saved_song);
+            return;
+        }
         let written = edits.write_in_mode(at, note, erase, guitar_mode);
         self.finish_edit(edits, saved_song, written);
+        if written && !erase && !at.part.is_kit() && self.page == Some(SeqPage::Step) {
+            self.cursor = self.cursor.wrapping_add(self.entry.stride) & 15;
+        }
     }
 
     pub(super) fn finish_edit(&mut self, edits: &Edits, saved_song: &song::Song, written: bool) {

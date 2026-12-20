@@ -607,6 +607,7 @@ impl Grid {
         let next = seq.slot(seq.channel, part);
         let position = position.filter(|_| seq.transport.playing());
         let editing = seq.page == Some(SeqPage::Step);
+        let phrase = editing && part == Part::Bass && seq.entry.active();
         let drum_row = seq.drum_row(part);
         let cursor = editing.then_some(seq.cursor);
         let follow = position.filter(|_| !editing);
@@ -642,33 +643,46 @@ impl Grid {
                 seq.pressed_key_dark,
             )
             .await?;
-        } else if editing && part.is_kit() {
-            // The margin beside the beat numbers leaves the full footer for the key legend.
+        } else if editing {
+            // The margin beside the beat numbers leaves both footer lines
+            // available for the controls, including while edits are unsaved.
             text.text(0, 2, b"P", theme.ink);
             text.number(1, 2, 2, u32::from(slot.number()), theme.ink);
-            text.text(
-                0,
-                13,
-                if drum_row.is_some() {
-                    b"BLACK DRUM WHITE HIT"
+            if part.is_kit() {
+                text.text(
+                    0,
+                    13,
+                    if drum_row.is_some() {
+                        b"BLACK DRUM WHITE HIT"
+                    } else {
+                        b"K1 STEP  K2 BAR  PAD"
+                    },
+                    theme.ink,
+                );
+            } else if part == Part::Bass {
+                let value = if phrase {
+                    text.text(0, 13, b"K3 ROT ", theme.ink);
+                    text.text(9, 13, b"  LENGTH ", theme.ink);
+                    seq.entry.rotation
                 } else {
-                    b"K1 STEP  K2 BAR  PAD"
-                },
-                theme.ink,
-            );
+                    text.text(0, 13, b"K3 ADV ", theme.ink);
+                    text.text(9, 13, b"  K4 LEN ", theme.ink);
+                    seq.entry.stride
+                };
+                text.number(7, 13, 2, u32::from(value), theme.accent);
+                text.number(18, 13, 2, u32::from(seq.entry.width), theme.accent);
+            } else {
+                text.text(0, 13, b"K1 STEP K2 BAR K3+", theme.ink);
+                text.number(18, 13, 2, u32::from(seq.entry.stride), theme.ink);
+            }
+            if !part.is_kit() {
+                let dirty = seq.save == SaveStatus::Changed;
+                text.text(19, 2, if dirty { b"*" } else { b" " }, theme.ink);
+            }
         } else {
             text.text(0, 13, b"P", theme.ink);
             text.number(1, 13, 2, u32::from(slot.number()), theme.ink);
-            text.text(
-                4,
-                13,
-                if editing {
-                    b"K1 STEP   K2 BAR"
-                } else {
-                    b"PLAY TO OVERDUB "
-                },
-                theme.ink,
-            );
+            text.text(4, 13, b"PLAY TO OVERDUB ", theme.ink);
         }
         text.number(16, 0, 1, u32::from(bar) + 1, theme.ink);
         text.text(17, 0, [b'/', b'0' + clip.bars], theme.ink);
@@ -704,14 +718,32 @@ impl Grid {
             if seq.save == SaveStatus::Changed {
                 text.text(19, 14, b"*", theme.ink);
             }
+        } else if editing
+            && part == Part::Bass
+            && seq.save != SaveStatus::Saving
+            && let Some(message) = seq.entry.message()
+        {
+            text.text(0, 14, message.as_bytes(), theme.ink);
+        } else if editing
+            && !part.is_kit()
+            && matches!(seq.save, SaveStatus::Clean | SaveStatus::Changed)
+        {
+            let hint = if phrase {
+                "KEY SET SELECT< STEP"
+            } else if part != Part::Bass {
+                "KEY SET  SEL+KEY DEL"
+            } else if seq.entry.can_undo() {
+                "SEL+SELECT< UNDO BAR"
+            } else {
+                "SELECT> COPY PHRASE "
+            };
+            text.text(0, 14, hint.as_bytes(), theme.ink);
         } else if !seq.save.label().is_empty() {
             text.text(0, 14, seq.save.label().as_bytes(), theme.ink);
         } else if drum_row.is_some() {
             text.text(0, 14, b"SELECT>PADS   K2 BAR", theme.ink);
-        } else if editing && part.is_kit() {
-            text.text(0, 14, b"SELECT LEFT FOR ROWS", theme.ink);
         } else if editing {
-            text.text(0, 14, b"KEY SET  SEL+KEY DEL", theme.ink);
+            text.text(0, 14, b"SELECT LEFT FOR ROWS", theme.ink);
         } else if seq.page == Some(SeqPage::Record) {
             text.text(0, 14, b"REC AGAIN TO FINISH ", theme.ink);
         } else {
@@ -742,19 +774,31 @@ impl Grid {
                 .await?;
         }
         let rows = self.roll.rows(part);
+        // One outline encloses the destination, leaving the running head
+        // visible inside. A mode or length change invalidates the grid.
+        // A cursor move alone must repaint both spans, even if they overlap.
+        let span = if phrase { seq.entry.width } else { 1 };
         for step in 0..16u8 {
+            let covers =
+                |pos: Option<u8>| pos.is_some_and(|first| (first..first + span).contains(&step));
+            let selected = covers(cursor);
             if !changed
                 && !(head != self.head && [self.head, head].contains(&Some(step)))
-                && !(cursor != self.cursor && [self.cursor, cursor].contains(&Some(step)))
+                && !(cursor != self.cursor && (selected || covers(self.cursor)))
             {
                 continue;
             }
+            let left = cursor == Some(step);
+            let right = cursor.is_some_and(|first| first + span == step + 1);
             for top in [0, HALF] {
                 let pixels = &mut strip[..WIDTH * HALF];
                 for y in top..top + HALF {
                     for x in 0..WIDTH {
-                        pixels[(y - top) * WIDTH + x] = if cursor == Some(step)
-                            && (x == 0 || x == WIDTH - 1 || y == 0 || y == HEIGHT - 1)
+                        pixels[(y - top) * WIDTH + x] = if selected
+                            && ((left && x == 0)
+                                || (right && x == WIDTH - 1)
+                                || y == 0
+                                || y == HEIGHT - 1)
                         {
                             theme.selected.fill
                         } else {

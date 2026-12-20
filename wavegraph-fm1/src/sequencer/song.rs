@@ -37,6 +37,9 @@ impl Sequencer {
             .zip(slots(scene))
             .zip(scene.enabled())
         {
+            if t.strip == self.channel && self.slot(t.strip, t.instrument.kind) != slot {
+                self.entry.leave_bar();
+            }
             self.selected[t.instrument.kind as usize].set(t.strip, slot);
             self.enabled[t.strip.index()] = enabled;
         }

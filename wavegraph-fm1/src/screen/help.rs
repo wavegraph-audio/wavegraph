@@ -425,10 +425,35 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
                     "REC Live pads   SAVE Store bank",
                 ],
             ),
+            Some(SeqPage::Step) if labels.focus == Part::Bass && labels.seq.entry.active() => (
+                "303 PHRASE",
+                rows![
+                    "Keys      Write riff at new root",
+                    "K1 / K2   Step / bar",
+                    "K3        Rotate the next copy",
+                    "SELECT    Left for single steps",
+                    "SEL + SELECT left  Undo phrase bar",
+                    "SEL + key Rest at cursor",
+                    "SEL + EDIT Undo step since save",
+                ],
+            ),
+            Some(SeqPage::Step) if labels.focus == Part::Bass => (
+                "303 STEP EDIT",
+                rows![
+                    "K1 / K2   Step / bar",
+                    "K3        Advance per key (0 stays)",
+                    "K4        Phrase length in steps",
+                    "SELECT    Right to copy from cursor",
+                    "SEL + SELECT left  Undo phrase bar",
+                    "Keys      Write   SEL + key Rest",
+                    "SEL + EDIT Undo step since save",
+                ],
+            ),
             Some(SeqPage::Step) => (
                 "STEP EDIT",
                 rows![
                     "K1 / K2   Step / bar",
+                    "K3        Advance per key (0 stays)",
                     "Keys      Write at cursor",
                     "SEL + key Erase edited pitch / rest",
                     "SEL + EDIT Undo step since save",
