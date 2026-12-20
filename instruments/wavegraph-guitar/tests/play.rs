@@ -369,7 +369,7 @@ fn program_is_latched_at_the_pick_and_recall_restores_the_default() {
     let mut b = Guitar::new(44_100).expect("CD rate");
     assert_eq!(a.presets().len(), 3);
     assert_eq!(a.presets()[0].name(), "9PM");
-    assert_eq!(a.presets()[1].name(), "Nylon");
+    assert_eq!(a.presets()[1].name(), "NYLON");
     assert_eq!(a.presets()[2].name(), "HOOKY");
     assert_eq!(a.presets()[2].params, Params::BASS);
     assert!(a.presets().iter().all(|p| p.params.bend.depth == 0));

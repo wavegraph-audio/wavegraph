@@ -307,7 +307,7 @@ fn bass_guitar_poly_lets_earlier_picks_ring_until_their_own_release() -> Result<
             play(&keys, GuitarMessage::note_on(note(pitch, 90), false))?;
         }
 
-        // Returning to Nylon restores the panel register. Each release
+        // Returning to NYLON restores the panel register. Each release
         // must still damp its original pitch. Leave the low A ringing last.
         keys.tracks[0].turn_algorithm(View::Scope, None, -1);
         assert_eq!(keys.tracks[0].guitar().0, GuitarParams::NYLON);

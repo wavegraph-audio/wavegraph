@@ -317,7 +317,7 @@ fn guitar_presets_and_edits_address_one_instance_on_a_shared_channel() -> io::Re
     let first = editor.instrument_binding(a).expect("lead").voice;
     let second = editor.instrument_binding(b).expect("response").voice;
     assert_eq!((INSTRUMENT.preset)(0), Some("9PM"));
-    assert_eq!((INSTRUMENT.preset)(1), Some("Nylon"));
+    assert_eq!((INSTRUMENT.preset)(1), Some("NYLON"));
     assert_eq!((INSTRUMENT.preset)(2), Some("HOOKY"));
     assert_eq!((INSTRUMENT.preset)(3), None);
     editor.recall_instrument_preset(b, 2)?;

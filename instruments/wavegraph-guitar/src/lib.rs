@@ -116,7 +116,7 @@ pub const PRESETS: &[FactoryPreset] = &[
         params: Params::NINE_PM,
     },
     FactoryPreset {
-        name: "Nylon",
+        name: "NYLON",
         description: "Softer, faster-decaying pluck with manual wheel control.",
         params: Params::NYLON,
     },

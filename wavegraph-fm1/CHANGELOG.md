@@ -22,16 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the house root phrases and the voiced Wavetable patterns in their
   existing, separate sequence slots. Select WAVETABLE as the sidechain key
   for any of these programs.
+- Reduce the DSP cost of sustained Guitar leads during playback. Keep
+  the full-length Slide strings and label the patches 9PM, NYLON, and HOOKY.
 - Start Guitar with reverb only. Keep its send edits separate on each
   channel and restore the regular sends when switching away.
 - Tap EDIT on Guitar to choose Slide or four-voice Poly. Start 9PM in
-  Slide and Nylon in Poly. Record and edit chords in the same bank.
+  Slide and NYLON in Poly. Record and edit chords in the same bank.
 - Add HOOKY, a fretless bass program for Guitar. Start in Slide with the panel
   two octaves lower, or select Poly to let held strings ring independently.
 - Slide between overlapping keys and record the return to an earlier
   held key on both Guitar and the TB-303.
 - Add Guitar to all four channel pickers with the 9PM and
-  Nylon programs, a bend editor, live USB MIDI wheel control, and a
+  NYLON programs, a bend editor, live USB MIDI wheel control, and a
   four-bar lead in slot 1. Keep the starting rack and saved bank IDs.
 
 ## 0.2.0 (2026-12-12)

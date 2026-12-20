@@ -268,6 +268,11 @@ pub(super) struct Voice<const R: usize, const B: usize, const H: usize> {
 }
 
 impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
+    // The FM-1 uses full-length strings for Slide. In compact builds,
+    // give them the same control clock as the short Poly strings so a
+    // steady lead need not evaluate the pitch and gain curves every frame.
+    const INTERPOLATE_CONTROLS: bool = R == 28 || cfg!(feature = "compact");
+
     pub fn silent() -> Self {
         Self {
             state: VoiceState::Idle,
@@ -355,9 +360,8 @@ impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
             VoiceState::Held(key) | VoiceState::Released(key) => key,
         };
 
-        // Only the short strings use the ramp. Keep feedback, fractional
-        // string reads and the actual note-off boundary at audio rate.
-        let c = if R == 28 && self.ramp.points > 1 {
+        // Keep feedback, fractional reads, and note-off at audio rate.
+        let c = if Self::INTERPOLATE_CONTROLS && self.ramp.points > 1 {
             self.ramp.next()
         } else {
             self.controls(target, rate, wheel, slide_decay)
@@ -424,7 +428,7 @@ impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
         // bend lasts just 1 ms. Evaluate both directly. For the ordinary
         // pluck the fastest shape is the 4 ms attack. At 44.1 kHz, 16
         // frames span 0.36 ms. Shorten the interval at lower rates.
-        if R != 28 || sliding || self.bend.depth != 0. {
+        if !Self::INTERPOLATE_CONTROLS || sliding || self.bend.depth != 0. {
             return at(self.age);
         }
         // An uninterrupted span has already reached the start of the
@@ -554,6 +558,41 @@ impl Controls {
             air: gain(13. * r4) * bright,
         }
     }
+}
+
+#[cfg(all(test, feature = "compact"))]
+#[test]
+fn full_length_lead_tracks_the_per_frame_reference() {
+    use crate::{GuitarVoices, Message};
+
+    // Compare the opening A4 of the FM-1 lead with the same strings
+    // forced to evaluate every control at the current frame. Invalidate
+    // only the prediction, leaving the ring buffers and phases intact.
+    let mut lead = GuitarVoices::<1>::new(44_118).expect("FM-1 rate");
+    let mut reference = GuitarVoices::<1>::new(44_118).expect("FM-1 rate");
+    let pick = Message::NoteOn {
+        note: 69,
+        velocity: 108,
+    };
+    lead.apply(pick);
+    reference.apply(pick);
+    let mut energy = 0.;
+    let mut error = 0.;
+    for frame in 0..32_768 {
+        let mut a = [0_f32];
+        let mut b = [0_f32];
+        reference.voices[0].refresh();
+        lead.render(&mut a);
+        reference.render(&mut b);
+        if frame == 0 {
+            assert_eq!(lead.voices[0].ramp.points, 16);
+        }
+        energy += b[0] * b[0];
+        error += (a[0] - b[0]) * (a[0] - b[0]);
+    }
+    // An energy ratio below 10^-5 puts the RMS difference more than
+    // 50 dB below this note, including the attack.
+    assert!(error < 1e-5 * energy, "{error} vs {energy}");
 }
 
 #[test]

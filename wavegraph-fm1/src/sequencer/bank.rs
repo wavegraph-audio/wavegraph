@@ -461,7 +461,7 @@ mod tests {
         use crate::sequencer::{
             Assignment, Message, Navigation, PatternPlayer, Sequencer, Track, edit::Recorder,
         };
-        // A single-string 9PM trill still transfers its gate on Nylon.
+        // A single-string 9PM trill still transfers its gate on NYLON.
         for (id, nylon) in [(0x0210, false), (0x0c10, false), (0x0c10, true)] {
             let start = address(id).expect("first 303 or guitar slot");
             let low = Note {
@@ -574,8 +574,8 @@ mod tests {
         seq.transport.bpm = 150;
         seq.record();
 
-        // Each sixteenth lasts 320 frames. Change from Nylon to HOOKY
-        // halfway through a held chord, then turn back to Nylon. HOOKY
+        // Each sixteenth lasts 320 frames. Change from NYLON to HOOKY
+        // halfway through a held chord, then turn back to NYLON. HOOKY
         // must play the saved C4 without applying its panel octave shift.
         let mut graph = Vec::new();
         let mut wire = Vec::new();

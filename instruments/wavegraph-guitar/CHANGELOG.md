@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Interpolate steady-note pitch and gain on full-length strings in
+  `compact` builds. Keep slides and programmed bends at audio rate.
+- Display all three patch names in uppercase (9PM, NYLON, and HOOKY).
 - Add HOOKY for fretless slides and independently ringing strings. Native
   tone values 0 and 1 still select Glass and Nylon, and 2 selects Bass.
   CC74 now selects Glass at 0-42, Nylon at 43-84, and Bass at 85-127.
@@ -15,5 +18,5 @@
   pitch and retain the original pick and string history.
 - Allow smaller voice banks through `GuitarVoices<N>`, add an optional
   `compact` build, and share bend plotting and encoder steps with hosts.
-- Add the 9PM and Nylon programs, a four-voice plucked-string
+- Add the 9PM and NYLON programs, a four-voice plucked-string
   instrument, an optional catalog entry, and a stereo listening example.
