@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/wavegraph/"
 
+[package.metadata.docs.rs]
+features = ["phrases"]
+
 [[bin]]
 name = "wavegraph"
 path = "src/main.rs"
@@ -15,6 +18,7 @@ required-features = ["cli"]
 
 [features]
 default = ["cli"]
+phrases = ["wavegraph-sequencer/alloc"]
 cli = ["dep:clap", "dep:tracing-appender", "dep:tracing-subscriber", "tokio/signal"]
 ffi = ["dep:libc", "dep:socket2"]
 media = ["mp3", "wav", "aiff", "vorbis", "flac", "aac", "alac", "hardware"]

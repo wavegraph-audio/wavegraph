@@ -1,6 +1,7 @@
 //! Factory MIDI clips for WaveGraph instruments. Each instrument feature enables sixteen slots.
 //! The `acid-rack` feature selects both 303 lines and both drum kits. The `all-banks`
 //! feature selects the complete catalog. Clips borrow their events directly from the image.
+//! Enable `phrases` to turn a clip into an owned phrase before playback.
 #![no_std]
 
 pub mod bank;
@@ -14,6 +15,8 @@ mod tests;
 pub use catalog::{Bank, FACTORY_BANKS};
 pub use format::{SLOTS, TICKS_PER_BAR, TICKS_PER_BEAT};
 use wavegraph_core::midi::MidiMessage;
+#[cfg(feature = "phrases")]
+use wavegraph_sequencer::{Phrase, PhraseError, clip};
 
 /// Display names of the factory slots, in playback order.
 pub const SLOT_NAMES: [&str; SLOTS] = [
@@ -173,6 +176,25 @@ impl<'a> Clip<'a> {
     #[must_use]
     pub const fn length(&self) -> u16 {
         self.bars as u16 * TICKS_PER_BAR
+    }
+
+    /// Import the complete clip into an owned phrase with the `phrases` feature.
+    ///
+    /// The declared bar count preserves trailing rests. Passing the original
+    /// events in order keeps drum flams, controller changes, and note releases
+    /// on the final boundary. This allocates, so call it outside the audio thread.
+    ///
+    /// # Errors
+    /// Returns [`PhraseError`] if the clip has invalid timing or its note
+    /// events cannot be paired into positive durations.
+    #[cfg(feature = "phrases")]
+    pub fn to_phrase(self) -> Result<Phrase, PhraseError> {
+        const _: () = assert!(TICKS_PER_BEAT == wavegraph_sequencer::TICKS_PER_BEAT);
+        let events = self.events.iter().map(|event| clip::Event {
+            tick: event.tick(),
+            message: event.message(),
+        });
+        Phrase::from_clip(self.length(), events)
     }
 }
 

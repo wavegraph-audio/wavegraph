@@ -20,6 +20,12 @@ allocating.
 | `all-banks` | All ten playback banks and the complete WGS1 factory image |
 | `song` | Saved scene memories and performance takes |
 | `bank-sync` | Song records and factory fingerprints for exchanging bank edits |
+| `phrases` | Import a clip into an owned `wavegraph_sequencer::Phrase` with `Clip::to_phrase()` |
+
+Enable `phrases` alongside a bank feature to compose variations before playback.
+For example, `Bank::Tr808.clip(0)` with `tr808` gives a borrowed drum clip.
+Call `clip.to_phrase()?` to keep each strike, release, and rest in musical time.
+Import and compile off the audio thread. The original bank remains unchanged.
 
 `Bank` selects an instrument's factory clips. The `bank` module reads and
 writes saved edits to those clips without allocation. It is available with

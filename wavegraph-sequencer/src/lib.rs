@@ -2,10 +2,15 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 mod beat;
 pub mod clip;
 mod clock;
 pub mod drum;
+#[cfg(feature = "alloc")]
+mod phrase;
 mod schedule;
 mod shuffle;
 pub mod song;
@@ -14,6 +19,8 @@ mod transport;
 
 pub use beat::{Beat, BeatDuration};
 pub use clock::Clock;
+#[cfg(feature = "alloc")]
+pub use phrase::{Curve, Phrase, PhraseError, PhraseEvent};
 pub use schedule::{ScheduleError, Scheduler, Timed};
 pub use shuffle::Shuffle;
 pub use transport::Transport;

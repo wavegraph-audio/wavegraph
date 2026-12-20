@@ -11,6 +11,12 @@ use core::{cmp::Ordering, num::NonZeroU32};
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Beat(BeatDuration);
 
+impl From<BeatDuration> for Beat {
+    fn from(elapsed: BeatDuration) -> Self {
+        Self(elapsed)
+    }
+}
+
 impl Beat {
     /// The first downbeat.
     pub const ZERO: Self = Self::whole(0);
@@ -136,6 +142,62 @@ impl BeatDuration {
         })
     }
 
+    /// Scale the span by `numerator / denominator`, returning `None` for a zero
+    /// denominator or if either reduced term exceeds `u32`.
+    #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The product of two u32 values fits in u64."
+    )]
+    pub fn checked_scale(self, numerator: u32, denominator: u32) -> Option<Self> {
+        // Scaling a/b by c/d gives (a*c)/(b*d). Keep the denominator
+        // factored so we can cancel against the entire product a*c.
+        let product = u64::from(self.numerator) * u64::from(numerator);
+        Self::from_product(product, self.denominator(), denominator)
+    }
+
+    /// The position within a repeating period, in `[0, period)`. Returns
+    /// `None` for a zero period or if either reduced term exceeds `u32`.
+    #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Each cross product of two u32 values fits in u64."
+    )]
+    pub fn checked_rem(self, period: Self) -> Option<Self> {
+        // In units of 1/(b*d) beats, span a/b and period c/d measure
+        // a*d and c*b respectively. Take the integer remainder in those
+        // units so even a fractional period wraps without rounding.
+        let span = u64::from(self.numerator) * u64::from(period.denominator());
+        let cycle = u64::from(period.numerator) * u64::from(self.denominator());
+        Self::from_product(
+            span.checked_rem(cycle)?,
+            self.denominator(),
+            period.denominator(),
+        )
+    }
+
+    /// Reduce n/(a*b) before narrowing either term to u32.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "checked_rem rejects a zero factor, so its gcd is positive."
+    )]
+    fn from_product(mut n: u64, a: u32, b: u32) -> Option<Self> {
+        // Each factor f fits in u32, as does n mod f. Use the identity
+        // gcd(n, f) = gcd(n mod f, f) to cancel one factor at a time.
+        // Dividing n can never restore a factor we already cancelled.
+        let mut denominator = 1_u32;
+        for factor in [a, b] {
+            let remainder = n.checked_rem(u64::from(factor))?;
+            let divisor = gcd(u32::try_from(remainder).ok()?, factor);
+            n /= u64::from(divisor);
+            denominator = denominator.checked_mul(factor / divisor)?;
+        }
+        Some(Self {
+            numerator: u32::try_from(n).ok()?,
+            denominator: NonZeroU32::new(denominator)?,
+        })
+    }
+
     /// Add or subtract two reduced fractions on their least common denominator.
     #[allow(
         clippy::arithmetic_side_effects,
@@ -213,6 +275,41 @@ mod tests {
         assert_eq!(start.duration_since(end), None);
         assert_eq!(start.duration_since(start), Some(BeatDuration::ZERO));
         assert_eq!(span.checked_mul(0), Some(BeatDuration::ZERO));
+    }
+
+    #[test]
+    fn scaling_checks_only_the_reduced_product() {
+        let third = BeatDuration::new(1, 3).expect("triplet");
+        assert_eq!(third.checked_scale(6, 4), BeatDuration::new(1, 2));
+        assert_eq!(third.checked_scale(0, 1), Some(BeatDuration::ZERO));
+        assert_eq!(third.checked_scale(1, 0), None);
+        assert_eq!(third.checked_scale(1, u32::MAX), None);
+        let long = BeatDuration::new(u32::MAX, 2).expect("half beats");
+        assert_eq!(
+            long.checked_scale(2, u32::MAX),
+            Some(BeatDuration::whole(1))
+        );
+        assert_eq!(long.checked_scale(3, 1), None);
+    }
+
+    #[test]
+    fn fractional_periods_wrap_exactly() {
+        let third = BeatDuration::new(1, 3).expect("triplet");
+        let half = BeatDuration::new(1, 2).expect("eighth");
+        assert_eq!(half.checked_rem(third), BeatDuration::new(1, 6));
+        assert_eq!(third.checked_rem(half), Some(third));
+        assert_eq!(third.checked_rem(third), Some(BeatDuration::ZERO));
+        assert_eq!(third.checked_rem(BeatDuration::ZERO), None);
+
+        // Both cross products exceed u32, but the remainder is one unit.
+        let span = BeatDuration::new(u32::MAX - 2, u32::MAX).expect("odd numerator");
+        let period = BeatDuration::new(2, u32::MAX).expect("even numerator");
+        assert_eq!(span.checked_rem(period), BeatDuration::new(1, u32::MAX));
+
+        // The remainder 1/(65536*65537) has no u32 denominator.
+        let span = BeatDuration::new(1, 65_536).expect("valid span");
+        let period = BeatDuration::new(1, 65_537).expect("valid period");
+        assert_eq!(span.checked_rem(period), None);
     }
 
     #[test]

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## Unreleased
+
+- Add an opt-in `phrases` feature. Import a timed `PatternClip`, compose in
+  beats, and use `compile_phrase` to validate the part against an instrument
+  before scheduling notes, slides, and parameter changes at sample offsets.
+
 ## 0.2.0 (2026-12-12)
 
 - Let remote v2 clients wait for an applied parameter change. MIDI and
