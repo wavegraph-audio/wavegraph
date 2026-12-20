@@ -35,12 +35,12 @@ license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
 
 [workspace.dependencies]
-fm1 = "0.2.7"
+fm1 = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de" }
 fm1-assets = { version = "0.2.1", default-features = false }
-fm1-audio = { version = "0.2.3", default-features = false }
-fm1-controls = "0.2.1"
-fm1-graphics = { version = "0.2.1", features = ["embedded-graphics"] }
-fm1-rticx = "0.2.2"
+fm1-audio = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de", default-features = false }
+fm1-controls = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de" }
+fm1-graphics = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de", features = ["embedded-graphics"] }
+fm1-rticx = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de" }
 gpui = { version = "0.3.0", default-features = false }
 heapless = { version = "0.9.4", default-features = false }
 wavegraph = { version = "0.2.0", path = "wavegraph", default-features = false }
@@ -54,7 +54,7 @@ wavegraph-core = { version = "0.2.0", path = "wavegraph-core" }
 wavegraph-delay = { version = "0.2.0", path = "wavegraph-delay" }
 wavegraph-dsp = { version = "0.2.0", path = "wavegraph-dsp" }
 wavegraph-envelopes = { version = "0.2.0", path = "wavegraph-envelopes" }
-wavegraph-fm1-core = { version = "0.2.0", path = "wavegraph-fm1-core" }
+wavegraph-fm1-core = { version = "0.3.0-pre", path = "wavegraph-fm1-core" }
 wavegraph-fx = { version = "0.2.0", path = "wavegraph-fx" }
 wavegraph-instrument = { version = "0.2.0", path = "wavegraph-instrument" }
 wavegraph-patterns = { version = "0.2.0", path = "wavegraph-patterns", default-features = false }
@@ -74,10 +74,6 @@ wavegraph-polysynth = { version = "0.2.0", path = "instruments/wavegraph-polysyn
 wavegraph-sampler = { version = "0.2.0", path = "instruments/wavegraph-sampler" }
 wavegraph-supersaw = { version = "0.2.0", path = "instruments/wavegraph-supersaw" }
 wavegraph-wavetable = { version = "0.2.0", path = "instruments/wavegraph-wavetable" }
-
-[patch.crates-io]
-# Use one I24 type for the local graph and the published FM-1 driver.
-wavegraph-sample = { path = "wavegraph-sample" }
 
 [workspace.lints.clippy]
 arithmetic_side_effects = "warn"

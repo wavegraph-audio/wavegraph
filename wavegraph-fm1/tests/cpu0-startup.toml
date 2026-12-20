@@ -1,0 +1,11 @@
+# CPU0 enters main at __stack_top. RTICX keeps the startup and init frames
+# live on the user stack while building the factory graph. Stop at the
+# initialize_graph prologue because two call sites reach the same decoder.
+# The decoder and its copy used another 496 bytes in the emulator.
+route = [
+    "main",
+    "<wavegraph_fm1::firmware::app::main::__RTICX_START::{closure#0} as core::ops::function::FnOnce<()>>::call_once",
+    "wavegraph_fm1::firmware::app::main::__RTICX_START::{closure#0}",
+    "wavegraph_fm1::firmware::app::init",
+    "wavegraph_fm1::firmware::app::initialize_graph",
+]

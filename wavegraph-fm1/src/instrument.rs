@@ -2244,6 +2244,15 @@ fn master_channels<const N: usize>(
     [&buses[usize::from(left)], &buses[usize::from(right)]]
 }
 
+// Both the DAC and the USB FIFO take right-aligned Q23 words. Borrow them
+// directly, since converting to full-scale PCM32 would shift them left by eight.
+#[inline]
+fn q23_plane<const N: usize>(plane: &[I24; N]) -> &[i32; N] {
+    I24::as_i32_slice(plane)
+        .try_into()
+        .expect("a Q23 view preserves the plane length")
+}
+
 // CPU0 reads these planes on every DAC half while CPU1 also needs the flash cache.
 #[cfg_attr(
     target_os = "none",
@@ -2256,7 +2265,7 @@ pub(super) fn write_master<const N: usize>(
     out: &mut [[i32; 2]; N],
 ) {
     let [left, right] = master_channels(buses, half_gain);
-    fm1_audio::copy_stereo(out, left, right);
+    fm1_audio::copy_stereo(out, q23_plane(left), q23_plane(right));
 }
 
 /// Offer one frame to the USB FIFO. If accepted, retain the remaining stereo
@@ -2269,7 +2278,7 @@ pub(super) fn stage_capture<'a, const N: usize>(
     write_first: impl FnOnce(&[[i32; 2]]) -> usize,
 ) -> &'a [[i32; 2]] {
     let [left, right] = master_channels(buses, half_gain);
-    fm1_audio::stage_capture(staging, left, right, write_first)
+    fm1_audio::stage_capture(staging, q23_plane(left), q23_plane(right), write_first)
 }
 
 impl Channel {
@@ -3139,6 +3148,7 @@ mod tests {
     mod modulation;
     mod presets;
     mod sampler;
+    mod trs;
     use super::*;
     use crate::{
         keys::{KeyMap, Keys, MidiAction, Piano, decode_midi},
@@ -4291,6 +4301,33 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    #[test]
+    fn dac_and_usb_preserve_q23_rails_and_single_steps() {
+        // A conversion to full-width PCM32 would turn a one-step change
+        // into 256. Use opposite channel order to catch swapped planes too.
+        const EXPECTED: [[i32; 2]; 5] = [
+            [-8_388_608, 8_388_607],
+            [-1, 1],
+            [0, 0],
+            [1, -1],
+            [8_388_607, -8_388_608],
+        ];
+        let mut buses = [[I24::SILENCE; 5]; BUS_COUNT];
+        let [left, right] = routing(false).outputs;
+        buses[usize::from(left)] = EXPECTED.map(|[l, _]| I24::from_pcm_i32(l));
+        buses[usize::from(right)] = EXPECTED.map(|[_, r]| I24::from_pcm_i32(r));
+
+        let mut dac = [[0; 2]; 5];
+        write_master(&buses, false, &mut dac);
+        assert_eq!(dac, EXPECTED);
+        let mut usb = Vec::<[i32; 2], 5>::new();
+        capture_master(&buses, false, |batch| {
+            usb.extend_from_slice(batch).expect("five frames");
+            batch.len()
+        });
+        assert_eq!(usb.as_slice(), EXPECTED);
     }
 
     #[test]
@@ -6441,14 +6478,19 @@ mod tests {
         assert_eq!(keyboard.tracks[0].voice.gate.note, Some(usb_note));
         assert_eq!(keyboard.tracks[0].lfo.depth, 17);
 
-        keyboard.tracks[0].bass.slide = true;
+        keyboard.keys.midi(
+            Channel::Three,
+            MidiAction::Control(crate::bass::CC_SLIDE, 127),
+            &mut keyboard.tracks[2],
+        );
+        assert!(keyboard.tracks[2].bass.slide);
         epoch.set(3);
         keyboard
             .keys
             .drain_midi(&mut keyboard.tracks, core::iter::empty(), || epoch.get());
         keyboard.snapshot();
         assert_eq!(keyboard.tracks[0].voice.gate.note, Some(panel_note));
-        assert!(!keyboard.tracks[0].bass.slide);
+        assert!(!keyboard.tracks[2].bass.slide);
     }
 
     #[test]
@@ -6465,7 +6507,8 @@ mod tests {
             keys.snapshot();
             assert_eq!(keys.tracks[0].voice.gate.note, expected);
         }
-        keys.keys.clear_midi();
+        keys.keys
+            .drain_midi(&mut keys.tracks, core::iter::empty(), || 1);
         keys.snapshot();
         assert_eq!(keys.tracks[0].voice.gate.note, Some(note(60, 80)));
         assert!(decode_midi([9, 0x94, 60, 100]).is_none());

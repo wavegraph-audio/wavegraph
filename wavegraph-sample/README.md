@@ -52,8 +52,11 @@ focuses on WaveGraph's renderers, mixer, and audio drivers.
 | `sample.mul_amp(gain)` | Convert to float, apply gain, and convert back |
 
 Remove the `std` feature from dependency declarations. Projects using
-`fm1-audio` should select 0.2.3 or later in the 0.2 series so the driver
-and graph share one `I24` type.
+`fm1-audio` 0.2 need 0.2.3 or later in that series so the driver and
+graph share one `I24` type. With `fm1-audio` 0.3, borrow the underlying
+Q23 words with `I24::as_i32_slice`. This keeps one DAC step equal to 1.
+Converting to full-scale PCM32 with `to_sample::<i32>()` would multiply
+each sample by 256.
 
 ## License
 

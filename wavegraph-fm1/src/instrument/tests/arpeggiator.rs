@@ -185,7 +185,8 @@ fn a_latched_kit_owns_only_its_lane_and_panic_preserves_held_panel_keys() -> Res
         keys.release(53);
         play(&mut keys, rack, &mut buses)?;
         assert_eq!(rack.arp_note(Channel::Four), Some(36));
-        keys.keys.clear_midi();
+        keys.keys
+            .drain_midi(&mut keys.tracks, core::iter::empty(), || 1);
         play(&mut keys, rack, &mut buses)?;
         assert_eq!(rack.arp_note(Channel::Four), Some(36));
         keys.keys.set_latch(Channel::Four, false);

@@ -303,6 +303,80 @@ fn crossing_a_tempo_edit_finishes_the_current_step_and_a_release_wins_at_the_nex
 }
 
 #[test]
+fn retain_preserves_velocity_strike_order_and_latch_state() {
+    let mut chord = Chord::new();
+    for key in [127, 31, 65, 39] {
+        chord.input(on(key, key), true);
+    }
+    for key in [127, 31] {
+        chord.input(MidiMessage::Off(key), true);
+    }
+    let revision = chord.revision();
+    let mut visited = Vec::new();
+    chord.retain(|key| {
+        visited.push(key);
+        matches!(key, 127 | 39)
+    });
+    assert_eq!(visited, [127, 31, 65, 39]);
+    assert_eq!(chord.revision(), revision.wrapping_add(1));
+    let snapshot = chord.clone();
+    chord.retain(|_| true);
+    assert_eq!(chord, snapshot);
+
+    for (mode, expected) in [
+        (Mode::AsPlayed, [on(127, 127), on(39, 39)]),
+        (Mode::Up, [on(39, 39), on(127, 127)]),
+    ] {
+        let mut clock = Clock::new(1000, 1).expect("test clock");
+        let config = Config {
+            mode,
+            ..Config::INITIAL
+        };
+        let mut strikes = Vec::new();
+        clock
+            .render(&chord, config, 120, 250, |e| {
+                if matches!(e.message, MidiMessage::On(_)) {
+                    strikes.push(e.message);
+                }
+                Ok::<_, ()>(())
+            })
+            .expect("infallible sink");
+        assert_eq!(strikes, expected);
+    }
+
+    chord.release_latch();
+    let mut held = Vec::new();
+    chord.retain(|key| {
+        held.push(key);
+        false
+    });
+    assert_eq!(held, [39]);
+    assert!(chord.is_empty());
+    let revision = chord.revision();
+    for key in [65, 39] {
+        chord.input(MidiMessage::Off(key), false);
+    }
+    assert_eq!(chord.revision(), revision);
+}
+
+#[test]
+fn a_panicking_retain_predicate_leaves_the_chord_intact() {
+    let mut chord = Chord::new();
+    chord.input(on(60, 93), true);
+    chord.input(on(67, 78), true);
+    chord.input(MidiMessage::Off(60), true);
+    let before = chord.clone();
+    let result = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        chord.retain(|key| {
+            assert_ne!(key, 67);
+            false
+        });
+    }));
+    assert!(result.is_err());
+    assert_eq!(chord, before);
+}
+
+#[test]
 fn skipped_steps_release_the_old_gate_and_preserve_the_next_attack() {
     let mut chord = Chord::new();
     for n in [60, 64, 67] {

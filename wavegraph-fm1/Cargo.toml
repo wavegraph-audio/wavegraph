@@ -1,6 +1,6 @@
 [package]
 name = "wavegraph-fm1"
-version = "0.2.0"
+version = "0.3.0-pre"
 edition = "2024"
 rust-version = "1.95"
 license.workspace = true
@@ -27,7 +27,7 @@ qualified-usb = ["fm1/usb-audio-capture"]
 firmware-hub = ["qualified-usb", "fm1/firmware-update"]
 
 [dependencies]
-fm1.workspace = true
+fm1 = { workspace = true, features = ["midly"] }
 fm1-assets.workspace = true
 fm1-audio.workspace = true
 fm1-controls.workspace = true

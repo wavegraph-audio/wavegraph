@@ -55,10 +55,35 @@ impl Chord {
 
     /// Discard released notes when latch is switched off.
     pub fn release_latch(&mut self) {
-        let down = self.down;
-        let held = |key: u8| down[usize::from(key / 32)] & (1 << (key % 32)) != 0;
-        self.pitches.retain(|note| held(note.number));
-        self.played.retain(|&key| held(key));
+        self.retain_mask(self.down);
+    }
+
+    /// Keep selected held and latched pitches without restarting the phrase.
+    ///
+    /// Calls `keep` once per pitch in strike order. The surviving notes retain
+    /// their velocities, order, and key states. The revision advances only if
+    /// a pitch is removed. If `keep` panics, the chord is unchanged.
+    pub fn retain(&mut self, mut keep: impl FnMut(u8) -> bool) {
+        // Decide once for each of the 128 possible MIDI pitches before
+        // changing either ordering or the set of physically held keys.
+        let mut mask = [u32::MAX; 4];
+        for &key in &self.played {
+            if !keep(key) {
+                mask[usize::from(key / 32)] &= !(1 << (key % 32));
+            }
+        }
+        if mask != [u32::MAX; 4] {
+            self.retain_mask(mask);
+        }
+    }
+
+    fn retain_mask(&mut self, mask: [u32; 4]) {
+        let keep = |key: u8| mask[usize::from(key / 32)] & (1 << (key % 32)) != 0;
+        self.pitches.retain(|note| keep(note.number));
+        self.played.retain(|&key| keep(key));
+        for (held, kept) in self.down.iter_mut().zip(mask) {
+            *held &= kept;
+        }
         self.revision = self.revision.wrapping_add(1);
     }
 
