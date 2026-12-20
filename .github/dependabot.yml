@@ -8,6 +8,8 @@ updates:
       - dependency-type: "direct"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
+      cargo-objc2:
+        patterns: ["objc2", "objc2-*"]
       cargo-minor:
         update-types: ["minor"]
 
