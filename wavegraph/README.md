@@ -110,6 +110,24 @@ For playback, keep the scheduler across blocks and call
 `player.render_into(frames, port, &mut buffer)` with preallocated storage.
 Pass the returned event slice to the instrument processor for that block.
 
+## Play and replace live loops
+
+The experimental `live` module uses the same `phrases` feature. Prepare a
+`live::Part` for each variation you want to play. Give `live::Performance`
+one name per independent instrument instance, then keep the parts and the
+performance alive between audio callbacks.
+
+- `launch` starts a part or replaces the one playing under that name. Choose
+  `When::Now`, `When::Beat`, or `When::Bar` for a four-beat downbeat.
+- `render` advances all loops on one clock. Route each output by its name
+  and frame offset. A new part starts at its own beat zero.
+- `status` shows the active part and pending change. The latest valid request
+  wins. Use `cancel` to discard it or `stop` to release the loop's notes.
+- Send keyboard input through `input` so held keys survive stops and swaps.
+
+This is an embeddable player. The caller owns routing, storage, and delivery
+of control requests to the audio thread. See the `live` module for an example.
+
 ## License
 
 The Rust code is licensed under either of
