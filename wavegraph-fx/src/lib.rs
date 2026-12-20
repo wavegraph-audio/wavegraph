@@ -36,8 +36,8 @@ pub use mixer::{ChannelMixer, MixerMessage};
 use coefficients::{octave_ratio, prewarp};
 #[cfg(not(feature = "fm1-ram-code"))]
 use libm::{exp2f as octave_ratio, tanf as prewarp};
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::I24;
 
 /// Fixed scratch storage for a short mono, Schroeder-style reverb (17,048 bytes).
 /// Delay lengths are tuned for the FM-1's approximately 44.1 kHz sample rate.

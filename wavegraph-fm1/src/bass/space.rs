@@ -1,7 +1,7 @@
 //! Parallel bass, filtered ping-pong echo and a stereo plate for the Pump Panel patch.
 
 use wavegraph_303::reverb::{Reverb, StereoFrame};
-use wavegraph_sample::I24;
+use wavegraph_core::sample::I24;
 
 const DIVISOR: usize = 8;
 pub(crate) const CHUNK: usize = 64;

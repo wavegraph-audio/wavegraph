@@ -55,9 +55,9 @@ pub use clap::HandClap;
 pub use controls::{Controls, DESCRIPTORS, Parameter, Setting};
 use core::ops::Range;
 pub use pattern::DEMO_PATTERN;
+use wavegraph_core::sample::{FromSample, I24};
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::{FromSample, I24};
-use wavegraph_sampler::Sampler;
+use wavegraph_voices::pcm::OneShot;
 
 /// A drum in the [note patch], and the message that strikes it on inlet zero.
 ///
@@ -126,7 +126,7 @@ include!(concat!(env!("OUT_DIR"), "/midi.rs"));
 /// recorded waveform and derives its envelope from the advancing ROM address.
 /// See the digital voice generators in [Roland's service notes, p. 5].
 ///
-/// In WaveGraph a [`Sampler`] cursor stands in for the address counters. At
+/// In WaveGraph a [`OneShot`] cursor stands in for the address counters. At
 /// the native rate a strike rewinds the clip, each frame reads the next signed
 /// little-endian sample, and the end of the clip yields silence. With a capture
 /// of a hardware output, the recording carries the decay and timbre at the
@@ -212,9 +212,9 @@ impl Samples<'static> {
 pub struct Tr909<'a> {
     clock: analog::Clock,
     controls: Controls,
-    closed_hat: Sampler<'a>,
-    open_hat: Sampler<'a>,
-    ride: Sampler<'a>,
+    closed_hat: OneShot<'a>,
+    open_hat: OneShot<'a>,
+    ride: OneShot<'a>,
     clap: HandClap,
     kick: BassDrum,
     snare: SnareDrum,
@@ -235,7 +235,7 @@ impl<'a> Tr909<'a> {
     /// Returns `None` for a zero rate.
     ///
     /// At 44.1 kHz each output frame consumes one source frame. At another
-    /// rate [`Sampler::from_pcm16le_at_rate`] advances by approximately
+    /// rate [`OneShot::from_pcm16le_at_rate`] advances by approximately
     /// `44_100 / hz` source frames per output frame. For example, at 48 kHz
     /// the second output falls 0.91875 of the way from source frame 0 to 1.
     /// For adjacent amplitudes `a` and `b` and fractional position `f`, the
@@ -246,7 +246,7 @@ impl<'a> Tr909<'a> {
     #[must_use]
     pub fn factory_at_rate(hz: u32) -> Option<Self> {
         let samples = Samples::X0XPROC1;
-        let cymbal = |bytes| Sampler::from_pcm16le_at_rate(bytes, 44_100, hz);
+        let cymbal = |bytes| OneShot::from_pcm16le_at_rate(bytes, 44_100, hz);
         Self::with_cymbals(
             [
                 cymbal(samples.closed_hat)?,
@@ -283,9 +283,9 @@ impl<'a> Tr909<'a> {
     ) -> Option<Self> {
         Self::with_cymbals(
             [
-                Sampler::from_pcm16le(samples.closed_hat)?,
-                Sampler::from_pcm16le(samples.open_hat)?,
-                Sampler::from_pcm16le(samples.ride)?,
+                OneShot::from_pcm16le(samples.closed_hat)?,
+                OneShot::from_pcm16le(samples.open_hat)?,
+                OneShot::from_pcm16le(samples.ride)?,
             ],
             numerator,
             denominator,
@@ -298,7 +298,7 @@ impl<'a> Tr909<'a> {
     /// Returns `None` for a zero clock.
     #[must_use]
     pub fn with_cymbals(
-        [mut closed_hat, mut open_hat, mut ride]: [Sampler<'a>; 3],
+        [mut closed_hat, mut open_hat, mut ride]: [OneShot<'a>; 3],
         numerator: u32,
         denominator: u32,
         decay_percent: u8,

@@ -405,12 +405,12 @@ mod app {
     use futures_util::future::{Either, select};
     use heapless::Vec;
     use static_cell::{ConstStaticCell, StaticCell};
+    use wavegraph_core::sample::I24;
     use wavegraph_dsp::{
         control::{Controller, EditQueue, Revision},
         mailbox,
     };
     use wavegraph_fx::{ChannelMixer, Delay, REVERB_SAMPLES, Reverb};
-    use wavegraph_sample::I24;
     use wavegraph_wavetable::Tuning;
 
     const SCANS: usize = 8;

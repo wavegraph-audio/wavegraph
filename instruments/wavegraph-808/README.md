@@ -59,7 +59,7 @@ license) under both licenses above, without additional terms or conditions.
 [clap]: https://docs.rs/wavegraph-808/latest/wavegraph_808/struct.HandClap.html#four-attacks-and-a-tail
 [cowbell]: https://docs.rs/wavegraph-808/latest/wavegraph_808/struct.Cowbell.html#from-the-oscillator-pair-to-the-bell
 [kit]: https://docs.rs/wavegraph-808/latest/wavegraph_808/struct.Tr808.html#from-trigger-to-outlets
-[percussion]: https://docs.rs/wavegraph-monosynth/latest/wavegraph_monosynth/percussion/
+[percussion]: https://docs.rs/wavegraph-voices/latest/wavegraph_voices/percussion/
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-808?logo=rust
 [crate]: https://crates.io/crates/wavegraph-808
 [docs-badge]: https://docs.rs/wavegraph-808/badge.svg

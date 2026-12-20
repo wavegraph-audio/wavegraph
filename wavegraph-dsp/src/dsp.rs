@@ -21,9 +21,7 @@
 //! | Format | Representation of amplitude `x` | Output limits |
 //! | --- | --- | --- |
 //! | `f32` | Normalized amplitude | -1 to +1 |
-//! | [`I24`][pcm] | Signed word `w` with `x = w / 2^23` | -8,388,608 to +8,388,607 counts |
-//!
-//! [pcm]: https://docs.rs/wavegraph-sample/latest/wavegraph_sample/struct.I24.html
+//! | [`I24`] | Signed word `w` with `x = w / 2^23` | -8,388,608 to +8,388,607 counts |
 //!
 //! # Why a negative half-count survives
 //!
@@ -35,7 +33,7 @@
 //!
 //! ```rust
 //! use wavegraph_dsp::dsp::{Dsp, Software};
-//! use wavegraph_sample::I24;
+//! use wavegraph_core::sample::I24;
 //!
 //! let input = [-3, -1, 1, 3].map(I24::from_pcm_i32);
 //! let mut output = [I24::SILENCE; 4];
@@ -70,7 +68,7 @@
 //! With `I24`, each gain rounds separately. Two inputs of one count each
 //! become two zeros, even though their exact average is one count.
 
-use wavegraph_sample::I24;
+use wavegraph_core::sample::I24;
 
 pub use wavegraph_core::Dsp;
 

@@ -14,7 +14,7 @@
 
 use crate::{Bend, Params, Tone};
 use wavegraph_delay::FixedKarplusStrong;
-use wavegraph_polysynth::VoiceState;
+use wavegraph_voices::VoiceState;
 
 // Both lengths describe the same H harmonics. The short loops store the
 // finished pluck so four simultaneous key presses only copy one cycle each.

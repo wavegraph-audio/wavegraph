@@ -1,7 +1,7 @@
 //! Block kernels shared by the graph bytecode, sidechain mixer and stereo returns.
 
+use wavegraph_core::sample::I24;
 use wavegraph_dsp::dsp::{Dsp, Software};
-use wavegraph_sample::I24;
 use wavegraph_supersaw::{Supersaw, Tuning};
 
 #[cfg(all(

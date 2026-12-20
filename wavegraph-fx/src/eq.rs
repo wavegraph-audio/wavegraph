@@ -1,7 +1,7 @@
 //! Three complementary bands shared by the master bus and the channel inserts.
 
 use crate::pcm;
-use wavegraph_sample::I24;
+use wavegraph_core::sample::I24;
 
 /// Whole-dB gains in low, mid, high order. Each band supports −12 to +12 dB.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

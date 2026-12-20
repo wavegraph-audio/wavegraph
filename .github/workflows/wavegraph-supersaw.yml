@@ -3,12 +3,10 @@ name: wavegraph-supersaw
 on:
   pull_request:
     paths: &wavegraph-supersaw-paths
-      - 'instruments/wavegraph-monosynth/**'
-      - 'instruments/wavegraph-polysynth/**'
       - 'instruments/wavegraph-supersaw/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-core/**'
-      - 'wavegraph-sample/**'
+      - 'wavegraph-voices/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/wavegraph-supersaw.yml'

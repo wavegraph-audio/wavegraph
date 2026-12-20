@@ -168,7 +168,7 @@ impl BeatClock {
 
 /// A processor that can follow the shared Beat FX clock. Supply phase at the
 /// first audio frame of a span for a phase-locked sweep. Echo uses duration alone.
-pub trait BeatFx: wavegraph_core::Process<crate::Message, wavegraph_sample::I24> {
+pub trait BeatFx: wavegraph_core::Process<crate::Message, wavegraph_core::sample::I24> {
     /// Apply transport timing without clearing the processor's signal history.
     fn sync(&mut self, clock: BeatClock, phase: Option<u32>);
 }

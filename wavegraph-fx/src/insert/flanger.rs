@@ -1,7 +1,7 @@
 use super::{ModulationControls, blend, clamp_pcm, mul_q7, pcm};
 use crate::{BeatClock, BeatFx};
+use wavegraph_core::sample::I24;
 use wavegraph_lfo::{Phase, PhaseControl};
-use wavegraph_sample::I24;
 
 /// Mono Q23 flanger with a triangle LFO and a linearly interpolated PCM16 tap.
 /// Full depth sweeps from one sample to 2 ms, capped at 63 samples (1.43 ms

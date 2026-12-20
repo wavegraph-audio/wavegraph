@@ -46,25 +46,25 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 mod synth {
     use fm1_audio::FRAME_RATE;
     use static_cell::{ConstStaticCell, StaticCell};
+    use wavegraph_core::sample::I24;
     use wavegraph_dsp::{
         Event,
         bytecode::{Patch, Program},
         dsp::Software,
     };
     use wavegraph_fm1_core::{OUTPUT_FRAMES, Render};
-    use wavegraph_monosynth::{Message, Monosynth, Tuning};
-    use wavegraph_sample::I24;
+    use wavegraph_voices::{SubtractiveMessage as Message, SubtractiveVoice, Tuning};
 
-    pub(super) struct Tone(Patch<'static, 'static, Message, I24, 1, Monosynth<'static>>);
+    pub(super) struct Tone(Patch<'static, 'static, Message, I24, 1, SubtractiveVoice<'static>>);
 
     impl Tone {
         pub(super) fn new() -> Self {
             // Tune to the DAC's exact clock ratio. Keep the voice, the node
             // table, and the decoded program alive after CPU0 leaves init.
             static TUNING: Tuning = Tuning::new(FRAME_RATE.0, FRAME_RATE.1).expect("FM-1 clock");
-            static VOICE: ConstStaticCell<Monosynth<'static>> =
-                ConstStaticCell::new(Monosynth::new(&TUNING));
-            static NODES: StaticCell<[&mut Monosynth<'static>; 1]> = StaticCell::new();
+            static VOICE: ConstStaticCell<SubtractiveVoice<'static>> =
+                ConstStaticCell::new(SubtractiveVoice::new(&TUNING));
+            static NODES: StaticCell<[&mut SubtractiveVoice<'static>; 1]> = StaticCell::new();
             static PROGRAM: StaticCell<Program<1, 1>> = StaticCell::new();
 
             // The program describes the wiring. The bytes are version 1,

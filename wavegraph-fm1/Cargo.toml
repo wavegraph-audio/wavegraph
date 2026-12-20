@@ -1,6 +1,6 @@
 [package]
 name = "wavegraph-fm1"
-version = "0.3.0-pre"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 license.workspace = true
@@ -49,7 +49,6 @@ wavegraph-monosynth = { workspace = true, features = ["ui"] }
 wavegraph-patterns = { workspace = true, features = ["all-banks", "bank-sync"] }
 wavegraph-polysynth = { workspace = true, features = ["ui"] }
 wavegraph-remote.workspace = true
-wavegraph-sample.workspace = true
 wavegraph-sequencer.workspace = true
 wavegraph-sampler = { workspace = true, features = ["ima-adpcm", "packed-pcm", "recording", "ui"] }
 wavegraph-supersaw = { workspace = true, features = ["ui"] }

@@ -1,7 +1,7 @@
 //! Exercise the public processor with the same gestures at several block sizes.
+use wavegraph_core::sample::{FromSample, I24};
 use wavegraph_core::{Event, Preset, PresetBank, Process, ProcessContext};
 use wavegraph_guitar::{Bend, CompactGuitar, Guitar, GuitarVoices, Message, Params, Tone};
-use wavegraph_sample::{FromSample, I24};
 
 fn on(note: u8) -> Message {
     Message::NoteOn {

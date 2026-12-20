@@ -43,6 +43,20 @@ jobs:
                 fi
               done
             done
+      - name: Keep instruments out of libraries and other instruments
+        run: |
+          # Inspect declarations, including optional, target, build, and test dependencies.
+          # Prevent indirect dependencies by checking every edge into an instrument or app.
+          cargo metadata --locked --no-deps --format-version 1 | jq -e '
+            ["wavegraph", "wavegraph-dj", "wavegraph-fm1", "wavegraph-vibefm", "wg338"] as $apps
+            | (.workspace_root + "/instruments/") as $root
+            | [.packages[] | select(.manifest_path | startswith($root)) | .name] as $instruments
+            | [.packages[] as $crate
+               | select($apps | index($crate.name) == null)
+               | $crate.dependencies[].name as $dep
+               | select(($apps + $instruments) | index($dep))
+               | "\($crate.name) depends on \($dep)"]
+            | if length == 0 then true else error(join("\n")) end'
       - name: Check that one Trusted Publishing workflow handles each crates.io package
         shell: bash
         run: |
@@ -109,11 +123,12 @@ jobs:
           cargo metadata --no-deps --locked --format-version 1 |
             jq -r '.packages[] | select(.rust_version == "1.95") | .name' > "$RUNNER_TEMP/rust-1.95-packages"
           mapfile -t newer < "$RUNNER_TEMP/rust-1.95-packages"
-          # Desktop UI adapters and the sampler's FM-1 packed PCM need Rust 1.95.
-          cargo build --workspace --all-features --exclude wavegraph-ui --exclude wavegraph-sampler --locked "${newer[@]/#/--exclude=}"
+          # Desktop UI adapters and FM-1 packed PCM need Rust 1.95.
+          cargo build --workspace --all-features --exclude wavegraph-ui --exclude wavegraph-sampler --exclude wavegraph-voices --locked "${newer[@]/#/--exclude=}"
+          cargo build -p wavegraph-voices --features resample --locked
           cargo build -p wavegraph-ui --features embedded-graphics,splash-build --locked
           cargo build -p wavegraph-sampler --features ima-adpcm,recording,resample,stereo,ui --locked
-          cargo +1.95.0 build --all-features --locked -p wavegraph-sampler "${newer[@]/#/--package=}"
+          cargo +1.95.0 build --all-features --locked -p wavegraph-voices -p wavegraph-sampler "${newer[@]/#/--package=}"
 
   clippy:
     runs-on: ubuntu-latest

@@ -4,8 +4,8 @@
 //! post-fader send. Control messages take effect at their sample offsets.
 
 use super::pcm;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::I24;
 
 /// Changes applied at the start of the specified audio frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

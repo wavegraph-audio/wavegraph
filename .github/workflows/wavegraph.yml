@@ -8,6 +8,7 @@ on:
       - 'wavegraph-audio/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-voices/**'
       - 'wavegraph-delay/**'
       - 'wavegraph-dsp/**'
       - 'wavegraph-fx/**'
@@ -18,12 +19,10 @@ on:
       - 'wavegraph-lfo/**'
       - 'wavegraph-media/**'
       - 'wavegraph-remote/**'
-      - 'wavegraph-sample/**'
       - 'wavegraph-sequencer/**'
       - 'instruments/wavegraph-303/**'
       - 'instruments/wavegraph-808/**'
       - 'instruments/wavegraph-909/**'
-      - 'instruments/wavegraph-monosynth/**'
       - 'instruments/wavegraph-sampler/**'
       - Cargo.toml
       - Cargo.lock

@@ -16,10 +16,10 @@ on:
       - 'wavegraph-arp/**'
       - 'wavegraph-lfo/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-voices/**'
       - 'wavegraph-delay/**'
       - 'wavegraph-remote/**'
       - 'wavegraph-fx/**'
-      - 'wavegraph-sample/**'
       - 'wavegraph-ui/**'
       - Cargo.toml
       - Cargo.lock

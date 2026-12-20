@@ -1,9 +1,9 @@
 mod history;
 use super::{BeatClock, BeatFx, Message};
 use history::History;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
 use wavegraph_delay::DelayLine;
-use wavegraph_sample::I24;
 
 /// Mono digital delay with a wet-only Q23 output and a caller-owned PCM16 line.
 /// A time change crossfades two taps over 64 frames. Faster edits are coalesced

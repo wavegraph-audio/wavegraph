@@ -23,7 +23,7 @@ and `pkg-config` before building. On macOS, the Xcode command line tools suffice
 Existing macOS callers can keep the `coreaudio` feature and module path.
 
 For desktop playback in your application, run
-`cargo add wavegraph-audio@0.2 --features cpal`. To try the example
+`cargo add wavegraph-audio@0.3.0-pre --features cpal`. To try the example
 from a WaveGraph checkout, run the following commands.
 
 ```sh
@@ -31,9 +31,9 @@ cargo run --release --locked -p wavegraph-audio --features cpal --example play -
 cargo run --release --locked -p wavegraph-audio --features cpal --example play
 ```
 
-The second command plays a four-note monosynth phrase through a WaveGraph
-bytecode patch with a gain node. Change the default output in the system audio settings
-while it plays. To pin to channels 3/4 of an interface, append
+The second command plays a four-note phrase through a WaveGraph patch
+with a subtractive voice and a gain node. Change the default output in the
+system audio settings while it plays. To pin to channels 3/4 of an interface, append
 `-- --output "Interface Name" 3`. The CLI uses one-based numbers. The Rust API
 uses zero-based channel indices. Ctrl-C stops playback.
 

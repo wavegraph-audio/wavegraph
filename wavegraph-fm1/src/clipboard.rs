@@ -7,7 +7,7 @@ use crate::{
 };
 use core::sync::atomic::{AtomicI16, Ordering};
 use fm1_controls::turn_bounded;
-use wavegraph_sample::I24;
+use wavegraph_core::sample::I24;
 use wavegraph_sampler::Clip;
 
 mod tape;

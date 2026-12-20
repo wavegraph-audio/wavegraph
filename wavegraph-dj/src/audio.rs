@@ -36,10 +36,10 @@ use wavegraph::{SAMPLE_RATE, SystemOutput};
 use wavegraph_audio::{Block, FRAMES, Playback, Submission, cpal::Status};
 use wavegraph_compiler::{CompiledPatch, NodeSpec};
 use wavegraph_controller::Jog;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
 use wavegraph_dsp::{bytecode::Program, dsp::Software};
 use wavegraph_media::{CHUNK_FRAMES, Clip, Extent, FRAME_BYTES};
-use wavegraph_sample::I24;
 use wavegraph_sampler::{Message, StereoSampler, StereoStretcher};
 
 // Both playback paths can borrow one PCM page or join two neighboring pages.

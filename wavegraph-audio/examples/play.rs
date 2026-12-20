@@ -1,4 +1,4 @@
-//! Play a short repeating WaveGraph monosynth phrase. Ctrl-C exits.
+//! Play a short repeating phrase with one subtractive voice. Ctrl-C exits.
 #![forbid(unsafe_code)]
 
 #[cfg(not(any(
@@ -22,9 +22,9 @@ fn main() -> std::io::Result<()> {
         DeviceHost, Direction, FRAMES, Playback, Submission,
         cpal::{Channels, Host, Output, Route, Status},
     };
+    use wavegraph_core::sample::I24;
     use wavegraph_dsp::{Event, bytecode::Program, dsp::Software};
-    use wavegraph_monosynth::{Message, Monosynth, Tuning};
-    use wavegraph_sample::I24;
+    use wavegraph_voices::{SubtractiveMessage as Message, SubtractiveVoice, Tuning};
 
     const RATE: NonZeroU32 = NonZeroU32::new(48_000).expect("nonzero clock");
     const TUNING: Tuning = Tuning::new(RATE.get(), 1).expect("valid clock");
@@ -77,7 +77,7 @@ fn main() -> std::io::Result<()> {
             ));
         }
     };
-    let mut voice = Monosynth::new(&TUNING);
+    let mut voice = SubtractiveVoice::new(&TUNING);
     let program = Program::<2>::decode(&[1, 1, 0, 0, 1, 2, 0, 96])
         .map_err(|e| io::Error::other(format!("{e:?}")))?;
     let mut nodes = [&mut voice];

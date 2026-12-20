@@ -37,6 +37,8 @@ jobs:
           targets: thumbv6m-none-eabi,thumbv7em-none-eabihf
       - name: Host tests
         run: cargo test -p wavegraph-core --all-features --locked
+      - name: Optimized PCM conversions
+        run: cargo test -p wavegraph-core --release --locked --test sample_conversions --test sample_pcm
       - name: no_std builds
         run: >-
           cargo build -p wavegraph-core --lib --release --no-default-features --locked

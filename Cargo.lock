@@ -7539,7 +7539,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "clap",
  "heapless",
@@ -7564,7 +7564,6 @@ dependencies = [
  "wavegraph-lfo",
  "wavegraph-media",
  "wavegraph-remote",
- "wavegraph-sample",
  "wavegraph-sampler",
  "wavegraph-sequencer",
  "wavegraph-ui",
@@ -7573,7 +7572,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-303"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "micromath",
  "wavegraph-core",
@@ -7581,40 +7580,36 @@ dependencies = [
  "wavegraph-dsp",
  "wavegraph-fx",
  "wavegraph-instrument",
- "wavegraph-sample",
  "wavegraph-ui",
 ]
 
 [[package]]
 name = "wavegraph-808"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "wavegraph-compiler",
  "wavegraph-core",
  "wavegraph-dsp",
  "wavegraph-instrument",
- "wavegraph-monosynth",
- "wavegraph-sample",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]
 name = "wavegraph-909"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "wavegraph-compiler",
  "wavegraph-core",
  "wavegraph-dsp",
  "wavegraph-instrument",
- "wavegraph-monosynth",
- "wavegraph-sample",
- "wavegraph-sampler",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]
 name = "wavegraph-arp"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "heapless",
  "wavegraph-core",
@@ -7622,21 +7617,21 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-audio"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "cpal",
  "fm1-audio",
  "rtrb",
  "rubato",
+ "wavegraph-core",
  "wavegraph-dsp",
  "wavegraph-media",
- "wavegraph-monosynth",
- "wavegraph-sample",
+ "wavegraph-voices",
 ]
 
 [[package]]
 name = "wavegraph-compiler"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "peg",
  "wavegraph-core",
@@ -7645,7 +7640,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-controller"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "midir",
  "objc2 0.6.5",
@@ -7655,15 +7650,15 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-core"
-version = "0.2.0"
+version = "0.3.0-pre"
 
 [[package]]
 name = "wavegraph-delay"
-version = "0.2.0"
+version = "0.3.0-pre"
 
 [[package]]
 name = "wavegraph-dj"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "async-channel",
  "confy",
@@ -7692,7 +7687,6 @@ dependencies = [
  "wavegraph-dsp",
  "wavegraph-fx",
  "wavegraph-media",
- "wavegraph-sample",
  "wavegraph-sampler",
  "wavegraph-ui",
  "wgpu 30.0.2",
@@ -7700,29 +7694,26 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-dsp"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "critical-section",
  "heapless",
  "wavegraph-core",
- "wavegraph-monosynth",
- "wavegraph-sample",
+ "wavegraph-voices",
 ]
 
 [[package]]
 name = "wavegraph-envelopes"
-version = "0.2.0"
+version = "0.3.0-pre"
 
 [[package]]
 name = "wavegraph-fm"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "wavegraph-core",
  "wavegraph-envelopes",
- "wavegraph-monosynth",
- "wavegraph-polysynth",
- "wavegraph-sample",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]
@@ -7758,7 +7749,6 @@ dependencies = [
  "wavegraph-patterns",
  "wavegraph-polysynth",
  "wavegraph-remote",
- "wavegraph-sample",
  "wavegraph-sampler",
  "wavegraph-sequencer",
  "wavegraph-supersaw",
@@ -7778,66 +7768,62 @@ dependencies = [
  "heapless",
  "static_cell",
  "wavegraph-audio",
+ "wavegraph-core",
  "wavegraph-dsp",
- "wavegraph-monosynth",
- "wavegraph-sample",
+ "wavegraph-voices",
 ]
 
 [[package]]
 name = "wavegraph-fx"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "libm",
  "wavegraph-core",
  "wavegraph-delay",
  "wavegraph-lfo",
- "wavegraph-sample",
 ]
 
 [[package]]
 name = "wavegraph-guitar"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "libm",
  "wavegraph-core",
  "wavegraph-delay",
  "wavegraph-instrument",
- "wavegraph-polysynth",
- "wavegraph-sample",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]
 name = "wavegraph-hoover"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "wavegraph-core",
  "wavegraph-envelopes",
  "wavegraph-fx",
- "wavegraph-polysynth",
- "wavegraph-sample",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]
 name = "wavegraph-instrument"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "wavegraph-core",
- "wavegraph-sample",
  "wavegraph-ui",
 ]
 
 [[package]]
 name = "wavegraph-lfo"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "wavegraph-core",
 ]
 
 [[package]]
 name = "wavegraph-media"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -7857,18 +7843,16 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-monosynth"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
- "micromath",
  "wavegraph-core",
- "wavegraph-envelopes",
- "wavegraph-sample",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]
 name = "wavegraph-patterns"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "midly",
  "wavegraph-core",
@@ -7878,25 +7862,23 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-polysynth"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "wavegraph-core",
- "wavegraph-envelopes",
- "wavegraph-monosynth",
- "wavegraph-sample",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]
 name = "wavegraph-rbox"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "fm1-rticx",
 ]
 
 [[package]]
 name = "wavegraph-remote"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "clap",
  "fm1-usb",
@@ -7907,7 +7889,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-ruby"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "serde_json",
  "wavegraph-core",
@@ -7915,39 +7897,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "wavegraph-sample"
-version = "0.2.0"
-
-[[package]]
 name = "wavegraph-sampler"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "fm1-assets",
  "micromath",
  "wavegraph-core",
  "wavegraph-dsp",
  "wavegraph-envelopes",
- "wavegraph-sample",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]
 name = "wavegraph-sequencer"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "wavegraph-core",
 ]
 
 [[package]]
 name = "wavegraph-supersaw"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "micromath",
  "wavegraph-core",
  "wavegraph-envelopes",
- "wavegraph-polysynth",
- "wavegraph-sample",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]
@@ -8156,7 +8133,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-ui"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -8169,7 +8146,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-vibefm"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "heapless",
  "wavegraph-303",
@@ -8178,21 +8155,29 @@ dependencies = [
  "wavegraph-core",
  "wavegraph-fx",
  "wavegraph-patterns",
- "wavegraph-sample",
  "wavegraph-sequencer",
  "wavegraph-ui",
 ]
 
 [[package]]
+name = "wavegraph-voices"
+version = "0.3.0-pre"
+dependencies = [
+ "fm1-assets",
+ "micromath",
+ "wavegraph-core",
+ "wavegraph-envelopes",
+]
+
+[[package]]
 name = "wavegraph-wavetable"
-version = "0.2.0"
+version = "0.3.0-pre"
 dependencies = [
  "wavegraph-core",
  "wavegraph-envelopes",
  "wavegraph-instrument",
- "wavegraph-polysynth",
- "wavegraph-sample",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]

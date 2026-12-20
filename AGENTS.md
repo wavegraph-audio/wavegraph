@@ -62,15 +62,15 @@ Start with the crates that need the code. Identify the behavior they
 share, then put it in the most specific existing crate that owns that
 behavior.
 
-For example, chord voicing and voice allocation belong in
-`wavegraph-polysynth`. If those same instruments share an oscillator
-operation that also makes sense for a single voice, consider
-`wavegraph-monosynth`. When a dedicated crate already owns the behavior,
-use it. Shared envelope logic, for example, belongs in `wavegraph-envelopes`.
+Only applications and the high-level host select concrete instruments.
+Instruments and libraries share oscillators, filters, voice allocation,
+percussion, and PCM playback through `wavegraph-voices`. Shared envelope
+logic belongs in `wavegraph-envelopes`. Tests and examples of the low-level
+engine can bind a voice through `Process` without importing an instrument.
 
 Use `wavegraph-core` sparingly. Reserve it for contracts that apply to
-WaveGraph as a whole, primarily traits such as `Process` and the small
-types that support them. If the only reason to put something in core is
+WaveGraph as a whole, primarily traits such as `Process` and the sample
+types in `wavegraph_core::sample`. If the only reason to put something in core is
 that several crates use it, keep looking for a more specific home.
 
 ## Sharing instrument controls across hosts
@@ -153,7 +153,7 @@ buffer.
 
 Build composite instruments from small voices that can also be used independently.
 Before writing an oscillator, envelope, filter, noise source or sample player,
-look for an existing instrument that owns that behavior. When a voice needs a
+look for an existing voice that owns that behavior. When a voice needs a
 new synthesis operation, add it to the smallest component that can use it.
 Keep hardware-specific tuning, transients, choke rules and mix levels in the
 instrument that gives them meaning.

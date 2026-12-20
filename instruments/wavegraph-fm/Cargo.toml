@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-fm"
 description = "Four-voice, two-operator FM synthesizer for WaveGraph"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
@@ -15,9 +15,7 @@ ui = ["dep:wavegraph-ui"]
 [dependencies]
 wavegraph-core.workspace = true
 wavegraph-envelopes.workspace = true
-wavegraph-monosynth.workspace = true
-wavegraph-polysynth.workspace = true
-wavegraph-sample.workspace = true
+wavegraph-voices.workspace = true
 wavegraph-ui = { workspace = true, optional = true }
 
 [lints]

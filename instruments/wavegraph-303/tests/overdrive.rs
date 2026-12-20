@@ -1,8 +1,8 @@
 //! Post-VCA overdrive controls, timing, silence, and independent output attenuation.
 
 use wavegraph_303::{Destination, Message, Muffler, Tb303};
+use wavegraph_core::sample::{I24, Sample};
 use wavegraph_core::{Event, Process, ProcessContext};
-use wavegraph_sample::{I24, Sample};
 
 const RATE: f32 = 44_118.0;
 

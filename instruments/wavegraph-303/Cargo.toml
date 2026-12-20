@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-303"
 description = "Roland TB-303 emulation for WaveGraph, adapted from CHOMPI x0x"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 license = "MIT"
@@ -15,7 +15,6 @@ micromath = { version = "2.2", default-features = false }
 wavegraph-core.workspace = true
 wavegraph-delay.workspace = true
 wavegraph-fx = { workspace = true, optional = true }
-wavegraph-sample.workspace = true
 wavegraph-ui = { workspace = true, optional = true }
 
 [dev-dependencies]

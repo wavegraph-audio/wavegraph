@@ -1,8 +1,8 @@
 //! Impulse response, sweep timing and sample-offset controls for the mono flanger.
 
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
 use wavegraph_fx::{Flanger, FlangerControls, Message};
-use wavegraph_sample::I24;
 
 const PULSE: i32 = 1 << 20;
 

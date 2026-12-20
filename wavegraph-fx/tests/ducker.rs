@@ -1,7 +1,7 @@
 //! Frequency-selective gain reduction and detector routing.
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
 use wavegraph_fx::{Message, SidechainDucker};
-use wavegraph_sample::I24;
 
 fn event(frame: usize, message: Message) -> Event<Message> {
     Event {

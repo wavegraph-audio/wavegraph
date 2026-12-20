@@ -1,6 +1,6 @@
 use crate::{Muffler, VoiceParams, overdrive::Overdrive, voice::Voice};
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::I24;
 
 /// Oscillator shapes on the 303's waveform switch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -209,7 +209,7 @@ impl Message {
 /// ```rust
 /// use wavegraph_303::{Message, Tb303};
 /// use wavegraph_dsp::{Event, Process, bytecode::Program, dsp::Software};
-/// use wavegraph_sample::I24;
+/// use wavegraph_core::sample::I24;
 ///
 /// let mut bass = Tb303::new(24_000_000.0 / 544.0);
 /// let program = Program::<1>::decode(&[1, 1, 0, 0, 1])?; // Call object 0 into bus 0.

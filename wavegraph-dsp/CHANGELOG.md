@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- Use `wavegraph_core::sample` for PCM types and conversions. Tests and
+  examples bind a `SubtractiveVoice` from `wavegraph-voices` through
+  `Process`. The interpreter has no concrete instrument dependencies.
+
 ## 0.2.0 (2026-12-12)
 
 - Build the interpreter and DSP kernels against WaveGraph 0.2. Import the process traits and bytecode from `wavegraph_core` 0.2.

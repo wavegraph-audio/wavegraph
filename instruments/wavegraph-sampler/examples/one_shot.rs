@@ -4,8 +4,8 @@ use std::{
     env, fs,
     io::{self, Write},
 };
+use wavegraph_core::sample::{I24, Sample};
 use wavegraph_dsp::{Event, Process, bytecode::Program, dsp::Software};
-use wavegraph_sample::{I24, Sample};
 #[cfg(feature = "stereo")]
 use wavegraph_sampler::StereoSampler;
 use wavegraph_sampler::{Message, Sampler};

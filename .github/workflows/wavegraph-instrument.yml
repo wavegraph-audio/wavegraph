@@ -5,7 +5,6 @@ on:
     paths: &instrument-paths
       - 'wavegraph-instrument/**'
       - 'wavegraph-core/**'
-      - 'wavegraph-sample/**'
       - 'wavegraph-ui/**'
       - 'Cargo.toml'
       - 'Cargo.lock'

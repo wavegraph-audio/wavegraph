@@ -2,7 +2,7 @@
 
 use core::f32::consts::PI;
 use wavegraph::SAMPLE_RATE;
-use wavegraph_sample::I24;
+use wavegraph_core::sample::I24;
 
 const DRY: [f32; 3] = [1.0, 0.0, 0.0];
 

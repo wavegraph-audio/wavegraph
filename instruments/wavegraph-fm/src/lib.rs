@@ -8,13 +8,12 @@ mod ui;
 
 pub use patch::{Patch, Ratio};
 pub use wavegraph_core::Tuning;
+use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Port, Process, ProcessContext, midi::Note};
 pub use wavegraph_envelopes::adsr::{Adsr, Shape, Time};
 use wavegraph_envelopes::adsr::{Envelope, Timing};
-use wavegraph_monosynth::sine_q15;
-pub use wavegraph_polysynth::VoiceMode;
-use wavegraph_polysynth::{Keyboard, VoiceBank, VoiceState};
-use wavegraph_sample::FromSample;
+pub use wavegraph_voices::VoiceMode;
+use wavegraph_voices::{Keyboard, VoiceBank, VoiceState, sine_q15};
 
 /// Maximum number of simultaneous notes, including release tails.
 pub const POLYPHONY: usize = 4;
@@ -298,6 +297,6 @@ impl<S: FromSample<f32>> Process<Message, S> for Fm<'_> {
         &[Port::Signal]
     }
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, S>) {
-        wavegraph_polysynth::render_mono_events(self, cx, Self::apply, Self::render);
+        wavegraph_voices::render_mono_events(self, cx, Self::apply, Self::render);
     }
 }

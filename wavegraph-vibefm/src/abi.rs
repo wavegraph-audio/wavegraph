@@ -8,7 +8,7 @@ use crate::{
     scope::{Capture, FLAT, Published, Trace},
 };
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use wavegraph_sample::FromSample;
+use wavegraph_core::sample::FromSample;
 
 unsafe extern "C" {
     fn vibe_notes(flags: i32);

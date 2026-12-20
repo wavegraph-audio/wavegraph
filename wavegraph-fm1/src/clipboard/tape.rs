@@ -8,7 +8,7 @@ use crate::{
     sequencer::Transport,
 };
 use core::sync::atomic::Ordering;
-use wavegraph_sample::I24;
+use wavegraph_core::sample::I24;
 
 // The transport ranges from 30 to 300 BPM. Q4.28 holds the largest (10x)
 // tape speed, with less than 0.003 PCM frame of rounding over the longest loop.

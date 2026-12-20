@@ -25,10 +25,10 @@ RTICX agree on their shared types.
 [dependencies]
 fm1-audio = { git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de", default-features = false }
 static_cell = "2.1.1"
+wavegraph-core = { path = "../wavegraph/wavegraph-core" }
 wavegraph-dsp = { path = "../wavegraph/wavegraph-dsp" }
 wavegraph-fm1-core = { path = "../wavegraph/wavegraph-fm1-core" }
-wavegraph-monosynth = { path = "../wavegraph/instruments/wavegraph-monosynth" }
-wavegraph-sample = { path = "../wavegraph/wavegraph-sample" }
+wavegraph-voices = { path = "../wavegraph/wavegraph-voices" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 fm1-rticx = { git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de" }

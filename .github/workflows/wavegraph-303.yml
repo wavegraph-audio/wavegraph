@@ -6,7 +6,6 @@ on:
       - 'instruments/wavegraph-303/**'
       - 'wavegraph-core/**'
       - 'wavegraph-delay/**'
-      - 'wavegraph-sample/**'
       - 'wavegraph-dsp/**'
       - 'wavegraph-fx/**'
       - Cargo.toml

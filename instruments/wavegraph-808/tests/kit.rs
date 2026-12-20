@@ -4,8 +4,8 @@ use wavegraph_808::{
     BassDrum, Controls, Cowbell as CowbellVoice, HandClap, HiHat, Message, Metal, SnareDrum, Tr808,
     Voice, Voice::*,
 };
+use wavegraph_core::sample::{FromSample, I24, Sample};
 use wavegraph_dsp::{Event, Process, bytecode::Program, dsp::Software};
-use wavegraph_sample::{FromSample, I24, Sample};
 
 const RATE: (u32, u32) = (24_000_000, 544);
 

@@ -22,14 +22,15 @@ members = [
     "wavegraph-rbox",
     "wavegraph-remote",
     "wavegraph-ruby",
-    "wavegraph-sample",
     "wavegraph-sequencer",
     "wavegraph-ui",
     "wavegraph-vibefm",
+    "wavegraph-voices",
     "wg338"
 ]
 
 [workspace.package]
+version = "0.3.0-pre"
 rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
@@ -43,37 +44,37 @@ fm1-graphics = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-r
 fm1-rticx = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de" }
 gpui = { version = "0.3.0", default-features = false }
 heapless = { version = "0.9.4", default-features = false }
-wavegraph = { version = "0.2.0", path = "wavegraph", default-features = false }
-wavegraph-arp = { version = "0.2.0", path = "wavegraph-arp" }
-wavegraph-audio = { version = "0.2.0", path = "wavegraph-audio" }
-wavegraph-compiler = { version = "0.2.0", path = "wavegraph-compiler" }
-wavegraph-controller = { version = "0.2.0", path = "wavegraph-controller" }
-wavegraph-lfo = { version = "0.2.0", path = "wavegraph-lfo" }
-wavegraph-media = { version = "0.2.0", path = "wavegraph-media", default-features = false }
-wavegraph-core = { version = "0.2.0", path = "wavegraph-core" }
-wavegraph-delay = { version = "0.2.0", path = "wavegraph-delay" }
-wavegraph-dsp = { version = "0.2.0", path = "wavegraph-dsp" }
-wavegraph-envelopes = { version = "0.2.0", path = "wavegraph-envelopes" }
+wavegraph = { version = "0.3.0-pre", path = "wavegraph", default-features = false }
+wavegraph-arp = { version = "0.3.0-pre", path = "wavegraph-arp" }
+wavegraph-audio = { version = "0.3.0-pre", path = "wavegraph-audio" }
+wavegraph-compiler = { version = "0.3.0-pre", path = "wavegraph-compiler" }
+wavegraph-controller = { version = "0.3.0-pre", path = "wavegraph-controller" }
+wavegraph-lfo = { version = "0.3.0-pre", path = "wavegraph-lfo" }
+wavegraph-media = { version = "0.3.0-pre", path = "wavegraph-media", default-features = false }
+wavegraph-core = { version = "0.3.0-pre", path = "wavegraph-core" }
+wavegraph-delay = { version = "0.3.0-pre", path = "wavegraph-delay" }
+wavegraph-dsp = { version = "0.3.0-pre", path = "wavegraph-dsp" }
+wavegraph-envelopes = { version = "0.3.0-pre", path = "wavegraph-envelopes" }
 wavegraph-fm1-core = { version = "0.3.0-pre", path = "wavegraph-fm1-core" }
-wavegraph-fx = { version = "0.2.0", path = "wavegraph-fx" }
-wavegraph-instrument = { version = "0.2.0", path = "wavegraph-instrument" }
-wavegraph-patterns = { version = "0.2.0", path = "wavegraph-patterns", default-features = false }
-wavegraph-rbox = { version = "0.2.0", path = "wavegraph-rbox", default-features = false }
-wavegraph-remote = { version = "0.2.0", path = "wavegraph-remote", default-features = false }
-wavegraph-sample = { version = "0.2.0", path = "wavegraph-sample", default-features = false }
-wavegraph-sequencer = { version = "0.2.0", path = "wavegraph-sequencer" }
-wavegraph-ui = { version = "0.2.0", path = "wavegraph-ui" }
-wavegraph-303 = { version = "0.2.0", path = "instruments/wavegraph-303" }
-wavegraph-808 = { version = "0.2.0", path = "instruments/wavegraph-808" }
-wavegraph-909 = { version = "0.2.0", path = "instruments/wavegraph-909" }
-wavegraph-fm = { version = "0.2.0", path = "instruments/wavegraph-fm" }
-wavegraph-guitar = { version = "0.2.0", path = "instruments/wavegraph-guitar" }
-wavegraph-hoover = { version = "0.2.0", path = "instruments/wavegraph-hoover" }
-wavegraph-monosynth = { version = "0.2.0", path = "instruments/wavegraph-monosynth" }
-wavegraph-polysynth = { version = "0.2.0", path = "instruments/wavegraph-polysynth" }
-wavegraph-sampler = { version = "0.2.0", path = "instruments/wavegraph-sampler" }
-wavegraph-supersaw = { version = "0.2.0", path = "instruments/wavegraph-supersaw" }
-wavegraph-wavetable = { version = "0.2.0", path = "instruments/wavegraph-wavetable" }
+wavegraph-fx = { version = "0.3.0-pre", path = "wavegraph-fx" }
+wavegraph-instrument = { version = "0.3.0-pre", path = "wavegraph-instrument" }
+wavegraph-patterns = { version = "0.3.0-pre", path = "wavegraph-patterns", default-features = false }
+wavegraph-rbox = { version = "0.3.0-pre", path = "wavegraph-rbox", default-features = false }
+wavegraph-remote = { version = "0.3.0-pre", path = "wavegraph-remote", default-features = false }
+wavegraph-sequencer = { version = "0.3.0-pre", path = "wavegraph-sequencer" }
+wavegraph-ui = { version = "0.3.0-pre", path = "wavegraph-ui" }
+wavegraph-voices = { version = "0.3.0-pre", path = "wavegraph-voices" }
+wavegraph-303 = { version = "0.3.0-pre", path = "instruments/wavegraph-303" }
+wavegraph-808 = { version = "0.3.0-pre", path = "instruments/wavegraph-808" }
+wavegraph-909 = { version = "0.3.0-pre", path = "instruments/wavegraph-909" }
+wavegraph-fm = { version = "0.3.0-pre", path = "instruments/wavegraph-fm" }
+wavegraph-guitar = { version = "0.3.0-pre", path = "instruments/wavegraph-guitar" }
+wavegraph-hoover = { version = "0.3.0-pre", path = "instruments/wavegraph-hoover" }
+wavegraph-monosynth = { version = "0.3.0-pre", path = "instruments/wavegraph-monosynth" }
+wavegraph-polysynth = { version = "0.3.0-pre", path = "instruments/wavegraph-polysynth" }
+wavegraph-sampler = { version = "0.3.0-pre", path = "instruments/wavegraph-sampler" }
+wavegraph-supersaw = { version = "0.3.0-pre", path = "instruments/wavegraph-supersaw" }
+wavegraph-wavetable = { version = "0.3.0-pre", path = "instruments/wavegraph-wavetable" }
 
 [workspace.lints.clippy]
 arithmetic_side_effects = "warn"

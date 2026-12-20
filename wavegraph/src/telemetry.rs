@@ -7,9 +7,9 @@
 
 pub use wavegraph_audio::meter::{GainReduction, PeakLevel};
 use wavegraph_audio::{Block, FRAMES};
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Op, component::ComponentStore};
 use wavegraph_remote::Graph;
-use wavegraph_sample::I24;
 
 use std::io;
 

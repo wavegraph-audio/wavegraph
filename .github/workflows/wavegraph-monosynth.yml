@@ -6,7 +6,7 @@ on:
       - 'instruments/wavegraph-monosynth/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-core/**'
-      - 'wavegraph-sample/**'
+      - 'wavegraph-voices/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'

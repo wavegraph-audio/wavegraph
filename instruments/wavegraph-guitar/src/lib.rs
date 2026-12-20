@@ -14,9 +14,9 @@ mod ui;
 mod voice;
 
 pub use parameter::DESCRIPTORS;
+use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Port, Preset, PresetBank, Process, ProcessContext};
-use wavegraph_polysynth::{VoiceBank, VoiceState};
-use wavegraph_sample::FromSample;
+use wavegraph_voices::{VoiceBank, VoiceState};
 
 /// One independently pitched string bank per simultaneous note.
 pub const POLYPHONY: usize = 4;

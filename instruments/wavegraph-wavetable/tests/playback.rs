@@ -1,7 +1,7 @@
 //! Verify the independent pitch, frame and envelope clocks through graph events.
 
+use wavegraph_core::sample::{FromSample, I24};
 use wavegraph_core::{Event, Process, ProcessContext, Tuning};
-use wavegraph_sample::{FromSample, I24};
 use wavegraph_wavetable::{Adsr, BANKS, Bank, Message, Mode, Scan, Wavetable};
 
 fn event(frame: usize, message: Message) -> Event<Message> {

@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-audio"
 description = "Audio device routing and block I/O for WaveGraph"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 license.workspace = true
@@ -31,9 +31,9 @@ rtrb = { version = "0.4.1", optional = true }
 rubato = { version = "5.1", default-features = false, optional = true }
 
 [dev-dependencies]
+wavegraph-core.workspace = true
 wavegraph-dsp.workspace = true
-wavegraph-monosynth.workspace = true
-wavegraph-sample.workspace = true
+wavegraph-voices.workspace = true
 
 [[example]]
 name = "play"

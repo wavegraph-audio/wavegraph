@@ -1,7 +1,7 @@
 //! Measure the master transfer curve, each EQ band and the limiter's recovery.
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
 use wavegraph_fx::{Dynamics, MasterBus, MasterControls};
-use wavegraph_sample::I24;
 
 const RATE: u32 = 48_000;
 const RAIL: i32 = 1 << 23;

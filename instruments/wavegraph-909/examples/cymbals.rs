@@ -7,8 +7,8 @@ use std::{
     process::Command,
 };
 use wavegraph_909::{DEMO_PATTERN, Samples, Tr909, Voice};
+use wavegraph_core::sample::{I24, Sample};
 use wavegraph_dsp::{Event, Process, bytecode::Program, dsp::Software};
-use wavegraph_sample::{I24, Sample};
 
 fn load(path: &Path) -> io::Result<Vec<u8>> {
     let audio = Command::new("ffmpeg")

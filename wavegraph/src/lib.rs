@@ -6,7 +6,7 @@
 //!
 //! # Embed the host
 //!
-//! Use `wavegraph = { version = "0.2", default-features = false }` for a library
+//! Use `wavegraph = { version = "0.3.0-pre", default-features = false }` for a library
 //! dependency.
 #![cfg_attr(
     any(unix, windows),

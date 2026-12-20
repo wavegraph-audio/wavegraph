@@ -1,6 +1,6 @@
 use super::{Message, pcm};
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::I24;
 
 const KEY_BITS: u32 = 21;
 const UNITY: i32 = 1 << 15;

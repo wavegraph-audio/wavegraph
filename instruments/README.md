@@ -22,23 +22,27 @@ outlet 0. Each instance keeps its voice state between blocks.
 
 ## Implement a new instrument
 
+Put reusable sound sources and voice allocation in
+[`wavegraph-voices`](../wavegraph-voices/). For example, the 909 and the
+sampler both use `wavegraph_voices::pcm::OneShot`. The 909 owns its hat
+choke rules and the sampler owns its pitched keyboard. Each can be built
+without pulling in the other instrument.
+
 From the repository root, run `cargo new --lib instruments/wavegraph-click`.
 The workspace includes crates matching `instruments/wavegraph-*`. Give the new
-crate these dependencies in `Cargo.toml`. The sample conversions let it render
+crate this dependency in `Cargo.toml`. The sample conversions let it render
 to both `f32` and the FM-1's signed 24-bit PCM type, `I24`.
 
 ```toml
 [dependencies]
 wavegraph-core.workspace = true
-wavegraph-sample.workspace = true
 ```
 
-For an instrument in its own repository, depend on the published crates instead.
+For an instrument in its own repository, use the matching release of the core crate.
 
 ```toml
 [dependencies]
-wavegraph-core = "0.2"
-wavegraph-sample = "0.2"
+wavegraph-core = "0.3.0-pre"
 ```
 
 This click emits a one-sample pulse. Give it the following `src/lib.rs`.
@@ -49,7 +53,7 @@ This click emits a one-sample pulse. Give it the following `src/lib.rs`.
 
 use core::mem;
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_sample::FromSample;
+use wavegraph_core::sample::FromSample;
 
 /// Strike the instrument with a signed 16-bit pulse amplitude.
 #[derive(Clone, Copy, Debug)]
@@ -133,7 +137,7 @@ fn strike_sounds_on_its_frame() {
 
 To play it in a patch, create the instrument once, bind it in the program's
 object table, and use `Op::Call` with zero signal inputs and one signal output.
-Pass its events to `patch.render` for each block. The [engine example](../wavegraph-dsp/README.md#rendering-a-compiled-patch)
+Pass its events to `patch.render` for each block. The [engine example](../wavegraph-dsp/README.md#follow-a-note-through-two-buses)
 shows the whole path for the monosynth. When several instruments use different
 message types, the host can wrap them in one patch-wide enum and dispatch
 each variant to its instrument, as the [FM-1 does](../wavegraph-fm1/src/instrument.rs).

@@ -1,8 +1,8 @@
 //! Impulse response, delay-time changes and sample-offset control through the public node.
 
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
 use wavegraph_fx::{Delay, Message};
-use wavegraph_sample::I24;
 
 fn at(frame: usize, message: Message) -> Event<Message> {
     Event {

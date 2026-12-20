@@ -7,6 +7,7 @@ use crate::{
 };
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::ops::Range;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{
     Port, Preset, Process, ProcessContext, midi::MidiMessage, parameter::ManualPolicy,
 };
@@ -14,7 +15,6 @@ use wavegraph_instrument::{
     self as catalog, Canvas, Control, Faceplate, Instrument, InstrumentDefinition, Layout,
     Message as Input, Notes, Setting, Snapshot, Sound,
 };
-use wavegraph_sample::I24;
 use wavegraph_ui::{Colorable, Point, Rect};
 
 /// The 303's portable catalog entry. Each instance owns its slide gate and program.

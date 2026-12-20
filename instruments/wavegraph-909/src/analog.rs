@@ -1,7 +1,7 @@
 //! Signal models for the bass drum and snare circuits.
 
-use wavegraph_monosynth::percussion::{LfsrNoise, RoundedTriangle, Strike, SweptTone};
-use wavegraph_sample::pcm16_from_f32;
+use wavegraph_core::sample::pcm16_from_f32;
+use wavegraph_voices::percussion::{LfsrNoise, RoundedTriangle, Strike, SweptTone};
 
 /// A rational graph clock converted once, before rendering.
 #[derive(Clone, Copy, Debug)]

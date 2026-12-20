@@ -3,6 +3,10 @@
     clippy::cast_precision_loss,
     reason = "The only rails are 2^15 and 2^23."
 )]
+#[expect(
+    unsafe_code,
+    reason = "The rail check permits a single truncating conversion on the audio path."
+)]
 #[inline]
 fn signed_pcm<const RAIL: i32>(sample: f32) -> i32 {
     let rail = RAIL as f32;
@@ -45,7 +49,7 @@ pub fn pcm16_from_f32(sample: f32) -> i16 {
 /// Signed 24-bit PCM stored right-aligned in a native-endian `i32`.
 ///
 /// Use [`Self::from_pcm_i32`] for a mixer accumulator in 24-bit units and
-/// [`crate::FromSample`] to rescale a full-width 32-bit signal.
+/// [`super::FromSample`] to rescale a full-width 32-bit signal.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct I24(i32);
@@ -100,6 +104,10 @@ impl I24 {
     }
 
     /// Borrow the underlying PCM words without copying or changing their scale.
+    #[expect(
+        unsafe_code,
+        reason = "Borrow the transparent PCM words as a zero-copy audio buffer."
+    )]
     #[must_use]
     pub fn as_i32_slice(samples: &[Self]) -> &[i32] {
         // SAFETY: each transparent I24 contains one initialized i32 with

@@ -4,7 +4,7 @@
 
 use std::io::{self, Write};
 use wavegraph_303::{Message, Tb303, VoiceParams, Waveform};
-use wavegraph_sample::Sample;
+use wavegraph_core::sample::Sample;
 
 const RATE: f32 = 48_000.0;
 const STEP: usize = 5_760; // One sixteenth note at 125 BPM.

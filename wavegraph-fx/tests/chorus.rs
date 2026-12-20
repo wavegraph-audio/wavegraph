@@ -1,6 +1,6 @@
 //! Regression coverage for the shared Hoover ensemble.
+use wavegraph_core::sample::I24;
 use wavegraph_fx::{Chorus, ChorusControls};
-use wavegraph_sample::I24;
 
 #[test]
 fn factory_stereo_matches_the_original_hoover_chorus() {

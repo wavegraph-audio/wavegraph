@@ -66,6 +66,19 @@ impl ColorScheme {
         scope_center: rack::EDGE,
         scope_peak: rack::TEXT,
     };
+
+    /// Neutral chassis and green phosphor scope shared by the mono and
+    /// polyphonic subtractive synthesizers.
+    pub const SUBTRACTIVE: Self = Self {
+        scope: ScopeColors {
+            glass: 0x000808,
+            grid: 0x103021,
+            trace: 0x4ACF5A,
+        },
+        scope_center: 0x215539,
+        scope_peak: 0xD6FFBD,
+        ..Self::RACK
+    };
 }
 
 /// Supplies a panel's default colors without constructing an audio voice.

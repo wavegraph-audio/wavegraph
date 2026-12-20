@@ -4,8 +4,8 @@ use crate::{
     instrument::{EventBatch, push_control},
     panel::{CHANNELS, Channel},
 };
+use wavegraph_core::sample::I24;
 use wavegraph_fx::MixerMessage;
-use wavegraph_sample::I24;
 
 pub(super) const UNITY: u8 = 128;
 pub(super) const MAX_LEVEL: u8 = 255;

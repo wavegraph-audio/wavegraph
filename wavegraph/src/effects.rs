@@ -11,12 +11,12 @@ use strip::Strip;
 #[cfg(test)]
 use wavegraph_compiler::Node;
 use wavegraph_compiler::NodeSpec;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Port, Process, ProcessContext, midi::MidiMessage};
 use wavegraph_fx::{
     BeatClock, BeatDivision, ChannelMixer, Delay, Dynamics, MasterBus, MasterControls,
     Message as FxMessage, MixerMessage, REVERB_SAMPLES, Reverb, StepPattern,
 };
-use wavegraph_sample::I24;
 
 use crate::nodes::{Message, Transport};
 use crate::rack::{DelayTime, Edit, EffectSettings, MixerSettings};

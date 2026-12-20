@@ -7,8 +7,10 @@
 
 A PCM sample player with one message inlet. Mono voices have one signal
 outlet. The optional `stereo` feature adds players with left and right outlets.
-Each `Sampler` borrows a clip and has its own playback position. A drum kit
-can give each voice a separate output and use `Stop` to choke an open hat.
+Each `Sampler` borrows a clip and has its own playback position. The sampler
+and TR-909 share the [one-shot voice](https://docs.rs/wavegraph-voices/latest/wavegraph_voices/pcm/struct.OneShot.html).
+The kit decides when to choke an open hat. The sampler adds pitched playback,
+slicing, and polyphony.
 
 To record an instrument on the FM-1 and play it back across the keyboard,
 see [Sample a chord into the clipboard](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/README.md#sample-a-chord-into-the-clipboard).

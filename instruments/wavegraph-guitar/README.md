@@ -28,7 +28,7 @@ use the same streaming processor in 128-frame blocks at 48 kHz.
 
 ## Follow a note
 
-1. [`Guitar::apply`] assigns a key with [`wavegraph_polysynth::VoiceBank`].
+1. [`Guitar::apply`] assigns a key with [`wavegraph_voices::VoiceBank`].
    A new strike on the same key replaces its vibration. Other notes overlap.
 2. [`Tone`] selects one of seven harmonic recipes. Thirteen cosines
    form four initial waveforms. Each seeds a

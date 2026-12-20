@@ -4,10 +4,9 @@ on:
   pull_request:
     paths: &wavegraph-polysynth-paths
       - 'instruments/wavegraph-polysynth/**'
-      - 'instruments/wavegraph-monosynth/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-core/**'
-      - 'wavegraph-sample/**'
+      - 'wavegraph-voices/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'

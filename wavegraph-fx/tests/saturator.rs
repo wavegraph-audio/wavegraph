@@ -1,8 +1,8 @@
 //! Whole-stream equivalence to the original public scalar processor, including
 //! ramp interruption, control clamping, signed rounding and empty spans.
 
+use wavegraph_core::sample::I24;
 use wavegraph_fx::{Saturator, SaturatorControls};
-use wavegraph_sample::I24;
 
 const CONTROLS: [SaturatorControls; 7] = [
     SaturatorControls::INITIAL,

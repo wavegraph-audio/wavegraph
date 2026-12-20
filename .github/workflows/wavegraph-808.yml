@@ -4,11 +4,10 @@ on:
   pull_request:
     paths: &tr808-paths
       - 'instruments/wavegraph-808/**'
-      - 'instruments/wavegraph-monosynth/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
-      - 'wavegraph-sample/**'
+      - 'wavegraph-voices/**'
       - 'wavegraph-dsp/**'
       - Cargo.toml
       - Cargo.lock

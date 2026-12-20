@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-instrument"
 description = "Statically linked instruments and playable faceplates for WaveGraph hosts"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
@@ -9,7 +9,6 @@ repository.workspace = true
 
 [dependencies]
 wavegraph-core.workspace = true
-wavegraph-sample.workspace = true
 wavegraph-ui.workspace = true
 
 [lints]

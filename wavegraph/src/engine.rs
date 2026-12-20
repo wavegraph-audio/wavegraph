@@ -16,6 +16,7 @@ use core::{
 use std::io;
 use wavegraph_audio::{Block, FRAMES};
 use wavegraph_compiler::CompiledPatch;
+use wavegraph_core::sample::I24;
 use wavegraph_core::{
     Event, Port, Process,
     midi::{MidiMessage, Note},
@@ -25,7 +26,6 @@ use wavegraph_dsp::{
     dsp::Software,
 };
 use wavegraph_remote::{Channel, Graph, MidiCommand, Node, Port as RemotePort, PortKind};
-use wavegraph_sample::I24;
 
 /// Graph sample rate in Hz, fixed at 44,100 to match the native TR-909 cymbal bank.
 pub const RATE: u32 = 44_100;

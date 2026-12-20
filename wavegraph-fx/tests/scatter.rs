@@ -1,8 +1,8 @@
 //! Previous-cycle slice playback and transport changes through the public Scatter node.
 
+use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
 use wavegraph_fx::{BeatClock, BeatDivision, BeatFx, Message, Scatter};
-use wavegraph_sample::I24;
 
 // At eight frames per second, one quarter-note beat at 60 BPM is eight frames.
 const CLOCK: BeatClock = BeatClock {

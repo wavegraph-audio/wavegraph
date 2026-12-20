@@ -1,8 +1,8 @@
 //! The TR-909 hand clap's noise filter and two amplitude envelopes.
 
 use crate::analog::Clock;
-use wavegraph_monosynth::percussion::{BandPass, LfsrNoise};
-use wavegraph_sample::pcm16_from_f32;
+use wavegraph_core::sample::pcm16_from_f32;
+use wavegraph_voices::percussion::{BandPass, LfsrNoise};
 
 /// Four bursts of filtered noise over a single, darker decay.
 ///
