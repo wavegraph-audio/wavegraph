@@ -68,6 +68,8 @@ mod ffi;
 pub mod guide;
 #[cfg(any(unix, windows))]
 mod host;
+#[cfg(feature = "phrases")]
+pub mod live;
 #[cfg(feature = "media-player")]
 mod media_player;
 mod nodes;

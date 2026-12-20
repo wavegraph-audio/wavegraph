@@ -106,7 +106,11 @@ impl Clock {
         frames
     }
 
-    pub(crate) const fn increment(&self) -> u32 {
+    /// Phase units per audio frame at the current tempo. One tick spans
+    /// `phase().1` units. A host can use this ratio to share one musical
+    /// timeline across several concurrent players.
+    #[must_use]
+    pub const fn increment(&self) -> u32 {
         self.increment
     }
 

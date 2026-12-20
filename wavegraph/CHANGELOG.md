@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- Try named live loops behind `phrases`. Start, replace, or stop each
+  loop on the shared clock while continuing to play notes manually.
 - Add an opt-in `phrases` feature. Import a timed `PatternClip`, compose in
   beats, and use `compile_phrase` to validate the part against an instrument
   before scheduling notes, slides, and parameter changes at sample offsets.

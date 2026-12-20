@@ -60,7 +60,7 @@ jobs:
       - name: Check the host reference manual
         run: cargo doc --locked -p wavegraph --lib --no-deps
       - run: cargo test --locked -p wavegraph
-      - run: cargo test --locked -p wavegraph --no-default-features --features phrases --test phrases
+      - run: cargo test --locked -p wavegraph --no-default-features --features phrases --test phrases --test live --test live_timing
       - run: cargo test --locked -p wavegraph --features media
       - run: cargo test --locked -p wavegraph --no-default-features --features ffi
       - run: cargo install cbindgen --locked --version 0.29.4
