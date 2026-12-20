@@ -30,7 +30,7 @@ alac = ["decode", "symphonia/isomp4", "symphonia/alac"]
 
 [dependencies]
 midly = { version = "0.5.3", default-features = false, features = ["std", "strict"], optional = true }
-rtrb = { version = "0.3.6", optional = true }
+rtrb = { version = "0.4.1", optional = true }
 wavegraph-rbox = { workspace = true, optional = true }
 crc32fast = { version = "1.3", optional = true }
 serde = { version = "1.0.113", default-features = false, features = ["alloc", "derive"], optional = true }
