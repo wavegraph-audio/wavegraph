@@ -349,6 +349,7 @@ pub(crate) mod flash {
         fn persist(&mut self, port: &mut StoragePort, len: usize) -> SaveStatus {
             // SAFETY: same system-wide ownership as mount. Audio has published
             // two silent DMA halves and stopped submitting worker jobs.
+            // UART1 keeps receiving into its permanent SRAM ring.
             let result = retry_busy(|| {
                 let mut store = unsafe { port.open(*b"WGSE") }?;
                 let bytes = &self.work[..len];

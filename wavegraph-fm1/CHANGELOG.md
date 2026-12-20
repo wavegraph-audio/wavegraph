@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Play the four rack channels from TRS MIDI alongside USB and the panel.
+  Handle notes, CCs, and Guitar pitch bend. Keep other sources' held and
+  latched notes through a USB disconnect or a TRS receive overrun.
+- Reserve 40 KiB for CPU0 startup and 24 KiB for interrupts. Decoding
+  the factory graph exceeded the old 16 KiB user stack in the emulator.
+- Move to the FM-1 0.3 prerelease. Give the deadline clock its own TIMER2
+  alarm, and borrow the existing signed Q23 sample planes for both DAC
+  playback and USB capture. Use the BSP linker and machine checks with
+  pi32v2 Rust 1.100.1-1.
 - Set the cursor advance in melodic STEP. On the 303, copy a phrase,
   transpose it with the keys, rotate it, and undo the whole pass.
 - Recover nine more 4 KiB sectors in both firmware builds. Store the 909

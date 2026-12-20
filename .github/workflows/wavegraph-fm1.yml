@@ -48,7 +48,7 @@ jobs:
       - run: cargo test -p wavegraph-fm1 --no-default-features --locked
 
   firmware:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@c7ca320a36bb0e4c50cc504a0248ad83213f1cbc # fm1-cli/v0.2.3
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@91711d2559daf36e49182426f8bde0f050f756de
     with:
       script: wavegraph-fm1/tests/build-for-ci.sh
       # Exercise the release format with a fixture prefix.
@@ -70,7 +70,18 @@ jobs:
         with:
           name: wavegraph-fm1
           path: dist
+      - name: Check CPU0 user stack on entry to graph initialization
+        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
+        with:
+          elf: dist/wavegraph-fm1.elf
+          entry: main
+          stack-bottom: __sstack_top
+          stack-top: __stack_top
+          profile: wavegraph-fm1/tests/cpu0-startup.toml
+          check-route: 'true'
+          report: dist/cpu0-startup.json
       - name: Check the portable Super Saw assignment route
+        if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
         uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
         with:
           elf: dist/wavegraph-fm1.elf
@@ -113,6 +124,12 @@ jobs:
           profile: wavegraph-fm1/tests/cpu1-guitar-slide.toml
           check-route: 'true'
           report: dist/cpu1-guitar-slide.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
+        with:
+          name: cpu0-startup-stack
+          path: dist/cpu0-startup.json
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
         with:

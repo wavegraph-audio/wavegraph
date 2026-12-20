@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the first note to a standalone app with panel controls. Hosted rustdoc
   now includes the firmware API.
 
+### Changed
+
+- Use the FM-1 0.3 prerelease for CPU1 startup, audio, and RTICX.
+  The build helper uses the BSP's linker wrapper and target checks.
+- Allow each application to size its CPU0 stacks at link time. The tone
+  example keeps the existing 16 KiB user and 20 KiB supervisor stacks.
+
 ## 0.2.0 (2026-12-12)
 
 ### Changed

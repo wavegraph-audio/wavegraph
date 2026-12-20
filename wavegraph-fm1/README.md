@@ -22,7 +22,7 @@ faders. Let go and you’re back at the dial you were editing.
 
 ![The first TB-303 on startup. One clockwise PRESETS click highlights channel 2 in the list of two TB-303s, a TR-808 and a TR-909.](assets/channel-focus.png)
 
-| Channel / USB MIDI | Instrument | Factory part |
+| Channel / MIDI input | Instrument | Factory part |
 | --- | --- | --- |
 | 1 | TB-303 · saw | The original sliding bassline, with cutoff, resonance and drive automation. |
 | 2 | TB-303 · square | A higher answer drawn from the former M1 chords. Held-gate slides connect C to F and B to E. |
@@ -39,7 +39,8 @@ any instrument, including the [monosynth](../instruments/wavegraph-monosynth/),
 [Super Saw](../instruments/wavegraph-supersaw/),
 [wavetable synth](../instruments/wavegraph-wavetable/), and
 [chromatic sampler](#chromatic-sampler).
-The transport starts stopped. You can play the panel keys immediately.
+The transport starts stopped. Play the panel keys or connect a keyboard's
+MIDI OUT to the FM-1's TRS MIDI IN and play on channel 1.
 The standard image provides USB MIDI and stereo recording on the black FM-1
 with WL82 chip ID `0x00006f01`. Select
 **WaveGraph FM-1** in your DAW and enable **Track** in Ableton Live. MIDI
@@ -164,7 +165,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Hold GLO on a scope or supported editor | Open the [momentary mixer](#momentary-mixer). Knobs 1–4 set channel levels. The first four white keys toggle the corresponding strips. Release GLO to return. |
 | HOME | Tap to go back one level. Hold for 0.6 seconds to see the controls for the current page. Release to dismiss the guide and stay on the same page. |
 | Tap EDIT in GLO | Open [PCM CLIPBOARD](#sample-a-chord-into-the-clipboard). Knob 3 selects SAMPLE or [TAPE LOOP](#layer-a-live-tape-loop). REC arms capture. |
-| Tap SEL on the instrument scope | Mute or resume this channel's pattern, just as in the SEQ bank. Play it from the keys or USB MIDI while the other patterns continue. If this strip is soloed, the first tap clears solo. |
+| Tap SEL on the instrument scope | Mute or resume this channel's pattern, just as in the SEQ bank. Play it from the keys or either MIDI input while the other patterns continue. If this strip is soloed, the first tap clears solo. |
 | Hold HOME and tap SEL on the instrument scope | Switch between the focused voice and the post-MASTER mix (DAC) without changing pattern playback. |
 | Tap SEL in the GLO overview or channel edit | Toggle the focused channel’s audio, including live notes, or clear its solo. |
 | Hold SEL on an instrument scope or in the mixer | Solo the focused strip after 600 ms. Its amber **S** lights in GLO and its SEL lamp blinks. Tap SEL on that strip to restore the mix. |
@@ -362,7 +363,7 @@ Hold a bass note on channel one, turn PRESETS to channel two, and play the
 upper voice. Each key keeps the channel it was pressed on. The 303,
 Guitar in Slide, and monosynth use last-note priority. On the 303 or Guitar in Slide,
 hold C and tap G repeatedly. Each press slides up and each release
-slides back to C. This works across panel and USB MIDI keys on the
+slides back to C. This works across panel, USB, and TRS keys on the
 same channel. Lift every key to start the next note with a fresh attack.
 On the 303, velocity 100+ triggers accent.
 On the FM, Hoover, Super Saw, and Wavetable synths, the latest
@@ -454,14 +455,14 @@ For a wider slide, hold A4 and play E5. The interval follows the keys.
 Turn **ALGORITHM** to **NYLON** for a rounder pluck. It starts in **Poly**.
 Try C4, E4, G4, and B4 together, then lift just the E. Each key gets its
 own attack, velocity, and release. The four most recent keys across the
-panel and USB MIDI sound together. Release a newer key to bring back an
+panel, USB, and TRS sound together. Release a newer key to bring back an
 older one. The wheel moves the whole chord. Press **PLAY** on slot 1 to
 hear short and long picks.
 
 Turn **ALGORITHM** one more click to **HOOKY** for a fretless bass.
 It starts in **Slide** with the panel keys two octaves lower. Hold the
 C4 key and tap G4 to slide from C2 to G2 and back. **REC** stores the
-sounding notes. Playback and incoming USB MIDI use those pitches directly.
+sounding notes. Playback and incoming MIDI use those pitches directly.
 
 Switch **HOOKY** to **Poly** to let one string ring under the next.
 Press A3, E4, A4, and C#5 one at a time, keeping each key down.
@@ -481,7 +482,7 @@ depth for a rise or lower it for a fall. Timing knobs move in 5 ms
 steps. Edits apply at the next pick. The ENV curve shows the full
 bend. In Slide, overlap a different key to take over from the current pitch.
 
-USB MIDI pitch bend spans two semitones in either direction. CC1 covers
+MIDI pitch bend spans two semitones in either direction. CC1 covers
 the upward half. The most recent wheel movement offsets the pitch
 immediately, including during slides and bends. CC16 through CC20 set depth,
 delay, rise, hold, and return. CC74 chooses Glass (0-42), Nylon (43-84),
@@ -647,7 +648,7 @@ The scope shows the pre-fader kit, and HOME + SEL switches it to the master outp
 Knobs 1–4 adjust kick Tone, kick Decay, snare Tone and Snappy. Each dial shows
 its current value.
 
-| Switch | Panel key | USB MIDI note |
+| Switch | Panel key | MIDI note |
 | --- | --- | ---: |
 | Bass drum | F3 | 36 |
 | Snare | G3 | 38 |
@@ -674,11 +675,11 @@ immediately.
 ![TR-909 playing on channel 4 with its ivory faceplate, amber waveform and six drum lamps](assets/tr-909.png)
 
 Press PLAY to watch the pattern, or trigger the lamps and voices from the
-panel or USB MIDI with the transport stopped. The six physical pads keep their
+panel or either MIDI input with the transport stopped. The six physical pads keep their
 assignments across octave changes. SEQ opens the drum pattern and HOME returns
 to the same live view.
 
-| Voice | Panel key | USB MIDI note |
+| Voice | Panel key | MIDI note |
 | --- | --- | --- |
 | Kick | F3 | 35, 36 |
 | Snare | G3 | 38, 40 |
@@ -942,7 +943,7 @@ the current step. [ReDrum drum computer][redrum]
 
 Live keys outside the pattern view temporarily take over their melodic channel.
 Releasing them rejoins the clip at the next scheduled note. Inside the pattern
-view the piano keys operate the bank. USB MIDI still addresses its assigned
+view the piano keys operate the bank. Either MIDI input still addresses its assigned
 instrument. The transport, gates and controller events share the existing
 audio-frame clock. Changing tempo retains the position within the step.
 
@@ -1151,7 +1152,7 @@ available. Reinstalling the firmware restores all factory patterns.
 
 ## Live arpeggiator
 
-Play a chord on the panel or send notes to USB MIDI channel 1–4. The first
+Play a chord on the panel or send notes on MIDI channels 1–4 over USB or TRS. The first
 step sounds on the first keypress, then follows the master BPM even with PLAY
 stopped. Each step reaches both the assigned instrument and the corresponding
 USB MIDI output channel with its strike velocity. The ARP page highlights
@@ -1179,11 +1180,24 @@ End each note, allow at least one tick for each gate, and keep chords to four
 notes. Each tick can carry up to sixteen messages, including up to six drum
 strikes for a kit. The master transport supplies the playback tempo.
 
-When the BSP enables USB MIDI, channels 1–4 address mixer channels 1–4.
-Playing patterns send their notes and CCs on those channels, so a DAW can
-record a performance or route it to a TB-03 or plug-in. Incoming notes and CCs
-use the same MIDI message type as the clips. Disconnecting the host releases its
-held keys. The piano roll tracks panel and USB notes separately when they overlap.
+### Playing over TRS and USB
+
+MIDI channels 1–4 play mixer channels 1–4, regardless of the selected strip.
+The TRS input accepts notes, CCs, and Guitar pitch bend with the same mappings
+as USB. Play a low C on the panel, hold a higher G on an external keyboard,
+and release the G. The 303 slides back to C. Even if both keyboards play C,
+releasing one leaves the other held.
+
+CC 120 or 123 clears held and latched notes for that port and channel.
+Disconnecting USB releases the host's notes. A TRS System Reset or receive
+overrun clears the TRS notes on all four channels. The jack cannot detect
+an unplugged cable, so release the keys before disconnecting it.
+
+The transport uses the FM-1 tempo and ignores incoming MIDI clock and
+transport commands. TRS is a live input only. REC still captures panel
+performances. When USB MIDI is available, playing patterns send notes and
+CCs to the host on their assigned channels. A DAW can record that output
+or route it to a TB-03 or plug-in.
 
 | 303 parameter | MIDI |
 | --- | --- |
@@ -1296,7 +1310,7 @@ The black FM-1 used for the board tests played a note from Live, answered
 The ID probe reported WL82 chip ID `0x00006f01` and loader tag `fm1`.
 WaveGraph targets the FM-1 and selects the composite MIDI and audio driver by the full chip
 ID. Other revisions and emulators reporting zero use the BSP's checked
-startup. In `fm1` 0.2.7 that leaves USB detached and the instrument playable.
+startup. The pinned BSP leaves USB detached and the instrument playable.
 The application keeps these assumptions in [USB startup](src/usb_midi.rs).
 The MIDI router, mixer and synths consume safe packet values.
 Audio capture additionally assumes EP4 IN reads only its permanent 192-byte
@@ -1338,7 +1352,7 @@ and SSYNC while CPU0 reuses it, or DMA still accessing memory reassigned by
 a warm reset. No such execution has been demonstrated. The driver accepts
 arbitrary initialized packet bytes, including CRC collisions, as input.
 
-[usb-dma]: https://docs.rs/fm1/0.2.7/fm1/usb_midi/struct.UsbPort.html#method.into_midi_with_audio_capture
+[usb-dma]: https://github.com/fm1-rust/fm1-rust/blob/91711d2559daf36e49182426f8bde0f050f756de/fm1/src/usb_midi.rs#L138-L203
 [usb-captures]: https://github.com/fm1-rust/fm1-rust/blob/27703c9184488987e3f4119b176394593861054d/docs/usb-dma/copied-midi.md
 
 ## Four-track mixer and effects
@@ -1350,7 +1364,7 @@ Knobs 1–4 move the four faders directly in the overview. PRESETS moves the
 keyboard between channels. A mint channel number and rule mark the focused strip.
 Tap **SEL** to toggle its channel activator. All four start **ON** (mint).
 **LIVE** means the strip is on with its pattern muted. You can play it from
-the keys or USB MIDI. Tap SEL on the instrument screen or in the SEQ bank
+the keys or either MIDI input. Tap SEL on the instrument screen or in the SEQ bank
 to bring the pattern back in time with the other channels.
 An **OFF** strip mutes its live and sequenced audio along with both post-fader
 sends. Its pattern keeps time and existing effect tails ring out. Turning the
@@ -1625,7 +1639,7 @@ you were using. Press PLAY, switch between the instrument, SEQ, GLO, FX and ENV
 pages, change a pattern and turn a knob before reading the display.
 
 - **USP FREE B** and **SSP FREE B** are contiguous untouched bytes at the bottom
-  of CPU0's 16 KiB user and 20 KiB supervisor stacks. The reset prefix paints both
+  of CPU0's 40 KiB user and 24 KiB supervisor stacks. The reset prefix paints both
   before Rust starts. The display scans the paint with interrupts enabled.
 - **C1 FREE B** is the watermark of the 12 KiB CPU1 user stack. The worker samples
   its own painted stack and sends the result with a completed block.
@@ -1685,7 +1699,7 @@ and USB session to the slot. Only the core holding the slot can access its
 payload. Scope and playhead updates follow a successful DMA write. Graph
 edits use WaveGraph's async controller on CPU0 and the receipt names the
 first frame accepted under the new revision. A separate CPU0 task waits for
-the receipt, so other controls and USB MIDI continue while an edit is pending.
+the receipt, so other controls and both MIDI inputs continue while an edit is pending.
 On a missed half, CPU0 retires the outgoing MIDI batch and queues All Notes
 Off and slide reset for each channel. It also does this on terminal CPU1
 failure. The first accepted block resends the session’s latched 303 controls,
@@ -1704,8 +1718,12 @@ on discarded PCM. A recorded DMA gap does not reveal what the DAC played
 during the missed releases.
 
 Factory-pattern and arpeggiator events retain their offsets within each block.
-Live panel and USB MIDI input still update CPU0's key-state snapshot. Pressing
-and releasing a note within a single snapshot interval can coalesce both edges.
+Live panel, USB, and TRS input update CPU0's key-state snapshot. Each panel
+scan applies instrument changes and panel keys, then queued USB events, then
+up to 32 TRS bytes in wire order, and finally the knobs. USB can also wake
+the task between scans. TRS messages address the instrument assigned when
+decoding finishes. Pressing and releasing a note within a single snapshot
+interval can coalesce both edges.
 
 [cpu1-probe]: https://github.com/fm1-rust/fm1-rust/pull/83
 [cpu1-demo]: https://github.com/fm1-rust/fm1-rust/pull/84
@@ -1825,6 +1843,10 @@ The release also includes a raw `.bin` for emulators. To play it in the browser,
 open the [WaveGraph browser emulator].
 
 The [firmware workflow] provides development builds as Actions artifacts.
+The [CPU0 startup check](tests/cpu0-startup.toml) compares the frames
+from `main` through the prologue of `initialize_graph` with the user stack.
+Calls inside that function, including graph decoding, use additional space.
+Check the **USP FREE B** watermark after boot and instrument changes.
 Its CPU1 stack checks use the linked ELF to trace the portable and native
 Super Saw assignment paths and the two Guitar mode constructors. The
 profiles live in `wavegraph-fm1/tests/cpu1-*.toml`. The Guitar checks end
@@ -1839,12 +1861,14 @@ before setting `RUSTC`.
 cargo install --locked --no-default-features --version '=0.2.3' fm1-cli
 ```
 
-Set `RUSTC` to the `bin/rustc` from [pi32v2-rust 1.100.0-1], which supports
-the inline assembly used by the SIMD kernels. Follow the [FM-1 toolchain setup]
-for `PI32V2_BIN` and set `PI32V2_TARGET` to the SDK's `fm1/targets/pi32v2-none.json`.
-From the WaveGraph workspace root run
+Set `RUSTC` to the `bin/rustc` from [pi32v2-rust 1.100.1-1] and follow
+the [FM-1 toolchain setup] for `PI32V2_BIN` (pi32v2 LLVM 23.1.8-1).
+Use the [pinned BSP] for `PI32V2_TARGET`. Keep the target file in its
+checkout so the build can find the matching linker wrapper. With the BSP
+and WaveGraph in sibling directories, run from the WaveGraph root
 
 ```sh
+export PI32V2_TARGET="$PWD/../fm1-rust/fm1/targets/pi32v2-none.json"
 ./wavegraph-fm1/build.sh
 ```
 
@@ -1852,10 +1876,13 @@ The build runs `fm1 package --storage-seed WGSE:.wavegraph_factory` on the
 linked ELF. Both files are written to `target/pi32v2-none/firmware/` and
 contain one copy of the factory patterns in the assets and an empty edit bank keyed to their fingerprint. The packager
 reports the app and asset sizes, the bank's physical range and the free space
-between the assets and the bank. The workspace uses `fm1` 0.2.7 for storage,
-CPU1 startup, stack watermarks, and the extra SRAM available to XIP firmware.
-`Cargo.lock` selects `fm1-audio` 0.2.3, `fm1-rticx` 0.2.2, and `fm1-assets`,
-`fm1-controls`, and `fm1-graphics` 0.2.1.
+between the assets and the bank.
+
+This prerelease uses `fm1`, `fm1-audio`, `fm1-rticx`, `fm1-controls`, and
+`fm1-graphics` from one revision of the 0.3 BSP. The asset format still
+uses `fm1-assets` 0.2.1. The panel and audio tasks own TIMER5 and ALNK0.
+The deadline clock takes TIMER2 directly from the board, so a fast USB
+timeout does not depend on the panel tick.
 
 To build the Hub package locally, run `./wavegraph-fm1/build.sh --firmware-hub "$FM1_PRODUCT_PREFIX"`.
 The script combines the three-digit project prefix with the Cargo version
@@ -1986,16 +2013,17 @@ license) under both licenses above, without additional terms or conditions.
 [sh101]: https://support.roland.com/hc/en-us/articles/201921519-SH-101-Technical-Specifications
 [drift]: https://www.ableton.com/en/live-manual/11/live-instrument-reference/#oscillator-1
 [tb03]: https://static.roland.com/assets/media/pdf/TB-03_e02_W.pdf
-[fm1-graphics]: https://docs.rs/fm1-graphics/0.2.1/fm1_graphics/
+[fm1-graphics]: https://github.com/fm1-rust/fm1-rust/tree/91711d2559daf36e49182426f8bde0f050f756de/fm1-graphics
 [firmware workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-fm1.yml
-[pi32v2-rust 1.100.0-1]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.0-1
+[pi32v2-rust 1.100.1-1]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-1
 [release workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/release-fm1.yml
 [WaveGraph browser emulator]: https://wavegraph.org/fm1/
 [hub]: https://thefirmwarehub.com/firmware/wavegraphfm1/
 [flasher-install]: https://github.com/jvitkauskas/m-flasher/blob/8fbece7348d758ac284325eed455781675ac95ff/src/ops.rs#L360-L405
 [flash-layout]: https://sbegueria.github.io/fm1-dev-wiki/Flash-Storage.html
 [fm1-emu]: https://github.com/joakimeriksson/fm1-emu
-[FM-1 toolchain setup]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.2.7/fm1/README.md#build-and-flash
+[pinned BSP]: https://github.com/fm1-rust/fm1-rust/tree/91711d2559daf36e49182426f8bde0f050f756de
+[FM-1 toolchain setup]: https://github.com/fm1-rust/fm1-rust/blob/91711d2559daf36e49182426f8bde0f050f756de/fm1/README.md#build-and-flash
 
 [accent-sweep]: https://www.firstpr.com.au/rwi/dfish/303-unique.html
 [audio-realism]: https://www.audiorealism.se/uploads/4/5/5/4/45545237/abl3-operation-manual.pdf

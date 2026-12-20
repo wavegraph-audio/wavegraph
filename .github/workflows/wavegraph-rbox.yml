@@ -35,7 +35,7 @@ jobs:
       - run: cargo test --locked -p wavegraph-rbox --features std
       - run: cargo build --locked -p wavegraph-rbox --lib --target thumbv7em-none-eabihf
   rticx:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@c7ca320a36bb0e4c50cc504a0248ad83213f1cbc
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@91711d2559daf36e49182426f8bde0f050f756de
     with:
       # The reusable workflow sets the target linker flags and runs in its own environment.
       args: |

@@ -16,8 +16,11 @@ SECTIONS {
     __cpu1_ustack_top = .;
   } > ram
 }
-__sstack_top = __stack_top - 16K;
-__sstack_bottom = __sstack_top - 20K;
+/* Applications with larger graphs can override these before the include. */
+PROVIDE(__wavegraph_cpu0_usp_size = 16K);
+PROVIDE(__wavegraph_cpu0_ssp_size = 20K);
+__sstack_top = __stack_top - __wavegraph_cpu0_usp_size;
+__sstack_bottom = __sstack_top - __wavegraph_cpu0_ssp_size;
 ASSERT(__wavegraph_job_reserve == 0 || __cpu1_payload_end <= __cpu1_mailbox + __wavegraph_job_reserve,
        "WaveGraph block exceeds its mailbox")
 ASSERT(__fm1_statics_end <= __cpu1_mailbox, "CPU1 storage overlaps BSP statics")

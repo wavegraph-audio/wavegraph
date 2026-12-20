@@ -5,13 +5,13 @@ set -eu
 : "${PI32V2_BIN:?set PI32V2_BIN to the patched LLVM bin directory}"
 : "${PI32V2_TARGET:?set PI32V2_TARGET to the BSP pi32v2-none.json}"
 export RUSTC_BOOTSTRAP=1
-export CARGO_TARGET_PI32V2_NONE_LINKER="$PI32V2_BIN/ld.lld"
+# The BSP linker wrapper strips Rust metadata from private copies of
+# archives before LLD reads them. Follow the selected BSP for local builds.
+target_dir=$(dirname "$PI32V2_TARGET")
+export CARGO_TARGET_PI32V2_NONE_LINKER="${CARGO_TARGET_PI32V2_NONE_LINKER:-$target_dir/../scripts/pi32v2-ld.sh}"
 # SRAM interrupt and worker code can call any XIP routine using call.xl.
-export RUSTFLAGS="-C link-arg=-T${WAVEGRAPH_LINK_SCRIPT:-wavegraph-fm1.ld} -C link-arg=--wrap=_start -C llvm-args=-pi32v2-large-program=true ${WAVEGRAPH_TARGET_RUSTFLAGS:-}"
-# The reusable pi32v2 workflow does not inherit the caller's RUSTFLAGS.
-if [ "${GITHUB_ACTIONS:-}" = true ]; then
-    RUSTFLAGS="$RUSTFLAGS -Dwarnings"
-fi
+checks=${PI32V2_RUSTFLAGS:--Dwarnings -Dlinker-messages -Cllvm-args=-verify-machineinstrs}
+export RUSTFLAGS="$checks -C link-arg=-T${WAVEGRAPH_LINK_SCRIPT:-wavegraph-fm1.ld} -C link-arg=--wrap=_start -C llvm-args=-pi32v2-large-program=true ${WAVEGRAPH_TARGET_RUSTFLAGS:-}"
 # Apply an application's inlining budget only to its final link. The core
 # library, dependencies, and examples can keep their usual compiler settings.
 command=build

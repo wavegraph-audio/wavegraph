@@ -5,6 +5,10 @@ use crate::{
     panel::{Assignment, CHANNELS, Channel},
     sequencer::DrumMessage,
 };
+use fm1::trs_midi::midly::{
+    MidiMessage,
+    live::{LiveEvent, SystemRealtime},
+};
 use fm1_controls::PianoKey;
 use heapless::Vec;
 use wavegraph_909::Voice as Drum;
@@ -357,9 +361,30 @@ pub(super) fn decode_midi([header, status, key, value]: [u8; 4]) -> Option<(Chan
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Key {
-    Panel(u8),
-    Midi(u8),
+enum Port {
+    Usb,
+    Trs,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Key {
+    // The panel identifies a physical key before octave or pad mapping.
+    // Each MIDI port instead owns one key per incoming pitch.
+    port: Option<Port>,
+    number: u8,
+}
+
+impl Key {
+    fn panel(number: u8) -> Self {
+        Self { port: None, number }
+    }
+
+    fn midi(port: Port, number: u8) -> Self {
+        Self {
+            port: Some(port),
+            number,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -369,21 +394,27 @@ struct Held {
     strike: u32,
 }
 
-// A pitch may be held by both a physical key and a MIDI key on the same channel.
-// Keep both in strike order, including notes currently stolen by a newer note.
+// A pitch may be held by the panel, USB, and TRS at once. Keep all strikes
+// in order, including notes currently stolen by a newer note.
 pub(super) struct Keys<const PANEL: usize> {
     channels: [ChannelKeys<PANEL>; CHANNELS],
     midi_epoch: u32,
 }
 
 struct ChannelKeys<const PANEL: usize> {
-    midi: Vec<Held, MIDI_NOTES>,
+    midi: Vec<Held, { 2 * MIDI_NOTES }>,
     panel: Vec<Held, PANEL>,
     serial: u32,
     phrase: u32,
     chord: Chord,
     latch: bool,
-    chord_has_midi: bool,
+    // The arp keeps one entry per pitch even when several sources hold it.
+    // Remember the last owner after release so a reset can remove just its
+    // latched pitches. Entries outside the current chord are never read.
+    chord_owner: [Option<Port>; MIDI_NOTES],
+    // Slide and the guitar wheel are momentary, unlike stored CC edits.
+    // A track has only one of these controls at a time.
+    gesture_owner: Option<Port>,
 }
 
 impl<const PANEL: usize> ChannelKeys<PANEL> {
@@ -395,19 +426,20 @@ impl<const PANEL: usize> ChannelKeys<PANEL> {
             phrase: 0,
             chord: Chord::new(),
             latch: false,
-            chord_has_midi: false,
+            chord_owner: [None; MIDI_NOTES],
+            gesture_owner: None,
         }
     }
 
     fn release(&mut self, key: Key) {
-        let held = match key {
-            Key::Midi(_) => &mut self.midi[..],
-            Key::Panel(_) => &mut self.panel[..],
+        let held = match key.port {
+            Some(_) => &mut self.midi[..],
+            None => &mut self.panel[..],
         };
         if let Some(index) = held.iter().position(|held| held.key == key) {
-            let old = match key {
-                Key::Midi(_) => self.midi.remove(index),
-                Key::Panel(_) => self.panel.remove(index),
+            let old = match key.port {
+                Some(_) => self.midi.remove(index),
+                None => self.panel.remove(index),
             };
             if !self
                 .midi
@@ -415,6 +447,7 @@ impl<const PANEL: usize> ChannelKeys<PANEL> {
                 .chain(&self.panel)
                 .any(|held| held.note.number == old.note.number)
             {
+                self.chord_owner[usize::from(old.note.number)] = key.port;
                 self.chord
                     .input(MidiAction::Off(old.note.number), self.latch);
             }
@@ -425,36 +458,37 @@ impl<const PANEL: usize> ChannelKeys<PANEL> {
         self.release(key);
         if self.midi.is_empty() && self.panel.is_empty() {
             self.phrase = self.phrase.wrapping_add(1);
-            self.chord_has_midi = false;
         }
         self.serial = self.serial.wrapping_add(1);
-        self.chord_has_midi |= matches!(key, Key::Midi(_));
+        self.chord_owner[usize::from(note.number)] = key.port;
         self.chord.input(MidiAction::On(note), self.latch);
         let held = Held {
             key,
             note,
             strike: self.serial,
         };
-        match key {
-            Key::Midi(_) => assert!(self.midi.push(held).is_ok(), "128 MIDI pitches"),
-            Key::Panel(_) => assert!(self.panel.push(held).is_ok(), "one press per panel key"),
+        match key.port {
+            Some(_) => assert!(self.midi.push(held).is_ok(), "128 pitches per MIDI port"),
+            None => assert!(self.panel.push(held).is_ok(), "one press per panel key"),
         }
     }
 
-    fn event(&mut self, source: Key, event: MidiAction) {
-        match event {
-            MidiAction::On(note) => self.press(source, note),
-            MidiAction::Off(_) => self.release(source),
-            MidiAction::Control(..) => (),
+    fn reset_port(&mut self, port: Port, track: &mut Track) {
+        self.midi.retain(|held| {
+            self.chord_owner[usize::from(held.note.number)] = held.key.port;
+            held.key.port != Some(port)
+        });
+        // A surviving hold takes precedence over the previous owner.
+        // Filtering in place preserves arp order and unrelated latches.
+        for held in self.midi.iter().chain(&self.panel) {
+            self.chord_owner[usize::from(held.note.number)] = held.key.port;
         }
-    }
-
-    fn clear_midi(&mut self) {
-        self.midi.clear();
-        self.chord_has_midi = false;
-        self.chord.clear();
-        for held in &self.panel {
-            self.chord.input(MidiAction::On(held.note), false);
+        self.chord
+            .retain(|n| self.chord_owner[usize::from(n)] != Some(port));
+        if self.gesture_owner == Some(port) {
+            track.bass.slide = false;
+            track.set_guitar_wheel(GuitarWheel::Mod(0));
+            self.gesture_owner = None;
         }
     }
 
@@ -489,30 +523,26 @@ impl<const PANEL: usize> Keys<PANEL> {
         keys.panel.clear();
         keys.chord.clear();
         keys.latch = false;
-        keys.chord_has_midi = false;
+        keys.gesture_owner = None;
     }
 
-    pub(super) fn clear_midi(&mut self) {
-        for keys in &mut self.channels {
-            // A cable or session change must not interrupt a panel-only latch.
-            if keys.chord_has_midi {
-                keys.clear_midi();
-            }
+    fn reset_port(&mut self, port: Port, tracks: &mut [Track; CHANNELS]) {
+        for (keys, track) in self.channels.iter_mut().zip(tracks) {
+            keys.reset_port(port, track);
         }
     }
 
     pub(super) fn panel(&mut self, before: &[Press], now: &[Press], tracks: &[Track; CHANNELS]) {
         // A complete snapshot recovers held and released keys after a dropped sweep.
         for old in before.iter().filter(|old| !now.contains(old)) {
-            self.channels[old.channel.index()]
-                .event(Key::Panel(old.key), MidiAction::Off(old.note.number));
+            self.channels[old.channel.index()].release(Key::panel(old.key));
         }
         for new in now.iter().filter(|new| !before.contains(new)) {
             let track = &tracks[new.channel.index()];
             if new.generation != track.assignment.generation {
                 continue;
             }
-            self.channels[new.channel.index()].event(Key::Panel(new.key), MidiAction::On(new.note));
+            self.channels[new.channel.index()].press(Key::panel(new.key), new.note);
         }
     }
 
@@ -527,53 +557,89 @@ impl<const PANEL: usize> Keys<PANEL> {
             let event = events.next();
             let epoch = read_epoch();
             if epoch != self.midi_epoch {
-                self.clear_midi();
-                for track in tracks.iter_mut() {
-                    track.bass.slide = false;
-                    track.set_guitar_wheel(GuitarWheel::Mod(0));
-                }
+                self.reset_port(Port::Usb, tracks);
                 self.midi_epoch = epoch;
             }
             // A disconnect can leave held notes without queuing another packet.
             let Some(event) = event else { break };
             let track = &mut tracks[event.channel.index()];
             if event.epoch == epoch && event.generation == track.assignment.generation {
-                match event.action {
-                    InputAction::Midi(action) => self.midi(event.channel, action, track),
-                    InputAction::PitchBend(value) => {
-                        track.set_guitar_wheel(GuitarWheel::Pitch(value))
-                    }
-                    InputAction::Native(id, value) => track.set_native(id, value),
-                }
+                self.input(Port::Usb, event.channel, event.action, track);
             }
         }
     }
 
+    pub(super) fn reset_trs(&mut self, tracks: &mut [Track; CHANNELS]) {
+        self.reset_port(Port::Trs, tracks);
+    }
+
+    pub(super) fn trs(&mut self, tracks: &mut [Track; CHANNELS], event: LiveEvent<'_>) {
+        let (channel, message) = match event {
+            LiveEvent::Midi { channel, message } => (channel, message),
+            LiveEvent::Realtime(SystemRealtime::Reset) => return self.reset_trs(tracks),
+            _ => return,
+        };
+        let Some(&channel) = Channel::ALL.get(usize::from(channel.as_int())) else {
+            return;
+        };
+        let track = &mut tracks[channel.index()];
+        let action = match message {
+            MidiMessage::NoteOn { key, vel } if vel.as_int() != 0 => MidiAction::On(Note {
+                number: key.as_int(),
+                velocity: vel.as_int(),
+            })
+            .into(),
+            MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
+                MidiAction::Off(key.as_int()).into()
+            }
+            MidiMessage::Controller { controller, value } => {
+                MidiAction::Control(controller.as_int(), value.as_int()).into()
+            }
+            MidiMessage::PitchBend { bend } if track.assignment.part == Part::Guitar => {
+                InputAction::PitchBend(bend.as_int())
+            }
+            _ => return,
+        };
+        self.input(Port::Trs, channel, action, track);
+    }
+
+    #[cfg(test)]
     pub(super) fn midi(&mut self, channel: Channel, action: MidiAction, track: &mut Track) {
+        self.input(Port::Usb, channel, action.into(), track);
+    }
+
+    fn input(&mut self, port: Port, channel: Channel, action: InputAction, track: &mut Track) {
         let keys = &mut self.channels[channel.index()];
+        let action = match action {
+            InputAction::Midi(action) => action,
+            InputAction::PitchBend(value) => {
+                keys.gesture_owner = Some(port);
+                return track.set_guitar_wheel(GuitarWheel::Pitch(value));
+            }
+            InputAction::Native(id, value) => return track.set_native(id, value),
+        };
         match action {
-            MidiAction::On(note) if track.assignment.part.is_kit() => {
-                keys.event(Key::Midi(note.number), action);
+            MidiAction::On(note) => {
+                keys.press(Key::midi(port, note.number), note);
                 if let Some(voice) = track.assignment.part.drum(note.number)
                     && let Some(hits) = track.drum_hits_mut()
                 {
                     hits.midi.push(voice, note.velocity);
                 }
             }
-            MidiAction::On(note) => keys.event(Key::Midi(note.number), action),
-            MidiAction::Off(note) => keys.event(Key::Midi(note), action),
-            MidiAction::Control(120 | 123, _) => {
-                keys.clear_midi();
-                track.bass.slide = false;
-                track.set_guitar_wheel(GuitarWheel::Mod(0));
-            }
+            MidiAction::Off(note) => keys.release(Key::midi(port, note)),
+            MidiAction::Control(120 | 123, _) => keys.reset_port(port, track),
             MidiAction::Control(1, value) if track.assignment.part == Part::Guitar => {
+                keys.gesture_owner = Some(port);
                 track.set_guitar_wheel(GuitarWheel::Mod(value));
             }
             MidiAction::Control(1, value) => {
                 track.lfo.depth = value;
             }
             MidiAction::Control(cc, value) if track.assignment.part == Part::Bass => {
+                if cc == crate::bass::CC_SLIDE {
+                    keys.gesture_owner = Some(port);
+                }
                 track.bass.set_midi(cc, value, &mut track.voice);
             }
             MidiAction::Control(cc, value) => track.map_control(cc, value),

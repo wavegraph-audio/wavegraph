@@ -393,6 +393,7 @@ mod app {
             display::{DisplayPort, SpiClock, on_spi1_interrupt},
             storage::StoragePort,
             time::{Timers, cycles, ticks},
+            trs_midi::MidlyRx,
             usb_midi::{Identity, MidiDevice, PacketBuffer, UsbLog, on_usb0_interrupt},
         },
         rticx::asynchronous::{
@@ -635,14 +636,14 @@ mod app {
         #[cfg(feature = "qualified-usb")]
         static USB_STAGING: ConstStaticCell<fm1_audio::OutputBlock> =
             ConstStaticCell::new([[0; 2]; OUTPUT_FRAMES]);
-        let mut timers = board.timers.with_panel_scan_rate();
+        let timers = board.timers.with_panel_scan_rate();
         // Keep one high-resolution slot each for CPU1 startup, USB (including
         // Hub shutdown), and the save task. A 1 ms wait on Clock is zero ticks.
         static COARSE: ConstStaticCell<[TimerSlot; 4]> =
             ConstStaticCell::new([const { TimerSlot::EMPTY }; 4]);
         static PRECISE: ConstStaticCell<[TimerSlot; 3]> =
             ConstStaticCell::new([const { TimerSlot::EMPTY }; 3]);
-        DeadlineClock::start_with_slots::<2>(timers.take_alarm().expect("TIMER2"), PRECISE.take());
+        DeadlineClock::start_with_slots::<2>(board.timer2.into_alarm(), PRECISE.take());
         let timer = Clock::start_with_slots(timers, COARSE.take());
         let clock = timer.clock();
         // Keep the DMA-sized buses out of the task initializer and its stack.
@@ -783,6 +784,7 @@ mod app {
                     alternate_sends: [Sends::GUITAR; CHANNELS],
                     last_drum_row: None,
                     midi: midi_in,
+                    trs: board.trs_midi.into_rx().into_midly().into(),
                     keys: KEYS.take(),
                     held: HELD.take(),
                     edit_wake,
@@ -1821,6 +1823,7 @@ mod app {
         alternate_sends: [Sends; CHANNELS],
         last_drum_row: Option<(Address, wavegraph_909::Voice, u32)>,
         midi: Receiver<'static, MidiEvent, MIDI_EVENTS>,
+        trs: Cpu0<MidlyRx>,
         keys: &'static mut Keys<PIANO_KEYS>,
         held: &'static mut Vec<Press, PIANO_KEYS>,
         edit_wake: Sender<'static, (), 1>,
@@ -1925,6 +1928,19 @@ mod app {
                 *self.held = held;
             }
             self.apply_midi(None);
+            // A full panel scan takes 1.1 ms, about 3.4 MIDI bytes at
+            // 31,250 baud. One bounded 32-byte batch lets us catch up after
+            // a delayed scan without draining a live producer indefinitely.
+            let tracks = &mut self.settings.tracks;
+            if self
+                .trs
+                .read_events(|event| self.keys.trs(tracks, event))
+                .is_err()
+            {
+                // The BSP has restarted the ring and reset running status.
+                // A lost release can leave a note held on any TRS channel.
+                self.keys.reset_trs(tracks);
+            }
             let knobs = scan.knob_deltas();
             let select = scan.encoder_delta(Encoder::Select);
             let algorithm = scan.encoder_delta(Encoder::Algorithm);
@@ -2697,7 +2713,8 @@ mod app {
                     }
                     // SAFETY: START authorizes the connected host. CPU0 holds the
                     // only flash port, ALNK0 is stopped, and CPU1 checkpoints
-                    // between jobs. USB and any in-flight SPI1 DMA use SRAM.
+                    // between jobs. USB, SPI1, and the permanent UART1 receive
+                    // ring use SRAM, outside the flash staging area.
                     // The linked bank ends at 0xdc000, below the BSP's staging
                     // area, and wavegraph-runtime.x reserves the reset mailbox.
                     // This synchronous task outranks Draw and StartAudio.

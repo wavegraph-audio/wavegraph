@@ -18,10 +18,12 @@ Keep the generated `[package]` section of `Cargo.toml`. Replace the empty
 `[dependencies]` section with the following. The paths keep the example,
 runtime, synth, and DSP types on the same revision, including before a
 crates.io release. Adjust them if you named the checkout differently.
+Use the same FM-1 revision as WaveGraph so the audio driver, worker, and
+RTICX agree on their shared types.
 
 ```toml
 [dependencies]
-fm1-audio = { version = "0.2.3", default-features = false }
+fm1-audio = { git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de", default-features = false }
 static_cell = "2.1.1"
 wavegraph-dsp = { path = "../wavegraph/wavegraph-dsp" }
 wavegraph-fm1-core = { path = "../wavegraph/wavegraph-fm1-core" }
@@ -29,11 +31,7 @@ wavegraph-monosynth = { path = "../wavegraph/instruments/wavegraph-monosynth" }
 wavegraph-sample = { path = "../wavegraph/wavegraph-sample" }
 
 [target.'cfg(target_os = "none")'.dependencies]
-fm1-rticx = "0.2.2"
-
-[patch.crates-io]
-# Give the published FM-1 driver and the local graph the same I24 type.
-wavegraph-sample = { path = "../wavegraph/wavegraph-sample" }
+fm1-rticx = { git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de" }
 
 [profile.firmware]
 inherits = "release"
@@ -44,7 +42,7 @@ panic = "abort"
 ```
 
 Use `cargo run` once with your host compiler. That creates `Cargo.lock`
-and exercises the oscillator. If this fails, fix the paths or the patch
+and exercises the oscillator. If this fails, check the paths and revisions
 before debugging the board.
 
 Now set the three [firmware toolchain variables](crate::guide::tone) and run
