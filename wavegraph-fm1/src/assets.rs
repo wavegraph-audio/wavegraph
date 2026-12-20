@@ -2,7 +2,7 @@
 
 #[cfg(not(feature = "packed-cymbals"))]
 use wavegraph_909::Samples;
-use wavegraph_wavetable::{Bank, FACTORY_BANKS as BANKS};
+use wavegraph_wavetable::{Bank, COMPACT_BANKS as BANKS};
 
 pub(crate) use fm1_assets::flash_asset;
 
@@ -245,36 +245,35 @@ pub(super) fn tr909(rate: (u32, u32), decay: u8) -> Option<wavegraph_909::Tr909<
 
 #[cfg(feature = "packed-cymbals")]
 pub(super) fn tr909(rate: (u32, u32), decay: u8) -> Option<wavegraph_909::Tr909<'static>> {
-    use fm1_assets::pcm::PackedPcm16;
     use wavegraph_sampler::Sampler;
     macro_rules! cymbal {
         ($file:literal) => {
-            PackedPcm16::parse(flash_asset!(
+            Sampler::from_rice(flash_asset!(
                 u8,
                 include_bytes!(concat!(env!("OUT_DIR"), "/", $file))
             ))
-            .expect("built-in PCM1 clip")
+            .expect("built-in cymbal")
         };
     }
-    const CLIPS: [PackedPcm16<'static>; 3] = [
-        cymbal!("closed-hat.pcm1"),
-        cymbal!("open-hat.pcm1"),
-        cymbal!("ride.pcm1"),
+    const CLIPS: [Sampler<'static>; 3] = [
+        cymbal!("closed-hat.rice"),
+        cymbal!("open-hat.rice"),
+        cymbal!("ride.rice"),
     ];
-    wavegraph_909::Tr909::with_cymbals(CLIPS.map(Sampler::from_packed), rate.0, rate.1, decay)
+    wavegraph_909::Tr909::with_cymbals(CLIPS, rate.0, rate.1, decay)
 }
 
 // Keep only the directory in the application. Both organs and both
 // WaveEdit banks fit in upper flash before the SEQ slots.
-pub(crate) static WAVETABLES: [Bank<'static>; BANKS.len()] = [
-    Bank::from_packed12(flash_asset!(u8, BANKS[0].as_packed12()))
+pub(crate) static WAVETABLES: [Bank<'static, u32>; BANKS.len()] = [
+    Bank::from_delta12(flash_asset!(u32, BANKS[0]))
         .expect("house frames")
         .with_organ_response(),
-    Bank::from_packed12(flash_asset!(u8, BANKS[1].as_packed12()))
+    Bank::from_delta12(flash_asset!(u32, BANKS[1]))
         .expect("analog frames")
         .with_organ_response(),
-    Bank::from_packed12(flash_asset!(u8, BANKS[2].as_packed12())).expect("resonant frames"),
-    Bank::from_packed12(flash_asset!(u8, BANKS[3].as_packed12())).expect("vocal frames"),
+    Bank::from_delta12(flash_asset!(u32, BANKS[2])).expect("resonant frames"),
+    Bank::from_delta12(flash_asset!(u32, BANKS[3])).expect("vocal frames"),
 ];
 
 // Carry the font copyright and license with the raster assets in standalone images.

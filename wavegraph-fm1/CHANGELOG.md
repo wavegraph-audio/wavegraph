@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Recover nine more 4 KiB sectors in both firmware builds. Store the 909
+  cymbals as lossless WGR1 streams, read WTD1 wavetable cycles directly
+  from flash, share panel guide captions, and use single-precision filter
+  coefficients. Keep the two SEQ copies at their existing addresses.
 - Give each 303 dial to the player until one second after its last turn.
   The pattern then resumes at its current value.
 - Hold EDIT and turn PRESETS to replace an instrument. A moving green

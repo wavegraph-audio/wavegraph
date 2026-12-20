@@ -11,6 +11,8 @@
 #![deny(unsafe_code)]
 
 mod beat;
+#[cfg(any(feature = "fm1-ram-code", test))]
+mod coefficients;
 mod delay;
 mod ducker;
 mod eq;
@@ -30,6 +32,10 @@ pub use insert::{
 pub use master::{Dynamics, MasterBus, MasterControls};
 pub use mixer::{ChannelMixer, MixerMessage};
 
+#[cfg(feature = "fm1-ram-code")]
+use coefficients::{octave_ratio, prewarp};
+#[cfg(not(feature = "fm1-ram-code"))]
+use libm::{exp2f as octave_ratio, tanf as prewarp};
 use wavegraph_core::{Port, Process, ProcessContext};
 use wavegraph_sample::I24;
 

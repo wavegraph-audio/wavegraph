@@ -49,6 +49,34 @@ Hosts using the optional instrument definition register the kind
 scan controls explicitly. The previous organ controls and saved sounds
 have a different format.
 
+## Reading compressed cycles from flash
+
+The `compact` feature builds `COMPACT_BANKS` in factory order from the same
+signed 12-bit samples. Load each with `Bank::from_delta12`, apply
+`with_organ_response` to the two organs, and pass the banks to
+`Wavetable::from_delta_banks`. The ordinary `Bank::from_packed12` and
+`Wavetable::new` paths still accept the original layout.
+
+A phase lookup needs adjacent points, sometimes in two different frames.
+Encoding a frame as a difference from its predecessor would make a jump
+to frame 63 depend on all 63 earlier frames. Instead, for each harmonic
+limit the encoder chooses a set of full-width cycles called anchors.
+Each remaining cycle stores signed differences from one anchor. If the
+largest difference needs ten bits, all differences in that cycle get
+ten bits. The bit address of point `i` is then simply `10 * i`. No earlier
+samples need decoding. Identical cycles share an anchor with no differences.
+
+WTD1 starts with the four magic bytes and a little-endian 32-bit frame
+count. Each frame has six little-endian directory words for its 256, 128,
+64, 32, 32, and 32 point cycles. Bits 31..18 and 17..4 hold absolute
+word offsets to the anchor and differences. Bits 3..0 give the difference
+width, zero for a direct read. Streams start on word boundaries, low bit
+first. A final zero word permits a four-byte read at the last point.
+The fundamental has only one harmonic. Half a period advances its phase
+by pi, reversing the sign. The encoder verifies exact antisymmetry after
+quantization before omitting those 16 points. Lookup restores both signs
+before interpolating, including at the wrap.
+
 ## Scan controls
 
 MIDI CCs 16, 74, 75, and 80 set START, END, TIME, and MODE, respectively.

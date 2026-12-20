@@ -24,7 +24,7 @@ impl LowPass {
         // Prewarp with k = tan(pi*f*T) so the digital filter matches
         // the prototype at f. Keep f*T away from DC and the tangent's
         // singularity at Nyquist (0.5) when the sample rate changes.
-        let k = libm::tanf(core::f32::consts::PI * (hz * period).clamp(0.00001, 0.45));
+        let k = crate::prewarp(core::f32::consts::PI * (hz * period).clamp(0.00001, 0.45));
         let k2 = k * k;
 
         // Write r for a one-frame delay. Substituting s = (1-r)/(k*(1+r))

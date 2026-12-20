@@ -14,11 +14,103 @@ use fm1_rticx::{
     time::Clock,
 };
 
-fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
+// A slice of strings costs two 32-bit words per line before the first
+// letter. Keep each card in one byte slice and share the repeated control
+// column, including its padding. Try longer captions before their prefixes.
+const PREFIXES: &[&str] = &[
+    "PRESETS   Choose channel",
+    "Hold EDIT to assign an instrument",
+    "EDIT      Return to instrument",
+    "FX        Open Beat FX",
+    "SELECT    Choose ",
+    "SELECT    ",
+    "PRESETS   ",
+    "EDIT      ",
+    "SEL       ",
+    "HOME      ",
+    "K1-4      ",
+    "ALGO      ",
+    "K1        ",
+    "ENV       ",
+    "K1 / K2   ",
+    "K2 / K3   ",
+    "FX        ",
+    "K3        ",
+    "K4        ",
+    "REC       ",
+    "SAVE      ",
+    "GLO       ",
+    "Keys      ",
+];
+
+// Separate lines with a byte outside ASCII. A control byte at the start
+// of a line indexes PREFIXES. All other bytes are printable ASCII.
+const BREAK: u8 = 0xff;
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "Each card fits seven LCD lines and at most 32 prefix codes."
+)]
+const fn pack<const N: usize>(lines: &[&str]) -> ([u8; N], usize) {
+    assert!(PREFIXES.len() <= 32);
+    let mut out = [0; N];
+    let mut len = 0;
+    let mut row = 0;
+    while row < lines.len() {
+        if row != 0 {
+            if N != 0 {
+                out[len] = BREAK;
+            }
+            len += 1;
+        }
+        let line = lines[row].as_bytes();
+        assert!(!line.is_empty() && line[0] >= b' ' && line.is_ascii());
+        let mut start = 0;
+        let mut code = 0;
+        while code < PREFIXES.len() {
+            let prefix = PREFIXES[code].as_bytes();
+            let mut i = 0;
+            while i < prefix.len() && i < line.len() && prefix[i] == line[i] {
+                i += 1;
+            }
+            if i == prefix.len() {
+                if N != 0 {
+                    out[len] = code as u8;
+                }
+                len += 1;
+                start = i;
+                break;
+            }
+            code += 1;
+        }
+        while start < line.len() {
+            if N != 0 {
+                out[len] = line[start];
+            }
+            len += 1;
+            start += 1;
+        }
+        row += 1;
+    }
+    (out, len)
+}
+
+macro_rules! rows {
+    ($($line:literal),+ $(,)?) => {{
+        const LINES: &[&str] = &[$($line),+];
+        // Measure first, then emit exactly that many bytes. Only the
+        // second pass's packed array is referenced in the firmware.
+        const DATA: &[u8] = &pack::<{ pack::<0>(LINES).1 }>(LINES).0;
+        DATA
+    }};
+}
+
+fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
     if matches!(labels.preset_role, PresetRole::Audition(_)) {
         return (
             "ASSIGN INSTRUMENT",
-            &[
+            rows![
                 "PRESETS   Browse instruments",
                 "Pause to hear the highlighted one",
                 "Keys      Play the focused strip",
@@ -33,7 +125,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             } else {
                 "ALGO      Recall a 303 sound"
             },
-            &[
+            rows![
                 "PRESETS   Choose channel 1-4",
                 "SELECT    Choose a 303 dial",
                 "HOME      Clear dial / open JAM",
@@ -48,7 +140,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                 Part::Guitar => {
                     return (
                         "GUITAR",
-                        &[
+                        rows![
                             "ALGO      9PM / NYLON / HOOKY",
                             "EDIT      Slide / Poly",
                             "SELECT    Transpose",
@@ -63,7 +155,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                 Part::Mono | Part::Polysynth => {
                     return (
                         labels.focus.name(),
-                        &[
+                        rows![
                             "K1        Filter cutoff",
                             "K2        Filter envelope depth",
                             "K3        Oscillator shape",
@@ -77,7 +169,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                 Part::Wavetable if crate::wavetable::is_organ(labels.voice.waveform) => {
                     return (
                         "WAVETABLE / HOUSE STABS",
-                        &[
+                        rows![
                             "In CHORD, one key plays a chord",
                             "Tap D between the kick drums",
                             "Try G or A to move the stab",
@@ -95,7 +187,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             };
             (
                 local,
-                &[
+                rows![
                     "PRESETS   Choose channel 1-4",
                     "Hold EDIT to assign an instrument",
                     "HOME      JAM    GLO  Mixer",
@@ -107,7 +199,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         }
         View::Mixer => (
             "MIXER / LEVELS",
-            &[
+            rows![
                 "K1-4      Channel levels 1-4",
                 "PRESETS   Focus a channel",
                 "SEL       Mute strip or exit solo",
@@ -119,7 +211,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::Channel => (
             "CHANNEL STRIP",
-            &[
+            rows![
                 "K1        Level",
                 "K2 / K3   Reverb / echo sends",
                 "PRESETS   Focus a channel",
@@ -131,7 +223,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::Fx if labels.insert_slot.is_some() => (
             "CHANNEL FX / INSERT",
-            &[
+            rows![
                 "SELECT    Choose insert slot",
                 "PRESETS   Choose channel",
                 "ALGO      Assign effect to slot",
@@ -143,7 +235,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::Fx => (
             "CHANNEL FX",
-            &[
+            rows![
                 "PRESETS   Choose channel",
                 "SELECT    Choose insert slot",
                 "K2 / K3   Reverb / echo sends",
@@ -153,7 +245,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::MasterFx(None) => (
             "MASTER FX",
-            &[
+            rows![
                 "SELECT    Choose rack device",
                 "ALGO left   Half output (-6 dB)",
                 "ALGO right  Full output (0 dB)",
@@ -164,7 +256,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::MasterFx(Some(_)) => (
             "MASTER FX DEVICE",
-            &[
+            rows![
                 "SELECT    Choose rack device",
                 "K1-4      Edit device",
                 "SEL       Bypass device",
@@ -179,8 +271,8 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                 BeatEffect::Filter => "PCF / PATTERN CONTROLLED FILTER",
                 BeatEffect::Flanger => "FLANGER / SEL: APPLY OR BYPASS",
             };
-            let lines: &'static [&'static str] = if effect == BeatEffect::Filter {
-                &[
+            let lines = if effect == BeatEffect::Filter {
+                rows![
                     "16 white  Toggle trigger steps",
                     "Black 1-8 Recall rhythm and enable",
                     "Black 9/10  Low-pass / band-pass",
@@ -190,7 +282,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
                     "FX: Channel FX    GLO: Master FX",
                 ]
             } else {
-                &[
+                rows![
                     "SELECT    Choose effect",
                     "PRESETS   Choose channel",
                     "K1        Shared beat division",
@@ -204,7 +296,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         }
         View::Clipboard => (
             "PCM CLIPBOARD",
-            &[
+            rows![
                 "PRESETS   Source channel",
                 "K1 / K2   Length / root note",
                 "K3        Sample or tape loop",
@@ -214,7 +306,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::VoiceMode if labels.focus == Part::Guitar => (
             "GUITAR / VOICE MODE",
-            &[
+            rows![
                 "SELECT    Slide / Poly",
                 "SEL       Switch mode",
                 "SLIDE     Overlap keys to glide",
@@ -226,7 +318,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::VoiceMode => (
             "VOICE MODE",
-            &[
+            rows![
                 "SELECT    Poly, chord or unison",
                 "ALGO / K1 Chord in chord mode",
                 "SEL       Next mode",
@@ -236,7 +328,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::SampleEdit => (
             "SAMPLE EDIT",
-            &[
+            rows![
                 "ALGO      Choose sample",
                 "K1        Playback mode",
                 "K2 / K3   Region start / end",
@@ -246,7 +338,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::Envelope if labels.focus == Part::Bass => (
             "303 ENVELOPE",
-            &[
+            rows![
                 "SELECT    Choose panel control",
                 "ALGO      Sound or selected value",
                 "HOME      Clear selection",
@@ -255,7 +347,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::Envelope if labels.focus == Part::Guitar => (
             "GUITAR BEND",
-            &[
+            rows![
                 "ALGO      Bend depth in semitones",
                 "K1-4      Delay, rise, hold, return",
                 "Edits take effect at the next pick",
@@ -264,7 +356,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::Envelope if labels.focus == Part::Hoover => (
             "HOOVER ENVELOPE",
-            &[
+            rows![
                 "SELECT / SEL  Next parameter bank",
                 "K1-4          Edit shown parameters",
                 "PRESETS       Choose channel",
@@ -273,7 +365,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::Envelope if matches!(labels.focus, Part::Mono | Part::Polysynth) => (
             "AMP AND FILTER ENVELOPES",
-            &[
+            rows![
                 "SELECT / SEL  Amp or filter",
                 "ALGO on filter: left own, right amp",
                 "K1-4      Edit the displayed ADSR",
@@ -283,7 +375,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::Envelope => (
             "ENVELOPE",
-            &[
+            rows![
                 "K1-4      Edit displayed controls",
                 "PRESETS   Choose channel",
                 "ENV       Return to instrument",
@@ -291,7 +383,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::Lfo => (
             "LFO",
-            &[
+            rows![
                 "K1-4      Shape, rate, depth, target",
                 "SELECT    Free or synced rate",
                 "SEL       Enable / bypass",
@@ -300,7 +392,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         ),
         View::Arp => (
             "ARPEGGIATOR",
-            &[
+            rows![
                 "K1 / K2   Order / rate",
                 "K3 / K4   Octaves / gate",
                 "SELECT    Latch on / off",
@@ -311,7 +403,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
         View::Sequencer => match labels.seq.page {
             Some(SeqPage::Generate) => (
                 "PATTERN GENERATOR",
-                &[
+                rows![
                     "K1        Generation mode",
                     "K2 / Keys Root     K3 Scale",
                     "K4        Density",
@@ -323,7 +415,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Step) if labels.focus.is_kit() => (
                 "DRUM STEP EDIT",
-                &[
+                rows![
                     "Black 1-6 Choose drum row",
                     "White 1-16 Toggle steps in row",
                     "SELECT    Left rows, right pads",
@@ -335,7 +427,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Step) => (
                 "STEP EDIT",
-                &[
+                rows![
                     "K1 / K2   Step / bar",
                     "Keys      Write at cursor",
                     "SEL + key Erase edited pitch / rest",
@@ -346,7 +438,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Tempo) => (
                 "TEMPO",
-                &[
+                rows![
                     "K3        Set BPM",
                     "SELECT    Left patterns, right JAM",
                     "HOME      Back to pattern",
@@ -354,7 +446,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Jam) => (
                 "JAM / SCENES AND TAKE",
-                &[
+                rows![
                     "F3 G3 A3 B3  Launch, incl. +SAVE",
                     "SAVE+C4 D4 E4 F4  Store A-D",
                     "Other keys   Play focused channel",
@@ -366,7 +458,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Take) => (
                 "TAKE / LAUNCH EDITOR",
-                &[
+                rows![
                     "Stop transport to edit a take",
                     "K1           Select bar",
                     "K2           Move launch to empty bar",
@@ -378,7 +470,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Record) => (
                 "NOTE RECORDING",
-                &[
+                rows![
                     "Keys      Record into pattern",
                     "Hold      Sustain across steps",
                     "303       Overlap keys for slide",
@@ -388,7 +480,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [&'static str]) {
             ),
             Some(SeqPage::Pattern) | None => (
                 "PATTERN BANK",
-                &[
+                rows![
                     "PRESETS   Choose channel",
                     "White 1-16 Pattern   SEL Mute",
                     "Black 1 New bar   2 Duplicate bar",
@@ -437,13 +529,16 @@ impl Screen {
                 RACK.muted,
             );
             band.label(title, Point::new(8, 33), Alignment::Left, RACK.accent);
-            for (i, line) in lines.iter().enumerate() {
-                band.label(
-                    line,
-                    Point::new(8, 60 + 23 * i as i32),
-                    Alignment::Left,
-                    RACK.ink,
-                );
+            for (i, mut line) in lines.split(|&b| b == BREAK).enumerate() {
+                let mut point = Point::new(8, 60 + 23 * i as i32);
+                if let Some(prefix) = PREFIXES.get(usize::from(line[0])) {
+                    band.label(prefix, point, Alignment::Left, RACK.ink);
+                    // The guide always uses the fixed six-pixel face.
+                    point.x += 6 * prefix.len() as i32;
+                    line = &line[1..];
+                }
+                let text = core::str::from_utf8(line).expect("ASCII guide");
+                band.label(text, point, Alignment::Left, RACK.ink);
             }
             band.label(footer, Point::new(8, 222), Alignment::Left, RACK.muted);
             lcd.write_rect_buffered(0, y, SIZE, BAND as u16, band.pixels.as_flattened())

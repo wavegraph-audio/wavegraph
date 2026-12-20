@@ -10,7 +10,7 @@ edition = "2024"
 rust-version.workspace = true
 
 [features]
-# Link the real-time mixer and return loops into FM-1 executable SRAM.
+# Place mixer and return loops in FM-1 SRAM and use single-precision coefficients.
 fm1-ram-code = []
 short-detector-probe = []
 

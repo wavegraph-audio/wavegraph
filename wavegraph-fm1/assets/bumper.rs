@@ -157,12 +157,7 @@ fn main() {
         {
             let file = format!("samples/rave/{name}.s16le");
             println!("cargo:rerun-if-changed={file}");
-            pack_pcm(
-                &out,
-                name,
-                &fs::read(file).expect("factory sampler clip"),
-                true,
-            );
+            pack_pcm(&out, name, &fs::read(file).expect("factory sampler clip"));
         }
     }
     // The cue shares flash with the banks. Independent 128-frame blocks allow
@@ -242,19 +237,78 @@ fn pack_cymbals(out: &Path) {
         ("open-hat", kit.open_hat),
         ("ride", kit.ride),
     ] {
-        pack_pcm(out, name, bytes, false);
+        let (pcm, partial) = bytes.as_chunks::<2>();
+        assert!(partial.is_empty());
+        fs::write(out.join(format!("{name}.rice")), encode_cymbal(pcm))
+            .expect("write packed cymbal");
     }
 }
 
-fn pack_pcm(out: &Path, name: &str, bytes: &[u8], predictive: bool) {
+// WGR1 borrows the Rice residual code of RFC 9639 section 9.2.7.2.
+// Each group of 128 samples has its own four-bit Rice parameter k.
+// Code words run MSB first across byte and group boundaries.
+#[cfg(feature = "packed-cymbals")]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "The prediction fits i32, residuals wrap to 16 bits, and each group has at most 128 codes."
+)]
+fn encode_cymbal(pcm: &[[u8; 2]]) -> Vec<u8> {
+    let frames = u32::try_from(pcm.len()).expect("cymbal frame count");
+    let mut out = b"WGR1".to_vec();
+    out.extend(frames.to_le_bytes());
+    let mut bit = 0;
+    let mut write = |value: u32, width: u32| {
+        for i in (0..width).rev() {
+            if bit == 0 {
+                out.push(0);
+            }
+            *out.last_mut().expect("active byte") |= (((value >> i) & 1) << (7 - bit)) as u8;
+            bit = (bit + 1) % 8;
+        }
+    };
+
+    // The three preceding samples predict the shared band of the hats
+    // and ride. The coefficients (6, -5, 2) / 4 were chosen by comparing
+    // packed sizes on these three takes. The predictor is approximate,
+    // but storing its signed error modulo 2^16 recovers every PCM bit.
+    let mut history = [0_i32; 3];
+    for group in pcm.chunks(128) {
+        let folded: Vec<_> = group
+            .iter()
+            .map(|&bytes| {
+                let sample = i16::from_le_bytes(bytes);
+                let [a, b, c] = history;
+                let prediction = (6 * a - 5 * b + 2 * c) >> 2;
+                history = [i32::from(sample), a, b];
+                let error = sample.wrapping_sub(prediction as i16);
+                u32::from(((error << 1) ^ (error >> 15)).cast_unsigned())
+            })
+            .collect();
+
+        // A folded error x costs (x >> k) zero bits, one delimiter,
+        // and k remainder bits. Minimize the total over the group
+        // while keeping each code within one unaligned 32-bit window.
+        // Even the largest error fits in 17 bits when k = 15.
+        let k = (0..=15_u32)
+            .filter(|&k| folded.iter().all(|x| (x >> k) + 1 + k <= 24))
+            .min_by_key(|&k| folded.iter().map(|x| (x >> k) + 1 + k).sum::<u32>())
+            .expect("k = 15 always fits");
+        write(k, 4);
+        for x in folded {
+            write(1, (x >> k) + 1);
+            write(x, k);
+        }
+    }
+    // The final window can begin in the last byte of the stream.
+    out.extend([0; 3]);
+    out
+}
+
+fn pack_pcm(out: &Path, name: &str, bytes: &[u8]) {
     let (frames, rest) = bytes.as_chunks::<2>();
     assert!(rest.is_empty(), "whole PCM16 frames");
     let samples: Vec<_> = frames.iter().copied().map(i16::from_le_bytes).collect();
-    let packed = if predictive {
-        fm1_assets::pcm::encode_delta(&samples)
-    } else {
-        fm1_assets::pcm::encode(&samples)
-    }
-    .expect("factory sample count");
+    let packed = fm1_assets::pcm::encode_delta(&samples).expect("factory sample count");
     fs::write(out.join(format!("{name}.pcm1")), packed).expect("write packed clip");
 }

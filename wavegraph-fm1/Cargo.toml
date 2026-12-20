@@ -17,7 +17,7 @@ late-block-probe = []
 pi32v2-simd = ["wavegraph-supersaw/pi32v2-simd"]
 # Store the factory 909 cymbals as losslessly packed PCM16.
 packed-cymbals = []
-# Use the same PCM1 format for the chromatic sampler bank.
+# Use seekable PCM1 for the chromatic sampler bank.
 packed-samples = []
 # A/B the master compressor detector on the same board and factory patch.
 short-detector-probe = ["wavegraph-fx/short-detector-probe"]
@@ -54,7 +54,7 @@ wavegraph-sequencer.workspace = true
 wavegraph-sampler = { workspace = true, features = ["ima-adpcm", "packed-pcm", "recording", "ui"] }
 wavegraph-supersaw = { workspace = true, features = ["ui"] }
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
-wavegraph-wavetable = { workspace = true, features = ["ui"] }
+wavegraph-wavetable = { workspace = true, features = ["ui", "compact"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
 wavegraph-guitar = { workspace = true, features = ["compact"] }

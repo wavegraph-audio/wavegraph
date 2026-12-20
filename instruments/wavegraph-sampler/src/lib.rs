@@ -5,6 +5,8 @@
 mod pitched;
 #[cfg(feature = "resample")]
 mod resampled;
+#[cfg(feature = "packed-pcm")]
+mod rice;
 #[cfg(feature = "stereo")]
 mod stereo;
 #[cfg(feature = "stereo")]
@@ -130,6 +132,8 @@ enum Storage<'a> {
         clip: fm1_assets::pcm::PackedPcm16<'a>,
         cursor: Option<fm1_assets::pcm::Samples<'a>>,
     },
+    #[cfg(feature = "packed-pcm")]
+    Rice(rice::Voice<'a>),
 }
 
 impl<'a> Sampler<'a> {
@@ -163,6 +167,19 @@ impl<'a> Sampler<'a> {
         Self(Storage::Packed { clip, cursor: None })
     }
 
+    /// Borrow a WGR1 mono one-shot with Rice-coded prediction errors.
+    /// This checks the header and stream bounds. A truncated or invalid
+    /// code during playback stops the voice. Each trigger resets the
+    /// predictor, including when the previous hit is still playing.
+    #[cfg(feature = "packed-pcm")]
+    #[must_use]
+    pub const fn from_rice(bytes: &'a [u8]) -> Option<Self> {
+        match rice::Voice::new(bytes) {
+            Some(voice) => Some(Self(Storage::Rice(voice))),
+            None => None,
+        }
+    }
+
     /// Play from the beginning on the next frame.
     pub fn trigger(&mut self) {
         match &mut self.0 {
@@ -171,6 +188,8 @@ impl<'a> Sampler<'a> {
             Storage::Resampled(pcm) => pcm.trigger(),
             #[cfg(feature = "packed-pcm")]
             Storage::Packed { clip, cursor } => *cursor = Some(clip.samples()),
+            #[cfg(feature = "packed-pcm")]
+            Storage::Rice(voice) => voice.trigger(),
         }
     }
 
@@ -182,6 +201,8 @@ impl<'a> Sampler<'a> {
             Storage::Resampled(pcm) => pcm.stop(),
             #[cfg(feature = "packed-pcm")]
             Storage::Packed { cursor, .. } => *cursor = None,
+            #[cfg(feature = "packed-pcm")]
+            Storage::Rice(voice) => voice.stop(),
         }
     }
 
@@ -194,6 +215,8 @@ impl<'a> Sampler<'a> {
             Storage::Resampled(pcm) => pcm.is_active(),
             #[cfg(feature = "packed-pcm")]
             Storage::Packed { cursor, .. } => matches!(cursor, Some(c) if c.remaining() != 0),
+            #[cfg(feature = "packed-pcm")]
+            Storage::Rice(voice) => voice.is_active(),
         }
     }
 
@@ -205,6 +228,8 @@ impl<'a> Sampler<'a> {
             Storage::Resampled(pcm) => pcm.next_frame(),
             #[cfg(feature = "packed-pcm")]
             Storage::Packed { cursor, .. } => cursor.as_mut().and_then(Iterator::next).unwrap_or(0),
+            #[cfg(feature = "packed-pcm")]
+            Storage::Rice(voice) => voice.next_frame(),
         }
     }
 
@@ -229,6 +254,12 @@ impl<'a> Sampler<'a> {
                 }
                 for dst in output {
                     mix(dst, 0);
+                }
+            }
+            #[cfg(feature = "packed-pcm")]
+            Storage::Rice(voice) => {
+                for dst in output {
+                    mix(dst, voice.next_frame());
                 }
             }
         }

@@ -24,6 +24,14 @@ The optional `packed-pcm` feature requires Rust 1.95 and adds
 `Sampler::from_packed` for lossless `fm1_assets::pcm::PackedPcm16` clips.
 Each voice streams from the borrowed clip with its own decoder cursor.
 
+The same feature adds `Sampler::from_rice` for the FM-1's WGR1 cymbals.
+Each trigger clears three samples of history. A fixed predictor estimates
+the next sample from that history, then a Rice-coded residual restores
+the exact PCM16 value. The parameter changes every 128 frames while the
+predictor runs continuously. The FM-1 build selects the smallest encoding
+that keeps every code within 24 bits so playback can read each one in a
+single four-byte window.
+
 ```rust
 use wavegraph_core::{Event, Process, ProcessContext};
 use wavegraph_sampler::{Message, Sampler};

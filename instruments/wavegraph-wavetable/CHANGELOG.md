@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Add the optional `compact` factory bank encoder and random-access WTD1
+  playback. Preserve the original packed 12-bit bank API and samples.
 - Add House Organ and Analog Organ to the factory programs. Keep the two
   original WaveEdit banks in their existing order for low-level callers.
 - Start both organs two octaves below the key. Preserve soft strikes and
