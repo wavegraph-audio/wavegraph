@@ -15,7 +15,7 @@ use ttf_parser::{Face, OutlineBuilder};
 use wavegraph::{Editor, Playback, telemetry::SignalTap};
 use wavegraph_ui::vello_gpu::{
     ClearSettings, Image, ImageSource, RenderOptions, RenderTarget, RenderTargetConfig, Renderer,
-    Resources, Scene, TargetInit, TextureBindings, TextureId, TextureRegion,
+    ResetOptions, Resources, Scene, TargetInit, TextureBindings, TextureId, TextureRegion,
     kurbo::{Affine, BezPath, Circle, Line, Rect, RoundedRectRadii, Shape, Stroke},
     peniko::Gradient,
 };
@@ -421,7 +421,11 @@ impl RackRenderer {
             return false;
         }
         if self.scene.width() != width || self.scene.height() != height {
-            self.scene.reset_and_resize(width, height);
+            // Reuse the scene's allocations across successive sizes during a drag.
+            self.scene.reset_with(ResetOptions {
+                size: Some((width, height)),
+                shrink: false,
+            });
         }
         let viewport = Viewport::new(width, height, density, folded_effects);
         let changed = drawable_changed || self.viewport.view != viewport.view;
