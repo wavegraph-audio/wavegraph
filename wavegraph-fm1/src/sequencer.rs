@@ -5,7 +5,7 @@ use crate::{
     instrument::{GuitarMode, Message, Note, Part, Track},
     panel::{Assignment, CHANNELS, Channel, Navigation, turn_index},
 };
-use pattern::{Automation, BAR, ChannelSlots, Clip, Slot};
+use pattern::{Automation, BAR, ChannelSlots, Clip, KnobHolds, Slot};
 use wavegraph_909::{Tr909, Voice};
 use wavegraph_dsp::{Event, Port, Process, ProcessContext, bytecode::Error, midi::MidiMessage};
 use wavegraph_sample::I24;
@@ -270,8 +270,9 @@ impl Sequencer {
         })
     }
 
-    pub(super) fn toggle_track(&mut self) {
-        let enabled = &mut self.enabled[self.channel.index()];
+    /// The scope can focus another channel while the pattern editor is closed.
+    pub(super) fn toggle_track(&mut self, channel: Channel) {
+        let enabled = &mut self.enabled[channel.index()];
         *enabled = !*enabled;
     }
 
@@ -397,6 +398,7 @@ struct Lane {
 struct LaneVoice {
     held: Notes<(), 4>,
     automation: Automation,
+    knobs: KnobHolds,
     slide: bool,
     suppressed: Suppressed,
 }
@@ -412,6 +414,7 @@ impl Lane {
         voice: LaneVoice {
             held: Notes::EMPTY,
             automation: Automation::EMPTY,
+            knobs: KnobHolds::EMPTY,
             slide: false,
             suppressed: Suppressed::EMPTY,
         },
@@ -526,7 +529,9 @@ impl LaneVoice {
     fn chase(&self, edited: Step, route: &mut Route<'_>) -> Result<(), Error> {
         for (cc, value) in self.automation.values() {
             route.wire(MidiMessage::Control(cc, value));
-            if let Some(message) = bass::midi_parameter(cc, value) {
+            if !self.knobs.holds(cc)
+                && let Some(message) = bass::midi_parameter(cc, value)
+            {
                 route.graph(Message::Bass(message))?;
             }
         }
@@ -620,7 +625,7 @@ impl LaneVoice {
                 .find(n)
                 .and_then(|slot| self.held.release(slot))
                 .map(|pitch| part.note_off(pitch)),
-            MidiMessage::Control(cc, v) if part == Part::Bass => {
+            MidiMessage::Control(cc, v) if part == Part::Bass && !self.knobs.holds(cc) => {
                 bass::midi_parameter(cc, v).map(Message::Bass)
             }
             MidiMessage::Control(..) => None,
@@ -783,6 +788,7 @@ impl Route<'_> {
 pub(super) struct PatternPlayer {
     edits: &'static Edits,
     clock: StepClock,
+    frame_clock: u32,
     transport: Transport,
     assignments: [Assignment; CHANNELS],
     guitar_modes: [GuitarMode; CHANNELS],
@@ -805,6 +811,7 @@ impl PatternPlayer {
         Self {
             edits: &EDITS,
             clock: StepClock::new(rate.0, rate.1),
+            frame_clock: 0,
             transport: Transport::INITIAL,
             assignments: Navigation::INITIAL.rack.assignments,
             guitar_modes: [GuitarMode::Slide; CHANNELS],
@@ -862,7 +869,17 @@ impl PatternPlayer {
     pub(super) fn automation(&self, channel: Channel) -> Option<Automation> {
         let i = channel.index();
         (self.transport.playing() && self.enabled[i] && self.assignments[i].part == Part::Bass)
-            .then_some(self.lanes[i].voice.automation)
+            .then(|| {
+                let voice = &self.lanes[i].voice;
+                voice.knobs.effective(voice.automation)
+            })
+    }
+
+    pub(super) fn hold_knob(&mut self, channel: Channel, knob: bass::Knob, frames: u32) {
+        self.lanes[channel.index()]
+            .voice
+            .knobs
+            .turn(knob, self.frame_clock.wrapping_add(frames));
     }
 
     pub(super) fn render(
@@ -938,7 +955,11 @@ impl PatternPlayer {
                 }
             }
             if restart || changed || !transport.playing() {
+                let knobs = lane.voice.knobs;
                 *lane = Lane::start(requested[i], tracks[i].uses_house_patterns());
+                if !changed && transport.playing() {
+                    lane.voice.knobs = knobs;
+                }
                 lane.waiting = changed && !restart && transport.playing();
             } else if enabled[i] && !self.enabled[i] {
                 lane.chase(&mut route)?;
@@ -958,6 +979,22 @@ impl PatternPlayer {
         }
         let mut frame = 0;
         while frame < frames {
+            // Hand back any expired dials before this frame's clip events.
+            // A CC at the same frame therefore has the last word.
+            let mut limit = frames.saturating_sub(frame);
+            for (i, lane) in self.lanes.iter_mut().enumerate() {
+                let voice = &mut lane.voice;
+                voice.knobs.advance(self.frame_clock, &mut limit, |knob| {
+                    let parameter = knob.parameter();
+                    if enabled[i]
+                        && let Some(value) = voice.automation.get(parameter.cc())
+                        && let Some(message) = bass::midi_parameter(parameter.cc(), value)
+                    {
+                        emit(Channel::ALL[i], event(frame, Message::Bass(message)))?;
+                    }
+                    Ok(())
+                })?;
+            }
             if let Some(tick) = self.clock.take_tick() {
                 if tick.is_multiple_of(8) {
                     step(frame, u8::try_from(tick / 8).map_err(|_| Error::Capacity)?)?;
@@ -1032,7 +1069,11 @@ impl PatternPlayer {
                         } else {
                             Automation::EMPTY
                         };
+                        // A pattern change replaces the CCs, but the same
+                        // instrument still belongs to the performer's hands.
+                        let knobs = lane.voice.knobs;
                         *lane = Lane::start(slot, house_m7);
+                        lane.voice.knobs = knobs;
                         lane.voice.automation = controls;
                         clip =
                             lane.position
@@ -1059,7 +1100,11 @@ impl PatternPlayer {
                     lane.advance(&source, enabled[i], &mut route)?;
                 }
             }
-            frame = frame.saturating_add(self.clock.advance(frames.saturating_sub(frame)));
+            let delta = self.clock.advance(limit);
+            frame = frame.saturating_add(delta);
+            self.frame_clock = self
+                .frame_clock
+                .wrapping_add(u32::try_from(delta).map_err(|_| Error::Capacity)?);
         }
         self.enabled = enabled;
         if self.song_player.progress.active.is_some() {
@@ -1726,7 +1771,7 @@ mod tests {
         assert_eq!(seq.enabled, [true; 4]);
         seq.channel.turn(-1);
         assert_eq!(seq.channel, Channel::Four);
-        seq.toggle_track();
+        seq.toggle_track(seq.channel);
         assert!(!seq.enabled[3]);
         seq.turn_bar(Part::Bass, false, -1);
         assert_eq!(seq.bar, 3);
@@ -1870,6 +1915,40 @@ mod tests {
             result
         }
         assert_eq!(collect(&[128]), collect(&[65, 1, 209, 93]));
+    }
+
+    #[test]
+    fn a_parked_lane_respects_a_knob_hold_across_clock_wrap() {
+        let mut player = PatternPlayer::new((48_000, 1));
+        let on = [false, false, true, false];
+        let channel = Channel::Three;
+        render(&mut player, 1, playing(), on);
+        let cutoff = wavegraph_303::Parameter::Cutoff;
+        let value = player
+            .automation(channel)
+            .expect("bass")
+            .get(cutoff.cc())
+            .expect("cutoff");
+
+        // Park for a skipped block, then chase the other CCs. No new
+        // automation tick is due before this short hold ends.
+        player.frame_clock = u32::MAX - 100;
+        player.hold_knob(channel, bass::Knob::Cutoff, 256);
+        render(&mut player, 128, playing(), [false; 4]);
+        let chase = render(&mut player, 128, playing(), on);
+        assert!(
+            !chase
+                .iter()
+                .any(|(_, event)| matches!(event.message, Message::Bass(BassMessage::CutoffHz(_))))
+        );
+        assert_eq!(
+            player.automation(channel).expect("bass").get(cutoff.cc()),
+            None
+        );
+        assert_eq!(
+            render(&mut player, 1, playing(), on),
+            [(channel, event(0, Message::Bass(cutoff.message(value))))]
+        );
     }
 
     #[test]

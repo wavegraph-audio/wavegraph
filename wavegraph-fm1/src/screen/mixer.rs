@@ -65,6 +65,7 @@ const CENTERS: [i32; 2] = [178, 210];
 struct ChannelStrip {
     part: crate::instrument::Part,
     controls: Strip,
+    pattern_enabled: bool,
     soloed: bool,
     focused: bool,
     selected: bool,
@@ -108,7 +109,10 @@ impl MixerMode {
                 "K1 LEVEL  K2 REVERB  K3 DELAY",
                 "PRESETS CH   HOLD EDIT ASSIGN   HOME <",
             ],
-            Self::Assign(_) => ["PRESETS INSTRUMENT   PAUSE TO AUDITION", "EDIT DONE"],
+            Self::Assign(_) => [
+                "PRESETS INSTRUMENT   PAUSE TO AUDITION",
+                "RELEASE EDIT TO KEEP",
+            ],
             Self::Quick => [
                 "K1-4 LEVELS   WHITE 1-4 MUTE",
                 "HOLD SEL SOLO   RELEASE GLO TO RETURN",
@@ -122,6 +126,7 @@ pub(super) struct Surface {
     strips: Option<[ChannelStrip; CHANNELS]>,
     peaks: [u8; CHANNELS],
     mode: Option<MixerMode>,
+    swap_phase: usize,
 }
 
 impl Surface {
@@ -176,6 +181,7 @@ impl Surface {
         let strips = core::array::from_fn(|i| ChannelStrip {
             part: labels.assignments[i],
             controls: labels.mixer.0[i],
+            pattern_enabled: labels.seq.enabled[i],
             soloed: labels.solo == Some(Channel::ALL[i]),
             focused: labels.channel.index() == i,
             selected: editing && labels.channel.index() == i,
@@ -222,6 +228,33 @@ impl Surface {
                 band.compose(selector);
                 lcd.write_rect(0, y, SIZE, band.height, band.pixels).await?;
             }
+        }
+        // The three-pixel gutters enclose the edited strip without covering
+        // its fader, meters, or status. A full strip repaint can touch a
+        // gutter, while a meter update alone leaves the outline intact.
+        let phase = match mode {
+            MixerMode::Assign(ch) => {
+                let phase = super::outline::phase(fm1_rticx::bsp::time::ticks());
+                let changed =
+                    mode_changed || self.strips != Some(strips) || self.swap_phase != phase;
+                self.swap_phase = phase;
+                changed.then_some((ch, Some(phase)))
+            }
+            _ => match self.mode {
+                Some(MixerMode::Assign(ch)) => Some((ch, None)),
+                _ => None,
+            },
+        };
+        if let Some((ch, phase)) = phase {
+            let top = usize::from(TOP) + usize::from(STRIP_HEIGHT) * ch.index();
+            let edge = super::outline::EDGE;
+            let bounds = Window::new(
+                1,
+                top - edge,
+                WIDTH - edge,
+                usize::from(STRIP_HEIGHT) + edge,
+            );
+            super::badge::outline(lcd, pixels, bounds, selector, phase).await?;
         }
         lcd.flush().await?;
         self.strips = Some(strips);
@@ -340,13 +373,13 @@ impl<'a> Band<'a> {
             colors.label
         };
         self.title(["1", "2", "3", "4"][index], Point::new(11, y + 3), number);
-        let (state, fill, ink) = if strip.controls.enabled {
-            ("ON", colors.accent, rgb565(rack::INK))
-        } else {
-            ("OFF", BACKGROUND, colors.ink)
+        let (state, fill, ink) = match (strip.controls.enabled, strip.pattern_enabled) {
+            (false, _) => ("OFF", BACKGROUND, colors.ink),
+            (true, false) => ("LIVE", rgb565(rack::LIVE), rgb565(rack::INK)),
+            (true, true) => ("ON", colors.accent, rgb565(rack::INK)),
         };
-        self.rect(Point::new(93, y + 2), Size::new(26, 14), rgb565(rack::EDGE));
-        self.rect(Point::new(94, y + 3), Size::new(24, 12), fill);
+        self.rect(Point::new(92, y + 2), Size::new(28, 14), rgb565(rack::EDGE));
+        self.rect(Point::new(93, y + 3), Size::new(26, 12), fill);
         self.label(state, Point::new(106, y + 4), Alignment::Center, ink);
         let (lens, letter) = if strip.soloed {
             (rgb565(rack::HOT), rgb565(rack::INK))

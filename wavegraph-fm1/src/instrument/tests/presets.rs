@@ -268,7 +268,10 @@ fn recall_keeps_held_notes_slide_transpose_and_other_performance_controls() -> R
 }
 
 #[test]
-fn every_preset_uses_post_vca_od_and_sel_keeps_the_scope_action() -> Result<(), Error> {
+fn every_preset_uses_post_vca_od_and_home_sel_changes_only_the_scope_source() -> Result<(), Error> {
+    let mut nav = Navigation::INITIAL;
+    let mut seq = Sequencer::INITIAL;
+    let mut sel = crate::panel::SelButton::default();
     for preset in PRESETS {
         let mut track = Track::new(Assignment::new(Part::Bass));
         let before = track;
@@ -287,15 +290,17 @@ fn every_preset_uses_post_vca_od_and_sel_keeps_the_scope_action() -> Result<(), 
         assert_eq!(track.bass.readout(Knob::Overdrive).2, b"PCT  ");
         let saved = track.bass;
         let scope = track.voice_tap;
-        track.edit_panel(View::Scope, 0, [0; 4], true);
+        let source = sel.scope(&mut nav, &mut seq, true, true, true, 0);
+        track.edit_instrument(&nav, 0, 0, [0; 4], source);
         assert_eq!(track.bass, saved);
         assert_eq!(track.voice_tap, !scope);
+        assert_eq!(seq.enabled, [true; CHANNELS]);
     }
     Ok(())
 }
 
 #[test]
-fn clip_resonance_keeps_sounding_until_release_restores_the_second_encoder() -> Result<(), Error> {
+fn a_remote_edit_keeps_clip_resonance_until_mute_restores_the_base() -> Result<(), Error> {
     with_instrument(44_100, |rack| {
         let mut tracks = Track::rack(Navigation::INITIAL.rack.assignments);
         let mut buses = [[I24::default(); 128]; BUS_COUNT];
@@ -307,7 +312,7 @@ fn clip_resonance_keeps_sounding_until_release_restores_the_second_encoder() -> 
             .expect("playing bass clip");
         let clip_value = owned.get(cc).expect("clip resonance");
         let other = tracks[1].bass;
-        tracks[0].turn_knobs([0, 1, 0, 0]);
+        tracks[0].set_native(u16::from(cc), 0.87);
         let base = tracks[0].bass.program(tracks[0].voice).resonance;
         assert_ne!(
             wavegraph_303::Parameter::Resonance.message(clip_value),
@@ -321,6 +326,84 @@ fn clip_resonance_keeps_sounding_until_release_restores_the_second_encoder() -> 
         rack.render(tracks, &mut buses)?;
         assert!(rack.events[0].contains(&at(BassMessage::Resonance(base))));
         assert_eq!(tracks[1].bass, other);
+        Ok(())
+    })
+}
+
+#[test]
+fn two_handed_303_turns_release_independently_to_the_current_clip() -> Result<(), Error> {
+    use wavegraph_303::Parameter::{Cutoff, Overdrive, Resonance};
+    use wavegraph_core::parameter::ParameterOwner::{Clip, Manual};
+
+    with_instrument(44_100, |rack| {
+        let mut nav = Navigation::INITIAL;
+        let mut tracks = Track::rack(nav.rack.assignments);
+        let mut buses = [[I24::default(); 128]; BUS_COUNT];
+        rack.transport.toggle();
+        rack.render(tracks, &mut buses)?;
+        let initial = rack.player.automation(Channel::One).expect("bass clip");
+        let mut latest = initial;
+        nav.turn(1, 0);
+
+        // Take both controls, turn cutoff again at its upper stop, then
+        // nudge ALGORITHM alone. No incoming CC may reset either timer.
+        for block in 0..=544 {
+            let (algorithm, knobs) = match block {
+                0 => (1, [20, 0, 0, 0]),
+                100 => (0, [1, 0, 0, 0]),
+                200 => (1, [0; 4]),
+                _ => (0, [0; 4]),
+            };
+            nav.turn_algorithm(algorithm);
+            tracks[0].edit_instrument(&nav, 0, algorithm, knobs, false);
+            rack.render_with_midi(&tracks, true, &mut buses, |channel, event| {
+                if channel == Channel::One
+                    && let MidiMessage::Control(cc, value) = event.message
+                {
+                    latest.set(cc, value);
+                }
+            })?;
+
+            let controls = rack.player.automation(Channel::One).expect("bass clip");
+            assert_eq!(nav.bass_knob(), Some(Knob::Overdrive));
+            assert_eq!(controls.owner(Resonance), Clip);
+            assert_eq!(
+                rack.player
+                    .automation(Channel::Two)
+                    .expect("other 303")
+                    .owner(Cutoff),
+                Clip
+            );
+            // One second is 344 complete blocks plus 68 frames. Expiry
+            // must chase the last suppressed CC at its exact sample.
+            for (parameter, expiry) in [(Cutoff, 444), (Overdrive, 544)] {
+                let cc = parameter.cc();
+                let mut edits = rack.events[0].iter().filter(|event| {
+                    matches!(event.message, Message::Bass(m) if wavegraph_303::Parameter::from_message(m) == Some(parameter))
+                });
+                if block < expiry {
+                    assert_eq!(controls.owner(parameter), Manual);
+                    assert_eq!(controls.get(cc), None);
+                    if block == 0 || (parameter == Overdrive && block == 200) {
+                        let setting = tracks[0].bass.restore(cc, tracks[0].voice).expect("dial");
+                        assert_eq!(edits.next(), Some(&at(setting)));
+                    }
+                    assert_eq!(edits.next(), None);
+                } else if block == expiry {
+                    let value = latest.get(cc).expect("latched CC");
+                    assert_eq!(controls.owner(parameter), Clip);
+                    assert_eq!(controls.get(cc), Some(value));
+                    let mut resume = at(parameter.message(value));
+                    resume.frame = 68;
+                    assert_eq!(edits.next(), Some(&resume));
+                }
+            }
+        }
+        assert_ne!(latest.get(Cutoff.cc()), initial.get(Cutoff.cc()));
+        nav.press(PageButton::Home);
+        nav.turn_algorithm(1);
+        consume_presets(&mut tracks, nav);
+        assert_eq!(tracks[0].bass, PRESETS[1].controls);
         Ok(())
     })
 }

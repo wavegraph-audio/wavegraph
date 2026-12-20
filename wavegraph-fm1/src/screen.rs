@@ -62,6 +62,7 @@ use grid::TextGrid;
 mod master_fx;
 mod microwave;
 mod mixer;
+mod outline;
 mod sampler;
 mod selector;
 mod sequencer;
@@ -163,6 +164,7 @@ pub(super) struct Screen {
     sweep: Option<Sweep>,
     scope_palette: Option<Palette>,
     badge: Option<badge::Swap>,
+    swap_phase: usize,
     channel_hud: Option<ChannelHud>,
     channel_badge: Option<Channel>,
     battery_low: bool,
@@ -202,6 +204,7 @@ impl Screen {
             sequence: sequencer::Grid::new(),
             page: None,
             badge: None,
+            swap_phase: 0,
             channel_hud: None,
             channel_badge: None,
             battery_low: false,
@@ -235,8 +238,8 @@ impl Screen {
     }
 
     pub(super) async fn paint_battery(lcd: &mut Display, clock: &mut Clock) -> Result<(), Error> {
-        // The 11-by-6 outline fits below the dot and inside the two-pixel swap frame.
-        let x = SIZE - viewport::EDGE as u16 - 11;
+        // The 11-by-6 outline fits below the dot and inside the swap frame.
+        let x = SIZE - outline::EDGE as u16 - 11;
         let y = DOT_Y + 7 + 1;
         let mut lcd = lcd.as_async(clock)?;
         for (dx, dy, w, h) in [
@@ -899,12 +902,26 @@ impl Screen {
             .await?;
         if let Some(state) = badge {
             self.dot_background = style::RACK.face;
-            if changed || picker_was_visible != self.selector.visible() {
-                badge::swap(lcd, clock, self.strip, state, self.selector, !was_swap).await?;
-                self.dot = None;
-            } else {
-                // Instrument redraws leave the overload lamp in the reserved header intact.
-                self.dot = previous_dot;
+            let header_changed = changed || picker_was_visible != self.selector.visible();
+            // The three-pixel outline leaves the overload and battery lamps untouched.
+            self.dot = previous_dot;
+            let phase = outline::phase(ticks());
+            if header_changed || phase != self.swap_phase {
+                let mut display = PanelDisplay::new(lcd, clock, Viewport::Full)?;
+                if header_changed {
+                    badge::swap(&mut display, self.strip, state, self.selector).await?;
+                    self.dot = None;
+                }
+                badge::outline(
+                    &mut display,
+                    self.strip,
+                    crate::scope::Window::new(0, 0, WIDTH, WIDTH),
+                    self.selector,
+                    Some(phase),
+                )
+                .await?;
+                display.flush().await?;
+                self.swap_phase = phase;
             }
         }
         if severity != self.dot {

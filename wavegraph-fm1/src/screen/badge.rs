@@ -1,14 +1,14 @@
 //! PRESETS feedback drawn over the finished channel page.
 use super::{
-    BAND, Selector,
+    BAND, PanelDisplay, Selector,
     lettering::{BADGE, GRID},
     mixer::Band,
+    outline::{self, EDGE},
     style::RACK,
-    viewport::EDGE,
 };
 use crate::{instrument::Part, panel::Channel, scope::Window};
 use fm1_graphics::embedded_graphics::{
-    pixelcolor::IntoStorage,
+    pixelcolor::raw::ToBytes,
     prelude::{Point, Size},
     text::Alignment,
 };
@@ -49,68 +49,82 @@ pub(super) async fn paint(
     lcd.flush().await
 }
 
-/// Keep the instrument name clear of the channel number even on narrow faceplates.
+/// The panel owns the untouched rack-colored margin under each gap. Rebuild
+/// only the four thin edges in the existing DMA strip, then restore any picker
+/// rows crossing the mixer gutters. Clearing a mixer frame takes the same path.
+pub(super) async fn outline(
+    lcd: &mut PanelDisplay<'_>,
+    strip: &mut [[u8; 2]],
+    bounds: Window,
+    selector: &Selector,
+    phase: Option<usize>,
+) -> Result<(), Error> {
+    let background = if bounds.height == super::WIDTH {
+        RACK.face
+    } else {
+        selector.shade(RACK.face)
+    };
+    for side in outline::sides(bounds) {
+        let area = side.area;
+        let pixels = &mut strip[..area.width * area.height];
+        pixels.fill(background.to_be_bytes());
+        if let Some(phase) = phase {
+            side.overlay(pixels, phase, RACK.accent.to_be_bytes());
+        }
+        selector.overlay(area, pixels);
+        lcd.write_rect(
+            area.x as u16,
+            area.y as u16,
+            area.width as u16,
+            area.height as u16,
+            pixels,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Keep the instrument name above the chooser, clear of the channel number.
 pub(super) async fn swap(
-    lcd: &mut Display,
-    clock: &mut Clock,
+    lcd: &mut PanelDisplay<'_>,
     strip: &mut [[u8; 2]],
     state: Swap,
     selector: &Selector,
-    entering: bool,
 ) -> Result<(), Error> {
-    let mut lcd = lcd.as_async(clock)?;
-    let edge = EDGE as u16;
-    let header = BADGE.height() as u16;
-    if entering {
-        for (x, y, w, h) in [
-            (0, header, edge, SIZE - header),
-            (SIZE - edge, header, edge, SIZE - header),
-            (edge, SIZE - edge, SIZE - 2 * edge, edge),
-        ] {
-            lcd.fill_rect(x, y, w, h, RACK.accent.into_storage())
-                .await?;
-        }
-    }
     for y in (0..BADGE.height() as u16).step_by(BAND) {
         let mut band = Band::new(strip, 0, y, SIZE, BAND as u16, RACK.face);
-        band.label(
-            "PRESETS / INSTRUMENT",
-            Point::new(34, 3),
-            Alignment::Left,
-            RACK.muted,
-        );
+        if !selector.visible() {
+            band.label(
+                "PRESETS / INSTRUMENT",
+                Point::new(34, 4),
+                Alignment::Left,
+                RACK.muted,
+            );
+        }
         for (i, c) in state.selected.name().bytes().enumerate() {
             band.mask(
-                Point::new(34 + (i * GRID.width()) as i32, 14),
+                Point::new(
+                    34 + (i * GRID.width()) as i32,
+                    if selector.visible() { 4 } else { 14 },
+                ),
                 GRID.glyph(c),
                 0,
                 [RACK.ink; 2],
             );
         }
         band.label(
-            "EDIT EXIT",
-            Point::new(227, 17),
+            "RELEASE EDIT",
+            Point::new(224, if selector.visible() { 7 } else { 17 }),
             Alignment::Right,
             RACK.muted,
         );
-        // Send finished pixels, including the two picker scanlines overlapping the header.
+        // The picker overlaps the lower part of this header.
         selector.overlay(
             Window::new(0, usize::from(y), usize::from(SIZE), BAND),
             band.pixels,
         );
-        band.rect(
-            Point::zero(),
-            Size::new(u32::from(SIZE), EDGE as u32),
-            RACK.accent,
-        );
-        band.rect(
-            Point::new(i32::from(SIZE - edge), 0),
-            Size::new(EDGE as u32, BADGE.height() as u32),
-            RACK.accent,
-        );
-        draw(&mut band, state.channel, Point::zero());
-        lcd.write_rect_buffered(0, y, SIZE, BAND as u16, band.pixels.as_flattened())
-            .await?;
+        draw(&mut band, state.channel, Point::new(EDGE as i32, 0));
+        lcd.write_rect(0, y, SIZE, BAND as u16, band.pixels).await?;
     }
-    lcd.flush().await
+    Ok(())
 }

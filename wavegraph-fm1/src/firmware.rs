@@ -75,15 +75,20 @@ impl Settings {
         true
     }
 
-    const INITIAL: Self = Self {
-        tracks: Track::rack(Navigation::INITIAL.rack.assignments),
-        nav: Navigation::INITIAL,
-        quick_mix: false,
-        mixer: Mixer::INITIAL,
-        seq: Sequencer::INITIAL,
-        fx: Fx::INITIAL,
-        master: MasterLevel::MIN,
-    };
+    // Reuse the instrument assignment path at boot. A constant four-track
+    // snapshot stores a second copy of the starting sounds in app.bin.
+    #[inline(never)]
+    fn initial() -> Self {
+        Self {
+            tracks: Track::rack(Navigation::INITIAL.rack.assignments),
+            nav: Navigation::INITIAL,
+            quick_mix: false,
+            mixer: Mixer::INITIAL,
+            seq: Sequencer::INITIAL,
+            fx: Fx::INITIAL,
+            master: MasterLevel::MIN,
+        }
+    }
 
     fn labels(&self, half_gain: bool) -> Labels {
         let channel = self.nav.focus;
@@ -194,9 +199,8 @@ impl Settings {
                 .page
                 .level_offset()
                 .is_some(),
-            View::Scope | View::SampleEdit | View::Envelope => {
-                self.tracks[self.nav.focus.index()].voice_tap
-            }
+            View::Scope => self.seq.enabled[self.nav.focus.index()],
+            View::SampleEdit | View::Envelope => self.tracks[self.nav.focus.index()].voice_tap,
             View::Sequencer => match self.seq.page {
                 Some(SeqPage::Generate) => self.seq.preview_bars != 0,
                 Some(SeqPage::Step | SeqPage::Jam | SeqPage::Take) => false,
@@ -653,6 +657,12 @@ mod app {
         #[unsafe(link_section = ".wavegraph.job")]
         static SLOT: StaticCell<RenderBlock> = StaticCell::new();
         let slot = SLOT.init_with(|| RenderBlock::new(BUSES.take()));
+        // Start the panel with the same rack before handing the slot to CPU1.
+        // Only the panel needs the mounted song until its first publication.
+        static INPUT_SETTINGS: StaticCell<Settings> = StaticCell::new();
+        let initial = INPUT_SETTINGS.init_with(|| slot.settings);
+        initial.seq = seq;
+
         static GATE: ConstStaticCell<mailbox::Mailbox<()>> =
             ConstStaticCell::new(mailbox::Mailbox::new());
         let (release, gate) = GATE.take().split();
@@ -675,15 +685,6 @@ mod app {
         static KEYS: ConstStaticCell<Keys<PIANO_KEYS>> = ConstStaticCell::new(Keys::new());
         static PIANO: ConstStaticCell<Piano<PIANO_KEYS>> = ConstStaticCell::new(Piano::new());
         static HELD: ConstStaticCell<Vec<Press, PIANO_KEYS>> = ConstStaticCell::new(Vec::new());
-        // Keep the input snapshot and scope capture out of the TaskInits
-        // aggregate retained by main on CPU0's 16 KiB user stack.
-        static INPUT_SETTINGS: StaticCell<Settings> = StaticCell::new();
-        // Derive the first display and shared state from the input task's
-        // snapshot instead of building another rack on the boot stack.
-        let initial = INPUT_SETTINGS.init_with(|| Settings {
-            seq,
-            ..Settings::INITIAL
-        });
         static CAPTURE: StaticCell<Capture> = StaticCell::new();
         let (tap, blocks) = make_channel!(ScopeBlock, 2);
         let (edit_wake, edit_requests) = make_channel!((), 1);
@@ -917,8 +918,6 @@ mod app {
             };
             let page = glo.or(page).or_else(|| home.then_some(PageButton::Home));
             let quick_mix = finishing_mix || self.quick_mix.is_held();
-            let wait_for_hold =
-                page.is_none() && (self.nav.can_swap() || self.seq.page == Some(SeqPage::Pattern));
             // SEL and EDIT are five columns apart. If EDIT arrives first,
             // allow one full sweep for SEL before returning to the bank,
             // where the same drum key would start a new pattern.
@@ -930,23 +929,27 @@ mod app {
             let settle = in_step && pressed && !scan.is_down(Button::Sel);
             let pending = self.step_exit == Some(self.nav.focus) && in_step;
             self.step_exit = settle.then_some(self.nav.focus);
-            let edit = self.edit_button.update(
-                wait_for_hold,
-                pending || (pressed && !settle),
-                scan.is_down(Button::Edit),
-                tick,
-            );
             let previous_view = self.nav.view;
             let previous_channel = self.nav.focus;
             let previous_insert_slot = self.nav.insert_slot();
             let mut presets = scan.encoder_delta(Encoder::Presets);
-            if presets != 0
-                && self.nav.instrument_swap.is_some()
-                && (page.is_some() || edit.is_some())
+            let down = scan.is_down(Button::Edit);
+            let edit = if page.is_none()
+                && (self.nav.instrument_swap.is_some() || (pressed && self.nav.can_swap()))
             {
-                // A final detent in the same scan as EDIT still belongs to the fixed channel.
-                self.nav.turn(0, presets);
-                presets = 0;
+                self.edit_button
+                    .assignment(&mut self.nav, pressed, down, tick, &mut presets)
+            } else {
+                self.edit_button.update(
+                    page.is_none() && self.seq.page == Some(SeqPage::Pattern),
+                    pending || (pressed && !settle),
+                    down,
+                    tick,
+                )
+            };
+            if page.is_some() && self.nav.instrument_swap.is_some() && presets != 0 {
+                // A page shortcut also takes the final turn on the fixed channel.
+                self.nav.turn(0, core::mem::take(&mut presets));
             }
             let other_page_button = page.is_some();
             if home && self.nav.at_instrument_home() {
@@ -1054,40 +1057,7 @@ mod app {
                         View::VoiceMode | View::SampleEdit | View::BeatFx(_)
                     ),
             );
-            self.leds.set(Button::Seq, self.seq.page.is_some());
-            self.leds.set(
-                Button::Home,
-                matches!(
-                    self.nav.view,
-                    View::Channel | View::MasterFx(Some(_)) | View::BeatFx(_)
-                ) || self.nav.insert_slot().is_some()
-                    || self.nav.bass_control().is_some()
-                    || matches!(
-                        self.seq.page,
-                        Some(
-                            SeqPage::Generate
-                                | SeqPage::Tempo
-                                | SeqPage::Record
-                                | SeqPage::Step
-                                | SeqPage::Jam
-                                | SeqPage::Take
-                        )
-                    ),
-            );
-            self.leds.set(
-                Button::Glo,
-                quick_mix || self.nav.view.is_mixer() || matches!(self.nav.view, View::MasterFx(_)),
-            );
-            self.leds.set(
-                Button::Fx,
-                matches!(
-                    self.nav.view,
-                    View::Fx | View::MasterFx(_) | View::BeatFx(_)
-                ),
-            );
-            self.leds.set(Button::Env, self.nav.view == View::Envelope);
-            self.leds.set(Button::Lfo, self.nav.view == View::Lfo);
-            self.leds.set(Button::Arp, self.nav.view == View::Arp);
+            self.nav.page_lamps(&mut self.leds, quick_mix);
             let now = cycles();
             // Time the recovery chord against the crystal even if scan interrupts run late.
             let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
@@ -1217,7 +1187,7 @@ mod app {
                     quick_mix,
                     faders: self.faders.0.map(|strip| (strip.enabled, strip.level)),
                     scan,
-                    seq: self.seq,
+                    seq: self.seq.snapshot(song),
                     nav: quick_mix::display(self.nav, quick_mix),
                     pads: self.piano.pads,
                     held: self.piano.held.clone(),
@@ -1516,7 +1486,7 @@ mod app {
                 scan.encoder_delta(Encoder::Knob2),
             );
             if scan.pressed(Button::Sel) && self.seq.page != Some(SeqPage::Step) {
-                self.seq.toggle_track();
+                self.seq.toggle_track(self.seq.channel);
             }
         }
 
@@ -1651,6 +1621,16 @@ mod app {
                 [false; CHANNELS]
             };
             let down = scan.is_down(Button::Sel);
+            if view == View::Scope {
+                return self.sel_button.scope(
+                    &mut self.nav,
+                    &mut self.seq,
+                    scan.chord_pressed(Button::Home, Button::Sel),
+                    scan.pressed(Button::Sel),
+                    down,
+                    tick,
+                );
+            }
             // A white mute key acts on its edge. Consume a simultaneous SEL on that strip.
             let mute_chord = mute_edges[focus.index()] && down;
             if mute_chord {
@@ -2921,7 +2901,14 @@ mod app {
                         && labels.view.shows_trace(labels.focus)
                         || labels.preset_since.is_some()
                         || severity.is_some();
-                    animated.then_some(20)
+                    if animated {
+                        Some(20)
+                    } else if matches!(labels.preset_role, super::PresetRole::Audition(_)) {
+                        // Keep the EDIT outline moving even with silent, stopped transport.
+                        Some(40)
+                    } else {
+                        None
+                    }
                 };
                 if low
                     && Screen::paint_battery(&mut lcd, &mut self.clock)

@@ -89,6 +89,15 @@ impl Sequencer {
     pub(crate) fn can_save(&self, progress: Progress) -> bool {
         self.jam.can_save(progress)
     }
+
+    /// During locked replay the audio player owns the pattern mutes. Publish
+    /// its mask to the lamps and mixer while preserving any pending panel edits.
+    pub(crate) fn snapshot(mut self, progress: Progress) -> Self {
+        if self.jam.locked && progress.playing_take {
+            self.enabled = progress.scene().enabled();
+        }
+        self
+    }
 }
 
 /// Adapts panel channel selections and transport to the shared player.
@@ -248,8 +257,13 @@ mod tests {
             player.downbeat(&seq.jam, || opening);
             assert_eq!(player.progress.scene(), scene);
             assert!(player.progress.playing_take);
+            assert_eq!(seq.snapshot(player.progress).enabled, scene.enabled());
         }
         assert_eq!(player.progress.take_bar, 0);
+        seq.toggle_track(Channel::One);
+        assert_eq!(seq.snapshot(player.progress).enabled, opening.enabled());
+        seq.lock_take(false);
+        assert_eq!(seq.snapshot(player.progress).enabled, seq.enabled);
     }
 
     #[test]
