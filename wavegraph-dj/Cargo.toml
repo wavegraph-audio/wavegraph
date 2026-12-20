@@ -28,7 +28,7 @@ gpui.workspace = true
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 midir = "0.11.2"
-pollster = { version = "0.4", optional = true }
+pollster = { version = "1.0", optional = true }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"], optional = true }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"

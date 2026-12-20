@@ -14,7 +14,7 @@ repository.workspace = true
 
 [dependencies]
 epaint_default_fonts = "0.33"
-pollster = "0.4"
+pollster = "1.0"
 softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 tokio = { version = "1.48", features = ["rt", "time"] }
 ttf-parser = "0.25"
