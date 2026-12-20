@@ -5,6 +5,44 @@ section apply to the firmware and workload named there. The
 [runtime-selected audio kernels](#runtime-selected-audio-kernels) cover the
 graph, keyed inserts, stereo return and Super Saw.
 
+## Guitar on channel 1 during playback
+
+At `c086e5816`, the 9PM lead evaluated pitch and four band gains for every
+sample. Its full-length strings now use the same control intervals as Poly
+in the compact firmware build. They still advance on every sample. Slides
+and programmed bends still evaluate the controls every frame.
+
+Both standard firmware images ran in the 240 MHz strict emulator
+(`3e94cf0`, timed LCD, `Machine::run(32)`). Start the factory rack, press
+PLAY, hold EDIT, turn PRESETS six clicks left to Guitar, and release EDIT.
+The replay used `1520:12,1580:12^,1840:6,1900:e6:-6,2070:6^,4430:9`
+and read the SAVE counters at 4,820 ms.
+
+| CPU1 cost | Peak render (microseconds) | Silent halves | Discarded jobs |
+| --- | ---: | ---: | ---: |
+| Standard, original | 2,516 | 0 | 0 |
+| Standard, interpolated | 2,130 | 0 | 0 |
+| +20%, original | 3,233 | 14 | 7 |
+| +20%, interpolated | 2,556 | 0 | 0 |
+
+The stress run charged 1.2 times the CPU1 instruction and stall cycles,
+carrying fractional cycles between charges. Only the original stressed
+replay lit the red dot. All four runs reported zero CPU0 overruns.
+
+A second stress test selected Guitar first, then started the pattern
+from the opening A4. The replay used
+`1840:6,1900:e6:-6,2070:6^,2300:12,2360:12^,10700:9`. At 11,100 ms,
+after all four bars, peak render time fell from 3,137 to 2,706 microseconds,
+silent halves from 75 to zero, and discarded jobs from 37 to zero.
+These are emulator measurements. The physical FM-1 can see different
+cache and DMA stalls.
+
+In a separate host comparison with compact picks, both racks started
+with Guitar on channel 1 and rendered 2,800 blocks of 128 frames at
+44,118 Hz. The RMS difference relative to the original was -59.3 dB
+on the Guitar source and -63.6 dB on each master channel. The second
+303, 808, and 909 sources matched sample for sample.
+
 ## Firmware space and render headroom after per-voice drum gains
 
 The baseline is `8b56d9e`. Both Firmware Hub images used prefix 338,

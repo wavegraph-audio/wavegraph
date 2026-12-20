@@ -449,7 +449,7 @@ faster to reverse direction mid-slide. The original pick keeps ringing
 and fading.
 
 For a wider slide, hold A4 and play E5. The interval follows the keys.
-Turn **ALGORITHM** to **Nylon** for a rounder pluck. It starts in **Poly**.
+Turn **ALGORITHM** to **NYLON** for a rounder pluck. It starts in **Poly**.
 Try C4, E4, G4, and B4 together, then lift just the E. Each key gets its
 own attack, velocity, and release. The four most recent keys across the
 panel and USB MIDI sound together. Release a newer key to bring back an
@@ -471,7 +471,7 @@ On the scope and ENV page, **DELAY** sets the wait before the pitch bend.
 
 | Page | ALGORITHM | Knobs 1 through 4 |
 | --- | --- | --- |
-| Scope | Recall 9PM, Nylon, or HOOKY | Depth, delay, rise, return |
+| Scope | Recall 9PM, NYLON, or HOOKY | Depth, delay, rise, return |
 | ENV | Bend depth, -12 to +12 semitones | Delay, rise, hold, return |
 
 All three programs start with depth at zero. To add a timed bend, raise

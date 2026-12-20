@@ -9,7 +9,7 @@ A four-voice, `no_std` plucked guitar for WaveGraph. **001 9PM** starts
 with a metallic pluck that swells as it rings. Hold a key for a steady
 note and use slides or the pitch wheel to bend it. The sound is an
 original synthesis inspired by late-1990s dance leads. It uses no recordings.
-**002 Nylon** gives chords a softer attack. **003 HOOKY** models a fretless
+**002 NYLON** gives chords a softer attack. **003 HOOKY** models a fretless
 bass with a round fundamental and a swell of upper harmonics after the pluck.
 
 ## Listen
@@ -59,11 +59,12 @@ assert!(block.iter().any(|x| x.abs() > 0.001));
 The build samples the same pick cycles into 28, 47, 56, and 56 slots per note,
 about a quarter of the usual delay storage. A lighter two-tap filter
 approximates the original decay at low harmonics. Shorter loops change
-the brightest partials slightly. The `compact` Cargo feature independently
-reduces the size of the read-only pick tables.
+the brightest partials slightly. The `compact` Cargo feature reduces the
+size of the read-only pick tables without changing the string lengths.
 
-Each short string advances at audio rate. On a steady note the voice
-interpolates pitch and band gains between control points. At 44.1 kHz
+Every string advances at audio rate. Short strings and, in `compact`
+builds, full-length strings interpolate pitch and band gains between
+control points on steady notes. At 44.1 kHz
 these are 16 frames apart during the attack and 64 frames apart after
 20 ms. New picks, wheel moves, slides, and releases take effect at the
 event frame, even inside a span. Slides and programmed bends compute
