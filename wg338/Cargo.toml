@@ -27,7 +27,7 @@ wavegraph-patterns = { workspace = true, features = ["acid-rack", "bank-sync"] }
 wavegraph-remote = { workspace = true, features = ["usb"] }
 wavegraph-sequencer.workspace = true
 wavegraph-ui = { workspace = true, features = ["vello-gpu"] }
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan"] }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan"] }
 winit = "0.30"
 
 [target.'cfg(target_os = "macos")'.dependencies]
