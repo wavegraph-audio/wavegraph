@@ -137,7 +137,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | HOME on the instrument overview | Tap to open JAM. F/G/A/B launch the four scenes. Hold HOME for the page guide. |
 | REC in JAM | Record a take of scene changes. Press REC again to finish, or stop with PLAY. |
 | SAVE in SEQ | Stop playback, then tap SAVE once to store kept pattern edits, scenes and the take. Reinstalling the firmware restores the factory bank. |
-| EDIT in SEQ | Tap for the step editor. On kits, black keys select a drum and white keys toggle its steps. Turn SELECT right for pad entry at the cursor, or left for rows. Hold EDIT in the bank for the pattern generator. |
+| EDIT in SEQ | Tap for the step editor. On kits, turn SELECT or tap a black key to choose a drum. White keys toggle its steps. Turn K4 right for PADS or left for STEP. Hold EDIT in the bank for the pattern generator. |
 | KNOB 3 in melodic STEP | Set ADV to move the cursor 0 to 15 steps after each note. Zero keeps the cursor still for chords. |
 | SELECT in 303 STEP | Choose the start with KNOB 1 and the length with KNOB 4. Turn SELECT right to copy. Play a key per paste, turn KNOB 3 to rotate, and turn SELECT left to finish. Hold SEL and turn SELECT left to restore the bar. |
 | SEL held in the step editor | Tap a key to erase one pitch from an edited chord, rest a melody, or clear a drum. Tap an erased kit step or pad again to restore that voice's original hits. Press EDIT to undo the cursor step's unsaved changes. |
@@ -1076,20 +1076,26 @@ step of a hold play for three quarters of a step. Holds can cross bars within
 the same pattern and end at a loop wrap or pattern change. Drum hits still
 record once per strike. The existing one-to-four-bar lengths apply.
 
-Press **EDIT** in SEQ on the TR-808 or TR-909 to open **ROWS**. The lowest six
-black keys select the drum in screen order. The selected black key lights and
-the row label is highlighted. The sixteen white keys show that drum's hits in
-the displayed bar. Tap a white key to toggle a hit at that step. Adding a hit
-while stopped also auditions it at the strike velocity. The other rows stay
-visible. To program offbeat closed hats on an empty hat row, choose the third
-black key on the 808 or the fourth on the 909, then tap whites **3, 7, 11, and 15**.
-ROWS waits about 9 ms for a black key struck together with a step, so the
-newly selected voice gets the hit. PADS and REC skip this wait.
+To write a drum beat, press **SEQ**, turn **PRESETS** to the TR-808 or TR-909,
+and tap **EDIT**. In the pattern bank the sixteen white keys choose patterns.
+In **STEP** they toggle hits on the displayed bar of the selected drum.
 
-Turn **SELECT** right for **PADS**. Turn **KNOB 1** to a step and play the
-first six white keys to stack drums there. Turn **SELECT** left for rows, or
-press **REC** from either layout to finger-drum a live overdub. **KNOB 2**
-selects the bar in both layouts, even during playback.
+Turn **SELECT** clockwise to move down the kit or counterclockwise to move up.
+The selection wraps at either end. You can also tap one of the lowest six
+black keys in screen order. The title, highlighted row, and lit black key
+show the same drum. Changing drums leaves the cursor and all hits in place.
+
+For offbeat hats on an empty hat row, turn **SELECT** to **CL HH** or tap
+black key 3 on the 808 or 4 on the 909. Tap whites **3, 7, 11, and 15**.
+Tap 7 again to remove just that hat. Adding a hit while stopped auditions
+it at the strike velocity. STEP waits about 9 ms for a black key struck
+together with a step so the newly selected drum gets the hit.
+
+Turn **KNOB 4** right for **PADS**. Turn **KNOB 1** to a step and play the
+first six white keys to stack drums there. Turn **KNOB 4** left to return
+to **STEP** with the same drum selected. **KNOB 2** selects the bar in both
+layouts, even during playback. Press **REC** from either layout to finger-drum
+a live overdub. PADS and REC respond immediately.
 
 On melodic instruments, **KNOB 1** moves the cursor and **KNOB 2** selects
 the bar. Tap a key to audition and write there. A melodic edit replaces the
@@ -1101,7 +1107,7 @@ pitch at the cursor. Release **SEL** and play its replacement. This changes
 only the displayed step. Removing the last pitch leaves a rest. On a factory
 step or a monophonic instrument, **SEL** plus any key writes a rest.
 On kits, hold **SEL** and tap a step or pad to clear that drum voice.
-With **SEL** held, tap an erased step in ROWS or an erased pad in PADS to
+With **SEL** held, tap an erased step in STEP or an erased pad in PADS to
 restore that voice's factory timing and velocities. This also works after
 saving the erase.
 Hold **SEL** and press **EDIT** to undo edits to that step since the last save.

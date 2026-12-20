@@ -191,7 +191,25 @@ impl Sequencer {
         self.cursor = self.cursor.wrapping_add_signed(delta) & 15;
     }
 
-    /// The keyboard addresses sixteenths only in the kit's row editor.
+    /// SELECT follows the same kit-specific order as the labels and black keys.
+    /// K4 changes the keyboard layout without losing the selected drum.
+    pub(super) fn turn_drum_editor(&mut self, part: Part, select: i8, knob4: i8) {
+        if knob4 != 0 {
+            self.drum_pads = knob4 > 0;
+        }
+        if select == 0 || self.drum_pads {
+            return;
+        }
+        let pads = part.pads();
+        if let Some((index, _)) = (0u8..)
+            .zip(pads)
+            .find(|(_, voice)| **voice == self.drum_voice)
+        {
+            self.drum_voice = pads[usize::from(turn_index(index, select, pads.len()))];
+        }
+    }
+
+    /// The keyboard addresses sixteenths only in the kit's step editor.
     pub(super) fn drum_row(&self, part: Part) -> Option<Voice> {
         (self.page == Some(SeqPage::Step) && part.is_kit() && !self.drum_pads)
             .then_some(self.drum_voice)
@@ -1565,6 +1583,35 @@ mod tests {
     }
 
     #[test]
+    fn select_follows_the_displayed_kit_and_resumes_from_a_black_key() {
+        for part in [Part::Tr808, Part::Tr909] {
+            let mut seq = Sequencer::INITIAL;
+            seq.step_edit();
+            seq.turn_cursor(7);
+            let initial = seq;
+            for &voice in part.pads() {
+                assert_eq!(seq.drum_row(part), Some(voice));
+                seq.turn_drum_editor(part, 1, 0);
+            }
+            assert_eq!(seq, initial);
+
+            // A black key sets the same voice the encoder starts from.
+            seq.drum_voice = Voice::ClosedHat;
+            seq.turn_drum_editor(part, 1, 0);
+            assert_eq!(seq.drum_row(part), Some(Voice::OpenHat));
+            seq.turn_drum_editor(part, -1, 0);
+            assert_eq!(seq.drum_row(part), Some(Voice::ClosedHat));
+            seq.turn_drum_editor(part, 0, 1);
+            seq.turn_drum_editor(part, -3, 0);
+            assert_eq!(seq.drum_row(part), None);
+            seq.turn_drum_editor(part, 0, -1);
+            assert_eq!(seq.drum_row(part), Some(Voice::ClosedHat));
+            seq.turn_drum_editor(part, if part == Part::Tr808 { -2 } else { -3 }, 0);
+            assert_eq!(seq, initial);
+        }
+    }
+
+    #[test]
     fn kit_rows_edit_the_selected_bar_during_playback_and_yield_to_pads_and_rec() {
         let edits = Edits::new();
         let part = Part::Tr808;
@@ -1578,7 +1625,8 @@ mod tests {
             .expect("a multibar drum slot");
         seq.choose(part, slot);
         seq.step_edit();
-        seq.drum_voice = Voice::ClosedHat;
+        seq.turn_drum_editor(part, 2, 0);
+        assert_eq!(seq.drum_row(part), Some(Voice::ClosedHat));
         seq.turn_bar(part, false, 1);
         seq.transport.toggle();
         let clip = slot.clip(part, seq.channel);
@@ -1609,10 +1657,10 @@ mod tests {
             );
         }
         let revision = seq.edit_revision;
-        seq.drum_pads = true;
+        seq.turn_drum_editor(part, 0, 1);
         assert_eq!(seq.drum_row(part), None);
         seq.toggle_drum_step(&edits, part, 0, 110, false, &song::Song::INITIAL);
-        seq.drum_pads = false;
+        seq.turn_drum_editor(part, 0, -1);
         assert_eq!(seq.drum_row(Part::Bass), None);
         seq.save = save::SaveStatus::Saving;
         seq.toggle_drum_step(&edits, part, 0, 110, false, &song::Song::INITIAL);

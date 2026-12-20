@@ -633,14 +633,31 @@ impl Screen {
             [b"C1", b"C2", b"C3", b"C4"][seq.channel.index()],
             ink,
         );
+        let mut kit_title = *b"909        ";
         let title: &[u8] = match part {
             Part::Mono => b"SEQ MONO",
             Part::Polysynth => b"SEQ POLY",
             Part::Bass if view == SeqPage::Step && seq.entry.active() => b"303 PHRASE ",
             Part::Bass if seq.channel == Channel::Two => b"SEQ 303 HI ",
             Part::Bass => b"SEQ 303 LOW",
-            Part::Tr909 => b"SEQ TR-909",
-            Part::Tr808 => b"SEQ TR-808",
+            Part::Tr808 | Part::Tr909 if view == SeqPage::Pattern => {
+                if part == Part::Tr808 {
+                    b"808 PATTERN"
+                } else {
+                    b"909 PATTERN"
+                }
+            }
+            Part::Tr808 | Part::Tr909 if seq.drum_row(part).is_some() => {
+                // Rewrite the whole field so switching from COWBELL to KICK leaves no suffix.
+                if part == Part::Tr808 {
+                    kit_title[..3].copy_from_slice(b"808");
+                }
+                let name = sequencer::drum_label(part, seq.drum_voice).as_bytes();
+                kit_title[4..][..name.len()].copy_from_slice(name);
+                &kit_title
+            }
+            Part::Tr909 => b"SEQ TR-909 ",
+            Part::Tr808 => b"SEQ TR-808 ",
             Part::Supersaw => b"SEQ JP-8080",
             Part::Wavetable => b"SEQ WAVE",
             Part::Hoover => b"SEQ HOOVER",
@@ -656,7 +673,7 @@ impl Screen {
             )
         } else if view == SeqPage::Step {
             let status = if seq.drum_row(part).is_some() {
-                b"ROWS"
+                b"STEP"
             } else if part.is_kit() {
                 b"PADS"
             } else {

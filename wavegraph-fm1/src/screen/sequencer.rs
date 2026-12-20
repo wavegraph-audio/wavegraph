@@ -653,9 +653,9 @@ impl Grid {
                     0,
                     13,
                     if drum_row.is_some() {
-                        b"BLACK DRUM WHITE HIT"
+                        b"SELECT DRUM  K4>PADS"
                     } else {
-                        b"K1 STEP  K2 BAR  PAD"
+                        b"WHITE 1-6   K4<STEP "
                     },
                     theme.ink,
                 );
@@ -675,10 +675,8 @@ impl Grid {
                 text.text(0, 13, b"K1 STEP K2 BAR K3+", theme.ink);
                 text.number(18, 13, 2, u32::from(seq.entry.stride), theme.ink);
             }
-            if !part.is_kit() {
-                let dirty = seq.save == SaveStatus::Changed;
-                text.text(19, 2, if dirty { b"*" } else { b" " }, theme.ink);
-            }
+            let dirty = seq.save == SaveStatus::Changed;
+            text.text(19, 2, if dirty { b"*" } else { b" " }, theme.ink);
         } else {
             text.text(0, 13, b"P", theme.ink);
             text.number(1, 13, 2, u32::from(slot.number()), theme.ink);
@@ -712,6 +710,8 @@ impl Grid {
                     },
                     theme.ink,
                 );
+            } else if part.is_kit() {
+                text.text(0, 14, b"EDIT>STEP 1NEW 2DUP ", theme.ink);
             } else {
                 text.text(0, 14, b"BLACK 1 NEW 2 DUP   ", theme.ink);
             }
@@ -724,11 +724,12 @@ impl Grid {
             && let Some(message) = seq.entry.message()
         {
             text.text(0, 14, message.as_bytes(), theme.ink);
-        } else if editing
-            && !part.is_kit()
-            && matches!(seq.save, SaveStatus::Clean | SaveStatus::Changed)
-        {
-            let hint = if phrase {
+        } else if editing && matches!(seq.save, SaveStatus::Clean | SaveStatus::Changed) {
+            let hint = if drum_row.is_some() {
+                "BLACK 1-6  WHITE HIT"
+            } else if part.is_kit() {
+                "K1 STEP  K2 BAR     "
+            } else if phrase {
                 "KEY SET SELECT< STEP"
             } else if part != Part::Bass {
                 "KEY SET  SEL+KEY DEL"
@@ -740,10 +741,6 @@ impl Grid {
             text.text(0, 14, hint.as_bytes(), theme.ink);
         } else if !seq.save.label().is_empty() {
             text.text(0, 14, seq.save.label().as_bytes(), theme.ink);
-        } else if drum_row.is_some() {
-            text.text(0, 14, b"SELECT>PADS   K2 BAR", theme.ink);
-        } else if editing {
-            text.text(0, 14, b"SELECT LEFT FOR ROWS", theme.ink);
         } else if seq.page == Some(SeqPage::Record) {
             text.text(0, 14, b"REC AGAIN TO FINISH ", theme.ink);
         } else {

@@ -416,9 +416,9 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
             Some(SeqPage::Step) if labels.focus.is_kit() => (
                 "DRUM STEP EDIT",
                 rows![
-                    "Black 1-6 Choose drum row",
-                    "White 1-16 Toggle steps in row",
-                    "SELECT    Left rows, right pads",
+                    "SELECT    Drum or use black 1-6",
+                    "White 1-16 Toggle drum hits",
+                    "K4        Left steps, right pads",
                     "K1 / K2   Cursor / bar",
                     "SEL + key Erase / restore source",
                     "SEL + EDIT Undo step since save",
