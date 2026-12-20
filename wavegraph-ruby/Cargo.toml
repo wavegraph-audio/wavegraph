@@ -1,6 +1,6 @@
 [package]
 name = "wavegraph-ruby"
-version = "0.1.2"
+version = "0.2.0"
 description = "Remote v2 client binding for the WaveGraph RubyGem"
 edition = "2024"
 rust-version.workspace = true
