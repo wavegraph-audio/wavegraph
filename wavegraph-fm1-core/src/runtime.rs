@@ -1,16 +1,16 @@
 //! FM-1 transport and DAC service.
 use crate::{
-    AudioBlock, Job, Render,
-    control::{Host, Revision},
+    AudioBlock, BootStatus, Job, Render,
+    control::{Controller, EditQueue, Host, Revision},
     handoff::Handoff,
     peer,
 };
 use core::sync::atomic::{AtomicU32, Ordering, fence};
-use fm1_audio::{MasterLevel, Output, Refill};
-use fm1_rticx::{
-    bsp::time::{Timers, cycles},
-    time::{DeadlineClock, ExtU32, Timebase},
+use fm1::{
+    Board,
+    time::{Timers, cycles},
 };
+use fm1_audio::{AudioPort, MasterLevel, Output, Refill};
 use heapless::mpmc::Queue;
 use static_cell::ConstStaticCell;
 use wavegraph_audio::{Playback, fm1::Dac};
@@ -24,7 +24,13 @@ struct Worker<R: Render> {
     completed: Sender<'static, BlockJob<R::Block>>,
 }
 
-/// Emit the single CPU1 entry point and its typed static storage in an FM-1 binary.
+/// Declare the one DSP worker in your firmware.
+///
+/// Put `wavegraph_fm1_core::dsp_worker!(static DSP: Tone);` beside your
+/// RTICX tasks, where `Tone` implements [`Render`]. This emits the CPU1
+/// entry symbol and a static [`Runtime`] named `DSP`. Call [`Runtime::boot`]
+/// on that static in CPU0's `init`. For multiple instruments, mix them in
+/// one renderer. A second invocation would define the entry symbol twice.
 #[macro_export]
 macro_rules! dsp_worker {
     ($vis:vis static $name:ident: $renderer:ty) => {
@@ -38,8 +44,11 @@ macro_rules! dsp_worker {
     };
 }
 
-/// Boot-time transfer of a renderer and its two single-slot mailboxes.
-/// Declare once with [`dsp_worker!`](crate::dsp_worker).
+/// The connection between your RTICX application and one CPU1 renderer.
+///
+/// Declare this with [`dsp_worker!`](crate::dsp_worker). CPU0 moves the
+/// renderer across once. From then on, two one-slot mailboxes carry the
+/// same mutable block reference out and back. The samples stay in SRAM.
 pub struct Runtime<R: Render> {
     boot: Queue<Worker<R>, 2>,
     ready: AtomicU32,
@@ -66,8 +75,45 @@ impl<R: Render> Runtime<R> {
         }
     }
 
+    /// Start the worker and acquire the CPU0 peripherals in RTICX `init`.
+    ///
+    /// The BSP times the boot handshake with TIMER4. Only after that
+    /// handshake can [`Board::take`] set up TIMER4 as the application
+    /// clock. CPU1 can now wait while you initialize instruments on CPU0.
+    ///
+    /// Use [`Startup::start_blocking`] for a fixed graph. Use [`Startup::prime`]
+    /// to keep an edit controller or wait in an async task. A failed handshake
+    /// still returns the board so the panel can report [`Startup::status`].
+    /// See the [startup example](crate::guide::project#what-runs-where).
+    ///
+    /// # Safety
+    ///
+    /// Meet the reset, stack, and interrupt requirements of [`peer::start`].
+    /// Call once on CPU0 with interrupts masked, before taking the board.
+    /// Use the static emitted by [`dsp_worker!`](crate::dsp_worker).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the board is unavailable.
+    #[must_use]
+    pub unsafe fn boot(&'static self) -> (Board, Startup<R>) {
+        // SAFETY: The caller owns the exclusive early boot context. No
+        // board peripheral has reconfigured the handshake timer yet.
+        let status = unsafe { fm1::cpu1::start() };
+        let board = Board::take().expect("CPU0 board");
+        (
+            board,
+            Startup {
+                runtime: self,
+                status,
+            },
+        )
+    }
+
     /// Transfer the graph to CPU1 after a successful [`peer::start`].
     /// CPU0 keeps the edit host. Use [`Driver::request`] to prime the first job.
+    /// Choose this lower-level path if you already own an edit host or
+    /// need a custom preparation step before submitting frame zero.
     ///
     /// # Panics
     /// Called more than once per boot.
@@ -87,6 +133,9 @@ impl<R: Render> Runtime<R> {
             })
             .ok()
             .expect("one renderer per boot");
+        // CPU1 polls a separate readiness word. Publish the initialized
+        // renderer and both mailbox endpoints before it can observe the
+        // ready value. The worker pairs this release with an acquire.
         fence(Ordering::SeqCst);
         self.ready.store(0x57a6_c319, Ordering::Release);
         fence(Ordering::SeqCst);
@@ -137,7 +186,111 @@ impl<R: Render> Default for Runtime<R> {
     }
 }
 
-/// CPU1 was held after a terminal failure. Drop the driver to close pending edits.
+/// The result of the CPU1 handshake, consumed when you start rendering.
+///
+/// [`Runtime::boot`] returns this separately from the board so you can
+/// configure the panel, load saved settings, or allocate static buffers
+/// before handing the renderer to CPU1.
+#[derive(Debug)]
+pub struct Startup<R: Render> {
+    runtime: &'static Runtime<R>,
+    status: BootStatus,
+}
+
+impl<R: Render> Startup<R> {
+    /// Read the BSP's diagnostic code before moving this handle into [`Self::prime`].
+    #[must_use]
+    pub fn status(&self) -> BootStatus {
+        self.status
+    }
+
+    /// Connect a renderer, submit its first block, and leave the DAC idle.
+    ///
+    /// Put the initial control values in `slot` before calling this method.
+    /// `build` runs once on CPU0 if the handshake passed. Only its return
+    /// value moves to CPU1. The controller stays with a CPU0 control task.
+    ///
+    /// Move the driver into a startup task and call [`Driver::wait_first`]
+    /// with the deadline clock running. Then call [`crate::start_output`]
+    /// with ALNK0 masked until the audio task owns both objects.
+    ///
+    /// If CPU1 failed to start, the renderer is never built and there is
+    /// no driver. The controller reports
+    /// [`CommitError::Closed`](crate::control::CommitError::Closed) so a
+    /// control task cannot wait forever for an absent worker.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this runtime has already been connected.
+    #[must_use]
+    pub fn prime<P: Copy>(
+        self,
+        slot: &'static mut R::Block,
+        edits: &'static mut EditQueue<P>,
+        build: impl FnOnce() -> R,
+    ) -> (Controller<'static, P>, Option<Driver<R::Block, P>>) {
+        let (controller, host) = edits.split();
+        let driver = (self.status == BootStatus::Passed).then(|| {
+            let mut driver = self.runtime.connect(build(), slot, host);
+
+            // The new controller cannot have queued an edit yet. Render
+            // the initial contents of the slot at frame zero, revision zero.
+            driver.request(|_, host| host.begin_block(|_| Ok(())));
+            driver
+        });
+        (controller, driver)
+    }
+
+    /// Start a fixed graph synchronously in RTICX `init`.
+    ///
+    /// Supply the board's audio port, one static block, and a constructor
+    /// for the renderer. This provides the unused edit queue, waits for
+    /// the first samples, and starts the DAC muted. Hand both results to
+    /// the ALNK0 task before enabling interrupts.
+    ///
+    /// # Errors
+    ///
+    /// [`StartError`] identifies which step failed. A worker failure
+    /// leaves the DAC idle.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called twice or if the runtime is already connected.
+    pub fn start_blocking(
+        self,
+        port: AudioPort,
+        slot: &'static mut R::Block,
+        build: impl FnOnce() -> R,
+    ) -> Result<(Driver<R::Block, ()>, Output), StartError> {
+        static EDITS: ConstStaticCell<EditQueue<()>> = ConstStaticCell::new(EditQueue::new());
+        let status = self.status;
+        let (_, driver) = self.prime(slot, EDITS.take(), build);
+        let mut driver = driver.ok_or(StartError::Boot(status))?;
+
+        // The deadline clock is unavailable during init. Wait on TIMER4
+        // while DMA is idle so cold initialization costs no audio halves.
+        driver.wait_first_blocking().map_err(StartError::Worker)?;
+        let output = crate::start_output(port).map_err(StartError::Output)?;
+        Ok((driver, output))
+    }
+}
+
+/// Which stage of [`Startup::start_blocking`] failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartError {
+    /// The CPU1 startup handshake failed.
+    Boot(BootStatus),
+    /// The renderer failed before the first block was ready.
+    Worker(Fault),
+    /// The audio clock or DMA stream was unavailable.
+    Output(fm1_audio::StartError),
+}
+
+/// A terminal worker failure. CPU0 has put CPU1 on hold.
+///
+/// A single missed half is recoverable and shows up in [`Refilled`].
+/// On a fault, drop the driver to close pending edits and keep feeding
+/// silence if DMA is still running. The worker may still own its block.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum Fault {
@@ -160,6 +313,15 @@ fn check(healthy: bool, elapsed: u32) -> Result<(), Fault> {
 }
 
 /// Outcome of a serviced DMA half, with read-only access to returned application data.
+///
+/// A job can arrive too late for its assigned half. Separately, CPU0
+/// can start with the right job but miss the DMA write deadline.
+///
+/// | `result` | `current` | What the application can report |
+/// | --- | --- | --- |
+/// | `Written` | true | The output accepted this block. Publish its meters. |
+/// | `Written` | false | The output accepted a silent fallback. |
+/// | `Late` | either | The hardware moved on. Skip the meter update. |
 #[derive(Debug)]
 pub struct Refilled<'a, B> {
     /// Hardware submission status (Written or Late).
@@ -172,7 +334,16 @@ pub struct Refilled<'a, B> {
     pub completed: Option<Job<&'a B>>,
 }
 
-/// The CPU0 side of a render session. Move it from the startup task into ALNK0.
+/// CPU0's handle to the DSP worker. Move it into the ALNK0 task.
+///
+/// `B` is the application's [`AudioBlock`]. `P` is a copyable edit such as
+/// a preset ID, or `()` for a fixed graph. The driver owns the host half of
+/// the edit queue for the lifetime of the session.
+///
+/// Start with [`refill`](Self::refill) and [`request`](Self::request).
+/// For USB capture or a scope, use [`refill_with_tap`](Self::refill_with_tap)
+/// in place of `refill`. The [controls guide](crate::guide::controls)
+/// follows one fader through this loop.
 #[derive(Debug)]
 pub struct Driver<B: AudioBlock, P: 'static> {
     handoff: Handoff<'static, B>,
@@ -184,8 +355,21 @@ pub struct Driver<B: AudioBlock, P: 'static> {
 }
 
 impl<B: AudioBlock, P: Copy> Driver<B, P> {
-    /// Snapshot application inputs and apply edits only when the unique slot is free.
-    /// Call once at startup and once after each serviced half.
+    /// Snapshot application inputs and submit the next job if the block is free.
+    ///
+    /// After [`Self::refill`] returns `Ok(Some(_))`, read any meters from the
+    /// returned job, then call this once. [`Startup::prime`] already made
+    /// the initial request. If CPU1 still owns the block, this call skips
+    /// `prepare` entirely. Drain queued input inside the closure so you do
+    /// not discard a key press on a missed deadline.
+    ///
+    /// Call [`Host::begin_block`] once inside `prepare` and return its revision.
+    /// The driver uses that revision to acknowledge edits on submission.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a free block and an outstanding request coexist, which
+    /// would violate the single-block ownership invariant.
     pub fn request(&mut self, prepare: impl FnOnce(&mut B, &mut Host<'_, P>) -> Revision) {
         if let Some(job) = self.handoff.issue(|block| prepare(block, &mut self.host)) {
             self.jobs
@@ -195,12 +379,19 @@ impl<B: AudioBlock, P: Copy> Driver<B, P> {
         }
     }
 
-    /// Wait for the first result before starting the audio clock. TIMER4 and the
-    /// RTICX deadline clock must already be running.
+    /// Wait for the first result in an async startup task after [`Startup::prime`].
+    /// TIMER4 and the RTICX deadline clock must already be running. Reserve
+    /// a deadline timer slot for this task. Each sleep lets other tasks run
+    /// while the renderer prepares its first block.
     ///
     /// # Errors
     /// Returns the terminal worker fault after holding CPU1.
     pub async fn wait_first(&mut self) -> Result<(), Fault> {
+        // Hosted rustdoc reads this signature without building the RTICX
+        // code generator. Firmware and tests use the board's real clock.
+        #[cfg(any(target_os = "none", test))]
+        use fm1_rticx::time::{DeadlineClock, ExtU32, Timebase};
+
         let start = cycles();
         while !self.poll_first(start)? {
             DeadlineClock::delay(250.micros()).await;
@@ -208,7 +399,9 @@ impl<B: AudioBlock, P: Copy> Driver<B, P> {
         Ok(())
     }
 
-    /// Prime synchronously in RTICX init with TIMER4 running and DMA still idle.
+    /// Wait synchronously in RTICX init with TIMER4 running and DMA idle.
+    /// Call after requesting the first block. Prefer [`Startup::start_blocking`]
+    /// when the application has no live graph edits.
     ///
     /// # Errors
     /// Returns the terminal worker fault after holding CPU1.
@@ -228,8 +421,13 @@ impl<B: AudioBlock, P: Copy> Driver<B, P> {
         Ok(self.first.is_some())
     }
 
-    /// Stop issuing jobs and call this from the audio owner until it returns true.
-    /// A returned block is recycled without acknowledging its edits or playing stale PCM.
+    /// Recover the slot before a pause, for example to save settings to flash.
+    ///
+    /// Stop issuing jobs and call from the audio owner until this returns
+    /// true. A returned block is recycled without playing it or acknowledging
+    /// its edits. This does not stop DMA or perform the BSP's flash handshake.
+    /// The [storage notes](crate::guide::controls#if-audio-stops) cover the
+    /// other steps.
     pub fn park(&mut self) -> bool {
         self.missing_since = None;
         self.handoff
@@ -253,6 +451,8 @@ impl<B: AudioBlock, P: Copy> Driver<B, P> {
     /// The tap borrows the current render job (before MASTER) and the committed
     /// DAC samples (after MASTER). A committed silent fallback has no job.
     /// Late and spurious interrupts never call the tap.
+    /// The tap runs in the audio interrupt. Copy to a bounded queue and
+    /// leave encoding, drawing, or blocking I/O to a lower-priority task.
     ///
     /// # Errors
     /// Reports the same terminal worker faults as [`Self::refill`]. A committed
@@ -269,7 +469,9 @@ impl<B: AudioBlock, P: Copy> Driver<B, P> {
     /// Refill and tap as in [`Self::refill_with_tap`], allowing a current worker to
     /// finish after IRQ entry. The inactive DMA half remains writable until the
     /// following boundary. The wait includes time already spent in this call and
-    /// is capped at a quarter of a half period, in TIMER4 ticks.
+    /// is capped at a quarter of a half period, in TIMER4 ticks. Use zero
+    /// for the ordinary nonblocking path. A longer wait trades time that
+    /// CPU0 could spend servicing other tasks for a chance to avoid silence.
     ///
     /// # Errors
     /// Returns the same worker faults as [`Self::refill_with_tap`].
@@ -285,10 +487,19 @@ impl<B: AudioBlock, P: Copy> Driver<B, P> {
         let mut done = None;
         let mut current = false;
         let mut dma_gap = false;
+
+        // The DMA release interval advances the output timeline before
+        // we compare it with a job's frame. A job saved at startup gets
+        // first use. Later results arrive in the completion mailbox.
         let Ok(result) = Dac(output, master).render(|out, interval| {
             dma_gap = self.handoff.observe(interval);
             if healthy {
                 done = self.first.take().or_else(|| self.done.try_recv());
+
+                // A gap or a previous miss means the outstanding job is
+                // already stale. Otherwise allow up to 128 * 544 / 4 =
+                // 17,408 TIMER4 ticks (about 725 us), including elapsed
+                // service time. Wrapping subtraction handles timer rollover.
                 if done.is_none() && !dma_gap && self.missing_since.is_none() && wait_ticks != 0 {
                     let limit = wait_ticks.min(fm1_audio::BLOCK_TICKS / 4);
                     while cycles().wrapping_sub(started) < limit {
@@ -299,9 +510,13 @@ impl<B: AudioBlock, P: Copy> Driver<B, P> {
                         core::hint::spin_loop();
                     }
                 }
+
                 current = self.handoff.fill(out, done.as_ref());
             }
         });
+
+        // A spurious interrupt neither spends a half nor starts a stall.
+        // Even a stale completion proves the worker returned the slot.
         let result = result.into();
         if result == Refill::WouldBlock {
             return Ok(None);
@@ -315,6 +530,9 @@ impl<B: AudioBlock, P: Copy> Driver<B, P> {
                 started.wrapping_sub(*self.missing_since.get_or_insert(started)),
             )
         };
+
+        // Finish the output transaction before reporting a fault. A tap
+        // must still see any silent half that the hardware accepted.
         let completed = self
             .handoff
             .finish(&mut self.host, result, &mut done, |job| {
@@ -327,5 +545,72 @@ impl<B: AudioBlock, P: Copy> Driver<B, P> {
             dma_gap,
             completed,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{OUTPUT_FRAMES, control::CommitError};
+    use core::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    type Mono = [i32; OUTPUT_FRAMES];
+    struct Tone;
+
+    impl Render for Tone {
+        type Block = Mono;
+
+        fn render(&mut self, _: u64, _: &mut Mono) {}
+    }
+
+    // Exercise the actual boot queue and mailboxes without touching CPU
+    // registers. Each test owns one runtime, just like a firmware image.
+    #[test]
+    fn prime_sends_the_initial_slot_once_at_frame_zero() {
+        static DSP: Runtime<Tone> = Runtime::new();
+        static SLOT: ConstStaticCell<Mono> = ConstStaticCell::new([17; OUTPUT_FRAMES]);
+        static EDITS: ConstStaticCell<EditQueue<bool>> = ConstStaticCell::new(EditQueue::new());
+        let startup = Startup {
+            runtime: &DSP,
+            status: BootStatus::Passed,
+        };
+
+        let (_, driver) = startup.prime(SLOT.take(), EDITS.take(), || Tone);
+        let mut driver = driver.expect("worker ready");
+        let mut worker = DSP.take_worker();
+        let first = worker.jobs.try_recv().expect("initial job");
+        assert_eq!(first.first_frame(), 0);
+        assert_eq!(first.slot[0], 17);
+
+        // An empty request mailbox does not imply that the slot is free.
+        driver.request(|_, _| unreachable!("CPU1 still owns the slot"));
+        assert!(worker.jobs.try_recv().is_none());
+    }
+
+    #[test]
+    fn failed_boot_skips_construction_and_closes_the_edit_queue() {
+        static DSP: Runtime<Tone> = Runtime::new();
+        static SLOT: ConstStaticCell<Mono> = ConstStaticCell::new([0; OUTPUT_FRAMES]);
+        static EDITS: ConstStaticCell<EditQueue<bool>> = ConstStaticCell::new(EditQueue::new());
+        let startup = Startup {
+            runtime: &DSP,
+            status: BootStatus::Timeout,
+        };
+        assert_eq!(startup.status(), BootStatus::Timeout);
+        let (mut controller, driver) = startup.prime(SLOT.take(), EDITS.take(), || {
+            unreachable!("CPU1 did not start")
+        });
+        assert!(driver.is_none());
+
+        let mut edit = pin!(controller.commit(true));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(
+            edit.as_mut().poll(&mut cx),
+            Poll::Ready(Err(CommitError::Closed))
+        );
     }
 }

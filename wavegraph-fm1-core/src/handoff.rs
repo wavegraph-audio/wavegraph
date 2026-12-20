@@ -1,25 +1,45 @@
-//! One owned DSP slot. ALNK0 is the sole owner of the deadline and the edit host.
+//! CPU0 keeps time even while CPU1 owns the only render buffer.
+//!
+//! Each DMA release gives CPU0 a chance to fill one half of the audio
+//! buffer. A returned block belongs to a specific half. If CPU1 misses
+//! that deadline, CPU0 can write silence and later recover the buffer
+//! without playing the old samples or acknowledging their graph edit.
+
 use crate::AudioBlock;
 use fm1_audio::{OUTPUT_FRAMES, OutputBlock, Refill, RefillInterval};
 use wavegraph_dsp::control::{Host, Revision};
 
-/// One render request tagged with its output frame and graph revision.
+/// A render block tagged with its place in the audio stream and its graph revision.
+///
+/// The worker receives a job with exclusive access to the block. CPU0 gets
+/// a read-only view of the returned job in `Refilled::completed`. Read any
+/// meters or timing data you need before requesting the next block.
+///
+/// A late job can still tell you how long rendering took. To show the
+/// settings that reached the DAC, check `half.current` and
+/// `half.result == Refill::Written` on the returned half first.
 #[derive(Clone, Copy, Debug)]
 pub struct Job<S> {
     first_frame: u64,
     revision: Revision,
-    /// Application block owned by this job.
+    /// Application samples and any controls or telemetry that travel with them.
     pub slot: S,
 }
 
 impl<S> Job<S> {
-    /// First sample frame on the DAC timeline.
+    /// Intended start of this block, in stereo frames since the first request.
+    ///
+    /// This is the same position passed to [`Render::render`](crate::Render::render).
+    /// A missed half advances the timeline even when the worker is still busy.
     #[must_use]
     pub fn first_frame(&self) -> u64 {
         self.first_frame
     }
 
-    /// Low 32 bits of the block number, for the diagnostics display.
+    /// Zero-based block number for a diagnostic display, wrapping at `2^32`.
+    ///
+    /// With 128 frames per half, frame 256 starts block 2. Gaps in the
+    /// timeline can skip numbers. Use [`Self::first_frame`] for scheduling.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::arithmetic_side_effects,
@@ -31,6 +51,9 @@ impl<S> Job<S> {
     }
 
     /// Graph revision used to render this block.
+    ///
+    /// Several blocks can share one revision. The edit receipt identifies
+    /// the first block of that revision accepted by the output.
     #[must_use]
     pub fn revision(&self) -> Revision {
         self.revision
@@ -53,6 +76,9 @@ impl<'a, B: AudioBlock> Handoff<'a, B> {
         }
     }
 
+    /// Before pausing, wait for the worker to give up the slot. Consume the
+    /// discarded job's place on the timeline once, even if parking takes
+    /// several calls.
     pub(super) fn park(&mut self, returned: Option<Job<&'a mut B>>) -> bool {
         if let Some(job) = returned {
             self.free = Some(job.slot);
@@ -76,13 +102,19 @@ impl<'a, B: AudioBlock> Handoff<'a, B> {
         })
     }
 
-    /// Account for releases coalesced before this callback. finish() counts the
-    /// serviced half for both Written and Late. An ambiguous interval reanchors
-    /// the logical clock without claiming a count for unobserved releases.
+    /// Position the clock at the half we can service now. Report any gap
+    /// so the driver can skip waiting for a job that has already expired.
     pub(super) fn observe(&mut self, interval: RefillInterval) -> bool {
+        // If the hardware cannot tell us how many halves elapsed, even a
+        // matching frame number is suspect. Discard this half's render
+        // without inventing a count for the missing frames.
         self.uncertain = interval == RefillInterval::Uncertain;
         match interval {
             RefillInterval::Elapsed(n) => {
+                // Of n releases since the last callback, one is due now.
+                // The other n - 1 each cost OUTPUT_FRAMES stereo frames.
+                // For example, three releases at 128 frames skip 256 frames
+                // here. finish() counts the remaining 128 after the write.
                 #[allow(
                     clippy::arithmetic_side_effects,
                     reason = "Nonzero u32 minus one, times 128 frames, fits u64."
@@ -118,9 +150,14 @@ impl<'a, B: AudioBlock> Handoff<'a, B> {
         done: &mut Option<Job<&'a mut B>>,
         tap: impl FnOnce(Option<&B>),
     ) -> Option<Job<&B>> {
+        // An interrupt with no free DMA half consumes neither a job nor time
+        // on the output timeline.
         if result == Refill::WouldBlock {
             return None;
         }
+
+        // A successful write can still be silence. Tell the tap about every
+        // write, but only credit a graph revision when its audio was used.
         if result == Refill::Written {
             let current = done.as_ref().filter(|job| self.current(job));
             if let Some(job) = current {
@@ -128,7 +165,13 @@ impl<'a, B: AudioBlock> Handoff<'a, B> {
             }
             tap(current.map(|job| &*job.slot));
         }
+
+        // A late write loses the half just as surely as a timely write
+        // consumes it. Advance even if CPU1 still has the slot.
         self.frame = self.frame.wrapping_add(OUTPUT_FRAMES as u64);
+
+        // Recover the unique buffer even from a stale job. The caller can
+        // inspect it until the next mutable borrow of the driver.
         let Job {
             slot,
             revision,

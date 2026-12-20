@@ -5,176 +5,54 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-Build your own Rust firmware for the M-VAVE FM-1 with WaveGraph as its DSP
-engine. You choose the instruments and effects, map the panel controls, and
-decide what to draw on the screen. `wavegraph-fm1-core` provides the same
-`no_std` audio runtime that powers the four-channel [WaveGraph firmware][app].
+Build a Rust audio app for the M-VAVE FM-1. You choose the sounds, map
+the controls, and draw the screen. This crate supplies the same `no_std`
+audio runtime as the [four-channel WaveGraph firmware][app].
 
-Your graph runs on CPU1. On CPU0, `fm1-rticx` schedules the tasks that handle
-controls, the display, and the DAC. The cores take turns owning one audio block
-without allocating. At about 44.1 kHz, each block supplies 128 stereo frames,
-or 2.9 ms of audio.
+## Start with one note
 
-## Build the tone
-
-The smallest complete firmware is [`examples/tone.rs`][tone]. Install the
-`fm1-cli` packager with your host Rust toolchain, then set `RUSTC`,
-`PI32V2_BIN`, and `PI32V2_TARGET` for the patched pi32v2 toolchain as
-described in the [firmware build instructions][build].
+From the WaveGraph checkout, run the [tone example][tone] with a normal
+host Rust toolchain. No board or audio device is required.
 
 ```sh
-git clone https://github.com/wavegraph-audio/wavegraph.git
-cd wavegraph
-./wavegraph-fm1-core/build-tone.sh
+cargo run --locked -p wavegraph-fm1-core --example tone
+cargo doc --locked -p wavegraph-fm1-core --open
 ```
 
-The output directory is `target/pi32v2-none/firmware/examples/`. Install
-`tone.fwsc` with [M-Flasher][flasher] to hear a sustained A4 on both
-channels. To record a half-second WAV on your computer, start at the WaveGraph
-root. Install the [emulator's batch runner][emu] with the host compiler, then
-prefix the raw binary with the 288 bytes that precede its entry point.
+The first command renders two blocks in memory. Look for a nonzero peak
+and `stereo OK` at frames 0 and 128. The second opens the guide for this
+checkout, including the firmware APIs.
 
-```sh
-env -u RUSTC cargo install --locked --git https://github.com/joakimeriksson/fm1-emu fm1-emu
-cd target/pi32v2-none/firmware/examples
-head -c 288 /dev/zero > tone.xip.bin
-cat tone.bin >> tone.xip.bin
-fm1-emu --bin tone.xip.bin --entry 0x02000120 --ms 500 --wav tone.wav
-```
+| Next step | What you'll learn |
+| --- | --- |
+| [Hear the tone][first] | Build `tone.fwsc`, listen in the emulator or on the FM-1, and change the note. |
+| [Start your own app][project] | Copy the example into a separate Cargo project and wire up the worker and audio task. |
+| [Add a control][controls] | Send a fader setting to CPU1, return a peak reading to CPU0, and follow a live edit to the output. |
 
-For a first edit, change `note: 69` to `note: 81` in `tone.rs`. Rebuild and
-run it again to hear A5, one octave higher.
+## Follow one block
 
-## Follow a block through the tone firmware
+1. **CPU0 reads the controls.** The [driver][driver] puts a snapshot in
+   the free block and hands it to CPU1.
+2. **CPU1 makes the sound.** Your [renderer][render] fills 128 frames
+   while the hardware plays the previous block.
+3. **CPU0 feeds the output.** The audio interrupt copies the [samples][block]
+   to the free half of the stereo buffer, applies MASTER, and requests
+   the next block. At about 44.1 kHz the cycle takes 2.9 ms.
 
-1. **Bind the synth.** In RTICX `init`, call `unsafe { peer::start() }`
-   once on CPU0 with interrupts masked, before `Board::take()`. A return
-   value of `1` means CPU1 is ready. The example then tunes a `Monosynth`
-   to the DAC's `FRAME_RATE`, decodes a one-node `Program`, and calls
-   `bind_nodes` with that voice. `Tone` owns the patch and implements `Render`.
-2. **Start the worker.** `dsp_worker!(static DSP: Tone)` declares the CPU1
-   worker. `DSP.connect` moves `Tone` to CPU1 and gives CPU0 a driver for
-   the static sample buffer (`PCM`). The graph stays fixed, so the example
-   keeps only the host half of its `EditQueue<()>`. CPU0 requests the first
-   block and waits for it before starting the DAC with its interrupt masked.
-
-   ```rust
-   let (_, host) = EDITS.take().split();
-   let mut driver = DSP.connect(Tone(patch), PCM.take(), host);
-   driver.request(|_, host| host.begin_block(|()| Ok(())));
-   driver.wait_first_blocking().expect("CPU1 ready");
-   let output = start_output(board.audio).expect("audio clock");
-   ```
-
-3. **Render a block on CPU1.** `Tone::render` sends `Message::NoteOn` only
-   when `first_frame == 0`. The voice keeps its state and sustains the note
-   across later blocks. The patch renders into one `I24` bus. `Tone` writes
-   those samples into its mono `[i32; OUTPUT_FRAMES]` block in signed Q23
-   format. The runtime copies each sample to both outputs. For independent
-   left and right channels, use `OutputBlock`.
-4. **Feed the DAC on CPU0.** RTICX hands the driver and output to the
-   `Audio` task before enabling interrupts.
-   When the audio DMA interrupt (`ALNK0`) fires, `driver.refill` services
-   the available half of the buffer. On `Ok(Some(_))`, the task calls
-   `driver.request` for the next block. `Ok(None)` means no half was due.
-
-## Follow a fader in wavegraph-fm1
-
-The four-channel firmware calls `DSP.connect` with its own `Renderer` and
-`RenderBlock`. Its `StartAudio` task waits for the first block with
-`wait_first().await` once the RTICX deadline clock is running. Follow one
-fader change through the running instrument.
-
-1. **Read the knob on CPU0.** The panel updates the channel's fader level.
-   In the audio task's `driver.request` closure, `block.snapshot` copies the
-   changed settings into the free block. [Panel and audio tasks][firmware]
-2. **Apply the gain on CPU1.** `Renderer::render_graph` applies the mixer
-   settings, renders the four channels and effects into the block's buses,
-   and records the peaks for the mixer display. [Renderer source][renderer]
-3. **Play the result on CPU0.** During refill, `AudioBlock::write` for
-   `RenderBlock` interleaves the master buses into the DAC staging buffer.
-   Once the DAC accepts the current block, the audio task publishes that
-   block's peaks to the display.
-
-## Start a separate application
-
-From the WaveGraph workspace root, create a sibling project and use the tone
-as its entry point.
-
-```sh
-cd ..
-cargo new --bin --edition 2024 my-fm1
-cd my-fm1
-cp ../wavegraph/wavegraph-fm1-core/examples/tone.rs src/main.rs
-```
-
-Keep the generated `[package]` section in `Cargo.toml` and replace the empty
-`[dependencies]` section with the following.
-
-```toml
-[dependencies]
-fm1-audio = { version = "0.2.3", default-features = false }
-fm1-rticx = "0.2.2"
-static_cell = "2.1.1"
-wavegraph-dsp = "0.2"
-wavegraph-fm1-core = "0.2"
-wavegraph-monosynth = "0.2"
-wavegraph-sample = "0.2"
-
-[profile.firmware]
-inherits = "release"
-opt-level = 3
-codegen-units = 1
-lto = true
-panic = "abort"
-```
-
-Build with the helper from the checkout, then package the linked binary.
-The resulting firmware is `target/pi32v2-none/firmware/my-fm1.fwsc`.
-
-```sh
-cargo generate-lockfile
-WAVEGRAPH_LINK_SCRIPT=wavegraph-app-only.ld ../wavegraph/wavegraph-fm1-core/build.sh
-fm1 package --app-only target/pi32v2-none/firmware/my-fm1
-```
-
-Keep the startup and refill code as you replace `Tone` with your own
-`Render` implementation. For a knob-controlled filter, put a cutoff value
-and a mono sample array in the block. CPU0 supplies the cutoff in
-`driver.request`, CPU1 applies it in `render`, and your `AudioBlock::write`
-supplies the samples to the stereo output. To extend the graph itself, try
-the [DSP example that adds a gain stage][patch].
-
-## Timing and storage
-
-If the worker misses a deadline, the driver can write silence for that half.
-Use the next `first_frame` passed to `Render::render` to advance a sequencer
-past skipped frames. A graph edit is acknowledged when the DAC accepts a
-current block carrying that revision. `refill_with_tap` gives you the
-pre-MASTER job and post-MASTER samples after a confirmed write. A silent
-fallback supplies `None` for the job.
-
-A terminal fault holds CPU1. The four-channel app drops the driver to close
-pending edits and keeps feeding silence. Keep large buses and node tables in
-static storage. The app reports deadline margins and free space on the 12 KiB
-worker stack in its [timing display][timing].
-
-CPU0 can load saved settings before `DSP.connect`. A flash sector erase can
-take longer than a refill interval, so pause audio on CPU0 for explicit saves.
-CPU1 finishes its current block and can park in SRAM between jobs. Retry
-`Error::Busy` with the same bank snapshot. The DMA and interrupt requirements
-for `StoragePort::open` are in the [BSP flash storage guide][storage].
+Start with [`Runtime::boot`][boot] in RTICX `init`. The tone waits for
+its first block there. The full app [starts audio asynchronously][firmware]
+so the panel can run while the rack gets ready.
 
 [app]: https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1
 [tone]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1-core/examples/tone.rs
-[patch]: https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dsp#rendering-a-compiled-patch
-[build]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/README.md#build-and-flash
-[flasher]: https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md
-[emu]: https://github.com/joakimeriksson/fm1-emu#on-your-computer
+[first]: https://docs.rs/wavegraph-fm1-core/latest/wavegraph_fm1_core/guide/tone/
+[project]: https://docs.rs/wavegraph-fm1-core/latest/wavegraph_fm1_core/guide/project/
+[controls]: https://docs.rs/wavegraph-fm1-core/latest/wavegraph_fm1_core/guide/controls/
+[driver]: https://docs.rs/wavegraph-fm1-core/latest/wavegraph_fm1_core/struct.Driver.html
+[render]: https://docs.rs/wavegraph-fm1-core/latest/wavegraph_fm1_core/trait.Render.html
+[block]: https://docs.rs/wavegraph-fm1-core/latest/wavegraph_fm1_core/trait.AudioBlock.html
+[boot]: https://docs.rs/wavegraph-fm1-core/latest/wavegraph_fm1_core/struct.Runtime.html#method.boot
 [firmware]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/src/firmware.rs
-[renderer]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/src/firmware/render.rs
-[timing]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/README.md#audio-timing-and-stack-measurements
-[storage]: https://github.com/fm1-rust/fm1-rust/tree/main/fm1#flash-storage
 
 ## License
 

@@ -41,6 +41,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Host tests
         run: cargo test -p wavegraph-fm1-core --locked
+      - name: Check the first two blocks of the tutorial
+        run: cargo run --locked -p wavegraph-fm1-core --example tone
+      - name: Check the application guide and firmware API links
+        run: cargo doc --locked -p wavegraph-fm1-core
 
   tone:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@c7ca320a36bb0e4c50cc504a0248ad83213f1cbc # fm1-cli/v0.2.3

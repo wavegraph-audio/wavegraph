@@ -389,7 +389,7 @@ mod app {
     };
     use fm1_rticx::{
         bsp::{
-            Board, Cpu0,
+            Cpu0,
             display::{DisplayPort, SpiClock, on_spi1_interrupt},
             storage::StoragePort,
             time::{Timers, cycles, ticks},
@@ -606,10 +606,10 @@ mod app {
     #[inline(never)]
     fn init() -> (Shared, TaskInits) {
         // SAFETY: RTICX init runs once on CPU0 with interrupts disabled.
-        // The reset prefix held CPU1 before CRT. Board::take starts TIMER4
-        // after the BSP bootstrap has finished using it for the ROM handshake.
-        let boot = unsafe { peer::start() };
-        let board = Board::take().expect("CPU0 board");
+        // The reset prefix held CPU1 before CRT and the linker reserves
+        // its stacks and render slot for the lifetime of the application.
+        let (board, startup) = unsafe { DSP.boot() };
+        let boot = startup.status() as u32;
         let identity = Identity {
             vendor_id: 0x1209,
             product_id: 0x0001,
@@ -668,13 +668,10 @@ mod app {
         let (release, gate) = GATE.take().split();
 
         static EDITS: ConstStaticCell<EditQueue<bool>> = ConstStaticCell::new(EditQueue::new());
-        let (editor, host) = EDITS.take().split();
-        let driver = (boot == 1).then(|| {
-            let mut driver = DSP.connect(Renderer::new(instrument, gate), slot, host);
-            // Prime the muted graph before enabling DMA.
-            driver.request(|_, host| host.begin_block(|_| Ok(())));
-            driver
-        });
+        // Start the muted graph now. StartAudio can wait for CPU1 while
+        // the panel runs, or leave the display alive to report a boot fault.
+        let (editor, driver) =
+            startup.prime(slot, EDITS.take(), || Renderer::new(instrument, gate));
         let (scans, input) = make_channel!(PanelFrame, SCANS);
         let (wake_usb, outbound) = make_channel!((), 1);
         let (midi_out, midi_in) = make_channel!(MidiEvent, MIDI_EVENTS);
