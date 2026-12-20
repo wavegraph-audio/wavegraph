@@ -103,6 +103,8 @@ pub use rpc::UnixServer;
 pub use rpc::midi_outputs;
 #[cfg(any(unix, windows))]
 pub use scope::Waveform;
+#[cfg(feature = "phrases")]
+pub use sequencer::compile_phrase;
 pub use sequencer::performance_events::{BAR_TICKS, BarLaunch, BassMotion, BassPoint, TakeEvents};
 pub use sequencer::song::{Arrangement, ArrangementPlayback, Scene};
 pub use sequencer::{ClipEvent, Pattern, PatternBank, PatternClip, SlotSnapshot, Step, TrackBank};
@@ -114,6 +116,11 @@ pub use wavegraph_media as media;
 pub use wavegraph_remote::{Channel, Graph, MidiCommand};
 pub use wavegraph_sequencer::song::LoopBars;
 pub use wavegraph_sequencer::track::{InstrumentId, TrackId};
+#[cfg(feature = "phrases")]
+pub use wavegraph_sequencer::{
+    Beat, BeatDuration, Clock, Curve, Phrase, PhraseError, PhraseEvent, ScheduleError, Scheduler,
+    Shuffle, Timed,
+};
 
 #[cfg(feature = "media-player")]
 const _: () = assert!(SAMPLE_RATE == media::SAMPLE_RATE);

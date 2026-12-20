@@ -9,6 +9,8 @@ use std::io;
 use wavegraph_compiler::Node;
 use wavegraph_core::midi::{MidiMessage, Note};
 use wavegraph_instrument::{InstrumentDefinition, Notes};
+#[cfg(feature = "phrases")]
+use wavegraph_sequencer::{Phrase, PhraseError, PhraseEvent, TICKS_PER_STEP, Timed, clip};
 
 /// Simultaneous notes on one sixteenth. An empty step is a rest.
 pub type Step = heapless::Vec<Note, 6>;
@@ -141,6 +143,24 @@ pub struct TrackBank {
 }
 
 impl PatternClip {
+    /// Import the original performance, including controllers, off-grid
+    /// strikes, and boundary releases. Only the length comes from the grid.
+    ///
+    /// # Errors
+    /// Rejects an unrepresentable length or a malformed timed MIDI stream.
+    #[cfg(feature = "phrases")]
+    pub fn to_phrase(&self) -> Result<Phrase, PhraseError> {
+        let ticks = u16::try_from(self.steps.len())
+            .ok()
+            .and_then(|steps| steps.checked_mul(TICKS_PER_STEP))
+            .ok_or(PhraseError::Range)?;
+        let events = self.events.iter().map(|e| clip::Event {
+            tick: e.tick,
+            message: e.message,
+        });
+        Phrase::from_clip(ticks, events)
+    }
+
     pub(crate) fn validate(&self, notes: Notes) -> io::Result<()> {
         let n = self.steps.len();
         let invalid = |why| io::Error::new(io::ErrorKind::InvalidInput, why);
@@ -176,6 +196,61 @@ impl PatternClip {
         }
         Ok(())
     }
+}
+
+/// Bind a phrase to one instrument before playback. Pass the result to
+/// [`crate::Scheduler`] and render into the instrument's event buffer.
+///
+/// # Errors
+/// Propagates phrase compilation errors and rejects unmapped notes,
+/// slides on drums, or settings the destination cannot accept.
+#[cfg(feature = "phrases")]
+pub fn compile_phrase(
+    phrase: &Phrase,
+    instrument: &InstrumentDefinition,
+) -> Result<Vec<Timed<wavegraph_instrument::Message>>, PhraseError> {
+    use wavegraph_instrument::{Message as Input, Setting};
+
+    let source = phrase.compile()?;
+    let mut bound = Vec::new();
+    bound
+        .try_reserve_exact(source.len())
+        .map_err(|_| PhraseError::Capacity)?;
+    for event in source {
+        let input = match event.value {
+            PhraseEvent::Midi(message) => {
+                if let MidiMessage::On(note) = message {
+                    validate_notes(instrument.notes, &[note]).map_err(|_| PhraseError::Midi)?;
+                }
+                Input::Midi(message)
+            }
+            PhraseEvent::Slide(note) => {
+                if matches!(instrument.notes, Notes::Drums { .. }) {
+                    return Err(PhraseError::Midi);
+                }
+                Input::Slide(note)
+            }
+            PhraseEvent::Set { parameter, value } => {
+                // IDs are local to an instrument kind. Validate the destination
+                // even if the author used a descriptor from another instrument.
+                let setting = Setting {
+                    id: parameter,
+                    value,
+                };
+                if !instrument
+                    .descriptors
+                    .iter()
+                    .any(|d| d.id == parameter && d.writable && d.accepts(value))
+                    || !(instrument.accepts)(setting)
+                {
+                    return Err(PhraseError::Parameter);
+                }
+                Input::Set(setting)
+            }
+        };
+        bound.push(Timed::new(event.at, input));
+    }
+    Ok(bound)
 }
 
 /// A snapshot of a native instrument's editable pattern from a compiled patch.

@@ -75,6 +75,41 @@ The DSP traits from `wavegraph` 0.1.0, including `Process`, now live in
 [`wavegraph-core`][core]. To retain `wavegraph::` imports, use
 `wavegraph = { package = "wavegraph-core", version = "0.2" }`.
 
+## Schedule a phrase
+
+Enable the `phrases` feature to write a part in beats or import one with
+`PatternClip::to_phrase`. Import keeps the original MIDI timing and controllers.
+Only the clip length comes from the step grid, so trailing rests survive.
+
+Build the phrase and call `compile_phrase` before entering the audio callback.
+It checks notes, slides, and native parameter values against the instrument.
+Here a TB-303 plays an accented C for one third of a beat.
+
+```rust
+use wavegraph::{
+    BUILTINS, Beat, BeatDuration, Clock, Phrase, SAMPLE_RATE, Scheduler, compile_phrase,
+};
+
+let bass = BUILTINS.find("tb303").expect("built-in bass");
+let triplet = BeatDuration::new(1, 3).expect("third of a beat");
+let phrase = Phrase::new(BeatDuration::whole(1))
+    .accent(Beat::ZERO, 36, triplet)
+    .expect("accent in range");
+let events = compile_phrase(&phrase, bass).expect("valid bass part");
+let mut clock = Clock::new(SAMPLE_RATE, 1);
+clock.set_tempo(120);
+let mut player = Scheduler::new(clock, &events).expect("ordered events");
+
+// At 120 BPM and 44,100 Hz, a third of a beat lasts 44,100 * 60 / (120 * 3) frames.
+let mut offsets = Vec::with_capacity(events.len());
+player.render(8192, |frame, _| offsets.push(frame));
+assert_eq!(offsets, [0, 7350]);
+```
+
+For playback, keep the scheduler across blocks and call
+`player.render_into(frames, port, &mut buffer)` with preallocated storage.
+Pass the returned event slice to the instrument processor for that block.
+
 ## License
 
 The Rust code is licensed under either of

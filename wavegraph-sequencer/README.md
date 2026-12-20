@@ -5,8 +5,9 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-Allocation-free clip playback, transport and arrangements shared by WaveGraph
-hosts. `no_std`, with no allocator and no unsafe code.
+Allocation-free clip playback, transport, and arrangements shared by WaveGraph
+hosts. The crate is `no_std` and forbids unsafe code. Enable the optional
+`alloc` feature to compose phrases before playback.
 
 The host owns musical tracks, clip and edit storage, instrument bindings, and
 event delivery. The sequencer owns playback cursors, note ownership, rational
@@ -117,6 +118,43 @@ the densest block at the fastest tempo, or split the block and retry.
 a block, render up to the change, set the tempo, and render the rest. Pause
 by skipping the scheduler. `restart` rewinds the one-shot schedule. The host
 owns note lifetimes and must release held notes when interrupting a phrase.
+
+## Composing phrases
+
+With `alloc` enabled, build a `Phrase` for one instrument on the control
+thread. Its length includes silence. Here the bass hits on the downbeat,
+then a reversed copy answers a fifth higher at the end of the next bar.
+
+```rust
+# #[cfg(feature = "alloc")]
+# fn example() -> Result<(), Box<dyn std::error::Error>> {
+use wavegraph_sequencer::{Beat, BeatDuration, Clock, Phrase, Scheduler};
+
+let bar = BeatDuration::whole(4);
+let bass = Phrase::new(bar).accent(Beat::ZERO, 36, BeatDuration::whole(1))?;
+let answer = bass.transpose(7)?.reverse()?;
+let line = bass.then(&answer)?.repeat(4)?;
+let events = line.compile()?;
+assert_eq!(events[2].at, Beat::whole(7));
+let player = Scheduler::new(Clock::new(44_100, 1), &events)?;
+assert_eq!(player.remaining().len(), 16);
+# Ok(())
+# }
+# #[cfg(feature = "alloc")]
+# example().unwrap();
+```
+
+Use `overlay` to layer notes and automation, `slice` or `rotate` to move a
+pickup, and `stretch(1, 2)` to play in half the time. `swing` and seeded
+`humanize` move simultaneous notes together. `ramp` samples a curve in native
+units at explicit subdivisions, including both endpoints.
+
+Compilation preserves simultaneous edits in insertion order. Touching gates
+on the same key retrigger, and overlapping ones are rejected. A typed
+`slide` strikes the new pitch before releasing the previous one. Imported
+MIDI controls are literal writes. A slice restores the last value at the
+cut, and reversing moves each write in time. Send an explicit reset if a
+controller such as CC102 should be off when the next phrase starts.
 
 ## Scenes and takes
 

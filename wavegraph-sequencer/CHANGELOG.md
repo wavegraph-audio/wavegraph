@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compose, transform, and compile beat-based phrases with the optional
+  `alloc` feature. Import timed MIDI clips, shape native parameter ramps,
+  and schedule the resulting events without allocating during playback.
 - Add exact `Beat` positions and `BeatDuration` spans in quarter notes.
 - Schedule borrowed `Timed` events at sample offsets with `Scheduler`. Preserve
   same-frame order and fractional timing across blocks and tempo changes.

@@ -25,6 +25,7 @@ acid-rack = ["tb303-low", "tb303-high", "tr808", "tr909"]
 all-banks = ["acid-rack", "mono", "organ", "supersaw", "wavetable", "sampler", "house-m7"]
 song = []
 bank-sync = ["song", "dep:wavegraph-remote"]
+phrases = ["wavegraph-sequencer/alloc"]
 
 [dependencies]
 wavegraph-core.workspace = true

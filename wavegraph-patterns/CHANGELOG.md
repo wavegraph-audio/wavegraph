@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `Clip::to_phrase` behind the optional `phrases` feature for composing
+  variations of factory clips.
 - Accept saved Guitar edits at bank ID 12 and expose `Event::new` for
   host-defined clips. Existing bank IDs and factory fingerprints stay fixed.
 

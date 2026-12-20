@@ -9,6 +9,12 @@ repository.workspace = true
 categories = ["embedded", "multimedia::audio", "no-std"]
 keywords = ["audio", "midi", "sequencer", "sequencing"]
 
+[features]
+alloc = []
+
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 wavegraph-core.workspace = true
 
