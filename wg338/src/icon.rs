@@ -43,8 +43,9 @@ fn cargo_links_the_executable_icon() {
 
 #[cfg(target_os = "macos")]
 pub(super) fn set_dock_icon() -> super::Result<()> {
+    use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSImage};
-    use objc2_foundation::{MainThreadMarker, NSBundle, NSData, ns_string};
+    use objc2_foundation::{NSBundle, NSData, ns_string};
 
     // Only defer to Launch Services for an executable in an app bundle with
     // a declared icon. A standalone Cargo executable gets the embedded PNG.
@@ -53,7 +54,7 @@ pub(super) fn set_dock_icon() -> super::Result<()> {
         && dir.ends_with("Contents/MacOS")
         && NSBundle::mainBundle()
             .infoDictionary()
-            .is_some_and(|info| info.get(ns_string!("CFBundleIconFile")).is_some())
+            .is_some_and(|info| info.objectForKey(ns_string!("CFBundleIconFile")).is_some())
     {
         return Ok(());
     }

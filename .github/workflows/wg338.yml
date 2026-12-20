@@ -53,3 +53,8 @@ jobs:
           packages: pkg-config libasound2-dev
       - run: cargo test --locked -p wg338
       - run: cargo build --locked -p wg338
+      - name: Type-check WG-338 for macOS
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo check --locked -p wg338 --target aarch64-apple-darwin --all-targets
