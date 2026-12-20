@@ -43,6 +43,9 @@ mod lfo;
 mod midi_out;
 #[cfg(any(target_os = "none", test))]
 mod mixer;
+#[cfg(all(test, not(target_os = "none")))]
+#[path = "screen/outline.rs"]
+mod outline;
 #[cfg(any(target_os = "none", test))]
 #[cfg(any(target_os = "none", test))]
 mod overload;

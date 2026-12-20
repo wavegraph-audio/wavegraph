@@ -56,7 +56,7 @@ impl RenderBlock {
 
     pub(super) fn new(buses: &'static mut [[I24; OUTPUT_FRAMES]; BUS_COUNT]) -> Self {
         Self {
-            settings: Settings::INITIAL,
+            settings: Settings::initial(),
             settings_revision: 0,
             changed_tracks: 0,
             chords: core::array::from_fn(|_| Chord::new()),

@@ -601,7 +601,7 @@ impl Track {
         ]
     };
 
-    pub(super) const fn rack(a: [Assignment; CHANNELS]) -> [Self; CHANNELS] {
+    pub(super) fn rack(a: [Assignment; CHANNELS]) -> [Self; CHANNELS] {
         [
             Self::factory(Channel::One, a[0]),
             Self::factory(Channel::Two, a[1]),
@@ -610,7 +610,10 @@ impl Track {
         ]
     }
 
-    pub(super) const fn factory(channel: Channel, assignment: Assignment) -> Self {
+    // Share this constructor between startup and PRESETS. Inlining the
+    // four startup calls bakes a full rack into the firmware again.
+    #[cfg_attr(target_os = "none", inline(never))]
+    pub(super) fn factory(channel: Channel, assignment: Assignment) -> Self {
         let bass = matches!(assignment.part, Part::Bass);
         let selection = if bass && matches!(channel, Channel::Two) {
             PresetSelection::SECOND
@@ -2776,6 +2779,35 @@ impl Instrument<'_> {
                     ))))
                     .map_err(|_| Error::Capacity)?;
             }
+            if changed
+                && part == Part::Bass
+                && self.transport.playing()
+                && let Some(previous) = old
+            {
+                // Preset recall resets the turn counters. Compare against the
+                // new preset so a simultaneous encoder turn still registers.
+                let before = if previous.bass_preset == track.bass_preset {
+                    &previous.bass
+                } else {
+                    &Controls::INITIAL
+                };
+                let clip = self.player.automation(channel);
+                for knob in Knob::ALL {
+                    if track.bass.turned_since(before, knob) {
+                        // One second of audio, independent of BPM and DMA block size.
+                        self.player.hold_knob(channel, knob, self.beat_rate);
+                        let cc = knob.parameter().cc();
+                        if clip.and_then(|a| a.get(cc)).is_some()
+                            && let Some(value) = track.bass.restore(cc, track.voice)
+                            && !panel.contains(&at(value))
+                        {
+                            // At a stop the retained value is unchanged, but
+                            // the sounding value must still leave automation.
+                            push_control(&mut panel, value);
+                        }
+                    }
+                }
+            }
             if available[i]
                 && self.sequences[i]
                 && old.is_some()
@@ -4149,6 +4181,59 @@ mod tests {
                 instrument.events[2].as_slice(),
                 &[at(BassMessage::NoteOff(pitch))]
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn scope_sel_mutes_the_focused_pattern_and_keeps_the_keyboard_live() -> Result<(), Error> {
+        with_instrument(44_100, |instrument| {
+            let mut keys = Keyboard::<1>::new();
+            let mut seq = Sequencer::INITIAL;
+            let mut sel = crate::panel::SelButton::default();
+            let mut buses = [[I24::default(); 128]; BUS_COUNT];
+            let channel = Channel::Three;
+            let i = channel.index();
+            keys.nav.focus = channel;
+            assert_ne!(seq.channel, channel);
+            instrument.transport.toggle();
+            instrument.render(keys.tracks, &mut buses)?;
+            assert!(instrument.bass_automation(channel).is_some());
+
+            let mut tap = |nav: &mut Navigation, seq: &mut Sequencer| {
+                assert!(!sel.scope(nav, seq, false, true, true, 0));
+                assert!(!sel.scope(nav, seq, false, false, false, 1));
+            };
+            tap(&mut keys.nav, &mut seq);
+            assert_eq!(seq.enabled, [true, true, false, true]);
+            instrument.sequences = seq.enabled;
+            instrument.render(keys.tracks, &mut buses)?;
+            assert!(instrument.events[i].contains(&at(BassMessage::NoteOff(38))));
+            assert!(instrument.bass_automation(channel).is_none());
+
+            // At 122 BPM, 48 blocks of 128 frames span just over one sixteenth.
+            // Let a step pass with a held key and another with no key down.
+            keys.press(note(65, 100));
+            let live = keys.tracks[i].voice.sounding().expect("live key");
+            instrument.render(keys.tracks, &mut buses)?;
+            assert!(instrument.events[i].contains(&at(BassMessage::note_on(live, false))));
+            assert!(buses[channel.source_bus()].iter().any(|s| s.inner() != 0));
+            for _ in 0..48 {
+                instrument.render(keys.tracks, &mut buses)?;
+                assert!(instrument.events[i].is_empty());
+            }
+            keys.release(65);
+            instrument.render(keys.tracks, &mut buses)?;
+            assert!(instrument.events[i].contains(&at(BassMessage::NoteOff(live.number))));
+            for _ in 0..48 {
+                instrument.render(keys.tracks, &mut buses)?;
+                assert!(instrument.events[i].is_empty());
+            }
+            tap(&mut keys.nav, &mut seq);
+            instrument.sequences = seq.enabled;
+            instrument.render(keys.tracks, &mut buses)?;
+            assert!(instrument.bass_automation(channel).is_some());
+            assert_eq!(instrument.position.expect("still playing").step, 2);
             Ok(())
         })
     }

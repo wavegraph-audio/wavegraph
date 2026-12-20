@@ -1,12 +1,10 @@
 //! Keep page DMA writes inside the visible parts of the screen.
-use super::{WIDTH, lettering::BADGE, selector};
+use super::{WIDTH, lettering::BADGE, outline::EDGE, selector};
 use crate::scope::Window;
 use fm1_rticx::{
     bsp::display::{AsyncDisplay, Display, Error},
     time::Clock,
 };
-
-pub(super) const EDGE: usize = 2;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Viewport {
@@ -19,8 +17,8 @@ pub(super) enum Viewport {
 
 impl Viewport {
     pub(super) fn windows(self, source: Window) -> impl Iterator<Item = Window> {
-        // The badge and swap header occupy the first 32 rows. The picker begins
-        // two rows above the header's bottom and leaves three exposed rectangles.
+        // The picker starts inside the 32-row header. The sides and bottom
+        // margins remain reserved for the animated assignment outline.
         const FULL: Window = Window::new(0, 0, WIDTH, WIDTH);
         const BODY: Window = Window::new(
             EDGE,

@@ -171,14 +171,20 @@ impl Probe {
     fn read(self, track: &Track, automation: Option<Automation>) -> Option<State> {
         let base = track.value(self.parameter)?;
         if track.assignment.part == Part::Bass
-            && let Some(cc) = bass_parameter(self.parameter).map(wavegraph_303::Parameter::cc)
-            && let Some(value) = automation.and_then(|a| a.get(cc))
-            && let Some(message) = bass::midi_parameter(cc, value)
+            && let Some(parameter) = bass_parameter(self.parameter)
+            && let Some(clip) = automation
         {
+            let owner = clip.owner(parameter);
+            let effective = if owner == ParameterOwner::Clip {
+                let cc = parameter.cc();
+                bass::midi_parameter(cc, clip.get(cc)?)?.native_value()?
+            } else {
+                base
+            };
             return Some(State {
                 base,
-                effective: message.native_value()?,
-                owner: ParameterOwner::Clip,
+                effective,
+                owner,
             });
         }
         Some(State::program(base))

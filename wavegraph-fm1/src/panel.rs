@@ -1,6 +1,6 @@
 //! Channel selection and page navigation for the FM-1 panel.
 
-use fm1_controls::{Gesture, TapHold};
+use fm1_controls::{Button, Gesture, Leds, TapHold};
 use wavegraph_polysynth::{Chord, VoiceMode};
 use wavegraph_sequencer::track::{InstanceCounter, InstrumentId, TrackId};
 
@@ -351,9 +351,45 @@ impl<T> Default for PagePress<T> {
     }
 }
 
-pub(super) type EditButton = PagePress<()>;
+pub(super) type EditButton = PagePress<View>;
 
 impl EditButton {
+    /// EDIT owns PRESETS from the first sweep through the release sweep.
+    /// Only an unused short press can still open the page's tap editor.
+    // Keep the picker and page lamp logic in flash. Their caller runs
+    // from SRAM alongside the Hub update buffers and both CPU stacks.
+    #[cfg_attr(target_os = "none", inline(never))]
+    pub(super) fn assignment(
+        &mut self,
+        nav: &mut Navigation,
+        pressed: bool,
+        down: bool,
+        tick: u32,
+        presets: &mut i8,
+    ) -> Option<PageButton> {
+        let gesture = self.0.update(Some(nav.view), pressed, down, tick);
+        if pressed {
+            nav.press(PageButton::HoldEdit);
+        }
+        nav.instrument_swap?;
+        if down {
+            // A turn consumes the tap even if the player dials back to the
+            // original instrument before the audition delay elapses.
+            if *presets != 0 {
+                self.0.activate();
+            }
+            return None;
+        }
+
+        // Apply the last turn to the old destination before switching PRESETS
+        // back to channel selection. A quick release skips the audition delay.
+        let last = core::mem::take(presets);
+        nav.turn(0, last);
+        nav.finish_swap();
+        (last == 0 && gesture == Some(Gesture::Tap)).then_some(PageButton::Edit)
+    }
+
+    /// The pattern bank keeps tap-to-edit and hold-to-generate.
     pub(super) fn update(
         &mut self,
         wait_for_hold: bool,
@@ -362,7 +398,12 @@ impl EditButton {
         tick: u32,
     ) -> Option<PageButton> {
         self.0
-            .update(wait_for_hold.then_some(()), pressed, down, tick)
+            .update(
+                wait_for_hold.then_some(View::Sequencer),
+                pressed,
+                down,
+                tick,
+            )
             .map(|action| match action {
                 Gesture::Tap => PageButton::Edit,
                 Gesture::Hold => PageButton::HoldEdit,
@@ -373,6 +414,28 @@ impl EditButton {
 pub(super) type SelButton = PagePress<(View, Channel)>;
 
 impl SelButton {
+    /// A scope tap gates the pattern, leaving the strip open for live keys.
+    /// Only HOME + SEL reaches the instrument's waveform source switch.
+    pub(super) fn scope(
+        &mut self,
+        nav: &mut Navigation,
+        seq: &mut crate::sequencer::Sequencer,
+        source_chord: bool,
+        pressed: bool,
+        down: bool,
+        tick: u32,
+    ) -> bool {
+        if source_chord {
+            // Consume the whole press, even if HOME is released first.
+            self.0.cancel();
+            return true;
+        }
+        if self.select(nav, View::Scope, pressed, down, tick) {
+            seq.toggle_track(nav.focus);
+        }
+        false
+    }
+
     /// Return true when the current page should handle its ordinary SEL action.
     pub(super) fn select(
         &mut self,
@@ -475,28 +538,26 @@ impl Navigation {
         }
     }
 
-    // Page transitions run only on button edges. Keep them out of the SRAM panel ISR.
-    #[cfg_attr(target_os = "none", inline(never))]
-    pub(super) fn press(&mut self, button: PageButton) {
+    fn finish_swap(&mut self) {
         if let Some(selected) = self.instrument_swap.take() {
-            // Leaving the picker takes the displayed choice immediately.
             self.assign(selected);
             self.picker_feedback = None;
             self.bass_slot = None;
+        }
+    }
+
+    // Page transitions run only on button edges. Keep them out of the SRAM panel ISR.
+    #[cfg_attr(target_os = "none", inline(never))]
+    pub(super) fn press(&mut self, button: PageButton) {
+        if self.instrument_swap.is_some() {
+            // Leaving the picker takes the displayed choice immediately.
+            self.finish_swap();
             if matches!(button, PageButton::Edit | PageButton::Home) {
                 return;
             }
         }
-        if matches!(button, PageButton::Home) && self.bass_slot.take().is_some() {
-            return;
-        }
-        if matches!(button, PageButton::Home)
-            && self.view == View::Fx
-            && self.insert_slot.take().is_some()
-        {
-            return;
-        }
         let next = match button {
+            PageButton::Home => self.back(),
             PageButton::HoldEdit => {
                 if self.can_swap() {
                     self.instrument_swap = Some(self.part());
@@ -513,16 +574,6 @@ impl Navigation {
                 self.bank_parent = self.view;
                 View::BeatFx(self.beat_effect)
             }
-            PageButton::Home if self.view.is_fx_bank() => {
-                core::mem::replace(&mut self.bank_parent, View::Scope)
-            }
-            PageButton::Home if matches!(self.view, View::MasterFx(Some(_))) => {
-                View::MasterFx(None)
-            }
-            PageButton::Home if self.view == View::MasterFx(None) => match self.master_parent {
-                View::BeatFx(_) => View::BeatFx(self.beat_effect),
-                origin => origin,
-            },
             PageButton::Fx if matches!(self.view, View::MasterFx(_)) => {
                 if self.master_parent == View::Channel {
                     View::Channel
@@ -543,8 +594,6 @@ impl Navigation {
             PageButton::Glo if self.view.is_fx_bank() => self.open_master(),
             PageButton::Edit if self.view.is_mixer() => View::Clipboard,
             PageButton::Edit if self.view == View::Clipboard => View::Mixer,
-            PageButton::Home if self.view == View::Channel => View::Mixer,
-            PageButton::Home => View::Scope,
             PageButton::Glo if self.view.is_mixer() => View::Scope,
             PageButton::Glo => View::Mixer,
             PageButton::Edit if self.view == View::Scope => View::editor(self.part()),
@@ -565,6 +614,32 @@ impl Navigation {
             self.bass_slot = None;
         }
         self.view = next;
+    }
+
+    /// HOME clears a visible selection before leaving its page. Both FX banks
+    /// share a return page, even when FX cycles between them several times.
+    fn back(&mut self) -> View {
+        self.picker_feedback = None;
+        match self.view {
+            View::Scope | View::Envelope if self.bass_slot.take().is_some() => self.view,
+            View::Fx if self.insert_slot.take().is_some() => View::Fx,
+            View::Fx | View::BeatFx(_) => core::mem::replace(&mut self.bank_parent, View::Scope),
+            View::MasterFx(Some(_)) => View::MasterFx(None),
+            View::MasterFx(None) => match self.master_parent {
+                View::BeatFx(_) => View::BeatFx(self.beat_effect),
+                origin => origin,
+            },
+            View::Channel => View::Mixer,
+            View::Scope
+            | View::SampleEdit
+            | View::Clipboard
+            | View::VoiceMode
+            | View::Envelope
+            | View::Arp
+            | View::Lfo
+            | View::Mixer
+            | View::Sequencer => View::Scope,
+        }
     }
 
     fn open_master(&mut self) -> View {
@@ -589,6 +664,20 @@ impl Navigation {
             && self.bass_slot.is_none()
             && self.instrument_swap.is_none()
             && self.picker_feedback.is_none()
+    }
+
+    /// Project the current page onto the panel after each transition. HOME
+    /// means Back everywhere the instrument's JAM shortcut is unavailable.
+    #[cfg_attr(target_os = "none", inline(never))]
+    pub(super) fn page_lamps(&self, leds: &mut Leds, quick_mix: bool) {
+        let master = matches!(self.view, View::MasterFx(_));
+        leds.set(Button::Home, !self.at_instrument_home());
+        leds.set(Button::Glo, quick_mix || self.view.is_mixer() || master);
+        leds.set(Button::Fx, self.view.is_fx_bank() || master);
+        leds.set(Button::Seq, self.view == View::Sequencer);
+        leds.set(Button::Env, self.view == View::Envelope);
+        leds.set(Button::Lfo, self.view == View::Lfo);
+        leds.set(Button::Arp, self.view == View::Arp);
     }
 
     pub(super) fn preset_role(&self) -> PresetRole {
@@ -766,6 +855,75 @@ mod tests {
     }
 
     #[test]
+    fn fx_and_home_stay_lit_across_both_banks_until_returning_to_the_303() {
+        let mut nav = Navigation::INITIAL;
+        let mut leds = Leds::default();
+        assert_eq!(nav.part(), Part::Bass);
+        for (button, view, lit) in [
+            (PageButton::Fx, View::BeatFx(BeatEffect::Echo), true),
+            (PageButton::Fx, View::Fx, true),
+            (PageButton::Home, View::Scope, false),
+        ] {
+            nav.press(button);
+            nav.page_lamps(&mut leds, false);
+            assert_eq!(nav.view, view);
+            assert_eq!(leds.is_on(Button::Home), lit);
+            assert_eq!(leds.is_on(Button::Fx), lit);
+            assert!(!leds.is_on(Button::Glo));
+        }
+    }
+
+    #[test]
+    fn home_lamp_survives_deselecting_a_device_and_an_insert() {
+        let mut nav = Navigation::INITIAL;
+        let mut leds = Leds::default();
+        nav.press(PageButton::Fx);
+        nav.press(PageButton::Fx);
+        nav.turn(1, 0);
+        nav.press(PageButton::Glo);
+        nav.turn(-1, 0);
+        assert_eq!(nav.view, View::MasterFx(Some(Device::Dynamics)));
+        for (view, slot, master) in [
+            (View::MasterFx(None), None, true),
+            (View::Fx, Some(0), false),
+            (View::Fx, None, false),
+        ] {
+            nav.press(PageButton::Home);
+            nav.page_lamps(&mut leds, false);
+            assert_eq!((nav.view, nav.insert_slot()), (view, slot));
+            assert!(leds.is_on(Button::Home));
+            assert!(leds.is_on(Button::Fx));
+            assert_eq!(leds.is_on(Button::Glo), master);
+        }
+        nav.press(PageButton::Home);
+        nav.page_lamps(&mut leds, false);
+        assert_eq!(leds, Leds::default());
+    }
+
+    #[test]
+    fn changing_pages_replaces_the_page_lamp_and_keeps_home() {
+        let mut nav = Navigation::INITIAL;
+        let mut leds = Leds::default();
+        leds.set(Button::Play, true);
+        for (page, lamp) in [
+            (PageButton::Fx, Button::Fx),
+            (PageButton::Env, Button::Env),
+            (PageButton::Lfo, Button::Lfo),
+            (PageButton::Arp, Button::Arp),
+            (PageButton::Seq, Button::Seq),
+            (PageButton::Glo, Button::Glo),
+        ] {
+            nav.press(page);
+            nav.page_lamps(&mut leds, false);
+            let mut expected = Leds::default();
+            for button in [Button::Play, Button::Home, lamp] {
+                expected.set(button, true);
+            }
+            assert_eq!(leds, expected, "after {page:?}");
+        }
+    }
+
+    #[test]
     fn jam_store_does_not_write_flash_and_a_solo_save_waits_for_audio() {
         let mut save = SaveButton::default();
         save.update(true, true, false);
@@ -799,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_hold_fires_once_and_a_short_scope_press_still_taps() {
+    fn pattern_edit_hold_fires_once_and_a_short_press_still_taps() {
         let mut edit = EditButton::default();
         let start = u32::MAX - 20;
         assert_eq!(edit.update(true, true, true, start), None);
@@ -823,6 +981,84 @@ mod tests {
     }
 
     #[test]
+    fn edit_owns_the_first_and_last_turn_even_on_a_quick_swap() {
+        for view in [View::Scope, View::Mixer, View::Channel] {
+            let mut edit = EditButton::default();
+            let mut nav = Navigation {
+                view,
+                focus: Channel::Two,
+                ..Navigation::INITIAL
+            };
+            let mut presets = 1;
+            assert_eq!(
+                edit.assignment(&mut nav, true, true, u32::MAX, &mut presets),
+                None
+            );
+            nav.turn(0, presets);
+            nav.poll_pickers(u32::MAX, true, false);
+            assert_eq!(nav.instrument_swap, Some(Part::Tr808));
+            assert_eq!(nav.part(), Part::Bass);
+
+            // Releasing before the 200 ms preview applies both turns once.
+            assert_eq!(
+                edit.assignment(&mut nav, false, false, 2, &mut presets),
+                None
+            );
+            assert_eq!(presets, 0);
+            assert_eq!(
+                (nav.view, nav.focus, nav.part()),
+                (view, Channel::Two, Part::Tr909)
+            );
+            assert_eq!(nav.rack.assignments[1].generation, 1);
+            assert_eq!(nav.picker_feedback, None);
+            assert_eq!(nav.preset_role(), PresetRole::Channel);
+            nav.turn(0, 1);
+            assert_eq!(nav.focus, Channel::Three);
+        }
+    }
+
+    #[test]
+    fn only_an_unused_edit_tap_opens_the_local_editor() {
+        for (view, part, local) in [
+            (View::Scope, Part::Guitar, View::VoiceMode),
+            (View::Scope, Part::Sampler, View::SampleEdit),
+            (View::Mixer, Part::Bass, View::Clipboard),
+            (View::Channel, Part::Bass, View::Clipboard),
+        ] {
+            for (delta, release) in [(0, 5), (0, 60), (1, 5)] {
+                let mut edit = EditButton::default();
+                let mut nav = Navigation {
+                    view,
+                    ..Navigation::INITIAL
+                };
+                nav.rack.assignments[0] = Assignment::new(part);
+                assert_eq!(edit.assignment(&mut nav, true, true, 0, &mut 0), None);
+                assert_eq!(nav.instrument_swap, Some(part));
+                for mut presets in [delta, -delta] {
+                    assert_eq!(
+                        edit.assignment(&mut nav, false, true, 1, &mut presets),
+                        None
+                    );
+                    nav.turn(0, presets);
+                }
+                if let Some(button) = edit.assignment(&mut nav, false, false, release, &mut 0) {
+                    nav.press(button);
+                }
+                assert_eq!(
+                    nav.view,
+                    if delta == 0 && release < 60 {
+                        local
+                    } else {
+                        view
+                    }
+                );
+                assert_eq!(nav.instrument_swap, None);
+                assert_eq!(nav.rack.assignments[0], Assignment::new(part));
+            }
+        }
+    }
+
+    #[test]
     fn sel_hold_solos_once_and_a_second_press_restores_the_mix() {
         let mut nav = Navigation::INITIAL;
         let mut sel = SelButton::default();
@@ -842,6 +1078,31 @@ mod tests {
         assert_eq!(nav.solo, None);
         assert!(!sel.select(&mut nav, view, false, true, 190));
         assert!(!sel.select(&mut nav, view, false, false, 191));
+    }
+
+    #[test]
+    fn scope_source_chord_and_solo_leave_pattern_ownership_alone() {
+        let mut nav = Navigation::INITIAL;
+        let mut seq = crate::sequencer::Sequencer::INITIAL;
+        let mut sel = SelButton::default();
+        // The switches may debounce a sweep apart. HOME completes the chord
+        // before the pending SEL tap can change the sequence.
+        assert!(!sel.scope(&mut nav, &mut seq, false, true, true, 0));
+        assert!(sel.scope(&mut nav, &mut seq, true, false, true, 1));
+        assert!(!sel.scope(&mut nav, &mut seq, false, false, true, 61));
+        assert!(!sel.scope(&mut nav, &mut seq, false, false, false, 65));
+        assert_eq!(nav.solo, None);
+
+        // Hold to solo, then change the source with HOME held and tap to exit.
+        assert!(!sel.scope(&mut nav, &mut seq, false, true, true, 70));
+        assert!(!sel.scope(&mut nav, &mut seq, false, false, false, 130));
+        assert_eq!(nav.solo, Some(nav.focus));
+        assert!(sel.scope(&mut nav, &mut seq, true, true, true, 140));
+        assert!(!sel.scope(&mut nav, &mut seq, false, false, false, 141));
+        assert_eq!(nav.solo, Some(nav.focus));
+        assert!(!sel.scope(&mut nav, &mut seq, false, true, true, 142));
+        assert_eq!(nav.solo, None);
+        assert_eq!(seq.enabled, [true; CHANNELS]);
     }
 
     #[test]

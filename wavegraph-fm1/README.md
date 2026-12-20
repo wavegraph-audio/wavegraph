@@ -60,21 +60,19 @@ capture FIFO drops excess frames and local playback continues.
 
 ## Swap the instrument on one channel
 
-1. On the instrument’s main screen or in either GLO mixer view, turn **PRESETS**
-   to the destination channel. Hold **EDIT** for **0.6 seconds**, then release.
-   EDIT blinks. The instrument screen shows a mint frame and the channel number.
-   In GLO, the header changes to **CH 1 / ASSIGN** (or the corresponding channel).
-2. Turn **PRESETS** through the alphabetical instrument list. Each click highlights
-   a name. After **200 ms** without a turn, the highlighted instrument takes over.
-   If you overshoot, turn back before pausing.
-3. Play the keys or let the pattern run. The list closes after one second and
-   EDIT keeps blinking. Turn PRESETS and pause again to try another instrument.
-   The destination stays fixed and the other channels keep playing.
-4. **Tap EDIT** to keep the displayed choice and return to the same instrument
-   screen, mixer overview or strip editor. Tapping during the 200 ms pause
-   takes the choice immediately. PRESETS now moves between channels again.
+1. On the instrument screen or in either GLO mixer view, turn **PRESETS** to
+   the channel you want to change.
+2. Hold **EDIT** and turn **PRESETS** immediately. A moving green dashed
+   outline marks the assignment. The channel stays fixed while you browse.
+3. Release **EDIT** to take the highlighted instrument immediately. PRESETS
+   now moves between channels again.
 
-![Channel 1 with the TR-808 highlighted in the instrument list, then playing the TR-808 with the list closed and the mint frame still visible](assets/instrument-swap.png)
+To audition several instruments, keep EDIT down. Pause on a name for **200 ms**
+to hear it. Play a few notes or listen to the running pattern, then turn
+PRESETS again. The list closes after one second of inactivity. You can keep
+browsing until you release EDIT.
+
+![Channel 1 with the TR-808 highlighted in the instrument list, then playing the TR-808 with EDIT still held](assets/instrument-swap.png)
 
 A short **EDIT** press from the ordinary instrument screen opens voice mode on
 FM, Guitar, Hoover, Super Saw, and Wavetable, or sample-region editing on Sampler.
@@ -108,8 +106,8 @@ For example, turn **PRESETS** to channel 2. With its 303 faceplate open,
 **ALGORITHM** recalls Pump Panel. Turn **SELECT** to Cutoff and the same
 **ALGORITHM** knob now adjusts Cutoff. On the channel FX page, select slot 2
 and turn ALGORITHM to choose its effect. Turning PRESETS takes that editor to
-another channel. To replace the 303 itself, hold EDIT. The blinking assignment
-mode pins the destination and gives PRESETS the instrument list until exit.
+another channel. To replace the 303 itself, hold EDIT, turn PRESETS to an
+instrument, and release EDIT.
 
 When adding a page, update its HOME guide and check the whole gesture during
 playback. A musician should be able to hold a note, mix another strip and return
@@ -132,7 +130,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | SEQ | Open the current instrument’s pattern bank. SEQ or HOME returns to its instrument. |
 | Piano keys in the SEQ pattern view | The sixteen white keys select slots 1–16 from left to right. The active slot flashes. |
 | REC | In SAMPLE mode, REC outside the clipboard records notes into the current sequence. With TAPE LOOP selected, REC arms or punches out an audio pass from an instrument or FX page. On SEQ, REC ends an active tape pass first, then records notes. |
-| Hold EDIT on an instrument scope or in either GLO mixer view | [Swap the instrument on this channel](#swap-the-instrument-on-one-channel). While EDIT blinks, turn PRESETS and pause for 200 ms to audition. Tap EDIT to keep the displayed choice and exit. |
+| Hold EDIT on an instrument scope or in either GLO mixer view | [Swap the instrument on this channel](#swap-the-instrument-on-one-channel). Turn PRESETS, pause for 200 ms to audition, or release EDIT to keep the choice immediately. |
 | EDIT on an FM, Hoover, Super Saw, or wavetable scope | Open the voice mode page. Turn SELECT to choose Poly, Chord or Unison. In Chord, turn ALGORITHM to choose the displayed chord. SEL advances one mode and knob 1 also edits the chord. EDIT or HOME returns to the scope. |
 | EDIT on the Guitar scope | Turn SELECT or tap SEL to switch between Slide and Poly. Tap EDIT or HOME to return. |
 | HOME on the instrument overview | Tap to open JAM. F/G/A/B launch the four scenes. Hold HOME for the page guide. |
@@ -164,14 +162,16 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Hold GLO on a scope or supported editor | Open the [momentary mixer](#momentary-mixer). Knobs 1–4 set channel levels. The first four white keys toggle the corresponding strips. Release GLO to return. |
 | HOME | Tap to go back one level. Hold for 0.6 seconds to see the controls for the current page. Release to dismiss the guide and stay on the same page. |
 | Tap EDIT in GLO | Open [PCM CLIPBOARD](#sample-a-chord-into-the-clipboard). Knob 3 selects SAMPLE or [TAPE LOOP](#layer-a-live-tape-loop). REC arms capture. |
-| Tap SEL in the GLO overview or channel edit | Toggle the focused channel’s audio, or clear its solo. Each strip shows its saved ON/OFF setting. |
+| Tap SEL on the instrument scope | Mute or resume this channel's pattern, just as in the SEQ bank. Play it from the keys or USB MIDI while the other patterns continue. If this strip is soloed, the first tap clears solo. |
+| Hold HOME and tap SEL on the instrument scope | Switch between the focused voice and the post-MASTER mix (DAC) without changing pattern playback. |
+| Tap SEL in the GLO overview or channel edit | Toggle the focused channel’s audio, including live notes, or clear its solo. |
 | Hold SEL on an instrument scope or in the mixer | Solo the focused strip after 600 ms. Its amber **S** lights in GLO and its SEL lamp blinks. Tap SEL on that strip to restore the mix. |
 | Knobs 1–4 in the GLO overview | Set channel faders 1–4 independently. |
 | SELECT in mixer | Open channel edit and move between the four strips. The selected strip is highlighted. |
 | Knobs 1–3 in channel edit | Set the fader, reverb send and delay send on the highlighted channel. |
 | PRESETS in GLO overview or channel edit | Move keyboard and mixer focus to another strip. Hold EDIT to assign an instrument to the focused strip. |
 | HOME in channel edit | Return to the mixer overview. Press HOME again to return to the instrument. |
-| FX on an instrument | Open Beat FX on the focused channel. Tap FX again for Channel FX. Subsequent FX taps alternate between the two named banks. |
+| FX on an instrument | Open Beat FX on the focused channel. Tap FX again for Channel FX. HOME stays lit as FX switches banks. Tap HOME on either bank's main page to return to the instrument. |
 | Channel FX | Edit the channel’s two insert slots and sends. Turn SELECT to pick a slot and ALGORITHM to choose its effect. PRESETS switches channel and keeps the slot selected. For 3-BAND EQ, knobs 1–3 adjust low, mid and high by ±12 dB. Press SEL to bypass the selected effect. HOME returns to the sends, where knobs 2 and 3 set reverb and delay. |
 | Knobs 1–4 with CHORUS selected | Set rate, depth, wet-path tone and wet/dry mix. Both taps fold into the mono strip. |
 | Beat FX | Turn SELECT for Echo, Flanger, Slicer or PCF. Turn PRESETS for the channel. Knob 1 sets the beat division shared by the four effects. |
@@ -181,17 +181,16 @@ to the same control. Put mix-wide edits on a visibly global page.
 | FX or GLO in the global rack | FX returns to the mixer, keeping the selected strip if you entered from channel edit. GLO returns to the FX bank that opened the rack, or Beat FX if you entered from the mixer. |
 | SEL in a global device or 303 insert | Toggle that device. The SEL lamp shows its enabled state. |
 | ALGORITHM on the master FX overview | Turn left for half output (−6 dB) or right for full output (0 dB). If a device is selected, tap HOME first. |
-| Tap SEL on the instrument scope | Clear solo if this strip is soloed. Otherwise switch the scope between the selected voice (VCA for mono, SRC for FM and 303, OSC for Super Saw and wavetable, KIT for either drum machine) and the post-MASTER DAC mix. |
 | Both OCTAVE buttons | Press together to return the piano roll to its default octave. Hold both for two seconds to enter USB download mode. |
 
-For **HOOVER**, turn PRESETS to the destination channel on the instrument screen. Hold EDIT until it blinks, turn PRESETS to **HOOVER**, then tap EDIT to play. Use the four knobs for cutoff, pitch sweep, PWM depth and chorus rate. Press ENV to see the shared pitch/filter/amp contour. Turn SELECT or press SEL to cycle through times T1–T4, levels L1–L3 plus resonance, DCO pulse/saw/sub waveforms plus sub level, and filter/PWM/noise settings. Dominator opens with a low wind-up and sweeps about five semitones above the played note. Hold the key to hear it settle onto pitch, or lift early to catch the rev on its way up. On the scope, ALGORITHM recalls Dominator, Fast Hoover, What The and Twin Peak in that order. To replay a Hoover chord or phrase at another pitch, [sample it into the clipboard](#sample-a-chord-into-the-clipboard).
+For **HOOVER**, turn PRESETS to the destination channel on the instrument screen. Hold EDIT, turn PRESETS to **HOOVER**, and release EDIT to play. Use the four knobs for cutoff, pitch sweep, PWM depth and chorus rate. Press ENV to see the shared pitch/filter/amp contour. Turn SELECT or press SEL to cycle through times T1–T4, levels L1–L3 plus resonance, DCO pulse/saw/sub waveforms plus sub level, and filter/PWM/noise settings. Dominator opens with a low wind-up and sweeps about five semitones above the played note. Hold the key to hear it settle onto pitch, or lift early to catch the rev on its way up. On the scope, ALGORITHM recalls Dominator, Fast Hoover, What The and Twin Peak in that order. To replay a Hoover chord or phrase at another pitch, [sample it into the clipboard](#sample-a-chord-into-the-clipboard).
 
 For a stereo audition from the factory rack, assign HOOVER to channel 3 or 4. These strips start with empty insert slots. The Hoover's built-in chorus reaches the headphones and USB capture in stereo on a clean strip. The channel fader and master controls act on both returns. A serial channel insert, Beat Flanger, Slicer or Pattern Filter takes the mono sum while it processes the Hoover. The sampler clipboard, tape and reverb/delay sends also take the mono sum.
 
 ![Fast Hoover playing a chord on the FM-1 rack panel](assets/hoover.png)
 
 To play FM, choose a channel with PRESETS on the instrument screen. Hold EDIT,
-turn PRESETS to **FM SYNTH**, then tap EDIT. FM starts on **04 Marimba**.
+turn PRESETS to **FM SYNTH**, then release EDIT. FM starts on **04 Marimba**.
 The panel keys play two octaves higher for a bright mallet sound. Press OCT−
 twice from the default octave to play the lower register. REC and the step
 editor store the pitch you play. Incoming MIDI and existing clips keep their
@@ -303,12 +302,16 @@ DRIVE to soften the accents or LEVEL to sit the bass farther back in the mix.
 Muting the strip in GLO stops it feeding the echo and plate. Existing tails ring out.
 
 Try Pump Panel with accented, sliding notes and sweep cutoff with knob 1.
-The existing sequencer automation still owns its recorded parameters during
-playback, so a pattern can temporarily override preset cutoff, resonance or
-overdrive. MIDI CC17, clip automation and the OVERDRIVE LFO target all address the same
-post-VCA amount.
-Play the piano roll or mute that channel's sequence to hear the stored
-settings directly; the preset does not replace the sequence with the record's riff.
+Each turn takes control of that dial for **one second** after the last click.
+Keep turning to extend the sweep. The other dials and the second 303 keep
+following their patterns. When you stop, the dial rejoins the automation at
+the current point in the phrase. Your edit stays as the manual setting.
+
+For example, select Overdrive with SELECT and ride it with ALGORITHM while
+turning Cutoff with knob 1. Let go of Cutoff first to hear its pattern sweep
+resume while you keep shaping Overdrive. Tap SEL to mute the pattern and
+play the manual settings from the keys. MIDI CC17, clip automation, and the
+OVERDRIVE LFO target all address the same post-VCA amount.
 
 The first row of dials follows the [Roland TB-03][tb03] order from Tuning
 through Cutoff, Resonance, Env Mod, Decay and Accent. The four numbered
@@ -343,13 +346,14 @@ Overdrive covers 0–100%.
 
 Each cap and the waveform actuator point to their saved settings. During pattern
 playback a separate red mark on each automated control follows the sequencer.
-The marks disappear when you play the 303 live, mute its pattern or stop playback.
+Turning a dial hides its mark until automation resumes. The marks disappear
+when you play the 303 live, mute its pattern, or stop playback.
 The scope opens on the selected 303’s pre-fader signal (SRC). Each sweep starts
 at an oscillator phase wrap and shows 27.2 ms of filtered audio, about two
 cycles of the factory bass line’s low D. The fixed time scale lets you see the
 cycles draw closer together on an upward slide. Automatic
 sensitivity fits each sweep to the display and stops boosting below −36 dBFS
-so tails fade to a flat line. Press SEL to see the master mix (DAC) at its
+so tails fade to a flat line. Hold HOME and tap SEL to see the master mix (DAC) at its
 fixed scale.
 
 Hold a bass note on channel one, turn PRESETS to channel two, and play the
@@ -427,7 +431,7 @@ hold a note to hear the pulse width sweep around its starting point.
 
 ## Guitar
 
-Hold **EDIT**, turn **PRESETS** to **GUITAR**, then tap **EDIT**.
+Hold **EDIT**, turn **PRESETS** to **GUITAR**, then release **EDIT**.
 Guitar opens on **9PM**. Tap A4, then play A4 again and hold it.
 Press B4 while A4 is down to slide up. Lift B4 to slide back to A4.
 Lift both keys for a fresh pick. Strike velocity sets the level of
@@ -485,7 +489,7 @@ address the same six controls on `guitar.1`.
 ## Super Saw
 
 On the instrument screen, turn **PRESETS** to the destination channel. Hold
-**EDIT**, turn **PRESETS** to **SUPER SAW**, then tap **EDIT** to play it.
+**EDIT**, turn **PRESETS** to **SUPER SAW**, then release **EDIT** to play it.
 The strip keeps its MIDI channel, level and sends. Each assigned instance has
 four independently gated voices and its own panel settings. Each note has seven
 oscillators, a pitch-tracking high-pass, a resonant low-pass and both envelopes.
@@ -496,7 +500,7 @@ six detents per octave. Knob 2 (**RESO**) emphasizes frequencies around the
 cutoff. Knob 3 (**DETUNE**) spreads the six side saws, and knob 4 (**MIX**)
 sets their level around the center saw. K1 and K2 move the filter sliders,
 and K3 and K4 turn the oscillator dials. The 240 × 144 scope opens
-on the filtered voice (**OSC**). Press **SEL** to see the
+on the filtered voice (**OSC**). Hold **HOME** and tap **SEL** to see the
 post-MASTER mix (**DAC**). The small display shows the channel and the held
 key, or the pattern status during playback. The four-bar pattern leaves space
 between sustained upper notes so the beating is audible.
@@ -515,7 +519,7 @@ attack. Lengthening AMP release also lets you hear the filter close after key-up
 ## Wavetable
 
 On the instrument screen, choose the channel with **PRESETS**. Hold **EDIT**,
-turn **PRESETS** to **WAVETABLE**, then tap **EDIT**.
+turn **PRESETS** to **WAVETABLE**, then release **EDIT**.
 Play D4 to hear D2, F2, A2, and C3 together. Turn **SELECT** 12 clicks
 clockwise to move up one octave, or tap **EDIT** and choose **Poly** for
 one note per key.
@@ -544,7 +548,7 @@ The red VALUE wheel follows the numbered encoder you turn. Its parameter
 lights in the matrix. SCAN tracks the newest sounding voice. MIX shows the
 blend between the two organ frames (0–99). FRAME shows the position in
 either 64-frame bank (0–63). The 240 × 160 scope shows the channel's
-polyphonic output with automatic gain. **SEL** switches to the master mix at fixed gain.
+polyphonic output with automatic gain. **HOME + SEL** switches to the master mix at fixed gain.
 **PLAY** triggers one root per stab for the organ programs in Chord mode.
 Other settings use the original voiced Wavetable patterns.
 
@@ -632,12 +636,12 @@ the audio voice. [Robin Whittle’s circuit description][accent-sweep]
 
 Turn PRESETS to channel three to play the factory 808. To put another 808
 on any channel, choose its strip with PRESETS in GLO. Hold EDIT, turn PRESETS
-to **TR-808**, then tap EDIT. The strip keeps its MIDI channel, fader, sends
+to **TR-808**, then release EDIT. The strip keeps its MIDI channel, fader, sends
 and sequence mute. Tap GLO to open the instrument.
 
 The six colored switches follow the panel keys. A strike depresses the cap and lights
 the lens. The lamp dims through the tail and goes dark when the voice stops.
-The scope shows the pre-fader kit, and SEL switches it to the master output.
+The scope shows the pre-fader kit, and HOME + SEL switches it to the master output.
 Knobs 1–4 adjust kick Tone, kick Decay, snare Tone and Snappy. Each dial shows
 its current value.
 
@@ -659,7 +663,7 @@ sets each voice's excitation.
 
 ## TR-909 instrument view
 
-Select a TR-909 channel with PRESETS to see its pre-fader kit waveform. SEL
+Select a TR-909 channel with PRESETS to see its pre-fader kit waveform. HOME + SEL
 switches the trace to the final DAC mix. The orange pulse follows the transport.
 The six key lamps follow this kit in either scope mode. Each lamp flashes at
 the attack and glows dimly through the tail. A closed hat cuts off an open hat
@@ -684,7 +688,7 @@ to the same live view.
 ## Chromatic sampler
 
 On the instrument screen, choose a channel with **PRESETS**. Hold **EDIT**,
-turn **PRESETS** to **SAMPLER**, then tap **EDIT** to play. A new strip starts on **AMEN BRK**.
+turn **PRESETS** to **SAMPLER**, then release **EDIT** to play. A new strip starts on **AMEN BRK**.
 The first four **ALGORITHM** positions are drum loops. Turn clockwise from
 **AMEN BRK** through **SPEED GAR**, **TWO STEP**, and **LOOSE BRK**.
 Continue to **MIN7 STAB**, **RAVE RISE**, **AIRHORN**, **LASER ZAP**,
@@ -749,7 +753,7 @@ on the instrument page to hear the filter contour. At 100% key tracking the
 cutoff moves an octave for every octave played. On **EDIT**, SHOT plays the
 whole region after a tap, GATE releases on key-up, and LOOP repeats the region
 while held. Mode and trim take effect on the next strike. On the instrument
-page **SELECT** transposes live keys and **SEL** switches the scope tap.
+page **SELECT** transposes live keys and **HOME + SEL** switches the scope tap.
 
 ### Play a drum loop
 
@@ -798,8 +802,8 @@ The SEQ pattern picker keeps its normal eight bank keys.
 
 1. From the Hoover instrument screen, press **GLO**, then **EDIT**. If you
    still have the factory rack, first choose a strip with **PRESETS** in **GLO**.
-   Hold **EDIT**, turn **PRESETS** to **HOOVER**, and tap **EDIT** to finish.
-   Tap **EDIT** again to open the clipboard. Check the source channel and
+   Hold **EDIT**, turn **PRESETS** to **HOOVER**, and release **EDIT** to finish.
+   Tap **EDIT** to open the clipboard. Check the source channel and
    instrument on the **PCM CLIPBOARD** page. You can
    turn **PRESETS** here to choose another channel before arming.
 2. Knob **1** sets **LENGTH** (one beat or one, two or four bars). Knob **2**
@@ -821,7 +825,7 @@ The SEQ pattern picker keeps its normal eight bank keys.
   to the sampler channel. Press **SEL** (**USE CLIPBOARD**), then **HOME**.
 - **Need a sampler.** Press **EDIT** to return to the mixer. Choose a
   different strip with **PRESETS**. Hold **EDIT**, turn **PRESETS** to
-  **SAMPLER**, then tap **EDIT**. Press **GLO** to open its instrument screen,
+  **SAMPLER**, then release **EDIT**. Press **GLO** to open its instrument screen,
   then turn **ALGORITHM** one click counterclockwise from **AMEN BRK** to **CLIPBOARD**.
 
 Play **D4** to hear the example chord as recorded, or **D5** to hear it an
@@ -890,7 +894,7 @@ slot. Press another key to replace the request or the active key to cancel it.
 Each channel starts its new clip at step one on the next bar line. The other
 channels continue wherever they are in their phrases. This adapts ReBirth’s
 independent pattern selectors to WaveGraph’s multi-bar loops. Each strip
-remembers its selection for each instrument until power-off. **SEL** mutes the
+remembers its selection for each instrument until power-off. **SEL** mutes the pattern on the
 displayed channel. **KNOB 2** browses its bars while stopped. Turn **SELECT**
 clockwise and use **KNOB 3** to set the master tempo. [ReBirth operation manual,
 pp. 19–21][rebirth] · [TB-03 owner's manual][tb03-manual]
@@ -1156,8 +1160,9 @@ held keys. The piano roll tracks panel and USB notes separately when they overla
 | WaveGraph attack / waveform | CC 73 / 70. Waveform values 0–63 select saw and 64–127 select square. |
 
 The factory sweeps follow the original cutoff, resonance and drive contours at
-seven-bit MIDI resolution. The sequencer owns each voice control it automates
-until the clip gives it back to the retained knob or USB setting. Other CCs
+seven-bit MIDI resolution. A panel turn temporarily overrides just that
+control on the local 303. The outgoing MIDI stream keeps the clip's original
+automation. Other CCs
 pass through to the host, including TB-03 delay time and feedback on CC 18
 and 19. The FM-1’s shared delay is edited in global FX. [Roland TB-03 MIDI
 implementation chart][tb03-midi]
@@ -1309,15 +1314,17 @@ Each strip has a volume fader under its meter. The center tick marks unity.
 Knobs 1–4 move the four faders directly in the overview. PRESETS moves the
 keyboard between channels. A mint channel number and rule mark the focused strip.
 Tap **SEL** to toggle its channel activator. All four start **ON** (mint).
+**LIVE** means the strip is on with its pattern muted. You can play it from
+the keys or USB MIDI. Tap SEL on the instrument screen or in the SEQ bank
+to bring the pattern back in time with the other channels.
 An **OFF** strip mutes its live and sequenced audio along with both post-fader
 sends. Its pattern keeps time and existing effect tails ring out. Turning the
 strip back on uses its current fader and send settings, including edits made
 while muted.
 
 Hold **SEL** for **600 ms** to hear the focused strip at its current fader
-level, even if its activator is OFF. An amber **S** beside ON/OFF marks
-the soloed strip. SEL blinks at the same rate as EDIT in assignment
-mode while that strip is focused on its instrument scope or in the mixer.
+level, even if its activator is OFF. An amber **S** marks the soloed strip.
+SEL blinks while that strip is focused on its instrument scope or in the mixer.
 Tap SEL there to clear solo, or focus another strip and hold SEL to move
 the solo. The other patterns keep playing in time. Clearing solo restores
 the current activator, fader and send settings for all four strips.
@@ -1327,8 +1334,8 @@ between strips. The highlighted row shows which strip Knobs 1–3 will edit.
 All four strips use the same dark palette for every instrument assignment.
 
 PRESETS moves focus in both the **GLO / LEVELS** overview and the **CH 1 / STRIP**
-editor. To replace an instrument, hold EDIT until **CH 1 / ASSIGN** appears
-with your channel number, browse with PRESETS, then tap EDIT to finish.
+editor. To replace an instrument, hold EDIT, browse with PRESETS, and
+release EDIT to finish.
 Any instrument can occupy any slot, including four independent TB-303s.
 The strip keeps its MIDI channel, activator, fader, inserts, and sequence
 mute. Its sends follow the strip, with a separate pair for Guitar. Switching

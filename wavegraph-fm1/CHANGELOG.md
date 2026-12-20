@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Give each 303 dial to the player until one second after its last turn.
+  The pattern then resumes at its current value.
+- Hold EDIT and turn PRESETS to replace an instrument. A moving green
+  outline marks the channel. Release EDIT to keep the selection.
+- Tap SEL on the instrument screen to mute its pattern and keep the keys
+  live. Hold SEL to solo as before. Use HOME + SEL for the scope source.
+- Keep HOME lit when switching between Beat FX and Channel FX. Clear a
+  selected insert before going back to the instrument.
 - Fold the standalone organ into Wavetable. Assigning Wavetable now plays
   House Organ in minor sevenths two octaves down. ALGORITHM also selects
   Analog Organ, Resonant Saw, and Vocal Formants. Both organs preserve

@@ -2,7 +2,8 @@
 
 use crate::{bass, instrument::Part, panel::Channel};
 use wavegraph_303::{Message, Parameter};
-use wavegraph_core::parameter::{ManualPolicy, ParameterOwnership};
+use wavegraph_core::parameter::{ManualPolicy, ParameterOwner, ParameterOwnership};
+use wavegraph_dsp::bytecode::Error;
 use wavegraph_patterns::Bank;
 pub(crate) use wavegraph_patterns::{SLOTS, TICKS_PER_BAR as BAR};
 pub(crate) type Clip = wavegraph_patterns::Clip<'static>;
@@ -129,6 +130,71 @@ const GUITAR_LEAD: Clip = Clip {
     },
 };
 
+/// Encoder turns claim individual dials for one second of audio. Keep the
+/// original clip values advancing behind them, including across a loop.
+#[derive(Clone, Copy)]
+pub(super) struct KnobHolds {
+    active: u8,
+    until: [u32; bass::Knob::ALL.len()],
+}
+
+impl KnobHolds {
+    pub(super) const EMPTY: Self = Self {
+        active: 0,
+        until: [0; bass::Knob::ALL.len()],
+    };
+
+    pub(super) fn turn(&mut self, knob: bass::Knob, until: u32) {
+        self.active |= 1 << knob as u8;
+        self.until[knob as usize] = until;
+    }
+
+    pub(super) fn holds(&self, cc: u8) -> bool {
+        self.active != 0
+            && bass::Knob::from_cc(cc).is_some_and(|knob| self.active & (1 << knob as u8) != 0)
+    }
+
+    /// Break the render interval at the first deadline. The audio clock can
+    /// wrap, but each interval ends at or before every outstanding deadline,
+    /// so the wrapping difference always counts frames still to play.
+    pub(super) fn advance(
+        &mut self,
+        now: u32,
+        limit: &mut usize,
+        mut expired: impl FnMut(bass::Knob) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if self.active != 0 {
+            for knob in bass::Knob::ALL {
+                let bit = 1 << knob as u8;
+                if self.active & bit != 0 {
+                    let left = self.until[knob as usize].wrapping_sub(now);
+                    if left == 0 {
+                        self.active &= !bit;
+                        expired(knob)?;
+                    } else {
+                        *limit = (*limit).min(left as usize);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Mask only the published copy. The original keeps the latest CC for
+    /// immediate playback on expiry, even when the next CC is several bars away.
+    pub(super) fn effective(&self, mut clip: Automation) -> Automation {
+        if self.active != 0 {
+            for knob in bass::Knob::ALL {
+                if self.active & (1 << knob as u8) != 0 {
+                    clip.cc
+                        .manual(knob.parameter() as usize, ManualPolicy::TakeOver);
+                }
+            }
+        }
+        clip
+    }
+}
+
 /// Clip ownership on this strip, including delay CCs forwarded to an external TB-03.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Automation {
@@ -159,14 +225,22 @@ impl Automation {
         self.cc.automated(i)
     }
 
-    /// The panel always retains the new value. The voice hears it when the clip
-    /// releases that parameter. Notes, LFO offsets and the Muffler remain live.
+    pub(crate) fn owner(&self, parameter: Parameter) -> ParameterOwner {
+        if parameter == Parameter::Muffler {
+            // CC18 is the external delay on this host.
+            ParameterOwner::Program
+        } else {
+            self.cc.owner(parameter as usize)
+        }
+    }
+
+    /// Retain edits under clip ownership. A physical turn grants temporary
+    /// manual ownership. Notes, LFO offsets, and the Muffler remain live.
     pub(crate) fn permits_panel(&self, message: Message) -> bool {
         let Some(parameter) = Parameter::from_message(message) else {
             return true;
         };
-        parameter == Parameter::Muffler
-            || ManualPolicy::RetainBase.permits_edit(self.cc.owner(parameter as usize))
+        ManualPolicy::RetainBase.permits_edit(self.owner(parameter))
     }
 
     pub(crate) fn values(self) -> impl Iterator<Item = (u8, u8)> {

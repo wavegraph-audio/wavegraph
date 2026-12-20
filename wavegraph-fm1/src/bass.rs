@@ -126,6 +126,9 @@ const fn positions(detents: [u8; 8]) -> [Position; 8] {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Controls {
     values: [Position; 8],
+    // A turn at either stop still claims the knob. Per-knob revisions keep
+    // simultaneous turns distinct from MIDI, native edits, and preset recall.
+    turns: [u8; Knob::ALL.len()],
     // The nearest CC for external feedback and exact local settings for edited knobs.
     // Keep the raw bits so comparing two panel snapshots needs no float operations.
     midi: [Option<u8>; 8],
@@ -150,6 +153,7 @@ impl Controls {
     pub(super) const INITIAL: Self = Self {
         // 500 Hz, 50% resonance, 24 semitones, 600 ms, concert pitch, 1.5 ms, 50% accent, OD off.
         values: positions([18, 50, 24, 60, 120, 5, 50, 0]),
+        turns: [0; Knob::ALL.len()],
         midi: [None; 8],
         native: [0; 8],
         slide: false,
@@ -307,6 +311,10 @@ impl Controls {
         self.turn_with(knob, detents, Knob::turn_direct);
     }
 
+    pub(super) fn turned_since(&self, previous: &Self, knob: Knob) -> bool {
+        self.turns[knob as usize] != previous.turns[knob as usize]
+    }
+
     pub(super) fn turn(&mut self, knob: Knob, detents: i8) {
         self.turn_with(knob, detents, |knob, value, delta| {
             Position::new(knob.turn(value.detent(), delta))
@@ -318,6 +326,8 @@ impl Controls {
         if detents == 0 {
             return;
         }
+        let revision = &mut self.turns[knob as usize];
+        *revision = revision.wrapping_add(1);
         self.midi[knob as usize] = None;
         self.native[knob as usize] = 0;
         let value = &mut self.values[knob as usize];
