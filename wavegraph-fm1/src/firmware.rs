@@ -1003,11 +1003,8 @@ mod app {
             if (self.nav.view == View::Sequencer) != self.seq.page.is_some() {
                 self.seq.toggle_page();
             }
-            if !home && !quick_mix {
-                if self.seq.page == Some(SeqPage::Step) && self.nav.part().is_kit() && select != 0 {
-                    self.seq.drum_pads = select > 0;
-                }
-                self.seq.turn(select, scan.encoder_delta(Encoder::Knob3));
+            if !home && !quick_mix && self.nav.view == View::Sequencer {
+                self.turn_sequencer(&scan, select);
             }
             if (channel_changed || self.seq.page != Some(SeqPage::Generate))
                 && (self.roll.is_some() || self.seq.preview_bars != 0)
@@ -1225,6 +1222,7 @@ mod app {
                 if status == SaveStatus::Saved {
                     self.saved_song = song;
                     self.seq.variation = None;
+                    self.seq.entry.leave_bar();
                     self.seq.full = false;
                 }
                 self.seq.save =
@@ -1417,6 +1415,27 @@ mod app {
             capture_rec
         }
 
+        // Keep page-specific encoder handling outside the SRAM scanner.
+        #[inline(never)]
+        fn turn_sequencer(&mut self, scan: &Scan, select: i8) {
+            let third = scan.encoder_delta(Encoder::Knob3);
+            if self.seq.page != Some(SeqPage::Step) {
+                self.seq.turn(select, third);
+            } else if self.nav.part().is_kit() {
+                if select != 0 {
+                    self.seq.drum_pads = select > 0;
+                }
+            } else if self.seq.channel == self.nav.focus {
+                self.seq.turn_entry(
+                    &EDITS,
+                    self.nav.part(),
+                    [select, third, scan.encoder_delta(Encoder::Knob4)],
+                    scan.is_down(Button::Sel),
+                    &self.saved_song,
+                );
+            }
+        }
+
         #[inline(never)]
         fn edit_sequence(
             &mut self,
@@ -1427,6 +1446,9 @@ mod app {
             house_m7: bool,
             take_ready: bool,
         ) {
+            if channel_changed {
+                self.seq.entry = crate::sequencer::edit::Entry::INITIAL;
+            }
             if self.seq.save == SaveStatus::Saving {
                 return;
             }
@@ -1467,6 +1489,7 @@ mod app {
             } else if edit == Some(PageButton::Edit) {
                 if self.seq.page == Some(SeqPage::Step) && scan.is_down(Button::Sel) {
                     if let Some(at) = self.seq.edit_address(self.nav.part(), house_m7, None) {
+                        self.seq.entry.clear_message();
                         if EDITS.restore(at) {
                             self.seq.update_edit_status(&EDITS, &self.saved_song);
                         }

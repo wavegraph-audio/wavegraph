@@ -457,6 +457,44 @@ mod tests {
     }
 
     #[test]
+    fn transposed_phrase_reloads_as_independent_steps() {
+        use crate::sequencer::Sequencer;
+
+        let edits = Edits::new();
+        let mut seq = Sequencer::INITIAL;
+        seq.toggle_page();
+        seq.step_edit();
+        seq.turn_entry(&edits, Part::Bass, [1, 0, 0], false, &Song::INITIAL);
+        assert!(seq.entry.active());
+        let start = seq.edit_address(Part::Bass, false, None).expect("303 STEP");
+        seq.write_phrase(&edits, start, 49, &Song::INITIAL);
+        seq.write_phrase(&edits, Address { step: 4, ..start }, 53, &Song::INITIAL);
+        let saved = Box::leak(Box::new(SavedSteps::new()));
+        commit(&edits, saved, &mut [0; CAPACITY]);
+        let mounted = Edits::with_saved(saved);
+        for step in 0..4 {
+            let left = mounted.step(Address { step, ..start });
+            let right = mounted.step(Address {
+                step: 4 + step,
+                ..start
+            });
+            assert!(left.edited() && right.edited());
+            assert_eq!(left.tied(), right.tied());
+            assert_eq!(left.slide(), right.slide());
+            assert!(
+                left.notes()
+                    .map(|mut n| {
+                        n.number += 4;
+                        n
+                    })
+                    .eq(right.notes())
+            );
+        }
+        assert!(!mounted.step(Address { step: 8, ..start }).edited());
+        assert!(!mounted.has_changes());
+    }
+
+    #[test]
     fn recorded_trill_keeps_both_slides_after_save_and_reload() {
         use crate::sequencer::{
             Assignment, Message, Navigation, PatternPlayer, Sequencer, Track, edit::Recorder,

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Set the cursor advance in melodic STEP. On the 303, copy a phrase,
+  transpose it with the keys, rotate it, and undo the whole pass.
 - Recover nine more 4 KiB sectors in both firmware builds. Store the 909
   cymbals as lossless WGR1 streams, read WTD1 wavetable cycles directly
   from flash, share panel guide captions, and use single-precision filter

@@ -636,6 +636,7 @@ impl Screen {
         let title: &[u8] = match part {
             Part::Mono => b"SEQ MONO",
             Part::Polysynth => b"SEQ POLY",
+            Part::Bass if view == SeqPage::Step && seq.entry.active() => b"303 PHRASE ",
             Part::Bass if seq.channel == Channel::Two => b"SEQ 303 HI ",
             Part::Bass => b"SEQ 303 LOW",
             Part::Tr909 => b"SEQ TR-909",

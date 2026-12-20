@@ -137,6 +137,8 @@ to the same control. Put mix-wide edits on a visibly global page.
 | REC in JAM | Record a take of scene changes. Press REC again to finish, or stop with PLAY. |
 | SAVE in SEQ | Stop playback, then tap SAVE once to store kept pattern edits, scenes and the take. Reinstalling the firmware restores the factory bank. |
 | EDIT in SEQ | Tap for the step editor. On kits, black keys select a drum and white keys toggle its steps. Turn SELECT right for pad entry at the cursor, or left for rows. Hold EDIT in the bank for the pattern generator. |
+| KNOB 3 in melodic STEP | Set ADV to move the cursor 0 to 15 steps after each note. Zero keeps the cursor still for chords. |
+| SELECT in 303 STEP | Choose the start with KNOB 1 and the length with KNOB 4. Turn SELECT right to copy. Play a key per paste, turn KNOB 3 to rotate, and turn SELECT left to finish. Hold SEL and turn SELECT left to restore the bar. |
 | SEL held in the step editor | Tap a key to erase one pitch from an edited chord, rest a melody, or clear a drum. Tap an erased kit step or pad again to restore that voice's original hits. Press EDIT to undo the cursor step's unsaved changes. |
 | PRESETS in SEQ | Browse channels 1–4 while staying in the sequence view. |
 | KNOB 2 in the pattern bank | Browse the bars of the selected clip while stopped. While playing, the view follows the audio playhead. |
@@ -1104,6 +1106,39 @@ saving the erase.
 Hold **SEL** and press **EDIT** to undo edits to that step since the last save.
 The panel can hold 16 changed bars at once. Restoring all changes to a bar or
 saving the bank frees that working space.
+
+#### Entering a riff
+
+In melodic STEP, turn **KNOB 3** to set **ADV**. The cursor starts with
+advance off. Set it to 1 to type a melody, or to 4 to play the same position
+on successive beats. The cursor wraps within the bar. Erasing a note leaves
+the cursor in place.
+
+On the 303, try building a bar from one beat.
+
+1. Tap **SEQ**, then **EDIT**. Start with a four-step figure such as D2,
+   rest, A2, D3. You can also copy from a factory pattern or a recording.
+2. Turn **KNOB 1** to the first step. Leave **KNOB 4** at **LEN 4** and
+   turn **SELECT** right. **PHRASE** outlines the next destination. The
+   source stays on the clipboard even when you overwrite it.
+3. Play D2, F2, G2, and A2. Each key sets the pitch of the first sounding
+   note and writes four steps. The last beat is now A2, rest, E3, A3.
+   Turn **KNOB 3** between keys to rotate the rhythm of subsequent copies.
+4. Turn **SELECT** left. Move to step 15 and play G3 to change just the E3.
+   Hold **SEL** and turn **SELECT** left to restore the entire bar as it was
+   before the first paste, including any earlier unsaved edits.
+
+Copy 1 to 16 steps within one bar. Pasting keeps rests, velocities, ties,
+and slides inside the phrase. Factory notes use STEP timing with a
+three-quarter-step gate on short notes. Controller automation stays in its
+original position. A copy or paste cannot cross the bar line. If a pitch
+would leave MIDI range, the whole paste is refused.
+
+Undo lasts until you copy another phrase, change bars or channels, leave
+STEP, or save. The pasted notes are ordinary edits. Saving stores the notes
+and leaves the clipboard and undo history out of the bank.
+
+#### Saving the bank
 
 Stop playback and tap **SAVE** once in the SEQ bank or step editor.
 **SAVED** means the entire bank has been committed. The DAC plays silence
