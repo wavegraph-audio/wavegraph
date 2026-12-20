@@ -132,7 +132,7 @@ impl Clock {
     clippy::arithmetic_side_effects,
     reason = "The remainder divisor is guarded by the loop condition."
 )]
-fn gcd(mut left: u32, mut right: u32) -> u32 {
+pub(crate) const fn gcd(mut left: u32, mut right: u32) -> u32 {
     while right != 0 {
         let remainder = left % right;
         left = right;

@@ -2,15 +2,19 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+mod beat;
 pub mod clip;
 mod clock;
 pub mod drum;
+mod schedule;
 mod shuffle;
 pub mod song;
 pub mod track;
 mod transport;
 
+pub use beat::{Beat, BeatDuration};
 pub use clock::Clock;
+pub use schedule::{ScheduleError, Scheduler, Timed};
 pub use shuffle::Shuffle;
 pub use transport::Transport;
 

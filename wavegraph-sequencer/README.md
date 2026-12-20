@@ -65,6 +65,59 @@ Tempo changes preserve fractional time. A host can pause by leaving the clock
 and players untouched, or restart explicitly. Playback advances by spans ending
 at the next event tick, without walking every audio sample.
 
+## Scheduling in beats
+
+Use `Beat` for a position measured from the downbeat and `BeatDuration` for a
+length. One beat is a quarter note. Both store reduced fractions, so three
+eighth-note triplets span exactly one beat. The scheduler can play events
+between the clock's 32 ticks per beat.
+
+For example, at 120 BPM and 44,100 Hz each beat lasts 22,050 frames. A note
+held for a third of a beat ends at frame 7,350. In 128-frame blocks that is
+offset 54 of block 57, counting from zero.
+
+```rust
+use wavegraph_core::midi::{MidiMessage, Note};
+use wavegraph_sequencer::{Beat, BeatDuration, Clock, Scheduler, Timed};
+
+let start = Beat::ZERO;
+let length = BeatDuration::new(1, 3).expect("triplet");
+let end = start.checked_add(length).expect("one triplet from the start");
+let note = Note { number: 36, velocity: 116 };
+let events = [
+    Timed::new(start, MidiMessage::On(note)),
+    Timed::new(end, MidiMessage::Off(note.number)),
+];
+let mut clock = Clock::new(44_100, 1);
+clock.set_tempo(120);
+let mut player = Scheduler::new(clock, &events).expect("in beat order");
+
+let mut block = 0;
+while !player.remaining().is_empty() {
+    player.render(128, |offset, group| {
+        let expected = if group[0].at == start { (0, 0) } else { (57, 54) };
+        assert_eq!((block, offset), expected);
+    });
+    block += 1;
+}
+```
+
+Prepare the ordered slice before playback. `render` delivers a borrowed group
+for each occupied frame, preserving the supplied order. On a 303 this lets
+you turn slide on, strike the new pitch, release the old pitch, and turn
+slide off on the same sample. A block covers offsets `0..frames`. A release
+on its end boundary belongs to the next block.
+
+For a single inlet, `render_into` fills a caller-owned buffer of
+`wavegraph_core::Event` values. If the block would overflow, it reports the
+required count and leaves playback and storage unchanged. Size the buffer for
+the densest block at the fastest tempo, or split the block and retry.
+
+`set_tempo` takes effect on the next frame. To change tempo partway through
+a block, render up to the change, set the tempo, and render the rest. Pause
+by skipping the scheduler. `restart` rewinds the one-shot schedule. The host
+owns note lifetimes and must release held notes when interrupting a phrase.
+
 ## Scenes and takes
 
 A host implements `song::Scene` for its copyable rack snapshot. The FM-1 uses
