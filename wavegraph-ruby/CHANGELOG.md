@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Bundle the WaveGraph 0.2.0 host and a native Remote v2 client. Use
   `WaveGraph.open` to embed the engine or `WaveGraph::Remote.connect` to
