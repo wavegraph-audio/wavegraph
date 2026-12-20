@@ -22,4 +22,7 @@ runs:
     - name: Exercise the installed gem outside the checkout
       shell: bash
       working-directory: ${{ runner.temp }}
-      run: env -u WAVEGRAPH_LIBRARY ruby "$GITHUB_WORKSPACE/wavegraph-ruby/test/test_wavegraph.rb"
+      run: |
+        unset WAVEGRAPH_LIBRARY WAVEGRAPH_REMOTE_LIBRARY
+        ruby "$GITHUB_WORKSPACE/wavegraph-ruby/test/test_wavegraph.rb"
+        ruby "$(gem contents wavegraph --show-install-dir)/examples/duet.rb" --headless

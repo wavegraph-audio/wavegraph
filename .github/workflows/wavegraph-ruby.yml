@@ -7,6 +7,8 @@ on:
       - 'wavegraph/**'
       - 'wavegraph-sequencer/**'
       - 'wavegraph-remote/**'
+      - 'wavegraph-core/**'
+      - 'wavegraph-media/**'
       - Cargo.toml
       - Cargo.lock
       - '.github/actions/apt-install/**'
@@ -44,6 +46,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check the native Remote binding
+        if: matrix.runner == 'ubuntu-latest' && matrix.ruby == '4.0'
+        run: |
+          cargo fmt -p wavegraph-ruby --check
+          cargo clippy --locked -p wavegraph-ruby --all-targets
       - name: Install ALSA build dependencies
         uses: ./.github/actions/apt-install
         with:

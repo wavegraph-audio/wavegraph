@@ -7,6 +7,12 @@ module WaveGraph
   class Error < StandardError; end
   class InvalidPatch < Error; end
   class ClosedError < Error; end
+  # The host reassigned a node. Discover the graph again before editing.
+  class StaleTarget < Error; end
+  # An exchange ran out of time. A timed-out edit may have been applied.
+  class TimeoutError < Error; end
+  class BusyError < Error; end
+  class Unsupported < Error; end
 
   # :call-seq:
   #   WaveGraph.open(source = nil, bpm: 122, headless: false) { |host| ... } -> object
@@ -28,6 +34,10 @@ module WaveGraph
 end
 
 require_relative "wavegraph/native"
+require_relative "wavegraph/native_remote"
 require_relative "wavegraph/patch"
 require_relative "wavegraph/performance"
+require_relative "wavegraph/parameter"
+require_relative "wavegraph/graph"
+require_relative "wavegraph/remote"
 require_relative "wavegraph/host"

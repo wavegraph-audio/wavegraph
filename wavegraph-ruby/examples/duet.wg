@@ -1,0 +1,4 @@
+node acid tb303 instance=tb303.1 ch=1 cutoff=721
+node harmony tb303 instance=tb303.2 ch=1 cutoff=707
+output left acid.out
+output right harmony.out
