@@ -1421,9 +1421,11 @@ mod app {
             if self.seq.page != Some(SeqPage::Step) {
                 self.seq.turn(select, third);
             } else if self.nav.part().is_kit() {
-                if select != 0 {
-                    self.seq.drum_pads = select > 0;
-                }
+                self.seq.turn_drum_editor(
+                    self.nav.part(),
+                    select,
+                    scan.encoder_delta(Encoder::Knob4),
+                );
             } else if self.seq.channel == self.nav.focus {
                 self.seq.turn_entry(
                     &EDITS,

@@ -40,7 +40,7 @@ pub(super) const BLACK_KEYS: [u8; 11] = indices(PianoKey::BLACK);
 
 /// The upper probe keys can report a strike before the lower pressure keys.
 /// Allow two four-sweep touch cycles (8.8 ms) for a simultaneous row choice.
-/// Only ROWS uses this delay. Live pads and REC still respond immediately.
+/// Only drum STEP uses this delay. Live pads and REC still respond immediately.
 #[derive(Clone, Copy, Default)]
 pub(super) struct DrumTap {
     remaining: u8,
