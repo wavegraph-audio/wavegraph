@@ -18,7 +18,14 @@ pub(super) fn response(
 ) -> std::io::Result<()> {
     let mut writer = Response { request, response };
     let result = v2::decode_request(bytes, &mut [0; MAX_PAYLOAD])
-        .map_err(|_| Error::Invalid)
+        .map_err(|_| {
+            // When enabled, live requests are handled before discovery.
+            if v2::is_live_request(bytes) {
+                Error::Unsupported
+            } else {
+                Error::Invalid
+            }
+        })
         .and_then(|(_, query)| writer.answer(control, query, pending));
     if let Err(error) = result {
         // Discard partial descriptions if a definition exceeds a record limit.
@@ -103,7 +110,10 @@ pub(super) fn validate(graph: &Graph) -> std::io::Result<()> {
 // A bound Session owns both the immutable object table and its queue.
 // Rebinding creates a fresh pair. A slot cannot be reassigned between
 // this check and the renderer consuming the native edit.
-fn resolve(control: &Control, target: Target) -> Result<&'static InstrumentDefinition, Error> {
+pub(super) fn resolve(
+    control: &Control,
+    target: Target,
+) -> Result<&'static InstrumentDefinition, Error> {
     let graph = control.graph();
     let node = graph
         .nodes
@@ -253,6 +263,28 @@ mod tests {
     use wavegraph_remote::{Client, UnixTransport};
 
     const TIMEOUT: Duration = Duration::from_secs(2);
+
+    #[cfg(not(feature = "phrases"))]
+    #[test]
+    fn loop_status_reports_unsupported_without_phrases() -> io::Result<()> {
+        let session = Session::new(crate::compile(crate::RACK_3389)?, 122, OutputMode::Headless)?;
+        let control = session.control();
+        let graph = control.graph();
+        let bass = graph.target(graph.resolve("tb303.1").expect("bound fixture"))?;
+        // Status and Describe both carry just the assignment. Substitute
+        // the v2 Status tag without enabling the live codec for this build.
+        let mut frame = [0; MAX_FRAME];
+        let n =
+            v2::encode_request(7, Request::Describe(bass), &mut frame).map_err(io::Error::other)?;
+        frame[5] = 45;
+        let mut reply = Vec::new();
+        response(control, &frame[..n], 7, &mut reply, &mut None)?;
+        assert_eq!(
+            v2::decode_reply(&reply[1..], &mut [0; MAX_PAYLOAD]),
+            Ok((7, Reply::Error(Error::Unsupported)))
+        );
+        Ok(())
+    }
 
     // Pull the DSP exactly one submitted block at a time while the real
     // client exchanges length-prefixed SysEx with the bound RPC endpoint.

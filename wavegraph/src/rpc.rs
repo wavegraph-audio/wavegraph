@@ -5,6 +5,8 @@ mod discovery;
 mod hardware;
 #[cfg(all(unix, feature = "hardware"))]
 pub use hardware::midi_outputs;
+#[cfg(feature = "phrases")]
+mod live;
 #[cfg(feature = "media-player")]
 mod media;
 #[cfg(unix)]
@@ -87,6 +89,12 @@ impl Rpc {
     /// Enable Tokio's time driver for parameter waits. One wait may be
     /// outstanding per connection. MIDI and other queries continue on that
     /// stream. Match replies by their request IDs.
+    ///
+    /// With `phrases`, Remote v2 clients can submit loops to individual
+    /// instrument instances. Each stream owns one bounded upload. Closing
+    /// the stream discards its unfinished upload and leaves launched loops
+    /// playing. Without `phrases`, live commands report `Unsupported`.
+    ///
     /// When enabled by [`Self::with_shutdown`], a shutdown request stops the whole session.
     /// Dropping this future ends this connection. The engine and other clients keep running.
     ///
@@ -166,6 +174,8 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
     let mut frame = [0; MAX_FRAME];
     let mut response = Vec::new();
     let mut pending = None;
+    #[cfg(feature = "phrases")]
+    let mut upload = v2::live::Upload::default();
     #[cfg(feature = "media-player")]
     let mut cover = None;
     loop {
@@ -201,6 +211,10 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, rpc: &Rpc)
             let request = protocol::request_id(bytes).map_err(io::Error::other)?;
             response.clear();
             match bytes {
+                #[cfg(feature = "phrases")]
+                query if v2::is_live_request(query) => {
+                    live::response(control, query, request, &mut response, &mut upload)?;
+                }
                 query if v2::is_v2(query) => {
                     discovery::response(control, query, request, &mut response, &mut pending)?;
                 }

@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+- Accept live loop uploads over Remote v2 with `phrases`, including in the
+  `ffi` shared library. Keep playing the last committed loop if the client
+  disconnects during an upload.
 - Launch, replace, cancel, stop, and inspect a live loop per instrument
   through the host's `Control` handle. Schedule changes on a beat or bar
   while the underlying pattern keeps time. Enable `phrases` by default.

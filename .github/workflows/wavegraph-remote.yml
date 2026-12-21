@@ -6,6 +6,7 @@ on:
       - 'wavegraph-remote/**'
       - 'wavegraph-core/**'
       - 'wavegraph-media/**'
+      - 'wavegraph-sequencer/**'
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/wavegraph-remote.yml
@@ -37,6 +38,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Protocol and portable client tests
         run: cargo test -p wavegraph-remote --locked
+      - name: Live loop transactions
+        run: cargo test -p wavegraph-remote --no-default-features --features live --locked
       - uses: ./.github/actions/apt-install
         with:
           packages: pkg-config libasound2-dev

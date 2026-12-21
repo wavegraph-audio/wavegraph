@@ -1,7 +1,8 @@
 //! Remote v2 discovery and native parameter operations over MIDI SysEx.
 //!
 //! Each record uses the common [envelope](crate::protocol) with version 2.
-//! Tags 32 through 39 are requests and 64 through 78 are replies. This also
+//! Tags 32 through 39 are requests and 64 through 78 are replies. The optional
+//! live loop extension uses requests 40 through 45 and replies 79 and 80. This
 //! keeps them distinct from v1 bank and media records on shared dispatchers.
 //! Multibyte fields use little-endian byte order before MIDI packing. Floats
 //! are finite IEEE 754 binary32 values. Strings are UTF-8 without controls.
@@ -24,6 +25,9 @@ use wavegraph_core::{
     InstrumentId,
     parameter::{ParameterOwner, State},
 };
+
+#[cfg(feature = "live")]
+pub mod live;
 
 /// Discovery version, independent of signal bytecode and the crate version.
 pub const VERSION: u8 = 2;
@@ -229,6 +233,13 @@ pub enum Reply<'a> {
 #[must_use]
 pub fn is_v2(bytes: &[u8]) -> bool {
     protocol::is_remote(bytes) && bytes.get(4) == Some(&VERSION)
+}
+
+/// Recognize a v2 live loop request before decoding, even on a host that
+/// cannot play loops. Such hosts can answer with [`Error::Unsupported`].
+#[must_use]
+pub fn is_live_request(bytes: &[u8]) -> bool {
+    is_v2(bytes) && matches!(bytes.get(5), Some(40..=45))
 }
 
 impl Writer<'_> {

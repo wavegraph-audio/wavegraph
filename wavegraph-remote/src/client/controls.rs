@@ -513,7 +513,7 @@ impl<T: Transport> Stream<'_, T> {
     }
 }
 
-fn rejection(reason: Error) -> io::Error {
+pub(super) fn rejection(reason: Error) -> io::Error {
     let (kind, message) = match reason {
         Error::Busy => (io::ErrorKind::WouldBlock, "target is busy"),
         Error::NotReady => (
