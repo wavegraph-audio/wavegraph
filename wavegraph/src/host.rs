@@ -42,6 +42,8 @@ pub enum OutputMode {
 /// ends the session and releases its output.
 #[derive(Clone, Debug)]
 pub struct Control {
+    #[cfg(feature = "phrases")]
+    pub(crate) submissions: crate::live::Submissions,
     pub(crate) graph: Arc<Graph>,
     pub(crate) catalog: crate::InstrumentCatalog,
     pub(crate) commands: mpsc::Sender<Command>,
@@ -161,6 +163,8 @@ impl Control {
 
 #[derive(Debug)]
 pub(crate) struct Rendered {
+    #[cfg(feature = "phrases")]
+    loops: Vec<crate::live::LoopStatus>,
     pub(crate) samples: Block,
     playback: Playback,
     taps: Vec<TapBlock>,
@@ -172,6 +176,8 @@ impl Drop for Rendered {
         // The receiver may already have stopped. Never block output or
         // shutdown while returning preallocated telemetry storage.
         let _ = self.recycle.try_send(Frame {
+            #[cfg(feature = "phrases")]
+            loops: core::mem::take(&mut self.loops),
             measurements: core::mem::take(&mut self.playback.measurements),
             taps: core::mem::take(&mut self.taps),
             controls: core::mem::take(&mut self.playback.controls),
@@ -183,6 +189,8 @@ impl Drop for Rendered {
 /// identifies that block's first sample. A queued render is never observable.
 #[derive(Debug, Default)]
 pub(crate) struct Applied {
+    #[cfg(feature = "phrases")]
+    pub(crate) loops: Vec<crate::live::LoopStatus>,
     pub(crate) frame: Option<u64>,
     pub(crate) controls: Vec<(u8, wavegraph_instrument::Snapshot)>,
 }
@@ -205,6 +213,8 @@ impl Publisher {
         // device callback. The block owns the same observations as the UI.
         self.accepted.send_modify(|applied| {
             applied.frame = Some(applied.frame.map_or(0, |n| n.wrapping_add(FRAMES as u64)));
+            #[cfg(feature = "phrases")]
+            applied.loops.clone_from(&block.loops);
             for ((_, to), (_, from)) in applied.controls.iter_mut().zip(&block.playback.controls) {
                 to.clone_from(from);
             }
@@ -455,8 +465,8 @@ impl Session {
             .spawn(move || {
                 let editing = editor_banks.is_some();
                 engine::with_renderer_observed(patch, bpm, editing, |renderer, graph| {
-                    let patterns = if let Some(clips) = editor_banks {
-                        renderer.install_banks(clips, &graph)?;
+                    renderer.install_banks(editor_banks.unwrap_or_default(), &graph)?;
+                    let patterns = if editing {
                         renderer.patterns()
                     } else {
                         Vec::new()
@@ -472,6 +482,11 @@ impl Session {
                                 controls: renderer.instrument_controls().collect(),
                                 ..Frame::default()
                             },
+                        };
+                        #[cfg(feature = "phrases")]
+                        let frame = Frame {
+                            loops: Vec::with_capacity(graph.nodes.len()),
+                            ..frame
                         };
                         recycle.try_send(frame).expect("empty telemetry pool");
                     }
@@ -514,6 +529,8 @@ impl Session {
                         let mut frame = pool
                             .try_recv()
                             .map_err(|_| io::Error::other("telemetry buffer pool exhausted"))?;
+                        #[cfg(feature = "phrases")]
+                        renderer.capture_loops(&mut frame.loops);
                         let playback = if let Some(plan) = &plan {
                             renderer.measure(plan, &samples, &mut frame);
                             let measurements = frame.measurements;
@@ -554,6 +571,8 @@ impl Session {
                         };
                         if pcm
                             .blocking_send(Rendered {
+                                #[cfg(feature = "phrases")]
+                                loops: frame.loops,
                                 samples,
                                 playback,
                                 taps: frame.taps,
@@ -575,10 +594,14 @@ impl Session {
             }
         };
         let (publisher, accepted) = watch::channel(Applied {
+            #[cfg(feature = "phrases")]
+            loops: Vec::with_capacity(graph.nodes.len()),
             frame: None,
             controls: setup.controls.clone(),
         });
         let control = Control {
+            #[cfg(feature = "phrases")]
+            submissions: Default::default(),
             graph: Arc::new(graph),
             catalog,
             commands,

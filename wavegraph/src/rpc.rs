@@ -395,6 +395,8 @@ mod tests {
         let (commands, received) = mpsc::channel(2);
         let (_, accepted) = watch::channel(Applied::default());
         let control = Control {
+            #[cfg(feature = "phrases")]
+            submissions: Default::default(),
             graph: Arc::new(graph()),
             catalog: crate::BUILTINS,
             commands,
@@ -418,6 +420,8 @@ mod tests {
             ..Applied::default()
         });
         let rpc = Control {
+            #[cfg(feature = "phrases")]
+            submissions: Default::default(),
             graph: Arc::new(graph),
             catalog: crate::BUILTINS,
             commands,
@@ -458,6 +462,8 @@ mod tests {
         let (commands, mut received) = mpsc::channel(2);
         let (first_frame, accepted) = watch::channel(Applied::default());
         let rpc = Control {
+            #[cfg(feature = "phrases")]
+            submissions: Default::default(),
             graph: Arc::new(graph.clone()),
             catalog: crate::BUILTINS,
             commands,
