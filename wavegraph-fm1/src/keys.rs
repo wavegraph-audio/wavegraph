@@ -2,7 +2,7 @@
 
 use crate::{
     instrument::{Gate, GuitarWheel, Message, Note, Part, RoutedEvents, Track, at},
-    panel::{Assignment, CHANNELS, Channel},
+    panel::{Assignment, CHANNELS, Channel, ChordMemory},
     sequencer::DrumMessage,
 };
 use fm1::trs_midi::midly::{
@@ -465,6 +465,7 @@ struct Held {
 pub(super) struct Keys<const PANEL: usize> {
     channels: [ChannelKeys<PANEL>; CHANNELS],
     midi_epoch: u32,
+    pub(super) memory: ChordMemory,
 }
 
 struct ChannelKeys<const PANEL: usize> {
@@ -558,6 +559,13 @@ impl<const PANEL: usize> ChannelKeys<PANEL> {
         }
     }
 
+    /// Capture real holds before voice stealing or arpeggiation. In
+    /// particular, a latched arp pitch has no finger to learn from.
+    fn learn(&self) -> Option<wavegraph_polysynth::Chord> {
+        let held = self.panel.iter().chain(&self.midi);
+        wavegraph_polysynth::Chord::learn(held.map(|held| held.note.number))
+    }
+
     fn latest(&self) -> [PolyKey; POLYPHONY] {
         let mut midi = self.midi.iter().rev().peekable();
         let mut panel = self.panel.iter().rev().peekable();
@@ -580,6 +588,7 @@ impl<const PANEL: usize> Keys<PANEL> {
         Self {
             channels: [const { ChannelKeys::new() }; CHANNELS],
             midi_epoch: 0,
+            memory: ChordMemory::EMPTY,
         }
     }
 
@@ -714,6 +723,28 @@ impl<const PANEL: usize> Keys<PANEL> {
 
     pub(super) fn chord(&self, channel: Channel) -> &Chord {
         &self.channels[channel.index()].chord
+    }
+
+    /// Route a VOICE MODE sweep after updating all three live inputs.
+    pub(super) fn edit_voices(
+        &mut self,
+        channel: Channel,
+        track: &mut Track,
+        select: i8,
+        algorithm: i8,
+        sel: bool,
+        knobs: [i8; 4],
+    ) {
+        if select == 0 && algorithm == 0 && !sel && knobs == [0; 4] {
+            return;
+        }
+        self.memory.dismiss();
+        track.edit_voice_mode(select, algorithm, sel, knobs[0]);
+        if track.assignment.part != Part::Guitar {
+            let keys = &self.channels[channel.index()];
+            self.memory
+                .edit(&mut track.polyphony, knobs, || keys.learn());
+        }
     }
 
     pub(super) fn set_latch(&mut self, channel: Channel, latch: bool) {

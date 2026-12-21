@@ -2,50 +2,8 @@
 
 use wavegraph_core::{Tuning, midi::Note};
 
-const CHORD_COUNT: u8 = 16;
-const CHORDS: [(&str, &[u8]); CHORD_COUNT as usize] = [
-    ("Maj", &[0, 4, 7]),
-    ("Min", &[0, 3, 7]),
-    ("Maj7", &[0, 4, 7, 11]),
-    ("m7", &[0, 3, 7, 10]),
-    ("7", &[0, 4, 7, 10]),
-    ("Sus2", &[0, 2, 7]),
-    ("Sus4", &[0, 5, 7]),
-    ("Dim", &[0, 3, 6]),
-    ("Aug", &[0, 4, 8]),
-    ("6", &[0, 4, 7, 9]),
-    ("m6", &[0, 3, 7, 9]),
-    ("Dim7", &[0, 3, 6, 9]),
-    ("m7b5", &[0, 3, 6, 10]),
-    ("mMaj7", &[0, 3, 7, 11]),
-    ("Add9", &[0, 4, 7, 14]),
-    ("mAdd9", &[0, 3, 7, 14]),
-];
-
-/// A root-position chord of up to four notes.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Chord(u8);
-
-impl Chord {
-    /// Major triad.
-    pub const MAJOR: Self = Self(0);
-
-    /// Minor seventh (root, minor third, perfect fifth, and minor seventh).
-    pub const MINOR_SEVENTH: Self = Self(3);
-
-    /// Short chord symbol for panel displays.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        CHORDS[usize::from(self.0)].0
-    }
-
-    /// Move through the chord catalog, wrapping at either end.
-    #[must_use]
-    pub fn turn(self, delta: i8) -> Self {
-        let i = i16::from(self.0).saturating_add(i16::from(delta));
-        Self(i.rem_euclid(i16::from(CHORD_COUNT)).to_le_bytes()[0])
-    }
-}
+mod chord;
+pub use chord::Chord;
 
 /// Assignment of four oscillators to held notes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -57,6 +15,28 @@ pub enum VoiceMode {
     Chord(Chord),
     /// Stack four detuned oscillators on the most recent held key.
     Unison,
+    /// Scale the unison spread from 0 (in tune) to 100 (twice the usual
+    /// width). A value of 50 reproduces [`Self::Unison`]. Larger values
+    /// than 100 saturate at 100.
+    Spread(u8),
+}
+
+impl VoiceMode {
+    /// The unison spread as a percentage of its full range, when selected.
+    #[must_use]
+    pub fn spread(self) -> Option<u8> {
+        match self {
+            Self::Unison => Some(50),
+            Self::Spread(width) => Some(width.min(100)),
+            Self::Poly | Self::Chord(_) => None,
+        }
+    }
+
+    /// Whether all four voices follow one pitch, including exact unison.
+    #[must_use]
+    pub const fn is_unison(self) -> bool {
+        matches!(self, Self::Unison | Self::Spread(_))
+    }
 }
 
 /// Four most recently held roots, in priority order, with their strike velocities.
@@ -137,10 +117,11 @@ impl Keyboard {
         let root = self.held[0]?;
         match self.mode {
             VoiceMode::Poly => self.held.get(slot).copied().flatten(),
-            VoiceMode::Unison => (slot < 4).then_some(root),
+            VoiceMode::Unison | VoiceMode::Spread(_) => (slot < 4).then_some(root),
             VoiceMode::Chord(chord) => {
-                let offset = *CHORDS[usize::from(chord.0)].1.get(slot)?;
-                let number = root.number.checked_add(offset)?;
+                // Drop just the out-of-range voice. Clamping would double
+                // notes at the ends of the MIDI keyboard.
+                let number = root.number.checked_add_signed(chord.interval(slot)?)?;
                 (number < 128).then_some(Note { number, ..root })
             }
         }
@@ -157,18 +138,33 @@ impl Keyboard {
         (step != 0).then_some((note, step))
     }
 
-    /// Detune the four unison slots approximately −7, −2, +2 and +7 cents.
+    /// Detune the four unison slots by the selected width. At the default
+    /// width the offsets are approximately -7, -2, +2, and +7 cents.
     /// Return zero for increments reaching Nyquist.
     #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The largest product is (u32::MAX >> 8) * 100, which fits in u32."
+    )]
     pub fn step(&self, slot: usize, base: u32) -> u32 {
-        if self.mode != VoiceMode::Unison {
+        let Some(spread) = self.mode.spread() else {
             return base;
-        }
-        let step = match slot {
-            0 => base.saturating_sub(base >> 8),
-            1 => base.saturating_sub(base >> 10),
-            2 => base.saturating_add(base >> 10),
-            _ => base.saturating_add(base >> 8),
+        };
+
+        // An oscillator's phase advance is proportional to frequency.
+        // Offsetting it by 1/256 changes pitch by 1200 log2(1 + 1/256)
+        // or about 6.75 cents. The inner pair moves a quarter as far.
+        // Scale after the shift so 50 preserves the original rounding.
+        let detune = if matches!(slot, 1 | 2) {
+            base >> 10
+        } else {
+            base >> 8
+        };
+        let delta = detune * u32::from(spread) / 50;
+        let step = if slot < 2 {
+            base.saturating_sub(delta)
+        } else {
+            base.saturating_add(delta)
         };
         if step < (1 << 31) { step } else { 0 }
     }
@@ -238,6 +234,81 @@ mod tests {
     }
 
     #[test]
+    fn a_clipped_interval_drops_only_its_voice_and_release_restores_the_earlier_root() {
+        let mut keys = Keyboard::EMPTY;
+        let octaves = Chord::from_intervals(&[-12, 0, 12]).expect("octaves");
+        keys.set_mode(VoiceMode::Chord(octaves));
+        let low = Note {
+            number: 0,
+            velocity: 45,
+        };
+        let high = Note {
+            number: 127,
+            velocity: 86,
+        };
+        keys.press(low);
+        assert_eq!(keys.voice(0), None);
+        assert_eq!(keys.voice(1), Some(low));
+        assert_eq!(keys.voice(2), Some(Note { number: 12, ..low }));
+        keys.press(high);
+        assert_eq!(
+            keys.voice(0),
+            Some(Note {
+                number: 115,
+                ..high
+            })
+        );
+        assert_eq!(keys.voice(1), Some(high));
+        assert_eq!(keys.voice(2), None);
+        assert_eq!(keys.voice(4), None);
+        assert!(keys.release(127));
+        assert_eq!(keys.voice(1), Some(low));
+    }
+
+    #[test]
+    fn unison_width_is_symmetric_and_the_center_setting_matches_legacy_rounding() {
+        let mut keys = Keyboard::EMPTY;
+        let note = Note {
+            number: 69,
+            velocity: 100,
+        };
+        keys.press(note);
+        let base = 1_024_123;
+        for (mode, expected) in [
+            (VoiceMode::Spread(0), [base; 4]),
+            (
+                VoiceMode::Spread(25),
+                [1_022_123, 1_023_623, 1_024_623, 1_026_123],
+            ),
+            (
+                VoiceMode::Spread(50),
+                [1_020_123, 1_023_123, 1_025_123, 1_028_123],
+            ),
+            (
+                VoiceMode::Unison,
+                [1_020_123, 1_023_123, 1_025_123, 1_028_123],
+            ),
+            (
+                VoiceMode::Spread(100),
+                [1_016_123, 1_022_123, 1_026_123, 1_032_123],
+            ),
+            (
+                VoiceMode::Spread(255),
+                [1_016_123, 1_022_123, 1_026_123, 1_032_123],
+            ),
+        ] {
+            assert!(mode.is_unison());
+            keys.set_mode(mode);
+            for (slot, step) in expected.into_iter().enumerate() {
+                assert_eq!(keys.voice(slot), Some(note));
+                assert_eq!(keys.step(slot, base), step);
+            }
+        }
+        assert!(!VoiceMode::Chord(Chord::MAJOR).is_unison());
+        assert!(!VoiceMode::Poly.is_unison());
+    }
+
+    #[test]
     fn tuning_checks_nyquist_before_and_after_unison_detuning() {
         let mut keys = Keyboard::EMPTY;
         let note = Note {
@@ -258,5 +329,12 @@ mod tests {
             );
         }
         assert_eq!(keys.tuned_voice(3, &high), None);
+        keys.set_mode(VoiceMode::Spread(100));
+        assert_eq!(keys.tuned_voice(3, &high), None);
+        keys.set_mode(VoiceMode::Spread(0));
+        assert_eq!(
+            keys.tuned_voice(3, &high),
+            Some((note, high.phase_step(69)))
+        );
     }
 }

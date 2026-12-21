@@ -14,7 +14,7 @@ use crate::{
     instrument::{Part, SawControls, Track, Voice},
     keys::PolyKey,
     mixer::Mixer,
-    panel::{CHANNELS, Channel, Navigation, PresetRole, View},
+    panel::{CHANNELS, Channel, MemoryView, Navigation, PresetRole, View},
     sequencer::{
         BankPosition, DrumLamp, Position, SeqPage, Sequencer, Transport, pattern::Automation,
     },
@@ -38,6 +38,7 @@ pub struct Performance {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct Settings {
     tracks: [Track; CHANNELS],
+    memory: MemoryView,
     nav: Navigation,
     quick_mix: bool,
     mixer: Mixer,
@@ -50,6 +51,7 @@ impl Settings {
     fn sync_panel(&mut self, next: &Self) -> bool {
         let Self {
             tracks: _,
+            memory,
             nav,
             quick_mix,
             mixer,
@@ -58,6 +60,7 @@ impl Settings {
             master,
         } = self;
         if *nav == next.nav
+            && *memory == next.memory
             && *quick_mix == next.quick_mix
             && *mixer == next.mixer
             && *seq == next.seq
@@ -67,6 +70,7 @@ impl Settings {
             return false;
         }
         *nav = next.nav;
+        *memory = next.memory;
         *quick_mix = next.quick_mix;
         *mixer = next.mixer;
         *seq = next.seq;
@@ -81,6 +85,7 @@ impl Settings {
     fn initial() -> Self {
         Self {
             tracks: Track::rack(Navigation::INITIAL.rack.assignments),
+            memory: MemoryView::default(),
             nav: Navigation::INITIAL,
             quick_mix: false,
             mixer: Mixer::INITIAL,
@@ -112,6 +117,7 @@ impl Settings {
             bass_control: self.nav.bass_control(),
             bass_preset: track.bass_preset.index,
             mode: track.polyphony.mode,
+            memory: self.memory,
             fm: track.fm,
             hoover: track.hoover_patch(),
             guitar: track.guitar().0,
@@ -226,6 +232,7 @@ pub(super) struct Labels {
     pub(super) bass_control: Option<Control>,
     pub(super) bass_preset: u8,
     pub(super) mode: VoiceMode,
+    pub(super) memory: MemoryView,
     pub(super) hoover_page: crate::instrument::HooverPage,
     pub(super) hoover: wavegraph_hoover::Patch,
     pub(super) guitar: wavegraph_guitar::Params,
@@ -1941,6 +1948,9 @@ mod app {
             let channel = nav.focus;
             let view = nav.view;
             self.update_drum_steps(&seq, nav.part());
+            if view != self.settings.nav.view || channel != self.settings.nav.focus {
+                self.keys.memory.dismiss();
+            }
             self.settings.nav = nav;
             self.settings.quick_mix = quick_mix;
             // A grid press may have happened in a dropped scan. Apply it before
@@ -1994,8 +2004,17 @@ mod app {
                             crate::assets::CLIPBOARD_SLOT;
                     }
                 }
-                View::VoiceMode => self.settings.tracks[channel.index()]
-                    .edit_voice_mode(select, algorithm, sel, knobs[0]),
+                View::VoiceMode => {
+                    self.keys.edit_voices(
+                        channel,
+                        &mut self.settings.tracks[channel.index()],
+                        select,
+                        algorithm,
+                        sel,
+                        knobs,
+                    );
+                    self.settings.memory = self.keys.memory.view();
+                }
                 View::Channel => self
                     .settings
                     .mixer

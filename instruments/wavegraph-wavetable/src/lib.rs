@@ -255,11 +255,16 @@ impl<'a, T: Borrow<Tuning>, W: Copy> Wavetable<'a, T, W> {
         self.travel = travel;
     }
 
-    fn revoice(&mut self) {
+    fn revoice(&mut self, retune: bool) {
         let position_timing = (self.scan.mode == Mode::Envelope).then_some(&self.position_timing);
         for (i, voice) in self.voices.slots_mut().iter_mut().enumerate() {
             if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning.borrow()) {
-                voice.strike(note, step, self.bank, &self.timing, position_timing);
+                if retune && voice.envelope.is_gated() {
+                    voice.step = step;
+                    voice.level = Level::for_step(step);
+                } else {
+                    voice.strike(note, step, self.bank, &self.timing, position_timing);
+                }
             } else {
                 voice.release(&self.timing, &self.position_timing);
             }
@@ -298,8 +303,9 @@ impl<'a, T: Borrow<Tuning>, W: Copy> Wavetable<'a, T, W> {
             }
 
             Message::VoiceMode(mode) => {
+                let retune = self.keyboard.mode.is_unison() && mode.is_unison();
                 if self.keyboard.set_mode(mode) {
-                    self.revoice();
+                    self.revoice(retune);
                 }
             }
             Message::NoteOff(note) | Message::NoteOn { note, velocity: 0 } => {
@@ -311,7 +317,7 @@ impl<'a, T: Borrow<Tuning>, W: Copy> Wavetable<'a, T, W> {
                         }
                     }
                 } else if newest {
-                    self.revoice();
+                    self.revoice(false);
                 }
             }
             Message::NoteOn { note, velocity } => {
@@ -332,7 +338,7 @@ impl<'a, T: Borrow<Tuning>, W: Copy> Wavetable<'a, T, W> {
                         );
                     }
                 } else {
-                    self.revoice();
+                    self.revoice(false);
                 }
             }
         }
