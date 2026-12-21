@@ -27,8 +27,9 @@ close(sockets[0]);
 The host duplicates the descriptor. The caller owns the original on every return
 and can release the source buffer immediately. On success the graph is bound
 and the peer can send length-prefixed MIDI or query it using the
-[remote protocol][protocol]. Closing the peer ends that
-connection and playback continues. Pass `true` for clocked headless output.
+[remote protocol][protocol]. The `ffi` build includes Remote v2 live loops.
+The host keeps playing submitted loops when the peer disconnects and
+discards any incomplete upload. Pass `true` for clocked headless output.
 
 To reuse one patch, call `wavegraph_compile` once and pass its handle to
 `wavegraph_host_start` with a new socketpair for each host. Free the patch

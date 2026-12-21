@@ -7885,6 +7885,7 @@ dependencies = [
  "miniline",
  "wavegraph-core",
  "wavegraph-media",
+ "wavegraph-sequencer",
 ]
 
 [[package]]

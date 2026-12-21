@@ -52,6 +52,7 @@ away from a playing clip.
 | `cli` (default) | `wr` and the host client, with local socket support on Unix |
 | `fm1` | Adds `wr --fm1` and the `fm1-usb` MIDI transport |
 | `std` | Transport-independent host client and `UnixTransport` on Unix |
+| `live` | Adds `std`, a phrase builder, and Remote v2 live loop transactions |
 | `usb` | Adds `UsbTransport` to the host library |
 | `socket-cli` | Alias for `cli` |
 | No features | Bounded, allocation-free `no_std` protocol types and codecs for firmware |
@@ -226,6 +227,42 @@ Disable default features and enable `std` for the library alone, or `usb`
 to include the FM-1 transport. Each transport handles its own framing,
 connection lifetime and receive timeout.
 
+### Replace a live loop on the next bar
+
+Enable `live` in this crate and `phrases` on the desktop `wavegraph` host.
+With the transport playing, resolve the instrument by name. Send the whole
+phrase once. The host times the notes and keeps looping while the client
+prepares another variation.
+
+```rust,no_run
+# #[cfg(feature = "live")]
+# fn replace(client: &mut wavegraph_remote::Client<impl wavegraph_remote::Transport>)
+#     -> Result<(), Box<dyn std::error::Error>> {
+use core::time::Duration;
+use wavegraph_remote::v2::live::{Beat, BeatDuration, Phrase, When};
+
+let wait = Duration::from_secs(2);
+let graph = client.graph(wait)?;
+let bass = graph.target(graph.resolve("tb303.1").ok_or("missing bass")?)?;
+let riff = Phrase::new(BeatDuration::whole(4))
+    .accent(Beat::ZERO, 36, BeatDuration::whole(1))?;
+let revision = client.launch_loop(bass, &riff, When::Bar, wait)?;
+let status = client.loop_status(bass, wait)?;
+if status.active == Some(revision) {
+    println!("The new bass line is playing");
+}
+# Ok(())
+# }
+# fn main() {}
+```
+
+Launch another phrase on the same target to replace it. Use
+`client.cancel_loop(bass, wait)` to withdraw a pending change or
+`client.stop_loop(bass, When::Beat, wait)` to stop on the next beat.
+Submission returns a revision before the audio thread necessarily sees it.
+An immediate status read can still show the previous block. After a timeout
+at commit, inspect the loop before retrying. The commit may have succeeded.
+
 ## What a snapshot describes
 
 The firmware publishes a topology revision only after an audio block using that
@@ -284,6 +321,40 @@ An Error ends any exchange. A Set timeout leaves the result unknown.
 Read the applied state before deciding whether another edit is appropriate.
 The client caches descriptors by definition within the active graph, so two
 303s share the same metadata. Values always belong to one binding.
+
+### Live loop records
+
+The desktop extension leaves the v2 Hello mask unchanged. Probe with
+`loop_status` on an instrument. The FM-1 firmware does not implement this
+extension. All fields use little-endian order before SysEx packing.
+A target contains session and graph revision (two u32s), node (u8), and
+assignment generation (u32). A boundary byte is 1 for now, 2 for the next
+beat, or 3 for the next four-beat bar. Beat positions and durations are
+u32 numerator/denominator pairs in quarter notes, with nonzero denominators.
+
+| Tag | Payload | Success reply |
+| --- | --- | --- |
+| 40 Begin | Target, boundary, positive duration, u16 action count | 75 Queued |
+| 41 Chunk | u32 Begin ID, u16 action offset, 1 to 4 actions | 75 Queued |
+| 42 Commit | u32 Begin ID | 79 Launched, nonzero u64 revision |
+| 43 Stop | Target, boundary | 75 Queued |
+| 44 Cancel | Target | 75 Queued |
+| 45 Status | Target | 80 Status, active u64 revision and pending change |
+
+Each action starts with its beat position. Follow it with a canonical
+three-byte MIDI message on channel 1 (wire channel zero, release velocity 64,
+CCs 0 to 119), a slide (1, key, velocity), or a native edit (2, u16 ID,
+finite f32 value). Keep equal-time actions in order, including at chunk
+boundaries. In a status reply, active revision zero means no active loop.
+The pending change is a single zero byte if absent, otherwise a boundary
+byte and a u64 revision, where zero denotes a pending stop.
+
+Every record has its own request ID and acknowledgement or v2 Error.
+One connection stages at most 4,096 actions. Offsets start at zero and
+must be contiguous. A new Begin, an invalid continuation, a matching Stop
+or Cancel, or disconnect discards unfinished work. A complete Commit
+submits one change to the host. A disconnected client leaves previously
+submitted music under host control.
 
 ### Why does `wr watch` keep asking?
 

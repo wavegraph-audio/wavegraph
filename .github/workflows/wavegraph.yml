@@ -56,10 +56,11 @@ jobs:
         with:
           packages: pkg-config libasound2-dev
       - run: cargo check --locked -p wavegraph --no-default-features --lib
+      - run: cargo test --locked -p wavegraph --no-default-features --lib loop_status_reports_unsupported_without_phrases
       - name: Check the host reference manual
         run: cargo doc --locked -p wavegraph --lib --no-deps
       - run: cargo test --locked -p wavegraph
-      - run: cargo test --locked -p wavegraph --no-default-features --features phrases --test phrases --test live --test live_timing --test host_live
+      - run: cargo test --locked -p wavegraph --no-default-features --features phrases --test phrases --test live --test live_timing --test host_live --test remote_live
       - run: cargo test --locked -p wavegraph --features media
       - run: cargo test --locked -p wavegraph --no-default-features --features ffi
       - run: cargo install cbindgen --locked --version 0.29.4

@@ -9,8 +9,12 @@ repository.workspace = true
 keywords = ["audio", "midi", "wavegraph", "repl"]
 categories = ["multimedia::audio", "command-line-utilities"]
 
+[package.metadata.docs.rs]
+features = ["live"]
+
 [features]
 default = ["cli"]
+live = ["std", "dep:wavegraph-sequencer", "wavegraph-sequencer/alloc"]
 library = ["dep:wavegraph-media"]
 std = ["wavegraph-media/std"]
 usb = ["std", "dep:fm1-usb"]
@@ -21,6 +25,7 @@ socket-cli = ["cli"]
 [dependencies]
 wavegraph-media = { workspace = true, optional = true }
 wavegraph-core.workspace = true
+wavegraph-sequencer = { workspace = true, optional = true }
 fm1-usb = { version = "0.2", optional = true }
 clap = { version = "4.5", features = ["derive"], optional = true }
 miniline = { version = "0.1", default-features = false, optional = true }

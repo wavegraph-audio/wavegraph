@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- Enable `live` to launch, replace, stop, cancel, and inspect a loop on one
+  instrument in a desktop host. A complete phrase reaches the host before
+  it can replace the current loop.
+
 ## 0.2.0 (2026-12-12)
 
 ### Fixed
