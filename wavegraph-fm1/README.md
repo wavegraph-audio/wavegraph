@@ -138,6 +138,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | REC in JAM | Record a take of scene changes. Press REC again to finish, or stop with PLAY. |
 | SAVE in SEQ | Stop playback, then tap SAVE once to store kept pattern edits, scenes and the take. Reinstalling the firmware restores the factory bank. |
 | EDIT in SEQ | Tap for the step editor. On kits, turn SELECT or tap a black key to choose a drum. White keys toggle its steps. Turn K4 right for PADS or left for STEP. Hold EDIT in the bank for the pattern generator. |
+| KNOB 3 in drum STEP | Hold one or more white keys and turn to edit velocity. Turn with no key held to rotate the selected drum. Hold SEL and turn SELECT left to undo the last gesture. |
 | KNOB 3 in melodic STEP | Set ADV to move the cursor 0 to 15 steps after each note. Zero keeps the cursor still for chords. |
 | SELECT in 303 STEP | Choose the start with KNOB 1 and the length with KNOB 4. Turn SELECT right to copy. Play a key per paste, turn KNOB 3 to rotate, and turn SELECT left to finish. Hold SEL and turn SELECT left to restore the bar. |
 | SEL held in the step editor | Tap a key to erase one pitch from an edited chord, rest a melody, or clear a drum. Tap an erased kit step or pad again to restore that voice's original hits. Press EDIT to undo the cursor step's unsaved changes. |
@@ -1090,6 +1091,21 @@ black key 3 on the 808 or 4 on the 909. Tap whites **3, 7, 11, and 15**.
 Tap 7 again to remove just that hat. Adding a hit while stopped auditions
 it at the strike velocity. STEP waits about 9 ms for a black key struck
 together with a step so the newly selected drum gets the hit.
+
+Hold a lit white key and turn **KNOB 3** to change its velocity from 1 to
+127. The hit keeps playing while you turn. A tap without a turn removes it
+on release. On an empty step the same gesture adds a hit and adjusts it.
+Hold several keys to adjust their velocities together. **V** shows the
+velocity at the cursor. A dash means the step is empty.
+
+With the keys up, turn **KNOB 3** right to move the selected row later,
+or left to move it earlier. Hits wrap at the bar line. Velocity, MIDI pitch,
+and gate move together. Other drums, the tempo, and shuffle stay put.
+
+Hold **SEL** and turn **SELECT** left to undo the last gesture on this bar.
+All velocity changes during one hold count as one action. A rotation undoes
+one encoder update. Saving clears undo. **SEL** plus **EDIT** still
+restores the entire cursor step to its last saved state.
 
 Turn **KNOB 4** right for **PADS**. Turn **KNOB 1** to a step and play the
 first six white keys to stack drums there. Turn **KNOB 4** left to return

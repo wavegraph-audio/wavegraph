@@ -841,7 +841,7 @@ mod app {
         faders: Mixer,
         echo_step_edited: bool,
         pattern_pressed_at: Option<u32>,
-        drum_taps: Option<[DrumTap; 16]>,
+        drum_taps: Option<(Slot, wavegraph_909::Voice, [DrumTap; 16])>,
         recorder: Recorder,
         roll: Option<Roll>,
     }
@@ -1069,13 +1069,17 @@ mod app {
             let channel = self.nav.focus;
             let assignment = self.nav.rack.assignments[channel.index()];
             let rows = self.seq.drum_row(assignment.part).is_some();
-            if !rows
-                || channel_changed
-                || scan.encoder_delta(Encoder::Knob2) != 0
-                || quick_mix
-                || self.seq.save == SaveStatus::Saving
+            if let Some((slot, _, _)) = &self.drum_taps
+                && (!rows
+                    || channel_changed
+                    || *slot != self.seq.slot(channel, assignment.part)
+                    || scan.encoder_delta(Encoder::Knob2) != 0
+                    || quick_mix
+                    || self.seq.save == SaveStatus::Saving
+                    || edit == Some(PageButton::Edit))
             {
                 self.drum_taps = None;
+                self.seq.end_drum_gesture();
             }
             // Releases always reach their original owners, including across page changes.
             for key in scan.released_keys() {
@@ -1411,6 +1415,15 @@ mod app {
             if self.seq.page != Some(SeqPage::Step) {
                 self.seq.turn(select, third);
             } else if self.nav.part().is_kit() {
+                if select < 0 && scan.is_down(Button::Sel) && !self.seq.drum_pads {
+                    if self.seq.save != SaveStatus::Saving && self.seq.channel == self.nav.focus {
+                        self.drum_taps = None;
+                        self.seq.end_drum_gesture();
+                        self.seq
+                            .undo_drum(&EDITS, self.nav.part(), &self.saved_song);
+                    }
+                    return;
+                }
                 self.seq.turn_drum_editor(
                     self.nav.part(),
                     select,
@@ -1689,17 +1702,45 @@ mod app {
                 self.leds.set(key, voice == self.seq.drum_voice);
             }
             let steps = self.shared().drum_steps.lock(|mask| *mask);
-            let taps = self.drum_taps.get_or_insert_default();
+            let (_, voice, taps) = self.drum_taps.get_or_insert_with(|| {
+                (
+                    self.seq.slot(channel, part),
+                    self.seq.drum_voice,
+                    [DrumTap::Idle; 16],
+                )
+            });
+            if *voice != self.seq.drum_voice {
+                *voice = self.seq.drum_voice;
+                self.seq.end_drum_gesture();
+                for tap in taps.iter_mut() {
+                    tap.change_voice();
+                }
+            }
+            let third = scan.encoder_delta(Encoder::Knob3);
+            let mut claimed = false;
+            let mut active = false;
             for (step, index) in (0u8..).zip(STEP_KEYS) {
                 let key = PianoKey::new(index).expect("physical white key");
                 self.leds.set(key, steps & (1 << step) != 0);
-                let pressed = (editing && scan.pressed(key)).then(|| {
+                if !editing {
+                    continue;
+                }
+                let tap = &mut taps[usize::from(step)];
+                let down = scan.is_down(key);
+                // Even a canceled hold owns K3 through key-up. A turn on a
+                // different bar or voice must not rotate that entire row.
+                claimed |= down || scan.released(key) || !matches!(tap, DrumTap::Idle);
+                let pressed = scan.pressed(key).then(|| {
                     (
                         touch.velocity(key).unwrap_or(127),
                         scan.is_down(Button::Sel),
                     )
                 });
-                if let Some((velocity, erase)) = taps[usize::from(step)].scan(pressed)
+                let action = tap.scan(pressed, down, third, || {
+                    self.seq.drum_lit(&EDITS, part, step)
+                });
+                active |= !matches!(tap, DrumTap::Idle);
+                if let Some((velocity, erase)) = action.strike
                     && let Some(note) = self.seq.toggle_drum_step(
                         &EDITS,
                         part,
@@ -1708,11 +1749,21 @@ mod app {
                         erase,
                         &self.saved_song,
                     )
-                    && scan.is_down(key)
+                    && down
                 {
                     self.piano
                         .press_mapped(channel, assignment, key.midi_note(), note);
                 }
+                if action.delta != 0 {
+                    self.seq
+                        .drum_velocity(&EDITS, part, step, action.delta, &self.saved_song);
+                }
+            }
+            if editing && !claimed && third != 0 {
+                self.seq.rotate_drum(&EDITS, part, third, &self.saved_song);
+            }
+            if !active && (claimed || third != 0) {
+                self.seq.end_drum_gesture();
             }
         }
 

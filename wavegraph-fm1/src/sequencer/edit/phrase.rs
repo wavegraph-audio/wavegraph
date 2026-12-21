@@ -2,7 +2,7 @@
 //! once. Each key writes ordinary independent steps so playback, MIDI,
 //! saving, and subsequent edits use the existing note path.
 
-use super::{Address, AtomicU16, Bar, Edits, Ordering, Part, Step};
+use super::{Address, AtomicU16, Edits, Ordering, Part, Step};
 use crate::{
     panel::turn_index,
     sequencer::{SeqPage, Sequencer, save::SaveStatus, song::Song},
@@ -77,19 +77,13 @@ impl Entry {
 /// plugin RAM, outside both the sixteen live bars and the audio path.
 pub(super) struct Phrase {
     words: [AtomicU16; 16],
-    before: Bar,
 }
 
 impl Phrase {
     pub(super) const fn new() -> Self {
         Self {
             words: [const { AtomicU16::new(0) }; 16],
-            before: Bar::new(),
         }
-    }
-
-    pub(super) fn forget(&self) {
-        self.before.id.store(0, Ordering::Relaxed);
     }
 
     fn capture(&self, edits: &Edits, at: Address, width: u8) -> Result<(), Notice> {
@@ -103,7 +97,7 @@ impl Phrase {
         for (cell, word) in self.words.iter().zip(words) {
             cell.store(word, Ordering::Relaxed);
         }
-        self.before.id.store(at.bar_id(), Ordering::Relaxed);
+        edits.before.id.store(at.bar_id(), Ordering::Relaxed);
         Ok(())
     }
 
@@ -141,7 +135,7 @@ impl Edits {
     /// changing any notes. Latch a new bar's ID only after all writes.
     fn paste(&self, at: Address, entry: Entry, key: u8) -> Result<bool, Notice> {
         let id = at.bar_id();
-        if id != self.phrase.before.id.load(Ordering::Relaxed) {
+        if id != self.before.id.load(Ordering::Relaxed) {
             return Err(Notice::Unsupported);
         }
         let end = at.step.saturating_add(entry.width);
@@ -156,9 +150,7 @@ impl Edits {
         // Checkpoint the raw overrides just before the first successful
         // paste. A zero mask must read through to saved edits again on undo.
         if !entry.can_undo() {
-            for (backup, cell) in self.phrase.before.steps.iter().zip(&bar.steps) {
-                backup.install(cell.read());
-            }
+            self.remember_bar(id, bar);
         }
         let cells = &bar.steps[usize::from(at.step)..usize::from(end)];
         for (cell, word) in cells.iter().zip(words) {
@@ -166,25 +158,6 @@ impl Edits {
         }
         bar.id.store(id, Ordering::Release);
         Ok(true)
-    }
-
-    fn undo_phrase(&self, at: Address) -> bool {
-        let id = at.bar_id();
-        if id != self.phrase.before.id.load(Ordering::Relaxed) {
-            return false;
-        }
-        let Some(bar) = self.find(id).or_else(|| self.find(0)) else {
-            return false;
-        };
-        let mut live = false;
-        for (cell, backup) in bar.steps.iter().zip(&self.phrase.before.steps) {
-            let old = backup.read();
-            live |= old.edited();
-            cell.install(old);
-        }
-        bar.id.store(if live { id } else { 0 }, Ordering::Release);
-        self.phrase.forget();
-        true
     }
 }
 
@@ -219,7 +192,7 @@ impl Sequencer {
             && let Some(at) = self.edit_address(part, false, None)
         {
             if select < 0 && sel && old.can_undo() {
-                let restored = edits.undo_phrase(at);
+                let restored = edits.undo_bar(at);
                 self.entry.leave_bar();
                 if restored {
                     self.entry.notice = Some(Notice::Restored);

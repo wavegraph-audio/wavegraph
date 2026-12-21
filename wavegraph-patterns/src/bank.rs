@@ -133,6 +133,25 @@ impl Step {
         }
     }
 
+    /// A two-tick factory strike keeps its gate when copied into a sparse
+    /// drum override. Manual hits use six ticks. Bit 7 is outside the MIDI
+    /// pitch and is only a tie in generated melodic words. The packed kit
+    /// format requires an exact pitch match, so it never drops this flag.
+    #[must_use]
+    pub fn short_gate(&self, lane: usize) -> bool {
+        self.mask & GENERATED == 0 && self.notes.get(lane).is_some_and(|word| word & 0x80 != 0)
+    }
+
+    /// Set a drum strike and its gate together, including a gate-only change.
+    ///
+    /// # Panics
+    /// Panics if `lane` is outside the six saved lanes.
+    pub fn set_drum_hit(&mut self, lane: usize, note: Note, short: bool) {
+        self.set_drum_edit(lane, DrumEdit::Hit(note));
+        self.notes[lane] =
+            u16::from_le_bytes([note.number | (u8::from(short) << 7), note.velocity]);
+    }
+
     /// Expand a generator word using the kit's preferred MIDI notes in saved lane order.
     #[must_use]
     pub fn from_packed(word: u16, pads: Option<[u8; 6]>) -> Self {
@@ -196,11 +215,16 @@ impl Step {
 
     /// Sounding MIDI notes in saved lane order.
     pub fn notes(&self) -> impl Iterator<Item = Note> + '_ {
+        self.lane_notes().map(|(_, note)| note)
+    }
+
+    /// Sounding MIDI notes with their original lane indices.
+    pub fn lane_notes(&self) -> impl Iterator<Item = (usize, Note)> + '_ {
         self.notes
             .iter()
             .enumerate()
             .filter(|(lane, _)| self.mask & (1 << lane) != 0)
-            .filter_map(|(_, &word)| Self::unpack_note(word))
+            .filter_map(|(lane, &word)| Self::unpack_note(word).map(|n| (lane, n)))
     }
 
     fn unpack_note(word: u16) -> Option<Note> {

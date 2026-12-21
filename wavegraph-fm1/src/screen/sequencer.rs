@@ -646,19 +646,22 @@ impl Grid {
         } else if editing {
             // The margin beside the beat numbers leaves both footer lines
             // available for the controls, including while edits are unsaved.
-            text.text(0, 2, b"P", theme.ink);
-            text.number(1, 2, 2, u32::from(slot.number()), theme.ink);
+            if drum_row.is_none() {
+                text.text(0, 2, b"P", theme.ink);
+                text.number(1, 2, 2, u32::from(slot.number()), theme.ink);
+            }
             if part.is_kit() {
-                text.text(
-                    0,
-                    13,
-                    if drum_row.is_some() {
-                        b"SELECT DRUM  K4>PADS"
+                if drum_row.is_some() {
+                    text.text(0, 13, b"K3 ROT   HOLD+K3 VEL", theme.ink);
+                    text.text(0, 2, b"V", theme.ink);
+                    if let Some(velocity) = seq.drum_level(&EDITS, part) {
+                        text.number(1, 2, 3, u32::from(velocity), theme.ink);
                     } else {
-                        b"WHITE 1-6   K4<STEP "
-                    },
-                    theme.ink,
-                );
+                        text.text(1, 2, b" --", theme.ink);
+                    }
+                } else {
+                    text.text(0, 13, b"WHITE 1-6   K4<STEP ", theme.ink);
+                }
             } else if part == Part::Bass {
                 let value = if phrase {
                     text.text(0, 13, b"K3 ROT ", theme.ink);
@@ -726,7 +729,7 @@ impl Grid {
             text.text(0, 14, message.as_bytes(), theme.ink);
         } else if editing && matches!(seq.save, SaveStatus::Clean | SaveStatus::Changed) {
             let hint = if drum_row.is_some() {
-                "BLACK 1-6  WHITE HIT"
+                "SELECT DRUM  K4>PADS"
             } else if part.is_kit() {
                 "K1 STEP  K2 BAR     "
             } else if phrase {

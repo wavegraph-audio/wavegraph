@@ -42,35 +42,101 @@ pub(super) const BLACK_KEYS: [u8; 11] = indices(PianoKey::BLACK);
 /// Allow two four-sweep touch cycles (8.8 ms) for a simultaneous row choice.
 /// Only drum STEP uses this delay. Live pads and REC still respond immediately.
 #[derive(Clone, Copy, Default)]
-pub(super) struct DrumTap {
-    remaining: u8,
-    velocity: u8,
-    erase: bool,
+pub(super) enum DrumTap {
+    #[default]
+    Idle,
+    Waiting {
+        remaining: u8,
+        velocity: u8,
+        erase: bool,
+        turn: Option<i8>,
+    },
+    Held {
+        remove: bool,
+    },
+}
+
+/// Apply the strike first if a K3 turn coincides with a new hit.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(super) struct DrumAction {
+    pub(super) strike: Option<(u8, bool)>,
+    pub(super) delta: i8,
 }
 
 impl DrumTap {
-    pub(super) fn scan(&mut self, pressed: Option<(u8, bool)>) -> Option<(u8, bool)> {
-        if let Some((velocity, erase)) = pressed {
-            self.remaining = 8;
-            self.velocity = velocity;
-            self.erase = erase;
-            return None;
+    /// A waiting key follows a simultaneous row choice. An established
+    /// hold must never delete a hit on a different row at key-up.
+    pub(super) fn change_voice(&mut self) {
+        if matches!(self, Self::Held { .. }) {
+            *self = Self::Idle;
         }
-        self.remaining = self.remaining.checked_sub(1)?;
-        (self.remaining == 0).then_some((self.velocity, self.erase))
     }
-}
 
-#[test]
-fn drum_tap_retains_the_original_strike_until_the_voice_keys_settle() {
-    let mut tap = DrumTap::default();
-    assert_eq!(tap.scan(None), None);
-    assert_eq!(tap.scan(Some((78, true))), None);
-    for _ in 0..7 {
-        assert_eq!(tap.scan(None), None);
+    pub(super) fn scan(
+        &mut self,
+        pressed: Option<(u8, bool)>,
+        down: bool,
+        delta: i8,
+        lit: impl FnOnce() -> bool,
+    ) -> DrumAction {
+        let mut action = DrumAction::default();
+        if let Some((velocity, erase)) = pressed {
+            *self = Self::Waiting {
+                remaining: 8,
+                velocity,
+                erase,
+                turn: (delta != 0).then_some(delta),
+            };
+            return action;
+        }
+        match self {
+            Self::Idle => (),
+            Self::Waiting {
+                remaining,
+                velocity,
+                erase,
+                turn,
+            } => {
+                // A return to the starting velocity is still an edit gesture.
+                if delta != 0 {
+                    *turn = Some(turn.unwrap_or_default().saturating_add(delta));
+                }
+                *remaining = remaining.saturating_sub(1);
+                if *remaining != 0 {
+                    return action;
+                }
+                if *erase {
+                    action.strike = Some((*velocity, true));
+                    *self = Self::Idle;
+                    return action;
+                }
+                // Write empty steps now for audition. Delay removal of a lit
+                // step until release so playback continues under the knob.
+                let present = lit();
+                let remove = present && turn.is_none();
+                if !present || (!down && remove) {
+                    action.strike = Some((*velocity, false));
+                }
+                action.delta = turn.unwrap_or_default();
+                *self = if down {
+                    Self::Held { remove }
+                } else {
+                    Self::Idle
+                };
+            }
+            Self::Held { remove } => {
+                *remove &= delta == 0;
+                action.delta = delta;
+                if !down {
+                    if *remove && lit() {
+                        action.strike = Some((127, false));
+                    }
+                    *self = Self::Idle;
+                }
+            }
+        }
+        action
     }
-    assert_eq!(tap.scan(None), Some((78, true)));
-    assert_eq!(tap.scan(None), None);
 }
 
 /// A polyphonic key and its strike generation, retained across dropped scans.
@@ -684,6 +750,79 @@ impl<const PANEL: usize> Keys<PANEL> {
         };
         if track.assignment.part.is_polyphonic() {
             track.poly_keys = notes;
+        }
+    }
+}
+
+#[cfg(test)]
+mod drum_taps {
+    use super::{DrumAction, DrumTap};
+
+    fn press(erase: bool) -> DrumTap {
+        let mut tap = DrumTap::default();
+        assert_eq!(
+            tap.scan(Some((78, erase)), true, 0, || false),
+            DrumAction::default()
+        );
+        tap
+    }
+
+    fn settle(tap: &mut DrumTap, down: bool, lit: bool) -> DrumAction {
+        for _ in 0..7 {
+            assert_eq!(tap.scan(None, down, 0, || lit), DrumAction::default());
+        }
+        tap.scan(None, down, 0, || lit)
+    }
+
+    #[test]
+    fn short_taps_keep_the_strike_and_modifier_across_row_selection() {
+        for erase in [true, false] {
+            let mut tap = press(erase);
+            tap.change_voice();
+            assert_eq!(settle(&mut tap, false, true).strike, Some((78, erase)));
+            assert_eq!(tap.scan(None, false, 0, || true), DrumAction::default());
+        }
+    }
+
+    #[test]
+    fn empty_steps_sound_on_press_and_lit_steps_toggle_on_release() {
+        for lit in [false, true] {
+            let mut tap = press(false);
+            assert_eq!(settle(&mut tap, true, lit).strike.is_some(), !lit);
+            assert_eq!(tap.scan(None, false, 0, || true).strike.is_some(), lit);
+        }
+    }
+
+    #[test]
+    fn turns_include_the_last_sweep_and_cancel_deletion() {
+        for lit in [false, true] {
+            let mut tap = press(false);
+            settle(&mut tap, true, lit);
+            assert_eq!(tap.scan(None, true, -3, || true).delta, -3);
+            assert_eq!(
+                tap.scan(None, false, 1, || true),
+                DrumAction {
+                    strike: None,
+                    delta: 1
+                }
+            );
+        }
+        let mut tap = press(false);
+        settle(&mut tap, true, true);
+        tap.change_voice();
+        assert_eq!(tap.scan(None, false, 0, || true), DrumAction::default());
+    }
+
+    #[test]
+    fn turns_during_settling_neither_delete_a_hit_nor_override_sel() {
+        for erase in [false, true] {
+            let mut tap = press(erase);
+            for delta in [2, -2, 0, 0, 0, 0, 0] {
+                assert_eq!(tap.scan(None, true, delta, || true), DrumAction::default());
+            }
+            let action = tap.scan(None, true, 0, || true);
+            assert_eq!(action.strike, erase.then_some((78, true)));
+            assert_eq!(tap.scan(None, false, 0, || true), DrumAction::default());
         }
     }
 }

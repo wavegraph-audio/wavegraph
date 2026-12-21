@@ -870,6 +870,39 @@ mod tests {
     }
 
     #[test]
+    fn drum_dynamics_keep_short_and_manual_gates_through_a_cold_mount() {
+        use crate::sequencer::{Sequencer, edit::events};
+        use wavegraph_dsp::midi::{MidiMessage, Note};
+        let saved = Box::leak(Box::new(SavedSteps::new()));
+        let edits = Edits::with_saved(saved);
+        let mut seq = Sequencer::INITIAL;
+        seq.channel = Channel::Four;
+        seq.step_edit();
+        let part = Part::Tr909;
+        let at = seq.edit_address(part, false, None).expect("drum editor");
+        assert!(edits.write(
+            at,
+            Note {
+                number: 44,
+                velocity: 63
+            },
+            false
+        ));
+        seq.drum_velocity(&edits, part, 0, -127, &Song::INITIAL);
+        let mut bytes = [0; CAPACITY];
+        commit(&edits, saved, &mut bytes);
+        let step = saved.step(at);
+        assert_eq!(events(&step, 2).collect::<Vec<_>>(), [MidiMessage::Off(36)]);
+        assert_eq!(events(&step, 6).collect::<Vec<_>>(), [MidiMessage::Off(44)]);
+        assert_eq!(seq.drum_level(&edits, part), Some(1));
+        seq.end_drum_gesture();
+        seq.drum_velocity(&edits, part, 0, 29, &Song::INITIAL);
+        seq.undo_drum(&edits, part, &Song::INITIAL);
+        assert_eq!(edits.step(at), step);
+        assert!(!edits.has_changes());
+    }
+
+    #[test]
     fn drum_rows_toggle_factory_and_saved_hits_without_changing_other_voices() {
         use crate::sequencer::Sequencer;
         use wavegraph_909::Voice;
