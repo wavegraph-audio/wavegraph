@@ -6,11 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
-- Try named live loops behind `phrases`. Start, replace, or stop each
-  loop on the shared clock while continuing to play notes manually.
-- Add an opt-in `phrases` feature. Import a timed `PatternClip`, compose in
-  beats, and use `compile_phrase` to validate the part against an instrument
-  before scheduling notes, slides, and parameter changes at sample offsets.
+- Launch, replace, cancel, stop, and inspect a live loop per instrument
+  through the host's `Control` handle. Schedule changes on a beat or bar
+  while the underlying pattern keeps time. Enable `phrases` by default.
+- Import a timed `PatternClip`, compose in beats, and use `compile_phrase`
+  to validate the part against an instrument before scheduling notes,
+  slides, and parameter changes at sample offsets.
 
 ## 0.2.0 (2026-12-12)
 

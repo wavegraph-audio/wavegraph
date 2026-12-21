@@ -17,7 +17,7 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [features]
-default = ["cli"]
+default = ["cli", "phrases"]
 phrases = ["wavegraph-sequencer/alloc"]
 cli = ["dep:clap", "dep:tracing-appender", "dep:tracing-subscriber", "tokio/signal"]
 ffi = ["dep:libc", "dep:socket2"]

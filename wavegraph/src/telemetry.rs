@@ -175,6 +175,8 @@ impl Plan {
 
     pub(crate) fn buffer(&self, reductions: usize, instruments: usize) -> Frame {
         Frame {
+            #[cfg(feature = "phrases")]
+            loops: Vec::new(),
             measurements: Measurements {
                 peaks: Vec::with_capacity(self.buses.len().saturating_add(1)),
                 reductions: Vec::with_capacity(reductions),
@@ -227,6 +229,8 @@ pub(crate) struct TapBlock {
 /// needed to fill it; capacity is determined by the bound graph.
 #[derive(Debug, Default)]
 pub(crate) struct Frame {
+    #[cfg(feature = "phrases")]
+    pub(crate) loops: Vec<crate::live::LoopStatus>,
     pub(crate) measurements: Measurements,
     pub(crate) taps: Vec<TapBlock>,
     pub(crate) controls: Vec<(u8, wavegraph_instrument::Snapshot)>,

@@ -34,7 +34,11 @@ const MAX_PORTS: usize = 16;
 /// Maximum number of ordered RPC messages accepted in a render job.
 pub(crate) const MAX_COMMANDS: usize = 64;
 // A full command queue can coincide with six released keys and six new strikes.
-pub(crate) const MAX_EVENTS: usize = 1 + MAX_COMMANDS + 12;
+pub(crate) const MAX_EVENTS: usize = 1 + MAX_COMMANDS + 12 + LIVE_EVENTS;
+#[cfg(feature = "phrases")]
+const LIVE_EVENTS: usize = crate::live::EXTRA_EVENTS;
+#[cfg(not(feature = "phrases"))]
+const LIVE_EVENTS: usize = 0;
 type Object<'a> = dyn Process<Message, I24> + 'a;
 
 pub(crate) fn compile(source: &str) -> io::Result<CompiledPatch> {
@@ -235,6 +239,8 @@ pub(crate) fn with_renderer_observed<R>(
         });
         objects.push(object);
         tracks.push(Track {
+            #[cfg(feature = "phrases")]
+            live: crate::live::Lane::new(),
             #[cfg(feature = "media-player")]
             media,
             channel,
@@ -359,6 +365,8 @@ fn dsp_error(error: wavegraph_dsp::bytecode::Error) -> io::Error {
 }
 
 struct Track {
+    #[cfg(feature = "phrases")]
+    live: crate::live::Lane,
     #[cfg(feature = "media-player")]
     media: Option<crate::media_player::Selection>,
     channel: Option<Channel>,
@@ -383,11 +391,28 @@ impl Track {
                 },
             )
         };
+        #[cfg(feature = "phrases")]
+        if self.sequence.is_some() {
+            let mut result = Ok(());
+            let forward = self.live.command(message, |m| {
+                if result.is_ok() {
+                    result = send(m);
+                }
+            });
+            result?;
+            if !forward {
+                return Ok(());
+            }
+        }
         if let Some(sequence) = &mut self.sequence {
             match message {
                 Message::Pause => {
                     let mut result = Ok(());
                     sequence.pause(|event| {
+                        #[cfg(feature = "phrases")]
+                        if self.live.active() {
+                            return;
+                        }
                         if result.is_ok() {
                             result = send(event);
                         }
@@ -417,6 +442,36 @@ impl Track {
         }
         send(message)
     }
+}
+
+#[cfg(feature = "phrases")]
+fn render_live(
+    tracks: &mut [Track],
+    time: crate::live::Timeline,
+    source: wavegraph_sequencer::Clock,
+    span: core::ops::Range<usize>,
+) -> io::Result<()> {
+    for track in tracks {
+        if let Some(sequence) = &mut track.sequence {
+            let mut result = Ok(());
+            track
+                .live
+                .render(sequence, time, source, span.clone(), |frame, message| {
+                    if result.is_ok() {
+                        result = push_event(
+                            &mut track.events,
+                            Event {
+                                frame,
+                                port: 0,
+                                message,
+                            },
+                        );
+                    }
+                });
+            result?;
+        }
+    }
+    Ok(())
 }
 
 /// The audio thread cannot grow a lane's preallocated event buffer.
@@ -449,6 +504,12 @@ pub(crate) struct Renderer<'run, 'node> {
 }
 
 impl Renderer<'_, '_> {
+    #[cfg(feature = "phrases")]
+    pub(crate) fn capture_loops(&self, loops: &mut Vec<crate::live::LoopStatus>) {
+        loops.clear();
+        loops.extend(self.tracks.iter().map(|track| track.live.status()));
+    }
+
     pub(crate) fn set_tempo(&mut self, bpm: u16) {
         self.clock.source.set_tempo(bpm);
         self.tempo_change = Some(bpm);
@@ -496,13 +557,15 @@ impl Renderer<'_, '_> {
         banks: Vec<(u8, Vec<PatternClip>)>,
         graph: &Graph,
     ) -> io::Result<()> {
-        if banks.is_empty() {
-            return Ok(());
-        }
+        // A 303 can receive clip automation through a live phrase even
+        // when no pattern bank was loaded. Resolve its strip once at bind.
         let mut legacy = Vec::new();
         self.clip_strips.clear();
-        for &(node, _) in &banks {
-            if graph.nodes[usize::from(node)].kind != "tb303" {
+        for voice in &graph.nodes {
+            let node = voice.id;
+            if voice.kind != "tb303"
+                || (!cfg!(feature = "phrases") && !banks.iter().any(|b| b.0 == node))
+            {
                 continue;
             }
             if let Some(binding) = self.bindings.iter().find(|t| t.voice == node) {
@@ -522,6 +585,9 @@ impl Renderer<'_, '_> {
                                 && !self.bindings.iter().any(|t| usize::from(t.strip) == *strip)
                         }),
                 );
+        }
+        if banks.is_empty() {
+            return Ok(());
         }
         // At 300 BPM even the short side of full triplet shuffle takes more
         // than 183 frames per clip tick at 44.1 kHz, longer than one block.
@@ -696,6 +762,15 @@ impl Renderer<'_, '_> {
             // Resolve against the DSP clock in queue order. Two quick clicks
             // can arrive before the UI has seen the first one take effect.
             let (channel, message) = match command {
+                #[cfg(feature = "phrases")]
+                Command::Live(node, edit) => {
+                    self.tracks[usize::from(node)].live.queue(
+                        edit,
+                        self.clock.live,
+                        self.clock.source,
+                    );
+                    continue;
+                }
                 Command::Checkpoint(token) => {
                     self.checkpoint = token;
                     continue;
@@ -1000,6 +1075,8 @@ impl Renderer<'_, '_> {
         }
         let tick_scale = if self.clock.clip_ticks { 1 } else { 4 };
         let was_playing = self.clock.transport == Transport::Playing;
+        #[cfg(feature = "phrases")]
+        let (time, source, mut begin) = (self.clock.live, self.clock.source, 0);
         self.clock.advance(FRAMES, |frame, tick, pulse| {
             let tick = tick.wrapping_mul(tick_scale);
             let mut entering = false;
@@ -1008,6 +1085,8 @@ impl Renderer<'_, '_> {
                 && let Some(performance) = &mut self.performance
             {
                 if performance.at_song_end() {
+                    #[cfg(feature = "phrases")]
+                    render_live(&mut self.tracks, time, source, begin..frame)?;
                     for track in &mut self.tracks {
                         track.command_at(frame, Message::Stop)?;
                     }
@@ -1093,6 +1172,14 @@ impl Renderer<'_, '_> {
                     performance.finish_capture();
                 }
             }
+            // Render all earlier loop events and commit any replacement
+            // on this very sample before allowing the pattern to sound.
+            #[cfg(feature = "phrases")]
+            {
+                let end = frame.saturating_add(1);
+                render_live(&mut self.tracks, time, source, begin..end)?;
+                begin = end;
+            }
             if let Some(p) = &self.performance
                 && pulse != Pulse::Shuffled
                 && p.player.progress.playing_take
@@ -1117,6 +1204,10 @@ impl Renderer<'_, '_> {
                 };
                 let mut full = false;
                 let mut emit = |message| {
+                    #[cfg(feature = "phrases")]
+                    if track.live.active() {
+                        return;
+                    }
                     full |= push_event(
                         &mut track.events,
                         Event {
@@ -1147,6 +1238,11 @@ impl Renderer<'_, '_> {
             }
             Ok(ControlFlow::Continue(()))
         })?;
+        #[cfg(feature = "phrases")]
+        if self.clock.transport == Transport::Playing {
+            render_live(&mut self.tracks, time, source, begin..FRAMES)?;
+            self.clock.live.advance(FRAMES, source);
+        }
         if was_playing && self.clock.transport == Transport::Stopped {
             self.sync_arrangement(true);
         }
@@ -1220,6 +1316,10 @@ fn locate_banks(
         bank.enable(lane.enabled);
         let mut result = Ok(());
         bank.locate(bar.saturating_sub(since), |message| {
+            #[cfg(feature = "phrases")]
+            if track.live.active() {
+                return;
+            }
             if result.is_ok() {
                 result = push_event(
                     &mut track.events,
@@ -1262,6 +1362,8 @@ enum Pulse {
 /// The straight audio clock also locates sub-tick events for shuffled banks.
 /// Latch settings at the shared eighth so a live edit never replays a clip tick.
 struct Clock {
+    #[cfg(feature = "phrases")]
+    live: crate::live::Timeline,
     source: wavegraph_sequencer::Clock,
     shuffle: wavegraph_sequencer::Shuffle,
     pair_shuffle: wavegraph_sequencer::Shuffle,
@@ -1278,6 +1380,8 @@ impl Clock {
         let mut source = wavegraph_sequencer::Clock::new(rate, 1);
         source.set_tempo(bpm);
         Self {
+            #[cfg(feature = "phrases")]
+            live: crate::live::Timeline::default(),
             source,
             tick: 0,
             subdivision: 0,
@@ -1294,11 +1398,19 @@ impl Clock {
         self.transport = Transport::Playing;
         self.run = self.run.wrapping_add(if self.run & 1 == 0 { 1 } else { 2 });
         self.source.restart();
+        #[cfg(feature = "phrases")]
+        {
+            self.live = crate::live::Timeline::default();
+        }
         self.tick = 0;
         self.subdivision = 0;
     }
 
     fn stop(&mut self) {
+        #[cfg(feature = "phrases")]
+        {
+            self.live = crate::live::Timeline::default();
+        }
         self.transport = Transport::Stopped;
         self.run = self.run.wrapping_add(if self.run & 1 == 0 { 2 } else { 1 });
     }
@@ -1920,10 +2032,13 @@ output right desk.dry";
                 events: Vec::new(),
             };
             renderer.install_banks(vec![(old, vec![clip])], &graph)?;
-            assert_eq!(
-                renderer.clip_strips,
-                [(usize::from(old), usize::from(direct))]
-            );
+            let mut routes = vec![(usize::from(old), usize::from(direct))];
+            if cfg!(feature = "phrases") {
+                let lead = graph.node("lead").expect("bound voice").id;
+                let reserved = graph.node("reserved").expect("bound strip").id;
+                routes.insert(0, (usize::from(lead), usize::from(reserved)));
+            }
+            assert_eq!(renderer.clip_strips, routes);
             Ok(())
         })
     }

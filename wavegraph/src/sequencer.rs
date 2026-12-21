@@ -209,9 +209,17 @@ pub fn compile_phrase(
     phrase: &Phrase,
     instrument: &InstrumentDefinition,
 ) -> Result<Vec<Timed<wavegraph_instrument::Message>>, PhraseError> {
+    bind_events(phrase.compile()?, instrument)
+}
+
+/// Apply the same destination checks to a local phrase and an uploaded score.
+#[cfg(feature = "phrases")]
+pub(crate) fn bind_events(
+    source: Vec<Timed<PhraseEvent>>,
+    instrument: &InstrumentDefinition,
+) -> Result<Vec<Timed<wavegraph_instrument::Message>>, PhraseError> {
     use wavegraph_instrument::{Message as Input, Setting};
 
-    let source = phrase.compile()?;
     let mut bound = Vec::new();
     bound
         .try_reserve_exact(source.len())
@@ -219,6 +227,10 @@ pub fn compile_phrase(
     for event in source {
         let input = match event.value {
             PhraseEvent::Midi(message) => {
+                if message.encode(0).is_none() || matches!(message, MidiMessage::Control(120.., _))
+                {
+                    return Err(PhraseError::Midi);
+                }
                 if let MidiMessage::On(note) = message {
                     validate_notes(instrument.notes, &[note]).map_err(|_| PhraseError::Midi)?;
                 }
@@ -228,6 +240,7 @@ pub fn compile_phrase(
                 if matches!(instrument.notes, Notes::Drums { .. }) {
                     return Err(PhraseError::Midi);
                 }
+                validate_notes(instrument.notes, &[note]).map_err(|_| PhraseError::Midi)?;
                 Input::Slide(note)
             }
             PhraseEvent::Set { parameter, value } => {

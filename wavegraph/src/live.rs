@@ -1,6 +1,29 @@
-//! Play named loops on one audio timeline. Each name routes to one independent
-//! instrument instance. Prepare parts outside the callback and keep them alive
-//! for the performance. Rendering borrows them and never allocates.
+//! Play live loops on the host's shared musical clock.
+//!
+//! Give [`Control::launch_loop`](crate::Control::launch_loop) a patch alias
+//! or instance ID. The host owns the compiled part and plays it until you
+//! replace it, stop it, or stop the transport.
+//!
+//! ```
+//! use wavegraph::{Beat, BeatDuration, OutputMode, Phrase, RACK_3389, Session, compile, live::When};
+//!
+//! let mut rack = Session::new(compile(RACK_3389)?, 120, OutputMode::Headless)?;
+//! let control = rack.control().clone();
+//! let riff = Phrase::new(BeatDuration::whole(4))
+//!     .accent(Beat::ZERO, 36, BeatDuration::whole(1))?;
+//! let first = control.launch_loop("acid", &riff, When::Now)?;
+//! rack.render_block()?;
+//! assert_eq!(control.loop_status("acid")?.active, Some(first));
+//! let next = control.launch_loop("acid", &riff.transpose(7)?, When::Bar)?;
+//! rack.render_block()?;
+//! assert_eq!(control.loop_status("acid")?.pending, Some((When::Bar, Some(next))));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Embedding the player in another renderer
+//!
+//! Prepare parts outside your callback. Each name routes to an independent
+//! instrument instance. Rendering borrows the parts and never allocates.
 //!
 //! A replacement starts at its own beat zero on the requested boundary.
 //! Other players keep their phase. Commands are applied before old events at
@@ -25,17 +48,23 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use crate::{BeatDuration, Clock, MidiMessage, Phrase, PhraseError, Timed, compile_phrase};
+use crate::{BeatDuration, Clock, MidiMessage, Phrase, PhraseError, Timed};
 use alloc::vec::Vec;
-use core::fmt;
-use wavegraph_instrument::{InstrumentDefinition, Message, Notes};
+use core::{borrow::Borrow, fmt};
+use wavegraph_instrument::{InstrumentDefinition, Message};
 use wavegraph_sequencer::TICKS_PER_BEAT;
 
+mod bind;
 mod cursor;
+#[cfg(any(unix, windows))]
+mod host;
 use cursor::Cursor;
+#[cfg(any(unix, windows))]
+pub(crate) use host::{EXTRA_EVENTS, Edit, Lane, Submissions, Timeline};
+pub use wavegraph_sequencer::{LoopStatus, When};
 
 /// A loop compiled for a catalog instrument. The final rest is part of the cycle.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Part {
     kind: &'static str,
     length: BeatDuration,
@@ -47,46 +76,10 @@ impl Part {
     /// Native parameter writes persist. Clip controls end on stop or replacement.
     ///
     /// # Errors
-    /// Rejects zero length and any error from [`compile_phrase`].
+    /// Rejects zero length and any error from [`crate::compile_phrase`].
     pub fn new(phrase: &Phrase, instrument: &InstrumentDefinition) -> Result<Self, PhraseError> {
-        if phrase.length() == BeatDuration::ZERO {
-            return Err(PhraseError::Range);
-        }
-        let mut events = compile_phrase(phrase, instrument)?;
-        // As in the step player, interpret CC102 locally on a bass part.
-        // A manual note must never inherit a loop's slide latch.
-        let mut slide = false;
-        for event in &mut events {
-            match event.value {
-                Message::Midi(MidiMessage::Control(cc, value)) => {
-                    if matches!(instrument.notes, Notes::Bass)
-                        && cc == wavegraph_303::tb03::SLIDE_CC
-                    {
-                        slide = value >= 64;
-                    }
-                    event.value = Message::ClipControl(cc, value);
-                }
-                Message::Midi(MidiMessage::On(note)) if slide => event.value = Message::Slide(note),
-                _ => {}
-            }
-        }
-        Ok(Self {
-            kind: instrument.kind,
-            length: phrase.length(),
-            events,
-        })
+        Self::from_events(phrase.length(), phrase.compile()?, instrument)
     }
-}
-
-/// Boundary on the shared timeline, including the next frame if it is due.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum When {
-    /// The next frame rendered.
-    Now,
-    /// The next quarter note.
-    Beat,
-    /// The next four-beat downbeat.
-    Bar,
 }
 
 /// A queued edit to one named player.
@@ -137,18 +130,16 @@ impl fmt::Display for LiveError {
 impl core::error::Error for LiveError {}
 
 #[derive(Clone, Copy, Debug)]
-struct Pending<'a> {
+struct Pending<P> {
     at: u128,
     when: When,
-    change: Change<'a>,
+    part: Option<P>,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Player<'a> {
-    name: &'a str,
-    kind: &'static str,
-    active: Option<Cursor<'a>>,
-    pending: Option<Pending<'a>>,
+struct Player<P> {
+    active: Option<Cursor<P>>,
+    pending: Option<Pending<P>>,
     played: u128,
     manual: u128,
 }
@@ -157,7 +148,8 @@ struct Player<'a> {
 /// owner advances time. Pause by skipping calls to [`render`](Self::render).
 #[derive(Clone, Copy, Debug)]
 pub struct Performance<'a, const N: usize> {
-    players: [Player<'a>; N],
+    routes: [(&'a str, &'static str); N],
+    players: [Player<&'a Part>; N],
     clock: Clock,
     beat: u128,
     phase: u128,
@@ -182,16 +174,9 @@ impl<'a, const N: usize> Performance<'a, N> {
                 return Err(LiveError::Name);
             }
         }
-        let players = routes.map(|(name, instrument)| Player {
-            name,
-            kind: instrument.kind,
-            active: None,
-            pending: None,
-            played: 0,
-            manual: 0,
-        });
         Ok(Self {
-            players,
+            routes: routes.map(|(name, instrument)| (name, instrument.kind)),
+            players: [Player::new(); N],
             clock,
             phase: 0,
             previous: None,
@@ -205,9 +190,9 @@ impl<'a, const N: usize> Performance<'a, N> {
     }
 
     fn index(&self, name: &str) -> Result<usize, LiveError> {
-        self.players
+        self.routes
             .iter()
-            .position(|p| p.name == name)
+            .position(|p| p.0 == name)
             .ok_or(LiveError::Unknown)
     }
 
@@ -219,7 +204,9 @@ impl<'a, const N: usize> Performance<'a, N> {
         let player = &self.players[self.index(name)?];
         Ok(Status {
             active: player.active.as_ref().map(|c| c.part),
-            pending: player.pending.map(|p| (p.when, p.change)),
+            pending: player
+                .pending
+                .map(|p| (p.when, p.part.map_or(Change::Stop, Change::Launch))),
         })
     }
 
@@ -233,7 +220,7 @@ impl<'a, const N: usize> Performance<'a, N> {
     )]
     pub fn launch(&mut self, name: &str, part: &'a Part, when: When) -> Result<(), LiveError> {
         let index = self.index(name)?;
-        if self.players[index].kind != part.kind {
+        if self.routes[index].1 != part.kind {
             return Err(LiveError::Instrument);
         }
 
@@ -247,7 +234,7 @@ impl<'a, const N: usize> Performance<'a, N> {
         {
             return Err(LiveError::TooShort);
         }
-        self.queue(index, when, Change::Launch(part));
+        self.queue(index, when, Some(part));
         Ok(())
     }
 
@@ -256,7 +243,7 @@ impl<'a, const N: usize> Performance<'a, N> {
     /// # Errors
     /// Returns [`LiveError::Unknown`] for an unregistered name.
     pub fn stop(&mut self, name: &str, when: When) -> Result<(), LiveError> {
-        self.queue(self.index(name)?, when, Change::Stop);
+        self.queue(self.index(name)?, when, None);
         Ok(())
     }
 
@@ -270,26 +257,9 @@ impl<'a, const N: usize> Performance<'a, N> {
         Ok(())
     }
 
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "The grid is positive and rounding a transport position up adds at most one 39-bit bar."
-    )]
-    fn queue(&mut self, index: usize, when: When, change: Change<'a>) {
-        // A nonintegral boundary can fall between the last rendered sample
-        // and the next one. The first multiple strictly after the last
-        // sample is still eligible, including at the start of a new block.
-        let at = match when {
-            When::Now => self.phase,
-            When::Beat | When::Bar => {
-                let grid = if when == When::Beat {
-                    self.beat
-                } else {
-                    4 * self.beat
-                };
-                self.previous.map_or(0, |last| (last / grid + 1) * grid)
-            }
-        };
-        self.players[index].pending = Some(Pending { at, when, change });
+    fn queue(&mut self, index: usize, when: When, part: Option<&'a Part>) {
+        let at = deadline(when, self.phase, self.previous, self.beat);
+        self.players[index].pending = Some(Pending { at, when, part });
     }
 
     /// Deliver an immediate keyboard or controller action to one instrument.
@@ -324,8 +294,7 @@ impl<'a, const N: usize> Performance<'a, N> {
         let mut frame = 0;
         while frame < frames {
             let mut span = frames - frame;
-            for player in &mut self.players {
-                let name = player.name;
+            for (player, &(name, _)) in self.players.iter_mut().zip(&self.routes) {
                 let next =
                     player.advance(self.phase, self.beat, |message| emit(frame, name, message));
                 // The first sample at or after the next deadline is the
@@ -342,33 +311,62 @@ impl<'a, const N: usize> Performance<'a, N> {
     }
 }
 
-impl Player<'_> {
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The grid is positive and rounding a transport position up adds at most one 39-bit bar."
+)]
+fn deadline(when: When, phase: u128, previous: Option<u128>, beat: u128) -> u128 {
+    // A nonintegral boundary can fall between the last rendered sample
+    // and the next one. The first multiple strictly after the last
+    // sample is still eligible, including at the start of a new block.
+    match when {
+        When::Now => phase,
+        When::Beat | When::Bar => {
+            let grid = if when == When::Beat { beat } else { 4 * beat };
+            previous.map_or(0, |last| (last / grid + 1) * grid)
+        }
+    }
+}
+
+impl<P: Borrow<Part>> Player<P> {
+    const fn new() -> Self {
+        Self {
+            active: None,
+            pending: None,
+            played: 0,
+            manual: 0,
+        }
+    }
+
+    fn release(&mut self, mut emit: impl FnMut(Message)) {
+        let mut keys = self.played & !self.manual;
+        while keys != 0 {
+            let key = u8::try_from(keys.trailing_zeros()).expect("at most 127");
+            keys &= !(1u128 << key);
+            emit(Message::Midi(MidiMessage::Off(key)));
+        }
+        self.played = 0;
+    }
+
     fn advance(&mut self, now: u128, beat: u128, mut emit: impl FnMut(Message)) -> Option<u128> {
-        if let Some(pending) = self.pending.filter(|p| p.at <= now) {
+        if let Some(pending) = self.pending.take_if(|p| p.at <= now) {
             // Several targets can fall on this sample. Finish only those
             // strictly before the change, then retire the outgoing voice.
             self.drain(pending.at, beat, &mut emit);
             if self.active.take().is_some() {
-                let mut keys = self.played & !self.manual;
-                while keys != 0 {
-                    let key = u8::try_from(keys.trailing_zeros()).expect("at most 127");
-                    keys &= !(1u128 << key);
-                    emit(Message::Midi(MidiMessage::Off(key)));
-                }
-                self.played = 0;
+                self.release(&mut emit);
                 emit(Message::EndClip);
             }
-            if let Change::Launch(part) = pending.change {
+            if let Some(part) = pending.part {
                 self.active = Some(Cursor::new(part, pending.at, beat));
             }
-            self.pending = None;
         }
         self.drain(now.saturating_add(1), beat, &mut emit);
         self.active
             .as_ref()
             .and_then(|c| c.due)
             .into_iter()
-            .chain(self.pending.map(|p| p.at))
+            .chain(self.pending.as_ref().map(|p| p.at))
             .min()
     }
 

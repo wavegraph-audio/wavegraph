@@ -77,7 +77,7 @@ The DSP traits from `wavegraph` 0.1.0, including `Process`, now live in
 
 ## Schedule a phrase
 
-Enable the `phrases` feature to write a part in beats or import one with
+The default `phrases` feature lets you write a part in beats or import one with
 `PatternClip::to_phrase`. Import keeps the original MIDI timing and controllers.
 Only the clip length comes from the step grid, so trailing rests survive.
 
@@ -112,21 +112,41 @@ Pass the returned event slice to the instrument processor for that block.
 
 ## Play and replace live loops
 
-The experimental `live` module uses the same `phrases` feature. Prepare a
-`live::Part` for each variation you want to play. Give `live::Performance`
-one name per independent instrument instance, then keep the parts and the
-performance alive between audio callbacks.
+Use the same `Control` handle that plays the rack. If you disable the default
+features for embedding, enable `phrases`. Each instrument gets one live loop.
+Target its patch alias or explicit instance ID, even when two voices share a
+MIDI channel.
 
-- `launch` starts a part or replaces the one playing under that name. Choose
-  `When::Now`, `When::Beat`, or `When::Bar` for a four-beat downbeat.
-- `render` advances all loops on one clock. Route each output by its name
-  and frame offset. A new part starts at its own beat zero.
-- `status` shows the active part and pending change. The latest valid request
-  wins. Use `cancel` to discard it or `stop` to release the loop's notes.
-- Send keyboard input through `input` so held keys survive stops and swaps.
+```rust
+use wavegraph::{Beat, BeatDuration, Control, Phrase, live::When};
 
-This is an embeddable player. The caller owns routing, storage, and delivery
-of control requests to the audio thread. See the `live` module for an example.
+fn next_bar(control: &Control) -> Result<u64, Box<dyn std::error::Error>> {
+    let riff = Phrase::new(BeatDuration::whole(4))
+        .accent(Beat::ZERO, 36, BeatDuration::whole(1))?
+        .accent(Beat::whole(2), 43, BeatDuration::whole(1))?;
+    Ok(control.launch_loop("acid", &riff, When::Bar)?)
+}
+```
+
+Call `launch_loop` again to replace the riff. The host starts the new part at
+its beat zero, before the outgoing part can play another downbeat. Choose
+`When::Now` for the next render block, `When::Beat` for a quarter note, or
+`When::Bar` for a four-beat downbeat. A paused clock freezes pending edits.
+Play restarts at beat zero. Transport Stop clears active and pending loops.
+
+- Compare the returned revision with `control.loop_status("acid")?.active`
+  to see whether it has reached the submitted audio. The latest accepted
+  edit replaces any pending edit. `cancel_loop("acid")` withdraws it.
+- `stop_loop("acid", When::Beat)` releases the loop and hands playback back
+  to the regular pattern, which has kept time silently. Held keyboard notes
+  stay down. Clip CCs relinquish control on a swap or stop. Native settings
+  persist.
+- The host accepts up to 4,096 compiled events including releases. It checks
+  event density at 300 BPM before enqueueing to keep render buffers bounded.
+  A rejected edit leaves playback unchanged. Retry a full queue later.
+
+For a custom audio callback, use `live::Part` and `live::Performance` directly.
+The module example shows how to route their sample-offset events yourself.
 
 ## License
 

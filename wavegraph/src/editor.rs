@@ -140,6 +140,8 @@ pub struct TrackSceneLane {
     reason = "Bounded scene snapshots stay inline so consuming a command never frees scene storage on the audio thread."
 )]
 pub(crate) enum Command {
+    #[cfg(feature = "phrases")]
+    Live(u8, crate::live::Edit),
     Checkpoint(u64),
     #[cfg(feature = "media-player")]
     PlayMedia(u8, crate::media_player::Recording),

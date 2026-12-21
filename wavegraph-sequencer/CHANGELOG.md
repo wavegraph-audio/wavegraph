@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Share live launch boundaries and revision readback with `When` and `LoopStatus`.
 - Compose, transform, and compile beat-based phrases with the optional
   `alloc` feature. Import timed MIDI clips, shape native parameter ramps,
   and schedule the resulting events without allocating during playback.
