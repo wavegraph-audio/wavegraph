@@ -887,7 +887,8 @@ fn one_clipboard_take_plays_from_two_sampler_strips_at_different_pitches() -> Re
         assert_eq!(recorder.status.state, State::Recording);
         engine.recording_request.options.turn(-2, 7); // Next take only.
         let frames = (44_118_u32 * 60 * 8).div_ceil(u32::from(transport.bpm));
-        let divisor = frames.div_ceil(32_768);
+        // Two bars at the factory tempo now fit at one quarter of the DAC rate.
+        let divisor = 4;
         for _ in 0..frames.saturating_sub(111).div_ceil(128) {
             recorder.process(engine.recording_request, &tracks, transport, None, &buses);
         }

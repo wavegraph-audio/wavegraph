@@ -408,11 +408,13 @@ pub(crate) struct Voice {
 // the two software clips to within 0.00003 over its input sweep.
 #[inline(always)]
 fn stock_input(x: f32) -> f32 {
-    if x.abs() >= 3.0 {
+    // Use the square already needed by the two polynomials. The f32 just
+    // below 3 is 3 - 2^-22. Its square is more than one ulp below 9.
+    let z = x * x;
+    if z >= 9.0 {
         return (49.0_f32 / 57.0).copysign(x);
     }
 
-    let z = x * x;
     x * (1.0 + z * (0.377_580_77 + 0.011_424_99 * z)) / (1.0 + z * (0.840_034_1 + 0.123_675_29 * z))
 }
 
@@ -421,11 +423,13 @@ fn stock_input(x: f32) -> f32 {
 // rail. The argument reaches 3 at |x| = 4, so the output levels off at +/-4/3.
 #[inline(always)]
 fn stock_stage(x: f32) -> f32 {
-    if x.abs() >= 4.0 {
+    // Reuse the square for the rail test. Four is a power of two, so the
+    // float immediately below it still squares to a value below 16.
+    let z = x * x;
+    if z >= 16.0 {
         return (4.0_f32 / 3.0).copysign(x);
     }
 
-    let z = x * x;
     x * (48.0 + z) / (48.0 + 9.0 * z)
 }
 
@@ -737,7 +741,9 @@ impl Voice {
             .tuned_increment
             .get(note, || midi_to_hz(note) / sample_rate);
         let square = f32::from(p.waveform == Waveform::Square);
-        let mut last_cycle = None;
+        // A slice index is always smaller than usize::MAX. Keep just the
+        // index live through the oscillator and both ladder ticks.
+        let mut last_cycle = usize::MAX;
 
         for (frame, sample) in out.iter_mut().enumerate() {
             let inc = if self.sliding {
@@ -766,7 +772,7 @@ impl Voice {
             self.phase += inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
-                last_cycle = Some(frame);
+                last_cycle = frame;
             }
             let x = self.osc(inc, self.square_mix, p.pulse_width) * input_gain;
 
@@ -789,7 +795,7 @@ impl Voice {
             // Apply the VCA envelope, accent gain, and fixed voice trim.
             write(sample, self.envelopes.amplify(y) * 0.265);
         }
-        last_cycle
+        (last_cycle != usize::MAX).then_some(last_cycle)
     }
 
     fn osc(&self, inc: f32, square: f32, pw: f32) -> f32 {
@@ -1012,6 +1018,17 @@ mod tests {
                 for (sample, reference) in actual[..frames].iter().zip(&expected[..frames]) {
                     assert!(sample.is_finite());
                     assert_eq!(sample.to_bits(), reference.to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn squared_rail_tests_switch_at_the_original_input_magnitudes() {
+        for rail in [3.0_f32, 4.0] {
+            for x in [rail.next_down(), rail, rail.next_up(), f32::MAX] {
+                for signed in [x, -x] {
+                    assert_eq!(signed.abs() >= rail, signed * signed >= rail * rail);
                 }
             }
         }

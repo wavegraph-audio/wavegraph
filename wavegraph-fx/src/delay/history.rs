@@ -45,8 +45,19 @@ impl<'a, const STRIDE: usize> History<'a, STRIDE> {
     }
 
     pub(super) fn push(&mut self, sample: i16) {
-        self.sum += i32::from(sample);
-        self.phase += 1;
+        self.push_sum(i32::from(sample), 1);
+    }
+
+    pub(super) fn remaining(&self) -> usize {
+        STRIDE - self.phase
+    }
+
+    // The sum covers consecutive PCM16 writes within this averaging window.
+    // Keep all the low bits until the window is complete, even across blocks.
+    pub(super) fn push_sum(&mut self, sum: i32, frames: usize) {
+        debug_assert!(frames <= self.remaining());
+        self.sum += sum;
+        self.phase += frames;
         if self.phase == STRIDE {
             let mean = self.sum >> STRIDE.trailing_zeros();
             self.line.write(encode(mean));

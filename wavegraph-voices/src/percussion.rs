@@ -83,7 +83,7 @@ impl BandPass {
     }
 
     /// Advance both integrators and return the band-pass output.
-    #[inline]
+    #[inline(always)]
     pub fn next_frame(&mut self, sample: f32) -> f32 {
         // Solve the simultaneous filter equations using both old states.
         let input = sample - self.low;
@@ -296,7 +296,7 @@ impl RoundedTriangle {
     }
 
     /// Advance at the supplied multiple of the fundamental, limited to Nyquist.
-    #[inline]
+    #[inline(always)]
     pub fn next_frame(&mut self, pitch: f32) -> f32 {
         // step is the resting frequency divided by the sample rate. A frame
         // advances by at most half a cycle, so wrapping takes one subtraction.

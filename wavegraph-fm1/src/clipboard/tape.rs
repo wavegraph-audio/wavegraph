@@ -29,7 +29,7 @@ pub(crate) struct Playback {
 
 #[allow(
     clippy::arithmetic_side_effects,
-    reason = "The clip holds at most 32,768 PCM16 frames and the caller supplies one audio block."
+    reason = "Clip lengths fit in u16 and the caller supplies one audio block."
 )]
 impl Playback {
     fn at(&mut self, frame: usize) -> Option<(u16, u32)> {

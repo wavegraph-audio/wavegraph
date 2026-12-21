@@ -151,7 +151,18 @@ impl<'a> Delay<'a> {
     #[allow(
         clippy::arithmetic_side_effects,
         clippy::cast_possible_truncation,
-        reason = "PCM16 tap differences, gains and sums fit i32. Clamp before narrowing."
+        reason = "PCM16 gains and sums fit i32. Clamp before narrowing."
+    )]
+    #[inline(always)]
+    fn feedback_sample(input: I24, echo: i32, feedback: u8) -> i16 {
+        // Truncate toward zero so even the quietest negative repeats decay to silence.
+        let sample = input.inner() / 256 + echo * i32::from(feedback) / 100;
+        sample.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+    }
+
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "PCM16 tap differences and Q7 gains fit i32."
     )]
     fn sample(&mut self, input: I24) -> I24 {
         const FADE: u8 = 64;
@@ -168,15 +179,13 @@ impl<'a> Delay<'a> {
             }
         }
 
-        // Truncate toward zero so even the quietest negative repeats decay to silence.
-        let sample = input.inner() / 256 + echo * i32::from(self.feedback) / 100;
-        let stored = sample.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let stored = Self::feedback_sample(input, echo, self.feedback);
         self.line.write(stored);
         if let Some((mid, long)) = &mut self.extended {
             mid.push(stored);
             long.push(stored);
         }
-        if sample != 0 {
+        if stored != 0 {
             self.tail = self.flush_frames;
         } else {
             self.tail = self.tail.saturating_sub(1);
@@ -200,13 +209,53 @@ impl<'a> Delay<'a> {
         unsafe(link_section = ".data.wavegraph_audio"),
         inline(never)
     )]
-    fn render(&mut self, input: &[I24], output: &mut [I24]) {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Four PCM16 writes and a PCM16 tap scaled by at most 256 fit i32."
+    )]
+    fn render(&mut self, mut input: &[I24], mut output: &mut [I24]) {
         if self.tail == 0 && input.iter().all(|s| s.inner() == 0) {
             if let Some((mid, long)) = &mut self.extended {
                 mid.skip_empty(input.len());
                 long.skip_empty(input.len());
             }
             output.fill(I24::default());
+        } else if self.fade_frame == 0
+            && self.time == self.target
+            && self.time <= self.line.capacity()
+            && let Some((mid, long)) = &mut self.extended
+        {
+            // A settled native tap reads only the PCM16 line. Advance it every
+            // frame, but update both longer histories together at each four-frame
+            // boundary. Their clocks start together, so a 16-frame boundary is
+            // always a four-frame boundary too. Edits may split either window.
+            let gain = if self.enabled {
+                2 * i32::from(self.wet)
+            } else {
+                0
+            };
+            while !input.is_empty() {
+                let count = mid.remaining().min(input.len());
+                let (samples, rest) = input.split_at(count);
+                let (out, rest_out) = output.split_at_mut(count);
+                let mut sum = 0;
+                for (&sample, out) in samples.iter().zip(out) {
+                    let echo = i32::from(self.line.read(self.time));
+                    let stored = Self::feedback_sample(sample, echo, self.feedback);
+                    self.line.write(stored);
+                    self.tail = if stored == 0 {
+                        self.tail.saturating_sub(1)
+                    } else {
+                        self.flush_frames
+                    };
+                    *out = I24::new_unchecked(echo * gain);
+                    sum += i32::from(stored);
+                }
+                mid.push_sum(sum, count);
+                long.push_sum(sum, count);
+                input = rest;
+                output = rest_out;
+            }
         } else {
             for (out, &sample) in output.iter_mut().zip(input) {
                 *out = self.sample(sample);
@@ -249,4 +298,50 @@ impl Process<Message, I24> for Delay<'_> {
         }
         self.render(&input[start..cx.frames], &mut output[start..cx.frames]);
     }
+}
+
+#[test]
+fn native_feedback_matches_scalar_writes_through_retimes_and_ring_wraps() {
+    let mut a = ([0; 19], [0; 13], [0; 8]);
+    let mut b = a;
+    let mut block = Delay::new(&mut a.0, 1000)
+        .and_then(|d| d.with_long_taps(&mut a.1, &mut a.2))
+        .expect("three ascending histories");
+    let mut scalar = Delay::new(&mut b.0, 1000)
+        .and_then(|d| d.with_long_taps(&mut b.1, &mut b.2))
+        .expect("three ascending histories");
+
+    // Start between averaging boundaries. Mute while recording, then select
+    // the long tap before the fade to the middle tap has finished.
+    let mut output = [I24::default(); 129];
+    for delay in [&mut block, &mut scalar] {
+        delay.control(Message::Feedback(95));
+        delay.render(&[I24::default(); 3], &mut output[..3]);
+    }
+    let mut bits = 0x7fff_ffff_u32;
+    for (time, frames, enabled) in [
+        (1, 129, true),
+        (1, 37, false),
+        (32, 11, true),
+        (88, 129, true),
+        (88, 117, true),
+        (19, 83, true),
+        (19, 128, true),
+    ] {
+        for delay in [&mut block, &mut scalar] {
+            delay.control(Message::Enabled(enabled));
+            delay.set_time(time);
+        }
+        let input: [I24; 129] = core::array::from_fn(|_| {
+            bits = bits.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            I24::new_unchecked(bits.cast_signed() >> 8)
+        });
+        block.render(&input[..frames], &mut output[..frames]);
+        for (&sample, &out) in input[..frames].iter().zip(&output) {
+            assert_eq!(out, scalar.sample(sample));
+        }
+        assert_eq!(block.tail, scalar.tail);
+        assert_eq!(block.fade_frame, scalar.fade_frame);
+    }
+    assert_eq!(a, b);
 }

@@ -558,7 +558,8 @@ impl<'a> Tr909<'a> {
                 });
             }
 
-            for (out, s) in out.iter_mut().zip(sum) {
+            // Borrow the wide bus so a short hit never copies all 128 sums.
+            for (out, &s) in out.iter_mut().zip(&sum) {
                 *out = I24::from_pcm_i32(s);
             }
         }

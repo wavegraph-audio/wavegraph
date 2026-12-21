@@ -14,10 +14,11 @@ mod tape;
 pub(super) use tape::Playback;
 use tape::Tape;
 
-const FRAMES: usize = 32_768;
-// SAFETY: the application linker reserves this 64 KiB independently of stacks,
-// bootloader plug-ins and the BSP's .bss. Startup initializes it before CPU1 starts.
-#[cfg_attr(target_os = "none", unsafe(link_section = ".fm1_app.clipboard"))]
+// One 4/4 bar at 120 BPM lasts two seconds. At half the DAC rate that
+// takes 44,118 mono frames. Round up to 44 Ki frames (88 KiB of PCM16).
+// Take stores the length in u16 and the tape head reserves u16::MAX for stop.
+const FRAMES: usize = 44 * 1024;
+const _: () = assert!(FRAMES <= u16::MAX as usize);
 pub(super) static PCM: [AtomicI16; FRAMES] = [const { AtomicI16::new(0) }; FRAMES];
 
 #[cfg(test)]
@@ -269,7 +270,7 @@ impl Recorder {
 
     #[allow(
         clippy::arithmetic_side_effects,
-        reason = "A nonempty group contains at most 44 PCM16 samples. The recording is bounded by the slot."
+        reason = "A nonempty group contains at most 32 PCM16 samples at the FM-1 rate. The recording is bounded by the slot."
     )]
     fn store(&mut self) {
         let value = i16::try_from(self.sum / i32::from(self.pending)).expect("PCM16 average");
@@ -368,5 +369,28 @@ impl Recorder {
             return true;
         }
         false
+    }
+}
+
+#[test]
+fn a_bar_at_half_rate_and_the_longest_take_fit_the_slot() {
+    let _slot = test_slot();
+    let mut recorder = Recorder::new(fm1_audio::FRAME_RATE);
+    for (bpm, length, hz, frames) in [
+        (120, 1, 22_059, 44_118),
+        (122, 1, 22_059, 43_395),
+        (30, 3, 1_379, 44_118),
+    ] {
+        recorder.begin(
+            bpm,
+            Options {
+                length,
+                ..Options::INITIAL
+            },
+        );
+        while !recorder.record_sample(1234) {}
+        let take = recorder.status.take.expect("completed recording");
+        assert_eq!((take.hz, take.frames), (hz, frames));
+        assert_eq!(PCM[usize::from(frames) - 1].load(Ordering::Relaxed), 1234);
     }
 }

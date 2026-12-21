@@ -839,11 +839,11 @@ clipboard itself. Turn **PRESETS** back to the Hoover, then press **REC** to arm
 
 The recorder takes mono audio from the instrument output, including the
 Hoover’s built-in chorus when enabled. The channel inserts, fader and effect
-sends come after this point. All sampler strips share one 64 KiB PCM16 take
+sends come after this point. All sampler strips share one 88 KiB PCM16 take
 in RAM and keep their own sample controls. A new recording replaces the old
 take when capture starts. Powering off clears it. Longer takes use a lower
-sample rate to fit. At the factory 122 BPM, **1 BEAT** keeps the full 44.1 kHz
-and **1 BAR** records at 14.7 kHz.
+sample rate to fit. At 120 BPM and the factory 122 BPM, **1 BEAT** keeps the
+full 44.1 kHz, **1 BAR** records at 22.1 kHz, and **2 BARS** records at 11 kHz.
 
 ### Layer a live tape loop
 
@@ -879,7 +879,7 @@ beat length, including a sample finished early. **REC** cancels an armed
 pass or an unfinished first pass. Keep the tempo steady during that first
 pass. Punching out of an overdub keeps the audio printed so far. If the DSP
 misses a block, the overdub punches out and playback rejoins at the next
-loop boundary. All layers share the original 64 KiB RAM slot and are
+loop boundary. All layers share the same 88 KiB RAM slot and are
 combined into one take. Powering off clears it.
 
 If the source is a sampler playing this clipboard, choose another strip.

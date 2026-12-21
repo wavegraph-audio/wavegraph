@@ -9,11 +9,6 @@ __wavegraph_cpu0_usp_size = 40K;
 __wavegraph_cpu0_ssp_size = 24K;
 INCLUDE wavegraph-fm1.ld
 
-/* XIP only. Reset to the loader before reuse of its workspaces. */
-ASSERT(SIZEOF(.fm1_stage) > 0, "missing echo history")
-ASSERT(SIZEOF(.fm1_plugins) > 0, "missing SEQ banks")
-ASSERT(SIZEOF(.fm1_app) > 0, "missing sample clipboard")
-
 SECTIONS {
     /* Give the stack checker a writable ELF interval for both CPU0 stacks.
        Only the reset prefix paints them. No stack bytes go into flash. */

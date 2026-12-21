@@ -281,7 +281,7 @@ impl Motion {
     }
 
     /// Wake pages with discrete motion even when their audio trace is quiet.
-    fn display_changed(&self, old: &Self, nav: Navigation) -> bool {
+    fn display_changed(&self, old: &Self, nav: &Navigation) -> bool {
         let i = nav.focus.index();
         match nav.view {
             View::Clipboard => self.clipboard != old.clipboard,
@@ -437,43 +437,15 @@ mod app {
     const LONG_ECHO: usize = (RATE_HZ as usize * 8).div_ceil(16) + 1;
     const _: () = assert!((LONG_ECHO - 1) * 16 >= RATE_HZ as usize * 8);
 
-    // Hardware retention tests cover the SRAM between the loader and plug-in slots.
-    // Only audio history lives there. The ownership guard stays in startup-cleared BSS.
-    struct EchoHistory {
-        mid: [u8; LONG_ECHO],
-        long: [u8; LONG_ECHO],
-        pump: [i16; crate::bass::space::echo_samples(RATE_HZ)],
-    }
-
-    fn take_echo_history() -> &'static mut EchoHistory {
-        static OWNER: StaticCell<()> = StaticCell::new();
-        #[unsafe(link_section = ".fm1_stage.echo")]
-        static mut HISTORY: core::mem::MaybeUninit<EchoHistory> = core::mem::MaybeUninit::uninit();
-        OWNER.init(());
-        let ptr = (&raw mut HISTORY).cast::<EchoHistory>();
-        // SAFETY: the linker reserves the complete bank, OWNER grants one borrow,
-        // and all-zero bytes initialize the three integer arrays after a warm boot.
-        unsafe {
-            ptr.write_bytes(0, 1);
-            &mut *ptr
-        }
-    }
-
-    // One bank per strip, outside the channel player union. The loader
-    // leaves this SRAM uninitialized even on a warm boot.
+    // Keep the strings outside the channel player union. Initialize each bank
+    // in place so startup never needs a four-strip temporary on the stack.
     #[inline(never)]
     fn take_guitars() -> [&'static mut GuitarPlayer; CHANNELS] {
-        use core::mem::MaybeUninit;
-
-        static OWNER: StaticCell<()> = StaticCell::new();
-        #[unsafe(link_section = ".fm1_stage.guitar")]
-        static mut STRINGS: [MaybeUninit<GuitarPlayer>; CHANNELS] =
-            [const { MaybeUninit::uninit() }; CHANNELS];
-        OWNER.init(());
-        // SAFETY: the cleared BSS guard grants exclusive access once. Each
-        // distinct slot receives a complete value before any reference escapes.
-        let slots = unsafe { &mut *(&raw mut STRINGS) };
-        slots.each_mut().map(|slot| slot.write(GuitarPlayer::Empty))
+        static STRINGS: [StaticCell<GuitarPlayer>; CHANNELS] =
+            [const { StaticCell::new() }; CHANNELS];
+        STRINGS
+            .each_ref()
+            .map(|slot| slot.init_with(|| GuitarPlayer::Empty))
     }
 
     // The panel owns REC and STEP. Publish the same playing mode used by
@@ -486,7 +458,8 @@ mod app {
     }
 
     pub struct ScopeBlock {
-        samples: Option<[i32; OUTPUT_FRAMES]>,
+        samples: [i32; OUTPUT_FRAMES],
+        visible: bool,
         clock: ScopeClock,
         labels: Option<Labels>,
         gap: bool,
@@ -522,9 +495,6 @@ mod app {
     fn initialize_graph(
         guitars: [&'static mut GuitarPlayer; CHANNELS],
     ) -> &'static mut Instrument<'static> {
-        for sample in &crate::clipboard::PCM {
-            sample.store(0, core::sync::atomic::Ordering::Relaxed);
-        }
         // SAFETY: all voices read the same immutable phase table from upper flash.
         #[unsafe(link_section = ".fm1_assets")]
         static TUNING: Tuning = Tuning::new(FRAME_RATE.0, FRAME_RATE.1).expect("audio clock");
@@ -539,10 +509,13 @@ mod app {
             ConstStaticCell::new([0; REVERB_SAMPLES]);
         static DELAY_STORAGE: ConstStaticCell<[i16; SHORT_ECHO]> =
             ConstStaticCell::new([0; SHORT_ECHO]);
+        static MID: ConstStaticCell<[u8; LONG_ECHO]> = ConstStaticCell::new([0; LONG_ECHO]);
+        static LONG: ConstStaticCell<[u8; LONG_ECHO]> = ConstStaticCell::new([0; LONG_ECHO]);
+        const PUMP_SAMPLES: usize = crate::bass::space::echo_samples(RATE_HZ);
+        static PUMP: ConstStaticCell<[i16; PUMP_SAMPLES]> = ConstStaticCell::new([0; PUMP_SAMPLES]);
         const PLATE_SAMPLES: usize = crate::bass::space::plate_samples(RATE_HZ);
         static PLATE: ConstStaticCell<[f32; PLATE_SAMPLES]> =
             ConstStaticCell::new([0.0; PLATE_SAMPLES]);
-        let history = take_echo_history();
         type Effects = (
             FxMixer,
             FxNode<Reverb<'static>>,
@@ -578,10 +551,10 @@ mod app {
                 FxNode(Reverb::new(REVERB_STORAGE.take())),
                 FxNode(
                     Delay::with_rate(DELAY_STORAGE.take(), FRAME_RATE)
-                        .and_then(|d| d.with_long_taps(&mut history.mid, &mut history.long))
+                        .and_then(|d| d.with_long_taps(MID.take(), LONG.take()))
                         .expect("echo history"),
                 ),
-                Master::new(RATE_HZ, &mut history.pump, PLATE.take(), kernels),
+                Master::new(RATE_HZ, PUMP.take(), PLATE.take(), kernels),
             )
         });
         let inserts = INSERTS.init_with(|| ChannelInserts::new(RATE_HZ, kernels));
@@ -684,7 +657,22 @@ mod app {
         static PIANO: ConstStaticCell<Piano<PIANO_KEYS>> = ConstStaticCell::new(Piano::new());
         static HELD: ConstStaticCell<Vec<Press, PIANO_KEYS>> = ConstStaticCell::new(Vec::new());
         static CAPTURE: StaticCell<Capture> = StaticCell::new();
-        let (tap, blocks) = make_channel!(ScopeBlock, 2);
+        // Observe can be interrupted with one block in hand while two more
+        // queue up. Transfer ownership of each buffer so ALNK0 never copies
+        // an entire trace and label set under the channel's interrupt mask.
+        static SCOPES: [StaticCell<ScopeBlock>; 3] = [const { StaticCell::new() }; 3];
+        let (tap, blocks) = make_channel!(&'static mut ScopeBlock, 2);
+        let (mut recycle, free) = make_channel!(&'static mut ScopeBlock, 3);
+        for slot in &SCOPES {
+            let block = slot.init_with(|| ScopeBlock {
+                samples: [0; OUTPUT_FRAMES],
+                visible: false,
+                clock: ScopeClock::Voice { bass_cycle: None },
+                labels: None,
+                gap: false,
+            });
+            assert!(recycle.try_send(block).is_ok());
+        }
         let (edit_wake, edit_requests) = make_channel!((), 1);
         // CPU0 tasks each own a sender. One pending wake covers every change
         // until Draw reads the next snapshot. CPU1 only uses the mailboxes.
@@ -752,6 +740,7 @@ mod app {
                     wake_usb: usb.as_ref().map(|_| wake_usb),
                     playback: None,
                     tap,
+                    free,
                     scope_updates: ScopeUpdates::default(),
                     stats: Stats::default(),
                 },
@@ -797,6 +786,7 @@ mod app {
                 observe: Observe {
                     draw_wake,
                     blocks,
+                    recycle,
                     capture: CAPTURE.init_with(Capture::new),
                     previous: None,
                 },
@@ -2183,7 +2173,8 @@ mod app {
         #[cfg(feature = "qualified-usb")]
         usb_staging: &'static mut fm1_audio::OutputBlock,
         wake_usb: Option<Sender<'static, (), 1>>,
-        tap: Sender<'static, ScopeBlock, 2>,
+        tap: Sender<'static, &'static mut ScopeBlock, 2>,
+        free: Receiver<'static, &'static mut ScopeBlock, 3>,
         scope_updates: ScopeUpdates,
         stats: Stats,
     }
@@ -2361,7 +2352,7 @@ mod app {
                         snapshot.accept(block.probe, job.first_frame());
                     });
                     let motion_changed = shared.motion.lock(|old| {
-                        let changed = block.motion.display_changed(old, settings.nav);
+                        let changed = block.motion.display_changed(old, &settings.nav);
                         *old = block.motion;
                         changed
                     });
@@ -2373,26 +2364,29 @@ mod app {
                         (block.settings_revision, block.half_gain),
                         visible,
                         |gap, labels_changed| {
-                            if self.tap.is_full()
-                                || (visible && settings.source_tap() && !block.capture_source)
-                            {
+                            let source = visible && settings.source_tap();
+                            if self.tap.is_full() || (source && !block.capture_source) {
                                 return false;
                             }
-                            self.tap
-                                .try_send(ScopeBlock {
-                                    samples: visible.then(|| {
-                                        if settings.source_tap() {
-                                            block.source()
-                                        } else {
-                                            core::array::from_fn(|i| output.block()[i][0])
-                                        }
-                                    }),
-                                    labels: labels_changed
-                                        .then(|| settings.labels(block.half_gain)),
-                                    clock: block.scope_clock,
-                                    gap,
-                                })
-                                .is_ok()
+                            // Audio is the only producer. Once a queue slot is
+                            // available above, only this send can fill it.
+                            let Ok(slot) = self.free.try_recv() else {
+                                return false;
+                            };
+                            slot.visible = visible;
+                            if visible {
+                                if source {
+                                    slot.samples.copy_from_slice(block.source());
+                                } else {
+                                    for (s, frame) in slot.samples.iter_mut().zip(output.block()) {
+                                        *s = frame[0];
+                                    }
+                                }
+                            }
+                            slot.labels = labels_changed.then(|| settings.labels(block.half_gain));
+                            slot.clock = block.scope_clock;
+                            slot.gap = gap;
+                            self.tap.try_send(slot).is_ok()
                         },
                     );
                 }
@@ -2492,7 +2486,8 @@ mod app {
     #[async_task(priority = 2, shared = [frame, timing])]
     struct Observe {
         draw_wake: Sender<'static, (), 1>,
-        blocks: Receiver<'static, ScopeBlock, 2>,
+        blocks: Receiver<'static, &'static mut ScopeBlock, 2>,
+        recycle: Sender<'static, &'static mut ScopeBlock, 3>,
         capture: &'static mut Capture,
         previous: Option<Labels>,
     }
@@ -2528,8 +2523,8 @@ mod app {
                     self.capture.reset();
                 }
                 let trace = block
-                    .samples
-                    .as_ref()
+                    .visible
+                    .then_some(&block.samples)
                     .and_then(|samples| match block.clock {
                         ScopeClock::Slicer(clock) => {
                             self.capture
@@ -2572,6 +2567,8 @@ mod app {
                         let _ = self.draw_wake.try_send(());
                     }
                 }
+                // At most the other two buffers can be on the free list.
+                let _ = self.recycle.try_send(block);
             }
         }
     }

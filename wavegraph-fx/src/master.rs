@@ -268,6 +268,7 @@ impl MasterBus {
         clippy::cast_precision_loss,
         reason = "Q23 samples are exact in f32; the widened mix is quantized on output"
     )]
+    #[inline(always)]
     pub fn process_sample(&mut self, sum: i32) -> I24 {
         let x = sum as f32;
         self.gains.advance();

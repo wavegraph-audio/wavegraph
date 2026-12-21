@@ -206,7 +206,7 @@ pub(crate) mod flash {
         save::SaveStatus,
     };
     use fm1_rticx::bsp::storage::{Error, StoragePort};
-    use static_cell::StaticCell;
+    use static_cell::{ConstStaticCell, StaticCell};
     use transfer::{Import, Transfer};
     use wavegraph_remote::bank::{self, Failure, Record};
 
@@ -225,37 +225,23 @@ pub(crate) mod flash {
         steps_len: usize,
     }
 
+    // Release the directory and edit-bank construction frame before CPU0
+    // decodes the audio graph on the same stack.
+    #[inline(never)]
     pub(crate) fn mount(port: &mut StoragePort) -> (Writer, Song) {
-        use core::mem::MaybeUninit;
-        static TAKEN: StaticCell<()> = StaticCell::new();
-        #[unsafe(link_section = ".fm1_plugins.patterns")]
-        static mut WORK: MaybeUninit<[u8; CAPACITY]> = MaybeUninit::uninit();
-        #[unsafe(link_section = ".fm1_plugins.patterns")]
-        static mut FACTORY: MaybeUninit<[u8; factory::LEN]> = MaybeUninit::uninit();
-        #[unsafe(link_section = ".fm1_plugins.patterns")]
-        static mut DIRECTORY: MaybeUninit<[Clip; CLIPS]> = MaybeUninit::uninit();
+        static WORK: ConstStaticCell<[u8; CAPACITY]> = ConstStaticCell::new([0; CAPACITY]);
+        static FACTORY: ConstStaticCell<[u8; factory::LEN]> =
+            ConstStaticCell::new([0; factory::LEN]);
+        static DIRECTORY: StaticCell<[Clip; CLIPS]> = StaticCell::new();
 
-        TAKEN.init(());
-        // The loader's scratch memory is uninitialized. Initialize these buffers
-        // in place before sharing them with the panel or the audio worker.
-        let work = (&raw mut WORK).cast::<[u8; CAPACITY]>();
-        let ram = (&raw mut FACTORY).cast::<[u8; factory::LEN]>();
-        let directory = (&raw mut DIRECTORY).cast::<[Clip; CLIPS]>();
-        // SAFETY: TAKEN grants CPU0 exclusive access at boot. The three statics
-        // are disjoint and have the exact layout of their initialized contents.
-        let (work, image) = unsafe {
-            work.write_bytes(0, 1);
-            ram.write_bytes(0, 1);
-            (&mut *work, &mut *ram)
-        };
+        // The BSP clears both byte buffers on every boot. The directory holds
+        // references into the decoded image, so publish it only after decoding.
+        let work = WORK.take();
+        let image = FACTORY.take();
         unpack::decode(PACKED, image).expect("compiled factory bank");
-        for i in 0..CLIPS {
-            let clip = Clip::read(image, i).expect("compiled factory clip");
-            // SAFETY: each in-bounds directory entry is initialized exactly once.
-            unsafe {
-                directory.cast::<Clip>().add(i).write(clip);
-            }
-        }
+        let directory = DIRECTORY.init_with(|| {
+            core::array::from_fn(|i| Clip::read(image, i).expect("compiled factory clip"))
+        });
         CLIPS_IN_RAM.store(directory, Ordering::Release);
         SAVED.install(&[]);
         let song = (|| {

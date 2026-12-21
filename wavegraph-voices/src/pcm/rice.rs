@@ -57,6 +57,7 @@ impl<'a> Voice<'a> {
 
     // A code can start seven bits into a byte. Reading four bytes
     // leaves at least 25 usable bits for the encoder's 24-bit limit.
+    #[inline(always)]
     fn window(&self) -> Option<u32> {
         let word = self.data.get(self.bit / 8..)?.first_chunk::<4>()?;
         Some(u32::from_be_bytes(*word) << (self.bit % 8))
@@ -96,10 +97,12 @@ impl<'a> Voice<'a> {
         // complement of their upper bits. Restore the sample modulo
         // 2^16, which also reverses an overflowing prediction exactly.
         let error = (folded >> 1).cast_signed() ^ -(folded & 1).cast_signed();
-        let [a, b, c] = self.history.map(i32::from);
-        let prediction = (6 * a - 5 * b + 2 * c) >> 2;
+        // Keep the three preceding samples in PCM16 for the history shift.
+        // Widen only the predictor arithmetic to avoid a temporary i32 array.
+        let [a, b, c] = self.history;
+        let prediction = (6 * i32::from(a) - 5 * i32::from(b) + 2 * i32::from(c)) >> 2;
         let sample = (prediction + error) as i16;
-        self.history = [sample, self.history[0], self.history[1]];
+        self.history = [sample, a, b];
         self.frame += 1;
         Some(sample)
     }
