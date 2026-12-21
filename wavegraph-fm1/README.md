@@ -1917,10 +1917,12 @@ remaining candidates are in [PERFORMANCE.md](PERFORMANCE.md#runtime-selected-aud
 For a scalar-only comparison with the same samples and USB configuration, run
 `./wavegraph-fm1/build.sh --no-default-features --features lofi-samples,packed-cymbals,packed-samples,qualified-usb`.
 
-By default the build packs the 909 closed hat, open hat and ride from their
-original `.s16le` files. In each group of 32 samples it stores only the bits
-needed to reproduce every signed PCM value. The three clips take 114,181 bytes
-in flash, down from 148,124, and each voice decodes one sample at a time.
+The 909 reads the closed hat directly from the original PCM16 in flash.
+The default groove plays it on each offbeat. Storing this short hit verbatim
+costs 5,554 extra flash bytes and skips its decoder on CPU1. The open hat
+and ride use lossless Rice coding in groups of 128 frames and decode one
+sample at a time. The three clips occupy 104,633 bytes in total and need
+no sample cache in SRAM.
 
 The default `lofi-samples` bank stores the two-bar Amen in 26,048 bytes
 and the three one-bar breaks in 11,456 bytes each. The two stabs and zap
@@ -1981,8 +1983,9 @@ unused sectors, so adding them would count those sectors twice. The fixed
 end of the installed SEQ bank keeps the raw image length constant.
 
 Each sound uses a layout suited to its playback pattern. The 909 reads
-its hats and ride sequentially, so WGR1 can predict samples across block
-boundaries and restart on trigger. Seekable chromatic samples retain PCM1.
+the closed hat directly. The open hat and ride play sequentially, so WGR1
+can predict samples across block boundaries and restart on trigger.
+Seekable chromatic samples retain PCM1.
 The [wavetable directory](../instruments/wavegraph-wavetable/README.md#reading-compressed-cycles-from-flash)
 supports direct phase and frame lookup without a decompressed bank in RAM.
 

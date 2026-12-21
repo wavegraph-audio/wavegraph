@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Play the 909 closed hat directly from flash to reduce the cost of each
+  offbeat. The open hat and ride retain lossless compression.
 - Give SAMPLE and TAPE LOOP an 88 KiB shared PCM16 buffer. At 120 and
   122 BPM, one bar records at 22.1 kHz and two bars at 11 kHz.
 - Play the four rack channels from TRS MIDI alongside USB and the panel.

@@ -1,6 +1,5 @@
 //! Read-only factory assets. The FM-1 maps these bytes directly from upper flash.
 
-#[cfg(not(feature = "packed-cymbals"))]
 use wavegraph_909::Samples;
 use wavegraph_wavetable::{Bank, COMPACT_BANKS as BANKS};
 
@@ -256,7 +255,10 @@ pub(super) fn tr909(rate: (u32, u32), decay: u8) -> Option<wavegraph_909::Tr909<
         };
     }
     const CLIPS: [Sampler<'static>; 3] = [
-        cymbal!("closed-hat.rice"),
+        // The factory groove plays this short hit on each offbeat. Read
+        // its original PCM directly from flash to avoid decoding it on CPU1.
+        Sampler::from_pcm16le(flash_asset!(u8, Samples::X0XPROC1.closed_hat))
+            .expect("built-in closed hat"),
         cymbal!("open-hat.rice"),
         cymbal!("ride.rice"),
     ];
