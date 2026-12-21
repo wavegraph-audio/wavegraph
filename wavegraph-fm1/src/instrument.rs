@@ -1873,7 +1873,8 @@ impl Node<'_> {
                     self.bass_tone.reset();
                 }
             }
-            let events = unpack_events(cx.events, |m| match m {
+            let mut events = Vec::new();
+            unpack_events(&mut events, cx.events, |m| match m {
                 Message::Bass(message) => Some(message),
                 _ => None,
             });
@@ -1901,7 +1902,8 @@ impl Node<'_> {
             return;
         }
         if let Player::Hoover(node) = &mut self.player {
-            let events = unpack_events(cx.events, |m| match m {
+            let mut events = Vec::new();
+            unpack_events(&mut events, cx.events, |m| match m {
                 Message::Hoover(message) => Some(message),
                 _ => None,
             });
@@ -2163,7 +2165,8 @@ fn dispatch<M>(
     cx: &mut ProcessContext<'_, '_, Message, I24>,
     unpack: impl Fn(Message) -> Option<M>,
 ) {
-    let events = unpack_events(cx.events, unpack);
+    let mut events = Vec::new();
+    unpack_events(&mut events, cx.events, unpack);
     node.process(&mut ProcessContext {
         frames: cx.frames,
         inputs: cx.inputs,
@@ -2180,20 +2183,20 @@ fn synth_message(message: Message) -> Option<MonoMessage> {
     }
 }
 
+// Fill the caller's event buffer in place. Returning a heapless Vec by
+// value can copy all 32 slots even on a block with no incoming events.
 fn unpack_events<M>(
+    out: &mut Vec<Event<M>, 32>,
     events: &[Event<Message>],
     unpack: impl Fn(Message) -> Option<M>,
-) -> Vec<Event<M>, 32> {
-    events
-        .iter()
-        .filter_map(|e| {
-            unpack(e.message).map(|message| Event {
-                frame: e.frame,
-                port: e.port,
-                message,
-            })
+) {
+    out.extend(events.iter().filter_map(|e| {
+        unpack(e.message).map(|message| Event {
+            frame: e.frame,
+            port: e.port,
+            message,
         })
-        .collect()
+    }));
 }
 
 /// The contiguous, post-insert signals immediately upstream of the faders.

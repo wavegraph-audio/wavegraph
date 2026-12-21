@@ -224,6 +224,32 @@ impl<const TRACKS: usize, const OUTPUTS: usize> ChannelMixer<TRACKS, OUTPUTS> {
                 }
                 return;
             }
+            // Four strips feeding a dry bus and two sends are common on small
+            // hosts. Keep their post-fader samples in registers across all
+            // three sums. A loop over a temporary array spills them on pi32v2.
+            if TRACKS == 4 && OUTPUTS == 3 {
+                for frame in 0..frames.len() {
+                    let a = (signals[0][frame].inner() * gains[0][0]) >> 7;
+                    let b = (signals[1][frame].inner() * gains[0][1]) >> 7;
+                    let c = (signals[2][frame].inner() * gains[0][2]) >> 7;
+                    let d = (signals[3][frame].inner() * gains[0][3]) >> 7;
+                    buses[0][frame] = pcm((a + b + c + d) >> self.dry_shift);
+
+                    // Send gains are in units of 1/128. Round each contribution
+                    // before summing, including negative fractions, just as on
+                    // the general path. Dry headroom applies only to bus zero.
+                    #[inline(always)]
+                    fn send(g: &[i32], a: i32, b: i32, c: i32, d: i32) -> I24 {
+                        pcm(((a * g[0]) >> 7)
+                            + ((b * g[1]) >> 7)
+                            + ((c * g[2]) >> 7)
+                            + ((d * g[3]) >> 7))
+                    }
+                    buses[1][frame] = send(&gains[1], a, b, c, d);
+                    buses[2][frame] = send(&gains[2], a, b, c, d);
+                }
+                return;
+            }
             for frame in 0..frames.len() {
                 let post: [i32; TRACKS] = core::array::from_fn(|track| {
                     (signals[track][frame].inner() * gains[0][track]) >> 7

@@ -650,7 +650,7 @@ impl Navigation {
         View::MasterFx(None)
     }
 
-    pub(super) fn part(self) -> Part {
+    pub(super) fn part(&self) -> Part {
         self.rack.assignments[self.focus.index()].part
     }
 

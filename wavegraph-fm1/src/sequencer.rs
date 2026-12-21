@@ -1308,10 +1308,14 @@ impl Process<Message, I24> for DrumMachine {
         let mut start = 0;
         for event in cx.events {
             if let Message::Drum(message) = event.message {
-                self.render(
-                    &mut mix[0][start..event.frame],
-                    &mut key[0][start..event.frame],
-                );
+                // Deliver simultaneous strikes in order before advancing either
+                // kit. The zero-length gap between them needs no render call.
+                if start != event.frame {
+                    self.render(
+                        &mut mix[0][start..event.frame],
+                        &mut key[0][start..event.frame],
+                    );
+                }
                 self.kit.send(message);
                 if let DrumMessage::Trigger(voice, _) = message {
                     self.struck_at[voice as usize] = self.frame.wrapping_add(
@@ -1321,7 +1325,9 @@ impl Process<Message, I24> for DrumMachine {
                 start = event.frame;
             }
         }
-        self.render(&mut mix[0][start..cx.frames], &mut key[0][start..cx.frames]);
+        if start != cx.frames {
+            self.render(&mut mix[0][start..cx.frames], &mut key[0][start..cx.frames]);
+        }
         if let Some(last) = cx.frames.checked_sub(1) {
             self.frame = self
                 .frame
@@ -2494,17 +2500,22 @@ mod tests {
             inputs: &[],
             outputs: &mut [&mut out, &mut kick],
             events: &[
+                // The last message on each frame determines whether the kick plays.
+                event(11, Message::Drum(DrumMessage::Stop)),
                 event(11, Message::Drum(DrumMessage::Trigger(Voice::Kick, 127))),
+                event(100, Message::Drum(DrumMessage::Trigger(Voice::Kick, 127))),
                 event(100, Message::Drum(DrumMessage::Stop)),
             ],
             emit: &mut Err,
         });
-        assert!(
-            out[..11]
-                .iter()
-                .chain(&out[100..])
-                .all(|sample| sample.inner() == 0)
-        );
-        assert!(out[11..100].iter().any(|sample| sample.inner() != 0));
+        for signal in [&out, &kick] {
+            assert!(
+                signal[..11]
+                    .iter()
+                    .chain(&signal[100..])
+                    .all(|sample| sample.inner() == 0)
+            );
+            assert!(signal[11..100].iter().any(|sample| sample.inner() != 0));
+        }
     }
 }

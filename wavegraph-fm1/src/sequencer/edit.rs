@@ -382,7 +382,6 @@ pub(crate) struct Edits {
     pub(super) preview: Preview,
 }
 
-#[cfg_attr(target_os = "none", unsafe(link_section = ".fm1_plugins.patterns"))]
 pub(super) static SAVED: super::bank::SavedSteps = super::bank::SavedSteps::new();
 #[cfg(not(target_os = "none"))]
 pub(crate) static EDITS: Edits = Edits::with_saved(&SAVED);
@@ -396,17 +395,11 @@ static LIVE: core::sync::atomic::AtomicPtr<Edits> =
 
 #[cfg(target_os = "none")]
 pub(super) fn init_live() {
-    use core::mem::MaybeUninit;
-    static TAKEN: static_cell::StaticCell<()> = static_cell::StaticCell::new();
-    #[unsafe(link_section = ".fm1_plugins.patterns")]
-    static mut POOL: MaybeUninit<Edits> = MaybeUninit::uninit();
-    TAKEN.init(());
-    let ptr = (&raw mut POOL).cast::<Edits>();
-    // SAFETY: initialize once during CPU0 boot, before publishing to any reader.
-    unsafe {
-        ptr.write(Edits::with_saved(&SAVED));
-    }
-    LIVE.store(ptr, Ordering::Release);
+    // Build the pool at boot so its reference to SAVED doesn't put a copy
+    // of the entire edit bank in the flash image.
+    static POOL: static_cell::StaticCell<Edits> = static_cell::StaticCell::new();
+    let edits = POOL.init_with(|| Edits::with_saved(&SAVED));
+    LIVE.store(edits, Ordering::Release);
 }
 
 #[cfg(target_os = "none")]

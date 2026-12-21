@@ -77,8 +77,8 @@ impl RenderBlock {
         }
     }
 
-    pub(super) fn source(&self) -> [i32; OUTPUT_FRAMES] {
-        self.buses[SCOPE_BUS].map(I24::inner)
+    pub(super) fn source(&self) -> &[i32] {
+        I24::as_i32_slice(&self.buses[SCOPE_BUS])
     }
 
     // Keep this copy out of ALNK0. Inlining it makes the pinned pi32v2
