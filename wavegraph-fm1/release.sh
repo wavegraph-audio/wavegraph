@@ -20,7 +20,7 @@ install_tools pi32v2-llvm pi32v2-23.1.8-3 8d4a54492e2bff33bc9418750c7beba26faa43
 
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
 git init -q "$tools/bsp"
-git -C "$tools/bsp" fetch -q --depth=1 https://github.com/fm1-rust/fm1-rust.git 53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e
+git -C "$tools/bsp" fetch -q --depth=1 https://github.com/fm1-rust/fm1-rust.git 01a4c957a6ec5f551ee3334f677bbc057719a70e
 git -C "$tools/bsp" checkout -q --detach FETCH_HEAD
 cargo install --locked --no-default-features --version '=0.2.3' --root "$tools/host" fm1-cli
 
