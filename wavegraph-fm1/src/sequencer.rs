@@ -49,6 +49,7 @@ pub(super) struct Sequencer {
     pub(super) entry: edit::Entry,
     pub(super) drum_voice: Voice,
     pub(super) drum_pads: bool,
+    drum_gesture: bool,
     pub(super) variation: Option<(Address, Slot)>,
     pub(super) take_bar: u8,
     pub(super) edit_revision: u32,
@@ -75,6 +76,7 @@ impl Sequencer {
         entry: edit::Entry::INITIAL,
         drum_voice: Voice::Kick,
         drum_pads: false,
+        drum_gesture: false,
         variation: None,
         take_bar: 0,
         edit_revision: 0,
@@ -236,6 +238,7 @@ impl Sequencer {
         } else {
             PadAction::Toggle(velocity)
         };
+        self.begin_drum_edit(edits, at, true);
         let edit = edits.write_pad(at, voice, action);
         self.finish_edit(edits, saved_song, edit.is_some());
         edit?.hit().filter(|_| !self.transport.playing())

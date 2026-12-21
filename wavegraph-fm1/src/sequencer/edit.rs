@@ -1,5 +1,6 @@
 //! Session edits to individual sixteenths of the flash-backed clips.
 mod capture;
+mod drums;
 mod phrase;
 mod variation;
 use super::{
@@ -22,6 +23,7 @@ use wavegraph_sequencer::{TICKS_PER_STEP, drum::DrumEdit};
 
 const VOICES: usize = 6;
 const BARS: usize = 16;
+const SHORT_GATE: u16 = 2;
 const GATE: u16 = 6; // eighths of one sixteenth
 // Valid saved overrides always carry EDITED. Reserve this unused mask in
 // live SRAM so a complete removal can shadow the previous flash record.
@@ -111,18 +113,22 @@ pub(super) fn replaces(step: Step, part: Part, number: u8) -> bool {
 }
 
 pub(crate) fn events(step: &Step, phase: u16) -> impl Iterator<Item = MidiMessage> + '_ {
-    let count = if step.edited() && (phase == 0 || (phase == GATE && !step.tied())) {
-        VOICES
-    } else {
-        0
-    };
-    step.notes().take(count).map(move |note| {
-        if phase == 0 {
-            MidiMessage::On(note)
+    let count =
+        if step.edited() && (phase == 0 || (matches!(phase, SHORT_GATE | GATE) && !step.tied())) {
+            VOICES
         } else {
-            MidiMessage::Off(note.number)
-        }
-    })
+            0
+        };
+    step.lane_notes()
+        .take(count)
+        .filter(move |&(lane, _)| phase == 0 || step.short_gate(lane) == (phase == SHORT_GATE))
+        .map(move |(_, note)| {
+            if phase == 0 {
+                MidiMessage::On(note)
+            } else {
+                MidiMessage::Off(note.number)
+            }
+        })
 }
 
 /// Pair releases with the factory strikes they belong to, even across a step boundary.
@@ -379,6 +385,9 @@ pub(crate) struct Edits {
     saved: Option<&'static super::bank::SavedSteps>,
     bars: [Bar; BARS],
     phrase: phrase::Phrase,
+    // The 303 and drum editors are mutually exclusive. One checkpoint
+    // covers both, keyed by channel, instrument, slot, and bar.
+    before: Bar,
     pub(super) preview: Preview,
 }
 
@@ -420,6 +429,7 @@ impl Edits {
             preview: Preview::new(),
             bars: [const { Bar::new() }; BARS],
             phrase: phrase::Phrase::new(),
+            before: Bar::new(),
         }
     }
 
@@ -507,6 +517,38 @@ impl Edits {
         })
     }
 
+    fn forget_undo(&self) {
+        self.before.id.store(0, Ordering::Relaxed);
+    }
+
+    // Keep raw live masks. A zero mask must read through to saved edits
+    // again after undo, even when a gesture overwrote the entire row.
+    fn remember_bar(&self, id: u16, bar: &Bar) {
+        for (backup, cell) in self.before.steps.iter().zip(&bar.steps) {
+            backup.install(cell.read());
+        }
+        self.before.id.store(id, Ordering::Relaxed);
+    }
+
+    fn undo_bar(&self, at: Address) -> bool {
+        let id = at.bar_id();
+        if id != self.before.id.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Some(bar) = self.find(id).or_else(|| self.find(0)) else {
+            return false;
+        };
+        let mut live = false;
+        for (cell, backup) in bar.steps.iter().zip(&self.before.steps) {
+            let old = backup.read();
+            live |= old.edited();
+            cell.install(old);
+        }
+        bar.id.store(if live { id } else { 0 }, Ordering::Release);
+        self.forget_undo();
+        true
+    }
+
     pub(crate) fn has_changes(&self) -> bool {
         self.bars
             .iter()
@@ -514,7 +556,7 @@ impl Edits {
     }
 
     pub(super) fn saved(&self) {
-        self.phrase.forget();
+        self.forget_undo();
         for bar in &self.bars {
             if bar.id.swap(0, Ordering::AcqRel) != 0 {
                 for step in &bar.steps {
@@ -544,6 +586,7 @@ impl Edits {
             } else {
                 PadAction::Strike(note)
             };
+            self.forget_undo();
             return self.write_pad(at, voice, action).is_some();
         }
         let old = self.committed_step(at);
@@ -585,14 +628,18 @@ impl Edits {
             PadAction::Erase => DrumEdit::Erase,
         };
         step.set_drum_edit(lane, edit);
+        self.store_pad(at, step, saved).then_some(edit)
+    }
+
+    fn store_pad(&self, at: Address, mut step: Step, saved: Step) -> bool {
         if step == saved {
-            self.restore(at);
-            return Some(edit);
+            self.revert_cell(at);
+            return true;
         }
         if !step.edited() {
             step.mask = LIVE_FACTORY;
         }
-        self.install(at, step).then_some(edit)
+        self.install(at, step)
     }
 
     pub(super) const fn with_saved(saved: &'static super::bank::SavedSteps) -> Self {
@@ -631,6 +678,7 @@ impl Edits {
                 }
             }
         }
+        self.forget_undo();
         for ((bar, steps), target) in bars.zip(targets) {
             let Some(target) = target else { continue };
             for (cell, packed) in target.steps.iter().zip(steps) {
@@ -647,6 +695,13 @@ impl Edits {
     }
 
     pub(crate) fn restore(&self, at: Address) -> bool {
+        if at.part.is_kit() {
+            self.forget_undo();
+        }
+        self.revert_cell(at)
+    }
+
+    fn revert_cell(&self, at: Address) -> bool {
         if let Some(bar) = self.find(at.bar_id()) {
             let previous = bar.steps[usize::from(at.step)]
                 .mask

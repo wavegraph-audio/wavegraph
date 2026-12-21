@@ -177,7 +177,11 @@ impl Edits {
                         return false;
                     }
                     dest.mask |= 1 << lane;
-                    dest.notes[lane] = u16::from_le_bytes([note.number, note.velocity]);
+                    if part.is_kit() {
+                        dest.set_drum_hit(lane, note, true);
+                    } else {
+                        dest.notes[lane] = u16::from_le_bytes([note.number, note.velocity]);
+                    }
                 }
             }
         }

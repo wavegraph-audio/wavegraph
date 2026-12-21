@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod beat;
+pub mod block;
 pub mod clip;
 mod clock;
 pub mod drum;
