@@ -366,7 +366,7 @@ struct DiodeLadder {
     rate: f32,
     radians_per_hz: f32,
     cutoff_hz: f32,
-    compact: bool,
+    mode: LadderMode,
     state: [f32; 4],
     coeff: [f32; 4],
     sigma_weights: [f32; 4],
@@ -378,6 +378,27 @@ struct DiodeLadder {
     stage_recip: f32,
 }
 
+/// Select the stage calibration once per span. The state guard needs a
+/// valid prewarp interval, from 10 Hz to 0.45 times the internal rate.
+#[derive(Clone, Copy, Debug)]
+enum LadderMode {
+    Direct,
+    Checked,
+    Guarded,
+}
+
+impl LadderMode {
+    fn for_span(compact: bool, drive: f32, rate: f32) -> Self {
+        if !compact || drive != 0.75 {
+            Self::Direct
+        } else if rate >= 23.0 {
+            Self::Guarded
+        } else {
+            Self::Checked
+        }
+    }
+}
+
 /// Monophonic oscillator, resonant ladder, envelopes, accent circuit, and glide.
 #[derive(Debug)]
 pub(crate) struct Voice {
@@ -387,6 +408,7 @@ pub(crate) struct Voice {
     pitch: f32,
     target: f32,
     ladder: DiodeLadder,
+    compact: bool,
     until_cutoff: u8,
     waveform_slew: f32,
     envelopes: Envelopes,
@@ -397,6 +419,13 @@ pub(crate) struct Voice {
     cutoff_octaves: CachedCoefficient,
     tuned_increment: CachedCoefficient,
     oscillator_drive: CachedCoefficient,
+}
+
+// The FM-1 usually stays inside the input rails. Put the rare return off
+// the straight-line path so both unrolled ticks fall through to the fit.
+#[cold]
+fn input_rail(x: f32) -> f32 {
+    (49.0_f32 / 57.0).copysign(x)
 }
 
 // At stock drive, the input clip feeds the first stage clip with no state
@@ -412,7 +441,7 @@ fn stock_input(x: f32) -> f32 {
     // below 3 is 3 - 2^-22. Its square is more than one ulp below 9.
     let z = x * x;
     if z >= 9.0 {
-        return (49.0_f32 / 57.0).copysign(x);
+        return input_rail(x);
     }
 
     x * (1.0 + z * (0.377_580_77 + 0.011_424_99 * z)) / (1.0 + z * (0.840_034_1 + 0.123_675_29 * z))
@@ -423,13 +452,18 @@ fn stock_input(x: f32) -> f32 {
 // rail. The argument reaches 3 at |x| = 4, so the output levels off at +/-4/3.
 #[inline(always)]
 fn stock_stage(x: f32) -> f32 {
-    // Reuse the square for the rail test. Four is a power of two, so the
-    // float immediately below it still squares to a value below 16.
-    let z = x * x;
-    if z >= 16.0 {
-        return (4.0_f32 / 3.0).copysign(x);
+    if x.abs() >= 4.0 {
+        (4.0_f32 / 3.0).copysign(x)
+    } else {
+        stock_interior(x)
     }
+}
 
+// With z = x^2 the derivative is 9*(16-z)^2 / (48+9*z)^2. The curve
+// increases up to the rail, so its magnitude never exceeds 4/3 inside.
+#[inline(always)]
+fn stock_interior(x: f32) -> f32 {
+    let z = x * x;
     x * (48.0 + z) / (48.0 + 9.0 * z)
 }
 
@@ -443,11 +477,12 @@ impl Voice {
             square_mix: 0.0,
             pitch: 36.0,
             target: 36.0,
+            compact: false,
             ladder: DiodeLadder {
                 rate: 2.0 * sample_rate,
                 radians_per_hz: core::f32::consts::PI / (2.0 * sample_rate),
                 cutoff_hz: f32::NAN,
-                compact: false,
+                mode: LadderMode::Direct,
                 state: [0.0; 4],
                 coeff: [0.5; 4],
                 sigma_weights: [0.0; 4],
@@ -567,6 +602,34 @@ impl DiodeLadder {
         Self::stage(self.saturate(c), self.coeff[3], &mut self.state[3])
     }
 
+    // A single test can cover all three interstage clips in both ticks.
+    // Each stage input is bounded by 4/3. For the first stage, even the
+    // fitted stock_input stays below one. For t = |u| <= 3 its denominator
+    // dominates its numerator by adding the following bounds after
+    // multiplying the second by t^2 and the third by t^4.
+    //   1 + 0.25*t^2 >= t,   0.59 + 0.089*t^2 > 0.378*t,
+    //   0.12367529 - 0.089 > 3*0.01142499.
+    //
+    // At internal rates F >= 23 Hz, the 10 Hz floor fits below 0.45*F.
+    // Thus z = (pi*f/F)^2 < 2. In tan_terms the numerator is at most
+    // sqrt(2)*135135 and the denominator decreases to 22771 at z = 2.
+    // This bounds g = p/(p+q) below 0.895, including rounding margin.
+    //
+    // Each output y = (1-g)*state + g*input is a convex combination.
+    // Start the first three states inside +/-2 and all three outputs
+    // stay inside +/-2 on tick one. The updated state is
+    // (1-2g)*state + 2g*input. For g <= 1/2 it is still inside +/-2.
+    // Otherwise its magnitude is at most 0.79*2 + 1.79*4/3 < 3.97.
+    // The second tick therefore stays inside +/-4 with room for rounding.
+    // Stage four only feeds the independently clipped input on the next tick.
+    #[inline(always)]
+    fn inside_rails(&self) -> bool {
+        // Bit 30 is the high exponent bit of binary32. It is clear exactly
+        // when |state| < 2. Both infinities and NaNs fail this test.
+        let [a, b, c, _] = self.state;
+        (a.to_bits() | b.to_bits() | c.to_bits()) & (1 << 30) == 0
+    }
+
     // Use one copy of the two-tick kernel for the clean-tap and single-output voices.
     // SAFETY: The FM-1 startup copies this section into executable SRAM.
     #[cfg_attr(
@@ -576,21 +639,29 @@ impl DiodeLadder {
         inline(never)
     )]
     fn pair(&mut self, x: f32, k: f32) -> f32 {
-        if self.compact && self.stage_drive == 0.75 {
-            self.process::<true>(x, k) + self.process::<true>(x, k)
-        } else {
-            self.direct_pair(x, k)
+        match self.mode {
+            LadderMode::Guarded if self.inside_rails() => {
+                self.process(x, k, Some(stock_interior)) + self.process(x, k, Some(stock_interior))
+            }
+            LadderMode::Guarded | LadderMode::Checked => self.checked_pair(x, k),
+            LadderMode::Direct => self.direct_pair(x, k),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn checked_pair(&mut self, x: f32, k: f32) -> f32 {
+        self.process(x, k, Some(stock_stage)) + self.process(x, k, Some(stock_stage))
     }
 
     // Keep the direct calibration path out of the FM-1's limited audio SRAM.
     #[inline(never)]
     fn direct_pair(&mut self, x: f32, k: f32) -> f32 {
-        self.process::<false>(x, k) + self.process::<false>(x, k)
+        self.process(x, k, None) + self.process(x, k, None)
     }
 
     #[inline(always)]
-    fn process<const COMPACT: bool>(&mut self, x: f32, k: f32) -> f32 {
+    fn process(&mut self, x: f32, k: f32, stock_clip: Option<fn(f32) -> f32>) -> f32 {
         // At the start of this tick the four states are known. Their weighted
         // sum, sigma, is the linear cascade's output for zero input.
         let [a, b, c, d] = self.sigma_weights;
@@ -604,15 +675,15 @@ impl DiodeLadder {
         // reciprocal supplies the division. Using the previous tick's y here
         // introduced enough delay for resonance to run away above about 6 kHz
         // in the upstream implementation.
-        let output = if COMPACT {
+        let output = if let Some(clip) = stock_clip {
             let u = (x + k * (self.hp - sigma)) * self.feedback_recip;
 
             // With u fixed, advance the nonlinear cascade. stock_input folds
             // the input and first stage clips together at the stock drive.
             let a = Self::stage(stock_input(u), self.coeff[0], &mut self.state[0]);
-            let b = Self::stage(stock_stage(a), self.coeff[1], &mut self.state[1]);
-            let c = Self::stage(stock_stage(b), self.coeff[2], &mut self.state[2]);
-            Self::stage(stock_stage(c), self.coeff[3], &mut self.state[3])
+            let b = Self::stage(clip(a), self.coeff[1], &mut self.state[1]);
+            let c = Self::stage(clip(b), self.coeff[2], &mut self.state[2]);
+            Self::stage(clip(c), self.coeff[3], &mut self.state[3])
         } else {
             // Eliminating u gives (1+k*gamma)*y = gamma*(x+k*hp) + sigma.
             // Recover u from that estimate, clip the input, then apply the
@@ -649,7 +720,7 @@ impl DiodeLadder {
 
 impl Voice {
     pub(crate) fn use_compact_ladder(&mut self) {
-        self.ladder.compact = true;
+        self.compact = true;
     }
 
     /// Reset oscillator phase, gates, and envelopes as in the upstream transport reset.
@@ -716,6 +787,9 @@ impl Voice {
             });
         let k = p.max_loop_gain * p.resonance;
         self.ladder.set_drive(p.stage_drive);
+        // A control event splits the span. Both ticks of every frame use
+        // the same calibration, even while the cutoff and envelopes move.
+        self.ladder.mode = LadderMode::for_span(self.compact, p.stage_drive, self.ladder.rate);
 
         // Resonance can change on an event boundary before the next cutoff update.
         self.ladder.set_feedback(k);
@@ -824,20 +898,30 @@ impl Voice {
         }
     }
 
-    fn blep(mut t: f32, dt: f32) -> f32 {
-        // Phase t is in turns and dt is one frame's advance. Just after the
-        // wrap, the correction is -(1 - t/dt)^2. Just before it, the matching
-        // lobe is (1 + (t-1)/dt)^2. Both vanish one frame from the edge.
+    #[inline(always)]
+    fn blep(t: f32, dt: f32) -> f32 {
+        // Phase t is in turns and dt is one frame's advance. Only the two
+        // frames straddling a wrap need a correction. Keep both lobes off
+        // the fall-through path for the rest of the oscillator cycle.
         if t < dt {
-            t /= dt;
-            return t + t - t * t - 1.0;
+            return Self::after_wrap(t / dt);
         }
-
         if t > 1.0 - dt {
-            t = (t - 1.0) / dt;
-            return t * t + t + t + 1.0;
+            return Self::before_wrap((t - 1.0) / dt);
         }
         0.0
+    }
+
+    #[cold]
+    fn after_wrap(t: f32) -> f32 {
+        // In frames since the wrap, -(1-t)^2 vanishes at t = 1.
+        t + t - t * t - 1.0
+    }
+
+    #[cold]
+    fn before_wrap(t: f32) -> f32 {
+        // Here t is negative. The matching (1+t)^2 vanishes at t = -1.
+        t * t + t + t + 1.0
     }
 }
 
@@ -937,7 +1021,7 @@ mod tests {
                     } else {
                         random * (1.0 / 1024.0) - 32.0
                     };
-                    let output = actual.process::<false>(input, k);
+                    let output = actual.process(input, k, None);
                     let reference = original_ladder_process(&mut expected, input, k);
                     assert!(
                         output.is_finite(),
@@ -1024,11 +1108,53 @@ mod tests {
     }
 
     #[test]
-    fn squared_rail_tests_switch_at_the_original_input_magnitudes() {
+    fn stock_clips_switch_at_the_original_rails() {
         for rail in [3.0_f32, 4.0] {
             for x in [rail.next_down(), rail, rail.next_up(), f32::MAX] {
                 for signed in [x, -x] {
-                    assert_eq!(signed.abs() >= rail, signed * signed >= rail * rail);
+                    let squared = signed * signed >= rail * rail;
+                    assert_eq!(signed.abs() >= rail, squared);
+                    if rail == 4.0 && squared {
+                        assert_eq!(stock_stage(signed), (4.0_f32 / 3.0).copysign(signed));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stock_pair_matches_checked_ticks_at_state_and_cutoff_limits() {
+        // A change back from a custom drive can leave any of the four
+        // integrators outside the usual range. Only the first three matter
+        // to the guard. Compare the carried state as well as the audio.
+        let edge = 2.0_f32.next_down();
+        for rate in [11.0, 22_050.0, 44_118.0, 96_000.0] {
+            for cutoff in [5.0, 440.0, 16_000.0, 1.0e6] {
+                let mut actual = Voice::new(rate).ladder;
+                let mut reference = Voice::new(rate).ladder;
+                let k = 4.0;
+                for ladder in [&mut actual, &mut reference] {
+                    ladder.set_drive(0.75);
+                    ladder.mode = LadderMode::for_span(true, 0.75, ladder.rate);
+                    ladder.set_cutoff(cutoff, k);
+                }
+                for index in 0..4 {
+                    for state in [-12.0, -2.0, -edge, 0.0, edge, 2.0, 12.0] {
+                        actual.state = [edge, -edge, edge, -edge];
+                        actual.state[index] = state;
+                        reference.state = actual.state;
+                        assert_eq!(actual.inside_rails(), index == 3 || state.abs() < 2.0);
+                        for x in [-32.0, 32.0, -0.5, 0.0, 0.5] {
+                            let tap = actual.pair(x, k);
+                            let checked = reference.checked_pair(x, k);
+                            assert_eq!(tap.to_bits(), checked.to_bits());
+                            assert_eq!(
+                                actual.state.map(f32::to_bits),
+                                reference.state.map(f32::to_bits)
+                            );
+                            assert_eq!(actual.hp.to_bits(), reference.hp.to_bits());
+                        }
+                    }
                 }
             }
         }

@@ -192,10 +192,8 @@ impl Overdrive {
 /// `+/-1`. Joining flat rails there keeps both value and slope continuous.
 #[inline]
 fn rail(x: f32) -> f32 {
-    if x >= 1.5 {
-        1.0
-    } else if x <= -1.5 {
-        -1.0
+    if x.abs() >= 1.5 {
+        1.0_f32.copysign(x)
     } else {
         x * (1.0 - (4.0 / 27.0) * x * x)
     }
