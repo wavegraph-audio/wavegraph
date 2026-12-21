@@ -44,6 +44,31 @@ The PCM word types and conversions live in [`wavegraph_core::sample`].
 Use [`render_mono_events`] to dispatch messages between render spans
 when building a custom mono processor.
 
+## Remember a chord
+
+Hold C4, E4, and G4, then capture their MIDI pitches with [`Chord::learn`].
+The lowest note becomes the reference key. Play D4 and the same intervals
+give D4, F#4, and A4. Turn the inversion up once and the D moves above
+the A. Releasing D recalls the previous held key and its strike velocity.
+
+```rust
+use wavegraph_core::midi::Note;
+use wavegraph_voices::{Chord, Keyboard, VoiceMode};
+
+let memory = Chord::learn([67, 60, 64]).expect("C major");
+let mut keys = Keyboard::EMPTY;
+keys.set_mode(VoiceMode::Chord(memory.invert(1)));
+keys.press(Note { number: 62, velocity: 100 });
+let pitches = [0, 1, 2, 3].map(|i| keys.voice(i).map(|note| note.number));
+assert_eq!(pitches, [Some(66), Some(69), Some(74), None]);
+```
+
+Use [`Chord::turn`] to browse the 24 factory shapes or [`Chord::from_intervals`]
+to place notes up to 24 semitones either side of the key. For a low octave
+under a minor triad, try `[-12, 0, 3, 7]`. To stack four copies of one note,
+choose [`VoiceMode::Spread`]. A width of 0 puts all four in tune, 50 matches
+[`VoiceMode::Unison`], and 100 doubles the detuning.
+
 ## License
 
 The Rust code is licensed under either the [Apache License, Version 2.0][apache]

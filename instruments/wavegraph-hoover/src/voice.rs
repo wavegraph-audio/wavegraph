@@ -288,26 +288,25 @@ impl Voice {
         gain: 0.0,
     };
 
+    /// The shared accumulator runs at f/4 for the deep sub. Changing
+    /// spread keeps its phase, filter history, and pitch contour intact.
     #[allow(clippy::cast_precision_loss)]
+    pub(super) fn retune(&mut self, step: u32) {
+        self.base_step = step as f32 * 0.25;
+    }
+
     pub(super) fn strike(note: Note, step: u32, t: &Timing<3>, mode: VoiceMode) -> Self {
         // Allow one quarter of the nominal level per key at full
         // velocity. Unison starts all four phases together, so halve
         // that gain again (about -6 dB) for the correlated attack.
         let gain = f32::from(note.velocity) / (127.0 * 4.0);
 
-        // One accumulator supplies all three waves. Start at f/4 so
-        // its upper bits can drive the deep sub directly. The main
-        // oscillator will wrap four times during each sub cycle.
         let mut voice = Self {
             note,
-            base_step: step as f32 * 0.25,
-            gain: if mode == VoiceMode::Unison {
-                gain * 0.5
-            } else {
-                gain
-            },
+            gain: if mode.is_unison() { gain * 0.5 } else { gain },
             ..Self::EMPTY
         };
+        voice.retune(step);
 
         // Reset this key's filter and phase above, then start T1. Other
         // keys keep their contours. The global PWM and chorus run on.

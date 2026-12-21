@@ -132,7 +132,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Piano keys in the SEQ pattern view | The sixteen white keys select slots 1–16 from left to right. The active slot flashes. |
 | REC | In SAMPLE mode, REC outside the clipboard records notes into the current sequence. With TAPE LOOP selected, REC arms or punches out an audio pass from an instrument or FX page. On SEQ, REC ends an active tape pass first, then records notes. |
 | Hold EDIT on an instrument scope or in either GLO mixer view | [Swap the instrument on this channel](#swap-the-instrument-on-one-channel). Turn PRESETS, pause for 200 ms to audition, or release EDIT to keep the choice immediately. |
-| EDIT on an FM, Hoover, Super Saw, or wavetable scope | Open the voice mode page. Turn SELECT to choose Poly, Chord or Unison. In Chord, turn ALGORITHM to choose the displayed chord. SEL advances one mode and knob 1 also edits the chord. EDIT or HOME returns to the scope. |
+| EDIT on an FM, Hoover, Super Saw, or Wavetable scope | Open [Voice Mode and Chord Memory](#voice-mode-and-chord-memory). SELECT or SEL changes mode. ALGORITHM or K1 changes the chord or unison spread. K2 inverts the chord. K3 chooses a memory. Turn K4 right to learn, left to recall. |
 | EDIT on the Guitar scope | Turn SELECT or tap SEL to switch between Slide and Poly. Tap EDIT or HOME to return. |
 | HOME on the instrument overview | Tap to open JAM. F/G/A/B launch the four scenes. Hold HOME for the page guide. |
 | REC in JAM | Record a take of scene changes. Press REC again to finish, or stop with PLAY. |
@@ -371,14 +371,65 @@ On the FM, Hoover, Super Saw, and Wavetable synths, the latest
 four physical keys take priority. Releasing a newer key restores an older
 held key.
 
-Their scopes show the mode or the selected chord symbol. Wavetable opens on
-House Organ in **Chord** with **m7** selected. The others start in **Poly**,
-with one voice per key. **Chord** plays the
-selected voicing from a single root. **Unison** spreads all four voices
-around one pitch (approximately ±2 and ±7 cents). In either stacked mode the
-newest held root wins. Releasing it recalls the previous held root and its
-velocity. Changes on the EDIT page apply immediately to held notes, including
-notes from MIDI, the sequencer and the arpeggiator.
+## Voice Mode and Chord Memory
+
+Tap **EDIT** on FM, Hoover, Super Saw, or Wavetable. Turn **SELECT** or
+tap **SEL** to choose a mode. Tap **EDIT** or **HOME** to return. The
+scope shows the mode or chord symbol. House Organ opens in **Chord**
+with **m7** selected. The other three instruments start in **Poly**.
+
+| Mode | What one key plays | ALGORITHM or K1 | K2 |
+| --- | --- | --- | --- |
+| Poly | One voice | | |
+| Chord | A voicing of two to four notes | Browse 24 factory shapes | Invert up or down |
+| Unison | Four voices on the same note | Adjust spread from 0 to 100% | |
+
+At 0% all four unison voices start in tune. At 50% the inner pair is
+detuned about 2 cents either way and the outer pair about 7 cents.
+100% doubles the frequency offsets. Turn spread during a held note to
+move the pitches without restarting the envelopes. Switching modes
+remembers the spread and the chord independently.
+
+### Teach one key a chord
+
+1. Start in **Poly**. Turn **K3** to choose a memory from **M1** to **M8**.
+   Browsing leaves the current sound alone.
+2. Hold C4, Eb4, G4, and Bb4. Turn **K4 right**. Look for **LEARNED** and
+   the offsets `+0 +3 +7 +10`. The lowest held key sets the reference pitch,
+   regardless of strike order. The notes keep sounding as you played them.
+3. Lift your fingers. Turn **K4 left** to recall the slot. This selects
+   **Chord** and shows **USER**. Play D4 to hear D4, F4, A4, and C5.
+4. Turn **K2 right** one click. D4 moves above C5 to D5, leaving F4 in
+   the bass. Turn it back to undo the inversion. The upper readout follows
+   the sounding intervals. The memory row still shows the original shape.
+
+All three modes can learn and recall. A valid take replaces the selected
+memory. Hold two to four distinct pitches spanning at most two octaves on
+the focused channel. Panel, USB MIDI, and TRS MIDI can play different
+notes of the same chord. Duplicate pitches count once. A rejected take
+keeps the previous memory. Sequencer playback and released ARP latch notes
+stay out of the take.
+
+The eight memories are shared across instruments and channels until power-off.
+Learn on Hoover, switch to FM, and turn K4 left to play the same shape.
+Each recall makes a copy, so replacing a slot leaves other channels alone.
+SEQ SAVE writes patterns, scenes, and takes. Chord memories stay in RAM.
+
+### Play a voicing
+
+In **Chord**, try turning ALGORITHM left twice from **Maj** to **Rave**.
+Play C4 to hear C3, C4, G4, and Eb5. Each positive K2 step moves the
+lowest note above the others, and each negative step moves the highest
+below them. Inversions stop at 24 semitones either side of the key.
+Turning ALGORITHM or K1 starts the next factory shape in its original
+position. From **USER**, one click right goes to **Maj**, one left to **5ths**.
+
+In Chord and Unison the newest held root wins. Releasing it recalls the
+previous held root and its velocity. A new voicing or inversion strikes
+the chord again, even while you hold a key.
+The arpeggiator and sequencer still play roots. Each root triggers the
+current voicing inside the instrument. To capture the sound of the whole
+chord, [sample it into the clipboard](#sample-a-chord-into-the-clipboard).
 
 ## Channel modulation
 

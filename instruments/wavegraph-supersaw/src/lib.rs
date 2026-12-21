@@ -438,14 +438,18 @@ impl<'a> Supersaw<'a> {
         self
     }
 
-    fn revoice(&mut self) {
+    fn revoice(&mut self, retune: bool) {
         self.order = [0, 1, 2, 3];
         for (i, voice) in self.voices.iter_mut().enumerate() {
             // The internal oscillator halves the output step for 2x oversampling.
             if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning)
                 && step > 1
             {
-                voice.strike(note, step, &self.params);
+                if retune && voice.modulation.amp_env.is_gated() {
+                    voice.set_pitch(step, self.params.detune);
+                } else {
+                    voice.strike(note, step, &self.params);
+                }
             } else {
                 voice.release(&self.params);
             }
@@ -480,8 +484,9 @@ impl<'a> Supersaw<'a> {
                 p.filter_timing = next;
             }
             Message::VoiceMode(mode) => {
+                let retune = self.keyboard.mode.is_unison() && mode.is_unison();
                 if self.keyboard.set_mode(mode) {
-                    self.revoice();
+                    self.revoice(retune);
                 }
             }
             Message::NoteOn { note, velocity: 0 } | Message::NoteOff(note) => {
@@ -493,7 +498,7 @@ impl<'a> Supersaw<'a> {
                         }
                     }
                 } else if newest {
-                    self.revoice();
+                    self.revoice(false);
                 }
             }
             Message::NoteOn { note, velocity } => {
@@ -507,7 +512,7 @@ impl<'a> Supersaw<'a> {
                 };
                 self.keyboard.press(key);
                 if self.keyboard.mode != VoiceMode::Poly {
-                    self.revoice();
+                    self.revoice(false);
                     return;
                 }
                 let rank = self

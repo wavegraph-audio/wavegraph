@@ -223,10 +223,15 @@ impl<'a> Fm<'a> {
         self.patch = patch;
     }
 
-    fn revoice(&mut self) {
+    fn revoice(&mut self, retune: bool) {
         for (i, voice) in self.voices.slots_mut().iter_mut().enumerate() {
             if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning) {
-                voice.strike(note, step, self.patch, self.pitch_span, &self.timing);
+                if retune && voice.envelopes[0].is_gated() {
+                    voice.step = step;
+                    voice.tune_modulator(self.patch, self.pitch_span);
+                } else {
+                    voice.strike(note, step, self.patch, self.pitch_span, &self.timing);
+                }
             } else {
                 voice.release(&self.timing);
             }
@@ -237,8 +242,9 @@ impl<'a> Fm<'a> {
         match message {
             Message::Patch(patch) => self.set_patch(patch),
             Message::VoiceMode(mode) => {
+                let retune = self.keyboard.mode.is_unison() && mode.is_unison();
                 if self.keyboard.set_mode(mode) {
-                    self.revoice();
+                    self.revoice(retune);
                 }
             }
             Message::NoteOff(note) | Message::NoteOn { note, velocity: 0 } => {
@@ -250,7 +256,7 @@ impl<'a> Fm<'a> {
                         }
                     }
                 } else if newest {
-                    self.revoice();
+                    self.revoice(false);
                 }
             }
             Message::NoteOn { note, velocity } => {
@@ -263,7 +269,7 @@ impl<'a> Fm<'a> {
                         voice.strike(note, step, self.patch, self.pitch_span, &self.timing);
                     }
                 } else {
-                    self.revoice();
+                    self.revoice(false);
                 }
             }
         }

@@ -339,13 +339,18 @@ impl<'a> Hoover<'a> {
         self.chorus.set_controls(p.chorus_controls());
     }
 
-    fn revoice(&mut self) {
+    fn revoice(&mut self, retune: bool) {
         // Chord and unison derive a set of pitches from the newest
-        // held key. Retrigger the assigned slots together and let the
-        // others finish T4 instead of cutting them off mid-wave.
+        // held key. An edit to spread alone keeps the attack running.
+        // A voice returning below Nyquist needs a fresh strike, while
+        // slots leaving the playable range can finish T4.
         for (i, voice) in self.voices.slots_mut().iter_mut().enumerate() {
             if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning) {
-                *voice = Voice::strike(note, step, &self.timing, self.keyboard.mode);
+                if retune && voice.env.is_gated() {
+                    voice.retune(step);
+                } else {
+                    *voice = Voice::strike(note, step, &self.timing, self.keyboard.mode);
+                }
             } else {
                 voice.env.release(&self.timing);
             }
@@ -362,8 +367,9 @@ impl<'a> Hoover<'a> {
         match message {
             Message::Patch(patch) => self.set_patch(patch),
             Message::VoiceMode(mode) => {
+                let retune = self.keyboard.mode.is_unison() && mode.is_unison();
                 if self.keyboard.set_mode(mode) {
-                    self.revoice();
+                    self.revoice(retune);
                 }
             }
             Message::NoteOff(note) | Message::NoteOn { note, velocity: 0 } => {
@@ -378,7 +384,7 @@ impl<'a> Hoover<'a> {
                         }
                     }
                 } else if newest {
-                    self.revoice();
+                    self.revoice(false);
                 }
             }
             Message::NoteOn { note, velocity } => {
@@ -394,7 +400,7 @@ impl<'a> Hoover<'a> {
                         *voice = Voice::strike(note, step, &self.timing, self.keyboard.mode);
                     }
                 } else {
-                    self.revoice();
+                    self.revoice(false);
                 }
             }
         }

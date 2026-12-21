@@ -7,7 +7,7 @@ use crate::{
     envelope::{EnvelopeControls, EnvelopeTarget},
     firmware::{Frame, Labels, Motion, Timing},
     instrument::{GuitarMode, Part},
-    panel::{Channel, PresetRole, View, preset_feedback_visible},
+    panel::{Channel, MemoryView, PresetRole, View, preset_feedback_visible},
     scope::{Damage, GRID, Palette, Pen, Sweep},
     sequencer::SeqPage,
 };
@@ -124,7 +124,7 @@ enum Page {
     ),
     Scope(Channel, Part, VoiceMode, u8, bool),
     Arp(Channel, Part),
-    VoiceMode(Channel, Part, VoiceMode, GuitarMode),
+    VoiceMode(Channel, Part, VoiceMode, GuitarMode, MemoryView),
     Lfo(Channel, Part, crate::lfo::Controls),
     Fx(Channel, Part),
     MasterFx,
@@ -1070,13 +1070,16 @@ impl Screen {
                 labels.focus,
                 labels.mode,
                 labels.guitar_mode,
+                labels.memory,
             );
             if self.page == Some(page) {
                 return Ok(());
             }
             let previous = match self.page {
-                Some(Page::VoiceMode(channel, part, mode, guitar)) if part == labels.focus => {
-                    Some((channel, mode, guitar))
+                Some(Page::VoiceMode(channel, part, mode, guitar, memory))
+                    if part == labels.focus =>
+                {
+                    Some((channel, mode, guitar, memory))
                 }
                 _ => None,
             };

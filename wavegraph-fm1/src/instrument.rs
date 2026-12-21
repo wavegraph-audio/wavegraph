@@ -3145,6 +3145,7 @@ fn event_order(event: &Event<Message>) -> u8 {
 #[cfg(test)]
 mod tests {
     mod arpeggiator;
+    mod chord_memory;
     mod control_cache;
     mod guitar;
     mod hoover;
@@ -3306,7 +3307,7 @@ mod tests {
             assert_eq!(track.polyphony.mode, mode);
             assert_eq!(crate::panel::Polyphony::label(mode), "Maj7");
             track.polyphony.edit(-2, 9, false, 0);
-            assert_eq!(track.polyphony.mode, VoiceMode::Unison);
+            assert_eq!(track.polyphony.mode, VoiceMode::Spread(59));
             track.polyphony.edit(-1, 0, false, 1);
             assert_eq!(crate::panel::Polyphony::label(track.polyphony.mode), "m7");
             track.polyphony.edit(0, -1, false, 0);

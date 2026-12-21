@@ -238,25 +238,28 @@ impl View {
 pub(super) struct Polyphony {
     pub(super) mode: VoiceMode,
     chord: Chord,
+    spread: u8,
 }
 
 impl Polyphony {
     pub(super) const INITIAL: Self = Self {
         mode: VoiceMode::Poly,
         chord: Chord::MAJOR,
+        spread: 50,
     };
 
     pub(super) const fn chord(chord: Chord) -> Self {
         Self {
             mode: VoiceMode::Chord(chord),
             chord,
+            ..Self::INITIAL
         }
     }
 
     pub(super) fn label(mode: VoiceMode) -> &'static str {
         match mode {
             VoiceMode::Poly => "POLY",
-            VoiceMode::Unison => "UNISON",
+            VoiceMode::Unison | VoiceMode::Spread(_) => "UNISON",
             VoiceMode::Chord(chord) => chord.name(),
         }
     }
@@ -265,7 +268,7 @@ impl Polyphony {
         let index: i16 = match self.mode {
             VoiceMode::Poly => 0,
             VoiceMode::Chord(_) => 1,
-            VoiceMode::Unison => 2,
+            VoiceMode::Unison | VoiceMode::Spread(_) => 2,
         };
         let next = index
             .saturating_add(i16::from(select))
@@ -274,11 +277,111 @@ impl Polyphony {
         self.mode = match next {
             0 => VoiceMode::Poly,
             1 => {
-                self.chord = self.chord.turn(algorithm).turn(knob1);
+                // Cancel contrary turns before browsing. Any real movement
+                // leaves USER or resets the current factory inversion.
+                self.chord = self.chord.turn(algorithm.saturating_add(knob1));
                 VoiceMode::Chord(self.chord)
             }
-            _ => VoiceMode::Unison,
+            _ => {
+                // Combine both encoders before clamping so opposite turns
+                // cancel even at the ends of the spread range.
+                let spread = i16::from(self.spread)
+                    .saturating_add(i16::from(algorithm))
+                    .saturating_add(i16::from(knob1));
+                self.spread = spread.clamp(0, 100).to_le_bytes()[0];
+                if self.spread == 50 {
+                    VoiceMode::Unison
+                } else {
+                    VoiceMode::Spread(self.spread)
+                }
+            }
         };
+    }
+
+    fn play_chord(&mut self, chord: Chord) {
+        self.chord = chord;
+        self.mode = VoiceMode::Chord(chord);
+    }
+}
+
+/// The display needs only the selected slot. Keep the bank on the input
+/// task so a saved shape can outlive its strip without entering DSP jobs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct MemoryView {
+    pub(super) slot: u8,
+    pub(super) stored: Option<Chord>,
+    pub(super) feedback: MemoryFeedback,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum MemoryFeedback {
+    #[default]
+    Idle,
+    Learned,
+    Invalid,
+    Recalled,
+    Empty,
+}
+
+/// Eight session memories shared by the four strips. Recalling a shape
+/// copies it into the instrument, so overwriting a slot never retunes it.
+pub(super) struct ChordMemory {
+    slots: [Option<Chord>; 8],
+    slot: u8,
+    feedback: MemoryFeedback,
+}
+
+impl ChordMemory {
+    pub(super) const EMPTY: Self = Self {
+        slots: [None; 8],
+        slot: 0,
+        feedback: MemoryFeedback::Idle,
+    };
+
+    pub(super) fn view(&self) -> MemoryView {
+        MemoryView {
+            slot: self.slot,
+            stored: self.slots[usize::from(self.slot)],
+            feedback: self.feedback,
+        }
+    }
+
+    pub(super) fn dismiss(&mut self) {
+        self.feedback = MemoryFeedback::Idle;
+    }
+
+    pub(super) fn edit(
+        &mut self,
+        keyboard: &mut Polyphony,
+        [_, inversion, select, action]: [i8; 4],
+        learn: impl FnOnce() -> Option<Chord>,
+    ) {
+        // A single sweep can select a destination and store into it. Browse
+        // without revoicing, then explicitly recall with a left turn of K4.
+        self.slot = turn_index(self.slot, select, self.slots.len());
+        let slot = &mut self.slots[usize::from(self.slot)];
+        if action < 0 {
+            if let Some(chord) = *slot {
+                keyboard.play_chord(chord);
+                self.feedback = MemoryFeedback::Recalled;
+            } else {
+                self.feedback = MemoryFeedback::Empty;
+            }
+        } else if action > 0 {
+            // Keep the input chord sounding as played. Switching to Chord
+            // here would rebuild it on the newest finger until key-up.
+            if let Some(chord) = learn() {
+                *slot = Some(chord);
+                self.feedback = MemoryFeedback::Learned;
+            } else {
+                self.feedback = MemoryFeedback::Invalid;
+            }
+        }
+        if inversion != 0
+            && let VoiceMode::Chord(chord) = keyboard.mode
+        {
+            keyboard.play_chord(chord.invert(inversion));
+        }
     }
 }
 
