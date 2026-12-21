@@ -1358,7 +1358,7 @@ and SSYNC while CPU0 reuses it, or DMA still accessing memory reassigned by
 a warm reset. No such execution has been demonstrated. The driver accepts
 arbitrary initialized packet bytes, including CRC collisions, as input.
 
-[usb-dma]: https://github.com/fm1-rust/fm1-rust/blob/91711d2559daf36e49182426f8bde0f050f756de/fm1/src/usb_midi.rs#L138-L203
+[usb-dma]: https://github.com/fm1-rust/fm1-rust/blob/53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e/fm1/src/usb_midi.rs#L138-L203
 [usb-captures]: https://github.com/fm1-rust/fm1-rust/blob/27703c9184488987e3f4119b176394593861054d/docs/usb-dma/copied-midi.md
 
 ## Four-track mixer and effects
@@ -1867,8 +1867,8 @@ before setting `RUSTC`.
 cargo install --locked --no-default-features --version '=0.2.3' fm1-cli
 ```
 
-Set `RUSTC` to the `bin/rustc` from [pi32v2-rust 1.100.1-1] and follow
-the [FM-1 toolchain setup] for `PI32V2_BIN` (pi32v2 LLVM 23.1.8-1).
+Set `RUSTC` to the `bin/rustc` from [pi32v2-rust 1.100.1-2] and follow
+the [FM-1 toolchain setup] for `PI32V2_BIN` (pi32v2 LLVM 23.1.8-3).
 Use the [pinned BSP] for `PI32V2_TARGET`. Keep the target file in its
 checkout so the build can find the matching linker wrapper. With the BSP
 and WaveGraph in sibling directories, run from the WaveGraph root
@@ -2019,17 +2019,17 @@ license) under both licenses above, without additional terms or conditions.
 [sh101]: https://support.roland.com/hc/en-us/articles/201921519-SH-101-Technical-Specifications
 [drift]: https://www.ableton.com/en/live-manual/11/live-instrument-reference/#oscillator-1
 [tb03]: https://static.roland.com/assets/media/pdf/TB-03_e02_W.pdf
-[fm1-graphics]: https://github.com/fm1-rust/fm1-rust/tree/91711d2559daf36e49182426f8bde0f050f756de/fm1-graphics
+[fm1-graphics]: https://github.com/fm1-rust/fm1-rust/tree/53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e/fm1-graphics
 [firmware workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-fm1.yml
-[pi32v2-rust 1.100.1-1]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-1
+[pi32v2-rust 1.100.1-2]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-2
 [release workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/release-fm1.yml
 [WaveGraph browser emulator]: https://wavegraph.org/fm1/
 [hub]: https://thefirmwarehub.com/firmware/wavegraphfm1/
 [flasher-install]: https://github.com/jvitkauskas/m-flasher/blob/8fbece7348d758ac284325eed455781675ac95ff/src/ops.rs#L360-L405
 [flash-layout]: https://sbegueria.github.io/fm1-dev-wiki/Flash-Storage.html
 [fm1-emu]: https://github.com/joakimeriksson/fm1-emu
-[pinned BSP]: https://github.com/fm1-rust/fm1-rust/tree/91711d2559daf36e49182426f8bde0f050f756de
-[FM-1 toolchain setup]: https://github.com/fm1-rust/fm1-rust/blob/91711d2559daf36e49182426f8bde0f050f756de/fm1/README.md#build-and-flash
+[pinned BSP]: https://github.com/fm1-rust/fm1-rust/tree/53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e
+[FM-1 toolchain setup]: https://github.com/fm1-rust/fm1-rust/blob/53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e/fm1/README.md#build-and-flash
 
 [accent-sweep]: https://www.firstpr.com.au/rwi/dfish/303-unique.html
 [audio-realism]: https://www.audiorealism.se/uploads/4/5/5/4/45545237/abl3-operation-manual.pdf

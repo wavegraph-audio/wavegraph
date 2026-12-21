@@ -36,12 +36,12 @@ license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
 
 [workspace.dependencies]
-fm1 = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de" }
+fm1 = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e" }
 fm1-assets = { version = "0.2.1", default-features = false }
-fm1-audio = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de", default-features = false }
-fm1-controls = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de" }
-fm1-graphics = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de", features = ["embedded-graphics"] }
-fm1-rticx = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "91711d2559daf36e49182426f8bde0f050f756de" }
+fm1-audio = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e", default-features = false }
+fm1-controls = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e" }
+fm1-graphics = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e", features = ["embedded-graphics"] }
+fm1-rticx = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e" }
 gpui = { version = "0.3.0", default-features = false }
 heapless = { version = "0.9.4", default-features = false }
 wavegraph = { version = "0.3.0-pre", path = "wavegraph", default-features = false }

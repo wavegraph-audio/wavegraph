@@ -15,12 +15,12 @@ install_tools() {
     mkdir "$dest"
     tar -xf "$tools/$file" --strip-components=1 -C "$dest"
 }
-install_tools pi32v2-rust pi32v2-1.100.1-1 1145344220bcac252a201610f1179e64f4dd6457ae2abb9c0da7ac9e1b7b5cf7 "$tools/rust"
-install_tools pi32v2-llvm pi32v2-23.1.8-1 8d013f7bd8491f7328cb08789554fac22fdd7e6a43b58513aa7281c6c7c9e198 "$tools/llvm"
+install_tools pi32v2-rust pi32v2-1.100.1-2 47f5ca30e782e077edfa2c35177d3cbc8082d69b23755cd092b22050c9df9af1 "$tools/rust"
+install_tools pi32v2-llvm pi32v2-23.1.8-3 8d4a54492e2bff33bc9418750c7beba26faa4363df3eb2faab69240d8273488a "$tools/llvm"
 
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
 git init -q "$tools/bsp"
-git -C "$tools/bsp" fetch -q --depth=1 https://github.com/fm1-rust/fm1-rust.git 91711d2559daf36e49182426f8bde0f050f756de
+git -C "$tools/bsp" fetch -q --depth=1 https://github.com/fm1-rust/fm1-rust.git 53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e
 git -C "$tools/bsp" checkout -q --detach FETCH_HEAD
 cargo install --locked --no-default-features --version '=0.2.3' --root "$tools/host" fm1-cli
 
