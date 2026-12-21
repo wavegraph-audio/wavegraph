@@ -2159,7 +2159,7 @@ dependencies = [
 [[package]]
 name = "fm1"
 version = "0.3.0-pre"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=91711d2559daf36e49182426f8bde0f050f756de#91711d2559daf36e49182426f8bde0f050f756de"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e#53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e"
 dependencies = [
  "crc",
  "critical-section",
@@ -2181,7 +2181,7 @@ checksum = "4ded05885bf3c37955b1305629a1716d21aec8635b2c4cafd7fb09f28f85b2d7"
 [[package]]
 name = "fm1-audio"
 version = "0.3.0-pre"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=91711d2559daf36e49182426f8bde0f050f756de#91711d2559daf36e49182426f8bde0f050f756de"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e#53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e"
 dependencies = [
  "fm1",
 ]
@@ -2189,7 +2189,7 @@ dependencies = [
 [[package]]
 name = "fm1-controls"
 version = "0.3.0-pre"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=91711d2559daf36e49182426f8bde0f050f756de#91711d2559daf36e49182426f8bde0f050f756de"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e#53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e"
 dependencies = [
  "critical-section",
  "fm1",
@@ -2199,7 +2199,7 @@ dependencies = [
 [[package]]
 name = "fm1-graphics"
 version = "0.3.0-pre"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=91711d2559daf36e49182426f8bde0f050f756de#91711d2559daf36e49182426f8bde0f050f756de"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e#53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e"
 dependencies = [
  "embedded-graphics",
  "embedded-graphics-core",
@@ -2209,7 +2209,7 @@ dependencies = [
 [[package]]
 name = "fm1-rticx"
 version = "0.3.0-pre"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=91711d2559daf36e49182426f8bde0f050f756de#91711d2559daf36e49182426f8bde0f050f756de"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e#53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e"
 dependencies = [
  "critical-section",
  "fm1",
@@ -5935,7 +5935,7 @@ dependencies = [
 [[package]]
 name = "rticx-pi32v2"
 version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=91711d2559daf36e49182426f8bde0f050f756de#91711d2559daf36e49182426f8bde0f050f756de"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e#53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e"
 dependencies = [
  "cc",
  "critical-section",
@@ -5948,7 +5948,7 @@ dependencies = [
 [[package]]
 name = "rticx-pi32v2-macro"
 version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=91711d2559daf36e49182426f8bde0f050f756de#91711d2559daf36e49182426f8bde0f050f756de"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e#53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9303,8 +9303,8 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 
 [[package]]
 name = "wl82-hal"
-version = "0.1.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=91711d2559daf36e49182426f8bde0f050f756de#91711d2559daf36e49182426f8bde0f050f756de"
+version = "0.3.0"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e#53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e"
 dependencies = [
  "embedded-hal",
  "wl82-pac",
@@ -9313,7 +9313,7 @@ dependencies = [
 [[package]]
 name = "wl82-pac"
 version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=91711d2559daf36e49182426f8bde0f050f756de#91711d2559daf36e49182426f8bde0f050f756de"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e#53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e"
 
 [[package]]
 name = "writeable"
