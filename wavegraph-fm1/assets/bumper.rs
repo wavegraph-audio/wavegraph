@@ -169,10 +169,12 @@ fn main() {
         encode_block(block, &mut encoded);
     }
     fs::write(out.join("bumper.delta"), encoded).expect("write packed cue");
+    // Keep the small cue index with the application. The PCM payload
+    // stays in upper flash, where the direct closed hat needs the room.
     fs::write(
         out.join("bumper_index.rs"),
         format!(
-            "const FRAMES: usize = {}; const OFFSETS: &[u16] = flash_asset!(u16, &{offsets:?});",
+            "const FRAMES: usize = {}; const OFFSETS: &[u16] = &{offsets:?};",
             pcm.len()
         ),
     )
@@ -232,11 +234,7 @@ fn encode_block(block: &[[u8; 2]], encoded: &mut Vec<u8>) {
 #[cfg(feature = "packed-cymbals")]
 fn pack_cymbals(out: &Path) {
     let kit = Samples::X0XPROC1;
-    for (name, bytes) in [
-        ("closed-hat", kit.closed_hat),
-        ("open-hat", kit.open_hat),
-        ("ride", kit.ride),
-    ] {
+    for (name, bytes) in [("open-hat", kit.open_hat), ("ride", kit.ride)] {
         let (pcm, partial) = bytes.as_chunks::<2>();
         assert!(partial.is_empty());
         fs::write(out.join(format!("{name}.rice")), encode_cymbal(pcm))

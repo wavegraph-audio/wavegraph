@@ -161,13 +161,18 @@ function pcm1Header(frames) {
     return header;
 }
 
+function cymbalHeader(frames) {
+    const header = Buffer.alloc(8);
+    header.write("WGR1");
+    header.writeUInt32LE(frames, 4);
+    return header;
+}
+
 // Decode the installed WGR1 cymbal one bit at a time, independently
 // of the firmware's 32-bit lookahead. Include the final short group.
 function checkCymbal(pcm, name) {
     const frames = pcm.length / 2;
-    const header = Buffer.alloc(8);
-    header.write("WGR1");
-    header.writeUInt32LE(frames, 4);
+    const header = cymbalHeader(frames);
     const start = upper.indexOf(header);
     assert.ok(start >= 0, name);
     assert.equal(upper.indexOf(header, start + 1), -1, name);
@@ -269,6 +274,9 @@ for (const [path, extension] of [
             checkAbsent(name, bytes);
         } else if (name.startsWith("amen") && extension === ".ima" && name !== breakName) {
             checkAbsent(name, bytes);
+        } else if (!rave && name === "closed-hat.s16le") {
+            checkAsset(name, bytes);
+            checkAbsent(name + " WGR1", cymbalHeader(bytes.length / 2));
         } else if (!rave && extension === ".s16le" && packing === "packed") {
             checkCymbal(bytes, name);
         } else if (extension === ".s16le" && (packing === "packed" || (mode === "raw" && hitMaster))) {

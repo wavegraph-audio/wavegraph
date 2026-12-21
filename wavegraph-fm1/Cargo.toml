@@ -15,7 +15,7 @@ lofi-samples = []
 late-block-probe = []
 # Include paired-integer kernels alongside portable Rust for runtime selection.
 pi32v2-simd = ["wavegraph-supersaw/pi32v2-simd"]
-# Store the factory 909 cymbals as losslessly packed PCM16.
+# Pack the 909 open hat and ride losslessly. The closed hat stays in PCM16.
 packed-cymbals = []
 # Use seekable PCM1 for the chromatic sampler bank.
 packed-samples = []
