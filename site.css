@@ -18,10 +18,10 @@ a:focus-visible { outline: 2px solid #ff65b3; outline-offset: 5px; }
   display: flex;
   align-items: center;
 }
-.mast { justify-content: space-between; min-height: 84px; }
+.mast { justify-content: space-between; min-height: 84px; flex-wrap: wrap; }
 .brand { gap: 9px; font-size: 1.2rem; font-weight: 750; letter-spacing: -.05em; }
 .brand svg { color: var(--phosphor); }
-nav { gap: clamp(16px, 3vw, 42px); font: .83rem var(--mono); }
+nav { flex-wrap: wrap; gap: 10px clamp(16px, 3vw, 42px); font: .83rem var(--mono); }
 .scope {
   position: relative;
   isolation: isolate;

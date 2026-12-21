@@ -4,6 +4,21 @@ Open the [FM-1 emulator](https://wavegraph.org/fm1/). It boots on page load.
 Press **Space** or click **PLAY** for the factory arrangement. Playing the
 panel also enables sound if the browser initially blocks it.
 
+[Learn WaveGraph!](https://wavegraph.org/fm1/tutorial/) walks through a
+909 beat, a 303 bassline, and a two-scene take. The static files under
+`fm1/tutorial/` work without the emulator firmware. Serve this checkout
+over HTTP and open `/fm1/tutorial/` to try the practice bar, or print the
+page for the six lessons on paper. Link to a lesson with the comparison
+notes selected, for example `/fm1/tutorial/?from=shrub#drums` or
+`/fm1/tutorial/?from=jiant#jam`.
+
+The LCD captures and the two stereo excerpts follow FM-1 v0.2.0 in
+fm1-emu. The PHRASE and drum STEP screens illustrate newer controls.
+The practice bar plays single hits from wavegraph-909. The closed hat is
+from [Kevin B.'s CC0 kit](https://github.com/wavegraph-audio/wavegraph/blob/db48f424ea9875424eb03f92c0d35e48b15ec5b1/instruments/wavegraph-909/samples/README.md).
+The site serves Latin WOFF2 files for Barlow Condensed, DM Mono, and
+Inter locally. See the [font licenses](fm1/tutorial/fonts/LICENSES.txt).
+
 The [TB-303 listening tour](https://wavegraph.org/303/) follows Saw
 and Square from the oscillator to the jack. Its page, circuit diagrams,
 scope traces, and recordings live with `instruments/wavegraph-303` on

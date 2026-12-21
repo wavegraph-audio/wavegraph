@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 522 318" fill="#122c29">
+  <title>FM-1 with a green waveform on its display</title>
+  <defs>
+    <pattern id="dots" width="5" height="5" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r=".94" fill="#108466"/>
+    </pattern>
+    <pattern id="scope" width="19" height="19" patternUnits="userSpaceOnUse">
+      <path d="M19 0H0V19" fill="none" stroke="#34584d" stroke-width="1"/>
+    </pattern>
+    <g id="knob">
+      <circle cy="2.5" r="17" fill="#172e2a"/>
+      <circle r="17" fill="#59736a" stroke="#152923" stroke-width="2"/>
+      <circle r="14" fill="#142b27" stroke="#0c211e"/>
+      <path d="M0-13V-5" stroke="#fffdf2" stroke-width="2.4" stroke-linecap="round"/>
+    </g>
+    <g id="pad" stroke="#162c28" stroke-width="1.6">
+      <rect width="18" height="32" rx="8" fill="#132723"/>
+      <rect width="18" height="30" rx="8" fill="#f9f8ee"/>
+      <rect x="6.5" y="4" width="5" height="6.5" rx="1" fill="#4b615c" stroke="none"/>
+    </g>
+    <g id="lit">
+      <use href="#pad"/>
+      <rect x="6" y="4" width="6" height="7" rx="1" fill="#fa6227"/>
+    </g>
+    <g id="black">
+      <rect width="17" height="30" rx="8" fill="#132824"/>
+      <path d="M8.5 6V22" stroke="#637670" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+    <g id="screw"><circle r="2.8" fill="none" stroke="#476055"/><path d="M-1.6 1.6l3.2-3.2" stroke="#476055"/></g>
+  </defs>
+  <path fill="url(#dots)" d="M4 0h514v318H4z" opacity=".35"/>
+  <g transform="translate(35 30) rotate(-5 223 128)" font-family="monospace" font-size="7" font-weight="bold" text-anchor="middle">
+    <rect x="6" y="14" width="450" height="262" rx="16" fill="#007757"/>
+    <rect y="7" width="450" height="262" rx="16" stroke="#132824" stroke-width="2.3"/>
+    <rect width="450" height="262" rx="16" fill="#f1f1e4" stroke="#132824" stroke-width="2.6"/>
+    <use href="#screw" x="13" y="13"/><use href="#screw" x="437" y="13"/>
+    <use href="#screw" x="13" y="249"/><use href="#screw" x="437" y="249"/>
+    <text x="44" y="30">MASTER</text><use href="#knob" transform="translate(44 53) rotate(-32)"/>
+    <text x="99" y="30">SELECT</text><use href="#knob" transform="translate(99 53) rotate(26)"/>
+    <text x="44" y="88">PRESETS</text><use href="#knob" transform="translate(44 111) rotate(90)"/>
+    <text x="99" y="88">ALGORITHM</text><use href="#knob" transform="translate(99 111) rotate(-47)"/>
+    <rect x="24" y="140" width="95" height="21" rx="5"/>
+    <g fill="#f7f6eb" font-size="8"><text x="47" y="153">OCT-</text><text x="96" y="153">OCT+</text></g>
+    <path stroke="#6b817a" d="M71 142v17"/>
+    <rect x="140" y="11" width="164" height="161" rx="6"/>
+    <rect x="147" y="18" width="150" height="147" fill="#0d2221"/>
+    <rect x="147" y="18" width="150" height="147" fill="url(#scope)"/>
+    <path stroke="#6b8b73" stroke-dasharray="2 2" d="M147 92h150M222 18v147"/>
+    <path d="M147 93l10-1 5-6 4 5 8-1 7-30 9 65 9-38 7 6 6-2 8-50 12 102 7-46 6-9 5 5 6-1 8-28 8 44 5-16 8 2 12-2" fill="none" stroke="#73f6a6" stroke-width="2.8" stroke-linejoin="round"/>
+    <g fill="#86eda7" font-size="8"><text x="169" y="33">TB-303</text><text x="275" y="33">PLAY</text></g>
+    <path stroke="#68d999" d="M155 152h84" stroke-dasharray="3 1" stroke-width="5"/>
+    <path stroke="#fe8042" d="M239 152h11" stroke-dasharray="3 1" stroke-width="5"/>
+    <text x="330" y="29">K1</text><use href="#knob" transform="translate(330 48) scale(.76) rotate(-48)"/>
+    <text x="361" y="29">K2</text><use href="#knob" transform="translate(361 48) scale(.76) rotate(11)"/>
+    <text x="392" y="29">K3</text><use href="#knob" transform="translate(392 48) scale(.76) rotate(75)"/>
+    <text x="423" y="29">K4</text><use href="#knob" transform="translate(423 48) scale(.76) rotate(-16)"/>
+    <g font-size="6.2">
+      <g transform="translate(315 78)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">FX</text></g>
+      <g transform="translate(335.5 78)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">SCL</text></g>
+      <g transform="translate(356 78)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">ENV</text></g>
+      <g transform="translate(376.5 78)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">LFO</text></g>
+      <g transform="translate(397 78)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">EDIT</text></g>
+      <g transform="translate(417.5 78)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">GLO</text></g>
+      <g transform="translate(315 103)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">HOME</text></g>
+      <g transform="translate(335.5 103)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">SAVE</text></g>
+      <g transform="translate(356 103)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">ARP</text></g>
+      <g transform="translate(376.5 103)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">SEQ</text></g>
+      <g transform="translate(397 103)"><rect width="18.5" height="22.5" rx="3" fill="#50db91" stroke="#142925"/><text x="9.25" y="13.5" fill="#142925">PLAY</text></g>
+      <g transform="translate(417.5 103)"><rect width="18.5" height="22.5" rx="3"/><text x="9.25" y="13.5" fill="#fffcee">REC</text></g>
+    </g>
+    <g transform="translate(361 155)">
+      <text x="-18" y="1" font-size="10" letter-spacing=".5">M-VAVE</text>
+      <text x="42" y="2" font-size="21" letter-spacing="-1.2">FM-1</text>
+    </g>
+    <rect x="23" y="179" width="405" height="75" rx="9" fill="#dae1d5" stroke="#142c26" stroke-width="1.5"/>
+    <use href="#black" x="41.5" y="184"/>
+    <use href="#black" x="66.5" y="184"/>
+    <use href="#black" x="91.5" y="184"/>
+    <use href="#black" x="141.5" y="184"/>
+    <use href="#black" x="166.5" y="184"/>
+    <use href="#black" x="216.5" y="184"/>
+    <use href="#black" x="241.5" y="184"/>
+    <use href="#black" x="266.5" y="184"/>
+    <use href="#black" x="316.5" y="184"/>
+    <use href="#black" x="341.5" y="184"/>
+    <use href="#black" x="391.5" y="184"/>
+    <use href="#lit" x="29" y="217"/>
+    <use href="#pad" x="54" y="217"/>
+    <use href="#pad" x="79" y="217"/>
+    <use href="#pad" x="104" y="217"/>
+    <use href="#lit" x="129" y="217"/>
+    <use href="#pad" x="154" y="217"/>
+    <use href="#pad" x="179" y="217"/>
+    <use href="#pad" x="204" y="217"/>
+    <use href="#lit" x="229" y="217"/>
+    <use href="#pad" x="254" y="217"/>
+    <use href="#pad" x="279" y="217"/>
+    <use href="#pad" x="304" y="217"/>
+    <use href="#lit" x="329" y="217"/>
+    <use href="#pad" x="354" y="217"/>
+    <use href="#pad" x="379" y="217"/>
+    <use href="#pad" x="404" y="217"/>
+  </g>
+</svg>

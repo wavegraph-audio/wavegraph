@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f9f8f1">
+  <meta name="description" content="Learn WaveGraph on the M-VAVE FM-1. Program a 909 beat, add a 303 bassline, and record scenes, with tips for Shrub and JIANT users.">
+  <title>Learn WaveGraph! A hands-on guide to the FM-1</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="../../favicon.svg">
+  <link rel="stylesheet" href="guide.css">
+  <script src="guide.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip" href="#rack">Skip to the first lesson</a>
+  <header class="mast">
+    <div class="identity">
+      <a class="brand" href="/" aria-label="WaveGraph home">
+        <svg viewBox="0 0 38 28" width="37" height="28" fill="none" aria-hidden="true">
+          <path d="M1 15h6l3-10 5 20 6-23 5 18 3-7h8" stroke="currentColor" stroke-width="2.8"/>
+        </svg>WaveGraph
+      </a>
+      <span>FM-1 field guide</span>
+    </div>
+    <div class="actions">
+      <button type="button" id="print" aria-label="Print guide" hidden>
+        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M5 7V2h10v5M5 14H2V7h16v7h-3M5 11h10v7H5z"/>
+        </svg>Print<span> guide</span>
+      </button>
+      <a href="/fm1/" target="_blank" rel="noopener">Open emulator <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main>
+    <div class="cover">
+      <div>
+        <h1>Learn <em>WaveGraph!</em></h1>
+        <p>Make a 909 beat, write a 303 bassline, and record your first set on the M-VAVE FM-1. Follow along on the hardware or in the browser.</p>
+        <fieldset id="audience" hidden>
+          <legend>Show tips for</legend>
+          <div class="choices">
+            <label><input type="radio" name="from" value="new" checked>Beginners</label>
+            <label><input type="radio" name="from" value="shrub">Shrub</label>
+            <label><input type="radio" name="from" value="jiant">JIANT</label>
+          </div>
+        </fieldset>
+        <p class="orientation" aria-live="polite" hidden></p>
+      </div>
+      <img class="panel" src="images/fm1.svg" alt="FM-1 front panel. PRESETS and SELECT are on the left. The numbered knobs, SEQ, EDIT, and PLAY are on the right. Sixteen white keys form the bottom row." width="522" height="318">
+    </div>
+    <nav class="contents" aria-label="Lessons">
+        <a href="#rack"><span>01</span> The rack</a>
+        <a href="#drums"><span>02</span> Drum beat</a>
+        <a href="#fill"><span>03</span> Variation</a>
+        <a href="#bass"><span>04</span> Bassline</a>
+        <a href="#jam"><span>05</span> Scenes</a>
+        <a href="#reference"><span>06</span> Key map</a>
+    </nav>
+    <section class="lesson rack" id="rack" aria-labelledby="rack-title">
+      <div class="running" aria-hidden="true"><span>WaveGraph &nbsp;/&nbsp; FM-1</span><span>01 &nbsp;/&nbsp; The rack</span></div>
+      <div class="heading">
+        <span class="number" aria-hidden="true">01</span>
+        <h2 id="rack-title">Meet your four channels</h2>
+        <a href="#rack" class="permalink" aria-label="Link to the rack">#</a>
+      </div>
+      <p class="lead">Start with the factory rack. Two basslines and two drum kits play together. These lessons use the v0.2.0 controls, with notes for newer layouts.</p>
+      <div class="plates ">
+        <figure>
+          <img src="images/rack.png" alt="TB-303 ACID HOUSE on channel 1 with its waveform in motion." width="240" height="240">
+          <figcaption><strong>1. Press PLAY</strong>Hear the low 303 and the higher answer over the drums at 122 BPM. In the emulator you can also start with Space when the panel has focus.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/levels.png" alt="The four GLO meters for two TB-303s, a TR-808, and a TR-909." width="240" height="240">
+          <figcaption><strong>2. Tap GLO</strong>Watch four meters bounce. Knobs 1 through 4 control the matching channel levels. Tap GLO again, then PLAY to stop.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/bank.png" alt="The stopped TR-909 pattern bank with C4 at the top and 16 slots along the bottom." width="240" height="240">
+          <figcaption><strong>3. Find the 909</strong>Tap <kbd>SEQ</kbd>. Turn <kbd>PRESETS</kbd> to channel 4. Look for TR-909 and C4. Those sixteen squares along the bottom are patterns.</figcaption>
+        </figure>
+      </div>
+      <figure class="listen">
+        <figcaption><strong>Hear the factory rack</strong> Four bars at 122 BPM.</figcaption>
+        <audio controls preload="none" aria-label="Hear the factory rack" src="audio/factory.mp3"></audio>
+      </figure>
+      <p class="note"><strong>In the <a href="/fm1/" target="_blank" rel="noopener">emulator</a></strong> Drag a knob up or down. Click the on-screen keys, counting from the left. The computer’s A key starts at white 5. If you see FLASH UNAVAILABLE, you can still play and edit. Reloading clears your work.</p>
+      <aside class="tips" aria-label="Tips for this lesson">
+        <p data-tip="new"><b>Panel tip</b> Hold <kbd>HOME</kbd> for a guide to the current screen. Count black keys and white keys separately. White 1 is the leftmost key in the bottom row.</p>
+        <p data-tip="shrub"><b>From Shrub</b> If you usually press SEQ + HOME for the drum grid, start with SEQ alone here. PRESETS moves between whole instruments, including two separate kits.</p>
+        <p data-tip="jiant"><b>From JIANT</b> Where you would turn ALGORITHM for a track, turn PRESETS here. Stay in SEQ and change channels without closing the bank.</p>
+      </aside>
+      <footer><a href="#top">Back to top ↑</a><a class="next" href="#drums">02 &nbsp; One drum, sixteen steps →</a><span class="folio">Learn WaveGraph! &nbsp; / &nbsp; 01 of 06</span></footer>
+    </section>
+
+    <section class="lesson drums" id="drums" aria-labelledby="drums-title">
+      <div class="running" aria-hidden="true"><span>WaveGraph &nbsp;/&nbsp; FM-1</span><span>02 &nbsp;/&nbsp; Drum beat</span></div>
+      <div class="heading">
+        <span class="number" aria-hidden="true">02</span>
+        <h2 id="drums-title">One drum, sixteen steps</h2>
+        <a href="#drums" class="permalink" aria-label="Link to drum beat">#</a>
+      </div>
+      <p class="lead">In the 909 bank, tap <strong>black 1</strong> for NEW, then tap <kbd>EDIT</kbd>. A short tap opens the step editor. A hold opens the generator. The sixteen white keys now toggle hits in one bar.</p>
+      <div class="plates small">
+        <figure>
+          <img src="images/kick.png" alt="Kick is selected, with four lit hits." width="240" height="240">
+          <figcaption><strong>1. Kick · black 1</strong>Tap whites <strong>1, 5, 9, 13</strong>. Count a steady four.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/snare.png" alt="The kick and snare overlap on 5 and 13." width="240" height="240">
+          <figcaption><strong>2. Snare · black 2</strong>Tap <strong>5 and 13</strong>. The snare lands on beats two and four.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/hat.png" alt="Closed hats fall between the four kicks." width="240" height="240">
+          <figcaption><strong>3. Closed hat · black 4</strong>Tap <strong>3, 7, 11, 15</strong>. On the 808, use black 3 for closed hat.</figcaption>
+        </figure>
+      </div>
+      <table class="score" aria-label="909 hit positions for the practice beat">
+        <thead><tr><th>Step</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th><th>9</th><th>10</th><th>11</th><th>12</th><th>13</th><th>14</th><th>15</th><th>16</th></tr></thead>
+        <tbody>
+          <tr><th>Kick</th><td>●</td><td>·</td><td>·</td><td>·</td><td>●</td><td>·</td><td>·</td><td>·</td><td>●</td><td>·</td><td>·</td><td>·</td><td>●</td><td>·</td><td>·</td><td>·</td></tr>
+          <tr><th>Snare</th><td>·</td><td>·</td><td>·</td><td>·</td><td>●</td><td>·</td><td>·</td><td>·</td><td>·</td><td>·</td><td>·</td><td>·</td><td>●</td><td>·</td><td>·</td><td>·</td></tr>
+          <tr><th>Hat</th><td>·</td><td>·</td><td>●</td><td>·</td><td>·</td><td>·</td><td>●</td><td>·</td><td>·</td><td>·</td><td>●</td><td>·</td><td>·</td><td>·</td><td>●</td><td>·</td></tr>
+        </tbody>
+      </table>
+      <div class="practice" hidden>
+        <p class="practice-caption">Try the pattern here, or clear the steps and rebuild it. This player is separate from the FM-1.</p>
+        <div class="tools">
+          <button type="button" id="play"><span aria-hidden="true"></span><b>Play</b></button>
+          <span>909 &nbsp;/&nbsp; 122 BPM</span>
+          <button type="button" id="empty">Clear</button>
+          <button type="button" id="example">Load example</button>
+        </div>
+        <div id="lanes" role="group" aria-label="Choose a drum"></div>
+        <div id="keys" role="group" aria-label="Sixteen steps"></div>
+        <p id="progress" role="status"></p>
+      </div>
+      <p class="note"><strong>Listen for the gap.</strong> Back on the FM-1, press PLAY. With the closed hat selected, tap white 7 to remove one hit. Listen through a bar, then put it back. Leave the FM-1 playing for the fill.</p>
+      <p class="edition"><b>Check the top left.</b> In <b>ROWS</b>, SELECT right switches to PADS and left returns to ROWS. If your drum screen says <b>STEP</b> and names the drum, turn SELECT to choose it and use K4 for PADS or STEP. Black 1–6 work in either step layout.</p>
+      <aside class="tips" aria-label="Tips for this lesson">
+        <p data-tip="new"><b>Panel tip</b> Tap a black key and let go. That drum stays selected as you enter hits. In PADS the first six white keys play different drums at one cursor position.</p>
+        <p data-tip="shrub"><b>From Shrub</b> The white keys follow Shrub’s X0X layout. Closed hat moves from black 7 to black 4 on the 909. On the ROWS screen, use a black key to choose the drum.</p>
+        <p data-tip="jiant"><b>From JIANT</b> The first five black keys on the 909 match JIANT’s kick, snare, clap, and hats. K2 changes bars here. Keep your hand on the black keys for lane changes.</p>
+      </aside>
+      <footer><a href="#top">Back to top ↑</a><a class="next" href="#fill">03 &nbsp; Make a one-bar fill →</a><span class="folio">Learn WaveGraph! &nbsp; / &nbsp; 02 of 06</span></footer>
+    </section>
+
+    <section class="lesson fill" id="fill" aria-labelledby="fill-title">
+      <div class="running" aria-hidden="true"><span>WaveGraph &nbsp;/&nbsp; FM-1</span><span>03 &nbsp;/&nbsp; Variation</span></div>
+      <div class="heading">
+        <span class="number" aria-hidden="true">03</span>
+        <h2 id="fill-title">Make a one-bar fill</h2>
+        <a href="#fill" class="permalink" aria-label="Link to variation">#</a>
+      </div>
+      <p class="lead">Keep your beat intact and give the snare one extra hit just before the loop repeats. Start with the 909 playing. Tap <kbd>EDIT</kbd> once to return to the numbered pattern bank.</p>
+      <div class="plates ">
+        <figure>
+          <img src="images/duplicate.png" alt="Pattern 15 is playing the copied beat. Black 3 now means BACK." width="240" height="240">
+          <figcaption><strong>1. Duplicate the bar</strong>Tap <strong>black 2</strong> for DUP. The copy starts on the next bar. Here our beat is in 16 and its copy lands in 15. Your slot numbers may differ.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/extra.png" alt="A third snare hit sits on the final step of the copied pattern." width="240" height="240">
+          <figcaption><strong>2. Add the fill</strong>Once the copy is playing, tap <kbd>EDIT</kbd>. Choose snare with <strong>black 2</strong>. Tap <strong>white 16</strong>. Hear how it leads back to the kick on 1.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/back.png" alt="Pattern 16 has returned with the original two snare hits." width="240" height="240">
+          <figcaption><strong>3. Bring back the beat</strong>Tap <kbd>EDIT</kbd> to return to the bank. While playing, tap <strong>black 3</strong> for BACK. At the next bar, you hear the original. Press PLAY to stop.</figcaption>
+        </figure>
+      </div>
+      <h3>Three ways to go back</h3>
+      <table>
+        <thead><tr><th>Where you are</th><th>Gesture</th><th>What changes</th></tr></thead>
+        <tbody>
+          <tr><th>Bank, playing</th><td>Black 3 · BACK</td><td>Queues the original. The fill stays in its slot.</td></tr>
+          <tr><th>Bank, stopped</th><td>Black 3 · UNDO</td><td>Discards the latest unsaved variation when its copy is selected.</td></tr>
+          <tr><th>Step editor</th><td>SEL + EDIT</td><td>Undoes the cursor step’s changes since the last save.</td></tr>
+        </tbody>
+      </table>
+      <p class="edition">NEW and DUP take the highest available one-bar slot. If you see NO ROOM, your current beat stays intact. Try the exercise on a fresh emulator session.</p>
+      <aside class="tips" aria-label="Tips for this lesson">
+        <p data-tip="new"><b>Panel tip</b> Black 2 means DUP in the bank and snare in the 909 editor. Check the bottom of the screen for sixteen numbered slots before duplicating.</p>
+        <p data-tip="shrub"><b>From Shrub</b> Instead of copying a source into a destination slot by hand, DUP finds a free slot for the current bar. You can bring the fill back with its white slot key.</p>
+        <p data-tip="jiant"><b>From JIANT</b> Think of DUP as a one-bar copy. You can add a snare pickup here without rotating the kick, the hats, or the rest of the kit.</p>
+      </aside>
+      <footer><a href="#top">Back to top ↑</a><a class="next" href="#bass">04 &nbsp; Give the kick a bassline →</a><span class="folio">Learn WaveGraph! &nbsp; / &nbsp; 03 of 06</span></footer>
+    </section>
+
+    <section class="lesson bass" id="bass" aria-labelledby="bass-title">
+      <div class="running" aria-hidden="true"><span>WaveGraph &nbsp;/&nbsp; FM-1</span><span>04 &nbsp;/&nbsp; Bassline</span></div>
+      <div class="heading">
+        <span class="number" aria-hidden="true">04</span>
+        <h2 id="bass-title">Give the kick a bassline</h2>
+        <a href="#bass" class="permalink" aria-label="Link to bassline">#</a>
+      </div>
+      <p class="lead">In the stopped pattern bank, turn <kbd>PRESETS</kbd> to channel 1, the low 303. Tap black 1 for NEW and tap EDIT. This time the white keys play pitches. Use K1 for time and leave ADV at 0 if you see it.</p>
+      <div class="plates ">
+        <figure>
+          <img src="images/first.png" alt="A D3 at step 1 in the 303 pattern." width="240" height="240">
+          <figcaption><strong>1. Set the start</strong>Set <kbd>K1</kbd> to <b>S 1</b>. It may still be on 16 from the fill. At the default octave, play white 6 for D3.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/four.png" alt="Four rising notes on the quarter notes of the bar." width="240" height="240">
+          <figcaption><strong>2. Climb four notes</strong>Move K1 to steps <b>5, 9, and 13</b> in turn. Play whites <b>8, 9, and 10</b> respectively. Press PLAY. Each note starts with a kick.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/phrase.png" alt="The 303 PHRASE editor with a four-step destination outlined." width="240" height="240">
+          <figcaption><strong>3. Try a phrase</strong>Stop playback. With ADV and LEN, try the extra exercise below. On v0.2.0, skip it.</figcaption>
+        </figure>
+      </div>
+      <table class="pitch">
+        <thead><tr><th>Step on screen</th><th>1</th><th>5</th><th>9</th><th>13</th></tr></thead>
+        <tbody>
+          <tr><th>White key</th><td>6</td><td>8</td><td>9</td><td>10</td></tr>
+          <tr><th>Note</th><td>D3</td><td>F3</td><td>G3</td><td>A3</td></tr>
+        </tbody>
+      </table>
+      <details>
+        <summary>Extra · Play a four-step riff with PHRASE</summary>
+        <p>Use a separate blank 303 bar on a build with ADV and LEN. Set K1 to step 1, press OCT− once, and set K3 to ADV 1. Play white 6, turn K1 right once for a rest, then play whites 10 and 13. You have D2, a rest, A2, and D3.</p>
+        <p>Return to step 1. Set K4 to LEN 4 and turn SELECT right. Play whites 6, 8, 9, and 10. Each key writes a four-step copy at a new pitch. Turn SELECT left to finish. Hold SEL and turn SELECT left to restore the bar. Press OCT+ to return to the original octave.</p>
+      </details>
+      <aside class="tips" aria-label="Tips for this lesson">
+        <p data-tip="new"><b>Panel tip</b> Try ending on white 8. Put white 10 back to restore the tune. SEL + key writes a rest.</p>
+        <p data-tip="shrub"><b>From Shrub</b> In Shrub step input, releasing a note can advance the cursor. On the original WaveGraph editor, use K1 to move to each destination before you play.</p>
+        <p data-tip="jiant"><b>From JIANT</b> Here K1 moves to the next note position. To set a live note’s length, use REC in SEQ and hold the note for the duration you want.</p>
+      </aside>
+      <footer><a href="#top">Back to top ↑</a><a class="next" href="#jam">05 &nbsp; Play a two-bar set →</a><span class="folio">Learn WaveGraph! &nbsp; / &nbsp; 04 of 06</span></footer>
+    </section>
+
+    <section class="lesson jam" id="jam" aria-labelledby="jam-title">
+      <div class="running" aria-hidden="true"><span>WaveGraph &nbsp;/&nbsp; FM-1</span><span>05 &nbsp;/&nbsp; Scenes</span></div>
+      <div class="heading">
+        <span class="number" aria-hidden="true">05</span>
+        <h2 id="jam-title">Play a two-bar set</h2>
+        <a href="#jam" class="permalink" aria-label="Link to scenes">#</a>
+      </div>
+      <p class="lead">Finish with a bar of your own groove followed by a bar of the factory arrangement. Stop playback, tap EDIT to return to the bank, then turn SELECT right through TEMPO to JAM.</p>
+      <p class="caution"><strong>Before you record.</strong> This exercise replaces scene A and the previous take. Keep the emulator tab open between lessons.</p>
+      <div class="plates ">
+        <figure>
+          <img src="images/store.png" alt="Scene A contains patterns 16, 1, 1, and 16 on the four channels." width="240" height="240">
+          <figcaption><strong>1. Store the groove</strong>Hold <kbd>SAVE</kbd> and tap <strong>white 5</strong> to store A. Release SAVE. Our first and fourth slots both read 16. Tap white 1 to make A live.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/queue.png" alt="A is LIVE, B is NEXT, and the take is recording its opening bar." width="240" height="240">
+          <figcaption><strong>2. Queue scene B</strong>From stop, press <kbd>REC</kbd>. Before the first bar ends, tap <strong>white 2</strong>. Look for B NEXT. The four channels switch together on bar two.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/replay.png" alt="Scene B is live in the second bar of the repeating take." width="240" height="240">
+          <figcaption><strong>3. Loop two bars</strong>During bar two, press <kbd>PLAY</kbd> to finish and stop. Turn <kbd>K4</kbd> right to LOCK, then press PLAY. Listen for A, B, A. K4 left returns to FREE.</figcaption>
+        </figure>
+      </div>
+      <figure class="listen">
+        <figcaption><strong>Hear the finished take</strong> The new groove, then scene B.</figcaption>
+        <audio controls preload="none" aria-label="Hear the finished take" src="audio/take.mp3"></audio>
+      </figure>
+      <h3>Two groups of four white keys</h3>
+      <table class="pitch">
+        <thead><tr><th>Scene</th><th>A</th><th>B</th><th>C</th><th>D</th></tr></thead>
+        <tbody>
+          <tr><th>Launch</th><td>1</td><td>2</td><td>3</td><td>4</td></tr>
+          <tr><th>Store while holding SAVE</th><td>5</td><td>6</td><td>7</td><td>8</td></tr>
+        </tbody>
+      </table>
+      <p class="note"><strong>On hardware</strong> Stop and tap SAVE once to write the patterns, scenes, and take together. Wait for SAVED. On the next boot, open JAM and select LOCK to replay it.</p>
+      <aside class="tips" aria-label="Tips for this lesson">
+        <p data-tip="new"><b>Panel tip</b> A scene remembers each channel’s pattern and sequencer mute. A take remembers when you launched each scene. Changing a pattern changes every scene that uses it.</p>
+        <p data-tip="shrub"><b>From Shrub</b> If you use Shrub’s SONG page to arrange patterns, try performing the changes instead. In JAM, REC captures scene launches on the bar lines.</p>
+        <p data-tip="jiant"><b>From JIANT</b> The first four white keys launch scenes, much like the four part keys in JIANT v10.9.28. Store with SAVE held and the next four whites. REC records launches in JAM.</p>
+      </aside>
+      <footer><a href="#top">Back to top ↑</a><a class="next" href="#reference">06 &nbsp; From Shrub or JIANT →</a><span class="folio">Learn WaveGraph! &nbsp; / &nbsp; 05 of 06</span></footer>
+    </section>
+
+    <section class="lesson reference" id="reference" aria-labelledby="reference-title">
+      <div class="running" aria-hidden="true"><span>WaveGraph &nbsp;/&nbsp; FM-1</span><span>06 &nbsp;/&nbsp; Key map</span></div>
+      <div class="heading">
+        <span class="number" aria-hidden="true">06</span>
+        <h2 id="reference-title">From Shrub or JIANT</h2>
+        <a href="#reference" class="permalink" aria-label="Link to key map">#</a>
+      </div>
+      <p class="lead">Start with a move you already know. Here is the same kick, snare, and closed-hat pattern in all three sequencers. Each screen has the hats selected.</p>
+      <div class="plates small">
+        <figure>
+          <img src="images/shrub.png" alt="Shrub X0X with CH highlighted on the seventh drum." width="240" height="240">
+          <figcaption><strong>Shrub · v2.60</strong>SELECT changes drum. Black 7 chooses the closed hat.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/jiant.png" alt="JIANT STEP with the lane labeled HH CL." width="240" height="240">
+          <figcaption><strong>JIANT · v10.9.28</strong>K2 changes LANE. Black 4 chooses the closed hat.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/step.png" alt="WaveGraph STEP on the 909 with CL HH in the title." width="240" height="240">
+          <figcaption><strong>WaveGraph · STEP layout</strong>Black 4 chooses the 909 hat. On this layout, SELECT changes drum too.</figcaption>
+        </figure>
+      </div>
+      <table class="map">
+        <thead><tr><th>To…</th><th>Shrub</th><th>JIANT</th><th>WaveGraph</th></tr></thead>
+        <tbody>
+          <tr><th>Open drum steps</th><td>SEQ + HOME</td><td>DRUM track, SEQ</td><td>SEQ, PRESETS to kit, tap EDIT</td></tr>
+          <tr><th>Pick a voice</th><td>SELECT or black 1–11</td><td>K2 or black 1–8</td><td>Black 1–6. Also SELECT on STEP.</td></tr>
+          <tr><th>Toggle hits</th><td>White 1–16</td><td>White 1–16</td><td>White 1–16 on ROWS or STEP</td></tr>
+          <tr><th>Move by a bar</th><td>OCT− / OCT+</td><td>Black 10 / 11</td><td>K2 in a multi-bar pattern</td></tr>
+          <tr><th>Emphasize a hit</th><td>SEL + white</td><td>Black 9 + white</td><td>Strike harder when adding it. SEL + white erases or restores.</td></tr>
+          <tr><th>Arrange patterns</th><td>SEQ + ARP for SONG</td><td>Hold SAVE for the song map</td><td>From the bank turn SELECT right twice for JAM</td></tr>
+        </tbody>
+      </table>
+      <p class="note"><strong>Know which drum screen you have.</strong> The v0.2.0 lessons show ROWS. SELECT switches that layout to PADS. In the STEP layout above, K4 right opens PADS and K4 left brings back the steps.</p>
+      <p class="sources">Keep exploring &nbsp; <a href="/303/">Inside the TB-303</a> · <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1">WaveGraph manual</a> · <a href="https://shrub.audio/guide/">Shrub guide</a> · <a href="https://juanjiant-bit.github.io/JIANT/docs/guide/manual.html">JIANT manual</a></p>
+      <p class="credits">FM-1 captures via <a href="https://github.com/joakimeriksson/fm1-emu">fm1-emu</a>. Practice sounds from WaveGraph’s 909, with a <a href="https://github.com/wavegraph-audio/wavegraph/blob/db48f424ea9875424eb03f92c0d35e48b15ec5b1/instruments/wavegraph-909/samples/README.md">CC0 closed hat by Kevin B. of Fugue State Audio</a>.</p>
+
+      <footer><a href="#top">Back to top ↑</a><a class="next" href="/fm1/" target="_blank" rel="noopener">Open emulator ↗</a><span class="folio">Learn WaveGraph! &nbsp; / &nbsp; 06 of 06</span></footer>
+    </section>
+  </main>
+</body>
+</html>
