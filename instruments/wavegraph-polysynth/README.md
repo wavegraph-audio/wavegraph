@@ -21,6 +21,12 @@ For a separate cutoff contour, set `FilterEnvelope` and choose
 `FilterEnvelopeSource::Filter`. All voices share the source, depth and ADSR
 settings. Each voice tracks its own key's attack and release.
 
+With `Waveform::Square`, send `Message::OscillatorShape(100)` and
+`Message::PwmRate(PwmRate::from_tenths_hz(5))` for a two-second pulse
+sweep from 50% duty down to 12.5% and back. Idle voices keep time, so
+notes added to a chord join the current sweep. Send [`PwmRate::OFF`]
+to hold the narrow pulse.
+
 ## Play a chord
 
 Add the synth and the `wavegraph-core` types used to send events and render

@@ -262,7 +262,7 @@ pub enum Message {
 ///   sub gives the moving upper harmonics a bass line to pull against.
 ///
 /// The model centers each shape by subtracting its expected mean. All
-/// keys share a triangle wave for PWM and one noise source. A new strike
+/// keys share a [triangle clock](wavegraph_voices::Pwm) for PWM and one noise source. A new strike
 /// restarts the key's phase, but the PWM keeps moving during rests.
 /// These hard edges are sampled directly and can alias at high pitches.
 /// See [Boochow's oscillator analysis] for the component waveforms.
@@ -323,7 +323,7 @@ impl<'a> Hoover<'a> {
             keyboard: Keyboard::EMPTY,
             voices: VoiceBank::new([Voice::EMPTY; POLYPHONY]),
             timing: Timing::mks50(patch.times, patch.levels, period),
-            modulation: Modulation::RESET,
+            modulation: Modulation::new(patch.pwm_rate, period),
             tone: Tone::new(patch, period),
             chorus,
         }
@@ -336,6 +336,7 @@ impl<'a> Hoover<'a> {
         let period = self.tuning.sample_period();
         self.timing = Timing::mks50(p.times, p.levels, period);
         self.tone = Tone::new(p, period);
+        self.modulation.set_rate(p.pwm_rate, period);
         self.chorus.set_controls(p.chorus_controls());
     }
 
@@ -480,7 +481,7 @@ impl<'a> Hoover<'a> {
         // and drain any audio already in the chorus. The next note
         // must sound the same as if we had ticked through the rest.
         if self.voices.slots().iter().all(|v| v.env.is_idle()) {
-            self.modulation.advance(out.len(), &self.tone);
+            self.modulation.advance(out.len());
             if let Some(side) = side {
                 self.chorus.mid_side_silence(out, side);
             } else {

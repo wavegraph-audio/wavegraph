@@ -1,5 +1,5 @@
 //! Channel modulation panel. Only rows whose controls changed are transferred.
-use super::{BAND, PanelColors, WIDTH, mixer::Band};
+use super::{BAND, PanelColors, WIDTH, controls::Reading, mixer::Band};
 use crate::{firmware::Labels, lfo::Controls, panel::Channel};
 use core::fmt::Write;
 use fm1_graphics::embedded_graphics::{
@@ -26,13 +26,12 @@ pub(super) async fn paint(
         Shape::Square => "SQUARE",
     };
     let target = c.target(labels.focus).name;
-    let mut rate = String::<12>::new();
-    if c.sync {
-        rate.push_str(c.division_name()).expect("musical division");
+    let mut rate_text = String::new();
+    let rate = if c.sync {
+        c.division_name()
     } else {
-        let hz = c.tenths_hz();
-        write!(rate.as_mut_view(), "{}.{} Hz", hz / 10, hz % 10).expect("rate label");
-    }
+        Reading::TenthsHz(u16::from(c.tenths_hz())).text(&mut rate_text)
+    };
     let mut depth = String::<4>::new();
     write!(
         depth.as_mut_view(),
@@ -42,7 +41,7 @@ pub(super) async fn paint(
     .expect("depth percent");
     let rows = [
         ("1  WAVE", shape),
-        ("2  RATE", rate.as_str()),
+        ("2  RATE", rate),
         ("3  DEPTH / CC1", depth.as_str()),
         ("4  TARGET", target),
         ("SELECT", if c.sync { "TEMPO" } else { "FREE" }),

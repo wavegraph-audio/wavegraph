@@ -5,6 +5,7 @@
 mod bank;
 mod filter;
 mod keyboard;
+mod pwm;
 mod sine;
 mod subtractive;
 
@@ -15,6 +16,7 @@ pub mod percussion;
 pub use bank::{VoiceBank, VoiceState};
 pub use filter::FourPoleLowPass;
 pub use keyboard::{Chord, Keyboard, VoiceMode};
+pub use pwm::{Pwm, PwmRate};
 pub use sine::sine_q15;
 pub use subtractive::{FilterEnvelopeSource, SubtractiveMessage, SubtractiveVoice, Waveform};
 pub use wavegraph_core::Tuning;

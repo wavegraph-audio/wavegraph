@@ -8168,6 +8168,7 @@ dependencies = [
  "micromath",
  "wavegraph-core",
  "wavegraph-envelopes",
+ "wavegraph-lfo",
 ]
 
 [[package]]

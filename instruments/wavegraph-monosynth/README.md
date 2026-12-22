@@ -33,6 +33,12 @@ shortens the rising portion of the sine and triangle, or bends the second
 half of the saw into a shark-tooth shoulder. Shape changes preserve pitch
 and oscillator phase.
 
+For pulse-width modulation, select `Waveform::Square`, set
+`Message::OscillatorShape(80)`, and send
+`Message::PwmRate(PwmRate::from_tenths_hz(10))`. The pulse sweeps from
+50% duty to 20% and back once a second. [`PwmRate::OFF`] restores the
+static width. The sweep leaves the filter and both envelopes independent.
+
 Send `Message::CutoffHz(1_000)` to set the cutoff to 1 kHz. A sine wave at
 that frequency drops by about 3 dB. The [SH-101]-inspired filter uses four
 cascaded poles with resonance fixed at zero. It starts fully open and smooths

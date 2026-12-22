@@ -2,7 +2,9 @@
 
 use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
-use wavegraph_polysynth::{Adsr, FilterEnvelopeSource, Message, Polysynth, Tuning, Waveform};
+use wavegraph_polysynth::{
+    Adsr, FilterEnvelopeSource, Message, Polysynth, PwmRate, Tuning, Waveform,
+};
 use wavegraph_voices::SubtractiveVoice;
 
 fn at(frame: usize, message: Message) -> Event<Message> {
@@ -34,6 +36,38 @@ fn pcm<const N: usize>(
     let mut out = [I24::MAX; N];
     render(synth, &mut out, events);
     out.map(I24::inner)
+}
+
+#[test]
+fn suspended_keys_join_the_same_pwm_sweep_as_sounding_keys() {
+    let tuning = Tuning::new(44_100, 1).expect("clock");
+    let mut bank = Polysynth::<2>::new_with_idle_suspension(&tuning);
+    let controls = [
+        at(0, Message::Waveform(Waveform::Square)),
+        at(0, Message::OscillatorShape(90)),
+        at(3, Message::PwmRate(PwmRate::from_tenths_hz(80))),
+        at(129, Message::PwmRate(PwmRate::from_tenths_hz(160))),
+    ];
+    let mut held = SubtractiveVoice::new(&tuning);
+    let mut late = held.clone();
+    let start = [
+        controls[0],
+        controls[1],
+        controls[2],
+        at(11, on(60, 84)),
+        controls[3],
+    ];
+    pcm::<777>(&mut bank, &start);
+    pcm::<777>(&mut held, &start);
+    pcm::<777>(&mut late, &controls);
+    let second = [at(37, on(67, 105))];
+    let left = pcm::<512>(&mut held, &[]);
+    let right = pcm::<512>(&mut late, &second);
+    assert!(right[37..].iter().any(|&s| s != 0));
+    assert_eq!(
+        pcm::<512>(&mut bank, &second),
+        core::array::from_fn(|i| left[i].saturating_add(right[i]))
+    );
 }
 
 #[test]

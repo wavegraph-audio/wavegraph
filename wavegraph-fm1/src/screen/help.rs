@@ -156,9 +156,9 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
                     return (
                         labels.focus.name(),
                         rows![
-                            "K1        Filter cutoff",
-                            "K2        Filter envelope depth",
-                            "K3        Oscillator shape",
+                            "K1 / K2   Cutoff / filter env depth",
+                            "K3        Shape / PWM amount",
+                            "K4        PWM rate on SQUARE",
                             "ALGO      Oscillator waveform",
                             "SELECT    Transpose",
                             "ENV       Envelopes / HOME  JAM",

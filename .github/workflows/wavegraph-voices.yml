@@ -6,6 +6,7 @@ on:
       - 'wavegraph-voices/**'
       - 'wavegraph-core/**'
       - 'wavegraph-envelopes/**'
+      - 'wavegraph-lfo/**'
       - Cargo.toml
       - Cargo.lock
       - '.cargo/**'

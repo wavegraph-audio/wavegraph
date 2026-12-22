@@ -24,6 +24,7 @@ pub(super) enum Parameter {
     SynthCutoff,
     SynthEnvDepth,
     SynthShape,
+    SynthPwmRate,
     Kick808Tone,
     Kick808Decay,
     Snare808Tone,
@@ -56,7 +57,7 @@ impl ComponentStore<usize, Parameter> for Part {
         ];
         let bindings: &[Parameter] = match self {
             Self::Bass => &BASS,
-            Self::Mono | Self::Polysynth => &[SynthCutoff, SynthEnvDepth, SynthShape],
+            Self::Mono | Self::Polysynth => &[SynthCutoff, SynthEnvDepth, SynthShape, SynthPwmRate],
             Self::Tr808 => &[Kick808Tone, Kick808Decay, Snare808Tone, Snappy808],
             Self::Tr909 => &[Kick909Decay, Snare909Decay, Clap909Decay],
             Self::Supersaw => &[

@@ -2,6 +2,110 @@ use super::*;
 use wavegraph_core::component::ComponentTable;
 
 #[test]
+fn square_pwm_has_its_own_rate_on_each_strip_and_leaves_the_lfo_free() -> Result<(), Error> {
+    for (part, square) in [(Part::Mono, -1), (Part::Polysynth, 1)] {
+        with_instrument(44_118, |rack| {
+            let mut nav = Navigation::INITIAL;
+            select_instrument(&mut nav, part);
+            nav.turn(0, 1);
+            select_instrument(&mut nav, part);
+            let mut tracks = Track::rack(nav.rack.assignments);
+            let mut keys = Keys::<1>::new();
+            let mut buses = [[I24::default(); 128]; BUS_COUNT];
+            rack.sequences.fill(false);
+            rack.render(tracks, &mut buses)?;
+
+            // The same note and shape on both strips. Select SQUARE and
+            // turn K4 on channel one in the same scan.
+            for (channel, rate) in [(Channel::Two, 0), (Channel::One, 2)] {
+                nav.focus = channel;
+                let track = &mut tracks[channel.index()];
+                nav.turn_algorithm(square);
+                track.edit_instrument(&nav, 0, square, [0, 0, 80, rate], false);
+                keys.midi(channel, MidiAction::On(note(69, 110)), track);
+                keys.snapshot(channel, track);
+            }
+            rack.render(tracks, &mut buses)?;
+            let rate = PwmRate::OFF.turn(2);
+            assert!(rack.events[0].contains(&at(MonoMessage::Waveform(Waveform::Square))));
+            assert!(rack.events[0].contains(&at(MonoMessage::OscillatorShape(80))));
+            assert!(rack.events[0].contains(&at(MonoMessage::PwmRate(rate))));
+            assert_eq!(tracks[1].synth_controls().pwm_rate, PwmRate::OFF);
+            assert_ne!(
+                buses[Channel::One.source_bus()],
+                buses[Channel::Two.source_bus()]
+            );
+
+            // The channel LFO can still sweep cutoff while K4 changes
+            // the rate. Neither edit should retrigger the held note.
+            tracks[0].lfo.edit(part, 0, [3, 0, 127, 0], true);
+            tracks[0].edit_instrument(&nav, 0, 0, [0, 0, 0, 1], false);
+            rack.render(tracks, &mut buses)?;
+            let mut effective = tracks[0].voice;
+            effective.turn_cutoff(18);
+            assert_eq!(
+                rack.events[0].as_slice(),
+                &[
+                    at(MonoMessage::CutoffHz(effective.cutoff_hz())),
+                    at(MonoMessage::PwmRate(rate.turn(1))),
+                ]
+            );
+            assert!(rack.events[1].is_empty());
+
+            // ALGORITHM still selects a wave. K4 does nothing on sine,
+            // and returning to square exposes the original rate.
+            for (delta, wave) in [(1, Waveform::Sine), (-1, Waveform::Square)] {
+                nav.turn_algorithm(delta);
+                tracks[0].edit_instrument(&nav, 0, delta, [0; 4], false);
+                rack.render(tracks, &mut buses)?;
+                assert_eq!(
+                    rack.events[0].as_slice(),
+                    &[at(MonoMessage::Waveform(wave))]
+                );
+                tracks[0].edit_instrument(&nav, 0, 0, [0, 0, 0, i8::MIN], false);
+                rack.render(tracks, &mut buses)?;
+                if wave == Waveform::Sine {
+                    assert!(rack.events[0].is_empty());
+                    assert_eq!(tracks[0].synth_controls().pwm_rate, rate.turn(1));
+                } else {
+                    assert_eq!(
+                        rack.events[0].as_slice(),
+                        &[at(MonoMessage::PwmRate(PwmRate::OFF))]
+                    );
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn all_polysynth_controls_fit_alongside_a_four_note_replacement() -> Result<(), Error> {
+    let mut track = Track::factory(Channel::One, Assignment::new(Part::Polysynth));
+    let mut keys = Keys::<1>::new();
+    for pitch in [48, 52, 55, 59] {
+        keys.midi(Channel::One, MidiAction::On(note(pitch, 90)), &mut track);
+    }
+    keys.snapshot(Channel::One, &mut track);
+    let old = track;
+    // Change all eight controls before the next render. Transposing
+    // the held chord generates four releases and four new strikes.
+    track.edit_panel(View::Envelope, 0, [1; 4], false);
+    track.edit_panel(View::Envelope, 1, [0; 4], false);
+    track.turn_algorithm(View::Envelope, None, -1);
+    track.edit_panel(View::Envelope, 0, [1; 4], false);
+    track.turn_algorithm(View::Scope, None, 1);
+    track.edit_panel(View::Scope, 12, [1; 4], false);
+    let changed = track.events(Some(&old))?;
+    assert_eq!(changed.len(), 16);
+    assert!(changed.contains(&at(MonoMessage::PwmRate(PwmRate::OFF.turn(1)))));
+    // A fresh assignment has four strikes and no old keys to release.
+    assert_eq!(track.events(None)?.len(), 13);
+    Ok(())
+}
+
+#[test]
 fn remapping_an_encoder_does_not_retarget_the_lfo() -> Result<(), Error> {
     with_instrument(44_118, |rack| {
         let assignment = Assignment::new(Part::Supersaw);

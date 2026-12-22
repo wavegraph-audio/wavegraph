@@ -43,7 +43,7 @@ use wavegraph_guitar::{
 };
 use wavegraph_hoover::{Hoover, Message as HooverMessage, Patch as HooverPatch};
 use wavegraph_monosynth::{
-    FilterEnvelopeSource, Message as MonoMessage, Monosynth, Tuning, Waveform,
+    FilterEnvelopeSource, Message as MonoMessage, Monosynth, PwmRate, Tuning, Waveform,
 };
 #[cfg(test)]
 use wavegraph_polysynth::Chord;
@@ -344,6 +344,7 @@ pub(super) struct SynthControls {
     pub(super) source: FilterEnvelopeSource,
     pub(super) depth: u8,
     pub(super) shape: u8,
+    pub(super) pwm_rate: PwmRate,
 }
 
 impl SynthControls {
@@ -352,6 +353,7 @@ impl SynthControls {
         source: FilterEnvelopeSource::Amp,
         depth: 0,
         shape: 0,
+        pwm_rate: PwmRate::OFF,
     };
 }
 
@@ -929,6 +931,15 @@ impl Track {
                     add(value, 100);
                 }
             }
+            SynthPwmRate => {
+                // ALGORITHM runs first, so a simultaneous K4 edit follows
+                // the new waveform. Preserve the last rate away from square.
+                if let Bank::Synth(synth) = &mut self.bank
+                    && self.voice.mono_waveform().0 == Waveform::Square
+                {
+                    synth.pwm_rate = synth.pwm_rate.turn(delta);
+                }
+            }
             Saw(parameter) if part == Part::Supersaw => match parameter {
                 SawParameter::Cutoff => self.voice.turn_cutoff(delta),
                 SawParameter::Resonance => add(&mut self.saw.resonance, 127),
@@ -1348,6 +1359,9 @@ impl Track {
         if old_filter.shape != filter.shape {
             push_control(&mut events, MonoMessage::OscillatorShape(filter.shape));
         }
+        if old_filter.pwm_rate != filter.pwm_rate {
+            push_control(&mut events, MonoMessage::PwmRate(filter.pwm_rate));
+        }
         events
     }
 
@@ -1671,7 +1685,8 @@ fn push_event(batch: &mut heapless::vec::VecView<Event<Message>>, event: Event<M
     assert!(batch.push(event).is_ok(), "control batch capacity");
 }
 
-// Up to eight polyphonic gate edges, seven synth controls and one assignment.
+// Eight synth controls plus four releases and four strikes. A fresh
+// assignment adds one event but has no old keys to release.
 const MAX_EVENTS: usize = 16;
 pub(super) type EventBatch = Vec<Event<Message>, MAX_EVENTS>;
 // The 909 accepts nine MIDI pitches across six voices. Clip strikes on alternate
