@@ -21,8 +21,10 @@ wavegraph-ui = { workspace = true, optional = true }
 
 [build-dependencies]
 wavegraph-compiler = { workspace = true, features = ["build"] }
+wavegraph-core.workspace = true
 
 [dev-dependencies]
+wavegraph-compiler.workspace = true
 wavegraph-dsp.workspace = true
 
 [lints]

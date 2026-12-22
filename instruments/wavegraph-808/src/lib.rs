@@ -185,12 +185,7 @@ impl Message {
 /// [open/closed interaction](Self::trigger) in the caller.
 #[derive(Clone, Copy, Debug)]
 pub struct Tr808 {
-    kick: BassDrum,
-    snare: SnareDrum,
-    closed: HiHat,
-    open: HiHat,
-    clap: HandClap,
-    cowbell: Cowbell,
+    voices: voices::Voices,
     metal: Metal,
     silent_metal_frames: u32,
     closed_this_frame: bool,
@@ -204,12 +199,7 @@ impl Tr808 {
     pub fn new(numerator: u32, denominator: u32) -> Option<Self> {
         let clock = voices::clock(numerator, denominator)?;
         Some(Self {
-            kick: BassDrum::from_clock(clock),
-            snare: SnareDrum::from_clock(clock),
-            closed: HiHat::from_clock(clock, false),
-            open: HiHat::from_clock(clock, true),
-            clap: HandClap::from_clock(clock),
-            cowbell: Cowbell::from_clock(clock),
+            voices: voices::Voices::new(clock),
             metal: Metal::from_clock(clock),
             silent_metal_frames: 0,
             closed_this_frame: false,
@@ -239,19 +229,14 @@ impl Tr808 {
             Message::Strike(voice, velocity) => self.trigger(voice, velocity),
             Message::Accent(value) => self.accent = 1.0 + 0.25 * voices::unit(value),
             Message::Controls(c) => {
-                self.kick.set_tone(c.kick_tone);
-                self.kick.set_decay(c.kick_decay);
-                self.snare.set_tone(c.snare_tone);
-                self.snare.set_snappy(c.snappy);
+                self.voices.kick.set_tone(c.kick_tone);
+                self.voices.kick.set_decay(c.kick_decay);
+                self.voices.snare.set_tone(c.snare_tone);
+                self.voices.snare.set_snappy(c.snappy);
             }
-            Message::Level(voice, level) => self.set_amplitude(voice, voices::unit(level)),
+            Message::Level(voice, level) => self.voices.set_amplitude(voice, voices::unit(level)),
             Message::Stop => {
-                self.kick.stop();
-                self.snare.stop();
-                self.closed.stop();
-                self.open.stop();
-                self.clap.stop();
-                self.cowbell.stop();
+                self.voices.stop();
                 self.closed_this_frame = false;
                 self.opened_this_frame = false;
             }
@@ -261,7 +246,8 @@ impl Tr808 {
     /// Set a voice's output gain, including its ringing tail. Zero mutes,
     /// 64 is unity, and 127 gives just under 6 dB of boost.
     pub fn set_gain(&mut self, voice: Voice, value: u8) {
-        self.set_amplitude(voice, f32::from(value.min(127)) / 64.0);
+        self.voices
+            .set_amplitude(voice, f32::from(value.min(127)) / 64.0);
     }
 
     /// Strike a child at the current frame.
@@ -276,26 +262,26 @@ impl Tr808 {
 
         let strength = voices::unit(velocity) * self.accent;
         match voice {
-            Voice::Kick => self.kick.excite(strength),
-            Voice::Snare => self.snare.excite(strength),
-            Voice::Clap => self.clap.excite(strength),
-            Voice::Cowbell => self.cowbell.excite(strength),
+            Voice::Kick => self.voices.kick.excite(strength),
+            Voice::Snare => self.voices.snare.excite(strength),
+            Voice::Clap => self.voices.clap.excite(strength),
+            Voice::Cowbell => self.voices.cowbell.excite(strength),
             Voice::ClosedHat => {
                 // Remember the hit even if an open hit follows on this frame.
                 self.closed_this_frame = true;
-                self.open.choke();
+                self.voices.open.choke();
                 if !self.opened_this_frame {
-                    self.closed.excite(strength);
+                    self.voices.closed.excite(strength);
                 }
             }
             Voice::OpenHat => {
                 self.opened_this_frame = true;
-                self.closed.stop();
-                self.open.excite(strength);
+                self.voices.closed.stop();
+                self.voices.open.excite(strength);
 
                 // A closed hit already seen on this frame still wins the choke.
                 if self.closed_this_frame {
-                    self.open.choke();
+                    self.voices.open.choke();
                 }
             }
         }
@@ -304,14 +290,7 @@ impl Tr808 {
     /// Whether a child is still ringing.
     #[must_use]
     pub fn voice_active(&self, voice: Voice) -> bool {
-        match voice {
-            Voice::Kick => self.kick.is_active(),
-            Voice::Snare => self.snare.is_active(),
-            Voice::ClosedHat => self.closed.is_active(),
-            Voice::OpenHat => self.open.is_active(),
-            Voice::Clap => self.clap.is_active(),
-            Voice::Cowbell => self.cowbell.is_active(),
-        }
+        self.voices.active(voice)
     }
 
     fn resume_metal(&mut self) {
@@ -341,28 +320,14 @@ impl Tr808 {
         self.opened_this_frame = false;
 
         // Advance the bank once and read both taps at the same phase.
-        let (closed, open, bell) =
-            if self.closed.is_active() || self.open.is_active() || self.cowbell.is_active() {
-                self.resume_metal();
-                let metal = self.metal.next_frame();
-                (
-                    self.closed.next_frame(metal),
-                    self.open.next_frame(metal),
-                    self.cowbell.next_frame(self.metal.cowbell_tap()),
-                )
-            } else {
-                self.silent_metal_frames = self.silent_metal_frames.wrapping_add(1);
-                (0, 0, 0)
-            };
-
-        [
-            self.kick.next_frame(),
-            self.snare.next_frame(),
-            closed,
-            open,
-            self.clap.next_frame(),
-            bell,
-        ]
+        let metal = if self.voices.metal_active() {
+            self.resume_metal();
+            self.voices.metal_frame(&mut self.metal)
+        } else {
+            self.silent_metal_frames = self.silent_metal_frames.wrapping_add(1);
+            [0; 3]
+        };
+        self.voices.stems(metal)
     }
 
     /// Render the mono sum and isolated kick together, e.g. for a sidechain detector.
@@ -397,9 +362,9 @@ impl Tr808 {
         for (mix, kick) in mix.chunks_mut(SPAN).zip(kick.chunks_mut(SPAN)) {
             let mut sums = [0_i32; SPAN];
             let sums = &mut sums[..mix.len()];
-            if self.kick.is_active() {
+            if self.voices.kick.is_active() {
                 for (sum, key) in sums.iter_mut().zip(kick) {
-                    let sample = self.kick.next_frame();
+                    let sample = self.voices.kick.next_frame();
                     *sum = i32::from(sample);
                     *key = S::from_sample(sample);
                 }
@@ -407,24 +372,12 @@ impl Tr808 {
                 kick.fill(S::from_sample(0));
             }
 
-            if self.snare.is_active() {
-                for sum in &mut *sums {
-                    *sum += i32::from(self.snare.next_frame());
-                }
-            }
-            if self.clap.is_active() {
-                for sum in &mut *sums {
-                    *sum += i32::from(self.clap.next_frame());
-                }
-            }
-
-            if self.closed.is_active() || self.open.is_active() || self.cowbell.is_active() {
+            self.voices.add_direct(sums);
+            if self.voices.metal_active() {
                 self.resume_metal();
                 for sum in &mut *sums {
-                    let metal = self.metal.next_frame();
-                    *sum += i32::from(self.closed.next_frame(metal))
-                        + i32::from(self.open.next_frame(metal))
-                        + i32::from(self.cowbell.next_frame(self.metal.cowbell_tap()));
+                    let [a, b, c] = self.voices.metal_frame(&mut self.metal);
+                    *sum += i32::from(a) + i32::from(b) + i32::from(c);
                 }
             } else {
                 let frames = u32::try_from(mix.len()).expect("at most one span");

@@ -100,15 +100,21 @@ impl Node {
 }
 
 /// A signal schedule and the host bindings needed to run it.
+///
+/// [Racks](compile) select left and right buses. A [source patch](compile_source)
+/// exposes the same buses by name, in outlet declaration order.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CompiledPatch {
+pub struct CompiledPatch<Outputs = [u8; 2]> {
     /// Object table in declaration order. Bytecode calls index this table.
     pub nodes: Vec<Node>,
     /// Signal bytecode, including its version byte.
     pub bytecode: Vec<u8>,
-    /// Left and right physical output bus IDs.
-    pub outputs: [u8; 2],
+    /// The selected signal buses. Two outlets can tap the same bus.
+    pub outputs: Outputs,
 }
+
+/// A source instrument with one bus ID per named signal outlet.
+pub type CompiledSource = CompiledPatch<Vec<(String, u8)>>;
 
 /// An error in a patch source file.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -179,6 +185,57 @@ pub fn compile(
     catalog: impl Fn(&str) -> Option<NodeSpec>,
 ) -> Result<CompiledPatch, CompileError> {
     let graph = Graph::expand(source, Domain::Signal)?;
+    compile_signals(&graph, catalog, |bus| {
+        let output = |index: usize, side: &str| {
+            let binding = graph.stereo[index].as_ref().ok_or_else(|| {
+                CompileError::new(graph.last_line, format!("missing {side} output"))
+            })?;
+            bus(binding)
+        };
+        Ok([output(0, "left")?, output(1, "right")?])
+    })
+}
+
+/// Compile a named WGL `patch` as a source with independent signal outlets.
+///
+/// Select the definition directly, leaving any top-level rack or note wiring
+/// to its own compiler. The source can contain subpatches and forward cables.
+/// A host can bind the program to native processes or specialize the schedule
+/// at build time. An outlet names an existing bus and adds no instruction.
+///
+/// # Errors
+/// Rejects missing definitions, external signal inlets, empty interfaces,
+/// MIDI filters on signals, and the same invalid connections as [`compile`].
+pub fn compile_source(
+    source: &str,
+    name: &str,
+    catalog: impl Fn(&str) -> Option<NodeSpec>,
+) -> Result<CompiledSource, CompileError> {
+    let graph = Graph::expand(source, Domain::Source(name))?;
+    if graph.outlets.is_empty() {
+        return Err(CompileError::new(
+            graph.last_line,
+            "a source patch requires a signal outlet",
+        ));
+    }
+    compile_signals(&graph, catalog, |bus| {
+        graph
+            .outlets
+            .iter()
+            .map(|(name, binding)| Ok(((*name).into(), bus(binding)?)))
+            .collect()
+    })
+}
+
+// Both interfaces select from the same scheduled buses. Keep stereo routing
+// a fixed pair so existing callers never allocate a table of outlet names.
+type Bus<'a> = dyn Fn(&subpatch::Binding<'_>) -> Result<u8, CompileError> + 'a;
+
+fn compile_signals<Outputs>(
+    graph: &Graph<'_>,
+    catalog: impl Fn(&str) -> Option<NodeSpec>,
+    select: impl FnOnce(&Bus<'_>) -> Result<Outputs, CompileError>,
+) -> Result<CompiledPatch<Outputs>, CompileError> {
     let mut nodes = Vec::new();
     let mut objects = Vec::new();
     for (line, alias, leaf) in &graph.leaves {
@@ -252,24 +309,13 @@ pub fn compile(
             ));
         }
     }
-    let output_port = |index: usize, side: &str| {
-        let binding = graph.stereo[index]
-            .as_ref()
-            .ok_or_else(|| CompileError::new(graph.last_line, format!("missing {side} output")))?;
-        let pin = graph.source(&binding.from, binding.line, |_| {})?;
-        resolve_port(&objects, &ids, binding.line, pin, false)
-    };
-    let stereo = [output_port(0, "left")?, output_port(1, "right")?];
     let (bytecode, bases) = schedule(&objects)?;
-    let bus = |source: PortRef| {
-        u8::try_from(bases[source.object].saturating_add(source.port)).map_err(|_| {
-            CompileError::new(
-                objects[source.object].line,
-                "patch exceeds 256 signal buses",
-            )
-        })
-    };
-    let outputs = [bus(stereo[0])?, bus(stereo[1])?];
+    let outputs = select(&|binding| {
+        let pin = graph.source(&binding.from, binding.line, |_| {})?;
+        let port = resolve_port(&objects, &ids, binding.line, pin, false)?;
+        u8::try_from(bases[port.object].saturating_add(port.port))
+            .map_err(|_| CompileError::new(binding.line, "patch exceeds 256 signal buses"))
+    })?;
     Ok(CompiledPatch {
         nodes,
         bytecode,

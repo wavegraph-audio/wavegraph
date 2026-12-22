@@ -133,6 +133,39 @@ no native call, bus or audio block of latency. Constructor options belong to
 native leaves. Recursive instantiation, feedback through transparent ports,
 and expansion beyond 4,096 subpatch instances produce compile errors.
 
+### Compile an instrument with named outputs
+
+Use `compile_source` to select a named patch that generates sound without
+external signal inputs. It returns the native nodes and scheduled bytecode
+along with a list of `(name, bus)` pairs in outlet order. Each name taps an
+existing bus. A patch can expose one signal under several names.
+
+```rust
+use wavegraph_compiler::{NodeSpec, compile_source};
+
+let source = "
+    patch Drum
+        node body kick
+        gain trim body.out 64
+        outlet mix trim.out
+        outlet key body.out
+    end";
+let drum = compile_source(source, "Drum", |kind| {
+    (kind == "kick").then_some(NodeSpec { inputs: &[], outputs: &["out"] })
+})?;
+assert_eq!(drum.outputs, [("mix".into(), 1), ("key".into(), 0)]);
+# Ok::<(), wavegraph_compiler::CompileError>(())
+```
+
+Here the kick drives the sidechain at full level while the mix hears it
+at half level. The kick runs once. The caller can also instantiate `Drum`
+inside a stereo rack and connect `drum.key` to a compressor.
+
+The [808][tr808-wg] keeps its signal and MIDI wiring in one file.
+`compile_source` selects the `Tr808` definition and expands its metal
+section. `compile_note_patch` starts at the top-level MIDI inlet. Each
+compiler follows only the definitions reachable from its entry point.
+
 ### MIDI note routing
 
 `compile_note_patch` compiles a single MIDI inlet and named message outlets.
@@ -184,6 +217,7 @@ license) under both licenses above, without additional terms or conditions.
 
 [render]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/tests/render.rs
 [fm1-rack]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/assets/rack.rs
+[tr808-wg]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-808/tr808.wg
 [tr909-wg]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-909/tr909.wg
 [stereo]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/tests/fixtures/stereo.wg
 [grammar]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/GRAMMAR.md

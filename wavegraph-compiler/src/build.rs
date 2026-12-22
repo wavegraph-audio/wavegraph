@@ -54,10 +54,10 @@ pub fn compile<P: AsRef<Path>>(
     })
 }
 
-impl CompiledPatch {
+impl<Outputs> CompiledPatch<Outputs> {
     /// Write the signal bytecode to a file relative to Cargo's `OUT_DIR`.
     /// Subdirectories are created as needed. The host binds [`Self::nodes`]
-    /// in declaration order and uses [`Self::outputs`] for stereo routing.
+    /// in declaration order and uses [`Self::outputs`] to select buses.
     ///
     /// # Errors
     /// Returns an error if `OUT_DIR` is missing, the path is absolute or
