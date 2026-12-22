@@ -15,6 +15,7 @@ use fm1_graphics::{
     },
 };
 use fm1_rticx::bsp::display::Error;
+use wavegraph_monosynth::{PwmRate, Waveform};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct Status {
@@ -138,10 +139,15 @@ impl Panel {
     }
 }
 
-pub(super) fn synth_controls(labels: &Labels) -> [Control; 3] {
+pub(super) fn synth_controls(labels: &Labels) -> [Control; 4] {
+    // Keep the same four column bounds as the waveform changes. The
+    // strip can then repaint just the labels and faders that changed.
+    let square = labels.voice.mono_waveform().0 == Waveform::Square;
+    let rate = labels.pwm_rate;
+    let moving = square && rate != PwmRate::OFF;
     [
         Control::new(
-            "1 VCF FREQ",
+            "1 CUTOFF",
             labels.voice.cutoff_step,
             MAX_CUTOFF_STEP,
             Reading::Hertz(labels.voice.cutoff_hz()),
@@ -153,10 +159,22 @@ pub(super) fn synth_controls(labels: &Labels) -> [Control; 3] {
             Reading::Percent(labels.filter_depth),
         ),
         Control::new(
-            "3 VCO SHAPE",
+            if moving { "3 PWM AMT" } else { "3 SHAPE" },
             labels.osc_shape,
             100,
             Reading::Percent(labels.osc_shape),
+        ),
+        Control::new(
+            "4 PWM",
+            if square { rate.index() } else { 0 },
+            PwmRate::MAX_INDEX,
+            if !square {
+                Reading::Text("SQ ONLY")
+            } else if moving {
+                Reading::TenthsHz(rate.tenths_hz())
+            } else {
+                Reading::Text("OFF")
+            },
         ),
     ]
 }

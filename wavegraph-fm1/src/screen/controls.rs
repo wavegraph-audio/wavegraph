@@ -21,6 +21,7 @@ pub(super) enum Reading {
     Semitones(i8),
     Percent(u8),
     Hertz(u16),
+    TenthsHz(u16),
     Time(u32),
     Text(&'static str),
 }
@@ -34,6 +35,7 @@ impl Reading {
             Self::Semitones(v) => write!(buf, "{v:+} st"),
             Self::Percent(v) => write!(buf, "{v}%"),
             Self::Hertz(v) => write!(buf, "{v} Hz"),
+            Self::TenthsHz(v) => write!(buf, "{}.{} Hz", v / 10, v % 10),
             Self::Time(us) if us != 0 && us.is_multiple_of(1_000_000) => {
                 write!(buf, "{} s", us / 1_000_000)
             }

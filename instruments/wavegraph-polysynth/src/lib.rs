@@ -9,8 +9,9 @@ use wavegraph_core::{
 };
 use wavegraph_voices::SubtractiveVoice;
 pub use wavegraph_voices::{
-    Adsr, Chord, FilterEnvelopeSource, FourPoleLowPass, Keyboard, SubtractiveMessage as Message,
-    Tuning, VoiceBank, VoiceMode, VoiceState, Waveform, render_mono_events,
+    Adsr, Chord, FilterEnvelopeSource, FourPoleLowPass, Keyboard, PwmRate,
+    SubtractiveMessage as Message, Tuning, VoiceBank, VoiceMode, VoiceState, Waveform,
+    render_mono_events,
 };
 
 #[derive(Clone, Copy, Debug)]

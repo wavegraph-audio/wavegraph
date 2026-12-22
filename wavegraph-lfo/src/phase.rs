@@ -10,13 +10,19 @@ pub struct PhaseControl {
 }
 
 /// A wrapping oscillator whose full turn is 2³² units.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Phase {
     position: u32,
     increment: u32,
 }
 
 impl Phase {
+    /// Stationary at the start of a cycle.
+    pub const ZERO: Self = Self {
+        position: 0,
+        increment: 0,
+    };
+
     /// Apply control at the start of a render span.
     pub fn control(&mut self, control: PhaseControl) {
         self.increment = control.increment;
@@ -45,6 +51,8 @@ impl Phase {
     /// Advance any number of frames without evaluating the waveform.
     #[allow(clippy::cast_possible_truncation, reason = "Q0.32 phase is modular")]
     pub fn advance(&mut self, frames: usize) {
+        // Repeating a step n times adds n * increment modulo 2^32.
+        // Higher bits of n contribute only whole cycles.
         self.position = self
             .position
             .wrapping_add(self.increment.wrapping_mul(frames as u32));
@@ -59,6 +67,34 @@ impl Phase {
             2 * ramp - 32768
         } else {
             98302 - 2 * ramp
+        }
+    }
+
+    /// Triangle from zero to 32767 and back, for one-sided sweeps.
+    #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "The signed triangle returns even values from -32768 to 32766."
+    )]
+    pub fn unipolar_triangle_q15(self) -> u16 {
+        // Shift the negative peak to zero and halve the excursion. The
+        // two legs become ramp and 65535 - ramp, with no rounding loss.
+        ((self.triangle_q15() + 32768) >> 1) as u16
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unipolar_triangle_matches_the_folded_ramp_at_every_high_word() {
+        let mut phase = Phase::ZERO;
+        for hi in 0..=u16::MAX {
+            phase.seek(u32::from(hi) << 16);
+            assert_eq!(phase.unipolar_triangle_q15(), hi.min(!hi));
         }
     }
 }

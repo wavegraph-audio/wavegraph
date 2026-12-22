@@ -152,7 +152,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | OCT− / OCT+ | Lower or raise the piano roll by one octave, up to three either way. The setting follows you across presets and pages. Held keys keep their pitch. The button for the active direction blinks slowly at one octave, blinks faster at two and stays lit at three. |
 | ALGORITHM encoder | Change the monosynth or polysynth waveform, load a 303 sound preset with channel inserts and Beat FX settings, load the next FM, Guitar, Hoover, or Wavetable program, or choose a sampler clip. While a 303 dial or waveform switch is selected, ALGORITHM adjusts that control. |
 | SELECT encoder on the scope | Transpose the monosynth, polysynth, FM, Guitar, Hoover, Super Saw, Wavetable, or sampler by ±12 semitones, or cycle through the eight 303 knobs, Muffler, and the waveform switch. |
-| Knobs 1–3 on the monosynth or polysynth scope | K1 sets the low-pass cutoff from 10 Hz to 20 kHz, at six detents per octave. K2 sets filter envelope depth (0–100%). K3 varies oscillator shape (0–100%). |
+| Knobs 1–4 on the monosynth or polysynth scope | K1 sets the low-pass cutoff from 10 Hz to 20 kHz at six detents per octave. K2 sets filter envelope depth (0–100%). K3 varies oscillator shape (0–100%). On SQUARE, K4 sets the [pulse-width modulation rate](#monosynth-and-polysynth) from OFF to 32 Hz. |
 | Knobs 1–4 on the FM synth | Modulator-to-carrier frequency ratio, modulation index, modulator envelope decay (0–10 s), and modulator feedback. Harder strikes sound brighter. |
 | Knobs 1–4 on the wavetable | Set START, END, one-way TIME and scan MODE. In ENV mode knob 3 sets position attack. |
 | Knobs 1–4 on the Super Saw | Set low-pass cutoff (10 Hz–20 kHz), resonance, detune and side-saw mix. |
@@ -463,10 +463,11 @@ boost. Changes take effect while a drum is ringing.
 
 ## Monosynth and polysynth
 
-The three scope faders follow the FM-1 encoders from left to right. K1 sets
-cutoff, K2 sets filter envelope depth and K3 shapes the oscillator. ALGORITHM
-moves the waveform switch. A red lamp shows the mono gate, and four lamps
-show the polysynth's occupied voices.
+The four scope faders follow the FM-1 encoders from left to right. K1 sets
+cutoff, K2 sets filter envelope depth, K3 shapes the oscillator, and K4 sets
+the pulse-width modulation (PWM) rate on the square wave. ALGORITHM moves
+the waveform switch. A red lamp shows the mono gate, and four lamps show
+the polysynth's occupied voices.
 
 The polysynth assigns a monosynth voice to each of up to four notes. Hold a
 chord and release one key to hear that voice enter release while the others
@@ -479,10 +480,21 @@ Shape][drift]. At zero you hear the original waveform. Increasing Shape narrows
 the square pulse from 50% to 12.5%, blends the saw toward a triangle, and
 skews the rising and falling portions of the triangle and sine.
 
-For pulse-width modulation, choose **SQUARE**, set scope knob 3 to **50%**,
-then press **LFO**. Choose a triangle with K1, a slow rate with K2, raise
-depth with K3 and select **SHAPE** with K4. Enable the LFO with **SEL** and
-hold a note to hear the pulse width sweep around its starting point.
+Try a slow sweep on a held note or chord.
+
+1. Choose **SQUARE**. Leave K4 **OFF**, turn K3 to **100%**, and listen to
+   the thin sound of a fixed 12.5% pulse.
+2. Turn K4 to **1.0 Hz**. K3 now reads **PWM AMT**. Once a second the
+   pulse sweeps from 50% to 12.5% and back. Turn K3 down to narrow the
+   sweep. At zero the wave stays square.
+3. Turn K4 up toward **32 Hz** to hear the motion become a buzz. Switch to
+   sawtooth. K4 reads **SQ ONLY** and ignores turns until you return to
+   square, where your previous rate comes back.
+
+PWM leaves the channel LFO free. Try a tempo-synced sweep of **CUTOFF**
+over the moving pulse. You can still use the LFO to sweep **SHAPE** with
+K4 on the scope set to **OFF**. With PWM running, the same LFO route
+changes the amount of pulse motion.
 
 ## Guitar
 

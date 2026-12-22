@@ -5,8 +5,8 @@
 use wavegraph_core::{Port, Process, ProcessContext, sample::FromSample};
 use wavegraph_voices::SubtractiveVoice;
 pub use wavegraph_voices::{
-    Adsr, FilterEnvelopeSource, FourPoleLowPass, SubtractiveMessage as Message, Tuning, Waveform,
-    percussion, sine_q15,
+    Adsr, FilterEnvelopeSource, FourPoleLowPass, PwmRate, SubtractiveMessage as Message, Tuning,
+    Waveform, percussion, sine_q15,
 };
 
 /// One subtractive voice with a message inlet and a mono signal outlet.

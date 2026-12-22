@@ -31,6 +31,9 @@ voice.apply(Message::NoteOff(69));
 
 ## Choose the parts
 
+- [`Pwm`] sweeps a pulse edge with a triangle at audio sample resolution.
+  One clock can drive several waves. Advance it through rests so the
+  next key joins the sweep already in progress.
 - [`VoiceBank`] assigns a fixed set of voices and chooses which note to
   steal. [`Keyboard`] handles polyphonic, chord, and unison modes.
 - [`percussion`] models strikes, oscillators, resonators, and noise.
@@ -43,6 +46,27 @@ voice.apply(Message::NoteOff(69));
 The PCM word types and conversions live in [`wavegraph_core::sample`].
 Use [`render_mono_events`] to dispatch messages between render spans
 when building a custom mono processor.
+
+## Move a pulse edge
+
+On a square wave, shape sets how far the falling edge can move toward
+the start of the oscillator cycle. A shape of 80 moves it from 50% to
+20% duty at the narrowest point. The pitch stays fixed as the changing
+balance of harmonics makes a held chord shimmer.
+
+```rust
+use wavegraph_voices::{PwmRate, SubtractiveMessage as Message, SubtractiveVoice, Tuning, Waveform};
+
+let tuning = Tuning::new(44_100, 1).expect("audio rate");
+let mut voice = SubtractiveVoice::new(&tuning);
+voice.apply(Message::Waveform(Waveform::Square));
+voice.apply(Message::OscillatorShape(80));
+voice.apply(Message::PwmRate(PwmRate::from_tenths_hz(10))); // One sweep per second.
+```
+
+Send [`PwmRate::OFF`] to hold that 20% width. The sweep pauses at its
+current phase and resumes there when you set a nonzero rate. With the
+clock running, even a switch to another waveform keeps time.
 
 ## Remember a chord
 

@@ -10,11 +10,10 @@
 use super::Patch;
 use wavegraph_core::midi::Note;
 use wavegraph_envelopes::linear::{Envelope, Timing};
-use wavegraph_voices::{FourPoleLowPass, VoiceMode, VoiceState};
+use wavegraph_voices::{FourPoleLowPass, Pwm, VoiceMode, VoiceState};
 
 #[derive(Debug)]
 pub(super) struct Tone {
-    pwm_step: u32,
     pwm_depth: f32,
     pwm_moving: bool,
     noise_level: f32,
@@ -36,7 +35,6 @@ pub(super) struct Tone {
 }
 
 impl Tone {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(super) fn new(p: Patch, period: f32) -> Self {
         // The panel sends integers. Normalize cutoff to 0..1 before
         // bending its response, and resonance to a feedback gain of 0..2.
@@ -58,15 +56,11 @@ impl Tone {
 
         // The reference is the envelope level at which the key is in
         // tune. Clamp it away from zero because it divides the sweep below.
-        let rate = f32::from(p.pwm_rate.min(127));
         let pitch_reference = f32::from(p.pitch_reference.clamp(64, 127)) / 127.0;
 
         Self {
-            // One LFO turn spans 2^32 counts. Multiply cycles per second
-            // by seconds per frame and counts per cycle. The quadratic
-            // speed curve and 94% travel are voicing choices. At maximum
-            // depth the narrowest gate still passes about 6% of a cycle.
-            pwm_step: ((0.02 + 0.000355 * rate * rate) * period * 4294967296.0) as u32,
+            // Leave 6% of the saw gate open at maximum travel. The pulse
+            // uses half that width, giving it a minimum duty cycle of 3%.
             pwm_moving: p.pwm_rate != 0,
             pwm_depth: 0.94 * f32::from(p.pwm.min(127)) / 127.0,
             noise_level: f32::from(p.noise.min(3)),
@@ -147,12 +141,27 @@ impl Frame {
 
 #[derive(Debug)]
 pub(super) struct Modulation {
-    phase: u32,
+    pwm: Pwm,
     noise: u32,
 }
 
 impl Modulation {
-    pub(super) const RESET: Self = Self { phase: 0, noise: 1 };
+    pub(super) fn new(rate: u8, period: f32) -> Self {
+        let mut modulation = Self {
+            pwm: Pwm::STOPPED,
+            noise: 1,
+        };
+        modulation.set_rate(rate, period);
+        modulation
+    }
+
+    pub(super) fn set_rate(&mut self, rate: u8, period: f32) {
+        // Hoover's quadratic panel curve gives fine control at low speeds
+        // and reaches about 5.75 Hz at 127. Position zero fixes the width
+        // while the underlying triangle continues its 50-second cycle.
+        let rate = f32::from(rate.min(127));
+        self.pwm.set_rate(0.02 + 0.000355 * rate * rate, period);
+    }
 
     // A linear congruential generator (LCG) gives repeatable noise.
     // Use the Numerical Recipes pair for a 32-bit word. Wrapping
@@ -162,18 +171,13 @@ impl Modulation {
     const LCG_ADD: u32 = 1_013_904_223;
 
     pub(super) fn frame(&mut self, tone: &Tone) -> Frame {
-        // Reflect the upper half of a 16-bit ramp about its midpoint.
-        // For hi >= 32768, !hi = 65535 - hi, so both halves cover
-        // 0..32767, once up and once down. Rate zero fixes the depth
-        // at its panel value while the underlying clock keeps running.
-        let hi = (self.phase >> 16) as u16;
-        let folded = if hi < 32768 { hi } else { !hi };
+        // All four voices see the same moving pulse and saw gates.
+        let folded = self.pwm.tick();
         let motion = if tone.pwm_moving {
             f32::from(folded) / 32768.0
         } else {
             1.0
         };
-        self.phase = self.phase.wrapping_add(tone.pwm_step);
 
         // width is the fraction w of each half-cycle that the chopped
         // saw passes. The rectangular pulse has one window of length
@@ -225,16 +229,8 @@ impl Modulation {
     }
 
     /// Skip an inaudible span without resetting the PWM or noise on the next key.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "phase arithmetic is modulo 2^32"
-    )]
-    pub(super) fn advance(&mut self, mut n: usize, tone: &Tone) {
-        // n additions of a fixed phase step equal one multiplication
-        // modulo 2^32. Only the low 32 bits of n affect the result.
-        self.phase = self
-            .phase
-            .wrapping_add(tone.pwm_step.wrapping_mul(n as u32));
+    pub(super) fn advance(&mut self, mut n: usize) {
+        self.pwm.advance(n);
 
         // One noise tick is F(x) = m*x + a. Two ticks give
         // F(F(x)) = m^2*x + (m + 1)*a. Square the transform on each

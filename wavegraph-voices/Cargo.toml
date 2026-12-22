@@ -19,6 +19,7 @@ fm1-assets = { workspace = true, optional = true }
 micromath = { version = "2.2", default-features = false }
 wavegraph-core.workspace = true
 wavegraph-envelopes.workspace = true
+wavegraph-lfo.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true

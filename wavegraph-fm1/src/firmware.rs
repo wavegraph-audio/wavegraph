@@ -157,6 +157,7 @@ impl Settings {
             filter_source: synth.source,
             filter_depth: synth.depth,
             osc_shape: synth.shape,
+            pwm_rate: synth.pwm_rate,
             half_gain,
             voice_tap: track.voice_tap,
         }
@@ -260,6 +261,7 @@ pub(super) struct Labels {
     pub(super) filter_source: FilterEnvelopeSource,
     pub(super) filter_depth: u8,
     pub(super) osc_shape: u8,
+    pub(super) pwm_rate: wavegraph_monosynth::PwmRate,
     pub(super) half_gain: bool,
     pub(super) voice_tap: bool,
 }

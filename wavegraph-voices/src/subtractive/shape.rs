@@ -41,6 +41,24 @@ impl Shape {
         warped << 16
     }
 
+    /// Sweep the pulse edge over the width chosen by the shape control.
+    pub(super) fn pulse(self, phase: u32, motion: u16) -> i32 {
+        // The switch starts halfway through the 65536-count cycle.
+        // At maximum motion it reaches split. Interpolate the distance
+        // back to the midpoint with the remaining fraction in Q15.
+        let split = u32::from(self.split);
+        let edge = split + (((32768 - split) * (32768 - u32::from(motion))) >> 15);
+        if phase >> 16 < edge {
+            return 32767;
+        }
+
+        // Balance positive and negative area for this instantaneous width.
+        // The high part contributes 32767 * edge. Spread its opposite
+        // over the remaining counts. Rounding costs less than one Q15
+        // unit, though a moving edge can still shift the sampled mean.
+        -(32767 * edge / (65536 - edge)).cast_signed()
+    }
+
     pub(super) fn sample(self, waveform: Waveform, phase: u32) -> i32 {
         if self.split == Self::NEUTRAL.split {
             return waveform.sample(phase);
@@ -110,6 +128,30 @@ mod tests {
                 // At least one component of the fundamental exceeds 1/16 full scale.
                 assert!(sin.abs().max(cos.abs()) > (1_i64 << 41));
             }
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The sum fits in 32 signed bits."
+    )]
+    fn a_moving_edge_preserves_peak_and_balances_both_pulse_areas() {
+        for (depth, motion, high) in [
+            (0, 32767, 32768),
+            (100, 0, 32768),
+            (100, 16384, 20480),
+            (100, 32767, 8192),
+        ] {
+            let shape = Shape::new(depth);
+            let mut area = 0_i64;
+            for pos in 0..65536 {
+                let y = shape.pulse(pos << 16, motion);
+                assert_eq!(y > 0, pos < high);
+                assert!((-32767..=32767).contains(&y));
+                area += i64::from(y);
+            }
+            assert!(area.abs() < 65536);
         }
     }
 

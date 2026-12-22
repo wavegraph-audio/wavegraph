@@ -1,7 +1,9 @@
 //! Check pitch, waveform levels and note handling at exact frame offsets.
 use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
-use wavegraph_monosynth::{Adsr, FilterEnvelopeSource, Message, Monosynth, Tuning, Waveform};
+use wavegraph_monosynth::{
+    Adsr, FilterEnvelopeSource, Message, Monosynth, PwmRate, Tuning, Waveform,
+};
 
 fn render<const FRAMES: usize>(
     voice: &mut Monosynth<'_>,
@@ -23,6 +25,45 @@ fn at(frame: usize, message: Message) -> Event<Message> {
         frame,
         port: 0,
         message,
+    }
+}
+
+#[test]
+fn pwm_edits_are_frame_exact_and_only_move_the_square() {
+    let tuning = Tuning::new(24_000_000, 544).expect("FM-1 clock");
+    for wave in [
+        Waveform::Square,
+        Waveform::Sawtooth,
+        Waveform::Sine,
+        Waveform::Triangle,
+    ] {
+        let mut live = Monosynth::new(&tuning);
+        let setup = [
+            at(0, Message::Waveform(wave)),
+            at(0, Message::OscillatorShape(100)),
+            at(
+                0,
+                Message::NoteOn {
+                    note: 69,
+                    velocity: 111,
+                },
+            ),
+        ];
+        render::<128>(&mut live, &setup);
+        let mut split = live.clone();
+        let fixed = render::<384>(&mut live.clone(), &[]);
+        let pwm = Message::PwmRate(PwmRate::from_tenths_hz(320));
+        let off = Message::PwmRate(PwmRate::OFF);
+        let actual = render::<384>(&mut live, &[at(17, pwm), at(256, off)]);
+        assert_eq!(actual[..17], fixed[..17]);
+        assert_eq!(actual[17..256] != fixed[17..256], wave == Waveform::Square);
+        assert_eq!(actual[256..], fixed[256..]);
+
+        // The edit on the last boundary of a block must affect exactly
+        // the same sample as the edit inside the longer render.
+        assert_eq!(actual[..17], render::<17>(&mut split, &[at(17, pwm)]));
+        assert_eq!(actual[17..256], render::<239>(&mut split, &[]));
+        assert_eq!(actual[256..], render::<128>(&mut split, &[at(0, off)]));
     }
 }
 

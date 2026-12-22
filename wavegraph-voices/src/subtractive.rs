@@ -1,6 +1,6 @@
 mod shape;
 
-use crate::{Adsr, Tuning, filter::LowPass, render_mono_events, sine_q15};
+use crate::{Adsr, Pwm, PwmRate, Tuning, filter::LowPass, render_mono_events, sine_q15};
 use shape::Shape;
 use wavegraph_core::{Port, Process, ProcessContext, sample::FromSample};
 use wavegraph_envelopes::adsr::{Envelope, Timing};
@@ -58,7 +58,12 @@ pub enum SubtractiveMessage {
     /// Select an oscillator shape while retaining its phase.
     Waveform(Waveform),
     /// Adjust oscillator shape from 0 (the original waveform) to 100 percent.
+    /// For a square this sets the narrowest duty cycle, from 50% to 12.5%.
     OscillatorShape(u8),
+    /// Sweep the square from 50% duty to the shape setting and back.
+    /// [`PwmRate::OFF`] restores the fixed width. Other waveforms ignore
+    /// the sweep but keep its clock running, even through rests.
+    PwmRate(PwmRate),
     /// Set the four-pole low-pass cutoff in Hz. Zero selects 1 Hz.
     /// Values at or above Nyquist open the filter fully.
     CutoffHz(u16),
@@ -91,6 +96,7 @@ pub struct SubtractiveVoice<'a> {
     tuning: &'a Tuning,
     waveform: Waveform,
     shape: Shape,
+    pwm: Pwm,
     filter: LowPass,
     amp: Contour,
     filter_env: Contour,
@@ -131,6 +137,7 @@ impl<'a> SubtractiveVoice<'a> {
             tuning,
             waveform: Waveform::Sine,
             shape: Shape::NEUTRAL,
+            pwm: Pwm::STOPPED,
             filter: LowPass::OPEN,
             amp: Contour::new(tuning.sample_period()),
             filter_env: Contour::new(tuning.sample_period()),
@@ -157,6 +164,10 @@ impl<'a> SubtractiveVoice<'a> {
         match message {
             SubtractiveMessage::Waveform(shape) => self.waveform = shape,
             SubtractiveMessage::OscillatorShape(percent) => self.shape = Shape::new(percent),
+            SubtractiveMessage::PwmRate(rate) => self.pwm.set_rate(
+                f32::from(rate.tenths_hz()) * 0.1,
+                self.tuning.sample_period(),
+            ),
             SubtractiveMessage::CutoffHz(hz) => {
                 self.filter.set_cutoff(hz, self.tuning.sample_period())
             }
@@ -206,11 +217,23 @@ impl<'a> SubtractiveVoice<'a> {
                 .phase
                 .wrapping_add(self.step.wrapping_mul(output.len() as u32));
             self.filter.skip_silent(output.len());
+            self.pwm.advance(output.len());
             return false;
+        }
+
+        // Only a moving pulse needs a clock reading at every sample.
+        // Skip the same time in one step when another waveform is selected.
+        let moving = self.waveform == Waveform::Square && self.pwm.is_moving();
+        if !moving {
+            self.pwm.advance(output.len());
         }
         for sample in output {
             // Preserve the FM-1 demo's Q23 level (about -24 dBFS at full velocity).
-            let oscillator = self.shape.sample(self.waveform, self.phase) << 8;
+            let oscillator = if moving {
+                self.shape.pulse(self.phase, self.pwm.tick())
+            } else {
+                self.shape.sample(self.waveform, self.phase)
+            } << 8;
             let amp = self.amp.envelope.advance(&self.amp.timing);
             // Both contours track the note through live source changes.
             let independent = self.filter_env.envelope.advance(&self.filter_env.timing);
