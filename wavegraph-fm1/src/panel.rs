@@ -1,8 +1,8 @@
 //! Channel selection and page navigation for the FM-1 panel.
 
 use fm1_controls::{Button, Gesture, Leds, TapHold};
-use wavegraph_polysynth::{Chord, VoiceMode};
 use wavegraph_sequencer::track::{InstanceCounter, InstrumentId, TrackId};
+use wavegraph_voices::{Chord, VoiceMode};
 
 use crate::{
     bass::{Control, Knob, PresetSelection, presets::PRESETS},

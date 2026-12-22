@@ -28,8 +28,8 @@ use fm1_rticx::{
 };
 use static_cell::{ConstStaticCell, StaticCell};
 use wavegraph_core::Preset as _;
-use wavegraph_polysynth::VoiceMode;
 use wavegraph_ui::{embedded::rgb565, palette::rack};
+use wavegraph_voices::VoiceMode;
 
 // Format through one capacity-erased writer. Each widget still owns its exact-sized buffer.
 macro_rules! panel_format {

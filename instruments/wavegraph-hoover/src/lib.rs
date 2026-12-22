@@ -11,11 +11,12 @@ use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Event, Port, Process, ProcessContext};
 use wavegraph_envelopes::linear::Timing;
 use wavegraph_fx::{Chorus, ChorusControls};
+use wavegraph_voices::VoiceBank;
 pub use wavegraph_voices::VoiceMode;
-use wavegraph_voices::{Keyboard, VoiceBank};
+use wavegraph_voices::keyboard::{KeyAction, KeyEvent, Keyboard};
 
 /// Number of simultaneous oscillator and envelope pairs.
-pub const POLYPHONY: usize = 4;
+pub use wavegraph_voices::keyboard::POLYPHONY;
 
 /// The sound shared by all four keys, in Alpha Juno panel units.
 ///
@@ -367,41 +368,27 @@ impl<'a> Hoover<'a> {
     pub fn apply(&mut self, message: Message) {
         match message {
             Message::Patch(patch) => self.set_patch(patch),
-            Message::VoiceMode(mode) => {
-                let retune = self.keyboard.mode.is_unison() && mode.is_unison();
-                if self.keyboard.set_mode(mode) {
-                    self.revoice(retune);
-                }
-            }
-            Message::NoteOff(note) | Message::NoteOn { note, velocity: 0 } => {
-                // A polyphonic key owns its release independently. In
-                // the grouped modes only losing the root changes which
-                // pitches the player should hear.
-                let newest = self.keyboard.release(note);
-                if self.keyboard.mode == VoiceMode::Poly {
-                    for v in self.voices.slots_mut() {
-                        if v.note.number == note {
-                            v.env.release(&self.timing);
-                        }
-                    }
-                } else if newest {
-                    self.revoice(false);
-                }
-            }
-            Message::NoteOn { note, velocity } => {
-                let Some((note, step)) = self.keyboard.press_tuned(note, velocity, self.tuning)
-                else {
-                    return;
-                };
+            Message::VoiceMode(mode) => self.apply_key(KeyEvent::Mode(mode)),
+            Message::NoteOff(note) => self.apply_key(KeyEvent::Off(note)),
+            Message::NoteOn { note, velocity } => self.apply_key(KeyEvent::On { note, velocity }),
+        }
+    }
 
-                // Only a valid, tuned key can claim a slot. A new
-                // strike replaces the old voice's complete local state.
-                if self.keyboard.mode == VoiceMode::Poly {
-                    if let Some(voice) = self.voices.assign(note.number, Voice::state) {
-                        *voice = Voice::strike(note, step, &self.timing, self.keyboard.mode);
+    /// Apply a shared keyboard gesture at the current frame.
+    pub fn apply_key(&mut self, event: KeyEvent) {
+        match self.keyboard.apply(event, self.tuning) {
+            KeyAction::Ignore => {}
+            KeyAction::Revoice { retune } => self.revoice(retune),
+            KeyAction::Release(note) => {
+                for voice in self.voices.slots_mut() {
+                    if voice.note.number == note {
+                        voice.env.release(&self.timing);
                     }
-                } else {
-                    self.revoice(false);
+                }
+            }
+            KeyAction::Assign(note, step) => {
+                if let Some(voice) = self.voices.assign(note.number, Voice::state) {
+                    *voice = Voice::strike(note, step, &self.timing, self.keyboard.mode);
                 }
             }
         }

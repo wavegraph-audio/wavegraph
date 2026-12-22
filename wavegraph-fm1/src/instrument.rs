@@ -45,19 +45,15 @@ use wavegraph_hoover::{Hoover, Message as HooverMessage, Patch as HooverPatch};
 use wavegraph_monosynth::{
     FilterEnvelopeSource, Message as MonoMessage, Monosynth, PwmRate, Tuning, Waveform,
 };
-#[cfg(test)]
-use wavegraph_polysynth::Chord;
-use wavegraph_polysynth::VoiceMode;
 use wavegraph_sampler::{PitchedMessage as SampleMessage, PitchedSampler};
 use wavegraph_supersaw::{Message as SawMessage, Parameter as SawParameter, Supersaw};
-use wavegraph_wavetable::{
-    Message as WaveMessage, POLYPHONY, PRESETS as WAVE_PRESETS, Scan, Wavetable,
-};
+#[cfg(test)]
+use wavegraph_voices::Chord;
+use wavegraph_voices::{VoiceMode, keyboard::POLYPHONY};
+use wavegraph_wavetable::{Message as WaveMessage, PRESETS as WAVE_PRESETS, Scan, Wavetable};
 
 type Polysynth<'a> = wavegraph_polysynth::Polysynth<'a, POLYPHONY>;
 
-const _: () = assert!(wavegraph_fm::POLYPHONY == POLYPHONY);
-const _: () = assert!(wavegraph_hoover::POLYPHONY == POLYPHONY);
 const _: () = assert!(wavegraph_sampler::POLYPHONY == POLYPHONY);
 const _: () = assert!(wavegraph_guitar::POLYPHONY == POLYPHONY);
 

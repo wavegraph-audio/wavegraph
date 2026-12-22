@@ -13,7 +13,7 @@ use fm1_graphics::embedded_graphics::{
 };
 use fm1_rticx::bsp::display::{Error, SIZE};
 use heapless::String;
-use wavegraph_polysynth::{Chord, VoiceMode};
+use wavegraph_voices::{Chord, VoiceMode};
 
 // Use the same semitone readout for the sounding shape and the selected
 // memory. The two can differ while browsing or inverting a recalled chord.

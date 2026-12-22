@@ -4,7 +4,7 @@
 
 mod bank;
 mod filter;
-mod keyboard;
+pub mod keyboard;
 mod pwm;
 mod sine;
 mod subtractive;

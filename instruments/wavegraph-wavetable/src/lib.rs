@@ -57,10 +57,11 @@ use scan::{Cursor, Travel};
 use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Port, Process, ProcessContext, midi::Note};
 use wavegraph_envelopes::adsr::{Envelope, Timing};
-use wavegraph_voices::{Keyboard, VoiceBank, VoiceState};
+use wavegraph_voices::keyboard::{KeyAction, KeyEvent, Keyboard};
+use wavegraph_voices::{VoiceBank, VoiceState};
 
 /// Simultaneous voices, each with an independent oscillator and scan clock.
-pub const POLYPHONY: usize = 4;
+pub use wavegraph_voices::keyboard::POLYPHONY;
 
 /// Amplitude contour shared by the WaveEdit programs.
 pub const DEFAULT_ENVELOPE: Adsr = Adsr {
@@ -302,43 +303,33 @@ impl<'a, T: Borrow<Tuning>, W: Copy> Wavetable<'a, T, W> {
                 self.position_timing = timing;
             }
 
-            Message::VoiceMode(mode) => {
-                let retune = self.keyboard.mode.is_unison() && mode.is_unison();
-                if self.keyboard.set_mode(mode) {
-                    self.revoice(retune);
+            Message::VoiceMode(mode) => self.apply_key(KeyEvent::Mode(mode)),
+            Message::NoteOff(note) => self.apply_key(KeyEvent::Off(note)),
+            Message::NoteOn { note, velocity } => self.apply_key(KeyEvent::On { note, velocity }),
+        }
+    }
+
+    /// Apply a shared keyboard gesture at the current frame.
+    pub fn apply_key(&mut self, event: KeyEvent) {
+        match self.keyboard.apply(event, self.tuning.borrow()) {
+            KeyAction::Ignore => {}
+            KeyAction::Revoice { retune } => self.revoice(retune),
+            KeyAction::Release(note) => {
+                for voice in self.voices.slots_mut() {
+                    if voice.note == note {
+                        voice.release(&self.timing, &self.position_timing);
+                    }
                 }
             }
-            Message::NoteOff(note) | Message::NoteOn { note, velocity: 0 } => {
-                let newest = self.keyboard.release(note);
-                if self.keyboard.mode == VoiceMode::Poly {
-                    for voice in self.voices.slots_mut() {
-                        if voice.note == note {
-                            voice.release(&self.timing, &self.position_timing);
-                        }
-                    }
-                } else if newest {
-                    self.revoice(false);
-                }
-            }
-            Message::NoteOn { note, velocity } => {
-                let Some((note, step)) =
-                    self.keyboard
-                        .press_tuned(note, velocity, self.tuning.borrow())
-                else {
-                    return;
-                };
-                if self.keyboard.mode == VoiceMode::Poly {
-                    if let Some(voice) = self.voices.assign(note.number, Voice::state) {
-                        voice.strike(
-                            note,
-                            step,
-                            self.bank,
-                            &self.timing,
-                            (self.scan.mode == Mode::Envelope).then_some(&self.position_timing),
-                        );
-                    }
-                } else {
-                    self.revoice(false);
+            KeyAction::Assign(note, step) => {
+                if let Some(voice) = self.voices.assign(note.number, Voice::state) {
+                    voice.strike(
+                        note,
+                        step,
+                        self.bank,
+                        &self.timing,
+                        (self.scan.mode == Mode::Envelope).then_some(&self.position_timing),
+                    );
                 }
             }
         }

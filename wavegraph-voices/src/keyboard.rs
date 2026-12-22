@@ -1,4 +1,9 @@
 //! Held-key priority and voicing for four-voice instruments.
+//!
+//! Feed a [`KeyEvent`] to [`Keyboard::apply`] just before its audio frame.
+//! Apply the resulting [`KeyAction`] before reading the next event, even if
+//! it has the same timestamp. Each instrument owns its voice allocation,
+//! envelope state, and pitch updates.
 
 use wavegraph_core::{Tuning, midi::Note};
 
@@ -39,20 +44,104 @@ impl VoiceMode {
     }
 }
 
+/// Number of held keys and sounding slots on a [`Keyboard`].
+pub const POLYPHONY: usize = 4;
+
+/// A performance gesture shared by the four-voice instruments.
+/// Apply each gesture at its event frame, in sender order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyEvent {
+    /// Strike a key. Velocity zero has the same effect as [`Self::Off`].
+    On {
+        /// MIDI key number.
+        note: u8,
+        /// Strike velocity, clamped to seven bits.
+        velocity: u8,
+    },
+    /// Release a MIDI note number.
+    Off(u8),
+    /// Change how the held keys share the voices.
+    Mode(VoiceMode),
+}
+
+/// Work for an instrument after [`Keyboard::apply`] updates key priority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[must_use]
+pub enum KeyAction {
+    /// Leave the sounding voices alone.
+    Ignore,
+    /// Choose a polyphonic slot and start this note. The step is measured
+    /// in units of `2^-32` turns per output frame.
+    Assign(Note, u32),
+    /// Release any polyphonic voices still playing this MIDI key.
+    Release(u8),
+    /// Resolve all slots with [`Keyboard::tuned_voice`]. Release empty
+    /// slots. A spread edit preserves the attack of a still-gated voice,
+    /// but a slot returning below Nyquist needs a new strike.
+    Revoice {
+        /// Retune gated voices in place instead of restarting them.
+        retune: bool,
+    },
+}
+
 /// Four most recently held roots, in priority order, with their strike velocities.
 #[derive(Clone, Copy, Debug)]
 pub struct Keyboard {
     /// Current voice allocation mode.
     pub mode: VoiceMode,
-    held: [Option<Note>; 4],
+    held: [Option<Note>; POLYPHONY],
 }
 
 impl Keyboard {
     /// Silent polyphonic keyboard.
     pub const EMPTY: Self = Self {
         mode: VoiceMode::Poly,
-        held: [None; 4],
+        held: [None; POLYPHONY],
     };
+
+    /// Decide which voices must change before rendering the next sample.
+    ///
+    /// The keyboard tracks held keys independently of voice stealing and
+    /// release tails. Each instrument chooses a physical slot and knows how
+    /// to retune its oscillators without disturbing a running envelope.
+    pub fn apply(&mut self, event: KeyEvent, tuning: &Tuning) -> KeyAction {
+        match event {
+            KeyEvent::Mode(mode) => {
+                // Only moving within unison leaves the same key on every
+                // oscillator. A new chord or a return to Poly can change
+                // both the pitch and the owner of each slot.
+                let retune = self.mode.is_unison() && mode.is_unison();
+                if self.set_mode(mode) {
+                    KeyAction::Revoice { retune }
+                } else {
+                    KeyAction::Ignore
+                }
+            }
+            KeyEvent::Off(note) | KeyEvent::On { note, velocity: 0 } => {
+                // Poly can have a matching tail even after a key leaves
+                // the priority list. In a stack only the newest key sounds.
+                let newest = self.release(note);
+                if self.mode == VoiceMode::Poly {
+                    KeyAction::Release(note)
+                } else if newest {
+                    KeyAction::Revoice { retune: false }
+                } else {
+                    KeyAction::Ignore
+                }
+            }
+            KeyEvent::On { note, velocity } => {
+                // An unplayable key must never displace the current root.
+                let Some((note, step)) = self.press_tuned(note, velocity, tuning) else {
+                    return KeyAction::Ignore;
+                };
+                if self.mode == VoiceMode::Poly {
+                    KeyAction::Assign(note, step)
+                } else {
+                    KeyAction::Revoice { retune: false }
+                }
+            }
+        }
+    }
 
     /// Select a voice mode. Returns true if the instrument needs to revoice.
     pub fn set_mode(&mut self, mode: VoiceMode) -> bool {
@@ -86,7 +175,7 @@ impl Keyboard {
             .held
             .iter()
             .position(|n| n.is_some_and(|n| n.number == note.number))
-            .unwrap_or(3);
+            .unwrap_or(POLYPHONY - 1);
         self.held[..=index].rotate_right(1);
         self.held[0] = Some(note);
     }
@@ -102,7 +191,7 @@ impl Keyboard {
             return false;
         };
         self.held[index..].rotate_left(1);
-        self.held[3] = None;
+        self.held[POLYPHONY - 1] = None;
         index == 0
     }
 
@@ -117,7 +206,7 @@ impl Keyboard {
         let root = self.held[0]?;
         match self.mode {
             VoiceMode::Poly => self.held.get(slot).copied().flatten(),
-            VoiceMode::Unison | VoiceMode::Spread(_) => (slot < 4).then_some(root),
+            VoiceMode::Unison | VoiceMode::Spread(_) => (slot < POLYPHONY).then_some(root),
             VoiceMode::Chord(chord) => {
                 // Drop just the out-of-range voice. Clamping would double
                 // notes at the ends of the MIDI keyboard.
@@ -172,7 +261,63 @@ impl Keyboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chord, Keyboard, Note, Tuning, VoiceMode};
+    use super::{Chord, KeyAction, KeyEvent, Keyboard, Note, Tuning, VoiceMode};
+
+    #[test]
+    fn only_the_sounding_root_rebuilds_a_stack_on_release() {
+        use KeyAction::{Assign, Ignore, Release, Revoice};
+        use KeyEvent::{Mode, Off, On};
+
+        let tuning = Tuning::new(8_000, 1).expect("valid clock");
+        let mut keys = Keyboard::EMPTY;
+        let quiet = Note {
+            number: 48,
+            velocity: 31,
+        };
+        let low = On {
+            note: 48,
+            velocity: 31,
+        };
+        let high = On {
+            note: 67,
+            velocity: 109,
+        };
+        let restart = Revoice { retune: false };
+
+        // Each row follows the last, including controls at the same frame.
+        for (event, expected) in [
+            (low, Assign(quiet, tuning.phase_step(48))),
+            (Mode(VoiceMode::Chord(Chord::MAJOR)), restart),
+            (high, restart),
+            (Off(48), Ignore),
+            (low, restart),
+            (high, restart),
+            (Mode(VoiceMode::Unison), restart),
+            (Mode(VoiceMode::Spread(12)), Revoice { retune: true }),
+            (Mode(VoiceMode::Spread(12)), Ignore),
+            (
+                On {
+                    note: 127,
+                    velocity: 100,
+                },
+                Ignore,
+            ),
+            (
+                On {
+                    note: 67,
+                    velocity: 0,
+                },
+                restart,
+            ),
+        ] {
+            assert_eq!(keys.apply(event, &tuning), expected, "{event:?}");
+        }
+        assert_eq!(keys.voice(0), Some(quiet));
+        assert_eq!(keys.apply(Off(67), &tuning), Ignore);
+        assert_eq!(keys.apply(Mode(VoiceMode::Poly), &tuning), restart);
+        assert_eq!(keys.apply(Off(48), &tuning), Release(48));
+        assert_eq!(keys.voice(0), None);
+    }
 
     #[test]
     fn ignored_strikes_preserve_priority_and_repeated_modes_do_not_retrigger() {
