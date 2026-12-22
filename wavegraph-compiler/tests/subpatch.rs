@@ -1,12 +1,62 @@
 //! The same scoped ports lower to signal buses or to static MIDI dispatch.
 
-use wavegraph_compiler::{NodeSpec, compile, compile_note_patch};
+use wavegraph_compiler::{NodeSpec, compile, compile_note_patch, compile_source};
 
 fn catalog(kind: &str) -> Option<NodeSpec> {
     (kind == "osc").then_some(NodeSpec {
         inputs: &[],
         outputs: &["audio.left"],
     })
+}
+
+#[test]
+fn a_source_exposes_buses_without_a_stereo_wrapper() {
+    let source = "
+        patch Lead
+            gain trim osc.audio.left 64
+            node osc osc
+            outlet out trim.out
+            outlet dry osc.audio.left
+            outlet key osc.audio.left
+        end
+        patch Layer
+            node lead Lead
+            outlet key lead.key
+            outlet out lead.out
+        end";
+    let lead = compile_source(source, "Lead", catalog).expect("standalone lead");
+    assert_eq!(
+        lead.outputs,
+        [("out".into(), 1), ("dry".into(), 0), ("key".into(), 0)]
+    );
+    let layer = compile_source(source, "Layer", catalog).expect("nested lead");
+    assert_eq!(layer.outputs, [("key".into(), 0), ("out".into(), 1)]);
+    assert_eq!(layer.bytecode, lead.bytecode);
+
+    let rack = compile(
+        &format!("{source}\nnode lead Lead\noutput left lead.out\noutput right lead.key"),
+        catalog,
+    )
+    .expect("same source in a stereo rack");
+    assert_eq!(lead.bytecode, rack.bytecode);
+    assert_eq!(rack.outputs, [1, 0]);
+}
+
+#[test]
+fn sources_require_named_signal_outlets_and_no_external_inputs() {
+    for (source, line, message) in [
+        ("patch Other\nend", 2, "unknown source"),
+        ("patch A\nend", 2, "requires a signal outlet"),
+        ("patch A\ninlet signal\nend", 2, "inlet"),
+        ("patch A\noutlet x a.out keys=42\nend", 2, "MIDI"),
+        ("patch A\noutput left a.out\nend", 2, "physical"),
+        ("patch A\nnode v osc\noutlet x v.missing\nend", 3, "outlet"),
+        ("patch A\ngain a a.out 1\noutlet out a.out\nend", 2, "cycle"),
+    ] {
+        let error = compile_source(source, "A", catalog).expect_err("invalid source");
+        assert_eq!(error.line, line, "{error}");
+        assert!(error.message.contains(message), "{error}");
+    }
 }
 
 #[test]

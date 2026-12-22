@@ -101,13 +101,14 @@ pub(super) struct Graph<'a> {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Domain {
+pub(super) enum Domain<'a> {
     Signal,
+    Source(&'a str),
     Notes,
 }
 
 impl<'a> Graph<'a> {
-    pub fn expand(source: &'a str, domain: Domain) -> Result<Self, CompileError> {
+    pub fn expand(source: &'a str, domain: Domain<'_>) -> Result<Self, CompileError> {
         let mut root = Vec::new();
         let mut definitions = Definitions::new();
         let mut current = None;
@@ -149,7 +150,15 @@ impl<'a> Graph<'a> {
             last_line,
             ..Self::default()
         };
-        graph.instantiate(&root, &definitions, domain)?;
+        // A source instrument exports named signals directly. Start at its
+        // definition, without inventing a stereo parent or copying its buses.
+        let body = match domain {
+            Domain::Source(name) => definitions.get(name).ok_or_else(|| {
+                CompileError::new(last_line, format!("unknown source patch '{name}'"))
+            })?,
+            _ => &root,
+        };
+        graph.instantiate(body, &definitions, domain)?;
         let mut wires = Vec::new();
         for wire in core::mem::take(&mut graph.wires) {
             if let Some((_, internal)) = graph.inputs.get(&wire.to) {
@@ -187,7 +196,7 @@ impl<'a> Graph<'a> {
         &mut self,
         lines: &[Line<'a>],
         definitions: &Definitions<'a>,
-        domain: Domain,
+        domain: Domain<'_>,
     ) -> Result<(), CompileError> {
         let mut stack = alloc::vec![Instance::new("", String::new(), lines)];
         let mut active = BTreeSet::new();
@@ -271,7 +280,7 @@ impl<'a> Graph<'a> {
                 }),
                 Statement::Inlet(name) => {
                     if scope.is_empty() {
-                        if domain == Domain::Signal {
+                        if domain != Domain::Notes {
                             return Err(CompileError::new(
                                 line,
                                 "a signal inlet needs an enclosing patch instance",
@@ -296,7 +305,7 @@ impl<'a> Graph<'a> {
                             format!("duplicate outlet '{name}'"),
                         ));
                     }
-                    if keys.is_some() && domain == Domain::Signal {
+                    if keys.is_some() && domain != Domain::Notes {
                         return Err(CompileError::new(
                             line,
                             "a key filter requires a MIDI note stream",

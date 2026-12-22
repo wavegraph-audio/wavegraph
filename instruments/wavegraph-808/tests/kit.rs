@@ -1,5 +1,8 @@
 //! Dry outlets, independently patchable voices and sample-timed kit behavior.
 
+#[path = "../patch.rs"]
+mod patch;
+
 use wavegraph_808::{
     BassDrum, Controls, Cowbell as CowbellVoice, HandClap, HiHat, Message, Metal, SnareDrum, Tr808,
     Voice, Voice::*,
@@ -114,33 +117,42 @@ fn midi_retriggers_chords_and_mix_taps_survive_block_boundaries() {
     assert_eq!(Message::note_on(51, 127), None);
 }
 
+const SOURCE: &str = include_str!("../tr808.wg");
+
 #[test]
 fn a_patch_of_standalone_children_matches_the_kit_stems() {
-    let mut kick = BassDrum::new(RATE.0, RATE.1).expect("clock");
-    let mut snare = SnareDrum::new(RATE.0, RATE.1).expect("clock");
-    let mut metal = Metal::new(RATE.0, RATE.1)
-        .expect("clock")
-        .with_cowbell_outlet();
-    let mut closed = HiHat::closed(RATE.0, RATE.1).expect("clock");
-    let mut open = HiHat::open(RATE.0, RATE.1).expect("clock");
-    let mut clap = HandClap::new(RATE.0, RATE.1).expect("clock");
-    let mut cowbell = CowbellVoice::new(RATE.0, RATE.1).expect("clock");
-    let mut nodes: [&mut dyn Process<u8, I24>; 7] = [
-        &mut kick,
-        &mut snare,
-        &mut metal,
-        &mut closed,
-        &mut open,
-        &mut clap,
-        &mut cowbell,
-    ];
-    // Both hats take bus 2. The cowbell takes the oscillator pair on bus 3.
-    let program = Program::<7>::decode(&[
-        1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 2, 0, 2, 1, 3, 1, 1, 2, 1, 4, 1, 1, 2, 1, 5, 0, 1, 1, 6, 1,
-        1, 3,
-    ])
-    .expect("six voices and one source");
-    let mut patch = program.bind(&mut nodes).expect("patchable voice ports");
+    // Execute the unmodified WGL bytecode through Process, independently
+    // of the generated direct calls used in both of the kit's renderers.
+    let graph = patch::compile(SOURCE).expect("808 signal patch");
+    let program = Program::<7>::decode(&graph.bytecode).expect("seven native calls");
+    let mut children: Vec<Box<dyn Process<u8, I24>>> = graph
+        .nodes
+        .iter()
+        .map(|node| -> Box<dyn Process<u8, I24>> {
+            let (n, d) = RATE;
+            match node.kind.as_str() {
+                "BassDrum" => Box::new(BassDrum::new(n, d).expect("clock")),
+                "SnareDrum" => Box::new(SnareDrum::new(n, d).expect("clock")),
+                "HandClap" => Box::new(HandClap::new(n, d).expect("clock")),
+                "Metal" => Box::new(Metal::new(n, d).expect("clock").with_cowbell_outlet()),
+                "ClosedHat" => Box::new(HiHat::closed(n, d).expect("clock")),
+                "OpenHat" => Box::new(HiHat::open(n, d).expect("clock")),
+                "Cowbell" => Box::new(CowbellVoice::new(n, d).expect("clock")),
+                _ => unreachable!("808 catalog"),
+            }
+        })
+        .collect();
+    let mut nodes: Vec<_> = children.iter_mut().map(Box::as_mut).collect();
+    let mut patch = program.bind_nodes(&mut nodes).expect("voice ports");
+    let stems = Voice::ALL.map(|voice| {
+        let name = format!("{voice:?}");
+        let (_, bus) = graph
+            .outputs
+            .iter()
+            .find(|(out, _)| *out == name)
+            .expect("stem");
+        usize::from(*bus)
+    });
     let mut kits = [kit(); 6];
     for block in 0..4 {
         let hits: &[Event<u8>] = if block == 2 {
@@ -148,20 +160,16 @@ fn a_patch_of_standalone_children_matches_the_kit_stems() {
         } else {
             &[]
         };
+        let messages: Vec<_> = graph
+            .nodes
+            .iter()
+            .map(|node| if node.kind == "Metal" { &[][..] } else { hits })
+            .collect();
         let mut buses = [[I24::default(); 128]; 8];
         patch
-            .render(
-                &mut Software,
-                &mut buses,
-                &[hits, hits, &[], hits, hits, hits, hits],
-                |_, e| Err(e),
-            )
+            .render(&mut Software, &mut buses, &messages, |_, e| Err(e))
             .expect("render");
-        for ((voice, kit), bus) in Voice::ALL
-            .into_iter()
-            .zip(&mut kits)
-            .zip([0, 1, 4, 5, 6, 7])
-        {
+        for ((voice, kit), bus) in Voice::ALL.into_iter().zip(&mut kits).zip(stems) {
             let strikes: Vec<_> = hits
                 .iter()
                 .map(|h| event(h.frame, Message::Strike(voice, h.message)))
@@ -174,6 +182,28 @@ fn a_patch_of_standalone_children_matches_the_kit_stems() {
             assert_eq!(outputs[0], outputs[voice.outlet()]);
         }
     }
+}
+
+#[test]
+fn signal_cables_determine_the_specialized_taps() {
+    let bind = |source: &str| patch::bind(&patch::compile(source).expect("valid signal graph"));
+    let original = bind(SOURCE).expect("factory wiring");
+    let rewired = SOURCE.replace("bank.hats open.in", "bank.pair open.in");
+    let variant = bind(&rewired).expect("open hat listening to the pair");
+    assert_eq!(
+        variant,
+        original.replace("HiHat(true) <- hats", "HiHat(true) <- pair")
+    );
+    assert_ne!(original, variant);
+
+    // This is valid as a general signal graph, but the fixed kit cannot
+    // use a PCM drum output as the free-running bank.
+    let invalid = SOURCE.replace("bank.hats open.in", "closed.out open.in");
+    assert!(
+        bind(&invalid)
+            .expect_err("wrong source")
+            .contains("Metal outlet")
+    );
 }
 
 #[test]

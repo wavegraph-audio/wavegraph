@@ -1,4 +1,36 @@
-# MIDI note routing for WaveGraph's six-voice TR-808 kit.
+# The metal bank runs once per frame. Both hats hear all six square waves.
+# The bell taps two of those same oscillators at the same phase.
+patch MetalSection
+    node bank Metal
+    node closed ClosedHat
+    node open OpenHat
+    node bell Cowbell
+
+    connect bank.hats closed.in
+    connect bank.hats open.in
+    connect bank.pair bell.in
+
+    outlet closed closed.out
+    outlet open   open.out
+    outlet bell   bell.out
+end
+
+# Each named stem receives the strikes from its namesake below. The kit
+# sums the six dry outputs in wide precision and clips the result just once.
+patch Tr808
+    node kick BassDrum
+    node snare SnareDrum
+    node metal MetalSection
+    node clap HandClap
+
+    outlet Kick      kick.out
+    outlet Snare     snare.out
+    outlet ClosedHat metal.closed
+    outlet OpenHat   metal.open
+    outlet Clap      clap.out
+    outlet Cowbell   metal.bell
+end
+
 # The rack selects the channel. Each outlet sends a Note On, with its
 # original velocity, to the named voice. The first key is also the one
 # the sequencer transmits for that voice. The kit handles hi-hat choking.

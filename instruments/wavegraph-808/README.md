@@ -30,9 +30,39 @@ percussion module][percussion] derives the resonator and filter equations.
 
 The [playable Rust example][docs] renders the mix and an isolated kick for a
 sidechain. The [kit wiring][kit] covers graph clocks, frame-stamped strikes,
-accent, dry stems, and standalone voices. The [note patch][wiring] defines
-the incoming MIDI keys and the keys the sequencer transmits. To explore
-the docs locally, run `cargo doc -p wavegraph-808 --all-features --open`.
+accent, dry stems, and standalone voices. To explore the docs locally, run
+`cargo doc -p wavegraph-808 --all-features --open`.
+
+## Rewire the 808
+
+Open [tr808.wg][wiring]. Start with MIDI key 46 at the bottom. The note
+patch sends its velocity to `OpenHat`. The `Tr808` patch exports the same
+voice's dry audio as `OpenHat` on outlet 4. Follow `metal.open` into
+`MetalSection` to see what excites that drum.
+
+```text
+connect bank.hats closed.in
+connect bank.hats open.in
+connect bank.pair bell.in
+```
+
+Both hats hear the sum of six free-running square waves. The cowbell
+hears two of them. To give the open hat the bell's more pitched sound,
+change the second cable to `connect bank.pair open.in` and rebuild.
+The closed hat still hears all six oscillators. All three voices still
+share one clock and one set of oscillator phases.
+
+Each drum and the metal bank can run independently as a Rust `Process`.
+The [build script][build] compiles the same WGL into direct calls for
+the kit. The [wiring test][test] runs the bytecode with seven independent
+processes and compares the dry samples against those calls.
+
+The Rust kit handles the common accent, simultaneous hat strikes, and
+the output circuit. It sums all six PCM16 stems in a 32-bit accumulator
+before clipping once. The FM-1 renders independent drums in spans of
+up to 32 frames and shares the metal taps within each frame. The dry
+kick goes to the sidechain before clipping. A cable needs no extra
+block of audio or runtime patch interpreter.
 
 ## License
 
@@ -50,6 +80,8 @@ intentionally submit for inclusion in this work (as defined in the Apache-2.0
 license) under both licenses above, without additional terms or conditions.
 
 [wiring]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-808/tr808.wg
+[build]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-808/patch.rs
+[test]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-808/tests/kit.rs
 [service]: https://notebook.zoeblade.com/Downloads/Documentation/Roland/TR-808_service_notes.pdf#page=7
 [audio]: https://raw.githubusercontent.com/wavegraph-audio/wavegraph/main/instruments/wavegraph-808/media/kick-retriggers.flac
 [kick]: https://docs.rs/wavegraph-808/latest/wavegraph_808/struct.BassDrum.html#why-the-second-kick-can-get-softer

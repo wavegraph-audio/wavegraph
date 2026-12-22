@@ -29,20 +29,8 @@ pub(super) fn unit(value: u8) -> f32 {
     f32::from(value.min(127)) * (1.0 / 127.0)
 }
 
-impl super::Tr808 {
-    pub(super) fn set_amplitude(&mut self, voice: super::Voice, amplitude: f32) {
-        use super::Voice;
-        let level = match voice {
-            Voice::Kick => &mut self.kick.level,
-            Voice::Snare => &mut self.snare.level,
-            Voice::ClosedHat => &mut self.closed.level,
-            Voice::OpenHat => &mut self.open.level,
-            Voice::Clap => &mut self.clap.level,
-            Voice::Cowbell => &mut self.cowbell.level,
-        };
-        *level = amplitude;
-    }
-}
+mod wiring;
+pub(super) use wiring::Voices;
 
 /// A pulse-excited bass drum whose tail can carry into the next strike.
 ///
