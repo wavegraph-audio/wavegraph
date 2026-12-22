@@ -1,5 +1,36 @@
-# MIDI note routing for WaveGraph's six-voice TR-909 kit.
-#
+# Each player owns a cursor. The clip names select recordings supplied by
+# the host, so this wiring works with PCM, resampled, and packed cymbals.
+patch Cymbals
+    node closed OneShot clip=closed_hat
+    node open   OneShot clip=open_hat
+    node ride   OneShot clip=ride
+
+    outlet closed closed.out
+    outlet open   open.out
+    outlet ride   ride.out
+end
+
+# Six dry stems share their names with the MIDI destinations below. Tap
+# one before its fader for the rack's parallel return. The sidechain still
+# hears the clean kick. The rack sums in wide precision and clips once.
+patch Tr909
+    node kick    BassDrum
+    node snare   SnareDrum
+    node clap    HandClap
+    node cymbals Cymbals
+    node drive   Drive
+
+    connect kick.out drive.in
+
+    outlet Kick      kick.out
+    outlet Snare     snare.out
+    outlet Clap      clap.out
+    outlet ClosedHat cymbals.closed
+    outlet OpenHat   cymbals.open
+    outlet Ride      cymbals.ride
+    outlet Parallel  drive.out
+end
+
 # The parent rack selects the MIDI channel. This patch routes Note On
 # messages by note number. At build time, each named outlet is bound to
 # the drum voice it triggers. The Hats subpatch separates open and closed
@@ -9,8 +40,6 @@
 # its default transmit note. For example, keys=36,35 lets either note
 # play the kick and tells the sequencer to send 36 for a kick strike.
 
-# One-shot trigger cables. The first key on each outlet is also its transmit key.
-# Both hat players belong to the same choke group in the kit.
 patch Hats
     inlet notes
     outlet closed notes.out keys=42,44

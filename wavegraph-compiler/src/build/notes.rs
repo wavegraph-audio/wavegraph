@@ -1,8 +1,8 @@
-//! Derive static MIDI dispatch for a kit from its WGL note outlets.
+//! Bind a kit's MIDI destinations and signal outputs from one WGL file.
 
 use super::{at_path, read_source, write_output};
-use crate::{NoteOutlet, compile_note_patch};
-use alloc::{format, vec::Vec};
+use crate::{CompileError, CompiledSource, NoteOutlet, compile_note_patch};
+use alloc::{format, string::String, vec::Vec};
 use std::{
     io::{self, Write},
     path::Path,
@@ -31,6 +31,30 @@ pub fn note_bindings(patch: impl AsRef<Path>) -> io::Result<()> {
     let source = read_source(path)?;
     let bindings = voice_wiring(&source).map_err(|e| at_path(path, e))?;
     write_output(Path::new("midi.rs"), &bindings)
+}
+
+/// Generate MIDI and signal bindings from the same instrument file.
+///
+/// The top-level note patch produces `midi.rs` as in [`note_bindings`].
+/// Use [`crate::compile_source`] in `compile` to select a named signal patch
+/// and supply its native catalog. The instrument's `bind` function specializes
+/// that schedule into Rust code for `signals.rs`. Both files land in `OUT_DIR`.
+///
+/// # Errors
+/// Returns an error if either patch fails to compile, the instrument rejects
+/// the signal schedule, or reading the source or writing a binding fails.
+pub fn instrument_bindings(
+    patch: impl AsRef<Path>,
+    compile: impl FnOnce(&str) -> Result<CompiledSource, CompileError>,
+    bind: impl FnOnce(&CompiledSource) -> Result<String, String>,
+) -> io::Result<()> {
+    let path = patch.as_ref();
+    let source = read_source(path)?;
+    let midi = voice_wiring(&source).map_err(|e| at_path(path, e))?;
+    let graph = compile(&source).map_err(|e| at_path(path, io::Error::other(e)))?;
+    let signals = bind(&graph).map_err(|e| at_path(path, io::Error::other(e)))?;
+    write_output(Path::new("midi.rs"), &midi)?;
+    write_output(Path::new("signals.rs"), signals.as_bytes())
 }
 
 fn voice_wiring(source: &str) -> io::Result<Vec<u8>> {
