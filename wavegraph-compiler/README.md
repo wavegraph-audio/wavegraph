@@ -200,6 +200,27 @@ assert_eq!(patch.outputs, [0, 1]);
 # Ok::<(), wavegraph_compiler::CompileError>(())
 ```
 
+## Future work
+
+- **Verified compilation.** Have the Rust compiler emit a certificate mapping
+  WGL nodes and cables to bytecode instructions and signal buses. A small,
+  independent checker could validate each translation against the source
+  patch. Keep the compiler in Rust and use Lean to prove that every
+  translation the checker accepts preserves the patch's behavior.
+- **Formal verification of schedules.** Prove that every compiled signal
+  program reads only buses produced earlier in the same block, stays within
+  its object and bus limits, and calls each native instance exactly once
+  per block.
+- **Nominal types.** Distinguish `Hz`, `Seconds`, `Decibels`, and `MidiNote` at
+  compile time. Require an explicit conversion from a MIDI note to a filter
+  cutoff in hertz. Erase the types after checking so the audio thread uses
+  the underlying numbers at no extra cost.
+- **Explicit execution budgets.** Let hosts supply per-object cost estimates
+  for a given target and block size. The compiler could flag patches that
+  exceed the FM-1's budget for rendering 128 frames. A deadline guarantee
+  would require reliable worst-case bounds, especially for voices whose
+  cost depends on which notes are ringing.
+
 ## License
 
 The Rust code is licensed under either of
