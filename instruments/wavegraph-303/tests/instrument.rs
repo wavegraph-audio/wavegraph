@@ -23,6 +23,76 @@ fn note(note: u8, accent: bool, slide: bool) -> Message {
 }
 
 #[test]
+#[cfg(feature = "catalog")]
+fn catalog_accents_and_both_slide_sources_match_native_notes() {
+    use wavegraph_303::{INSTRUMENT, tb03::SLIDE_CC};
+    use wavegraph_core::midi::{MidiMessage::*, Note};
+    use wavegraph_instrument::Message::{Midi, Reset, Slide};
+
+    let mut catalog = INSTRUMENT.instantiate(48_000, &[]).expect("303");
+    let mut native = Tb303::new(48_000.0)
+        .with_compact_ladder()
+        .with_output_gain(0.125)
+        .with_idle_suspension();
+
+    let key = |number, velocity| Note { number, velocity };
+    let slide = |v| Midi(Control(SLIDE_CC, v));
+    let event = |frame, message| Event {
+        frame,
+        port: 0,
+        message,
+    };
+    let inputs = [
+        event(0, Midi(On(key(36, 99)))),
+        event(128, Midi(On(key(43, 100)))),
+        // Only this note sees CC102 high. Releasing its predecessor
+        // at the same frame must leave the new gate open.
+        event(257, slide(64)),
+        event(257, Midi(On(key(48, 99)))),
+        event(257, Midi(Off(43))),
+        event(257, slide(63)),
+        event(384, Midi(On(key(41, 99)))),
+        event(512, Slide(key(36, 100))),
+        // Two ordinary notes after reset expose a stale slide latch.
+        event(640, slide(127)),
+        event(640, Reset),
+        event(640, Midi(On(key(38, 99)))),
+        event(768, Midi(On(key(45, 100)))),
+        event(896, Midi(Off(45))),
+    ];
+    let notes = [
+        at(0, note(36, false, false)),
+        at(128, note(43, true, false)),
+        at(257, note(48, false, true)),
+        at(384, note(41, false, false)),
+        at(512, note(36, true, true)),
+        at(640, Message::Reset),
+        at(640, note(38, false, false)),
+        at(768, note(45, true, false)),
+        at(896, Message::NoteOff(45)),
+    ];
+
+    let mut actual = [I24::SILENCE; 1024];
+    let mut expected = actual;
+    catalog.process(&mut ProcessContext {
+        frames: actual.len(),
+        inputs: &[],
+        outputs: &mut [&mut actual],
+        events: &inputs,
+        emit: &mut Err,
+    });
+    native.process(&mut ProcessContext {
+        frames: expected.len(),
+        inputs: &[],
+        outputs: &mut [&mut expected],
+        events: &notes,
+        emit: &mut Err,
+    });
+    assert!(actual.iter().any(|&s| s != I24::SILENCE));
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn oscillator_wraps_are_relative_to_the_block_across_timed_events() {
     // A4 advances by exactly 1/64 turn per sample at this rate.
     let mut bass = Tb303::new(28_160.0).with_idle_suspension();

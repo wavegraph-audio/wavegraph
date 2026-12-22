@@ -13,6 +13,8 @@
 //! positive and negative pulses. The 808 snare shapes this into the sound of
 //! the wires. Its clap uses a [`BandPass`] to pick out a band of that noise,
 //! then opens and closes an envelope several times on a single strike.
+//! [`ClapBursts`] times those openings. Each kit sets its own spacing and
+//! uses [`Clock::decay`] to set how quickly the sound fades between them.
 //!
 //! [kit]: https://docs.rs/wavegraph-808/latest/wavegraph_808/
 //! [kick]: https://docs.rs/wavegraph-909/latest/wavegraph_909/struct.BassDrum.html
@@ -20,6 +22,9 @@
 
 use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Port, Process, ProcessContext};
+
+mod timing;
+pub use timing::{ClapBursts, Clock};
 
 /// Two-pole state-variable band-pass for coloring a percussion source.
 ///

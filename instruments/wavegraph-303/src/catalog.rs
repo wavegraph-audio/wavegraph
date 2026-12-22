@@ -131,17 +131,16 @@ impl Bass {
                 self.slide = false;
                 Some(Message::Reset)
             }
-            Input::Midi(On(note)) | Input::Slide(note) => Some(Message::NoteOn {
-                note: note.number,
-                accent: note.velocity >= 100,
-                slide: self.slide || matches!(input, Input::Slide(_)),
-            }),
+            Input::Midi(On(note)) | Input::Slide(note) => Some(Message::note_on(
+                note,
+                self.slide || matches!(input, Input::Slide(_)),
+            )),
             Input::Midi(Off(note)) => Some(Message::NoteOff(note)),
             Input::Midi(C(120 | 123, _)) => {
                 self.slide = false;
                 Some(Message::Reset)
             }
-            Input::Midi(C(102, v)) => {
+            Input::Midi(C(crate::tb03::SLIDE_CC, v)) => {
                 self.slide = v >= 64;
                 None
             }

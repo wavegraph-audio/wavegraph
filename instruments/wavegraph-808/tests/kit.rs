@@ -34,6 +34,20 @@ fn render<const N: usize>(kit: &mut Tr808, events: &[Event<Message>]) -> [[i16; 
 }
 
 #[test]
+fn kit_and_standalone_voices_keep_the_same_clock_limits() {
+    for (num, den, valid) in [
+        (1, 0, false),
+        (999, 1, false),
+        (1000, 1, true),
+        (768_000, 2, true),
+        (384_001, 1, false),
+    ] {
+        assert_eq!(Tr808::new(num, den).is_some(), valid);
+        assert_eq!(HandClap::new(num, den).is_some(), valid);
+    }
+}
+
+#[test]
 fn midi_wiring_round_trips_and_matches_direct_strikes() {
     let routes = [
         (36, Kick),

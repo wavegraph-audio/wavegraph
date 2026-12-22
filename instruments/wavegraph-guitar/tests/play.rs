@@ -280,6 +280,37 @@ fn render_events(
 }
 
 #[test]
+fn slide_at_a_block_boundary_keeps_the_pick_until_the_destination_releases() {
+    let play = |block, off| {
+        render_events(
+            Guitar::new(48_000).expect("rate"),
+            block,
+            &[
+                (0, on(69)),
+                (127, Message::PitchBend(-4096)),
+                (
+                    128,
+                    Message::Slide {
+                        note: 74,
+                        velocity: 1,
+                    },
+                ),
+                (128, Message::NoteOff(off)),
+                (257, Message::PitchBend(0)),
+                (512, Message::NoteOff(74)),
+            ],
+        )
+    };
+
+    // Releasing the old key after the slide must sound like releasing
+    // an unrelated key. The destination owns the 42 ms release.
+    let audio = play(128, 69);
+    assert_eq!(audio, play(8192, 60));
+    assert!(audio[512..2528].iter().any(|&x| x != 0.0));
+    assert!(audio[2528..].iter().all(|&x| x == 0.0));
+}
+
+#[test]
 fn nylon_chords_follow_the_wheel_between_control_updates_at_any_block_size() {
     let play = |block_size, wheel| {
         let mut guitar = CompactGuitar::new(44_118).expect("FM-1 clock");

@@ -3,42 +3,26 @@
 use core::f32::consts::TAU;
 use wavegraph_core::sample::{FromSample, pcm16_from_f32};
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_voices::percussion::{BandPass, DampedResonator, LfsrNoise};
+use wavegraph_voices::percussion::{BandPass, ClapBursts, Clock, DampedResonator, LfsrNoise};
 
 // Limit the driven resonator state to the strength of one fully accented hit.
 const PULSE_LIMIT: f32 = 1.25;
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Clock(f32);
+pub(super) fn clock(numerator: u32, denominator: u32) -> Option<Clock> {
+    Clock::new(numerator, denominator).filter(|c| (1_000.0..=384_000.0).contains(&c.hz()))
+}
 
-impl Clock {
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "Coefficients use single-precision Hz."
-    )]
-    pub(super) fn new(numerator: u32, denominator: u32) -> Option<Self> {
-        let hz = numerator as f32 / denominator as f32;
-        (1_000.0..=384_000.0).contains(&hz).then_some(Self(hz))
-    }
+fn resonator(clock: Clock, hz: f32, seconds: f32) -> DampedResonator {
+    // Convert Hz to radians per sample. Cap the nominal step below the
+    // constant-pitch stability boundary of 2 at the lowest sample rates.
+    DampedResonator::new((TAU * hz / clock.hz()).min(1.75), clock.decay(seconds))
+}
 
-    fn decay(self, seconds: f32) -> f32 {
-        // Backward Euler for da/dt = -a/tau. With t = Fs*tau frames per time
-        // constant, each sample retains t/(1+t) of the previous amplitude.
-        1.0 - 1.0 / (1.0 + self.0 * seconds)
-    }
-
-    fn resonator(self, hz: f32, seconds: f32) -> DampedResonator {
-        // Convert Hz to radians per sample. Cap the nominal step below the
-        // constant-pitch stability boundary of 2 at the lowest sample rates.
-        DampedResonator::new((TAU * hz / self.0).min(1.75), self.decay(seconds))
-    }
-
-    fn lowpass(self, hz: f32) -> f32 {
-        // One-pole RC low-pass: advance this fraction of the distance between
-        // the input and the stored low-pass value each sample.
-        let omega = TAU * hz;
-        omega / (self.0 + omega)
-    }
+fn lowpass(clock: Clock, hz: f32) -> f32 {
+    // A one-pole RC low-pass closes this fraction of the gap between
+    // the input and the stored low-pass value each sample.
+    let omega = TAU * hz;
+    omega / (clock.hz() + omega)
 }
 
 pub(super) fn unit(value: u8) -> f32 {
@@ -161,14 +145,14 @@ impl BassDrum {
     /// Construct at a rational sample rate between 1 and 384 kHz.
     #[must_use]
     pub fn new(numerator: u32, denominator: u32) -> Option<Self> {
-        Some(Self::from_clock(Clock::new(numerator, denominator)?))
+        Some(Self::from_clock(clock(numerator, denominator)?))
     }
 
     pub(super) fn from_clock(clock: Clock) -> Self {
         let controls = super::Controls::INITIAL;
         Self {
             clock,
-            body: clock.resonator(51.0, Self::decay_seconds(controls.kick_decay)),
+            body: resonator(clock, 51.0, Self::decay_seconds(controls.kick_decay)),
             bend: 0.0,
             click: 0.0,
             bend_decay: clock.decay(0.004),
@@ -293,18 +277,21 @@ impl SnareDrum {
     /// Construct at a rational sample rate between 1 and 384 kHz.
     #[must_use]
     pub fn new(numerator: u32, denominator: u32) -> Option<Self> {
-        Some(Self::from_clock(Clock::new(numerator, denominator)?))
+        Some(Self::from_clock(clock(numerator, denominator)?))
     }
 
     pub(super) fn from_clock(clock: Clock) -> Self {
         Self {
-            shells: [clock.resonator(180.0, 0.044), clock.resonator(330.0, 0.033)],
+            shells: [
+                resonator(clock, 180.0, 0.044),
+                resonator(clock, 330.0, 0.033),
+            ],
             tone: unit(super::Controls::INITIAL.snare_tone),
             snappy: unit(super::Controls::INITIAL.snappy),
             level: 1.0,
             noise: LfsrNoise::new(0xb27a_c189),
             low: 0.0,
-            low_step: clock.lowpass(1_900.0),
+            low_step: lowpass(clock, 1_900.0),
             wires: 0.0,
             decay: clock.decay(0.060),
         }
@@ -392,9 +379,9 @@ impl SnareDrum {
 /// VCA and supplies the diffuse sound behind those attacks.
 ///
 /// Here a [`BandPass`] at a nominal 1 kHz and Q of 1.8 colors [`LfsrNoise`].
-/// One trigger starts a burst immediately and schedules three more at intervals
-/// of `round(0.010 * sample_rate)` frames. Each burst restores the envelope
-/// to the strike strength and decays with a 2.5 ms time constant. A second
+/// One trigger starts a burst immediately. [`ClapBursts`] schedules three more
+/// at 10 ms intervals rounded to whole frames. Each burst restores the strike
+/// strength and decays with a 2.5 ms time constant. A second
 /// envelope starts once, at 24% of the strike strength, and decays over a
 /// 72 ms time constant. Each frame is `band * (burst + tail)` before scaling.
 /// The tail comes from continuing noise passing through an open envelope.
@@ -410,9 +397,7 @@ pub struct HandClap {
     strength: f32,
     burst_decay: f32,
     tail_decay: f32,
-    spacing: u32,
-    until_burst: u32,
-    bursts_left: u8,
+    bursts: ClapBursts,
     level: f32,
 }
 
@@ -420,26 +405,19 @@ impl HandClap {
     /// Construct at a rational sample rate between 1 and 384 kHz.
     #[must_use]
     pub fn new(numerator: u32, denominator: u32) -> Option<Self> {
-        Some(Self::from_clock(Clock::new(numerator, denominator)?))
+        Some(Self::from_clock(clock(numerator, denominator)?))
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "Ten milliseconds at the supported sample rates fits in u32."
-    )]
     pub(super) fn from_clock(clock: Clock) -> Self {
         Self {
-            filter: BandPass::new(clock.0, 1_000.0, 1.8),
+            filter: BandPass::new(clock.hz(), 1_000.0, 1.8),
             noise: LfsrNoise::new(0x81c4_703b),
             burst: 0.0,
             tail: 0.0,
             strength: 0.0,
             burst_decay: clock.decay(0.0025),
             tail_decay: clock.decay(0.072),
-            spacing: (clock.0 * 0.010 + 0.5) as u32,
-            until_burst: 0,
-            bursts_left: 0,
+            bursts: ClapBursts::new(clock, 0.010),
             level: 1.0,
         }
     }
@@ -459,10 +437,8 @@ impl HandClap {
             self.strength = strength;
             self.burst = strength;
             self.tail = 0.24 * strength;
-
-            // The first burst is already audible. Schedule the three repeats.
-            self.bursts_left = 3;
-            self.until_burst = self.spacing;
+            // A new strike replaces any repeats still due from the last one.
+            self.bursts.trigger();
         }
     }
 
@@ -476,16 +452,11 @@ impl HandClap {
     pub fn stop(&mut self) {
         self.burst = 0.0;
         self.tail = 0.0;
-        self.bursts_left = 0;
         self.filter.clear();
     }
 
     /// Render one signed PCM16 sample.
     #[inline]
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "The burst counter and spacing are positive here."
-    )]
     pub fn next_frame(&mut self) -> i16 {
         if !self.is_active() {
             return 0;
@@ -493,13 +464,8 @@ impl HandClap {
 
         // Reload only the fast envelope at each burst boundary. The tail
         // continues underneath all four attacks.
-        if self.bursts_left != 0 {
-            if self.until_burst == 0 {
-                self.burst = self.strength;
-                self.bursts_left -= 1;
-                self.until_burst = self.spacing;
-            }
-            self.until_burst -= 1;
+        if self.bursts.next_frame() {
+            self.burst = self.strength;
         }
 
         let band = self.filter.next_frame(self.noise.next_frame());
@@ -555,7 +521,7 @@ impl Metal {
     /// Construct at a rational sample rate between 1 and 384 kHz.
     #[must_use]
     pub fn new(numerator: u32, denominator: u32) -> Option<Self> {
-        Some(Self::from_clock(Clock::new(numerator, denominator)?))
+        Some(Self::from_clock(clock(numerator, denominator)?))
     }
 
     #[allow(
@@ -574,7 +540,7 @@ impl Metal {
                 0xe330_0000,
             ],
             steps: [205.0, 369.6, 304.4, 522.7, 800.0, 540.5]
-                .map(|hz| ((hz / clock.0).min(0.49) * 4_294_967_296.0 + 0.5) as u32),
+                .map(|hz| ((hz / clock.hz()).min(0.49) * 4_294_967_296.0 + 0.5) as u32),
             cowbell_outlet: false,
         }
     }
@@ -685,12 +651,12 @@ impl Cowbell {
     /// Construct at a rational sample rate between 1 and 384 kHz.
     #[must_use]
     pub fn new(numerator: u32, denominator: u32) -> Option<Self> {
-        Some(Self::from_clock(Clock::new(numerator, denominator)?))
+        Some(Self::from_clock(clock(numerator, denominator)?))
     }
 
     pub(super) fn from_clock(clock: Clock) -> Self {
         Self {
-            filter: BandPass::new(clock.0, 1_000.0, 1.0),
+            filter: BandPass::new(clock.hz(), 1_000.0, 1.0),
             strike: 0.0,
             tail: 0.0,
             strike_decay: clock.decay(0.008),
@@ -789,13 +755,13 @@ impl HiHat {
     /// Construct a closed hat at a rational sample rate between 1 and 384 kHz.
     #[must_use]
     pub fn closed(numerator: u32, denominator: u32) -> Option<Self> {
-        Some(Self::from_clock(Clock::new(numerator, denominator)?, false))
+        Some(Self::from_clock(clock(numerator, denominator)?, false))
     }
 
     /// Construct an open hat at a rational sample rate between 1 and 384 kHz.
     #[must_use]
     pub fn open(numerator: u32, denominator: u32) -> Option<Self> {
-        Some(Self::from_clock(Clock::new(numerator, denominator)?, true))
+        Some(Self::from_clock(clock(numerator, denominator)?, true))
     }
 
     pub(super) fn from_clock(clock: Clock, open: bool) -> Self {
@@ -807,7 +773,7 @@ impl HiHat {
             envelope: 0.0,
             level: 1.0,
             lows: [0.0; 2],
-            low_step: clock.lowpass(5_400.0),
+            low_step: lowpass(clock, 5_400.0),
         }
     }
 
