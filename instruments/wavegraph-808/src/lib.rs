@@ -202,7 +202,7 @@ impl Tr808 {
     /// Construct at a rational sample rate between 1 and 384 kHz.
     #[must_use]
     pub fn new(numerator: u32, denominator: u32) -> Option<Self> {
-        let clock = voices::Clock::new(numerator, denominator)?;
+        let clock = voices::clock(numerator, denominator)?;
         Some(Self {
             kick: BassDrum::from_clock(clock),
             snare: SnareDrum::from_clock(clock),

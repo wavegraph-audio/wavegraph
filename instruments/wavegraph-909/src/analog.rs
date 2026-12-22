@@ -1,48 +1,12 @@
 //! Signal models for the bass drum and snare circuits.
 
 use wavegraph_core::sample::pcm16_from_f32;
-use wavegraph_voices::percussion::{LfsrNoise, RoundedTriangle, Strike, SweptTone};
+use wavegraph_voices::percussion::{Clock, LfsrNoise, RoundedTriangle, Strike, SweptTone};
 
-/// A rational graph clock converted once, before rendering.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Clock(f32);
-
-impl Clock {
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "DSP timing coefficients use f32."
-    )]
-    pub(crate) fn new(numerator: u32, denominator: u32) -> Option<Self> {
-        if numerator == 0 || denominator == 0 {
-            return None;
-        }
-        Some(Self(numerator as f32 / denominator as f32))
-    }
-
-    pub(crate) fn hz(self) -> f32 {
-        self.0
-    }
-
-    pub(crate) fn decay(self, seconds: f32) -> f32 {
-        // For a discharge da/dt = -a/tau, one backward Euler step retains
-        // Fs*tau / (1 + Fs*tau) of a. A zero-second decay retains nothing.
-        1.0 - 1.0 / (1.0 + self.0 * seconds)
-    }
-
-    pub(crate) fn filter_step(self, hz: f32) -> f32 {
-        // Apply the same RC step toward the input instead of toward zero.
-        // With tau = 1/(2*pi*hz), this is the fraction of the gap to close.
-        1.0 / (1.0 + self.0 / (core::f32::consts::TAU * hz))
-    }
-
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "Round positive durations to frames."
-    )]
-    pub(crate) fn frames(self, seconds: f32) -> u32 {
-        ((self.0 * seconds + 0.5) as u32).max(1)
-    }
+pub(crate) fn filter_step(clock: Clock, hz: f32) -> f32 {
+    // A one-pole RC filter retains Fs*tau/(1+Fs*tau) of the gap to its
+    // input. Close the remaining fraction with tau = 1/(2*pi*hz).
+    1.0 / (1.0 + clock.hz() / (core::f32::consts::TAU * hz))
 }
 
 /// Pitch-swept, waveshaped kick with a separate short noise attack.
@@ -249,8 +213,8 @@ impl SnareDrum {
             noise: LfsrNoise::new(0x9352_6a7d),
             low: 0.0,
             high_cut: 0.0,
-            low_step: clock.filter_step(1_100.0),
-            high_step: clock.filter_step(3_900.0),
+            low_step: filter_step(clock, 1_100.0),
+            high_step: filter_step(clock, 3_900.0),
             body: 0.0,
             snap: 0.0,
             bend: 0.0,

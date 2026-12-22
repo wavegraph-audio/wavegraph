@@ -1,8 +1,8 @@
 //! The TR-909 hand clap's noise filter and two amplitude envelopes.
 
-use crate::analog::Clock;
+use crate::analog::filter_step;
 use wavegraph_core::sample::pcm16_from_f32;
-use wavegraph_voices::percussion::{BandPass, LfsrNoise};
+use wavegraph_voices::percussion::{BandPass, ClapBursts, Clock, LfsrNoise};
 
 /// Four bursts of filtered noise over a single, darker decay.
 ///
@@ -38,7 +38,8 @@ use wavegraph_voices::percussion::{BandPass, LfsrNoise};
 /// ## Follow one strike
 ///
 /// The four-burst timing approximates the transients in [AudioRealism's
-/// individual-output recordings]. At 44.1 kHz, 10.7 ms rounds to 472 frames.
+/// individual-output recordings]. At 44.1 kHz, [`ClapBursts`] rounds the
+/// 10.7 ms interval to 472 frames.
 /// [`trigger`](Self::trigger) opens the direct envelope on frame 0. It reopens
 /// at full level on frames 472 and 944. The 2.2 ms decay leaves less than 1%
 /// of each peak before the next one, so each opening makes a distinct attack.
@@ -67,9 +68,7 @@ pub struct HandClap {
     burst_decay: f32,
     body_decay: f32,
     tail_decay: f32,
-    burst_spacing: u32,
-    until_burst: u32,
-    bursts_left: u8,
+    bursts: ClapBursts,
     hit_frames: u32,
     remaining: u32,
 }
@@ -89,17 +88,15 @@ impl HandClap {
             filter: BandPass::new(rate, 963.0, 2.14),
             direct_low: 0.0,
             tail_filter: 0.0,
-            direct_filter_step: clock.filter_step(1_250.0),
-            tail_filter_step: clock.filter_step(430.0),
+            direct_filter_step: filter_step(clock, 1_250.0),
+            tail_filter_step: filter_step(clock, 430.0),
             noise: LfsrNoise::new(0xa924_6d3b),
             direct: 0.0,
             tail: 0.0,
             burst_decay: clock.decay(0.0022),
             body_decay: 0.0,
             tail_decay: 0.0,
-            burst_spacing: clock.frames(0.0107),
-            until_burst: 0,
-            bursts_left: 0,
+            bursts: ClapBursts::new(clock, 0.0107),
             hit_frames: 0,
             remaining: 0,
         };
@@ -125,8 +122,7 @@ impl HandClap {
     pub fn trigger(&mut self) {
         self.direct = 1.0;
         self.tail = 0.32;
-        self.bursts_left = 3;
-        self.until_burst = self.burst_spacing;
+        self.bursts.trigger();
         self.remaining = self.hit_frames;
     }
 
@@ -153,13 +149,8 @@ impl HandClap {
 
         // The first peak was set by trigger(). Reopen only the direct path at
         // each subsequent deadline. The last peak starts the longer body decay.
-        if self.bursts_left > 0 {
-            if self.until_burst == 0 {
-                self.bursts_left -= 1;
-                self.direct = if self.bursts_left == 0 { 0.60 } else { 1.0 };
-                self.until_burst = self.burst_spacing;
-            }
-            self.until_burst -= 1;
+        if self.bursts.next_frame() {
+            self.direct = if self.bursts.is_finished() { 0.60 } else { 1.0 };
         }
 
         // Both branches hear the same band of noise. For cutoff f and sample
@@ -173,7 +164,7 @@ impl HandClap {
 
         // Apply this frame's gains before decaying them for the next sample.
         // For a time constant t in seconds, each multiplier is Fs*t / (1 + Fs*t).
-        self.direct *= if self.bursts_left == 0 {
+        self.direct *= if self.bursts.is_finished() {
             self.body_decay
         } else {
             self.burst_decay

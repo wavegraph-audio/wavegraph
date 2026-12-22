@@ -379,13 +379,6 @@ impl<S: FromSample<f32>, const N: usize, const R: usize, const B: usize, const H
     }
 
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, S>) {
-        let output = &mut cx.outputs[0];
-        let mut start = 0;
-        for event in cx.events {
-            self.render(&mut output[start..event.frame]);
-            self.apply(event.message);
-            start = event.frame;
-        }
-        self.render(&mut output[start..]);
+        wavegraph_voices::render_mono_events(self, cx, Self::apply, Self::render);
     }
 }

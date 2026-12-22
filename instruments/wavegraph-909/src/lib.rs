@@ -58,6 +58,7 @@ pub use pattern::DEMO_PATTERN;
 use wavegraph_core::sample::{FromSample, I24};
 use wavegraph_core::{Port, Process, ProcessContext};
 use wavegraph_voices::pcm::OneShot;
+use wavegraph_voices::percussion::Clock;
 
 /// A drum in the [note patch], and the message that strikes it on inlet zero.
 ///
@@ -210,7 +211,7 @@ impl Samples<'static> {
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct Tr909<'a> {
-    clock: analog::Clock,
+    clock: Clock,
     controls: Controls,
     closed_hat: OneShot<'a>,
     open_hat: OneShot<'a>,
@@ -303,7 +304,7 @@ impl<'a> Tr909<'a> {
         denominator: u32,
         decay_percent: u8,
     ) -> Option<Self> {
-        let clock = analog::Clock::new(numerator, denominator)?;
+        let clock = Clock::new(numerator, denominator)?;
         closed_hat.stop();
         open_hat.stop();
         ride.stop();

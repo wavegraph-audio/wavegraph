@@ -3,6 +3,53 @@
 use wavegraph_core::{Event, Process, ProcessContext};
 
 #[test]
+fn percussion_clock_keeps_the_kits_decay_rounding() {
+    use wavegraph_voices::percussion::Clock;
+
+    let clock = Clock::new(8_000, 1).expect("positive rate");
+    assert_eq!(clock.decay(0.0).to_bits(), 0);
+
+    // At 8 kHz, 0.25 ms is two frames. Subtracting the rounded loss
+    // of 1/3 leaves one f32 step less than rounding 2/3 directly.
+    assert_eq!(clock.decay(0.00025).to_bits(), 0.666_666_6_f32.to_bits());
+}
+
+#[test]
+fn clap_repeats_land_on_exact_frames_and_replace_pending_attacks() {
+    use wavegraph_voices::percussion::{ClapBursts, Clock};
+
+    // Count the strike as frame zero. Even at the shortest spacing the
+    // direct envelope must open on four distinct frames.
+    for (rate, seconds, expected) in [
+        ((24_000_000, 544), 0.010, [441, 882, 1323]),
+        ((44_100, 1), 0.0107, [472, 944, 1416]),
+        ((1, 1), 0.0107, [1, 2, 3]),
+    ] {
+        let clock = Clock::new(rate.0, rate.1).expect("positive rate");
+        let mut bursts = ClapBursts::new(clock, seconds);
+        assert!(!bursts.next_frame());
+        bursts.trigger();
+        for frame in 0..2000 {
+            assert_eq!(bursts.next_frame(), expected.contains(&frame), "{frame}");
+            assert_eq!(bursts.is_finished(), frame >= expected[2]);
+        }
+    }
+
+    // Strike again after the first repeat. The old deadline at 944 must
+    // disappear, and the new final attack falls 1416 frames after the hit.
+    let mut bursts = ClapBursts::new(Clock::new(44_100, 1).expect("rate"), 0.0107);
+    let repeats: Vec<_> = (0..2500)
+        .filter(|&frame| {
+            if frame == 0 || frame == 600 {
+                bursts.trigger();
+            }
+            bursts.next_frame()
+        })
+        .collect();
+    assert_eq!(repeats, [472, 1072, 1544, 2016]);
+}
+
+#[test]
 fn mono_events_keep_input_order_and_empty_spans() {
     let mut state = (0_u8, Vec::new());
     let mut output = [0_u8; 4];
