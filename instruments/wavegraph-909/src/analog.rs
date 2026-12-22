@@ -1,12 +1,61 @@
 //! Signal models for the bass drum and snare circuits.
 
-use wavegraph_core::sample::pcm16_from_f32;
+use wavegraph_core::{
+    Port, Process, ProcessContext,
+    sample::{FromSample, pcm16_from_f32},
+};
 use wavegraph_voices::percussion::{Clock, LfsrNoise, RoundedTriangle, Strike, SweptTone};
 
 pub(crate) fn filter_step(clock: Clock, hz: f32) -> f32 {
     // A one-pole RC filter retains Fs*tau/(1+Fs*tau) of the gap to its
     // input. Close the remaining fraction with tau = 1/(2*pi*hz).
     1.0 / (1.0 + clock.hz() / (core::f32::consts::TAU * hz))
+}
+
+/// The wet branch of the rack's parallel drum drive.
+///
+/// Connect one dry signal to the input and add the output back to that
+/// signal before its fader. The stock 909 uses the kick. The return alone
+/// fits in PCM16, even when the [sum](BassDrum::parallel_drive) would clip.
+/// This is a WaveGraph rack effect, separate from the modeled drum circuit.
+#[derive(Clone, Copy, Debug)]
+pub struct Drive;
+
+impl Drive {
+    /// Clip at 1/16 of PCM16 full scale (32,768 / 16 = 2,048) and amplify
+    /// that branch by four. The return is bounded by 8,192 in either direction.
+    #[must_use]
+    #[inline]
+    pub fn wet(dry: i16) -> i16 {
+        dry.clamp(-2_048, 2_048) << 2
+    }
+
+    #[inline]
+    pub(crate) fn mix(dry: i16, driven: bool) -> i32 {
+        // Keep up to 32,768 + 8,192 counts until the fader and the other
+        // voices have had a chance to attenuate or cancel the peak.
+        let wet = if driven { Self::wet(dry) } else { 0 };
+        i32::from(dry).saturating_add(i32::from(wet))
+    }
+}
+
+impl<M, S: Copy + FromSample<i16>> Process<M, S> for Drive
+where
+    i16: FromSample<S>,
+{
+    fn inlets(&self) -> &[Port] {
+        &[Port::Signal]
+    }
+
+    fn outlets(&self) -> &[Port] {
+        &[Port::Signal]
+    }
+
+    fn process(&mut self, cx: &mut ProcessContext<'_, '_, M, S>) {
+        for (out, &dry) in cx.outputs[0].iter_mut().zip(cx.inputs[0]) {
+            *out = S::from_sample(Self::wet(i16::from_sample(dry)));
+        }
+    }
 }
 
 /// Pitch-swept, waveshaped kick with a separate short noise attack.
@@ -125,8 +174,7 @@ impl BassDrum {
     #[must_use]
     #[inline]
     pub fn parallel_drive(dry: i16) -> i32 {
-        let dry = i32::from(dry);
-        dry.saturating_add(dry.clamp(-2_048, 2_048) << 2)
+        Drive::mix(dry, true)
     }
 
     pub(crate) fn stop(&mut self) {

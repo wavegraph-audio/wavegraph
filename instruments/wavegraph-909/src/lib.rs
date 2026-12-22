@@ -5,11 +5,13 @@
 //!   [`SnareDrum`] mixes two oscillators with filtered noise for the wires.
 //! - [`HandClap`] shapes a single noise source into a group of attacks and
 //!   a darker tail. Each of these three models can also run as its own node.
+//!   Send `()` to strike a drum or use [`wavegraph_voices::pcm::Message`]
+//!   to play the drums and cymbals together in one graph.
 //! - The [cymbal players](Samples#cymbal-roms-and-one-shot-playback) read
 //!   three clips. The [hat choke](Tr909::trigger) decides which of the two
 //!   hat players can sound on a particular frame.
 //! - [`Controls`] describes the tunable voice parameters. The
-//!   [rack mix](Tr909::render_driven_mix) adds parallel drive to the kick
+//!   [rack mix](Tr909::render_driven_mix) adds [`Drive`] to the kick
 //!   while keeping a clean signal for the sidechain.
 //!
 //! Give each clip distinct PCM values to see where its cursor is after a
@@ -44,20 +46,21 @@ mod catalog;
 mod clap;
 mod controls;
 mod pattern;
+mod wiring;
 #[cfg(feature = "catalog")]
 pub use catalog::{INSTRUMENT, KitSound};
 
 #[cfg(feature = "ui")]
 pub mod ui;
 
-pub use analog::{BassDrum, SnareDrum};
+pub use analog::{BassDrum, Drive, SnareDrum};
 pub use clap::HandClap;
 pub use controls::{Controls, DESCRIPTORS, Parameter, Setting};
 use core::ops::Range;
 pub use pattern::DEMO_PATTERN;
 use wavegraph_core::sample::{FromSample, I24};
 use wavegraph_core::{Port, Process, ProcessContext};
-use wavegraph_voices::pcm::OneShot;
+use wavegraph_voices::pcm::{Message, OneShot};
 use wavegraph_voices::percussion::Clock;
 
 /// A drum in the [note patch], and the message that strikes it on inlet zero.
@@ -213,12 +216,7 @@ impl Samples<'static> {
 pub struct Tr909<'a> {
     clock: Clock,
     controls: Controls,
-    closed_hat: OneShot<'a>,
-    open_hat: OneShot<'a>,
-    ride: OneShot<'a>,
-    clap: HandClap,
-    kick: BassDrum,
-    snare: SnareDrum,
+    voices: wiring::Voices<'a>,
     gains: [u8; 6],
     // An open strike wins over a closed strike until audio time advances.
     opened_this_frame: bool,
@@ -299,25 +297,20 @@ impl<'a> Tr909<'a> {
     /// Returns `None` for a zero clock.
     #[must_use]
     pub fn with_cymbals(
-        [mut closed_hat, mut open_hat, mut ride]: [OneShot<'a>; 3],
+        mut cymbals: [OneShot<'a>; 3],
         numerator: u32,
         denominator: u32,
         decay_percent: u8,
     ) -> Option<Self> {
         let clock = Clock::new(numerator, denominator)?;
-        closed_hat.stop();
-        open_hat.stop();
-        ride.stop();
+        for player in &mut cymbals {
+            player.stop();
+        }
         let decay = f32::from(decay_percent.min(100)) / 100.0;
         Some(Self {
             clock,
             controls: Controls::with_decay(decay_percent),
-            clap: HandClap::from_clock(clock, decay),
-            kick: BassDrum::from_clock(clock, decay),
-            snare: SnareDrum::from_clock(clock, decay),
-            closed_hat,
-            open_hat,
-            ride,
+            voices: wiring::Voices::new(clock, decay, cymbals),
             gains: [64; 6],
             opened_this_frame: false,
         })
@@ -361,19 +354,21 @@ impl<'a> Tr909<'a> {
         match setting {
             Setting::KickTuneHz(hz) => {
                 self.controls.kick_hz = hz;
-                self.kick.set_frequency(self.clock, hz);
+                self.voices.kick.set_frequency(self.clock, hz);
             }
             Setting::KickDecay(p) => {
                 self.controls.decays[0] = p;
-                self.kick.set_decay(self.clock, f32::from(p) / 100.0);
+                self.voices.kick.set_decay(self.clock, f32::from(p) / 100.0);
             }
             Setting::SnareDecay(p) => {
                 self.controls.decays[1] = p;
-                self.snare.set_decay(self.clock, f32::from(p) / 100.0);
+                self.voices
+                    .snare
+                    .set_decay(self.clock, f32::from(p) / 100.0);
             }
             Setting::ClapDecay(p) => {
                 self.controls.decays[2] = p;
-                self.clap.set_decay(self.clock, f32::from(p) / 100.0);
+                self.voices.clap.set_decay(self.clock, f32::from(p) / 100.0);
             }
         }
         true
@@ -411,32 +406,20 @@ impl<'a> Tr909<'a> {
     /// [ReBirth RB-338 manual, p. 35]: https://www.deepsonic.ch/deep/docs_manuals/propellerhead_rebirth_rb338_v2.01_manual.pdf#page=35
     pub fn trigger(&mut self, voice: Voice) {
         match voice {
-            Voice::Clap => self.clap.trigger(),
-            Voice::Kick => self.kick.trigger(),
-            Voice::Snare => self.snare.trigger(),
             Voice::OpenHat => {
                 self.opened_this_frame = true;
-                self.closed_hat.stop();
-                self.open_hat.trigger();
+                self.voices.closed_hat.stop();
             }
-            Voice::ClosedHat => {
-                if !self.opened_this_frame {
-                    self.open_hat.stop();
-                    self.closed_hat.trigger();
-                }
-            }
-            Voice::Ride => self.ride.trigger(),
+            Voice::ClosedHat if self.opened_this_frame => return,
+            Voice::ClosedHat => self.voices.open_hat.stop(),
+            _ => {}
         }
+        self.voices.trigger(voice);
     }
 
     /// Silence all voices immediately, including ringing cymbals.
     pub fn stop(&mut self) {
-        self.closed_hat.stop();
-        self.open_hat.stop();
-        self.ride.stop();
-        self.kick.stop();
-        self.snare.stop();
-        self.clap.stop();
+        self.voices.stop();
         self.opened_this_frame = false;
     }
 
@@ -444,14 +427,7 @@ impl<'a> Tr909<'a> {
     /// clears it immediately, even when another voice continues to ring.
     #[must_use]
     pub fn voice_active(&self, voice: Voice) -> bool {
-        match voice {
-            Voice::Kick => self.kick.is_active(),
-            Voice::Snare => self.snare.is_active(),
-            Voice::Clap => self.clap.is_active(),
-            Voice::ClosedHat => self.closed_hat.is_active(),
-            Voice::OpenHat => self.open_hat.is_active(),
-            Voice::Ride => self.ride.is_active(),
-        }
+        self.voices.active(voice)
     }
 
     /// Advance every voice by one span, visiting the dry stems that were active
@@ -484,7 +460,7 @@ impl<'a> Tr909<'a> {
         &mut self,
         voice: Voice,
         output: I,
-        mut mix: impl FnMut(I::Item, i16),
+        mix: impl FnMut(I::Item, i16),
     ) -> bool {
         if output.len() == 0 {
             return false;
@@ -496,26 +472,19 @@ impl<'a> Tr909<'a> {
             return false;
         }
 
-        match voice {
-            Voice::Kick => output.for_each(|out| mix(out, self.kick.next_frame())),
-            Voice::Snare => output.for_each(|out| mix(out, self.snare.next_frame())),
-            Voice::Clap => output.for_each(|out| mix(out, self.clap.next_frame())),
-            Voice::ClosedHat => self.closed_hat.mix_into(output, mix),
-            Voice::OpenHat => self.open_hat.mix_into(output, mix),
-            Voice::Ride => self.ride.mix_into(output, mix),
-        }
+        self.voices.mix(voice, output, mix);
         true
     }
 
-    /// Render the rack mix with parallel kick drive and a separate clean kick
-    /// for sidechaining. The kick fader follows the drive so it changes only
-    /// the output level. The other five `trims` are in dry-outlet order, in
-    /// units of 1/256, in addition to each voice's adjustable gain.
+    /// Render the rack mix with a parallel [`Drive`] return and a separate
+    /// clean kick for sidechaining. The return follows the fader and trim
+    /// of the voice connected to `drive.in`. The five `trims` follow the
+    /// non-kick voices in dry-outlet order, in units of 1/256.
     ///
     /// If the raw kick is `p` in PCM16 units, its clean contribution is
     /// `p * gain / 64` in the same units. Q23 has eight more fractional bits,
     /// so the corresponding integer in `key` is `p * (gain << 2)`, limited to
-    /// the signed 24-bit range. The audible bus applies the same scaling to
+    /// the signed 24-bit range. The stock patch applies the same scaling to
     /// the result of [`BassDrum::parallel_drive`]. Moving the kick fader
     /// changes both levels while preserving the drive's input level.
     ///
@@ -525,11 +494,18 @@ impl<'a> Tr909<'a> {
     #[inline]
     #[allow(
         clippy::arithmetic_side_effects,
-        reason = "PCM16 times a byte trim and a seven-bit gain fits i32. The six Q23 contributions fit the wide sum."
+        reason = "Even with drive, 40960 * 255 * 127 fits i32. The six scaled contributions fit the wide sum."
     )]
     pub fn render_driven_mix(&mut self, out: &mut [I24], key: &mut [I24], trims: [u8; 5]) {
+        const DRIVE_KICK: bool = matches!(wiring::DRIVE, Voice::Kick);
         assert_eq!(out.len(), key.len());
+        if out.is_empty() {
+            return;
+        }
         if !Voice::ALL.into_iter().any(|v| self.voice_active(v)) {
+            // An empty open-hat clip can win a simultaneous strike without
+            // starting a player. A silent span still ends that frame.
+            self.opened_this_frame = false;
             out.fill(I24::default());
             key.fill(I24::default());
             return;
@@ -545,17 +521,21 @@ impl<'a> Tr909<'a> {
             let kick_frames = sum.iter_mut().zip(key.iter_mut());
             if !self.mix_raw_stem(Voice::Kick, kick_frames, |(total, key), pcm| {
                 *key = I24::from_pcm_i32(i32::from(pcm) * kick_gain);
-                *total = BassDrum::parallel_drive(pcm) * kick_gain;
+                *total = Drive::mix(pcm, DRIVE_KICK) * kick_gain;
             }) {
                 key.fill(I24::default());
             }
 
             // For the other voices, the trim's divisor of 256 cancels the
-            // PCM16-to-Q23 factor. Add each contribution to the wide bus.
+            // PCM16-to-Q23 factor. The stock cable goes to the kick, so the
+            // compiler can discard the return path for all five other voices.
+            // Keep that constant inside the closure. Capturing a flag across
+            // the out-of-line span call costs a call per sample on pi32v2.
             for (&voice, trim) in Voice::ALL[1..].iter().zip(trims) {
                 let gain = i32::from(self.gains[voice as usize]) * i32::from(trim);
                 self.mix_raw_stem(voice, sum[..out.len()].iter_mut(), |total, pcm| {
-                    *total += (i32::from(pcm) * gain) >> 6;
+                    let driven = !DRIVE_KICK && voice == wiring::DRIVE;
+                    *total += (Drive::mix(pcm, driven) * gain) >> 6;
                 });
             }
 
@@ -571,15 +551,7 @@ impl<'a> Tr909<'a> {
     pub fn next_voices(&mut self) -> [i16; 6] {
         self.opened_this_frame = false;
 
-        let pcm = [
-            self.kick.next_frame(),
-            self.snare.next_frame(),
-            self.clap.next_frame(),
-            self.closed_hat.next_frame(),
-            self.open_hat.next_frame(),
-            self.ride.next_frame(),
-        ];
-
+        let pcm = self.voices.stems();
         core::array::from_fn(|i| scale(pcm[i], self.gains[i]))
     }
 
@@ -639,22 +611,29 @@ impl<S: FromSample<i32>> Process<Voice, S> for Tr909<'_> {
     }
 }
 
-// Each modeled voice can also occupy a graph node on its own. A unit message
-// strikes it; the kit calls the same trigger and render methods for its stems.
+// Keep the original unit trigger and accept the same timed commands as a
+// OneShot. A graph can now bind all six sources with one message type.
 macro_rules! impl_drum_process {
-    ($($voice:ty),+) => {$(
-        impl<S: FromSample<i16>> Process<(), S> for $voice {
+    ($voice:ty) => {
+        impl_drum_process!($voice, (), ());
+        impl_drum_process!($voice, Message, Message::Trigger, Message::Stop);
+    };
+    ($voice:ty, $message:ty, $trigger:pat $(, $stop:pat)?) => {
+        impl<S: FromSample<i16>> Process<$message, S> for $voice {
             fn inlets(&self) -> &[Port] { &[Port::Message] }
             fn outlets(&self) -> &[Port] { &[Port::Signal] }
 
-            fn process(&mut self, cx: &mut ProcessContext<'_, '_, (), S>) {
+            fn process(&mut self, cx: &mut ProcessContext<'_, '_, $message, S>) {
                 let output = &mut cx.outputs[0];
                 let mut start = 0;
                 for event in cx.events {
                     for sample in &mut output[start..event.frame] {
                         *sample = S::from_sample(self.next_frame());
                     }
-                    self.trigger();
+                    match event.message {
+                        $trigger => self.trigger(),
+                        $($stop => self.stop(),)?
+                    }
                     start = event.frame;
                 }
                 for sample in &mut output[start..cx.frames] {
@@ -662,6 +641,8 @@ macro_rules! impl_drum_process {
                 }
             }
         }
-    )+};
+    };
 }
-impl_drum_process!(HandClap, BassDrum, SnareDrum);
+impl_drum_process!(BassDrum);
+impl_drum_process!(SnareDrum);
+impl_drum_process!(HandClap);

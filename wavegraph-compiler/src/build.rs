@@ -2,7 +2,7 @@
 
 mod notes;
 
-pub use notes::note_bindings;
+pub use notes::{instrument_bindings, note_bindings};
 
 use crate::{CompiledPatch, NodeSpec};
 use alloc::{format, string::String, vec::Vec};

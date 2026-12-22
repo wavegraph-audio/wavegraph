@@ -32,6 +32,35 @@ rack mixes in a clipped copy, bringing up the tail. The sidechain still
 hears the dry kick. [See the two output taps][drive]
 or [reproduce the comparison][audio-example].
 
+## Rewire the 909
+
+Follow key 36 in [tr909.wg][wiring]. The MIDI outlet `Kick` strikes the
+process that supplies the signal outlet `Kick`. The bass drum produces one
+sample per frame. Two cables tap it at the same instant.
+
+```text
+connect kick.out drive.in
+outlet Kick      kick.out
+outlet Parallel  drive.out
+```
+
+The rack sends the clean kick through its fader to the compressor key.
+For the audible mix it adds the `Parallel` return to the dry sample before
+applying the fader. To give the snare that extra bite, change the cable to
+`connect snare.out drive.in` and rebuild. The snare fader now controls both
+branches. The compressor still follows the kick.
+
+Next, try `node open OneShot clip=ride` in `Cymbals`. Key 46 now starts
+the ride recording on the open-hat lane. Key 42 cuts it off. A ride struck
+with key 51 keeps ringing because the two players share the recording and
+have independent cursors.
+
+The [build script][binding] compiles these connections into typed Rust
+calls. It folds the return into the selected voice's loop so the FM-1
+needs no extra audio buffer. The [interpreter test][signals] runs the
+same graph as seven standalone processes. The kit still exposes its six
+dry stems and undriven mono mix. Only the rack uses the parallel return.
+
 ## Play the kit
 
 The [two-bar example][pattern] plays all six voices at 126 BPM with Fugue
@@ -79,6 +108,8 @@ license) under both licenses above, without additional terms or conditions.
 [controls]: https://docs.rs/wavegraph-909/latest/wavegraph_909/enum.Parameter.html#controller-mapping
 [pattern]: https://docs.rs/wavegraph-909/latest/wavegraph_909/constant.DEMO_PATTERN.html
 [wiring]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-909/tr909.wg
+[binding]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-909/patch.rs
+[signals]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-909/tests/signals.rs
 [service]: https://notebook.zoeblade.com/Downloads/Documentation/Roland/TR-909_service_notes.pdf#page=5
 [board]: https://notebook.zoeblade.com/Downloads/Documentation/Roland/TR-909_service_notes.pdf#page=10
 [board-photo]: https://www.flickr.com/photos/27688089@N03/2581777380/
