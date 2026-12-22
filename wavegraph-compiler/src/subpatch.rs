@@ -52,7 +52,7 @@ pub(super) fn qualify(scope: &str, alias: &str) -> String {
 }
 
 impl<'a> Pin<'a> {
-    fn new(alias: &str, port: &'a str) -> Self {
+    pub(super) fn new(alias: &str, port: &'a str) -> Self {
         Self {
             alias: alias.into(),
             port,
@@ -91,7 +91,7 @@ pub(super) struct Graph<'a> {
     pub leaves: Vec<(usize, String, Leaf<'a>)>,
     pub wires: Vec<Wire<'a>>,
     pub stereo: [Option<Binding<'a>>; 2],
-    pub inlets: Vec<&'a str>,
+    pub inlets: Vec<(usize, &'a str)>,
     pub outlets: Vec<(&'a str, Binding<'a>)>,
     pub last_line: usize,
     // An inlet is addressed from the parent as instance.port. Inside the child
@@ -103,7 +103,7 @@ pub(super) struct Graph<'a> {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Domain<'a> {
     Signal,
-    Source(&'a str),
+    Source { name: &'a str, messages: bool },
     Notes,
 }
 
@@ -153,7 +153,7 @@ impl<'a> Graph<'a> {
         // A source instrument exports named signals directly. Start at its
         // definition, without inventing a stereo parent or copying its buses.
         let body = match domain {
-            Domain::Source(name) => definitions.get(name).ok_or_else(|| {
+            Domain::Source { name, .. } => definitions.get(name).ok_or_else(|| {
                 CompileError::new(last_line, format!("unknown source patch '{name}'"))
             })?,
             _ => &root,
@@ -280,13 +280,16 @@ impl<'a> Graph<'a> {
                 }),
                 Statement::Inlet(name) => {
                     if scope.is_empty() {
-                        if domain != Domain::Notes {
+                        if !matches!(
+                            domain,
+                            Domain::Notes | Domain::Source { messages: true, .. }
+                        ) {
                             return Err(CompileError::new(
                                 line,
                                 "a signal inlet needs an enclosing patch instance",
                             ));
                         }
-                        self.inlets.push(name);
+                        self.inlets.push((line, name));
                     } else {
                         self.inputs.insert(
                             Pin::new(scope, name),
@@ -365,22 +368,21 @@ impl<'a> Graph<'a> {
         Ok(())
     }
 
-    /// Follow transparent boundaries back to a leaf. Count hops so a cycle
-    /// made entirely of forwarded ports also fails, before scheduling.
+    /// Follow transparent boundaries back to a leaf, visiting bindings from
+    /// consumer to producer. Count hops so a cycle made entirely of forwarded
+    /// ports also fails, before scheduling.
     pub fn source<'g>(
         &'g self,
         mut pin: &'g Pin<'a>,
         line: usize,
-        mut filter: impl FnMut(&[u8]),
+        mut visit: impl FnMut(&Binding<'a>),
     ) -> Result<&'g Pin<'a>, CompileError> {
         let mut remaining = self.links.len();
         while let Some(link) = self.links.get(pin) {
             remaining = remaining.checked_sub(1).ok_or_else(|| {
                 CompileError::new(line, format!("cycle at '{}.{}'", pin.alias, pin.port))
             })?;
-            if let Some(keys) = &link.keys {
-                filter(keys);
-            }
+            visit(link);
             pin = &link.from;
         }
         Ok(pin)

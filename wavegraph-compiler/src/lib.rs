@@ -211,14 +211,27 @@ pub fn compile_source(
     name: &str,
     catalog: impl Fn(&str) -> Option<NodeSpec>,
 ) -> Result<CompiledSource, CompileError> {
-    let graph = Graph::expand(source, Domain::Source(name))?;
+    let graph = Graph::expand(
+        source,
+        Domain::Source {
+            name,
+            messages: false,
+        },
+    )?;
+    source_signals(&graph, catalog)
+}
+
+fn source_signals(
+    graph: &Graph<'_>,
+    catalog: impl Fn(&str) -> Option<NodeSpec>,
+) -> Result<CompiledSource, CompileError> {
     if graph.outlets.is_empty() {
         return Err(CompileError::new(
             graph.last_line,
             "a source patch requires a signal outlet",
         ));
     }
-    compile_signals(&graph, catalog, |bus| {
+    compile_signals(graph, catalog, |bus| {
         graph
             .outlets
             .iter()

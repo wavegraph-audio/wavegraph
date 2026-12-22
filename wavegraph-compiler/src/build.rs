@@ -1,5 +1,6 @@
 //! Compile WGL files in a Cargo build script.
 
+pub mod messages;
 mod notes;
 
 pub use notes::{instrument_bindings, note_bindings};
