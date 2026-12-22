@@ -166,6 +166,58 @@ The [808][tr808-wg] keeps its signal and MIDI wiring in one file.
 section. `compile_note_patch` starts at the top-level MIDI inlet. Each
 compiler follows only the definitions reachable from its entry point.
 
+### Experimental typed messages
+
+A cutoff edit and a decay edit can both fit in a `u16`. Sending one to the
+other's receiver is still a wiring error. In the [subtractive example][lead],
+the host declares `cutoff` as `Hz` and `decay` as `Millis` in Rust. The patch
+decides where each value goes.
+
+```text
+    connect cutoff.out voice.cutoff
+    connect decay.out shape.in
+    connect shape.out voice.amp
+    connect shape.out voice.filter
+```
+
+Here `shape` is a Rust function that turns milliseconds into an `Adsr`.
+One call produces the settings for both envelopes. The voice continues to
+advance each envelope at the sample rate. The [generated Rust][dispatch]
+contains just the calls needed at the event frame.
+
+```text
+let v1 = voice::pluck(v0);
+voice::amp(synth, v1);
+voice::filter(synth, v1);
+```
+
+With the `build` feature, `build::messages::compile` returns a normal
+`CompiledSource` and one straight-line route per public control. The
+[host binding][lead-rust] shows how to specialize those routes. Print the
+bindings or compare the generated calls with handwritten dispatch using
+these commands from the workspace root.
+
+```sh
+cargo run --locked -p wavegraph-compiler --features build --example subtractive
+cargo test --locked -p wavegraph-compiler --features build --example subtractive
+```
+
+- Declare each public control with `Inlet::of::<T>`. Use `Inlet::receiver`
+  to infer a destination's payload from `fn(&mut State, T)`. Rust type
+  aliases match. Distinct newtypes require an explicit `Native::map`.
+  Type identity stays in the build process. A type name in a diagnostic
+  serves only to explain a mismatch.
+- Each connected receiver or map has one driver. A map is a pure
+  `fn(I) -> O` with ports `in` and `out`. Every public inlet and map must
+  reach a receiver. Feedback and implicit merges are rejected.
+- Follow each branch to completion in cable order, including through
+  subpatches. At a frame boundary the host finishes one route before
+  applying the next event in sender order. The host owns timing, parameter
+  keys, and range checks.
+- The experiment handles `Copy + 'static` controls flowing into signal
+  processors. Public outputs are signals. The existing MIDI compiler,
+  signal bytecode, and `Process` contract are unchanged.
+
 ### MIDI note routing
 
 `compile_note_patch` compiles a single MIDI inlet and named message outlets.
@@ -211,10 +263,10 @@ assert_eq!(patch.outputs, [0, 1]);
   program reads only buses produced earlier in the same block, stays within
   its object and bus limits, and calls each native instance exactly once
   per block.
-- **Nominal types.** Distinguish `Hz`, `Seconds`, `Decibels`, and `MidiNote` at
-  compile time. Require an explicit conversion from a MIDI note to a filter
-  cutoff in hertz. Erase the types after checking so the audio thread uses
-  the underlying numbers at no extra cost.
+- **Nominal types.** Extend the [typed message experiment][lead] to
+  controls such as `Seconds`, `Decibels`, and `MidiNote`. Require an explicit
+  conversion from a MIDI note to a filter cutoff in hertz. Keep type checks
+  in the compiler so the audio thread uses the underlying numbers.
 - **Explicit execution budgets.** Let hosts supply per-object cost estimates
   for a given target and block size. The compiler could flag patches that
   exceed the FM-1's budget for rendering 128 frames. A deadline guarantee
@@ -237,6 +289,9 @@ intentionally submit for inclusion in this work (as defined in the Apache-2.0
 license) under both licenses above, without additional terms or conditions.
 
 [render]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/tests/render.rs
+[lead]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/examples/subtractive/lead.wg
+[lead-rust]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/examples/subtractive/main.rs
+[dispatch]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/examples/subtractive/dispatch.rs
 [fm1-rack]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/assets/rack.rs
 [tr808-wg]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-808/tr808.wg
 [tr909-wg]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-909/tr909.wg

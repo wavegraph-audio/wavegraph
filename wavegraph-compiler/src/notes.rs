@@ -38,7 +38,7 @@ pub fn compile_note_patch(source: &str) -> Result<Vec<NoteOutlet>, CompileError>
             format!("unknown message inlet '{}.{}'", wire.to.alias, wire.to.port),
         ));
     }
-    let &[input] = graph.inlets.as_slice() else {
+    let &[(_, input)] = graph.inlets.as_slice() else {
         return Err(CompileError::new(
             graph.last_line,
             "a note patch requires one MIDI inlet",
@@ -53,7 +53,10 @@ pub fn compile_note_patch(source: &str) -> Result<Vec<NoteOutlet>, CompileError>
 
     let accepted = |binding: &Binding<'_>| {
         let mut accepted = binding.keys.clone();
-        let pin = graph.source(&binding.from, binding.line, |filter| {
+        let pin = graph.source(&binding.from, binding.line, |link| {
+            let Some(filter) = link.keys.as_deref() else {
+                return;
+            };
             if let Some(keys) = &mut accepted {
                 keys.retain(|key| filter.contains(key));
             } else {

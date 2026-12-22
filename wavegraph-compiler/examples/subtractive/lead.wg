@@ -1,0 +1,20 @@
+# One decay gesture retimes both contours, including during a note.
+patch Lead
+    inlet on
+    inlet off
+    inlet cutoff
+    inlet decay
+
+    node shape pluck
+    node voice Subtractive
+    connect on.out voice.strike
+    connect off.out voice.release
+    connect cutoff.out voice.cutoff
+    connect decay.out shape.in
+    connect shape.out voice.amp
+    connect shape.out voice.filter
+
+    gain trim voice.out 96
+    outlet dry voice.out
+    outlet audio trim.out
+end

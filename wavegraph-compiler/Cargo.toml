@@ -11,12 +11,18 @@ categories = ["compilers", "multimedia::audio"]
 [features]
 build = []
 
+[[example]]
+name = "subtractive"
+required-features = ["build"]
+test = true
+
 [dependencies]
 peg = { version = "0.8.6", default-features = false }
 wavegraph-core.workspace = true
 
 [dev-dependencies]
 wavegraph-dsp.workspace = true
+wavegraph-voices.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
