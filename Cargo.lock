@@ -7753,6 +7753,7 @@ dependencies = [
  "wavegraph-sequencer",
  "wavegraph-supersaw",
  "wavegraph-ui",
+ "wavegraph-voices",
  "wavegraph-wavetable",
 ]
 

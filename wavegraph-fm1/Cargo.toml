@@ -53,6 +53,7 @@ wavegraph-sequencer.workspace = true
 wavegraph-sampler = { workspace = true, features = ["ima-adpcm", "packed-pcm", "recording", "ui"] }
 wavegraph-supersaw = { workspace = true, features = ["ui"] }
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
+wavegraph-voices.workspace = true
 wavegraph-wavetable = { workspace = true, features = ["ui", "compact"] }
 
 [target.'cfg(target_os = "none")'.dependencies]

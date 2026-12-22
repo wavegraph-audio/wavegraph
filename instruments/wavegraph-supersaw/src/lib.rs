@@ -22,7 +22,7 @@ use micromath::F32;
 use wavegraph_core::sample::FromSample;
 use wavegraph_core::{Port, Process, ProcessContext, midi::Note};
 use wavegraph_envelopes::adsr::{Envelope, Timing};
-use wavegraph_voices::Keyboard;
+use wavegraph_voices::keyboard::{KeyAction, KeyEvent, Keyboard, POLYPHONY};
 
 /// Initial detune on the 0–127 panel scale.
 pub const DEFAULT_DETUNE: u8 = 80;
@@ -146,9 +146,9 @@ impl Saw {
 pub struct Supersaw<'a> {
     tuning: &'a Tuning,
     keyboard: Keyboard,
-    voices: [Voice; 4],
+    voices: [Voice; POLYPHONY],
     // Most recent strike first. Moving indices preserves the large FIR histories in place.
-    order: [usize; 4],
+    order: [usize; POLYPHONY],
     params: Params,
 }
 
@@ -483,43 +483,43 @@ impl<'a> Supersaw<'a> {
                 }
                 p.filter_timing = next;
             }
-            Message::VoiceMode(mode) => {
-                let retune = self.keyboard.mode.is_unison() && mode.is_unison();
-                if self.keyboard.set_mode(mode) {
-                    self.revoice(retune);
-                }
-            }
-            Message::NoteOn { note, velocity: 0 } | Message::NoteOff(note) => {
-                let newest = self.keyboard.release(note);
-                if self.keyboard.mode == VoiceMode::Poly {
-                    for v in &mut self.voices {
-                        if v.note == note {
-                            v.release(p);
-                        }
+            Message::VoiceMode(mode) => self.apply_key(KeyEvent::Mode(mode)),
+            Message::NoteOff(note) => self.apply_key(KeyEvent::Off(note)),
+            Message::NoteOn { note, velocity } => self.apply_key(KeyEvent::On { note, velocity }),
+        }
+    }
+
+    /// Apply a shared keyboard gesture at the current frame.
+    pub fn apply_key(&mut self, event: KeyEvent) {
+        // The 2x oscillator halves the step. Reject a sub-tick pitch
+        // before it can take root priority, but always forward releases.
+        if let KeyEvent::On {
+            note,
+            velocity: 1..,
+        } = event
+            && self.tuning.phase_step(note) == 1
+        {
+            return;
+        }
+
+        let p = &self.params;
+        match self.keyboard.apply(event, self.tuning) {
+            KeyAction::Ignore => {}
+            KeyAction::Revoice { retune } => self.revoice(retune),
+            KeyAction::Release(note) => {
+                for voice in &mut self.voices {
+                    if voice.note == note {
+                        voice.release(p);
                     }
-                } else if newest {
-                    self.revoice(false);
                 }
             }
-            Message::NoteOn { note, velocity } => {
-                let step = self.tuning.phase_step(note);
-                if step <= 1 {
-                    return;
-                }
-                let key = Note {
-                    number: note,
-                    velocity,
-                };
-                self.keyboard.press(key);
-                if self.keyboard.mode != VoiceMode::Poly {
-                    self.revoice(false);
-                    return;
-                }
+            KeyAction::Assign(key, step) => {
                 let rank = self
                     .order
                     .iter()
                     .position(|&i| {
-                        self.voices[i].modulation.amp_env.is_gated() && self.voices[i].note == note
+                        self.voices[i].modulation.amp_env.is_gated()
+                            && self.voices[i].note == key.number
                     })
                     .or_else(|| {
                         self.order
@@ -531,7 +531,7 @@ impl<'a> Supersaw<'a> {
                             .iter()
                             .rposition(|&i| !self.voices[i].modulation.amp_env.is_gated())
                     })
-                    .unwrap_or(3);
+                    .unwrap_or(POLYPHONY - 1);
                 self.order[..=rank].rotate_right(1);
                 self.voices[self.order[0]].strike(key, step, p);
             }

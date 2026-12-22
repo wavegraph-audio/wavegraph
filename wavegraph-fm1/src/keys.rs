@@ -14,7 +14,7 @@ use heapless::Vec;
 use wavegraph_909::Voice as Drum;
 use wavegraph_arp::Chord;
 use wavegraph_dsp::bytecode::Error;
-use wavegraph_wavetable::POLYPHONY;
+use wavegraph_voices::keyboard::POLYPHONY;
 
 /// Keep the strike velocity when a transposition lands outside the MIDI range.
 pub(super) fn transpose(note: Note, semitones: i8) -> Note {
@@ -561,9 +561,9 @@ impl<const PANEL: usize> ChannelKeys<PANEL> {
 
     /// Capture real holds before voice stealing or arpeggiation. In
     /// particular, a latched arp pitch has no finger to learn from.
-    fn learn(&self) -> Option<wavegraph_polysynth::Chord> {
+    fn learn(&self) -> Option<wavegraph_voices::Chord> {
         let held = self.panel.iter().chain(&self.midi);
-        wavegraph_polysynth::Chord::learn(held.map(|held| held.note.number))
+        wavegraph_voices::Chord::learn(held.map(|held| held.note.number))
     }
 
     fn latest(&self) -> [PolyKey; POLYPHONY] {

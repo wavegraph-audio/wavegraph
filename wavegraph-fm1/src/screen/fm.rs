@@ -14,7 +14,7 @@ use fm1_graphics::{
 };
 use fm1_rticx::bsp::display::Error;
 use wavegraph_fm::Patch;
-use wavegraph_polysynth::VoiceMode;
+use wavegraph_voices::VoiceMode;
 
 pub(super) const FACE: Rgb565 = super::style::FM.face;
 pub(super) const GREEN: Rgb565 = super::style::FM.accent;

@@ -21,7 +21,7 @@ const INK: Rgb565 = Rgb565::new(2, 8, 3);
 pub(super) struct Panel {
     bank: Option<u8>,
     frame: Option<u8>,
-    status: Option<(Channel, bool, wavegraph_wavetable::VoiceMode)>,
+    status: Option<(Channel, bool, wavegraph_voices::VoiceMode)>,
     controls: Option<Program>,
 }
 

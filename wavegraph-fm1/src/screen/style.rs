@@ -15,7 +15,8 @@ use wavegraph_polysynth::Polysynth;
 use wavegraph_sampler::PitchedSampler;
 use wavegraph_supersaw::Supersaw;
 use wavegraph_ui::{ColorPair, ColorScheme, Colorable};
-use wavegraph_wavetable::{POLYPHONY, Wavetable};
+use wavegraph_voices::keyboard::POLYPHONY;
+use wavegraph_wavetable::Wavetable;
 
 type Color = Rgb565;
 pub(super) type RowColors = ColorPair<Color>;

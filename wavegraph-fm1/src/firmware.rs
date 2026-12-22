@@ -23,7 +23,7 @@ use crate::{
 use fm1_audio::MasterLevel;
 use wavegraph_arp::Chord;
 use wavegraph_monosynth::FilterEnvelopeSource;
-use wavegraph_polysynth::VoiceMode;
+use wavegraph_voices::VoiceMode;
 
 // Publish the chord and its settings under one lock. Only changed, armed
 // channels copy chord storage between the input and audio tasks.
@@ -247,7 +247,7 @@ pub(super) struct Labels {
     pub(super) saw: SawControls,
     pub(super) wave: WaveProgram,
     pub(super) envelope_target: EnvelopeTarget,
-    pub(super) poly_keys: [PolyKey; wavegraph_wavetable::POLYPHONY],
+    pub(super) poly_keys: [PolyKey; wavegraph_voices::keyboard::POLYPHONY],
     pub(super) preset_since: Option<u32>,
     pub(super) preset_role: PresetRole,
     pub(super) view: View,
