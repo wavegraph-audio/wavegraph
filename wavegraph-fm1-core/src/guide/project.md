@@ -23,7 +23,7 @@ RTICX agree on their shared types.
 
 ```toml
 [dependencies]
-fm1-audio = { git = "https://github.com/fm1-rust/fm1-rust", rev = "53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e", default-features = false }
+fm1-audio = { git = "https://github.com/fm1-rust/fm1-rust", rev = "01a4c957a6ec5f551ee3334f677bbc057719a70e", default-features = false }
 static_cell = "2.1.1"
 wavegraph-core = { path = "../wavegraph/wavegraph-core" }
 wavegraph-dsp = { path = "../wavegraph/wavegraph-dsp" }
@@ -31,7 +31,7 @@ wavegraph-fm1-core = { path = "../wavegraph/wavegraph-fm1-core" }
 wavegraph-voices = { path = "../wavegraph/wavegraph-voices" }
 
 [target.'cfg(target_os = "none")'.dependencies]
-fm1-rticx = { git = "https://github.com/fm1-rust/fm1-rust", rev = "53d8d3bd89ee58a2b6e29ce0d4f5914411a5e38e" }
+fm1-rticx = { git = "https://github.com/fm1-rust/fm1-rust", rev = "01a4c957a6ec5f551ee3334f677bbc057719a70e" }
 
 [profile.firmware]
 inherits = "release"
