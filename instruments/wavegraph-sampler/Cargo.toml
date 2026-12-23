@@ -25,7 +25,11 @@ wavegraph-envelopes.workspace = true
 wavegraph-ui = { workspace = true, optional = true }
 wavegraph-voices = { workspace = true, features = ["pcm"] }
 
+[build-dependencies]
+wavegraph-compiler = { workspace = true, features = ["build"] }
+
 [dev-dependencies]
+wavegraph-compiler = { workspace = true, features = ["build"] }
 wavegraph-dsp.workspace = true
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]

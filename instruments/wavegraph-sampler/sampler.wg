@@ -1,0 +1,32 @@
+# One tick produces a whole mono or stereo frame for one sounding key.
+# Keep both integer gain stages before the resonant filter.
+patch SamplerVoice
+    node head Playhead
+    node pcm Interpolate
+    node hit Velocity
+    node tail Release
+    node tone Tone
+
+    connect head.out pcm.window
+    connect pcm.out hit.audio
+    connect hit.out tail.audio
+    connect tail.out tone.audio
+    outlet audio tone.out
+end
+
+# Tone passes its input through unchanged for a flat, settled dry gate.
+# Otherwise Frame carries the same sample into the filter. Both envelopes
+# advance even with the cutoff wide open.
+patch SamplerTone
+    node pcm Frame
+    node volume Adsr instance=Adsr.1
+    node sweep Adsr instance=Adsr.2
+    node low LowPass
+    node amp Vca
+
+    connect pcm.out low.audio
+    connect sweep.out low.envelope
+    connect low.out amp.audio
+    connect volume.out amp.level
+    outlet audio amp.out
+end

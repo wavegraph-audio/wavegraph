@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &sampler-paths
       - 'instruments/wavegraph-sampler/**'
+      - 'wavegraph-compiler/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-core/**'
       - 'wavegraph-voices/**'

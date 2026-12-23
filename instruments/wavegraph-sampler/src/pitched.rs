@@ -23,6 +23,38 @@ const SEMITONES: [u32; 12] = [
 ];
 const FULL_GAIN: u32 = 1 << 24;
 
+/// The two source frames bracketing one output time. Both stereo channels
+/// use the same Q32 fractional distance from `first` to `next`.
+#[derive(Clone, Copy)]
+struct Window<const CHANNELS: usize> {
+    first: [i16; CHANNELS],
+    next: [i16; CHANNELS],
+    fraction: u32,
+}
+
+impl<const CHANNELS: usize> Window<CHANNELS> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "The interpolated value lies between two PCM16 samples."
+    )]
+    fn interpolate(self) -> [i16; CHANNELS] {
+        core::array::from_fn(|i| {
+            interpolate_pcm16(self.first[i], self.next[i], self.fraction) as i16
+        })
+    }
+}
+
+/// A gain of 2^15 is unity. Each stage rounds down to PCM16 independently,
+/// so combining velocity and release into one product would change quiet tails.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "PCM16 times a Q15 gain in 0..=1 fits i32 and cannot increase the magnitude."
+)]
+fn scale<const CHANNELS: usize>(frame: [i16; CHANNELS], gain: i32) -> [i16; CHANNELS] {
+    frame.map(|value| ((i32::from(value) * gain) >> FRAC_BITS) as i16)
+}
+
 /// A drum pad selects an inclusive start and exclusive end in source frames.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Slice {
@@ -678,21 +710,26 @@ impl<'a, const CHANNELS: usize> Voice<'a, CHANNELS> {
         self.cursor.nth(skip)
     }
 
+    // The FM-1 would otherwise pass the window through a stack slot on
+    // every sample. Keep its three fields local to the fused frame.
+    #[inline(always)]
     #[allow(
         clippy::arithmetic_side_effects,
-        clippy::cast_possible_truncation,
-        clippy::cast_possible_wrap,
-        reason = "The Q15 fraction times any PCM16 difference fits i32. Interpolation and both envelope gains stay within PCM16."
+        reason = "Only a step of at least two frames skips past both cached samples."
     )]
-    fn next_frame(&mut self) -> [i16; CHANNELS] {
-        let Some(first) = self.current else {
-            return [0; CHANNELS];
+    fn playhead(&mut self) -> Window<CHANNELS> {
+        // Snapshot before moving. At the last frame of a chop, read()
+        // supplied the loop start or None. Interpolate toward silence at
+        // a one-shot boundary, never into the following chop.
+        let window = Window {
+            first: self.current.unwrap_or([0; CHANNELS]),
+            next: self.next.unwrap_or([0; CHANNELS]),
+            fraction: self.fraction,
         };
-        let next = self.next.unwrap_or([0; CHANNELS]);
-        let mut frame = core::array::from_fn(|channel| {
-            let value = interpolate_pcm16(first[channel], next[channel], self.fraction);
-            ((value * self.gain) >> FRAC_BITS) as i16
-        });
+
+        // A carry out of the Q32 fraction adds one whole source frame.
+        // A unit step reuses the lookahead. For larger steps the decoder
+        // is already two frames ahead of the sample we just captured.
         let (phase, carry) = self.fraction.overflowing_add(self.step_fraction);
         let advance = self.step_whole.saturating_add(u32::from(carry));
         self.fraction = phase;
@@ -704,15 +741,35 @@ impl<'a, const CHANNELS: usize> Voice<'a, CHANNELS> {
             };
             self.next = self.read(0);
         }
-        if self.release_step != 0 {
-            let gain = (self.envelope >> 9) as i32;
-            frame = frame.map(|value| ((i32::from(value) * gain) >> FRAC_BITS) as i16);
-            self.envelope = self.envelope.saturating_sub(self.release_step);
-            if self.envelope == 0 {
-                self.current = None;
-            }
+        window
+    }
+
+    fn velocity(&self, frame: [i16; CHANNELS]) -> [i16; CHANNELS] {
+        scale(frame, self.gain)
+    }
+
+    fn fade(&mut self, frame: [i16; CHANNELS]) -> [i16; CHANNELS] {
+        if self.release_step == 0 {
+            return frame;
         }
-        let out = self.tone.process(frame);
+
+        // Convert Q24 to Q15 before subtracting the step. The first
+        // released frame still gets the full gain of the held note.
+        let gain = (self.envelope >> (24 - FRAC_BITS)).cast_signed();
+        self.envelope = self.envelope.saturating_sub(self.release_step);
+        if self.envelope == 0 {
+            self.current = None;
+        }
+        scale(frame, gain)
+    }
+
+    fn next_frame(&mut self) -> [i16; CHANNELS] {
+        // The last window may retire the playhead. Finish that frame,
+        // then leave the decoder, envelopes, and filter idle together.
+        if self.current.is_none() {
+            return [0; CHANNELS];
+        }
+        let out = include!(concat!(env!("OUT_DIR"), "/voice.rs"));
         if self.tone.finished() {
             self.current = None;
         }
