@@ -60,8 +60,10 @@ script compiles three connected parts into Rust.
 - **SuperSawControl** combines the filter sweep, velocity slew, and amp
   envelope. Notes struck together can share control frames while their
   oscillators and filters remain independent. When the sweep and velocity
-  settle, the compiler moves their reads outside the loop. The amp still
-  advances every frame, including during release.
+  settle, only the amp needs to advance. Conversely, at 100% sustain,
+  the factory amp spends 160 ms decaying from 1 to 1. Once velocity
+  settles, the filter can sweep against a fixed gain. The amp still
+  counts elapsed frames so live edits keep their original timing.
 - **SuperSawOutput** pairs each decimated sample with its control frame.
   The low-pass and VCA run in the loop that adds the key to the mix.
 

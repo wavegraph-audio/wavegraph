@@ -200,6 +200,55 @@ impl Envelope {
         self.inv_frames = ramp.inv_frames;
     }
 
+    /// Advance by `frames` samples if all of them can reuse the current
+    /// level. On failure leave the envelope untouched for scalar playback.
+    ///
+    /// This covers sustain and a decay or sustain edit whose start and
+    /// target coincide. Retain the remaining time even on a flat decay.
+    /// A later edit can lower the target before the decay has finished.
+    #[must_use]
+    pub fn advance_if_constant(&mut self, timing: &Timing, frames: u32) -> bool {
+        // In decay and hold, level = sustain + (from - sustain) * weight.
+        // A zero multiplier proves the entire ramp is flat. Two equal
+        // rounded samples alone would not rule out later movement.
+        let cursor = &mut self.cursor;
+        if !matches!(cursor.stage, DECAY | AdsrCursor::HOLD)
+            || cursor.level != timing.sustain
+            || (cursor.left != 0 && self.from != timing.sustain)
+        {
+            return false;
+        }
+
+        // At decay's endpoint the scalar clock enters hold with no
+        // remaining samples. Any excess frames stay at that same level.
+        cursor.left = cursor.left.saturating_sub(frames);
+        if frames != 0 && cursor.stage == DECAY && cursor.left == 0 {
+            cursor.next_stage();
+        }
+        true
+    }
+
+    /// Skip `frames` samples whose intermediate levels are inaudible.
+    /// The next gate or edit sees the same state as after scalar playback.
+    pub fn advance_by(&mut self, timing: &Timing, mut frames: u32) {
+        // Each ramp is evaluated from its starting level and time left.
+        // Only attack changes the target of the following ramp. Visit its
+        // peak, then let the first sample after the peak initialize decay.
+        // Decay and hold share a target, so the last step can span both.
+        while frames != 0 {
+            let span = if self.cursor.stage == ATTACK {
+                frames.min(self.cursor.left.max(1))
+            } else {
+                frames
+            };
+            // Leave the final tick to advance so rounding and the exact
+            // endpoint agree with the ordinary sample loop.
+            self.cursor.left = self.cursor.left.saturating_sub(span.saturating_sub(1));
+            self.advance(timing);
+            frames = frames.saturating_sub(span);
+        }
+    }
+
     /// Advance one sample and return its gain in 0..=1.
     #[allow(
         clippy::cast_precision_loss,
@@ -232,6 +281,122 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipping_matches_scalar_playback_across_ramps_and_live_edits() {
+        // At 1 kHz every integer millisecond is a segment boundary we
+        // can hit exactly, including the four-frame sustain slew.
+        for attack_us in [0, 3_000] {
+            for decay_us in [0, 5_000] {
+                let patch = Adsr {
+                    attack_us,
+                    decay_us,
+                    sustain_percent: 40,
+                    release_us: 7_000,
+                };
+                let timing = patch.at_sample_period(0.001);
+                let edited = Adsr {
+                    sustain_percent: 75,
+                    ..patch
+                }
+                .at_sample_period(0.001);
+
+                let compare = |start: Envelope, timing: &Timing| {
+                    let mut scalar = start;
+                    for count in 0..=16 {
+                        let mut skipped = start;
+                        skipped.advance_by(timing, count);
+                        assert_eq!(skipped, scalar);
+                        scalar.advance(timing);
+                    }
+                };
+                let mut env = Envelope::IDLE;
+                env.gate_on(&timing);
+                for _ in 0..12 {
+                    compare(env, &timing);
+                    let mut released = env;
+                    released.gate_off(&timing);
+                    compare(released, &timing);
+                    env.advance(&timing);
+                }
+                env.retime(&timing, &edited);
+                assert!(!env.advance_if_constant(&edited, 4));
+                compare(env, &edited);
+            }
+        }
+    }
+
+    #[test]
+    fn flat_decay_preserves_remaining_time_and_subsequent_live_edits() {
+        // One millisecond per frame makes the segment boundaries exact.
+        let patch = Adsr {
+            attack_us: 2_000,
+            decay_us: 40_000,
+            sustain_percent: 100,
+            release_us: 7_000,
+        };
+        let timing = patch.at_sample_period(0.001);
+        let edited = Adsr {
+            decay_us: 80_000,
+            sustain_percent: 20,
+            ..patch
+        }
+        .at_sample_period(0.001);
+        let mut start = Envelope::IDLE;
+        start.gate_on(&timing);
+        for _ in 0..3 {
+            start.advance(&timing);
+        }
+
+        // 39 frames remain of the flat decay. Before the boundary
+        // a sustain edit retimes the decay. After it, the edit slews.
+        for frames in [0, 1, 31, 38, 39, 40, 128] {
+            let mut scalar = start;
+            let mut fast = start;
+            assert!(fast.advance_if_constant(&timing, frames));
+            for _ in 0..frames {
+                assert_eq!(scalar.advance(&timing), start.level());
+            }
+            assert_eq!(fast, scalar);
+            for env in [&mut scalar, &mut fast] {
+                env.retime(&timing, &edited);
+            }
+            for _ in 0..90 {
+                assert_eq!(fast.advance(&edited), scalar.advance(&edited));
+            }
+        }
+    }
+
+    #[test]
+    fn a_changing_envelope_cannot_be_skipped_even_when_samples_round_equal() {
+        let timing = Adsr {
+            attack_us: 1_000,
+            decay_us: 10_000_000,
+            sustain_percent: 99,
+            release_us: 10_000,
+        }
+        .at_sample_period(1.0 / 48_000.0);
+        let mut env = Envelope::IDLE;
+        env.gate_on(&timing);
+        let moving = |env: &mut Envelope| {
+            let before = *env;
+            assert!(!env.advance_if_constant(&timing, 31));
+            assert_eq!(*env, before);
+        };
+        moving(&mut env);
+        for _ in 0..49 {
+            env.advance(&timing);
+        }
+        // A 1% change over 480,000 frames initially moves by about
+        // 4.2e-8 per frame. Adjacent f32 samples can coincide near 1.
+        assert!((0..16).any(|_| {
+            let before = env.level();
+            env.advance(&timing) == before
+        }));
+        moving(&mut env);
+        env.gate_off(&timing);
+        moving(&mut env);
+    }
 
     #[test]
     fn zero_decay_keeps_the_attack_peak_for_one_frame() {

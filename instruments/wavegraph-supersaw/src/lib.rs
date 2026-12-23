@@ -233,20 +233,24 @@ impl ControlFrame {
 }
 
 impl Modulation {
-    fn advance(&mut self, p: &Params) -> ControlFrame {
+    // Avoid a second call frame around the filter envelope on pi32v2.
+    #[inline(always)]
+    fn sweep(env: &mut Envelope, g: &mut f32, p: &Params) -> Coefficients {
         // The filter envelope drives a smoothed cutoff. Neither the
         // contour nor the smoothing history depends on oscillator pitch.
-        let mut sweep = || {
-            let cutoff = self.filter_env.advance(&p.filter_timing);
-            p.filter.coefficients(&mut self.g, cutoff)
-        };
+        let cutoff = env.advance(&p.filter_timing);
+        p.filter.coefficients(g, cutoff)
+    }
+
+    fn advance_into(&mut self, p: &Params, frame: &mut ControlFrame) {
+        let mut sweep = || Self::sweep(&mut self.filter_env, &mut self.g, p);
         let mut velocity = || {
             self.velocity +=
                 (self.target_velocity - self.velocity).clamp(-p.velocity_slew, p.velocity_slew);
             self.velocity
         };
         let mut amplitude = || self.amp_env.advance(&p.amp_timing);
-        include!(concat!(env!("OUT_DIR"), "/control.rs"))
+        *frame = include!(concat!(env!("OUT_DIR"), "/control.rs"));
     }
 }
 
@@ -285,21 +289,32 @@ impl ControlBlock {
             *voice = end;
         } else if let Some((first, rest)) = frames.split_first_mut() {
             let start = *voice;
-            *first = voice.advance(p);
-            // A long amp release can outlast the filter and velocity slews.
-            // If one frame leaves their state unchanged, they stay fixed
-            // until the next event, which starts a new render span.
-            if voice.filter_env == start.filter_env
-                && voice.g == start.g
-                && voice.velocity == start.velocity
-            {
+            voice.advance_into(p, first);
+            // An event ends the block. With fixed parameters, a filter
+            // or velocity slew that returns to its starting state will
+            // repeat that state on every remaining frame.
+            let fixed_filter = voice.filter_env == start.filter_env && voice.g == start.g;
+            let fixed_velocity = voice.velocity == start.velocity;
+            let remaining = u32::try_from(rest.len()).expect("at most 31 frames");
+            if fixed_velocity && voice.amp_env.advance_if_constant(&p.amp_timing, remaining) {
+                // A full-sustain amp can stay flat throughout the filter
+                // sweep. Its clock has already consumed the remaining time.
+                if fixed_filter {
+                    rest.fill(*first);
+                } else {
+                    let velocity = || voice.velocity;
+                    let amplitude = || voice.amp_env.level();
+                    let mut sweep = || Modulation::sweep(&mut voice.filter_env, &mut voice.g, p);
+                    include!(concat!(env!("OUT_DIR"), "/sweep.rs"));
+                }
+            } else if fixed_filter && fixed_velocity {
                 let sweep = || first.filter;
                 let velocity = || voice.velocity;
                 let mut amplitude = || voice.amp_env.advance(&p.amp_timing);
                 include!(concat!(env!("OUT_DIR"), "/held.rs"));
             } else {
                 for frame in rest {
-                    *frame = voice.advance(p);
+                    voice.advance_into(p, frame);
                 }
             }
             self.states = Some((start, *voice));
@@ -398,12 +413,12 @@ impl Voice {
         for saw in &mut self.saws {
             saw.phase = saw.phase.wrapping_add(saw.step.wrapping_mul(ticks));
         }
-        // A short VCA release can leave the VCF releasing into the next strike.
-        for _ in 0..frames {
-            if self.modulation.filter_env.is_idle() {
-                break;
-            }
-            self.modulation.filter_env.advance(&p.filter_timing);
+        // The VCF can still be releasing after the VCA closes. Only
+        // its level at the next strike matters. Unlike phase, a release
+        // cannot wrap and lasts at most u32::MAX frames.
+        let filter = &mut self.modulation.filter_env;
+        if !filter.is_idle() {
+            filter.advance_by(&p.filter_timing, u32::try_from(frames).unwrap_or(u32::MAX));
         }
     }
 

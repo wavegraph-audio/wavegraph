@@ -45,6 +45,9 @@ impl FilterParams {
         clippy::cast_sign_loss,
         reason = "The envelope is in 0..=1 and selects one of eight intervals."
     )]
+    // Both control loops use this at audio rate. Keep the interpolation
+    // beside the envelope tick so the result can stay in registers.
+    #[inline(always)]
     pub(super) fn coefficients(&self, g: &mut f32, envelope: f32) -> Coefficients {
         let position = envelope * 8.0;
         let i = (position as u8).min(7);

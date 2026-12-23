@@ -7,7 +7,7 @@ const PATCH: &str = include_str!("../supersaw.wg");
 
 #[test]
 fn one_mixer_feeds_both_phases_and_one_control_frame_drives_both_consumers() {
-    let [(_, block), (_, moving), (_, held), (_, output)] =
+    let [(_, block), (_, moving), (_, held), (_, sweep), (_, output)] =
         graph::compile(PATCH).expect("Super Saw");
     for call in [
         "stack()",
@@ -34,6 +34,15 @@ fn one_mixer_feeds_both_phases_and_one_control_frame_drives_both_consumers() {
         assert_eq!(body.matches("amplitude()").count(), 1);
         assert_eq!(body.matches("ControlFrame::new(").count(), 1);
     }
+
+    // With constant gain the filter still changes at the output rate.
+    let (setup, tick) = sweep.split_once("for frame in rest").expect("sweep loop");
+    for call in ["velocity()", "amplitude()", "core::ops::Mul::mul("] {
+        assert_eq!(setup.matches(call).count(), 1);
+        assert!(!tick.contains(call));
+    }
+    assert_eq!(tick.matches("sweep()").count(), 1);
+    assert!(!setup.contains("sweep()"));
 }
 
 #[test]
@@ -46,6 +55,6 @@ fn moving_the_vca_before_the_low_pass_only_changes_the_output_loop() {
         .replace("outlet audio amp.out", "outlet audio low.out");
     let original = graph::compile(PATCH).expect("factory routing");
     let swapped = graph::compile(&before).expect("VCA before filter");
-    assert_eq!(original[..3], swapped[..3]);
-    assert_ne!(original[3], swapped[3]);
+    assert_eq!(original[..4], swapped[..4]);
+    assert_ne!(original[4], swapped[4]);
 }
