@@ -23,6 +23,9 @@ wavegraph-core.workspace = true
 wavegraph-envelopes.workspace = true
 wavegraph-lfo.workspace = true
 
+[build-dependencies]
+wavegraph-compiler = { workspace = true, features = ["build"] }
+
 [package.metadata.docs.rs]
 all-features = true
 

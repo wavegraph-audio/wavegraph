@@ -12,8 +12,9 @@ effect at their frame offset. The oscillator keeps advancing through note-off.
 
 The mono and polyphonic instruments use the same [subtractive voice][shared]
 and [WGL patch][wiring]. A note reaches the `on` inlet at its frame offset.
-The generated handler calls `strike` on the single voice, which renders
-directly to the mono outlet until the next event.
+The generated handler calls `strike` on the single voice. Until the next
+event, a single sample loop runs the oscillator, both envelopes, the
+envelope selector, the four-pole filter, and the amplifier in graph order.
 To put it in a custom voice bank, use `wavegraph_voices::SubtractiveVoice`
 directly. The original `Message` name still works in this crate.
 

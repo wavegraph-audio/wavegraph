@@ -37,12 +37,23 @@ The generated handler calls `SubtractiveVoice::set_cutoff_hz` on that
 voice at the event frame. A polyphonic bank sends the edit to every slot,
 so the next note starts with the same cutoff as the held notes.
 
-Both crates enable the `build` feature of `wavegraph-voices` only in
-`[build-dependencies]`. It uses the host standard library to compile the
-patch and write Rust into Cargo's `OUT_DIR`. Leave it off the embedded
-target. The signal path is a single dry output, so the voice still renders
-straight into the caller's buffer. A custom bank can use
-`SubtractiveVoice::apply` directly without compiling WGL.
+There are two entry points in the same file. The instruments enable the
+`build` feature of `wavegraph-voices` only in `[build-dependencies]` to
+compile the `Subtractive` control routes. Leave it off the embedded
+target. The build script of `wavegraph-voices` compiles `SubtractiveSignal`
+into the body of `SubtractiveVoice::render_if_active` for all callers.
+Only the build host needs the compiler.
+
+Between events, one sample loop runs six operations per active voice.
+The oscillator feeds the four-pole filter, then the VCA. Both ADSRs
+advance once per frame so switching the filter source picks up the
+current level. The selector and VCA share the amp sample.
+
+During idle suspension, the voice advances its free-running oscillator
+phase, PWM clock, and cutoff slew once for the entire span.
+The polyphonic bank still owns slot selection and mixing. For a custom
+bank without its own build script, use `SubtractiveVoice::apply` and
+`SubtractiveVoice::render_if_active` to run the same schedule.
 
 [wiring]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-voices/subtractive.wg
 

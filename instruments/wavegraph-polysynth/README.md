@@ -9,9 +9,10 @@ Play chords with the same oscillator, four-pole filter, and VCA envelope as
 [`wavegraph-monosynth`][monosynth]. `Polysynth<'_, N>` holds `N` independent
 [subtractive voices][shared] and borrows one tuning table. Four voices give
 an SH-01A-inspired setup. Each slot runs the monosynth's
-[WGL patch][wiring]. The bank chooses a slot before sending the note to
-the patch. When it steals a held key, the old key reaches `off` before the
-new one reaches `on` at the same frame.
+[WGL patch][wiring] in one sample loop per active voice. The bank still
+mixes in spans of up to 32 frames and chooses a slot before sending the
+note to the patch. When it steals a held key, the old key reaches `off`
+before the new one reaches `on` at the same frame.
 
 [wiring]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-voices/subtractive.wg
 

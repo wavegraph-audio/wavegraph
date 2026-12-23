@@ -25,3 +25,24 @@ patch Subtractive
     connect depth.out voice.filter.depth
     outlet audio voice.out
 end
+
+# The signal path inside SubtractiveVoice. Each slot owns one copy of
+# the state. Both instruments share the compiled sample loop.
+patch SubtractiveSignal
+    node osc Oscillator
+    node amp_env AmpAdsr
+    node filter_env FilterAdsr
+    node contour EnvelopeSource
+    node lp LowPass
+    node vca Vca
+
+    # Both envelopes advance even when the filter follows the amp.
+    # The selector and VCA read the same amp level in this frame.
+    connect amp_env.out contour.amp
+    connect filter_env.out contour.independent
+    connect osc.out lp.in
+    connect contour.out lp.modulation
+    connect lp.out vca.in
+    connect amp_env.out vca.gain
+    outlet audio vca.out
+end

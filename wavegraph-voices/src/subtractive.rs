@@ -1,3 +1,7 @@
+//! Sample kernels for a subtractive voice. A [`SubtractiveVoice`] owns
+//! the state across notes. `Frame` lends its operations to a statically
+//! scheduled patch for the duration of an event-free span.
+
 mod shape;
 
 use crate::{Adsr, Pwm, PwmRate, Tuning, filter::LowPass, render_mono_events, sine_q15};
@@ -115,6 +119,11 @@ struct Contour {
 }
 
 impl Contour {
+    #[inline]
+    fn tick(&mut self) -> f32 {
+        self.envelope.advance(&self.timing)
+    }
+
     const fn new(sample_period: f32) -> Self {
         Self {
             envelope: Envelope::IDLE,
@@ -126,6 +135,88 @@ impl Contour {
         let timing = adsr.at_sample_period(sample_period);
         self.envelope.retime(&self.timing, &timing);
         self.timing = timing;
+    }
+}
+
+/// A right-aligned Q23 signal between the oscillator and amplifier.
+/// Keeping this distinct from the left-aligned PCM output lets Rust reject
+/// a graph that connects the oscillator directly to the audio outlet.
+#[derive(Clone, Copy, Debug)]
+struct Signal(i32);
+
+/// The scalar operations available to a subtractive patch.
+///
+/// Each frame advances the oscillator and both contours once. The
+/// scheduler can reuse their results in any number of downstream calls.
+/// Only the voice owns state. This view also carries the PWM decision
+/// made once at the start of the span.
+#[derive(Debug)]
+struct Frame<'span, 'tuning> {
+    voice: &'span mut SubtractiveVoice<'tuning>,
+    moving: bool,
+}
+
+impl Frame<'_, '_> {
+    /// Read the oscillator at this frame's phase.
+    #[inline]
+    fn oscillator(&mut self) -> Signal {
+        let voice = &mut self.voice;
+        // The square's moving edge needs the instantaneous PWM position.
+        // Other shapes use the fixed mapping for this entire span.
+        let raw = if self.moving {
+            voice.shape.pulse(voice.phase, voice.pwm.tick())
+        } else {
+            voice.shape.sample(voice.waveform, voice.phase)
+        };
+
+        // Promote the signed Q15 waveform to Q23 without rounding.
+        Signal(raw << 8)
+    }
+
+    /// Advance the amplitude ADSR before velocity scaling.
+    #[inline]
+    fn amp_envelope(&mut self) -> f32 {
+        self.voice.amp.tick()
+    }
+
+    /// Advance the independent ADSR even while the filter follows the amp.
+    #[inline]
+    fn filter_envelope(&mut self) -> f32 {
+        self.voice.filter_env.tick()
+    }
+
+    /// Select between the two current levels without advancing either clock.
+    #[inline]
+    #[must_use]
+    fn select(&self, amp: f32, independent: f32) -> f32 {
+        match self.voice.filter_source {
+            FilterEnvelopeSource::Amp => amp,
+            FilterEnvelopeSource::Filter => independent,
+        }
+    }
+
+    /// Apply the four-pole low-pass with a normalized cutoff envelope.
+    #[inline]
+    fn low_pass(&mut self, input: Signal, modulation: f32) -> Signal {
+        Signal(self.voice.filter.process(input.0, modulation))
+    }
+
+    /// Apply strike velocity and the normalized amplitude envelope,
+    /// returning left-aligned PCM for the caller's sample conversion.
+    #[inline]
+    #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "Q23 times 127 fits in i32. The scaled level fits exactly in f32."
+    )]
+    fn amplify(&self, input: Signal, amp: f32) -> i32 {
+        // The FM-1 demo uses velocity / 128 and reserves a further
+        // factor of 16 for mixing. Shift by 7 + 4 before applying the
+        // envelope to preserve the original rounding on negative samples.
+        let q23 = (input.0 * i32::from(self.voice.velocity)) >> 11;
+        ((q23 as f32 * amp) as i32) << 8
     }
 }
 
@@ -256,10 +347,8 @@ impl<'a> SubtractiveVoice<'a> {
     /// sample and returns `true`.
     #[must_use]
     #[allow(
-        clippy::arithmetic_side_effects,
-        clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
-        reason = "The velocity product fits in i32. The scaled Q23 level fits exactly in f32 and envelope gain is in 0..=1."
+        reason = "Only the low 32 bits affect the wrapping phase."
     )]
     pub fn render_if_active<S: FromSample<i32>>(&mut self, output: &mut [S]) -> bool {
         if self.suspend_idle && self.amp.envelope.is_idle() && self.filter_env.envelope.is_idle() {
@@ -278,24 +367,20 @@ impl<'a> SubtractiveVoice<'a> {
         if !moving {
             self.pwm.advance(output.len());
         }
+
+        let mut frame = Frame {
+            voice: self,
+            moving,
+        };
         for sample in output {
-            // Preserve the FM-1 demo's Q23 level (about -24 dBFS at full velocity).
-            let oscillator = if moving {
-                self.shape.pulse(self.phase, self.pwm.tick())
-            } else {
-                self.shape.sample(self.waveform, self.phase)
-            } << 8;
-            let amp = self.amp.envelope.advance(&self.amp.timing);
-            // Both contours track the note through live source changes.
-            let independent = self.filter_env.envelope.advance(&self.filter_env.timing);
-            let modulation = match self.filter_source {
-                FilterEnvelopeSource::Amp => amp,
-                FilterEnvelopeSource::Filter => independent,
-            };
-            let filtered = self.filter.process(oscillator, modulation);
-            let q23 = (filtered * i32::from(self.velocity)) >> 11;
-            *sample = S::from_sample(((q23 as f32 * amp) as i32) << 8);
-            self.phase = self.phase.wrapping_add(self.step);
+            // SubtractiveSignal supplies one straight-line expression.
+            // Rust checks the signal, contour, and final PCM types here.
+            let pcm: i32 = include!(concat!(env!("OUT_DIR"), "/sample.rs"));
+            *sample = S::from_sample(pcm);
+
+            // Every node observes the same frame. Advance the oscillator
+            // clock only after emission, wrapping at 2^32 counts per turn.
+            frame.voice.phase = frame.voice.phase.wrapping_add(frame.voice.step);
         }
         true
     }
