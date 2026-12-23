@@ -4,6 +4,9 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+mod signal;
+
 use crate::{Adsr, FilterEnvelopeSource, PwmRate, SubtractiveVoice, Waveform};
 use alloc::{format, string::String};
 use std::{env, fs, io, path::PathBuf};

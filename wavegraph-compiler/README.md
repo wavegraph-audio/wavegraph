@@ -232,6 +232,53 @@ cargo test --locked -p wavegraph-compiler --features build --example subtractive
   processors. Public outputs are signals. The existing MIDI compiler,
   signal bytecode, and `Process` contract are unchanged.
 
+### Fuse a source patch into one sample loop
+
+For a graph of single-rate kernels, call `build::fuse` on the signal
+schedule returned by `compile_source` or `rust_bindings`. The build
+script supplies a Rust callable for each object. WGL determines which
+results feed which arguments. In the [subtractive patch][synth],
+`Subtractive` handles typed controls at event boundaries. The voice
+crate compiles `SubtractiveSignal` into this shared loop body.
+
+```text
+{
+    let s0 = frame.oscillator();
+    let s1 = frame.amp_envelope();
+    let s2 = frame.filter_envelope();
+    let s3 = frame.select(s1, s2);
+    let s4 = frame.low_pass(s0, s3);
+    frame.amplify(s4, s1)
+}
+```
+
+The selector and the VCA read the same `s1`. Inlining the expression at
+both uses would advance the amplitude envelope twice. Each bus therefore
+becomes a local, with the final call returning the sample directly.
+The host still splits the block at event frames and owns the sample loop.
+There are no block buffers or bytecode instructions between these calls
+on the target.
+
+The contract is deliberately narrow. Each native call consumes one
+value per input and produces one copyable result per frame. Each object
+owns its state, every path leads to the same output, and no call needs
+future samples. Rust checks the signal types at the generated call sites.
+Block processors, built-in gains and mixers, and multi-output nodes still
+use the ordinary signal backend. Fusion is opt-in.
+
+This is the unit-rate case of [synchronous dataflow][sdf]. The fixed
+rates give a repeating schedule one frame long. [StreamIt, section
+4.1][streamit] uses local values to eliminate buffers during fusion.
+[Faust][faust] also generates a scalar loop by default and can split
+it for vectorization. [Halide's scheduling tutorial][halide] explores
+the tradeoff between storing a result and computing it again. Here a
+stateful producer rules out recomputation.
+
+[sdf]: https://ptolemy.berkeley.edu/publications/papers/87/staticscheduling/
+[streamit]: https://people.csail.mit.edu/thies/papers/streamit-622.pdf#page=8
+[faust]: https://faustdoc.grame.fr/manual/compiler/
+[halide]: https://halide-lang.org/docs/tutorial/lesson_08_scheduling_2.html
+
 ### MIDI note routing
 
 `compile_note_patch` compiles a single MIDI inlet and named message outlets.
