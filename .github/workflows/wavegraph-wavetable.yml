@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &wavegraph-wavetable-paths
       - 'instruments/wavegraph-wavetable/**'
+      - 'wavegraph-compiler/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-instrument/**'
       - 'wavegraph-ui/**'

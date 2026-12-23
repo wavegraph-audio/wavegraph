@@ -1,0 +1,29 @@
+# The bank is borrowed for the span. Each sounding key owns both clocks.
+patch WavetableVoice
+    node bank Bank
+    node scan Scan
+    node motionTime MotionTiming
+    node ampTime AmpTiming
+    node sweep Cursor
+    node motion Adsr instance=Adsr.2
+    node position FramePosition
+    node phase Phase
+    node wave Lookup
+    node volume Adsr instance=Adsr.1
+    node amp Vca
+
+    connect scan.out motionTime.scan
+    connect motionTime.out motion.timing
+    connect ampTime.out volume.timing
+
+    connect scan.out sweep.scan
+    connect scan.out position.scan
+    connect sweep.out position.cursor
+    connect motion.out position.level
+    connect bank.out wave.bank
+    connect phase.out wave.phase
+    connect position.out wave.position
+    connect wave.out amp.sample
+    connect volume.out amp.level
+    outlet audio amp.out
+end

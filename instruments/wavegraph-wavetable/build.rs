@@ -1,4 +1,4 @@
-//! Bake each dry organ voicing into two single-cycle frames on the build host.
+//! Compile the per-key graph and bake two single-cycle frames per organ.
 //!
 //! Every oscillator in the original WaveGraph House voice shares one phase.
 //! Its sustained mixture B and key pulse P therefore repeat once per root
@@ -9,12 +9,20 @@
 use core::f64::consts::{PI, TAU};
 use std::{env, fs, path::PathBuf};
 
+#[path = "build/graph.rs"]
+mod graph;
 mod pack;
 
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=pack.rs");
+    println!("cargo:rerun-if-changed=build/graph.rs");
+    println!("cargo:rerun-if-changed=wavetable.wg");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    let voice = graph::compile(include_str!("wavetable.wg"))
+        .map_err(|error| std::io::Error::other(format!("wavetable.wg: {error}")))?;
+    fs::write(out.join("voice.rs"), voice)?;
+
     let house = bank(false);
     let analog = bank(true);
     fs::write(out.join("house.wt12"), &house)?;

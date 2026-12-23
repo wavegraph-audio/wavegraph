@@ -49,6 +49,23 @@ Hosts using the optional instrument definition register the kind
 scan controls explicitly. The previous organ controls and saved sounds
 have a different format.
 
+## Voice graph
+
+[wavetable.wg][voice] wires one key. Rust selects a voice slot and sets its
+pitch and velocity at note-on. Between events, all sounding keys share a
+borrowed bank, scan settings, and envelope timings. The build script lifts
+these inputs out of the sample loop and compiles the rest of the graph
+into that loop. The same graph reads packed cycles and compressed flash
+data without allocating buffers between nodes.
+
+Follow the two inputs to the table reader that change with time. Phase
+selects a point in a cycle. Position selects a frame or a blend of frames.
+Stepped and Smooth hold a position, OneShot and PingPong move a cursor,
+and Envelope uses a second ADSR. Only the amplitude ADSR decides when a
+key is silent, so a vowel can keep changing during the release.
+
+[voice]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-wavetable/wavetable.wg
+
 ## Reading compressed cycles from flash
 
 The `compact` feature builds `COMPACT_BANKS` in factory order from the same

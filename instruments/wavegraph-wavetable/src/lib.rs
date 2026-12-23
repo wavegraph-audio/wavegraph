@@ -163,6 +163,62 @@ impl Voice {
             self.position_envelope.gate_off(position_timing);
         }
     }
+
+    /// One full turn is 2^32 units. Return the phase before addition so
+    /// the first sample of a new note reads point zero of the cycle.
+    fn phase(&mut self) -> u32 {
+        let phase = self.phase;
+        self.phase = phase.wrapping_add(self.step);
+        phase
+    }
+
+    /// Read before stepping so the sweep includes its starting frame.
+    /// The cursor counts samples independently of oscillator pitch.
+    fn cursor(&mut self, travel: &Travel) -> Cursor {
+        let cursor = self.cursor;
+        travel.advance(&mut self.cursor);
+        cursor
+    }
+
+    fn motion(&mut self, timing: Option<&Timing>) -> f32 {
+        timing.map_or(0.0, |t| self.position_envelope.advance(t))
+    }
+
+    fn volume(&mut self, timing: Option<&Timing>) -> f32 {
+        timing.map_or(0.0, |t| self.envelope.advance(t))
+    }
+
+    /// Phase selects a point within the cycle, and the Q8.8 position
+    /// selects the frame pair. Pitch fixes the harmonic limit at key-on.
+    fn lookup<W: bank::ReadCycle>(&self, bank: &Bank<'_, W>, phase: u32, position: u16) -> i32 {
+        bank.sample(self.level, phase, position)
+    }
+
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "Interpolated PCM16 fits exactly in f32."
+    )]
+    fn amplify(&self, sample: i32, level: f32) -> f32 {
+        sample as f32 * self.gain * level
+    }
+}
+
+/// Preserve slot order when summing. A release can finish within the span,
+/// so check the gate before advancing the clocks of each individual key.
+fn mix<S: FromSample<f32>>(
+    output: &mut [S],
+    voices: &mut [Voice],
+    mut tick: impl FnMut(&mut Voice) -> f32,
+) {
+    for sample in output {
+        let mut sum = 0.0;
+        for voice in &mut *voices {
+            if !voice.envelope.is_idle() {
+                sum += tick(voice);
+            }
+        }
+        *sample = S::from_sample(sum);
+    }
 }
 
 /// Four voices sharing read-only banks and tuning. The most recent strike
@@ -257,7 +313,7 @@ impl<'a, T: Borrow<Tuning>, W: Copy> Wavetable<'a, T, W> {
     }
 
     fn revoice(&mut self, retune: bool) {
-        let position_timing = (self.scan.mode == Mode::Envelope).then_some(&self.position_timing);
+        let position_timing = self.travel.envelope_timing(&self.position_timing);
         for (i, voice) in self.voices.slots_mut().iter_mut().enumerate() {
             if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning.borrow()) {
                 if retune && voice.envelope.is_gated() {
@@ -328,17 +384,13 @@ impl<'a, T: Borrow<Tuning>, W: Copy> Wavetable<'a, T, W> {
                         step,
                         self.bank,
                         &self.timing,
-                        (self.scan.mode == Mode::Envelope).then_some(&self.position_timing),
+                        self.travel.envelope_timing(&self.position_timing),
                     );
                 }
             }
         }
     }
 
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "Interpolated PCM16 fits exactly in f32."
-    )]
     fn render<S: FromSample<f32>>(&mut self, output: &mut [S])
     where
         W: bank::ReadCycle,
@@ -348,24 +400,13 @@ impl<'a, T: Borrow<Tuning>, W: Copy> Wavetable<'a, T, W> {
             output.fill_with(|| S::from_sample(0.0));
             return;
         }
-        for sample in output {
-            let mut sum = 0.0;
-            for v in &mut *voices {
-                if !v.envelope.is_idle() {
-                    let level = if self.scan.mode == Mode::Envelope {
-                        v.position_envelope.advance(&self.position_timing)
-                    } else {
-                        0.0
-                    };
-                    let position = self.travel.position(v.cursor, level);
-                    let value = self.bank.sample(v.level, v.phase, position);
-                    sum += value as f32 * v.gain * v.envelope.advance(&self.timing);
-                    v.phase = v.phase.wrapping_add(v.step);
-                    self.travel.advance(&mut v.cursor);
-                }
-            }
-            *sample = S::from_sample(sum);
-        }
+        // The bank and timings cannot change before the next event.
+        // A disabled position envelope has no clock and stays frozen.
+        let bank = || &self.bank;
+        let scan = || &self.travel;
+        let motion_timing = |travel: &Travel| travel.envelope_timing(&self.position_timing);
+        let amp_timing = || Some(&self.timing);
+        include!(concat!(env!("OUT_DIR"), "/voice.rs"));
     }
 }
 

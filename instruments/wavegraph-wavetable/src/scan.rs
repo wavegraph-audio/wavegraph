@@ -1,3 +1,5 @@
+use wavegraph_envelopes::adsr::Timing;
+
 /// How a note selects frames over its lifetime. Every mode interpolates
 /// samples inside each oscillator cycle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,6 +63,11 @@ pub(super) struct Cursor {
 }
 
 impl Travel {
+    /// Gate and clock the position envelope only when it controls the frame.
+    pub(super) fn envelope_timing(self, timing: &Timing) -> Option<&Timing> {
+        (self.mode == Mode::Envelope).then_some(timing)
+    }
+
     #[allow(
         clippy::arithmetic_side_effects,
         clippy::cast_precision_loss,
@@ -89,7 +96,7 @@ impl Travel {
         clippy::cast_sign_loss,
         reason = "The elapsed clock stays within the endpoints; both positions fit u16."
     )]
-    pub(super) fn position(self, cursor: Cursor, envelope: f32) -> u16 {
+    pub(super) fn position(&self, cursor: Cursor, envelope: f32) -> u16 {
         match self.mode {
             Mode::Stepped => self.start.saturating_add(128) & 0xff00,
             Mode::Smooth => self.start,
