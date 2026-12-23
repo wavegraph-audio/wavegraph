@@ -5,7 +5,7 @@
 [![Build status][ci-badge]][ci]
 
 Build an instrument out of reusable sound sources and voice allocation
-logic. This crate is `no_std` and requires no allocator. The host picks the
+logic. The voices are `no_std` and require no allocator. The host picks the
 instrument and the instrument decides how to play and mix its voices.
 
 ## Play one voice
@@ -28,6 +28,23 @@ assert!(voice.render_if_active(&mut output));
 assert!(output.iter().any(|&sample| sample != I24::SILENCE));
 voice.apply(Message::NoteOff(69));
 ```
+
+## Wire a subtractive voice
+
+The monosynth and polysynth share [subtractive.wg][wiring]. Follow a
+`CutoffHz(1200)` edit from the `cutoff` inlet to `voice.filter.cutoff`.
+The generated handler calls `SubtractiveVoice::set_cutoff_hz` on that
+voice at the event frame. A polyphonic bank sends the edit to every slot,
+so the next note starts with the same cutoff as the held notes.
+
+Both crates enable the `build` feature of `wavegraph-voices` only in
+`[build-dependencies]`. It uses the host standard library to compile the
+patch and write Rust into Cargo's `OUT_DIR`. Leave it off the embedded
+target. The signal path is a single dry output, so the voice still renders
+straight into the caller's buffer. A custom bank can use
+`SubtractiveVoice::apply` directly without compiling WGL.
+
+[wiring]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-voices/subtractive.wg
 
 ## Choose the parts
 

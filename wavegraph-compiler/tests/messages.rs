@@ -2,8 +2,8 @@
 #![cfg(feature = "build")]
 
 use wavegraph_compiler::{
-    CompileError, NodeSpec,
-    build::messages::{Inlet, Instrument, Native, Step, compile},
+    CompileError, NodeSpec, bind_message,
+    build::messages::{Inlet, Instrument, Native, Step, compile, rust_bindings},
     compile_source,
 };
 
@@ -11,6 +11,78 @@ const VOICE: NodeSpec = NodeSpec {
     inputs: &[],
     outputs: &["out"],
 };
+
+#[test]
+fn rust_routes_share_one_conversion_and_address_the_right_instances() {
+    fn widen(value: u8) -> u16 {
+        value.into()
+    }
+    fn tune(state: &mut u16, hz: u16) {
+        *state = hz;
+    }
+
+    // The patch uses Rust keywords and a dotted port. Only the host knows
+    // the Rust names. Cable order deliberately reverses declaration order.
+    let source = "patch Pair
+        inlet type
+        node first voice
+        node cast match
+        node second voice
+        connect type.out cast.in
+        connect cast.out second.filter.hz
+        connect cast.out first.filter.hz
+        mix sum first.out second.out
+        outlet audio sum.out
+    end";
+    let controls = [bind_message!(control type: u8)];
+    let voice = Native::processor(VOICE, [bind_message!(receiver "filter.hz" => tune)]);
+    let catalog = [("voice", voice), ("match", bind_message!(map widen))];
+    let bind =
+        |targets: &[&str]| rust_bindings(source, "Pair", &controls, &catalog, "Pair", targets);
+    let (_, rust) = bind(&["&mut synth.a", "&mut synth.b"]).expect("two state slots");
+    assert!(rust.contains("fn route_type(synth: &mut Pair, v0: u8)"));
+    assert_eq!(rust.matches("widen(").count(), 1);
+    assert!(
+        rust.contains(
+            "let v1 = widen(v0);\n    tune(&mut synth.b, v1);\n    tune(&mut synth.a, v1);"
+        )
+    );
+    let error = bind(&["synth"]).expect_err("missing state slot");
+    assert!(error.message.contains("expected 2 Rust targets"));
+}
+
+#[test]
+fn an_unbound_map_or_receiver_never_turns_into_a_rust_path() {
+    let source = "patch One
+        inlet value
+        node m convert
+        node v voice
+        connect value.out m.in
+        connect m.out v.key
+        outlet audio v.out
+    end";
+    let controls = [bind_message!(control value: u8)];
+    let error = |map| {
+        let voice = Native::processor(VOICE, [Inlet::of::<u8>("key")]);
+        rust_bindings(
+            source,
+            "One",
+            &controls,
+            &[("convert", map), ("voice", voice)],
+            "Voice",
+            &["synth"],
+        )
+        .expect_err("missing function path")
+    };
+    assert!(
+        error(Native::map(core::convert::identity::<u8>))
+            .message
+            .contains("map 'convert'")
+    );
+    let missing = error(bind_message!(map core::convert::identity::<u8>));
+    assert_eq!(missing.line, 4);
+    assert!(missing.message.contains("voice.key"));
+}
 
 fn instrument(source: &str) -> Result<Instrument, CompileError> {
     type Velocity = u8;

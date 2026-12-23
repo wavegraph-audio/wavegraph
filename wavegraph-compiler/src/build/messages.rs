@@ -1,9 +1,13 @@
-//! Experimental static routing for a source instrument with typed controls.
+//! Static routing for a source instrument with typed controls.
 //!
 //! Rust declares the payloads. WGL connects them. Each public inlet starts
 //! one synchronous route through unary maps to native receivers. Specialize
-//! those routes in the host's build script, just as for the signal schedule.
+//! those routes with [`rust_bindings`] in the host's build script.
 //! No type IDs, message queues, or message instructions enter the audio graph.
+
+mod rust;
+
+pub use rust::{Control, rust_bindings};
 
 use crate::{
     CompileError, CompiledSource, NodeSpec, bind_node, source_signals,
@@ -40,6 +44,7 @@ impl Payload {
 pub struct Inlet {
     name: &'static str,
     payload: Payload,
+    receiver: Option<&'static str>,
 }
 
 impl Inlet {
@@ -49,6 +54,7 @@ impl Inlet {
         Self {
             name,
             payload: Payload::of::<T>(),
+            receiver: None,
         }
     }
 
@@ -57,6 +63,15 @@ impl Inlet {
     #[must_use]
     pub fn receiver<S, T: Copy + 'static>(name: &'static str, _: fn(&mut S, T)) -> Self {
         Self::of::<T>(name)
+    }
+
+    /// Supply the target-side Rust function path for this receiver.
+    /// A build script can use `stringify!` on the same path it passed to
+    /// [`Self::receiver`]. Dotted WGL port names never become Rust syntax.
+    #[must_use]
+    pub fn bind(mut self, path: &'static str) -> Self {
+        self.receiver = Some(path);
+        self
     }
 }
 
@@ -71,6 +86,7 @@ enum Output {
 pub struct Native {
     inputs: Vec<Inlet>,
     output: Output,
+    conversion: Option<&'static str>,
 }
 
 impl Native {
@@ -80,6 +96,7 @@ impl Native {
         Self {
             inputs: inputs.into(),
             output: Output::Signals(signals),
+            conversion: None,
         }
     }
 
@@ -90,7 +107,15 @@ impl Native {
         Self {
             inputs: vec![Inlet::of::<I>("in")],
             output: Output::Message(Payload::of::<O>()),
+            conversion: None,
         }
+    }
+
+    /// Supply the target-side Rust function path for a [`Self::map`].
+    #[must_use]
+    pub fn bind_map(mut self, path: &'static str) -> Self {
+        self.conversion = Some(path);
+        self
     }
 }
 
@@ -211,7 +236,7 @@ impl<'a> Wiring<'a> {
                 Some(self.sender(line, alias, payload))
             }
         };
-        for &Inlet { name, payload } in &spec.inputs {
+        for &Inlet { name, payload, .. } in &spec.inputs {
             if !syntax::valid_port(name) {
                 return Err(CompileError::new(
                     line,

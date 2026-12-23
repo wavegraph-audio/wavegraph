@@ -1,0 +1,27 @@
+# Each slot owns one voice. The host chooses a slot before sending a key
+# and visits every slot, including idle ones, when a control changes.
+patch Subtractive
+    inlet on
+    inlet off
+    inlet waveform
+    inlet shape
+    inlet pwm
+    inlet cutoff
+    inlet amp
+    inlet filter
+    inlet source
+    inlet depth
+
+    node voice SubtractiveVoice
+    connect on.out voice.strike
+    connect off.out voice.release
+    connect waveform.out voice.osc.waveform
+    connect shape.out voice.osc.shape
+    connect pwm.out voice.osc.pwm
+    connect cutoff.out voice.filter.cutoff
+    connect amp.out voice.amp.envelope
+    connect filter.out voice.filter.envelope
+    connect source.out voice.filter.source
+    connect depth.out voice.filter.depth
+    outlet audio voice.out
+end

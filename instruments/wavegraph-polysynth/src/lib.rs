@@ -14,6 +14,10 @@ pub use wavegraph_voices::{
     render_mono_events,
 };
 
+mod patch {
+    include!(concat!(env!("OUT_DIR"), "/subtractive.rs"));
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Slot {
     voice: usize,
@@ -67,7 +71,7 @@ impl<'a, const VOICES: usize> Polysynth<'a, VOICES> {
                     .promote_matching(|s| s.key == VoiceState::Held(note))
                 {
                     slot.key = VoiceState::Released(note);
-                    self.voices[slot.voice].apply(Message::NoteOff(note));
+                    patch::apply(&mut self.voices[slot.voice], Message::NoteOff(note));
                 }
             }
             Message::NoteOn { note, .. } => {
@@ -81,13 +85,13 @@ impl<'a, const VOICES: usize> Polysynth<'a, VOICES> {
                 let voice = &mut self.voices[slot.voice];
                 if let VoiceState::Held(old) = previous {
                     // Lower the gate so this strike starts a fresh attack.
-                    voice.apply(Message::NoteOff(old));
+                    patch::apply(voice, Message::NoteOff(old));
                 }
-                voice.apply(message);
+                patch::apply(voice, message);
             }
             control => {
                 for voice in &mut self.voices {
-                    voice.apply(control);
+                    patch::apply(voice, control);
                 }
             }
         }

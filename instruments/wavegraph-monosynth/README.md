@@ -10,7 +10,10 @@ velocity, waveform, filter cutoff and envelopes, and one mono signal outlet. Sin
 sawtooth and square share a continuous 32-bit phase accumulator. Events take
 effect at their frame offset. The oscillator keeps advancing through note-off.
 
-The mono and polyphonic instruments use the same [subtractive voice][shared].
+The mono and polyphonic instruments use the same [subtractive voice][shared]
+and [WGL patch][wiring]. A note reaches the `on` inlet at its frame offset.
+The generated handler calls `strike` on the single voice, which renders
+directly to the mono outlet until the next event.
 To put it in a custom voice bank, use `wavegraph_voices::SubtractiveVoice`
 directly. The original `Message` name still works in this crate.
 
@@ -107,6 +110,7 @@ license) under both licenses above, without additional terms or conditions.
 [engine]: https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dsp#follow-a-note-through-two-buses
 [percussion]: https://docs.rs/wavegraph-voices/latest/wavegraph_voices/percussion/
 [shared]: https://docs.rs/wavegraph-voices/latest/wavegraph_voices/struct.SubtractiveVoice.html
+[wiring]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-voices/subtractive.wg
 [SH-101]: https://support.roland.com/hc/en-us/articles/201921519-SH-101-Technical-Specifications
 [apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-monosynth/LICENSE-APACHE
 [mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-monosynth/LICENSE-MIT

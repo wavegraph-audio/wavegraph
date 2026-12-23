@@ -17,5 +17,8 @@ wavegraph-core.workspace = true
 wavegraph-voices.workspace = true
 wavegraph-ui = { workspace = true, optional = true }
 
+[build-dependencies]
+wavegraph-voices = { workspace = true, features = ["build"] }
+
 [lints]
 workspace = true
