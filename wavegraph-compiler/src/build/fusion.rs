@@ -1,8 +1,9 @@
 //! Fuse a source schedule at the granularity chosen by its host.
 
 use crate::{CompileError, CompiledSource, Node, NodeSpec, compile_source};
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use core::fmt::Write;
+use wavegraph_core::InstrumentId;
 use wavegraph_core::bytecode::{Op, VERSION};
 
 /// Emit a Rust block computing one tick of a single-output source patch.
@@ -52,29 +53,59 @@ pub struct FusedSpan {
 
 /// Bind a named region of a patch to a fixed set of native operations.
 ///
-/// Each entry gives a node kind, its input names in Rust argument order,
-/// and its binding. Each kind occurs once and has one output named `out`.
-/// This lets the host lend a particular piece of state to each role.
-/// Node aliases and declaration order are free to change. Use [`fuse_span`]
-/// directly for multiple instances of the same kind or constructor options.
+/// Each entry gives a kind or canonical instance ID, input names in Rust
+/// argument order, and a binding. For repeated kinds, use explicit IDs
+/// such as `Adsr.1` and `Adsr.2` in the table and matching `instance=`
+/// declarations in WGL. Each kind has one input signature and one output
+/// named `out`. Each ID selects its own Rust state, independent of local
+/// aliases and declaration order. Use [`fuse_span`] for custom options.
 ///
 /// # Errors
 /// Returns [`compile_source`] or [`fuse_span`] errors. Rejects missing or
-/// repeated roles, options, and any outlet other than the single named one.
+/// repeated roles, conflicting signatures, options other than `instance`,
+/// and any outlet other than the single named one.
 pub fn compile_region(
     source: &str,
     name: &str,
     outlet: &str,
     bindings: &[(&str, &'static [&'static str], Kernel)],
 ) -> Result<FusedSpan, CompileError> {
+    let end = source.lines().count();
+    // WGL resolves ports by kind before scheduling calls. A repeated kind
+    // must therefore agree on argument order even if the Rust methods differ.
+    let mut ports = BTreeMap::new();
+    let mut roles = BTreeMap::new();
+    for &(role, inputs, kernel) in bindings {
+        // Unaddressed native kinds can be arbitrary WGL words, e.g.
+        // `low-pass`. Only a canonical ID names an instance here.
+        let kind = InstrumentId::parse(role).map_or(role, |id| id.kind);
+        if roles.insert(role, kernel).is_some() {
+            return Err(CompileError::new(
+                end,
+                format!("duplicate binding for {role}"),
+            ));
+        }
+        if let Some(previous) = ports.insert(kind, inputs) {
+            if roles.contains_key(kind) {
+                return Err(CompileError::new(
+                    end,
+                    format!("use explicit instances for {kind}"),
+                ));
+            }
+            if previous != inputs {
+                return Err(CompileError::new(
+                    end,
+                    format!("conflicting inputs for {kind}"),
+                ));
+            }
+        }
+    }
     let graph = compile_source(source, name, |kind| {
-        let &(_, inputs, _) = bindings.iter().find(|b| b.0 == kind)?;
         Some(NodeSpec {
-            inputs,
+            inputs: ports.get(kind)?,
             outputs: &["out"],
         })
     })?;
-    let end = source.lines().count();
     if !matches!(graph.outputs.as_slice(), [(port, _)] if port == outlet) {
         return Err(CompileError::new(
             end,
@@ -82,22 +113,15 @@ pub fn compile_region(
         ));
     }
 
-    // Object IDs are distinct even when two declarations would advance
-    // the same state. Consume the binding itself exactly once as well.
-    let mut roles = alloc::collections::BTreeMap::new();
-    for &(kind, _, kernel) in bindings {
-        if roles.insert(kind, kernel).is_some() {
-            return Err(CompileError::new(
-                end,
-                format!("duplicate binding for {kind}"),
-            ));
-        }
-    }
+    // Consume each role once. An explicit ID can never fall back to a
+    // bare kind or bind by declaration order.
     let span = fuse_span(&graph, |node| {
-        if !node.options.is_empty() {
-            return None;
-        }
-        roles.remove(node.kind.as_str())
+        let role = match node.options.as_slice() {
+            [] => node.kind.as_str(),
+            [_] => node.instance()?,
+            _ => return None,
+        };
+        roles.remove(role)
     })?;
     if let Some(kind) = roles.keys().next() {
         return Err(CompileError::new(end, format!("missing {kind} in {name}")));
@@ -157,7 +181,8 @@ pub fn fuse_span(
             return Err(CompileError::new(node.line, "repeated signal object"));
         }
         let binding = kernel(node).ok_or_else(|| {
-            CompileError::new(node.line, format!("no scalar binding for {}", node.kind))
+            let role = node.instance().unwrap_or(&node.kind);
+            CompileError::new(node.line, format!("no scalar binding for {role}"))
         })?;
 
         // In topological order every input already has a rate. Even a
@@ -265,6 +290,61 @@ mod tests {
         assert!(compile_region(source, "Lead", "audio", &[binding, binding]).is_err());
         let options = source.replace("node a Source", "node a Source instance=fixed");
         assert!(compile_region(&options, "Lead", "audio", &[binding]).is_err());
+    }
+
+    #[test]
+    fn instances_bind_by_id_instead_of_alias_or_call_order() {
+        let source = "patch Pair
+            node right Lfo instance=Lfo.2
+            node left Lfo instance=Lfo.1
+            node mix stereo-mix
+            connect Lfo.1.out mix.left
+            connect right.out mix.right
+            outlet audio mix.out
+            end";
+        let inputs: &[&str] = &[];
+        let bindings = [
+            ("Lfo.1", inputs, Kernel::Tick("first")),
+            ("Lfo.2", &[], Kernel::Tick("second")),
+            ("stereo-mix", &["left", "right"], Kernel::Pure("mix")),
+        ];
+        let compile = |patch: &str| compile_region(patch, "Pair", "audio", &bindings);
+        let pair = compile(source).expect("two clocks");
+        assert_eq!(
+            pair.body,
+            "{\n    let s0 = second();\n    let s1 = first();\n    mix(s1, s0)\n}"
+        );
+        let renamed = source
+            .replace("node left", "node renamed")
+            .replace("Lfo.1.out", "renamed.out");
+        assert_eq!(compile(&renamed).expect("local alias"), pair);
+        let unknown = compile(&source.replace("Lfo.2", "Lfo.3")).expect_err("unbound state");
+        assert!(unknown.message.contains("Lfo.3"));
+        assert_eq!(unknown.line, 2);
+        for option in ["", "instance=Lfo.1", "instance=Lfo.2 extra=1"] {
+            assert!(compile(&source.replace("instance=Lfo.2", option)).is_err());
+        }
+    }
+
+    #[test]
+    fn repeated_roles_require_consistent_ports_and_explicit_ids() {
+        let source = "patch Lead\nnode a Env instance=Env.1\noutlet audio a.out\nend";
+        let inputs: &[&str] = &[];
+        let first = ("Env.1", inputs, Kernel::Tick("one"));
+        let bare = ("Env", inputs, Kernel::Tick("two"));
+        let extra = ("Env.2", inputs, Kernel::Tick("two"));
+        let gate: &[&str] = &["gate"];
+        let other = ("Env.2", gate, Kernel::Tick("two"));
+        for (bindings, reason) in [
+            ([first, bare], "explicit instances"),
+            ([bare, first], "explicit instances"),
+            ([first, other], "conflicting inputs"),
+            ([first, extra], "missing Env.2"),
+        ] {
+            let error = compile_region(source, "Lead", "audio", &bindings).expect_err(reason);
+            assert!(error.message.contains(reason), "{error}");
+        }
+        assert!(compile_region(source, "Lead", "audio", &[bare]).is_err());
     }
 
     #[test]

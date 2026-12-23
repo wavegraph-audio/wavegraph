@@ -1,0 +1,31 @@
+# Each key has three contours and two independent sine phases.
+# Operator 2 feeds back its previous raw sample before the index envelope.
+patch FmVoice
+    node volume Adsr instance=Adsr.1
+    node brightness Adsr instance=Adsr.2
+    node pitch Adsr instance=Adsr.3
+    node bend Bend
+    node carrierStep Step instance=Step.1
+    node modStep Step instance=Step.2
+    node zero Zero
+    node modulator Sine instance=Sine.2
+    node offset PhaseOffset
+    node carrier Sine instance=Sine.1
+    node amp Vca
+
+    connect pitch.out bend.level
+    connect bend.out carrierStep.bend
+    connect bend.out modStep.bend
+
+    connect modStep.out modulator.step
+    connect zero.out modulator.offset
+    connect modulator.out offset.sample
+    connect brightness.out offset.level
+
+    connect carrierStep.out carrier.step
+    connect offset.out carrier.offset
+    connect carrier.out amp.sample
+    connect volume.out amp.level
+    connect carrierStep.out amp.step
+    outlet audio amp.out
+end

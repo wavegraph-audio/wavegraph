@@ -290,9 +290,9 @@ The inner graph runs once per sample of one active key. Its intermediate
 signals stay in locals. This preserves the shared clocks and the
 existing block operations on either side of the fused loop.
 
-Call `build::compile_region` for a named patch with one instance of
-each native role, or `build::fuse_span` for an existing schedule with
-custom bindings. Each binding tells the compiler what can change.
+Call `build::compile_region` for a named patch with fixed native bindings,
+or `build::fuse_span` for an existing schedule with custom bindings.
+Each binding tells the compiler what can change.
 
 - `Kernel::Tick` runs once per iteration. Use it for changing inputs,
   oscillator phases, delay lines, and filters with memory.
@@ -310,6 +310,30 @@ value propagates.
 
 [hoover-wg]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-hoover/hoover.wg
 [hoover-build]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-hoover/build/graph.rs
+
+### Reuse a kernel with independent state
+
+The [FM voice][fm-wg] runs three ADSRs. Renaming an envelope or moving
+its declaration must preserve the attack and release of the same sound.
+Give each one an explicit ID and bind that ID in Rust.
+
+```text
+node volume Adsr instance=Adsr.1
+node brightness Adsr instance=Adsr.2
+node pitch Adsr instance=Adsr.3
+```
+
+The [binding table][fm-build] maps `Adsr.2` to the Rust callable
+`brightness`. The alias `brightness` in WGL is local to the patch.
+Rewire its outlet to change which calculation uses its value.
+
+For a repeated kind, `compile_region` requires a binding per ID with
+the same input names in the same order. It consumes each binding once.
+A single unnamed instance can still be bound by kind. All callables
+come from Rust, so a WGL alias never becomes a Rust expression.
+
+[fm-wg]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-fm/fm.wg
+[fm-build]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-fm/build/graph.rs
 
 ### MIDI note routing
 

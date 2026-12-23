@@ -22,7 +22,7 @@ pub use bank::{VoiceBank, VoiceState};
 pub use filter::FourPoleLowPass;
 pub use keyboard::{Chord, Keyboard, VoiceMode};
 pub use pwm::{Pwm, PwmRate};
-pub use sine::sine_q15;
+pub use sine::{FeedbackSine, SineOperator, sine_q15};
 pub use subtractive::{FilterEnvelopeSource, SubtractiveMessage, SubtractiveVoice, Waveform};
 pub use wavegraph_core::Tuning;
 pub use wavegraph_envelopes::adsr::Adsr;
