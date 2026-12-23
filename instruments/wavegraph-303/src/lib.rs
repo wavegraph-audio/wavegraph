@@ -20,6 +20,12 @@
 //!
 //! ## Inside the voice
 //!
+//! [The WGL patches](https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-303/tb303.wg)
+//! wire the contours, voice, and output taps at build time. On the slide
+//! above, C13 can keep sweeping the cutoff as the VCA's accent boost
+//! fades. Follow the same contours in isolation with
+//! [`envelopes::Envelopes::advance`].
+//!
 //! [Oscillator and glide](VoiceParams#oscillator-and-glide) follows the pitch
 //! voltage, ramp generator, and waveform switch into a digital oscillator.
 //!
@@ -49,7 +55,7 @@
 //! | [Waveform switch] | The return value of `Voice::osc`, before the ladder input gain. Saw and the 50% pulse have their native relative levels. |
 //! | [Filter output] | `y` after the two filter ticks, resonance-dependent bass makeup, and output high-pass, immediately before the VCA. |
 //! | [Accent sweep] | `3 * accent * capacitor`, in **octaves added to cutoff**. This control trace is identical in both takes. The audio underneath shows what the moving cutoff does to each waveform. |
-//! | [VCA] | The same filter sample before and after `Envelopes::amplify(y) * 0.265`. Closing the gate releases the amplitude envelope while the oscillator continues to run. |
+//! | [VCA] | The same filter sample before and after `Contours::amplify(y) * 0.265`. Closing the gate releases the amplitude envelope while the oscillator continues to run. |
 //! | [Clean and driven] | With [`Muffler::Off`], the clean tap carries the VCA output. The driven branch passes it through [overdrive](Tb303::overdrive). The comparison scope uses unity outlet gain for both. |
 //!
 //! At 48 kHz and 125 BPM a sixteenth is 5,760 frames (120 ms). Each take

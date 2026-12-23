@@ -87,6 +87,21 @@ after the Muffler and before overdrive. [Output math and tap locations][output] 
 
 ![VR8 and MIX IN feed the same summing node. Q33 drives the line output through R161 and C56 to J7, with a parallel feed to the headphone amplifier.][mixer]
 
+### Follow the wiring in WGL
+
+The three patches in [tb303.wg](tb303.wg) follow the same note through
+the digital model. A build script compiles the connections into Rust.
+
+* `Tb303Contours` sends the filter decay to the accent circuit. C13's
+  charge sweeps the cutoff while a separate smoothed gain boosts the
+  VCA. When the VCA falls silent, the contours can keep running alone.
+* `Tb303Voice` connects glide, oscillator, filter drive, diode ladder,
+  bass compensation, AC coupling, and VCA in one sample loop. Cutoff
+  updates every fourth frame. Each frame holds the oscillator sample
+  through two ladder ticks so the first tick feeds back into the second.
+* `Tb303Output` takes the clean signal after the Muffler. The same sample
+  feeds the overdrive. Both paths apply the outlet gain last.
+
 ## Play and control the model
 
 [Play a timed Rust patch][instrument], [render the tour recordings][recipe],

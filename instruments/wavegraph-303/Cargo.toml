@@ -17,7 +17,11 @@ wavegraph-delay.workspace = true
 wavegraph-fx = { workspace = true, optional = true }
 wavegraph-ui = { workspace = true, optional = true }
 
+[build-dependencies]
+wavegraph-compiler = { workspace = true, features = ["build"] }
+
 [dev-dependencies]
+wavegraph-compiler = { workspace = true, features = ["build"] }
 wavegraph-dsp.workspace = true
 
 [features]

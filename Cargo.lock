@@ -7627,6 +7627,7 @@ name = "wavegraph-303"
 version = "0.3.0-pre"
 dependencies = [
  "micromath",
+ "wavegraph-compiler",
  "wavegraph-core",
  "wavegraph-delay",
  "wavegraph-dsp",

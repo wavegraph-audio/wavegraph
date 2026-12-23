@@ -1,5 +1,5 @@
 //! Compare sample-accurate patch rendering with playing the instrument directly.
-use wavegraph_303::{Message, Tb303, VoiceParams, Waveform};
+use wavegraph_303::{Message, Muffler, Tb303, VoiceParams, Waveform};
 use wavegraph_core::sample::{I24, Sample};
 use wavegraph_dsp::{Event, Port, Process, ProcessContext, bytecode::Program, dsp::Software};
 
@@ -368,8 +368,11 @@ fn clean_tap_matches_a_bypassed_voice_and_preserves_the_driven_outlet() {
     for block in 0..240 {
         let changes = match block {
             0 => vec![at(11, note(41, true, false))],
+            7 => vec![at(3, Message::Muffler(Muffler::Two))],
             31 => vec![at(7, note(53, false, true)), at(95, Message::NoteOff(53))],
+            219 => vec![at(99, Message::Muffler(Muffler::One))],
             220 => vec![at(17, note(44, true, false))],
+            230 => vec![at(63, Message::Muffler(Muffler::Off))],
             _ => vec![],
         };
         let mut driven_events = changes.clone();

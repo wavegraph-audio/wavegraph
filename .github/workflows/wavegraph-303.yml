@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &wavegraph-303-paths
       - 'instruments/wavegraph-303/**'
+      - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
       - 'wavegraph-delay/**'
       - 'wavegraph-dsp/**'

@@ -2,6 +2,20 @@ use crate::{Muffler, VoiceParams, overdrive::Overdrive, voice::Voice};
 use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
 
+/// Both taps belong to the same frame. The gain is applied at each
+/// outlet so it cannot change the operating point of either clipper.
+#[inline(always)]
+fn output_frame(
+    x: f32,
+    muffler: &mut crate::muffler::Stage,
+    overdrive: &mut Overdrive,
+    gain: f32,
+) -> (f32, f32) {
+    let voice = || x;
+    let outputs = |clean: f32, driven: f32| (clean * gain, driven * gain);
+    include!(concat!(env!("OUT_DIR"), "/output.rs"))
+}
+
 /// Oscillator shapes on the 303's waveform switch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Waveform {
@@ -452,11 +466,11 @@ impl Tb303 {
         // the Muffler so a host can mix the clean tap with other distortion.
         let mut tap = clean.iter_mut();
         if let Some(frame) = self.voice.render_with(params, output, |dst, x| {
-            let x = self.muffler.sample(x);
+            let (dry, driven) = output_frame(x, &mut self.muffler, &mut self.overdrive, gain);
             if let Some(sample) = tap.next() {
-                S::write(sample, x * gain);
+                S::write(sample, dry);
             }
-            S::write(dst, self.overdrive.sample(x) * gain);
+            S::write(dst, driven);
         }) {
             // A scope addresses the whole block. Later spans that have no wrap
             // leave the most recent trigger intact.
@@ -518,11 +532,16 @@ impl Tb303 {
         if !self.muffler.bypassed() && !self.muffler.skip_silence(output.len()) {
             let mut tap = clean.iter_mut();
             for sample in output {
-                let dry = self.muffler.sample(0.0);
+                let (dry, driven) = output_frame(
+                    0.0,
+                    &mut self.muffler,
+                    &mut self.overdrive,
+                    self.output_gain,
+                );
                 if let Some(clean) = tap.next() {
-                    S::write(clean, dry * self.output_gain);
+                    S::write(clean, dry);
                 }
-                S::write(sample, self.overdrive.sample(dry) * self.output_gain);
+                S::write(sample, driven);
             }
             return;
         }
