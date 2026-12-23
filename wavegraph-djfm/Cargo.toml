@@ -1,0 +1,40 @@
+[package]
+name = "wavegraph-djfm"
+description = "Two-deck performance and timing experiment for the M-VAVE FM-1"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+
+[features]
+# Only for an isolated test unit. USB MIDI can interrupt the performance.
+bench = ["fm1/usb-midi-copy"]
+
+[dependencies]
+fm1.workspace = true
+fm1-audio.workspace = true
+fm1-controls.workspace = true
+heapless.workspace = true
+wavegraph-core.workspace = true
+wavegraph-fm1-core.workspace = true
+wavegraph-fx.workspace = true
+wavegraph-lfo.workspace = true
+wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
+
+[target.'cfg(target_os = "none")'.dependencies]
+fm1-rticx = { workspace = true, features = ["async-display", "audio"] }
+wavegraph-fx = { workspace = true, features = ["fm1-ram-code"] }
+static_cell = "2.1.1"
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+critical-section = { version = "1.2", features = ["std"] }
+
+[build-dependencies]
+wavegraph-303.workspace = true
+wavegraph-808.workspace = true
+wavegraph-909.workspace = true
+wavegraph-voices.workspace = true
+
+[lints]
+workspace = true

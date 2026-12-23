@@ -1,0 +1,62 @@
+name: wavegraph-djfm
+
+on:
+  pull_request:
+    paths: &wavegraph-djfm-paths
+      - 'wavegraph-djfm/**'
+      - 'instruments/wavegraph-303/**'
+      - 'instruments/wavegraph-808/**'
+      - 'instruments/wavegraph-909/**'
+      - 'wavegraph-audio/**'
+      - 'wavegraph-compiler/**'
+      - 'wavegraph-core/**'
+      - 'wavegraph-delay/**'
+      - 'wavegraph-dsp/**'
+      - 'wavegraph-envelopes/**'
+      - 'wavegraph-fm1-core/**'
+      - 'wavegraph-fx/**'
+      - 'wavegraph-lfo/**'
+      - 'wavegraph-ui/**'
+      - 'wavegraph-voices/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/wavegraph-djfm.yml'
+  push:
+    branches: [main]
+    paths: *wavegraph-djfm-paths
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Host Clippy
+        run: cargo clippy --locked -p wavegraph-djfm --all-features --all-targets -- -D warnings
+      - name: Host tests
+        run: cargo test --locked -p wavegraph-djfm --all-features
+
+  firmware:
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@070691c9d8dce2eebf2e7080f84235696daf7e0d
+    with:
+      script: wavegraph-djfm/build.sh
+      artifact-name: wavegraph-djfm
+      artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*

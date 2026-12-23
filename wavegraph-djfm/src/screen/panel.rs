@@ -1,0 +1,323 @@
+//! Fixed-size panels share one pair of clocks and one set of meter readings.
+//! In the effects bank, replace the two gain knobs with four effect knobs.
+//! The stereo meters shrink into the bottom six rows of that panel.
+use super::*;
+
+fn text(args: core::fmt::Arguments<'_>) -> heapless::String<40> {
+    let mut out = heapless::String::new();
+    out.write_fmt(args).expect("at most forty display cells");
+    out
+}
+
+fn beat_name(beat: Beat) -> &'static str {
+    match beat {
+        Beat::Echo => "ECHO",
+        Beat::Flanger => "FLANGER",
+        Beat::Slicer => "SLICER",
+    }
+}
+
+fn channel_name(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Filter => "FILTER",
+        Channel::Reverb => "REVERB",
+    }
+}
+
+fn motion(d: Settings) -> &'static str {
+    match (d.scrub, d.nudge, d.playing) {
+        (-1, _, _) => "REV",
+        (1, _, _) => "FWD",
+        (_, -1, true) => "DRAG",
+        (_, 1, true) => "PUSH",
+        (_, _, true) => "PLAY",
+        _ => "STOP",
+    }
+}
+
+/// Compute tenths of a second from the same row as the waveform. Elapsed
+/// counts through the 60-second recording. Remaining is the listening time
+/// at the selected speed. Round both once, after the pitch adjustment.
+pub(super) fn clocks(row: u16, pitch: i16) -> [u32; 2] {
+    let bins = u32::from(row);
+    let rate = u32::try_from(1000 + i32::from(pitch)).expect("positive tempo");
+    let den = 4096 * rate;
+    [
+        (bins * 600 + 2048) / 4096,
+        ((4096 - bins) * 600_000 + den / 2) / den,
+    ]
+}
+
+impl Canvas<'_> {
+    pub(super) fn title(&mut self, i: usize, y: u16, d: Settings, focus: bool) {
+        let c = DECK[i];
+        let bg = if focus {
+            rgb565(rack::SELECTED_PLATE)
+        } else {
+            PLATE
+        };
+        self.rect(0, y, 240, 18, bg);
+        self.rect(3, y + 2, 17, 14, c);
+        if !focus {
+            self.rect(4, y + 3, 15, 12, bg);
+        }
+        self.bold(11, y + 3, ["A", "B"][i], if focus { INK } else { c });
+        self.bold(62, y + 3, ["SILVER BOX", "NIGHT SHIFT"][i], WHITE);
+        self.rect(105, y + 5, 1, 9, EDGE);
+        self.small(137, y + 4, ["WAVEGRAPH", "DJFM"][i], MUTED);
+
+        // Keep active effect indicators visible after returning to MIX.
+        let ch = match (d.channel, d.amount) {
+            (_, 0) => "",
+            (Channel::Reverb, _) => "RV",
+            (_, a) if a < 0 => "LP",
+            _ => "HP",
+        };
+        let beat = if d.enabled {
+            match d.beat {
+                Beat::Echo => "ECHO",
+                Beat::Flanger => "FLNG",
+                Beat::Slicer => "SLICE",
+            }
+        } else {
+            ""
+        };
+        if !ch.is_empty() || !beat.is_empty() {
+            self.rect(169, y + 3, 52, 12, INK);
+            let pair = text(format_args!("{ch} {beat}"));
+            self.small(195, y + 4, pair.trim(), c);
+        }
+        if d.playing {
+            for k in 0_u16..8 {
+                let indent = k.div_ceil(2);
+                self.rect(227 + k, y + 5 + indent, 1, 9 - 2 * indent, c);
+            }
+        } else {
+            self.rect(227, y + 5, 3, 9, MUTED);
+            self.rect(232, y + 5, 3, 9, MUTED);
+        }
+    }
+
+    pub(super) fn diagnostics(&mut self, h: u16, status: Status) {
+        self.rect(0, 0, 240, h, BACK);
+        self.bold(
+            120,
+            3,
+            &text(format_args!(
+                "DJFM  {} FPS  XR {}",
+                status.fps, status.xruns
+            )),
+            if status.xruns > 0 {
+                rgb565(rack::PEAK)
+            } else {
+                MINT
+            },
+        );
+        self.small(
+            120,
+            22,
+            &text(format_args!("CPU1 PEAK {} / 2901 US", status.render_us)),
+            WHITE,
+        );
+        if h > 38 {
+            self.small(120, 38, "RELEASE HOME TO RETURN", MUTED);
+        }
+    }
+
+    pub(super) fn rail(
+        &mut self,
+        i: usize,
+        start: u16,
+        row: u16,
+        d: Settings,
+        clocks: [u32; 2],
+        changed: bool,
+    ) -> Area {
+        let x = if i == 0 { 0 } else { 240 - RAIL };
+        let cx = x + RAIL / 2;
+        let c = DECK[i];
+        let top = start.midpoint(106);
+        if changed {
+            self.rect(x, start, RAIL, 240 - start, BACK);
+            self.bold(
+                cx,
+                top + 2,
+                &text(format_args!("{} {}", ["A", "B"][i], motion(d))),
+                c,
+            );
+
+            // A pitch detent is one part per thousand. Double the 7x13
+            // glyphs by traversing the source from the bottom right so
+            // the 42x26 BPM number expands in place inside its 48px rail.
+            let bpm = (128 * (1000 + i32::from(d.pitch)) + 500) / 1000;
+            self.bold(cx - 11, top + 15, &text(format_args!("{bpm}")), WHITE);
+            let base = usize::from(top + 15) * WIDTH + usize::from(cx - 21);
+            for y in (0..13).rev() {
+                for k in (0..21).rev() {
+                    let pixel = self.0[base + y * WIDTH + k];
+                    let dst = base + 2 * (y * WIDTH + k);
+                    self.0[dst..dst + 2].fill(pixel);
+                    self.0[dst + WIDTH..dst + WIDTH + 2].fill(pixel);
+                }
+            }
+            self.small(cx, top + 41, "BPM", MUTED);
+            let p = d.pitch.unsigned_abs();
+            self.bold(
+                cx,
+                top + 52,
+                &text(format_args!(
+                    "{}{}.{}%",
+                    if d.pitch < 0 { '-' } else { '+' },
+                    p / 10,
+                    p % 10
+                )),
+                c,
+            );
+            self.small(cx, 180, "ELAPSED", MUTED);
+            self.small(cx, 209, "REMAIN", MUTED);
+        }
+
+        let beats = top + 67;
+        for b in 0..4 {
+            self.rect(
+                x + 5 + 10 * b,
+                beats,
+                8,
+                3,
+                if (row / 32) % 4 == b { c } else { EDGE },
+            );
+        }
+        for (t, y) in clocks.into_iter().zip([191, 220]) {
+            self.rect(x, y, RAIL, 13, BACK);
+            self.bold(
+                cx,
+                y,
+                &text(format_args!("{}:{:02}.{}", t / 600, t / 10 % 60, t % 10)),
+                WHITE,
+            );
+        }
+        let first = if changed { start } else { beats };
+        Area::new(x, first, RAIL, 240 - first)
+    }
+
+    fn dial(&mut self, x: u16, y: u16, value: u8) {
+        let silver = palette::TB303_DIAL;
+        let knob = Dial {
+            center: wavegraph_ui::Point::new(i32::from(x), i32::from(y)),
+            scale: 1,
+            pointer: dial_pointer(value, 100),
+            colors: DialColors {
+                shadow: INK,
+                skirt: rgb565(silver.skirt),
+                cap: rgb565(silver.cap),
+                bevel: rgb565(silver.bevel),
+                pointer: rgb565(silver.pointer),
+                tick: MUTED,
+            },
+        };
+        let _ = knob.paint(&mut Embedded::new(self));
+    }
+
+    pub(super) fn strip(&mut self, y: u16, ctl: &Controls) {
+        if ctl.bank == Bank::Mix {
+            self.rect(0, y, 240, 30, PLATE);
+            self.rect(0, y, 240, 1, EDGE);
+            self.rect(119, y + 3, 2, 24, INK);
+            for (d, x) in ctl.decks.iter().zip([102, 136]) {
+                self.dial(x, y + 14, d.gain);
+            }
+            self.rect(4, y + 6, 83, 17, Rgb565::BLACK);
+            self.rect(153, y + 6, 83, 17, Rgb565::BLACK);
+            return;
+        }
+
+        // The inner knobs always address Beat FX. Editing changes only
+        // the proposed assignment while the title reports the live slot.
+        self.rect(0, y, 240, 50, Rgb565::BLACK);
+        for k in 0..4 {
+            let i = k / 2;
+            let d = ctl.decks[i];
+            let c = DECK[i];
+            let x = [0, 60, 120, 180][k];
+            let cx = x + 30;
+            let beat = k == 1 || k == 2;
+            self.rect(x, y, 59, 43, PLATE);
+            if ctl.bank == Bank::Edit {
+                let p = ctl.pending[i];
+                let (kind, name, changed) = if beat {
+                    ("BEAT", beat_name(p.beat), p.beat != d.beat)
+                } else {
+                    ("CH", channel_name(p.channel), p.channel != d.channel)
+                };
+                self.small(cx, y, &text(format_args!("K{} {kind}", k + 1)), c);
+                self.rect(
+                    x + 2,
+                    y + 13,
+                    55,
+                    15,
+                    if changed { rgb565(rack::DELAY) } else { EDGE },
+                );
+                self.bold(cx, y + 14, name, if changed { INK } else { WHITE });
+                self.small(
+                    cx,
+                    y + 31,
+                    if changed { "PENDING" } else { "ACTIVE" },
+                    if changed { rgb565(rack::DELAY) } else { MUTED },
+                );
+            } else if beat {
+                let division = crate::division(d.division).label();
+                let name = beat_name(d.beat);
+                self.small(cx, y, name, if d.enabled { c } else { MUTED });
+                self.dial(cx - 1, y + 21, d.depth);
+                let amount = text(format_args!("{division} {}%", d.depth));
+                self.small(cx, y + 33, &amount, if d.enabled { WHITE } else { MUTED });
+            } else {
+                let position = if d.channel == Channel::Filter {
+                    d.amount + 50
+                } else {
+                    d.amount
+                };
+                self.small(cx, y, channel_name(d.channel), c);
+                self.dial(cx - 1, y + 21, position.unsigned_abs());
+                let label = match (d.channel, d.amount) {
+                    (_, 0) => text(format_args!("DRY")),
+                    (Channel::Filter, p) => text(format_args!(
+                        "{} {}%",
+                        if p < 0 { "LP" } else { "HP" },
+                        p.unsigned_abs() * 2
+                    )),
+                    (_, p) => text(format_args!("{p}%")),
+                };
+                self.small(cx, y + 33, &label, WHITE);
+            }
+        }
+    }
+
+    pub(super) fn meters(&mut self, y: u16, fx: bool, levels: [[u8; 2]; 2]) -> Area {
+        let (first, pitch, h) = if fx { (y + 44, 6, 2) } else { (y + 8, 4, 6) };
+        for (i, deck) in levels.into_iter().enumerate() {
+            for (channel, level) in deck.into_iter().enumerate() {
+                let y = first + if channel == 0 { 0 } else { h + 1 };
+                // Use a ceiling so the first segment registers activity.
+                let count = (u16::from(level) * 20).div_ceil(255);
+                for j in 0..20 {
+                    let x = if fx { 0 } else { 6 } + j * pitch;
+                    let x = if i == 0 { x } else { 240 - x - (pitch - 1) };
+                    let color = match j {
+                        0..14 => rack::LIVE,
+                        14..18 => rack::HOT,
+                        _ => rack::PEAK,
+                    };
+                    self.rect(
+                        x,
+                        y,
+                        pitch - 1,
+                        h,
+                        if j < count { rgb565(color) } else { EDGE },
+                    );
+                }
+            }
+        }
+        Area::new(0, first, 240, 2 * h + 1)
+    }
+}
