@@ -13,17 +13,21 @@ use wavegraph_compiler::{
     },
 };
 
-/// A stationary filter and velocity can be read once. The amplitude
-/// envelope may still be releasing, so its clock stays inside both loops.
-fn control(source: &str, rate: fn(&'static str) -> Kernel) -> Result<FusedSpan, CompileError> {
+/// The clock that is still moving must run even when the other has settled.
+fn control(
+    source: &str,
+    sweep: Kernel,
+    velocity: Kernel,
+    amp: Kernel,
+) -> Result<FusedSpan, CompileError> {
     compile_region(
         source,
         "SuperSawControl",
         "controls",
         &[
-            ("FilterSweep", &[], rate("sweep")),
-            ("VelocitySlew", &[], rate("velocity")),
-            ("Adsr", &[], Tick("amplitude")),
+            ("FilterSweep", &[], sweep),
+            ("VelocitySlew", &[], velocity),
+            ("Adsr", &[], amp),
             (
                 "Gain",
                 &["velocity", "envelope"],
@@ -38,7 +42,15 @@ fn control(source: &str, rate: fn(&'static str) -> Kernel) -> Result<FusedSpan, 
     )
 }
 
-pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 4], CompileError> {
+fn remainder(span: FusedSpan) -> String {
+    format!(
+        "{{\n{}    for frame in rest {{\n        *frame = {};\n    }}\n}}",
+        span.setup,
+        span.body.replace('\n', "\n        ")
+    )
+}
+
+pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 5], CompileError> {
     let block = compile_region(
         source,
         "SuperSawVoice",
@@ -64,18 +76,16 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 4], Compi
             ("Vca", &["in", "gain"], Pure("core::ops::Mul::mul")),
         ],
     )?;
-    // The first frame always runs the moving graph. If that step leaves
-    // both sources unchanged, specialize the remainder of this block.
-    let held = control(source, Pure)?;
-    let rest = format!(
-        "{{\n{}    for frame in rest {{\n        *frame = {};\n    }}\n}}",
-        held.setup,
-        held.body.replace('\n', "\n        ")
-    );
+    // After the first frame the host can prove that just one branch
+    // is stationary. Lift its values out of the remaining sample loop.
+    let moving = control(source, Tick("sweep"), Tick("velocity"), Tick("amplitude"))?;
+    let held = control(source, Pure("sweep"), Pure("velocity"), Tick("amplitude"))?;
+    let sweep = control(source, Tick("sweep"), Pure("velocity"), Pure("amplitude"))?;
     Ok([
         ("voice.rs", block.body),
-        ("control.rs", control(source, Tick)?.body),
-        ("held.rs", rest),
+        ("control.rs", moving.body),
+        ("held.rs", remainder(held)),
+        ("sweep.rs", remainder(sweep)),
         ("output.rs", output.body),
     ])
 }

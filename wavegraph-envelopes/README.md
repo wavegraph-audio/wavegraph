@@ -34,6 +34,15 @@ for each voice before its next sample. Each voice continues from its current
 gain. Reopening the gate during release attacks from the tail. Assign
 `Envelope::IDLE` before gating on to start a fresh strike from silence.
 
+For a span without events, `advance_if_constant(&timing, frames)` can
+skip a flat decay or sustain. If it returns true, use the current level
+for the whole span. The clock has already advanced. If it returns false,
+the state is unchanged and the caller must advance one sample at a time.
+
+When the output is inaudible, `advance_by(&timing, frames)` skips
+intermediate levels even on a moving ramp. For example, a filter can
+finish releasing after the amplitude envelope reaches silence.
+
 ## Multistage linear envelopes
 
 `linear::Timing<N>` holds `N` key-down ramps, each with its own duration in

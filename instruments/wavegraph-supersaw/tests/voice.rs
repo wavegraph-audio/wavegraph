@@ -205,7 +205,7 @@ fn amplitude_sustain_and_release_are_independent_of_the_filter() {
 }
 
 #[test]
-fn overlapping_amp_releases_match_single_frames_through_live_edits() {
+fn flat_decay_and_overlapping_releases_match_single_frames_through_live_edits() {
     let tuning = Tuning::new(24_000_000, 544).expect("FM-1 clock");
     let mut block = Supersaw::new(&tuning);
     let mut single = block.clone();
@@ -218,6 +218,12 @@ fn overlapping_amp_releases_match_single_frames_through_live_edits() {
         on(55, 110),
         on(62, 100),
         on(67, 127),
+        // All four attacks have finished, but the 160 ms flat decays
+        // are still running. Lowering sustain exposes each clock's age.
+        Message::AmpEnvelope(Adsr {
+            sustain_percent: 35,
+            ..wavegraph_supersaw::DEFAULT_AMP_ENVELOPE
+        }),
         Message::AmpEnvelope(Adsr {
             release_us: 10_000_000,
             ..wavegraph_supersaw::DEFAULT_AMP_ENVELOPE
