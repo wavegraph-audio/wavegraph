@@ -15,8 +15,8 @@ install_tools() {
     mkdir "$dest"
     tar -xf "$tools/$file" --strip-components=1 -C "$dest"
 }
-install_tools pi32v2-rust pi32v2-1.100.1-2 47f5ca30e782e077edfa2c35177d3cbc8082d69b23755cd092b22050c9df9af1 "$tools/rust"
-install_tools pi32v2-llvm pi32v2-23.1.8-3 8d4a54492e2bff33bc9418750c7beba26faa4363df3eb2faab69240d8273488a "$tools/llvm"
+install_tools pi32v2-rust pi32v2-1.100.1-3 149f4842f2f54000f0c86f532b61c8c7eb867c74f65f299ff436332a29bf4113 "$tools/rust"
+install_tools pi32v2-llvm pi32v2-23.1.8-5 2263abc2e20d76c1050af14a5896f8b7d9e23c957fc85d4b1e3156a434d41567 "$tools/llvm"
 
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
 git init -q "$tools/bsp"

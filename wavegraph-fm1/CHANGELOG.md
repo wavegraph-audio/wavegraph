@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Move to the FM-1 0.3 prerelease. Give the deadline clock its own TIMER2
   alarm, and borrow the existing signed Q23 sample planes for both DAC
   playback and USB capture. Use the BSP linker and machine checks with
-  pi32v2 Rust 1.100.1-2 and LLVM 23.1.8-3.
+  pi32v2 Rust 1.100.1-3 and LLVM 23.1.8-5.
 - Set the cursor advance in melodic STEP. On the 303, copy a phrase,
   transpose it with the keys, rotate it, and undo the whole pass.
 - Recover nine more 4 KiB sectors in both firmware builds. Store the 909
