@@ -7926,6 +7926,7 @@ name = "wavegraph-supersaw"
 version = "0.3.0-pre"
 dependencies = [
  "micromath",
+ "wavegraph-compiler",
  "wavegraph-core",
  "wavegraph-envelopes",
  "wavegraph-ui",

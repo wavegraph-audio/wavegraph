@@ -141,6 +141,42 @@ impl Saw {
     }
 }
 
+/// A source for one block. The FIR supplies the two destination slices
+/// when it has finished restoring the previous block's history.
+struct SevenSaws<'a> {
+    saws: &'a mut [Saw; 7],
+    params: &'a Params,
+    #[cfg(pi32v2_simd)]
+    ramps: &'a mut [[i32; 2]; BLOCK_FRAMES],
+}
+
+impl SevenSaws<'_> {
+    /// Fuse a filter with the source. Each pair contains consecutive
+    /// internal samples, so the second tick must see the first tick's state.
+    fn filter(self, mut tick: impl FnMut(i32) -> f32) -> impl FnOnce(&mut [f32], &mut [f32]) {
+        move |first, second| {
+            // Select the backend once for this block. The paired kernel
+            // mixes all seven ramps before we visit the results in order.
+            #[cfg(pi32v2_simd)]
+            if self.params.paired_ramps {
+                let ramps = &mut self.ramps[..first.len()];
+                pi32v2::mix(self.saws, self.params.side_gain, ramps);
+                for ((a, b), pair) in first.iter_mut().zip(second).zip(ramps) {
+                    *a = tick(pair[0]);
+                    *b = tick(pair[1]);
+                }
+                return;
+            }
+
+            // Portable targets can feed the filter one sample at a time.
+            let mut next = || tick(Saw::mix(self.saws, i32::from(self.params.side_gain)));
+            for (a, b) in first.iter_mut().zip(second) {
+                [*a, *b] = [next(), next()];
+            }
+        }
+    }
+}
+
 /// Four independent seven-saw voices sharing a tuning table and panel controls.
 #[derive(Clone, Debug)]
 pub struct Supersaw<'a> {
@@ -190,16 +226,27 @@ struct ControlFrame {
     gain: f32,
 }
 
+impl ControlFrame {
+    fn new(filter: Coefficients, gain: f32) -> Self {
+        Self { filter, gain }
+    }
+}
+
 impl Modulation {
     fn advance(&mut self, p: &Params) -> ControlFrame {
-        let cutoff = self.filter_env.advance(&p.filter_timing);
-        let filter = p.filter.coefficients(&mut self.g, cutoff);
-        self.velocity +=
-            (self.target_velocity - self.velocity).clamp(-p.velocity_slew, p.velocity_slew);
-        ControlFrame {
-            filter,
-            gain: self.velocity * self.amp_env.advance(&p.amp_timing),
-        }
+        // The filter envelope drives a smoothed cutoff. Neither the
+        // contour nor the smoothing history depends on oscillator pitch.
+        let mut sweep = || {
+            let cutoff = self.filter_env.advance(&p.filter_timing);
+            p.filter.coefficients(&mut self.g, cutoff)
+        };
+        let mut velocity = || {
+            self.velocity +=
+                (self.target_velocity - self.velocity).clamp(-p.velocity_slew, p.velocity_slew);
+            self.velocity
+        };
+        let mut amplitude = || self.amp_env.advance(&p.amp_timing);
+        include!(concat!(env!("OUT_DIR"), "/control.rs"))
     }
 }
 
@@ -246,10 +293,10 @@ impl ControlBlock {
                 && voice.g == start.g
                 && voice.velocity == start.velocity
             {
-                for frame in rest {
-                    frame.filter = first.filter;
-                    frame.gain = voice.velocity * voice.amp_env.advance(&p.amp_timing);
-                }
+                let sweep = || first.filter;
+                let velocity = || voice.velocity;
+                let mut amplitude = || voice.amp_env.advance(&p.amp_timing);
+                include!(concat!(env!("OUT_DIR"), "/held.rs"));
             } else {
                 for frame in rest {
                     *frame = voice.advance(p);
@@ -365,7 +412,20 @@ impl Voice {
             self.advance_idle(output.len(), p);
             return;
         }
-        let mut high_pass = |mixed: i32| {
+        let len = output.len();
+        let source = SevenSaws {
+            saws: &mut self.saws,
+            params: p,
+            #[cfg(pi32v2_simd)]
+            ramps: &mut scratch.ramps,
+        };
+        let stack = || source;
+
+        // At twice the output rate the trapezoidal one-pole splits the
+        // difference from its stored state into a low-pass increment
+        // and a high-pass residual. Double the increment to carry the
+        // midpoint integration through to the next internal sample.
+        let tick = |mixed: i32| {
             // Fixed headroom keeps the center gain independent of MIX.
             #[allow(clippy::cast_precision_loss, reason = "Round only the final ramp mix.")]
             let input = mixed as f32 * (1.0 / 4_294_967_296.0);
@@ -374,30 +434,33 @@ impl Voice {
             self.hp_state += low + low;
             delta - low
         };
-        let samples = self
-            .decimator
-            .process(&mut scratch.fir, output.len(), |first, second| {
-                #[cfg(pi32v2_simd)]
-                if p.paired_ramps {
-                    let ramps = &mut scratch.ramps[..first.len()];
-                    pi32v2::mix(&mut self.saws, p.side_gain, ramps);
-                    for ((a, b), pair) in first.iter_mut().zip(second).zip(ramps) {
-                        *a = high_pass(pair[0]);
-                        *b = high_pass(pair[1]);
-                    }
-                    return;
-                }
-                let mut tick = || high_pass(Saw::mix(&mut self.saws, i32::from(p.side_gain)));
-                for (a, b) in first.iter_mut().zip(second) {
-                    [*a, *b] = [tick(), tick()];
-                }
-            });
-        let controls = scratch
-            .controls
-            .for_voice(&mut self.modulation, output.len(), p);
-        for ((out, &sample), frame) in output.iter_mut().zip(samples).zip(controls) {
-            *out += self.filter.process(sample, frame.filter) * frame.gain;
-        }
+        let high_pass = |source| SevenSaws::filter(source, tick);
+
+        // Each block producer consumes its scratch borrow once. Its
+        // output slice remains valid until this key has been mixed.
+        let fir = &mut scratch.fir;
+        let decimate = |fill| {
+            let workspace = fir;
+            self.decimator.process(workspace, len, fill)
+        };
+        let cached = &mut scratch.controls;
+        let controls = || {
+            let block = cached;
+            block.for_voice(&mut self.modulation, len, p)
+        };
+
+        // Decimation and modulation now agree on the output rate. Fuse
+        // the low-pass and VCA into the accumulation of this key.
+        let mut filter_amp = |samples: &[f32], controls: &[ControlFrame]| {
+            for ((out, &value), frame) in output.iter_mut().zip(samples).zip(controls) {
+                let sample = || value;
+                let control = || frame;
+                let coefficients = |f: &ControlFrame| f.filter;
+                let level = |f: &ControlFrame| f.gain;
+                *out += include!(concat!(env!("OUT_DIR"), "/output.rs"));
+            }
+        };
+        include!(concat!(env!("OUT_DIR"), "/voice.rs"));
     }
 }
 

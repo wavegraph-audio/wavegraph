@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &wavegraph-supersaw-paths
       - 'instruments/wavegraph-supersaw/**'
+      - 'wavegraph-compiler/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-core/**'
       - 'wavegraph-voices/**'
@@ -36,6 +37,6 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --target thumbv7em-none-eabihf --no-self-update
       - name: Host tests
-        run: cargo +stable test -p wavegraph-supersaw --locked
+        run: cargo +stable test -p wavegraph-supersaw --all-features --locked
       - name: no_std build
         run: cargo +stable build -p wavegraph-supersaw --lib --release --no-default-features --target thumbv7em-none-eabihf --locked

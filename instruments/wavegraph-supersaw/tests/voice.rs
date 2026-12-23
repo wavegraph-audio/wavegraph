@@ -31,6 +31,40 @@ fn render<S: FromSample<f32>>(
 }
 
 #[test]
+fn four_stacks_match_the_original_mixer_across_block_edges() {
+    let tuning = Tuning::new(24_000_000, 544).expect("FM-1 clock");
+    let mut saw = Supersaw::new(&tuning);
+    let mut pcm = [I24::default(); 127];
+
+    // Begin with four keys sharing one modulation block. Re-striking
+    // one changes its velocity slew. Edit the oscillator and filter
+    // just before, on, and after the original 32-frame boundaries.
+    let events = [
+        at(0, on(43, 85)),
+        at(0, on(54, 85)),
+        at(0, on(65, 85)),
+        at(0, on(76, 85)),
+        at(31, on(54, 127)),
+        at(32, Message::Detune(126)),
+        at(33, Message::Mix(127)),
+        at(63, Message::CutoffHz(300)),
+        at(64, Message::Resonance(101)),
+        at(65, on(65, 50)),
+    ];
+    render(&mut saw, &mut pcm, &events);
+
+    // Signed PCM from the handwritten renderer at 588bc310a. These
+    // checkpoints also pin the ordering of the decimator's two phases.
+    assert_eq!(
+        [17, 31, 32, 33, 63, 64, 65, 80, 97, 120, 126].map(|i| pcm[i].inner()),
+        [
+            80_294, 132_746, 126_693, 116_977, -568_463, -447_211, -266_223, 135_430, 206_052,
+            -1_316_265, -785_887,
+        ]
+    );
+}
+
+#[test]
 fn frame_offsets_ties_and_silent_blocks_preserve_phase_in_both_formats() {
     let tuning = Tuning::new(24_000_000, 544).expect("FM-1 audio clock");
     let mut whole = Supersaw::new(&tuning);

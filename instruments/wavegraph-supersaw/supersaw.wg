@@ -1,0 +1,49 @@
+# One active key, up to 32 output frames. Keep all seven ramps together
+# so the native mixer can sum them in pairs at twice the output rate.
+patch SuperSawVoice
+    node stack SevenSaws
+    node high HighPass
+    node down HalfBand
+    node controls ControlBlock
+    node out FilterAmp
+
+    connect stack.out high.in
+    connect high.out down.in
+    connect down.out out.audio
+    connect controls.out out.controls
+    outlet audio out.out
+end
+
+# ControlBlock records one frame per output sample. Equal modulation
+# states can share the result, even when the keys have different pitches.
+patch SuperSawControl
+    node tone FilterSweep
+    node velocity VelocitySlew
+    node amp Adsr
+    node level Gain
+    node frame ControlFrame
+
+    connect velocity.out level.velocity
+    connect amp.out level.envelope
+    connect tone.out frame.filter
+    connect level.out frame.gain
+    outlet controls frame.out
+end
+
+# FilterAmp consumes the two blocks in lockstep at the output rate.
+patch SuperSawOutput
+    node sample Sample
+    node frame Frame
+    node cutoff Coefficients
+    node level Level
+    node low LowPass
+    node amp Vca
+
+    connect sample.out low.in
+    connect frame.out cutoff.frame
+    connect cutoff.out low.filter
+    connect frame.out level.frame
+    connect low.out amp.in
+    connect level.out amp.gain
+    outlet audio amp.out
+end
