@@ -126,6 +126,32 @@ current position. The root key tracks the beat and other keys transpose by
 changing playback speed. Untagged clips retain their tuning. For fractional
 DAC clocks use `PitchedSampler::at_sample_rate`.
 
+## Trace a pitched voice in WGL
+
+[sampler.wg][wiring] describes one sounding key. A `NoteOn` on the
+message inlet selects a voice and primes its playhead with two source
+frames. Rust chooses the clip, slice, and decoder. The same signal graph
+then plays raw, compressed, or recorded PCM.
+
+Follow `head.out` through `SamplerVoice`. Each tick captures the two
+frames and the fractional position between them, then advances the cursor
+once. A stereo frame carries both channels through the same tick. At a
+loop seam the second frame comes from the start of the loop. At the end
+of a one-shot or slice it is silence. The interpolated frame passes through
+the strike velocity and the optional release fade, in that order.
+
+The cable `connect tail.out tone.audio` hands that frame to `Tone`.
+Follow it into `SamplerTone` at the `Frame` node. `Adsr.2` sweeps the
+resonant low-pass filter and `Adsr.1` controls the final gain. Both
+envelopes keep time while the filter is bypassed, so closing the cutoff
+mid-note reveals the current sweep.
+
+The build compiles both patches into the same per-voice frame loop.
+When the filter is bypassed and both flat envelopes settle at unity,
+`Tone` passes the frame straight through. A release or timbre edit
+restores the tone graph on the event frame. Both paths share one copy
+of the playback code and need no intermediate audio buffers.
+
 ## Play a sample
 
 From the workspace root, play the [909 example kit's closed hi-hat][hat] through the
@@ -190,6 +216,7 @@ intentionally submit for inclusion in this work (as defined in the Apache-2.0
 license) under both licenses above, without additional terms or conditions.
 
 [909]: https://github.com/wavegraph-audio/wavegraph/tree/main/instruments/wavegraph-909
+[wiring]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-sampler/sampler.wg
 [hat]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-909/samples/closed-hat.s16le
 [apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-sampler/LICENSE-APACHE
 [mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-sampler/LICENSE-MIT

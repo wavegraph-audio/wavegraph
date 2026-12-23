@@ -142,30 +142,48 @@ impl<const CHANNELS: usize> VoiceTone<CHANNELS> {
         self.amp.is_idle()
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "The final float-to-PCM16 cast saturates resonance peaks."
-    )]
-    pub(super) fn process(&mut self, mut samples: [i16; CHANNELS]) -> [i16; CHANNELS] {
+    pub(super) fn process(&mut self, samples: [i16; CHANNELS]) -> [i16; CHANNELS] {
         if self.dry_gate {
             return samples;
         }
-        // Keep both contours in time even when the player opens the filter mid-note.
-        let amp = self.amp.advance(&self.amp_time);
-        let env = self.filter.advance(&self.filter_time);
+
+        let frame = || samples;
+        let out = include!(concat!(env!("OUT_DIR"), "/tone.rs"));
+
+        // A bypassed filter may reopen mid-note. Keep both clocks running
+        // until the tone graph is an identity and both contours are flat.
+        // A release or live edit clears dry_gate before the next frame.
+        self.dry_gate = self.bypass
+            && self.amp.level() == 1.0
+            && self.program.amp == Timbre::DRY.amp
+            && self.program.filter == Timbre::DRY.filter
+            && self.filter.level() == 1.0
+            && self.amp.is_gated()
+            && self.filter.is_gated();
+        out
+    }
+
+    fn amplitude(&mut self) -> f32 {
+        self.amp.advance(&self.amp_time)
+    }
+
+    fn sweep(&mut self) -> f32 {
+        self.filter.advance(&self.filter_time)
+    }
+
+    fn low_pass(&mut self, samples: [i16; CHANNELS], env: f32) -> [f32; CHANNELS] {
+        // Keep the resonance peaks in floating point until the VCA has
+        // attenuated them. Even a full-scale PCM16 frame converts exactly.
+        let mut samples = samples.map(f32::from);
         if self.bypass {
-            if amp == 1.0 {
-                // After a flat gate reaches its plateau, the break can stream straight from PCM.
-                self.dry_gate = self.program.amp == Timbre::DRY.amp
-                    && self.program.filter == Timbre::DRY.filter
-                    && env == 1.0
-                    && self.amp.is_gated()
-                    && self.filter.is_gated();
-                return samples;
-            }
-            return samples.map(|sample| (f32::from(sample) * amp) as i16);
+            return samples;
         }
-        // Prewarp at control rate. A static cutoff needs only one coefficient update.
+
+        // Twelve semitones double the cutoff. Prewarp the frequency f
+        // in cycles per sample to k = tan(pi * f). A trapezoidal
+        // integrator with memory s integrates the difference between
+        // input x and output y. Solving y = k * (x - y) + s gives the
+        // stage's direct gain g = k / (1 + k).
         if self.phase == 0 {
             let octaves = env * f32::from(self.program.env_semitones) / 12.0;
             let cycles = self.base_cycles * F32(octaves).exp2().0;
@@ -174,24 +192,37 @@ impl<const CHANNELS: usize> VoiceTone<CHANNELS> {
             let square = self.g * self.g;
             self.reciprocal = 1.0 / (1.0 + self.feedback * square * square);
         }
+        // A static cutoff needs one update per edit. A sweep samples the
+        // running envelope every 16 frames, shared across both channels.
         self.phase = if self.program.env_semitones == 0 {
             1
         } else {
             self.phase.wrapping_add(1) & 15
         };
+
+        // One stage contributes g*x + (1-g)*s. The cascade therefore
+        // gives y = g^4*x + memory. Substitute x = input - feedback*y
+        // and solve for x before advancing the four integrator states.
         let g = self.g;
         for (sample, state) in samples.iter_mut().zip(&mut self.state) {
-            // Solve the four trapezoidal one-poles' feedback loop at the current sample.
             let [a, b, c, d] = *state;
             let memory = (1.0 - g) * (((a * g + b) * g + c) * g + d);
-            let mut x = (f32::from(*sample) - self.feedback * memory) * self.reciprocal;
+            let mut x = (*sample - self.feedback * memory) * self.reciprocal;
             for stage in state {
                 let delta = (x - *stage) * g;
                 x = *stage + delta;
                 *stage = x + delta;
             }
-            *sample = (x * amp) as i16;
+            *sample = x;
         }
         samples
     }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "The final float-to-PCM16 cast saturates resonance peaks after the VCA."
+)]
+fn amplify<const CHANNELS: usize>(samples: [f32; CHANNELS], level: f32) -> [i16; CHANNELS] {
+    samples.map(|sample| (sample * level) as i16)
 }

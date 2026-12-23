@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Compile mono and stereo pitched voices from `sampler.wg`. Share the
+  playback path and bypass the tone graph for settled dry notes.
 - Stream lossless WGR1 one-shots with `Sampler::from_rice` under the
   existing `packed-pcm` feature.
 

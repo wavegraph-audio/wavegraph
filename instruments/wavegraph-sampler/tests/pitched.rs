@@ -299,6 +299,41 @@ fn amp_and_filter_have_independent_contours_and_release_a_held_loop() {
 }
 
 #[test]
+fn opening_a_filter_mid_note_uses_the_elapsed_sweep() {
+    use wavegraph_envelopes::adsr::Shape;
+    use wavegraph_sampler::Timbre;
+
+    // Both voices start transparent. At 8 kHz the first filter envelope
+    // needs 32 frames to reach full scale. The second starts there and
+    // can take the dry path immediately. Neither filter has any history.
+    let pcm = [12_000_i16.to_le_bytes(); 128];
+    let bank = [Clip::from_pcm16le(pcm.as_flattened(), 8000, 60).expect("PCM")];
+    let play = |filter| {
+        let mut player = PitchedSampler::new(&bank, 8000).expect("clock");
+        let initial = Timbre {
+            filter,
+            ..Timbre::DRY
+        };
+        assert_eq!(
+            render::<32>(&mut player, &[(0, Msg::Timbre(initial)), (0, on(60, 127))]),
+            [12_000; 32]
+        );
+
+        // The first coefficient after the edit should see an octave of
+        // sweep in both cases. A frozen envelope would start near 500 Hz.
+        let enabled = Timbre {
+            cutoff_hz: 500,
+            env_semitones: 12,
+            ..initial
+        };
+        render::<40>(&mut player, &[(0, Msg::Timbre(enabled))])
+    };
+    let reference = play(Timbre::DRY.filter);
+    assert!((0..12_000).contains(&reference[0]));
+    assert_eq!(play(Shape::new(4_000, 0, 100, 0)), reference);
+}
+
+#[test]
 fn cutoff_and_signed_filter_envelope_shape_the_sound_without_restarting_the_cursor() {
     use wavegraph_sampler::Timbre;
     let pcm: Vec<_> = (0..512)
@@ -538,6 +573,43 @@ fn predictive_pcm_matches_raw_through_block_seeks_loops_and_chords() {
             );
         }
     }
+}
+
+#[test]
+fn fractional_tails_interpolate_toward_silence_or_the_loop_start() {
+    use wavegraph_sampler::Slice;
+
+    // At half speed the final midpoint of [1, 3) exposes the lookahead.
+    // The loud frame at index 3 belongs to the next chop.
+    let pcm = [111_i16, 1000, -3000, 28_000].map(i16::to_le_bytes);
+    let pads = [Slice {
+        note: 65,
+        start: 1,
+        end: 3,
+    }; 8];
+    let bank = [Clip::from_pcm16le(pcm.as_flattened(), 8000, 60)
+        .expect("clip")
+        .with_slices(&pads)];
+    let mut voice = PitchedSampler::new(&bank, 16_000).expect("clock");
+    let slice = Playback {
+        mode: PlaybackMode::Slice,
+        ..Playback::INITIAL
+    };
+    assert_eq!(
+        render::<6>(&mut voice, &[(0, Msg::Playback(slice)), (0, on(65, 127))]),
+        [1000, -1000, -3000, -1500, 0, 0]
+    );
+
+    let region = Playback {
+        mode: PlaybackMode::Loop,
+        start: 25,
+        end: 75,
+        ..Playback::INITIAL
+    };
+    assert_eq!(
+        render::<6>(&mut voice, &[(0, Msg::Playback(region)), (0, on(60, 127))]),
+        [1000, -1000, -3000, -1000, 1000, -1000]
+    );
 }
 
 #[test]
