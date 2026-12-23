@@ -8168,6 +8168,7 @@ version = "0.3.0-pre"
 dependencies = [
  "fm1-assets",
  "micromath",
+ "wavegraph-compiler",
  "wavegraph-core",
  "wavegraph-envelopes",
  "wavegraph-lfo",

@@ -10,6 +10,7 @@ categories = ["embedded", "multimedia::audio", "no-std"]
 keywords = ["audio", "dsp", "pcm", "synthesis", "polyphony"]
 
 [features]
+build = ["dep:wavegraph-compiler"]
 pcm = []
 resample = ["pcm"]
 packed-pcm = ["pcm", "dep:fm1-assets"]
@@ -17,6 +18,7 @@ packed-pcm = ["pcm", "dep:fm1-assets"]
 [dependencies]
 fm1-assets = { workspace = true, optional = true }
 micromath = { version = "2.2", default-features = false }
+wavegraph-compiler = { workspace = true, optional = true, features = ["build"] }
 wavegraph-core.workspace = true
 wavegraph-envelopes.workspace = true
 wavegraph-lfo.workspace = true

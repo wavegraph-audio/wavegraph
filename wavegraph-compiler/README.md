@@ -166,7 +166,7 @@ The [808][tr808-wg] keeps its signal and MIDI wiring in one file.
 section. `compile_note_patch` starts at the top-level MIDI inlet. Each
 compiler follows only the definitions reachable from its entry point.
 
-### Experimental typed messages
+### Typed messages
 
 A cutoff edit and a decay edit can both fit in a `u16`. Sending one to the
 other's receiver is still a wiring error. In the [subtractive example][lead],
@@ -187,15 +187,29 @@ contains just the calls needed at the event frame.
 
 ```text
 let v1 = voice::pluck(v0);
-voice::amp(synth, v1);
-voice::filter(synth, v1);
+SubtractiveVoice::set_amp_envelope(synth, v1);
+SubtractiveVoice::set_filter_envelope(synth, v1);
 ```
 
 With the `build` feature, `build::messages::compile` returns a normal
-`CompiledSource` and one straight-line route per public control. The
-[host binding][lead-rust] shows how to specialize those routes. Print the
-bindings or compare the generated calls with handwritten dispatch using
-these commands from the workspace root.
+`CompiledSource` and one straight-line route per public control. Use
+`build::messages::rust_bindings` to compile the same patch and generate a
+Rust function for each route. In the [host binding][lead-rust],
+`bind_message!(control on: Note)` declares the payload and
+`bind_message!(receiver "strike" => SubtractiveVoice::strike)` infers the
+destination type from the method. The cable from `on.out` to
+`voice.strike` becomes a direct call inside `route_on`.
+
+Supply a mutable reference expression for each native signal node in
+declaration order. Two voices might use `&mut synth.left` and
+`&mut synth.right`. A conversion such as `bind_message!(map voice::pluck)`
+uses a local variable and takes no state slot. The host provides the Rust
+paths, checks or executes the returned signal schedule, and includes the
+generated functions in a private module. The [shared synth patch][synth]
+uses a single state slot, once per allocated voice.
+
+Print the bindings or compare the generated calls with handwritten
+dispatch from the workspace root.
 
 ```sh
 cargo run --locked -p wavegraph-compiler --features build --example subtractive
@@ -214,7 +228,7 @@ cargo test --locked -p wavegraph-compiler --features build --example subtractive
   subpatches. At a frame boundary the host finishes one route before
   applying the next event in sender order. The host owns timing, parameter
   keys, and range checks.
-- The experiment handles `Copy + 'static` controls flowing into signal
+- Routes carry `Copy + 'static` controls into signal
   processors. Public outputs are signals. The existing MIDI compiler,
   signal bytecode, and `Process` contract are unchanged.
 
@@ -263,7 +277,7 @@ assert_eq!(patch.outputs, [0, 1]);
   program reads only buses produced earlier in the same block, stays within
   its object and bus limits, and calls each native instance exactly once
   per block.
-- **Nominal types.** Extend the [typed message experiment][lead] to
+- **Nominal types.** Extend [typed messages][lead] to
   controls such as `Seconds`, `Decibels`, and `MidiNote`. Require an explicit
   conversion from a MIDI note to a filter cutoff in hertz. Keep type checks
   in the compiler so the audio thread uses the underlying numbers.
@@ -290,6 +304,7 @@ license) under both licenses above, without additional terms or conditions.
 
 [render]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/tests/render.rs
 [lead]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/examples/subtractive/lead.wg
+[synth]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-voices/subtractive.wg
 [lead-rust]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/examples/subtractive/main.rs
 [dispatch]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/examples/subtractive/dispatch.rs
 [fm1-rack]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/assets/rack.rs

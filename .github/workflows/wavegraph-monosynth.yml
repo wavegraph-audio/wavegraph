@@ -5,7 +5,9 @@ on:
     paths: &wavegraph-monosynth-paths
       - 'instruments/wavegraph-monosynth/**'
       - 'wavegraph-envelopes/**'
+      - 'wavegraph-lfo/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-compiler/**'
       - 'wavegraph-voices/**'
       - 'Cargo.toml'
       - 'Cargo.lock'

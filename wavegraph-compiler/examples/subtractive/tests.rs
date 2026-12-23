@@ -76,10 +76,10 @@ impl Process<Gesture, I24> for Lead<'_> {
             &mut self.0,
             cx,
             |voice, gesture| match gesture {
-                Gesture::On(note) => generated::on(voice, note),
-                Gesture::Off(key) => generated::off(voice, key),
-                Gesture::Cutoff(hz) => generated::cutoff(voice, hz),
-                Gesture::Decay(ms) => generated::decay(voice, ms),
+                Gesture::On(note) => generated::route_on(voice, note),
+                Gesture::Off(key) => generated::route_off(voice, key),
+                Gesture::Cutoff(hz) => generated::route_cutoff(voice, hz),
+                Gesture::Decay(ms) => generated::route_decay(voice, ms),
             },
             |voice, out| assert!(voice.render_if_active(out)),
         );

@@ -9,6 +9,10 @@ pub use wavegraph_voices::{
     Waveform, percussion, sine_q15,
 };
 
+mod patch {
+    include!(concat!(env!("OUT_DIR"), "/subtractive.rs"));
+}
+
 /// One subtractive voice with a message inlet and a mono signal outlet.
 /// Starts silent with a sine wave, a fully open filter, and [`Adsr::GATE`].
 /// Cloning copies the oscillator phase, filter state, and both envelopes.
@@ -51,6 +55,11 @@ impl<S: FromSample<i32>> Process<Message, S> for Monosynth<'_> {
     }
 
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, S>) {
-        self.0.process(cx);
+        wavegraph_voices::render_mono_events(
+            &mut self.0,
+            cx,
+            patch::apply,
+            SubtractiveVoice::render,
+        );
     }
 }

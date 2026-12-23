@@ -2,7 +2,12 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+#[cfg(feature = "build")]
+extern crate std;
+
 mod bank;
+#[cfg(feature = "build")]
+pub mod build;
 mod filter;
 pub mod keyboard;
 mod pwm;

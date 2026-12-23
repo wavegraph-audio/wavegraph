@@ -5,6 +5,7 @@ on:
     paths: &wavegraph-voices-paths
       - 'wavegraph-voices/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-compiler/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-lfo/**'
       - Cargo.toml

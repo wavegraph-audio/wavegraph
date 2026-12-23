@@ -2,7 +2,7 @@ mod shape;
 
 use crate::{Adsr, Pwm, PwmRate, Tuning, filter::LowPass, render_mono_events, sine_q15};
 use shape::Shape;
-use wavegraph_core::{Port, Process, ProcessContext, sample::FromSample};
+use wavegraph_core::{Port, Process, ProcessContext, midi::Note, sample::FromSample};
 use wavegraph_envelopes::adsr::{Envelope, Timing};
 
 /// The four oscillator shapes from the FM-1 waveform demo.
@@ -162,40 +162,91 @@ impl<'a> SubtractiveVoice<'a> {
     /// the next span. A voice bank can send events directly to its voices.
     pub fn apply(&mut self, message: SubtractiveMessage) {
         match message {
-            SubtractiveMessage::Waveform(shape) => self.waveform = shape,
-            SubtractiveMessage::OscillatorShape(percent) => self.shape = Shape::new(percent),
-            SubtractiveMessage::PwmRate(rate) => self.pwm.set_rate(
-                f32::from(rate.tenths_hz()) * 0.1,
-                self.tuning.sample_period(),
-            ),
-            SubtractiveMessage::CutoffHz(hz) => {
-                self.filter.set_cutoff(hz, self.tuning.sample_period())
-            }
-            SubtractiveMessage::VcaEnvelope(adsr) => {
-                self.amp.set_adsr(adsr, self.tuning.sample_period());
-            }
-            SubtractiveMessage::FilterEnvelope(adsr) => {
-                self.filter_env.set_adsr(adsr, self.tuning.sample_period());
-            }
-            SubtractiveMessage::FilterEnvelopeSource(source) => self.filter_source = source,
-            SubtractiveMessage::FilterEnvelopeDepth(depth) => self.filter.set_depth(depth),
-            SubtractiveMessage::NoteOff(note)
-            | SubtractiveMessage::NoteOn { note, velocity: 0 } => {
-                if self.note == note {
-                    self.amp.envelope.gate_off(&self.amp.timing);
-                    self.filter_env.envelope.gate_off(&self.filter_env.timing);
-                }
-            }
-            SubtractiveMessage::NoteOn { note, velocity } => {
-                if note < 128 {
-                    let step = self.tuning.phase_step(note);
-                    self.note = note;
-                    self.step = step;
-                    self.amp.envelope.gate_on(&self.amp.timing);
-                    self.filter_env.envelope.gate_on(&self.filter_env.timing);
-                    self.velocity = if step == 0 { 0 } else { velocity.min(127) };
-                }
-            }
+            SubtractiveMessage::Waveform(shape) => self.set_waveform(shape),
+            SubtractiveMessage::OscillatorShape(percent) => self.set_shape(percent),
+            SubtractiveMessage::PwmRate(rate) => self.set_pwm_rate(rate),
+            SubtractiveMessage::CutoffHz(hz) => self.set_cutoff_hz(hz),
+            SubtractiveMessage::VcaEnvelope(adsr) => self.set_amp_envelope(adsr),
+            SubtractiveMessage::FilterEnvelope(adsr) => self.set_filter_envelope(adsr),
+            SubtractiveMessage::FilterEnvelopeSource(source) => self.set_filter_source(source),
+            SubtractiveMessage::FilterEnvelopeDepth(depth) => self.set_filter_depth(depth),
+            SubtractiveMessage::NoteOff(note) => self.release(note),
+            SubtractiveMessage::NoteOn {
+                note: number,
+                velocity,
+            } => self.strike(Note { number, velocity }),
+        }
+    }
+
+    /// Change the oscillator waveform without resetting its phase.
+    pub fn set_waveform(&mut self, waveform: Waveform) {
+        self.waveform = waveform;
+    }
+
+    /// Set the oscillator shape as a percentage.
+    pub fn set_shape(&mut self, percent: u8) {
+        self.shape = Shape::new(percent);
+    }
+
+    /// Change the sweep speed without restarting the pulse-width cycle.
+    pub fn set_pwm_rate(&mut self, rate: PwmRate) {
+        // The clock expects cycles per second. Each detent stores tenths of a hertz.
+        self.pwm.set_rate(
+            f32::from(rate.tenths_hz()) * 0.1,
+            self.tuning.sample_period(),
+        );
+    }
+
+    /// Set the base cutoff in hertz before envelope modulation.
+    pub fn set_cutoff_hz(&mut self, hz: u16) {
+        self.filter.set_cutoff(hz, self.tuning.sample_period());
+    }
+
+    /// Retime the amplitude contour at its current level.
+    pub fn set_amp_envelope(&mut self, adsr: Adsr) {
+        self.amp.set_adsr(adsr, self.tuning.sample_period());
+    }
+
+    /// Retime the independent filter contour at its current level.
+    pub fn set_filter_envelope(&mut self, adsr: Adsr) {
+        self.filter_env.set_adsr(adsr, self.tuning.sample_period());
+    }
+
+    /// Select which running contour modulates the filter.
+    pub fn set_filter_source(&mut self, source: FilterEnvelopeSource) {
+        self.filter_source = source;
+    }
+
+    /// Set the positive cutoff sweep depth as a percentage.
+    pub fn set_filter_depth(&mut self, depth: u8) {
+        self.filter.set_depth(depth);
+    }
+
+    /// Release both envelopes only if the key still owns this voice.
+    pub fn release(&mut self, note: u8) {
+        if self.note == note {
+            self.amp.envelope.gate_off(&self.amp.timing);
+            self.filter_env.envelope.gate_off(&self.filter_env.timing);
+        }
+    }
+
+    /// Play a MIDI note. A raw zero-velocity strike releases the key.
+    pub fn strike(&mut self, key: Note) {
+        let Note {
+            number: note,
+            velocity,
+        } = key;
+        if velocity == 0 {
+            self.release(note);
+        } else if note < 128 {
+            // Keep the phase for legato. A zero step means the tuning
+            // table cannot represent this pitch, so mute the oscillator.
+            let step = self.tuning.phase_step(note);
+            self.note = note;
+            self.step = step;
+            self.amp.envelope.gate_on(&self.amp.timing);
+            self.filter_env.envelope.gate_on(&self.filter_env.timing);
+            self.velocity = if step == 0 { 0 } else { velocity.min(127) };
         }
     }
 
@@ -249,7 +300,9 @@ impl<'a> SubtractiveVoice<'a> {
         true
     }
 
-    fn render<S: FromSample<i32>>(&mut self, output: &mut [S]) {
+    /// Render a complete event-free span, writing silence while suspended.
+    /// Mixers can use [`Self::render_if_active`] to skip that write.
+    pub fn render<S: FromSample<i32>>(&mut self, output: &mut [S]) {
         if !self.render_if_active(output) {
             output.fill_with(|| S::from_sample(0));
         }
