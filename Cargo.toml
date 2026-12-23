@@ -12,6 +12,7 @@ members = [
     "wavegraph-core",
     "wavegraph-delay",
     "wavegraph-dj",
+    "wavegraph-djfm",
     "wavegraph-dsp",
     "wavegraph-envelopes",
     "wavegraph-fx",

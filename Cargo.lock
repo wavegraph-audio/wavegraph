@@ -7694,6 +7694,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "wavegraph-djfm"
+version = "0.3.0-pre"
+dependencies = [
+ "critical-section",
+ "fm1",
+ "fm1-audio",
+ "fm1-controls",
+ "fm1-rticx",
+ "heapless",
+ "static_cell",
+ "wavegraph-303",
+ "wavegraph-808",
+ "wavegraph-909",
+ "wavegraph-core",
+ "wavegraph-fm1-core",
+ "wavegraph-fx",
+ "wavegraph-lfo",
+ "wavegraph-ui",
+ "wavegraph-voices",
+]
+
+[[package]]
 name = "wavegraph-dsp"
 version = "0.3.0-pre"
 dependencies = [

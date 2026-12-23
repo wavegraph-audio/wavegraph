@@ -14,6 +14,7 @@ mod beat;
 #[cfg(any(feature = "fm1-ram-code", test))]
 mod coefficients;
 mod delay;
+mod dj_filter;
 mod ducker;
 mod eq;
 mod insert;
@@ -21,6 +22,7 @@ mod master;
 mod mixer;
 pub use beat::{BeatClock, BeatDivision, BeatFx, StepPattern};
 pub use delay::Delay;
+pub use dj_filter::DjFilter;
 pub use ducker::SidechainDucker;
 pub use eq::{EqControls, ThreeBandEq};
 pub use insert::{

@@ -48,7 +48,7 @@ jobs:
           # Inspect declarations, including optional, target, build, and test dependencies.
           # Prevent indirect dependencies by checking every edge into an instrument or app.
           cargo metadata --locked --no-deps --format-version 1 | jq -e '
-            ["wavegraph", "wavegraph-dj", "wavegraph-fm1", "wavegraph-vibefm", "wg338"] as $apps
+            ["wavegraph", "wavegraph-dj", "wavegraph-djfm", "wavegraph-fm1", "wavegraph-vibefm", "wg338"] as $apps
             | (.workspace_root + "/instruments/") as $root
             | [.packages[] | select(.manifest_path | startswith($root)) | .name] as $instruments
             | [.packages[] as $crate

@@ -1,0 +1,294 @@
+//! CPU0 owns the panel, DAC interrupt, and asynchronous ST7789 transfers.
+//! Only the latest state matters to the LCD. A busy SPI bus can coalesce
+//! refreshes without ever blocking the audio interrupt.
+#![allow(
+    missing_docs,
+    reason = "RTICX generates the public interrupt entry points."
+)]
+
+#[fm1_rticx::app(dispatchers = [SOFT0])]
+mod app {
+    use crate::{
+        Status,
+        audio::{Block, Mixer, Storage},
+        controls::Controls,
+        screen::Screen,
+    };
+    use fm1::{
+        Cpu0,
+        display::{DisplayPort, SpiClock, on_spi1_interrupt},
+        panel,
+        time::{Timers, cycles},
+    };
+    use fm1_audio::{MasterLevel, Output, Refill};
+    use fm1_controls::{Button, Leds, TapHold};
+    use fm1_rticx::{
+        rticx::asynchronous::{
+            channel::{Receiver, Sender},
+            make_channel,
+        },
+        time::{Clock, Timer5},
+    };
+    use static_cell::ConstStaticCell;
+    use wavegraph_fm1_core::{Driver, peer};
+    use wavegraph_ui::embedded_graphics::{pixelcolor::Rgb565, prelude::*};
+
+    wavegraph_fm1_core::dsp_worker!(static DSP: Mixer);
+
+    #[shared]
+    struct Shared {
+        input: (Controls, MasterLevel),
+        status: Status,
+    }
+
+    #[init]
+    fn init() -> (Shared, TaskInits) {
+        // SAFETY: RTICX enters once on CPU0 with interrupts masked. The
+        // reset hook stopped CPU1 and the board has not been acquired.
+        // The link reserves both stacks. The large histories and display
+        // surface are statics and never travel through either stack.
+        let (board, startup) = unsafe { DSP.boot() };
+        #[cfg(feature = "bench")]
+        let bench = crate::bench::Bench::new(&board);
+        let (wake, polls) = make_channel!(bool, 1);
+        let controls = Controls::new();
+        let (ready, updates) = make_channel!((), 1);
+        let timers = Clock::start(board.timers.with_panel_scan_rate());
+        let delay = timers.clock();
+        static SLOT: ConstStaticCell<Block> = ConstStaticCell::new(Block::new());
+        static LINES: ConstStaticCell<[Storage; 2]> =
+            ConstStaticCell::new([Storage::new(), Storage::new()]);
+        let (driver, output) = startup
+            .start_blocking(board.audio, SLOT.take(), || Mixer::new(LINES.take()))
+            .expect("audio worker");
+        (
+            Shared {
+                input: (controls, MasterLevel::MIN),
+                status: Status::default(),
+            },
+            TaskInits {
+                panel: Panel {
+                    wake,
+                    timers,
+                    panel: board.panel.into_controls().into(),
+                    leds: controls.leds(),
+                    recovery: TapHold::new(2 * Timers::CRYSTAL_HZ),
+                },
+                service: Service {
+                    polls,
+                    #[cfg(feature = "bench")]
+                    bench,
+                },
+                audio: Audio {
+                    driver,
+                    output,
+                    ready,
+                    ticks: 0,
+                },
+                draw: Draw {
+                    port: Some(board.display.into()),
+                    updates,
+                    delay,
+                },
+            },
+        )
+    }
+
+    #[post_init]
+    fn start() {
+        Service::spawn(()).expect("one recovery task");
+        Draw::spawn(()).expect("one LCD");
+    }
+
+    #[task(binds=TIMER5,priority=3,shared=[input])]
+    struct Panel {
+        wake: Sender<'static, bool, 1>,
+        timers: Timer5,
+        panel: Cpu0<panel::Controls>,
+        leds: Leds,
+        recovery: TapHold,
+    }
+    impl RticTask for Panel {
+        fn exec(&mut self) {
+            self.timers.on_interrupt();
+            let Some(scan) = self.panel.scan(&self.leds) else {
+                return;
+            };
+            let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
+            let reset = self.recovery.update_level(both, cycles());
+            if reset || cfg!(feature = "bench") {
+                let _ = self.wake.try_send(reset);
+            }
+            self.leds = self.shared().input.lock(|(controls, master)| {
+                controls.scan(&scan);
+                if let Some(level) = scan.master() {
+                    *master = level;
+                }
+                controls.leds()
+            });
+        }
+    }
+
+    // Run recovery between USB polls. The OCT chord must never reset a
+    // bench unit halfway through a DMA copy. A full queue coalesces polls
+    // and a held chord retries on the next completed panel sweep.
+    #[async_task(priority = 1, shared = [input])]
+    struct Service {
+        polls: Receiver<'static, bool, 1>,
+        #[cfg(feature = "bench")]
+        bench: crate::bench::Bench,
+    }
+    impl RticAsyncTask for Service {
+        type SpawnInput = ();
+        async fn exec(&mut self, (): ()) {
+            loop {
+                if self.polls.recv().await.expect("panel owns wake sender") {
+                    #[cfg(feature = "bench")]
+                    self.bench.detach();
+                    peer::download();
+                }
+                #[cfg(feature = "bench")]
+                if let Some(event) = self.bench.poll() {
+                    self.shared()
+                        .input
+                        .lock(|(controls, _)| event.apply(controls));
+                }
+            }
+        }
+    }
+
+    #[task(binds=ALNK0,priority=2,shared=[input,status])]
+    struct Audio {
+        driver: Driver<Block, ()>,
+        output: Output,
+        ready: Sender<'static, (), 1>,
+        ticks: u32,
+    }
+    impl RticTask for Audio {
+        fn exec(&mut self) {
+            let (settings, master) = self.shared().input.lock(|(c, m)| (c.decks, *m));
+            let Some(half) = self
+                .driver
+                .refill(&mut self.output, master)
+                .expect("CPU1 healthy")
+            else {
+                return;
+            };
+            let accepted = half.current && half.result == Refill::Written;
+            let miss = half.dma_gap || !accepted;
+            let finished = half.completed.map(|job| job.slot.status);
+            self.driver.request(|block, host| {
+                block.settings = settings;
+                host.begin_block(|()| Ok(()))
+            });
+            // Include late renders in the high-water mark. Only show the
+            // position and peaks for a block that actually reached the DAC.
+            self.shared().status.lock(|s| {
+                if miss {
+                    s.xruns = s.xruns.saturating_add(1);
+                }
+                if let Some(done) = finished {
+                    s.render_us = s.render_us.max(done.render_us);
+                    if accepted {
+                        s.rows = done.rows;
+                        s.levels = done.levels;
+                    }
+                }
+            });
+
+            // One 60 Hz display period spans 400,000 crystal ticks. Keep
+            // the residual ticks so the 128-frame blocks introduce no drift.
+            const PERIOD: u32 = Timers::CRYSTAL_HZ / 60;
+            self.ticks = self.ticks.wrapping_add(fm1_audio::BLOCK_TICKS);
+            if self.ticks >= PERIOD {
+                self.ticks = self.ticks.wrapping_sub(PERIOD);
+                let _ = self.ready.try_send(());
+            }
+        }
+    }
+
+    #[task(binds=SPI1,priority=1,init=generated)]
+    struct SpiDone;
+    impl RticTask for SpiDone {
+        fn exec(&mut self) {
+            on_spi1_interrupt();
+        }
+    }
+
+    #[async_task(priority=1, shared=[input,status])]
+    struct Draw {
+        port: Option<Cpu0<DisplayPort>>,
+        updates: Receiver<'static, (), 1>,
+        delay: Clock,
+    }
+    impl RticAsyncTask for Draw {
+        type SpawnInput = ();
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Every nonempty dirty strip fits in the 240-square framebuffer."
+        )]
+        async fn exec(&mut self, (): ()) {
+            let mut lcd = self
+                .port
+                .take()
+                .expect("one display")
+                .into_inner()
+                .init_with_clock(SpiClock::Div1)
+                .expect("ST7789");
+            static SURFACE: ConstStaticCell<[Rgb565; 240 * 240]> =
+                ConstStaticCell::new([Rgb565::BLACK; 240 * 240]);
+            static STRIP: ConstStaticCell<[[u8; 2]; 3840]> = ConstStaticCell::new([[0; 2]; 3840]);
+            let pixels = SURFACE.take();
+            let strip = STRIP.take();
+            let mut screen = Screen::new();
+            let mut mark = cycles();
+            let mut count = 0_u16;
+            let mut fps = 0;
+            loop {
+                self.updates
+                    .recv()
+                    .await
+                    .expect("audio owns refresh sender");
+                let controls = self.shared().input.lock(|(controls, _)| *controls);
+                let mut status = self.shared().status.lock(|s| *s);
+                status.fps = fps;
+                let dirty = screen.draw(pixels, &controls, status);
+                if dirty.iter().any(Option::is_some) {
+                    let mut bus = lcd.as_async(&mut self.delay).expect("SPI1");
+                    for area in dirty.into_iter().flatten() {
+                        // Pack only the changed columns. The BSP stages the
+                        // bytes in its own DMA buffer before returning, so
+                        // the next strip can be packed during transmission.
+                        let width = usize::from(area.w);
+                        let rows = u16::try_from(strip.len() / width).expect("strip height");
+                        let mut y = area.y;
+                        while y < area.y + area.h {
+                            let n = rows.min(area.y + area.h - y);
+                            let dest = &mut strip[..width * usize::from(n)];
+                            for (line, row) in dest.chunks_exact_mut(width).zip(y..y + n) {
+                                let left = usize::from(row) * 240 + usize::from(area.x);
+                                for (bytes, pixel) in
+                                    line.iter_mut().zip(&pixels[left..left + width])
+                                {
+                                    *bytes = pixel.into_storage().to_be_bytes();
+                                }
+                            }
+                            bus.write_rect_buffered(area.x, y, area.w, n, dest.as_flattened())
+                                .await
+                                .expect("SPI1 rectangle");
+                            y += n;
+                        }
+                    }
+                    bus.flush().await.expect("SPI1 complete");
+                    count = count.saturating_add(1);
+                }
+                let now = cycles();
+                if now.wrapping_sub(mark) >= Timers::CRYSTAL_HZ {
+                    fps = count;
+                    count = 0;
+                    mark = now;
+                }
+            }
+        }
+    }
+}

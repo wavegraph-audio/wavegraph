@@ -69,6 +69,7 @@ It can run a new instrument without a dependency on its crate.
 | [`wavegraph-voices`](wavegraph-voices/) | Oscillators, filters, percussion, PCM playback, and voice allocation | [![crates.io][voices-version]][voices-crate] | [![docs.rs][voices-docs-badge]][voices-docs] |
 | [`wg338`](wg338/) | GPU-drawn four-instrument rack and step sequencer | [![crates.io][wg338-version]][wg338-crate] | [![controls][wg338-docs-badge]][wg338-docs] |
 | [`wavegraph-dj`](wavegraph-dj/) | Two stereo decks, stacked waveforms, and a music library | [![crates.io][dj-version]][dj-crate] | [![docs.rs][dj-docs-badge]][dj-docs] |
+| [`wavegraph-djfm`](wavegraph-djfm/) | Two FM-1 decks with scrolling waveforms, filters, and Beat FX | Prototype | [Controls](wavegraph-djfm/README.md#controls) |
 
 ## Instruments
 
@@ -87,7 +88,7 @@ It can run a new instrument without a dependency on its crate.
 | [`wavegraph-wavetable`](instruments/wavegraph-wavetable/) | Four-voice wavetable scanning with house organ, analog organ, resonant saw, and vocal banks | [![crates.io][wavetable-version]][wavetable-crate] | [![docs.rs][wavetable-docs-badge]][wavetable-docs] |
 
 Most crates require Rust 1.88.
-The desktop host, `wg338`, `wavegraph-audio`, `wavegraph-fm1-core` and `wavegraph-fm1`
+The desktop host, `wg338`, `wavegraph-audio`, `wavegraph-fm1-core`, `wavegraph-fm1`, and `wavegraph-djfm`
 require Rust 1.95. The `wavegraph-dj` desktop app requires Rust 1.100.
 The DSP engine, instruments and FM-1 audio backend run
 without `std` or a heap allocator. The patch compiler uses `alloc`.
