@@ -396,21 +396,42 @@ impl<'a> Hoover<'a> {
 
     /// Render one stereo frame, including chorus tails after all keys are up.
     pub fn stereo_frame(&mut self) -> [f32; 2] {
-        // One tick of the common modulation clock belongs to the
-        // entire chord, however many keys are sounding.
-        let frame = self.modulation.frame(&self.tone);
-        let mut dry = 0.0;
-        for v in self.voices.slots_mut() {
-            v.mix(
-                core::slice::from_ref(&frame),
-                core::slice::from_mut(&mut dry),
-                &self.tone,
-                &self.timing,
-            );
-        }
+        self.span(&mut [Frame::ZERO], &mut [0.0], |chorus, dry| {
+            chorus.stereo_frame(dry[0])
+        })
+    }
 
-        // The delayed copies can outlast the last dry sample.
-        self.chorus.stereo_frame(dry)
+    /// Run the outer Hoover graph once on matching scratch slices. Each
+    /// producer hands its initialized slice to the next node by reference.
+    #[inline]
+    fn span<R>(
+        &mut self,
+        frames: &mut [Frame],
+        dry: &mut [f32],
+        finish: impl FnOnce(&mut Chorus, &[f32]) -> R,
+    ) -> R {
+        // Record one PWM position and noise sample per frame. Replaying
+        // this slice keeps all four keys on the same clock.
+        let modulation = || {
+            let shared = frames;
+            for frame in shared.iter_mut() {
+                *frame = self.modulation.frame(&self.tone);
+            }
+            &*shared
+        };
+
+        // The bank runs the inner fused loop in slot order. Only a
+        // complete dry sum should advance the shared delay lines.
+        let bank = |input: &[Frame]| {
+            let sum = dry;
+            sum.fill(0.0);
+            for voice in self.voices.slots_mut() {
+                voice.mix(input, sum, &self.tone, &self.timing);
+            }
+            &*sum
+        };
+        let ensemble = |input: &[f32]| finish(&mut self.chorus, input);
+        include!(concat!(env!("OUT_DIR"), "/block.rs"))
     }
 
     /// Render the mono signal and the stereo width of the ensemble.
@@ -485,26 +506,15 @@ impl<'a> Hoover<'a> {
         let mut dry = [0.0; SPAN];
         let mut side_chunks = side.map(|s| s.chunks_mut(SPAN));
         for dst in out.chunks_mut(SPAN) {
-            // Record the common PWM and noise once so that each voice
-            // sees exactly the same values for a given sample.
             let frames = &mut frames[..dst.len()];
             let dry = &mut dry[..dst.len()];
-            for frame in &mut *frames {
-                *frame = self.modulation.frame(&self.tone);
-            }
-
-            // Each key adds its own filtered signal. Only the complete
-            // dry sum enters the two delay lines.
-            dry.fill(0.0);
-            for v in self.voices.slots_mut() {
-                v.mix(frames, dry, &self.tone, &self.timing);
-            }
-
-            if let Some(side) = side_chunks.as_mut().and_then(Iterator::next) {
-                self.chorus.mid_side_block(dry, dst, side);
-            } else {
-                self.chorus.mono_block(dry, dst);
-            }
+            self.span(frames, dry, |chorus, sum| {
+                if let Some(side) = side_chunks.as_mut().and_then(Iterator::next) {
+                    chorus.mid_side_block(sum, dst, side);
+                } else {
+                    chorus.mono_block(sum, dst);
+                }
+            });
         }
     }
 }

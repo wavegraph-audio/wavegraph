@@ -4,52 +4,30 @@ extern crate alloc;
 
 use alloc::string::String;
 use std::io;
-use wavegraph_compiler::{NodeSpec, build::fuse, compile_source};
+use wavegraph_compiler::build::{Kernel::Tick, compile_region};
 
 pub(super) fn bind(source: &str) -> io::Result<String> {
-    // Port order determines argument order. Only this catalog supplies
-    // Rust names. WGL aliases and declaration order are free to change.
-    let signal = |inputs| NodeSpec {
-        inputs,
-        outputs: &["out"],
-    };
-    let mut kernels = [
-        ("Oscillator", signal(&[]), Some("frame.oscillator")),
-        ("AmpAdsr", signal(&[]), Some("frame.amp_envelope")),
-        ("FilterAdsr", signal(&[]), Some("frame.filter_envelope")),
-        (
-            "EnvelopeSource",
-            signal(&["amp", "independent"]),
-            Some("frame.select"),
-        ),
-        (
-            "LowPass",
-            signal(&["in", "modulation"]),
-            Some("frame.low_pass"),
-        ),
-        ("Vca", signal(&["in", "gain"]), Some("frame.amplify")),
-    ];
-    let graph = compile_source(source, "SubtractiveSignal", |kind| {
-        kernels.iter().find(|k| k.0 == kind).map(|k| k.1)
-    })
+    // All six operations run at sample rate. The same region binder also
+    // supports splitting out calculations that stay fixed over a span.
+    let span = compile_region(
+        source,
+        "SubtractiveSignal",
+        "audio",
+        &[
+            ("Oscillator", &[], Tick("frame.oscillator")),
+            ("AmpAdsr", &[], Tick("frame.amp_envelope")),
+            ("FilterAdsr", &[], Tick("frame.filter_envelope")),
+            (
+                "EnvelopeSource",
+                &["amp", "independent"],
+                Tick("frame.select"),
+            ),
+            ("LowPass", &["in", "modulation"], Tick("frame.low_pass")),
+            ("Vca", &["in", "gain"], Tick("frame.amplify")),
+        ],
+    )
     .map_err(io::Error::other)?;
-    if graph.nodes.len() != kernels.len()
-        || !matches!(graph.outputs.as_slice(), [(name, _)] if name == "audio")
-    {
-        return Err(io::Error::other(
-            "expected one of each voice kernel and one audio outlet",
-        ));
-    }
-
-    // Two declarations of the same role would advance one clock twice.
-    // Consume the binding on first use, independently of its object ID.
-    fuse(&graph, |node| {
-        let (_, _, call) = kernels
-            .iter_mut()
-            .find(|k| k.0 == node.kind && node.options.is_empty())?;
-        call.take()
-    })
-    .map_err(io::Error::other)
+    Ok(span.body)
 }
 
 #[cfg(test)]

@@ -1,0 +1,48 @@
+# Once per span. Every active key reads the same PWM and noise frames.
+# Only the sum of the voices goes through the stereo delay lines.
+patch Hoover
+    node shared Modulation
+    node keys VoiceBank
+    node ensemble Chorus
+    connect shared.out keys.modulation
+    connect keys.out ensemble.dry
+    outlet audio ensemble.out
+end
+
+# Once per frame of each active key. ModulationFrame reads the bank's
+# input at the current offset, without advancing the shared clocks.
+patch HooverVoice
+    node env Contour
+    node pitch Pitch
+    node cutoff Cutoff
+    node phase Phase
+    node shared ModulationFrame
+    node pulse Pulse
+    node saw Saw
+    node sub Sub
+    node dco OscillatorMix
+    node high HighPass
+    node low ResonantLowPass
+    node amp Vca
+
+    connect env.out pitch.level
+    connect env.out cutoff.level
+    connect pitch.out phase.step
+
+    connect phase.out pulse.phase
+    connect shared.out pulse.width
+    connect phase.out saw.phase
+    connect shared.out saw.width
+    connect phase.out sub.phase
+    connect shared.out dco.bias
+    connect pulse.out dco.pulse
+    connect saw.out dco.saw
+    connect sub.out dco.sub
+
+    connect dco.out high.in
+    connect high.out low.in
+    connect cutoff.out low.coefficient
+    connect low.out amp.in
+    connect env.out amp.level
+    outlet audio amp.out
+end

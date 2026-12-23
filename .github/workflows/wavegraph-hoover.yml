@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &wavegraph-hoover-paths
       - 'instruments/wavegraph-hoover/**'
+      - 'wavegraph-compiler/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-core/**'
       - 'wavegraph-voices/**'

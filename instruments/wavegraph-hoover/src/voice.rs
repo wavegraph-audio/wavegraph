@@ -69,7 +69,7 @@ impl Tone {
 
             // Phase bits 30 and 28 cycle twice and eight times per
             // fundamental cycle. Saw 5 requires both gates to be open.
-            // Saw 3 gets a moving threshold instead, in Voice::sample.
+            // Saw 3 gets a moving threshold instead, in Tone::saw.
             saw_mask: match p.saw_wave {
                 2 => 1 << 30,
                 4 => 1 << 28,
@@ -123,6 +123,68 @@ impl Tone {
         // This control curve does not specify a measured cutoff in Hz.
         (self.cutoff * (0.30 + self.env_depth * level) * self.period).clamp(0.001, self.g_max)
     }
+
+    #[inline]
+    fn saw(&self, phase: Phase, frame: &Frame) -> f32 {
+        // Double the main phase for saw 3's gate. Each half-cycle has
+        // its own opening edge, but the ramp rises only once per cycle.
+        let open = if self.saw_wave == 3 {
+            f32::from((phase.main.wrapping_shl(1) >> 16) as u16) >= frame.saw_at
+        } else {
+            (1..=5).contains(&self.saw_wave) && phase.main & self.saw_mask == self.saw_mask
+        };
+        if open {
+            (0.43 / 65536.0) * phase.ramp
+        } else {
+            0.0
+        }
+    }
+
+    #[inline]
+    fn sub(&self, phase: Phase) -> f32 {
+        // The mask selects the octave and the high parts of each cycle
+        // directly from the slow counter, before its high bits are lost.
+        if phase.sub & self.sub_mask == self.sub_mask {
+            self.sub_gain
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Three readings of one DCO counter at the same instant. The pulse,
+/// saw, and sub branches share this value, even during a pitch sweep.
+#[derive(Clone, Copy)]
+struct Phase {
+    sub: u32,
+    main: u32,
+    ramp: f32,
+}
+
+impl Phase {
+    #[inline]
+    fn advance(counter: &mut u32, step: u32) -> Self {
+        // Wrap the sub phase modulo 2^32. Discarding its top two bits
+        // multiplies the number of turns by four. The high word of the
+        // resulting main phase gives a ramp from 0 through 65535.
+        *counter = counter.wrapping_add(step);
+        let main = counter.wrapping_shl(2);
+        Self {
+            sub: *counter,
+            main,
+            ramp: f32::from((main >> 16) as u16),
+        }
+    }
+
+    #[inline]
+    fn pulse(self, frame: &Frame) -> f32 {
+        // A pulse has constant height. PWM moves only its leading edge.
+        if self.ramp >= frame.pulse_at {
+            0.30
+        } else {
+            0.0
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -137,6 +199,13 @@ impl Frame {
         saw_at: 0.0,
         bias: 0.0,
     };
+
+    #[inline]
+    fn mix(&self, pulse: f32, saw: f32, sub: f32) -> f32 {
+        // The bias contains this frame's noise and DC correction. Keep
+        // the original addition order before the resonant filter.
+        self.bias + pulse + saw + sub
+    }
 }
 
 #[derive(Debug)]
@@ -315,58 +384,12 @@ impl Voice {
         clippy::cast_sign_loss,
         reason = "the quarter-rate increment is finite and fits u32 even at maximum pitch overshoot"
     )]
-    fn increment(&self, level: f32, tone: &Tone) -> u32 {
+    fn increment(base_step: f32, level: f32, tone: &Tone) -> u32 {
         // With reference r and slope s, the line of pitch ratios
         // through (r, 1) is 1 + s*(level - r). Apply it to the phase
         // step before truncation. Levels above r keep climbing past
         // the played pitch. At zero sweep the step stays constant.
-        (self.base_step * (1.0 - tone.sweep * (tone.pitch_reference - level))) as u32
-    }
-
-    #[inline(always)]
-    fn sample(&mut self, frame: &Frame, tone: &Tone, step: u32, g: f32) -> f32 {
-        // Wrap the sub phase modulo 2^32. Discarding its top two bits
-        // multiplies the number of turns by four. The high word of the
-        // resulting main phase gives a ramp from 0 through 65535.
-        self.phase = self.phase.wrapping_add(step);
-        let phase = self.phase.wrapping_shl(2);
-        let ramp = f32::from((phase >> 16) as u16);
-
-        // Double the phase once more for saw 3's gate. Each half-cycle
-        // now has its own opening edge, but the ramp being chopped
-        // still rises just once per main cycle.
-        let saw_open = if tone.saw_wave == 3 {
-            f32::from((phase.wrapping_shl(1) >> 16) as u16) >= frame.saw_at
-        } else {
-            (1..=5).contains(&tone.saw_wave) && phase & tone.saw_mask == tone.saw_mask
-        };
-
-        // Start with the common noise and DC correction. The pulse is
-        // a fixed-height step, the saw keeps the ramp's instantaneous
-        // height, and the sub reads the original slow phase. The 0.30
-        // and 0.43 weights set the balance of this digital voice.
-        let mut x = frame.bias;
-        if ramp >= frame.pulse_at {
-            x += 0.30;
-        }
-        if saw_open {
-            x += (0.43 / 65536.0) * ramp;
-        }
-        if self.phase & tone.sub_mask == tone.sub_mask {
-            x += tone.sub_gain;
-        }
-
-        // Track the low band with one pole. At DC, low tends to x, so
-        // adding hpf_mix*low gives gains 1.5, 1, or 0. Faster changes
-        // pass through before the low-band estimate catches up.
-        self.low += tone.hpf_pole * (x - self.low);
-        x += tone.hpf_mix * self.low;
-
-        // Close the resonance loop around all four poles. The fourth
-        // stage still holds the previous frame, so the feedback path
-        // includes one sample of delay and needs no simultaneous solve.
-        x -= tone.feedback * self.filter.output();
-        self.filter.process(x, g)
+        (base_step * (1.0 - tone.sweep * (tone.pitch_reference - level))) as u32
     }
 
     pub(super) fn mix(&mut self, frames: &[Frame], dry: &mut [f32], tone: &Tone, t: &Timing<3>) {
@@ -374,26 +397,40 @@ impl Voice {
             return;
         }
 
+        // Bind each stateful kernel to its own part of the key. The WGL
+        // schedule chooses the data dependencies and calls each once.
+        let pitch = |level| Self::increment(self.base_step, level, tone);
+        let mut phase = |step| Phase::advance(&mut self.phase, step);
+
+        // Track the low band with one pole. At DC, low tends to x, so
+        // adding hpf_mix*low gives gains 1.5, 1, or 0. Faster changes
+        // pass through before the low-band estimate catches up.
+        let mut high_pass = |x: f32| {
+            self.low += tone.hpf_pole * (x - self.low);
+            x + tone.hpf_mix * self.low
+        };
+
+        // Close the resonance loop around all four poles. The fourth
+        // stage still holds the previous frame, so the feedback path
+        // includes one sample of delay and needs no simultaneous solve.
+        let mut low_pass = |x: f32, g| {
+            let input = x - tone.feedback * self.filter.output();
+            self.filter.process(input, g)
+        };
+        let amplify = |x: f32, level: f32| x * level * self.gain;
+
         // After T3 the held level fixes both pitch and cutoff. Hoist
         // their calculations out of the loop. Phase, pulse widths,
         // noise, and filter memories still change on every frame.
         if let Some(level) = self.env.held_level() {
-            let step = self.increment(level, tone);
-            let g = tone.filter_coefficient(level);
-            for (frame, out) in frames.iter().zip(dry) {
-                *out += self.sample(frame, tone, step, g) * level * self.gain;
-            }
+            let envelope = || level;
+            include!(concat!(env!("OUT_DIR"), "/held.rs"));
         } else {
             // During any ramp, including release, advance the envelope
             // exactly once. The same value sets the oscillator step,
             // opens the filter, and scales the filtered sample.
-            for (frame, out) in frames.iter().zip(dry) {
-                let level = self.env.advance(t);
-                let step = self.increment(level, tone);
-                *out += self.sample(frame, tone, step, tone.filter_coefficient(level))
-                    * level
-                    * self.gain;
-            }
+            let mut envelope = || self.env.advance(t);
+            include!(concat!(env!("OUT_DIR"), "/ramp.rs"));
         }
     }
 }
@@ -405,19 +442,16 @@ mod tests {
     #[test]
     fn dominator_overshoots_and_settles_at_the_played_pitch() {
         let patch = Patch::DOMINATOR;
-        let voice = Voice {
-            base_step: 1_000_000.0,
-            ..Voice::EMPTY
-        };
+        let increment = |level, tone: &Tone| Voice::increment(1_000_000.0, level, tone);
         let tone = Tone::new(patch, 1.0 / 44_118.0);
         let hold = f32::from(patch.levels[2]) / 127.0;
-        assert!(voice.increment(0.0, &tone).abs_diff(250_000) <= 1);
-        assert!((1_330_000..1_350_000).contains(&voice.increment(1.0, &tone)));
-        assert_eq!(voice.increment(hold, &tone), 1_000_000);
+        assert!(increment(0.0, &tone).abs_diff(250_000) <= 1);
+        assert!((1_330_000..1_350_000).contains(&increment(1.0, &tone)));
+        assert_eq!(increment(hold, &tone), 1_000_000);
 
         let dry_pitch = Tone::new(Patch { sweep: 0, ..patch }, 1.0 / 44_118.0);
         for level in [0.0, hold, 1.0] {
-            assert_eq!(voice.increment(level, &dry_pitch), 1_000_000);
+            assert_eq!(increment(level, &dry_pitch), 1_000_000);
         }
     }
 }
