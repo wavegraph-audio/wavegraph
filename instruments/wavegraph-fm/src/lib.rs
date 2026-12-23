@@ -14,7 +14,7 @@ pub use wavegraph_envelopes::adsr::{Adsr, Shape, Time};
 use wavegraph_envelopes::adsr::{Envelope, Timing};
 pub use wavegraph_voices::VoiceMode;
 use wavegraph_voices::keyboard::{KeyAction, KeyEvent, Keyboard};
-use wavegraph_voices::{VoiceBank, VoiceState, sine_q15};
+use wavegraph_voices::{FeedbackSine, SineOperator, VoiceBank, VoiceState};
 
 /// Maximum number of simultaneous notes, including release tails.
 pub use wavegraph_voices::keyboard::POLYPHONY;
@@ -40,11 +40,10 @@ pub enum Message {
 #[derive(Clone, Copy, Debug)]
 struct Voice {
     note: Note,
-    phase: u32,
+    carrier: SineOperator,
     step: u32,
-    mod_phase: u32,
+    modulator: FeedbackSine,
     mod_step: u32,
-    previous_mod: i32,
     depth: f32,
     gain: f32,
     envelopes: [Envelope; 3], // carrier level, modulator level, common pitch
@@ -56,11 +55,10 @@ impl Voice {
             number: 0,
             velocity: 0,
         },
-        phase: 0,
+        carrier: SineOperator::ZERO,
         step: 0,
-        mod_phase: 0,
+        modulator: FeedbackSine::ZERO,
         mod_step: 0,
-        previous_mod: 0,
         depth: 0.0,
         gain: 0.0,
         envelopes: [Envelope::IDLE; 3],
@@ -98,7 +96,7 @@ impl Voice {
         self.mod_step = patch.ratio.step(self.step);
         // Taper depth in the upper register as the first upper sideband approaches Nyquist.
         let headroom = if self.mod_step == 0 {
-            self.previous_mod = 0;
+            self.modulator.clear_history();
             0.0
         } else {
             ((2_147_483_648.0 / (1.0 + pitch_span.max(0.0)) - self.step as f32)
@@ -112,42 +110,52 @@ impl Voice {
         self.depth = radians.min(headroom) / core::f32::consts::PI;
     }
 
+    /// Evaluate the fused graph for one key. Each ADSR and oscillator owns
+    /// its state, so the graph can share their results without advancing twice.
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        clippy::arithmetic_side_effects,
-        reason = "Q15 feedback times 32512 fits i32. Bent increments are nonnegative, and phase offsets wrap over one turn."
+        reason = "Q15 samples fit f32. Phase counts truncate toward zero at the original fixed-point boundaries."
     )]
     fn sample(&mut self, timing: &[Timing; 3], pitch_span: f32, feedback: i32) -> f32 {
-        let [carrier, modulator, pitch] = &mut self.envelopes;
-        let level = carrier.advance(&timing[0]);
-        let index = modulator.advance(&timing[1]) * self.depth;
-        let bend = pitch.advance(&timing[2]) * pitch_span;
-        // A common multiplier keeps the operator ratio intact throughout the bend.
-        let (step, mod_step) = if bend == 0.0 {
-            (self.step, self.mod_step)
-        } else {
-            let scale = 1.0 + bend;
-            (
-                (self.step as f32 * scale) as u32,
-                (self.mod_step as f32 * scale) as u32,
-            )
+        let [amp_env, index_env, pitch_env] = &mut self.envelopes;
+        let mut volume = || amp_env.advance(&timing[0]);
+        let mut brightness = || index_env.advance(&timing[1]);
+        let mut pitch = || pitch_env.advance(&timing[2]);
+
+        // Scale both increments by the same pitch ratio. A zero bend
+        // must preserve every bit of the original 32-bit phase step.
+        let bend = |level: f32| level * pitch_span;
+        let step = |base: u32, bend: f32| {
+            if bend == 0.0 {
+                base
+            } else {
+                (base as f32 * (1.0 + bend)) as u32
+            }
         };
-        let modulation = sine_q15(
-            self.mod_phase
-                .wrapping_add_signed(self.previous_mod * feedback),
-        );
-        self.previous_mod = modulation;
-        let offset = (modulation as f32 * index) as i32;
-        let sample = sine_q15(self.phase.wrapping_add_signed(offset.wrapping_shl(16)));
-        self.phase = self.phase.wrapping_add(step);
-        self.mod_phase = self.mod_phase.wrapping_add(mod_step);
-        if step < 1 << 31 {
-            sample as f32 * self.gain * level
-        } else {
-            0.0
-        }
+        let carrier_step = |bend| step(self.step, bend);
+        let mod_step = |bend| step(self.mod_step, bend);
+
+        // One radian is 1/(2*pi) turns. For a Q15 sine, multiplying by
+        // the index in radians divided by pi gives counts of 2^-16 turns.
+        // Truncate there before shifting into the oscillator's 32-bit phase.
+        let mut modulate = |step, phase| self.modulator.tick(step, phase, feedback);
+        let offset = |sample: i32, level: f32| {
+            let index = level * self.depth;
+            ((sample as f32 * index) as i32).wrapping_shl(16)
+        };
+
+        // At half a turn per frame the carrier reaches Nyquist. Mute its
+        // output but keep the oscillator clocks running through the bend.
+        let amplify = |sample: i32, level: f32, step: u32| {
+            if step < 1 << 31 {
+                sample as f32 * self.gain * level
+            } else {
+                0.0
+            }
+        };
+        include!(concat!(env!("OUT_DIR"), "/voice.rs"))
     }
 
     fn release(&mut self, timing: &[Timing; 3]) {

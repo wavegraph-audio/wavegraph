@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &wavegraph-fm-paths
       - 'instruments/wavegraph-fm/**'
+      - 'wavegraph-compiler/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-core/**'
       - 'wavegraph-voices/**'

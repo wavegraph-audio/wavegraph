@@ -59,6 +59,10 @@ bank without its own build script, use `SubtractiveVoice::apply` and
 
 ## Choose the parts
 
+- [`SineOperator`] reads a sine at a phase offset, then advances its
+  underlying phase by the pitch increment. [`FeedbackSine`] also routes
+  the previous Q15 sample back to the phase input. In the [FM graph][fm],
+  the modulator uses feedback and the carrier needs only its phase.
 - [`Pwm`] sweeps a pulse edge with a triangle at audio sample resolution.
   One clock can drive several waves. Advance it through rests so the
   next key joins the sweep already in progress.
@@ -70,6 +74,8 @@ bank without its own build script, use `SubtractiveVoice::apply` and
   cursor for its cymbals that the sampler uses for a one-shot. Enable
   `resample` for rate conversion or `packed-pcm` for FM-1 packed audio.
   Packed playback needs Rust 1.95. Other features support Rust 1.88.
+
+[fm]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-fm/fm.wg
 
 The PCM word types and conversions live in [`wavegraph_core::sample`].
 Use [`render_mono_events`] to dispatch messages between render spans

@@ -7711,6 +7711,7 @@ version = "0.3.0-pre"
 name = "wavegraph-fm"
 version = "0.3.0-pre"
 dependencies = [
+ "wavegraph-compiler",
  "wavegraph-core",
  "wavegraph-envelopes",
  "wavegraph-ui",
