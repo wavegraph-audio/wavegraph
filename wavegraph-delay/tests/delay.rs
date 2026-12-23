@@ -1,7 +1,54 @@
 //! Check the public sample clock, filter recurrences, and physical models.
 use wavegraph_delay::{
-    AllpassFilter, CombFilter, DelayLine, FixedKarplusStrong, KarplusStrong, Waveguide,
+    AllpassFilter, CombFilter, DelayLine, FixedKarplusStrong, KarplusStrong, ResampledString,
+    StringPitch, Waveguide,
 };
+
+#[test]
+fn fractional_reads_follow_the_running_string_through_bends_and_holds() {
+    // With four slots and a quarter-tick filter delay, stretching by
+    // 3/2 gives 51/8 ticks per nominal cycle. Eighths of a cycle therefore
+    // land on an exact 1/64-tick grid. Use an integer clock as a reference.
+    let pluck = || {
+        FixedKarplusStrong::pluck_weighted(&[1., -0.5, 0.25, 0.], 0.875, 0.25).expect("four slots")
+    };
+    let mut raw = pluck();
+    let ticks: [f32; 64] = core::array::from_fn(|_| raw.tick(0.));
+    let mut string = pluck().resample(1.5).expect("positive stretch");
+
+    // Read before advancing. A zero step repeats a fractional read,
+    // while a large step crosses several ticks and still feeds them back.
+    let mut position = 0_u16;
+    for eighths in [1_u16, 0, 2, 4, 3, 1, 4, 0, 1, 2, 3, 4, 1, 1, 1] {
+        let i = usize::from(position / 64);
+        let t = f32::from(position % 64) / 64.;
+        let expected = ticks[i] + (ticks[i + 1] - ticks[i]) * t;
+        let pitch = StringPitch::from_cycles(f32::from(eighths) / 8.);
+        assert_eq!(string.sample(pitch), expected);
+        position += 51 * eighths;
+    }
+}
+
+#[test]
+fn invalid_tuning_and_out_of_range_playback_cannot_poison_the_clock() {
+    let pluck = || FixedKarplusStrong::pluck(&[1., 0., -1., 0.], 0.5).expect("four slots");
+    for ratio in [0., -1., 2., f32::INFINITY, f32::MAX, f32::NAN] {
+        assert!(pluck().resample(ratio).is_none());
+    }
+
+    // Bad or reversed rates hold the first tick. Infinite forward speed
+    // reaches Nyquist, advancing (4 + 0.5) / 2 = 2.25 slots. Interpolate
+    // one quarter of the way from the third sample (-1) to the fourth (0).
+    let mut string = pluck().resample(1.).expect("original tuning");
+    let mut silent = ResampledString::<4>::silent().expect("four slots");
+    assert!(ResampledString::<1>::silent().is_none());
+    for cycles in [f32::NAN, -1., f32::NEG_INFINITY, f32::INFINITY] {
+        let pitch = StringPitch::from_cycles(cycles);
+        assert_eq!(silent.sample(pitch), 0.);
+        assert_eq!(string.sample(pitch), 1.);
+    }
+    assert_eq!(string.sample(StringPitch::default()), -0.75);
+}
 
 #[test]
 fn weighted_string_wraps_the_filter_history_and_bounds_the_loss() {

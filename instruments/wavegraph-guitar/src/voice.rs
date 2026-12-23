@@ -13,7 +13,7 @@
 )]
 
 use crate::{Bend, Params, Tone};
-use wavegraph_delay::FixedKarplusStrong;
+use wavegraph_delay::{FixedKarplusStrong, ResampledString, StringPitch};
 use wavegraph_voices::VoiceState;
 
 // Both lengths describe the same H harmonics. The short loops store the
@@ -121,79 +121,35 @@ impl Contour {
     }
 }
 
-/// Consecutive string outputs bracket a fractional playback position.
-#[derive(Debug)]
-struct Band<const N: usize> {
-    string: FixedKarplusStrong<N>,
-    ticks_per_cycle: f32,
-    last: f32,
-    next: f32,
-    phase: f32,
-}
-
-impl<const N: usize> Band<N> {
-    fn silent() -> Self {
-        Self {
-            string: FixedKarplusStrong::pluck(&[0.; N], 0.).expect("at least two slots"),
-            ticks_per_cycle: 0.,
-            last: 0.,
-            next: 0.,
-            phase: 0.,
-        }
-    }
-
-    fn excite<const FULL: usize, const H: usize, const S: usize>(
-        &mut self,
-        cycle: &Cycle<FULL, H, S>,
-        gain: f32,
-        stretch: f32,
-    ) {
+impl<const FULL: usize, const H: usize, const S: usize> Cycle<FULL, H, S> {
+    fn excite<const N: usize>(&self, gain: f32, stretch: f32) -> ResampledString<N> {
         // The constructor permits only the two matching layouts. The long
         // string keeps its original feedback average. The short string
         // uses the weight derived when resampling its pluck in build.rs.
-        let weight = if N == FULL { 0.5 } else { cycle.weight };
+        let weight = if N == FULL { 0.5 } else { self.weight };
         #[cfg(feature = "compact")]
         let pick = if N == FULL {
             let mut samples = [0.; N];
-            crate::excitation::excite(&mut samples, &cycle.full);
+            crate::excitation::excite(&mut samples, &self.full);
             samples
         } else {
             // Convert ticks from units of 2^-17 back to linear amplitude.
-            core::array::from_fn(|i| f32::from(cycle.short[i]) / 131_072.)
+            core::array::from_fn(|i| f32::from(self.short[i]) / 131_072.)
         };
         #[cfg(not(feature = "compact"))]
         let pick = core::array::from_fn(|i| {
             if N == FULL {
-                cycle.full[i]
+                self.full[i]
             } else {
-                cycle.short[i]
+                self.short[i]
             }
         });
 
-        // The filter adds about a ticks at low frequencies. Match the
-        // playback clock to that period so the shortened loop stays in tune.
-        self.string =
-            FixedKarplusStrong::pluck_weighted(&pick, gain, weight).expect("stable string recipe");
-        // Start two ticks behind. The first read fills both interpolation
-        // slots from the new string and leaves phase exactly zero. This
-        // shares the feedback loop with every later read.
-        self.phase = 2.;
-        self.ticks_per_cycle = (N as f32 + weight) * stretch;
-    }
-
-    #[inline]
-    fn sample(&mut self, cycles: f32) -> f32 {
-        // Catch up every tick crossed since the previous read. The
-        // remaining fraction locates the output between two string ticks.
-        while self.phase >= 1. {
-            self.phase -= 1.;
-            self.last = self.next;
-            self.next = self.string.tick(0.);
-        }
-        let out = self.last + (self.next - self.last) * self.phase;
-        // At f cycles/s and P ticks/cycle, move P*f/rate ticks per frame.
-        self.phase += self.ticks_per_cycle * cycles;
-        out
+        // Set the band's pitch ratio once per pick. A slide changes the
+        // shared fundamental while retaining the four relative tunings.
+        FixedKarplusStrong::pluck_weighted(&pick, gain, weight)
+            .and_then(|string| string.resample(stretch))
+            .expect("stable string recipe")
     }
 }
 
@@ -261,10 +217,10 @@ pub(super) struct Voice<const R: usize, const B: usize, const H: usize> {
     tone: Tone,
     bend: Contour,
     ramp: Ramp,
-    root: Band<R>,
-    body: Band<B>,
-    edge: Band<H>,
-    air: Band<H>,
+    root: ResampledString<R>,
+    body: ResampledString<B>,
+    edge: ResampledString<H>,
+    air: ResampledString<H>,
 }
 
 impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
@@ -284,10 +240,10 @@ impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
             tone: Tone::Glass,
             bend: Params::NINE_PM.bend.into(),
             ramp: Ramp::default(),
-            root: Band::silent(),
-            body: Band::silent(),
-            edge: Band::silent(),
-            air: Band::silent(),
+            root: ResampledString::silent().expect("at least two slots"),
+            body: ResampledString::silent().expect("at least two slots"),
+            edge: ResampledString::silent().expect("at least two slots"),
+            air: ResampledString::silent().expect("at least two slots"),
         }
     }
 
@@ -323,10 +279,10 @@ impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
                 (1. - loss, 1. - 3. * loss)
             }
         };
-        self.root.excite(&pick.root, root, r1);
-        self.body.excite(&pick.body, other, r2);
-        self.edge.excite(&pick.edge, other, r3);
-        self.air.excite(&pick.air, other, r4);
+        self.root = pick.root.excite(root, r1);
+        self.body = pick.body.excite(other, r2);
+        self.edge = pick.edge.excite(other, r3);
+        self.air = pick.air.excite(other, r4);
     }
 
     /// Change the destination without disturbing the vibrating strings.
@@ -377,11 +333,21 @@ impl<const R: usize, const B: usize, const H: usize> Voice<R, B, H> {
             self.age += 1;
         }
 
-        self.level
-            * (self.root.sample(c.cycles) * c.root
-                + self.body.sample(c.cycles) * c.body
-                + self.edge.sample(c.cycles) * c.edge
-                + self.air.sample(c.cycles) * c.air)
+        // One articulation frame supplies the fundamental in cycles per
+        // output frame and four linear gains. The graph routes the string
+        // outputs through those gains after feedback, so fading a band
+        // leaves its vibration intact.
+        let frame = || c;
+        let pitch = |c: Controls| StringPitch::from_cycles(c.cycles);
+        let root_gain = |x: f32, c: Controls| x * c.root;
+        let body_gain = |x: f32, c: Controls| x * c.body;
+        let edge_gain = |x: f32, c: Controls| x * c.edge;
+        let air_gain = |x: f32, c: Controls| x * c.air;
+
+        // Preserve the left-to-right sum before applying pick velocity.
+        let sum = |a: f32, b: f32, c: f32, d: f32| a + b + c + d;
+        let velocity = |x: f32| self.level * x;
+        include!(concat!(env!("OUT_DIR"), "/voice.rs"))
     }
 
     fn controls(&mut self, target: u8, rate: f32, wheel: f32, slide_decay: f32) -> Controls {
@@ -558,6 +524,43 @@ impl Controls {
             air: gain(13. * r4) * bright,
         }
     }
+}
+
+#[test]
+fn a_muted_band_keeps_vibrating_until_its_gain_returns() {
+    // Feed two identical picks the same pitch. Listen to just the upper
+    // string of one voice while the other is completely muted. Choosing a
+    // nonintegral tick spacing exercises the interpolation history too.
+    let pick = || {
+        let mut voice = Voice::<28, 47, 56>::silent();
+        voice.pick(69, 100, Params::NINE_PM);
+        voice
+    };
+    let mut muted = pick();
+    let mut reference = pick();
+    let closed = Controls {
+        cycles: 1. / 64.,
+        ..Controls::default()
+    };
+    let open = Controls { air: 1., ..closed };
+    muted.ramp.start(closed, closed, 32);
+    reference.ramp.start(open, open, 64);
+    let read = |v: &mut Voice<28, 47, 56>| v.next(48_000., 0., 1.);
+    for _ in 0..32 {
+        assert_eq!(read(&mut muted), 0.);
+        read(&mut reference);
+    }
+
+    // Restoring gain must expose exactly the same decayed waveform,
+    // including its phase at the first audible frame.
+    muted.ramp.start(open, open, 32);
+    let mut heard = false;
+    for _ in 0..32 {
+        let sample = read(&mut reference);
+        heard |= sample != 0.;
+        assert_eq!(read(&mut muted), sample);
+    }
+    assert!(heard);
 }
 
 #[cfg(all(test, feature = "compact"))]

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compile the four strings, band gains, and velocity mix from `guitar.wg`.
+  Share fractional string playback through `wavegraph-delay`.
 - Interpolate steady-note pitch and gain on full-length strings in
   `compact` builds. Keep slides and programmed bends at audio rate.
 - Display all three patch names in uppercase (9PM, NYLON, and HOOKY).

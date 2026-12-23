@@ -7813,6 +7813,7 @@ name = "wavegraph-guitar"
 version = "0.3.0-pre"
 dependencies = [
  "libm",
+ "wavegraph-compiler",
  "wavegraph-core",
  "wavegraph-delay",
  "wavegraph-instrument",

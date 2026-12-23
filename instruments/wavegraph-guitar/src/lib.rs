@@ -190,7 +190,7 @@ impl Message {
 ///
 /// # Vibrating strings
 ///
-/// Each pick initializes four [Karplus-Strong loops](wavegraph_delay::FixedKarplusStrong).
+/// Each pick initializes four [resampled strings](wavegraph_delay::ResampledString).
 /// The returning wave loses high frequencies faster than low frequencies.
 /// A slightly faster clock on the upper bands approximates the stretched
 /// partials of a stiff string. The clock follows [`Message::Slide`], the

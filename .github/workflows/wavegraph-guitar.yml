@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &wavegraph-guitar-paths
       - 'instruments/wavegraph-guitar/**'
+      - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
       - 'wavegraph-voices/**'
       - 'wavegraph-delay/**'

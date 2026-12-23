@@ -34,8 +34,8 @@ use the same streaming processor in 128-frame blocks at 48 kHz.
    form four initial waveforms. Each seeds a
    [`wavegraph_delay::FixedKarplusStrong`] loop exactly once.
 3. [`Message::Slide`], [`Bend`], and [`Message::PitchBend`] change how fast
-   the four strings advance. Their phases and decaying overtones survive
-   the gesture.
+   each [`wavegraph_delay::ResampledString`] advances. The four strings
+   keep their phases and decaying overtones through the gesture.
 4. [`Guitar`] brings the body in behind the pick. [`Guitar::render`] mixes
    the dry voices to mono. Note-off damps a string over 42 ms. Leave
    headroom for chords and send the result to shared effects.
@@ -52,6 +52,25 @@ guitar.apply(Message::Control(1, 64));
 guitar.render(&mut block);
 assert!(block.iter().any(|x| x.abs() > 0.001));
 ```
+
+## Trace the voice in WGL
+
+Follow a pick through [`guitar.wg`][wiring]. Once per sounding key and
+sample, `frame` supplies the pitch and four gains. The pitch cable carries
+one [`wavegraph_delay::StringPitch`] to all four strings. The root
+carries the fundamental, the body carries harmonics 2 to 4, the edge
+5 to 7, and the air 8 to 13.
+
+Trace `connect air.out treble.audio`. The treble gain fades out as the
+highest partial approaches Nyquist. The string keeps vibrating, so a
+slide down brings back the decayed sound of the original pick. The four
+weighted signals add in order before the final velocity gain.
+
+The build binds each `String` instance to its own delay line and compiles
+the connections into the sample loop. Full and compact voices share that
+wiring. The intermediate signals are local values.
+
+[wiring]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-guitar/guitar.wg
 
 ## Play and edit
 

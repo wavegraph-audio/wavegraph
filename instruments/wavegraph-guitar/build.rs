@@ -1,5 +1,9 @@
-//! Prepare each pluck as a cycle or a set of oscillator starting values.
+//! Compile the voice and prepare each pluck as a cycle or a set of
+//! oscillator starting values.
 //! No recordings or sample files are read.
+#[path = "build/graph.rs"]
+mod graph;
+
 #[cfg(feature = "compact")]
 #[path = "src/excitation.rs"]
 mod excitation;
@@ -150,7 +154,12 @@ fn cycle<const N: usize, const S: usize>(first: usize, weights: &[f32]) -> Strin
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/excitation.rs");
+    println!("cargo:rerun-if-changed=guitar.wg");
     let path = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
+    let voice = graph::compile(include_str!("guitar.wg"))
+        .map_err(|error| io::Error::other(format!("guitar.wg: {error}")))?;
+    std::fs::write(path.join("voice.rs"), voice)?;
+
     let mut out = BufWriter::new(File::create(path.join("picks.rs"))?);
     for (name, a) in PICKS {
         // A longer delay spreads a cycle over more ticks. Averaging
