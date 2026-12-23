@@ -47,6 +47,30 @@ ramps with paired 32-bit adds. A host that has established instruction
 support can select it with `with_paired_ramps`. WaveGraph FM-1 makes that
 choice at boot and uses it for every subsequently assigned Super Saw.
 
+## Voice graph
+
+[supersaw.wg][voice] describes one key at two sample rates. The build
+script compiles three connected parts into Rust.
+
+- **SuperSawVoice** schedules up to 32 output frames at a time. SevenSaws
+  keeps the center and six sides together. The portable path generates
+  samples on demand, and the FM-1 can mix an entire block with paired
+  adds. Both feed the same high-pass, which writes alternating samples
+  straight into the two phases of the half-band filter.
+- **SuperSawControl** combines the filter sweep, velocity slew, and amp
+  envelope. Notes struck together can share control frames while their
+  oscillators and filters remain independent. When the sweep and velocity
+  settle, the compiler moves their reads outside the loop. The amp still
+  advances every frame, including during release.
+- **SuperSawOutput** pairs each decimated sample with its control frame.
+  The low-pass and VCA run in the loop that adds the key to the mix.
+
+Four held notes advance 4 x 7 x 2 = 56 oscillator phases per output
+frame. The single SevenSaws node lets the backend do this work without
+allocating a separate signal buffer for each oscillator.
+
+[voice]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-supersaw/supersaw.wg
+
 ## Play a note
 
 ```rust
