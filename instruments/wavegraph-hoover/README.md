@@ -96,6 +96,24 @@ same controls into the code.
    with resonance at zero. The pitch and moving waveforms already give
    it much of its bite.
 
+## Two loops in one patch
+
+[hoover.wg][wiring] has two entry points. Follow a four-note chord
+through `Hoover`. The instrument records up to 32 frames of PWM and
+noise, lends that slice to every active key, then sends the sum to
+one stereo chorus. Advancing the PWM separately for each key would make
+the sweep speed depend on the number of notes you play.
+
+Inside the bank, `HooverVoice` runs one fused sample loop per key.
+A single envelope level drives pitch, cutoff, and amplitude. The
+pulse, saw, and sub read the same phase. The resonant filter keeps
+the previous sample for feedback. When a key reaches L3, pitch and
+cutoff stay fixed until the next control change or release, so the
+compiler calculates them once per span. The waveform and filter
+continue to change each sample.
+
+[wiring]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-hoover/hoover.wg
+
 ## Modeling the chorus
 
 The voices meet in the [MKS-50's stereo chorus][schematic]. Each MN3101

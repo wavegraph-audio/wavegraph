@@ -7801,6 +7801,7 @@ dependencies = [
 name = "wavegraph-hoover"
 version = "0.3.0-pre"
 dependencies = [
+ "wavegraph-compiler",
  "wavegraph-core",
  "wavegraph-envelopes",
  "wavegraph-fx",

@@ -260,10 +260,11 @@ There are no block buffers or bytecode instructions between these calls
 on the target.
 
 The contract is deliberately narrow. Each native call consumes one
-value per input and produces one copyable result per frame. Each object
+value per input and produces one copyable result per tick. Each object
 owns its state, every path leads to the same output, and no call needs
 future samples. Rust checks the signal types at the generated call sites.
-Block processors, built-in gains and mixers, and multi-output nodes still
+Block processors can participate through explicit adapters that pass
+borrowed slices. Built-in gains and mixers and multi-output nodes still
 use the ordinary signal backend. Fusion is opt-in.
 
 This is the unit-rate case of [synchronous dataflow][sdf]. The fixed
@@ -278,6 +279,37 @@ stateful producer rules out recomputation.
 [streamit]: https://people.csail.mit.edu/thies/papers/streamit-622.pdf#page=8
 [faust]: https://faustdoc.grame.fr/manual/compiler/
 [halide]: https://halide-lang.org/docs/tutorial/lesson_08_scheduling_2.html
+
+### Partial fusion across a voice bank
+
+The host chooses the boundaries between loops. In [Hoover][hoover-wg],
+the outer graph runs once per span. A modulation source fills a slice
+with noise and pulse widths. The bank reads that slice, adds each key
+to the same dry buffer, and lends the result to the stereo chorus.
+The inner graph runs once per sample of one active key. Its intermediate
+signals stay in locals. This preserves the shared clocks and the
+existing block operations on either side of the fused loop.
+
+Call `build::compile_region` for a named patch with one instance of
+each native role, or `build::fuse_span` for an existing schedule with
+custom bindings. Each binding tells the compiler what can change.
+
+- `Kernel::Tick` runs once per iteration. Use it for changing inputs,
+  oscillator phases, delay lines, and filters with memory.
+- `Kernel::Pure` depends only on its inputs and fixed span parameters.
+  If every input is invariant, the compiler emits the call in `setup`
+  before the loop. Otherwise it stays in the loop `body`.
+
+The [Hoover bindings][hoover-build] specialize the same graph twice.
+While the contour moves, the level changes every frame. During sustain,
+the source becomes constant, so its pitch and cutoff calculations move
+out of the loop too. The phase accumulator remains stateful even with a
+constant pitch. A control event ends the span before settings can change.
+Rust supplies the purity declarations. WGL determines how far a constant
+value propagates.
+
+[hoover-wg]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-hoover/hoover.wg
+[hoover-build]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-hoover/build/graph.rs
 
 ### MIDI note routing
 
