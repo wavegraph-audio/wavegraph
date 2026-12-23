@@ -1,6 +1,6 @@
 use crate::Waveform;
 use crate::dsp::{clamp, fast_exp2, fast_tanh, midi_to_hz, tau_to_coef};
-use crate::envelopes::{CachedCoefficient, Envelopes};
+use crate::envelopes::{CachedCoefficient, Contours, Envelopes};
 
 // Magnitudes of the four open-loop poles, in multiples of the cutoff scale.
 // CHOMPI x0x takes these from Stinchcombe's small-signal model of the TB-303
@@ -263,7 +263,7 @@ const STAGE_POLES: [f32; 4] = [0.128, 1.0382, 2.3254, 3.2356];
 /// is proportional to `R * g_m`. Ohms times amperes per volt gives a
 /// dimensionless multiplier. Doubling `g_m` adds about 6 dB of gain for
 /// the same small signal. WaveGraph works directly with this relative gain.
-/// `Envelopes::amplify(y)` produces `y * amplitude * accent_gain`, and
+/// `Contours::amplify(y)` produces `y * amplitude * accent_gain`, and
 /// the renderer applies a fixed `0.265` voice trim before the [`Muffler`](crate::Muffler)
 /// and overdrive. The physical VCA adds accent current to the gate
 /// envelope's contribution. The model multiplies by a [smoothed accent
@@ -771,7 +771,7 @@ impl Voice {
         // coefficient once per span and reuse it when its input is unchanged.
         // Glide closes 1 - exp(-3) of the interval in slide_s seconds.
         let sample_rate = self.sr;
-        let glide = if self.sliding {
+        let glide_rate = if self.sliding {
             self.glide_coefficient
                 .get(p.slide_s, || tau_to_coef(p.slide_s / 3.0, sample_rate))
         } else {
@@ -819,69 +819,87 @@ impl Voice {
         // index live through the oscillator and both ladder ticks.
         let mut last_cycle = usize::MAX;
 
-        for (frame, sample) in out.iter_mut().enumerate() {
-            let inc = if self.sliding {
-                self.pitch += (self.target - self.pitch) * glide;
+        // These kernels each own a different part of the voice. WGL
+        // connects them and supplies the frame index only to the VCO.
+        let env = &mut self.envelopes;
+        let rates = || &envelopes;
+        let mut glide = || {
+            if self.sliding {
+                self.pitch += (self.target - self.pitch) * glide_rate;
                 midi_to_hz(self.pitch + p.tuning_st) / self.sr
             } else {
                 fixed_inc
-            };
+            }
+        };
 
-            // Envelopes move at the host rate, even between cutoff updates.
-            self.envelopes.step(&envelopes);
-
-            // Refresh all four coefficients every fourth frame. The resonant
-            // feedback and all four integrators advance twice per frame.
+        // The countdown belongs to the voice, so a control event between
+        // updates cannot move the next cutoff sample. None tells the
+        // ladder to hold its coefficients without repeating the prewarp.
+        let mut cutoff = |levels: Contours| {
             if self.until_cutoff == 0 {
                 self.until_cutoff = 3;
-                self.ladder
-                    .set_cutoff(self.envelopes.cutoff_hz(p, base_oct), k);
+                Some(levels.cutoff_hz(p, base_oct))
             } else {
                 self.until_cutoff = self.until_cutoff.saturating_sub(1);
+                None
             }
+        };
 
-            // Keep one phase for both waveforms. Report the latest wrap
-            // relative to this span so an oscilloscope can align its trace.
+        // Keep one phase for both waveforms. Report the latest wrap
+        // relative to this span so an oscilloscope can align its trace.
+        let mut vco = |inc: f32, frame| {
             self.square_mix += (square - self.square_mix) * self.waveform_slew;
             self.phase += inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
                 last_cycle = frame;
             }
-            let x = self.osc(inc, self.square_mix, p.pulse_width) * input_gain;
+            Self::osc(self.phase, inc, self.square_mix, p.pulse_width)
+        };
 
-            // Hold x for two filter ticks at twice the host rate and sum both
-            // outputs. The downstream trims include the gain from this sum.
-            let mut y = self.ladder.pair(x, k);
-            y /= p.ladder_in;
+        // Hold the driven oscillator for two ticks at twice the host
+        // rate. The second tick needs the first tick's feedback state.
+        // Both use the same cutoff and the downstream trim expects a sum.
+        let drive = |x: f32| x * input_gain;
+        let mut ladder = |x, hz| {
+            if let Some(hz) = hz {
+                self.ladder.set_cutoff(hz, k);
+            }
+            self.ladder.pair(x, k)
+        };
 
-            // Where the open-loop response is near unity and the 12 Hz
-            // feedback high-pass passes the signal, linear feedback reduces
-            // gain toward 1 / (1 + k). bass_makeup restores part of that loss.
-            y *= 0.4 * (1.0 + p.bass_makeup * k);
+        // Where the open-loop response is near unity and the 12 Hz
+        // feedback high-pass passes the signal, linear feedback reduces
+        // gain toward 1 / (1 + k). Undo the input calibration before
+        // restoring part of that loss.
+        let makeup = |y: f32| (y / p.ladder_in) * (0.4 * (1.0 + p.bass_makeup * k));
 
-            // Track the slow component and subtract it for AC coupling.
+        // Track the slow component and subtract it for AC coupling.
+        let mut coupling = |y: f32| {
             if post_hp > 0.0 {
                 self.post_lp += (y - self.post_lp) * post_hp;
-                y = 1.25 * (y - self.post_lp);
+                1.25 * (y - self.post_lp)
+            } else {
+                y
             }
+        };
 
-            // Apply the VCA envelope, accent gain, and fixed voice trim.
-            write(sample, self.envelopes.amplify(y) * 0.265);
-        }
+        // Apply the VCA envelope, accent gain, and fixed voice trim.
+        let vca = |y, levels: Contours| levels.amplify(y) * 0.265;
+        include!(concat!(env!("OUT_DIR"), "/voice.rs"));
         (last_cycle != usize::MAX).then_some(last_cycle)
     }
 
-    fn osc(&self, inc: f32, square: f32, pw: f32) -> f32 {
+    fn osc(phase: f32, inc: f32, square: f32, pw: f32) -> f32 {
         // The ideal saw rises from -1 to +1. Subtract a short correction on
         // either side of the downward jump to reduce aliases at the wrap.
-        let saw = 2.0 * self.phase - 1.0 - Self::blep(self.phase, inc);
+        let saw = 2.0 * phase - 1.0 - Self::blep(phase, inc);
         if square < 1e-4 {
             return saw;
         }
 
         // A second saw wraps pw turns earlier. Subtracting cancels the slopes.
-        let mut p2 = self.phase + pw;
+        let mut p2 = phase + pw;
         if p2 >= 1.0 {
             p2 -= 1.0;
         }
@@ -1240,6 +1258,44 @@ mod tests {
             voice.ladder.feedback_recip,
             1.0 / (1.0 + k * voice.ladder.gamma)
         );
+    }
+
+    #[test]
+    fn cutoff_holds_every_fourth_contour_across_slides_and_release() {
+        let rate = 24_000_000.0 / 544.0;
+        let mut voice = Voice::new(rate);
+        let mut preview = Envelopes::new(rate);
+        let mut p = VoiceParams::default();
+        voice.note_on(36, true, false);
+        preview.note_on(true, false);
+
+        // Split at every frame. A slide, resonance change, and release
+        // between cutoff ticks must leave the divider in phase.
+        let mut held = 0.0;
+        for frame in 0..512 {
+            match frame {
+                121 => {
+                    voice.note_on(43, false, true);
+                    preview.note_on(false, true);
+                }
+                174 => p.resonance = 0.9,
+                311 => {
+                    voice.note_off();
+                    preview.note_off();
+                }
+                _ => {}
+            }
+
+            // Standalone contours run at the audio rate. The ladder
+            // samples the new target on frames 0, 4, 8, and so on.
+            let levels = preview.advance(&p, 1);
+            if frame % 4 == 0 {
+                held = levels.cutoff_hz;
+            }
+            voice.render_add(&p, &mut [0.0]);
+            assert_eq!(voice.envelopes.advance(&p, 0), levels, "frame {frame}");
+            assert_eq!(voice.ladder.cutoff_hz, held, "frame {frame}");
+        }
     }
 
     #[test]

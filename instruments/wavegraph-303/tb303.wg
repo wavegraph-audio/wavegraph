@@ -1,0 +1,59 @@
+# The decay envelope charges C13 on an accent. The gate has its own
+# attack and release. A slide may change the accent without a new attack.
+patch Tb303Contours
+    node rates EnvelopeRates
+    node decay FilterEnvelope
+    node gate AmpEnvelope
+    node accent Accent
+    node cv Contours
+
+    connect rates.out decay.rates
+    connect rates.out gate.rates
+    connect rates.out accent.rates
+    connect decay.out accent.envelope
+    connect decay.out cv.filter
+    connect gate.out cv.amplitude
+    connect accent.out cv.accent
+    outlet levels cv.out
+end
+
+# One pass per host frame. The two consumers see the same accent.
+# Only Cutoff divides the frame clock by four. DiodeLadder holds its
+# input for two successive feedback updates and sums the two samples.
+patch Tb303Voice
+    node pitch Glide
+    node env Tb303Contours
+    node sweep Cutoff
+    node osc Oscillator
+    node drive FilterDrive
+    node ladder DiodeLadder
+    node bass BassMakeup
+    node coupling HighPass
+    node amp Vca
+
+    connect pitch.out osc.increment
+    connect osc.out drive.audio
+    connect drive.out ladder.audio
+    connect env.levels sweep.levels
+    connect sweep.out ladder.cutoff
+    connect ladder.out bass.audio
+    connect bass.out coupling.audio
+    connect coupling.out amp.audio
+    connect env.levels amp.levels
+    outlet audio amp.out
+end
+
+# The two taps share the crossover. Its stored energy can still reach
+# both outputs after the voice goes to sleep.
+patch Tb303Output
+    node voice VoiceFrame
+    node muffler Muffler
+    node distortion Overdrive
+    node taps Outputs
+
+    connect voice.out muffler.audio
+    connect muffler.out distortion.audio
+    connect muffler.out taps.clean
+    connect distortion.out taps.driven
+    outlet audio taps.out
+end

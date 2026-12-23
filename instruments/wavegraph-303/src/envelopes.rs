@@ -243,6 +243,22 @@ pub(super) struct Coefficients {
     accent_gain: f32,
 }
 
+/// The two accent paths keep different memories. C13 stores charge for
+/// the filter sweep while the VCA gain follows the current accent switch.
+#[derive(Clone, Copy)]
+pub(super) struct Accent {
+    capacitor: f32,
+    gain: f32,
+}
+
+/// One instant shared by the cutoff sampler and the audio-rate VCA.
+#[derive(Clone, Copy)]
+pub(super) struct Contours {
+    filter: f32,
+    amplitude: f32,
+    accent: Accent,
+}
+
 impl Envelopes {
     /// Start discharged at the given positive sample rate in Hz.
     #[must_use]
@@ -291,14 +307,17 @@ impl Envelopes {
     #[must_use]
     pub fn advance(&mut self, params: &VoiceParams, frames: usize) -> EnvelopeLevels {
         let coefficients = self.coefficients(params);
+        // A zero-frame observation reads the stored voltages without
+        // charging C13 or starting the next step of the amplitude attack.
+        let mut levels = Contours::new(self.filter, self.amplitude, self.accent_state());
         for _ in 0..frames {
-            self.step(&coefficients);
+            levels = self.step(&coefficients);
         }
 
         EnvelopeLevels {
-            cutoff_hz: self.cutoff_hz(params, params.base_octaves()),
-            accent_octaves: self.accent_octaves(params),
-            vca_gain: self.amplify(1.0),
+            cutoff_hz: levels.cutoff_hz(params, params.base_octaves()),
+            accent_octaves: levels.accent_octaves(params),
+            vca_gain: levels.amplify(1.0),
         }
     }
 
@@ -361,9 +380,22 @@ impl Envelopes {
     }
 
     #[inline]
-    pub(super) fn step(&mut self, c: &Coefficients) {
-        self.filter -= self.filter * c.filter_decay;
+    fn step(&mut self, c: &Coefficients) -> Contours {
+        let env = self;
+        let rates = || c;
+        include!(concat!(env!("OUT_DIR"), "/contours.rs"))
+    }
 
+    #[inline]
+    pub(super) fn decay(&mut self, c: &Coefficients) -> f32 {
+        // The filter capacitor loses the same fraction of its remaining
+        // charge each frame. The accent path reads the new voltage.
+        self.filter -= self.filter * c.filter_decay;
+        self.filter
+    }
+
+    #[inline]
+    pub(super) fn amplitude(&mut self, c: &Coefficients) -> f32 {
         // Aim above one so the exponential attack reaches full level in a
         // finite time. Clamp there and start the slower held-note decay.
         if self.gate {
@@ -379,11 +411,15 @@ impl Envelopes {
         } else {
             self.amplitude -= self.amplitude * self.release;
         }
+        self.amplitude
+    }
 
+    #[inline]
+    pub(super) fn accent(&mut self, envelope: f32, c: &Coefficients) -> Accent {
         // The diode path charges or drains according to the difference in
         // levels. Even on a held accent, the falling filter envelope can
         // cross below the capacitor and move it onto the slower drain curve.
-        let input = if self.accent { self.filter } else { 0.0 };
+        let input = if self.accent { envelope } else { 0.0 };
         let rate = if input > self.capacitor {
             self.accent_charge
         } else {
@@ -393,10 +429,28 @@ impl Envelopes {
 
         // A slide can switch accent mid-note. Slew its gain to avoid a click.
         self.accent_gain += (c.accent_gain - self.accent_gain) * self.accent_glide;
+        self.accent_state()
+    }
+
+    fn accent_state(&self) -> Accent {
+        Accent {
+            capacitor: self.capacitor,
+            gain: self.accent_gain,
+        }
+    }
+}
+
+impl Contours {
+    pub(super) fn new(filter: f32, amplitude: f32, accent: Accent) -> Self {
+        Self {
+            filter,
+            amplitude,
+            accent,
+        }
     }
 
     fn accent_octaves(&self, p: &VoiceParams) -> f32 {
-        3.0 * p.accent * self.capacitor
+        3.0 * p.accent * self.accent.capacitor
     }
 
     pub(super) fn cutoff_hz(&self, p: &VoiceParams, base_octaves: f32) -> f32 {
@@ -406,7 +460,9 @@ impl Envelopes {
     }
 
     pub(super) fn amplify(&self, sample: f32) -> f32 {
-        sample * self.amplitude * self.accent_gain
+        // Keep these as two products. Multiplying the control levels
+        // together first changes the rounding of the audio sample.
+        sample * self.amplitude * self.accent.gain
     }
 }
 
