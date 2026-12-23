@@ -1946,8 +1946,8 @@ before setting `RUSTC`.
 cargo install --locked --no-default-features --version '=0.2.3' fm1-cli
 ```
 
-Set `RUSTC` to the `bin/rustc` from [pi32v2-rust 1.100.1-2] and follow
-the [FM-1 toolchain setup] for `PI32V2_BIN` (pi32v2 LLVM 23.1.8-3).
+Set `RUSTC` to `bin/rustc` from [pi32v2-rust 1.100.1-3] and
+`PI32V2_BIN` to the `bin` directory from [pi32v2-llvm 23.1.8-5].
 Use the [pinned BSP] for `PI32V2_TARGET`. Keep the target file in its
 checkout so the build can find the matching linker wrapper. With the BSP
 and WaveGraph in sibling directories, run from the WaveGraph root
@@ -2103,7 +2103,8 @@ license) under both licenses above, without additional terms or conditions.
 [tb03]: https://static.roland.com/assets/media/pdf/TB-03_e02_W.pdf
 [fm1-graphics]: https://github.com/fm1-rust/fm1-rust/tree/01a4c957a6ec5f551ee3334f677bbc057719a70e/fm1-graphics
 [firmware workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-fm1.yml
-[pi32v2-rust 1.100.1-2]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-2
+[pi32v2-rust 1.100.1-3]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-3
+[pi32v2-llvm 23.1.8-5]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
 [release workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/release-fm1.yml
 [WaveGraph browser emulator]: https://wavegraph.org/fm1/
 [hub]: https://thefirmwarehub.com/firmware/wavegraphfm1/
@@ -2111,7 +2112,6 @@ license) under both licenses above, without additional terms or conditions.
 [flash-layout]: https://sbegueria.github.io/fm1-dev-wiki/Flash-Storage.html
 [fm1-emu]: https://github.com/joakimeriksson/fm1-emu
 [pinned BSP]: https://github.com/fm1-rust/fm1-rust/tree/01a4c957a6ec5f551ee3334f677bbc057719a70e
-[FM-1 toolchain setup]: https://github.com/fm1-rust/fm1-rust/blob/01a4c957a6ec5f551ee3334f677bbc057719a70e/fm1/README.md#build-and-flash
 
 [accent-sweep]: https://www.firstpr.com.au/rwi/dfish/303-unique.html
 [audio-realism]: https://www.audiorealism.se/uploads/4/5/5/4/45545237/abl3-operation-manual.pdf
