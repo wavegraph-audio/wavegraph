@@ -10,12 +10,15 @@ publish = false
 [features]
 # Only for an isolated test unit. USB MIDI can interrupt the performance.
 bench = ["fm1/usb-midi-copy"]
+hercules = ["dep:fm1-bluetooth", "dep:wavegraph-controller"]
 
 [dependencies]
 fm1.workspace = true
 fm1-audio.workspace = true
+fm1-bluetooth = { workspace = true, optional = true }
 fm1-controls.workspace = true
 heapless.workspace = true
+wavegraph-controller = { workspace = true, optional = true }
 wavegraph-core.workspace = true
 wavegraph-fm1-core.workspace = true
 wavegraph-fx.workspace = true

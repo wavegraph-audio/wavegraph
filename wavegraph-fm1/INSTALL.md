@@ -8,4 +8,4 @@ The versioned `.bin` is the raw image for the [browser emulator](https://wavegra
 
 ## Update loader and boot area
 
-The Felucca loader is MPL-2.0. Its complete source is the [pinned Felucca BSP](https://github.com/hugelton/felucca-bsp/tree/1469240242ff4bd7a5d8b0fe4ea910cb3c894daa) with the [fm1-cli 0.2.3 loader patch](https://github.com/fm1-rust/fm1-rust/blob/c7ca320a36bb0e4c50cc504a0248ad83213f1cbc/fm1-cli/src/package/hub/loader.patch). The release includes LICENSE-MPL and the V15 boot area's NOTICE and LICENSE-APACHE.
+The Felucca loader is MPL-2.0. Its complete source is the [pinned Felucca BSP](https://github.com/hugelton/felucca-bsp/tree/1469240242ff4bd7a5d8b0fe4ea910cb3c894daa) with the [fm1-cli 0.3.0 loader patch](https://github.com/fm1-rust/fm1-rust/blob/0fd47d4b52fc321c1f24f2f5b61f05853111c3d0/fm1-cli/src/package/hub/loader.patch). The release includes LICENSE-MPL and the V15 boot area's NOTICE and LICENSE-APACHE.

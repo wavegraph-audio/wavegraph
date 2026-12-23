@@ -36,13 +36,18 @@ rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
 
+[patch.crates-io]
+# Use one fm1 across the board drivers until start_with_timers ships.
+fm1 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "c0cb0794932fd47ef58586ca33ae72fe7ea90768" }
+
 [workspace.dependencies]
-fm1 = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "01a4c957a6ec5f551ee3334f677bbc057719a70e" }
-fm1-assets = { version = "0.2.1", default-features = false }
-fm1-audio = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "01a4c957a6ec5f551ee3334f677bbc057719a70e", default-features = false }
-fm1-controls = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "01a4c957a6ec5f551ee3334f677bbc057719a70e" }
-fm1-graphics = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "01a4c957a6ec5f551ee3334f677bbc057719a70e", features = ["embedded-graphics"] }
-fm1-rticx = { version = "0.3.0-pre", git = "https://github.com/fm1-rust/fm1-rust", rev = "01a4c957a6ec5f551ee3334f677bbc057719a70e" }
+fm1 = "0.3.1"
+fm1-assets = { version = "0.3.0", default-features = false }
+fm1-audio = { version = "0.3.0", default-features = false }
+fm1-bluetooth = "0.3.0"
+fm1-controls = "0.3.0"
+fm1-graphics = { version = "0.3.0", features = ["embedded-graphics"] }
+fm1-rticx = "0.3.0"
 gpui = { version = "0.3.0", default-features = false }
 heapless = { version = "0.9.4", default-features = false }
 wavegraph = { version = "0.3.0-pre", path = "wavegraph", default-features = false }

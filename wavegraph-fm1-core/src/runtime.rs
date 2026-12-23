@@ -28,9 +28,10 @@ struct Worker<R: Render> {
 ///
 /// Put `wavegraph_fm1_core::dsp_worker!(static DSP: Tone);` beside your
 /// RTICX tasks, where `Tone` implements [`Render`]. This emits the CPU1
-/// entry symbol and a static [`Runtime`] named `DSP`. Call [`Runtime::boot`]
-/// on that static in CPU0's `init`. For multiple instruments, mix them in
-/// one renderer. A second invocation would define the entry symbol twice.
+/// entry symbol and a static [`Runtime`] named `DSP`. In CPU0's `init`, call
+/// [`Runtime::boot`] or [`Runtime::boot_with_timers`] once on that static.
+/// Mix multiple instruments in one renderer. A second invocation would
+/// define the entry symbol twice.
 #[macro_export]
 macro_rules! dsp_worker {
     ($vis:vis static $name:ident: $renderer:ty) => {
@@ -77,9 +78,9 @@ impl<R: Render> Runtime<R> {
 
     /// Start the worker and acquire the CPU0 peripherals in RTICX `init`.
     ///
-    /// The BSP times the boot handshake with TIMER4. Only after that
-    /// handshake can [`Board::take`] set up TIMER4 as the application
-    /// clock. CPU1 can now wait while you initialize instruments on CPU0.
+    /// This early boot path takes over TIMER4 for the handshake. If a
+    /// peripheral needs the board clock with CPU1 held, take the board
+    /// first and call [`Self::boot_with_timers`] after setup.
     ///
     /// Use [`Startup::start_blocking`] for a fixed graph. Use [`Startup::prime`]
     /// to keep an edit controller or wait in an async task. A failed handshake
@@ -108,6 +109,33 @@ impl<R: Render> Runtime<R> {
                 status,
             },
         )
+    }
+
+    /// Start the DSP worker after board setup without restarting TIMER4.
+    ///
+    /// Use this path when a peripheral needs the board clock with CPU1
+    /// held. Finish setup, including radio calibration, before borrowing
+    /// [`Board::timers`]. The timers remain available to the application
+    /// even if [`Startup::status`] reports a failed handshake.
+    ///
+    /// # Safety
+    ///
+    /// Call once in CPU0 RTICX `init` on the static declared by
+    /// [`dsp_worker!`](crate::dsp_worker), with interrupts still masked
+    /// and CPU1 held since reset. Meet the launch requirements of
+    /// [`fm1::cpu1::start_with_timers`] and the worker stack, storage,
+    /// and handoff requirements of [`peer::start`]. CPU0 can stop CPU1
+    /// even after its reply. Leave the runtime and worker storage reserved
+    /// until reset. Never retry or combine this with [`Self::boot`].
+    #[must_use]
+    pub unsafe fn boot_with_timers(&'static self, timers: &Timers) -> Startup<R> {
+        // SAFETY: The caller retains the masked startup context and the
+        // same fixed worker and handoff as boot(). Board setup is complete.
+        let status = unsafe { fm1::cpu1::start_with_timers(timers) };
+        Startup {
+            runtime: self,
+            status,
+        }
     }
 
     /// Transfer the graph to CPU1 after a successful [`peer::start`].
@@ -157,6 +185,9 @@ impl<R: Render> Runtime<R> {
     #[doc(hidden)]
     #[inline(always)]
     pub fn run(&'static self) -> ! {
+        // Answering the BSP challenge does not mean CPU0 accepted the
+        // launch. Until connect publishes the worker, CPU1 can be held
+        // here without owning a renderer, a mailbox endpoint, or a lock.
         while self.ready.load(Ordering::Acquire) != 0x57a6_c319 {
             fm1::storage::cpu1_checkpoint();
             core::hint::spin_loop();
@@ -230,6 +261,9 @@ impl<R: Render> Startup<R> {
         build: impl FnOnce() -> R,
     ) -> (Controller<'static, P>, Option<Driver<R::Block, P>>) {
         let (controller, host) = edits.split();
+        // Only CPU0 knows whether the reply arrived before the deadline
+        // and passed the final fault checks. Keep both publication and the
+        // first job behind that decision.
         let driver = (self.status == BootStatus::Passed).then(|| {
             let mut driver = self.runtime.connect(build(), slot, host);
 
@@ -581,6 +615,7 @@ mod tests {
 
         let (_, driver) = startup.prime(SLOT.take(), EDITS.take(), || Tone);
         let mut driver = driver.expect("worker ready");
+        assert_ne!(DSP.ready.load(Ordering::Acquire), 0);
         let mut worker = DSP.take_worker();
         let first = worker.jobs.try_recv().expect("initial job");
         assert_eq!(first.first_frame(), 0);
@@ -593,24 +628,35 @@ mod tests {
 
     #[test]
     fn failed_boot_skips_construction_and_closes_the_edit_queue() {
-        static DSP: Runtime<Tone> = Runtime::new();
-        static SLOT: ConstStaticCell<Mono> = ConstStaticCell::new([0; OUTPUT_FRAMES]);
-        static EDITS: ConstStaticCell<EditQueue<bool>> = ConstStaticCell::new(EditQueue::new());
-        let startup = Startup {
-            runtime: &DSP,
-            status: BootStatus::Timeout,
-        };
-        assert_eq!(startup.status(), BootStatus::Timeout);
-        let (mut controller, driver) = startup.prime(SLOT.take(), EDITS.take(), || {
-            unreachable!("CPU1 did not start")
-        });
-        assert!(driver.is_none());
+        // A late reply and a late fault can both occur after CPU1 entered
+        // run(). A cache claim prevents launch altogether. Each simulated
+        // boot owns fresh storage because a failed launch cannot be retried.
+        const FAILURES: [BootStatus; 3] = [
+            BootStatus::Timeout,
+            BootStatus::Fault,
+            BootStatus::CacheRamInUse,
+        ];
+        type Boot = (Runtime<Tone>, Mono, EditQueue<bool>);
+        static BOOTS: [ConstStaticCell<Boot>; FAILURES.len()] = [const {
+            ConstStaticCell::new((Runtime::new(), [0; OUTPUT_FRAMES], EditQueue::new()))
+        }; FAILURES.len()];
 
-        let mut edit = pin!(controller.commit(true));
-        let mut cx = Context::from_waker(Waker::noop());
-        assert_eq!(
-            edit.as_mut().poll(&mut cx),
-            Poll::Ready(Err(CommitError::Closed))
-        );
+        for (boot, status) in BOOTS.iter().zip(FAILURES) {
+            let (runtime, slot, edits) = boot.take();
+            let startup = Startup { runtime, status };
+            assert_eq!(startup.status(), status);
+            let (mut controller, driver) =
+                startup.prime(slot, edits, || unreachable!("CPU0 rejected the launch"));
+            assert!(driver.is_none());
+            assert_eq!(runtime.ready.load(Ordering::Acquire), 0);
+            assert!(runtime.boot.dequeue().is_none());
+
+            let mut edit = pin!(controller.commit(true));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert_eq!(
+                edit.as_mut().poll(&mut cx),
+                Poll::Ready(Err(CommitError::Closed))
+            );
+        }
     }
 }

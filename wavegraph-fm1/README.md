@@ -1395,7 +1395,7 @@ The black FM-1 used for the board tests played a note from Live, answered
 The ID probe reported WL82 chip ID `0x00006f01` and loader tag `fm1`.
 WaveGraph targets the FM-1 and selects the composite MIDI and audio driver by the full chip
 ID. Other revisions and emulators reporting zero use the BSP's checked
-startup. The pinned BSP leaves USB detached and the instrument playable.
+startup. The BSP leaves USB detached and the instrument playable.
 The application keeps these assumptions in [USB startup](src/usb_midi.rs).
 The MIDI router, mixer and synths consume safe packet values.
 Audio capture additionally assumes EP4 IN reads only its permanent 192-byte
@@ -1437,7 +1437,7 @@ and SSYNC while CPU0 reuses it, or DMA still accessing memory reassigned by
 a warm reset. No such execution has been demonstrated. The driver accepts
 arbitrary initialized packet bytes, including CRC collisions, as input.
 
-[usb-dma]: https://github.com/fm1-rust/fm1-rust/blob/01a4c957a6ec5f551ee3334f677bbc057719a70e/fm1/src/usb_midi.rs#L138-L203
+[usb-dma]: https://github.com/fm1-rust/fm1-rust/blob/a9abdfe846cef088d531fbd1882255cf68d9566c/fm1/src/usb_midi.rs#L142-L205
 [usb-captures]: https://github.com/fm1-rust/fm1-rust/blob/27703c9184488987e3f4119b176394593861054d/docs/usb-dma/copied-midi.md
 
 ## Four-track mixer and effects
@@ -1943,14 +1943,14 @@ For a local build, install the host packager with your standard Rust toolchain
 before setting `RUSTC`.
 
 ```sh
-cargo install --locked --no-default-features --version '=0.2.3' fm1-cli
+cargo install --locked --no-default-features --version '=0.3.0' fm1-cli
 ```
 
 Set `RUSTC` to `bin/rustc` from [pi32v2-rust 1.100.1-3] and
 `PI32V2_BIN` to the `bin` directory from [pi32v2-llvm 23.1.8-5].
-Use the [pinned BSP] for `PI32V2_TARGET`. Keep the target file in its
-checkout so the build can find the matching linker wrapper. With the BSP
-and WaveGraph in sibling directories, run from the WaveGraph root
+Use the [FM-1 build tools] from the `fm1-cli` 0.3.0 release for the
+target specification and linker wrapper. Keep both files in the checkout.
+With `fm1-rust` and WaveGraph in sibling directories, run from the WaveGraph root
 
 ```sh
 export PI32V2_TARGET="$PWD/../fm1-rust/fm1/targets/pi32v2-none.json"
@@ -1963,9 +1963,11 @@ contain one copy of the factory patterns in the assets and an empty edit bank ke
 reports the app and asset sizes, the bank's physical range and the free space
 between the assets and the bank.
 
-This prerelease uses `fm1`, `fm1-audio`, `fm1-rticx`, `fm1-controls`, and
-`fm1-graphics` from one revision of the 0.3 BSP. The asset format still
-uses `fm1-assets` 0.2.1. The panel and audio tasks own TIMER5 and ALNK0.
+The workspace pins `fm1` to the [running timer startup change](https://github.com/fm1-rust/fm1-rust/pull/275)
+so DJFM can start CPU1 after radio calibration. The lockfile selects
+the 0.3.0 releases of `fm1-assets`, `fm1-audio`, `fm1-controls`,
+`fm1-graphics`, and `fm1-rticx` from crates.io.
+The panel and audio tasks own TIMER5 and ALNK0.
 The deadline clock takes TIMER2 directly from the board, so a fast USB
 timeout does not depend on the panel tick.
 
@@ -2101,7 +2103,7 @@ license) under both licenses above, without additional terms or conditions.
 [sh101]: https://support.roland.com/hc/en-us/articles/201921519-SH-101-Technical-Specifications
 [drift]: https://www.ableton.com/en/live-manual/11/live-instrument-reference/#oscillator-1
 [tb03]: https://static.roland.com/assets/media/pdf/TB-03_e02_W.pdf
-[fm1-graphics]: https://github.com/fm1-rust/fm1-rust/tree/01a4c957a6ec5f551ee3334f677bbc057719a70e/fm1-graphics
+[fm1-graphics]: https://crates.io/crates/fm1-graphics
 [firmware workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-fm1.yml
 [pi32v2-rust 1.100.1-3]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-3
 [pi32v2-llvm 23.1.8-5]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
@@ -2111,7 +2113,7 @@ license) under both licenses above, without additional terms or conditions.
 [flasher-install]: https://github.com/jvitkauskas/m-flasher/blob/8fbece7348d758ac284325eed455781675ac95ff/src/ops.rs#L360-L405
 [flash-layout]: https://sbegueria.github.io/fm1-dev-wiki/Flash-Storage.html
 [fm1-emu]: https://github.com/joakimeriksson/fm1-emu
-[pinned BSP]: https://github.com/fm1-rust/fm1-rust/tree/01a4c957a6ec5f551ee3334f677bbc057719a70e
+[FM-1 build tools]: https://github.com/fm1-rust/fm1-rust/tree/0fd47d4b52fc321c1f24f2f5b61f05853111c3d0/fm1
 
 [accent-sweep]: https://www.firstpr.com.au/rwi/dfish/303-unique.html
 [audio-realism]: https://www.audiorealism.se/uploads/4/5/5/4/45545237/abl3-operation-manual.pdf

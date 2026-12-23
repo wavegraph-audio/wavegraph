@@ -21,6 +21,7 @@
 //! | --- | --- |
 //! | A sound you can test on your computer | [`Render`] and [`AudioBlock`] |
 //! | A fixed graph with one audio task | [`dsp_worker!`], [`Runtime::boot`], and [`Startup::start_blocking`] |
+//! | A graph that needs radio calibration before CPU1 starts | [`Runtime::boot_with_timers`] |
 //! | A rack with live edits or asynchronous startup | [`Startup::prime`], [`control`], and [`Driver::wait_first`] |
 //! | A meter, recorder, or scope | [`Refilled`], [`Job`], and [`Driver::refill_with_tap`] |
 //! | Diagnostics or a pause for flash storage | [`OutputHealth`], [`Fault`], [`peer`], and [`Driver::park`] |

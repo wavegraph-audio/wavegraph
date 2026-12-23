@@ -40,6 +40,18 @@ impl Block {
                 xruns: 0,
                 render_us: 0,
                 fps: 0,
+                #[cfg(feature = "hercules")]
+                positions: [0; 2],
+                #[cfg(feature = "hercules")]
+                link: crate::radio::LinkState::Off,
+                #[cfg(feature = "hercules")]
+                banner: None,
+                #[cfg(feature = "hercules")]
+                rx: 0,
+                #[cfg(feature = "hercules")]
+                gaps: 0,
+                #[cfg(feature = "hercules")]
+                tx: 0,
             },
             pcm: [[0; 2]; OUTPUT_FRAMES],
         }
@@ -69,6 +81,8 @@ impl Storage {
 
 struct Deck {
     position: u64,
+    #[cfg(feature = "hercules")]
+    platter: Platter,
     last_step: i64,
     cue: u8,
     gain: i32,
@@ -85,6 +99,46 @@ struct Deck {
     peaks: [u8; 2],
 }
 
+/// The wheel reports displacement in bursts. Treat each burst as travel
+/// over three DMA halves (8.7 ms) so motion is audible between reports.
+#[cfg(feature = "hercules")]
+#[derive(Default)]
+struct Platter {
+    read: i32,
+    pending: i64,
+    blocks: u8,
+    motor: i64,
+}
+
+#[cfg(feature = "hercules")]
+impl Platter {
+    fn motion(&mut self, jog: i32) -> (i64, i64) {
+        // The desktop Mix Ultra mapping uses 248 ticks per turn. A 33 1/3
+        // rpm turn takes 9/5 seconds, or (9/5)*(128/60) quarter notes.
+        // Convert to Q32 beats and round once per quarter of a tick.
+        const DEN: i64 = 5 * 60 * 248 * 4;
+        const DISTANCE: i64 = ((1_i64 << 32) * 9 * 128 + DEN / 2) / DEN;
+        let ticks = jog.wrapping_sub(self.read);
+        if ticks != 0 {
+            self.read = jog;
+            self.pending += i64::from(ticks) * DISTANCE;
+            self.blocks = 3;
+        }
+        if self.blocks == 0 {
+            return (0, 0);
+        }
+
+        // Keep all undistributed motion for subsequent blocks. Apply the
+        // remainder after the last sample in each block, so reversing by
+        // the same tick count returns exactly to the original location.
+        let distance = self.pending / i64::from(self.blocks);
+        self.pending -= distance;
+        self.blocks -= 1;
+        let frames = i64::try_from(OUTPUT_FRAMES).expect("128 frames");
+        (distance / frames, distance % frames)
+    }
+}
+
 /// One Q32 turn per quarter note. A signed speed of 1000 is unity.
 /// Multiplying by 544/24000000 seconds per frame converts turns per
 /// second to turns per frame. Round only once, before applying direction.
@@ -92,7 +146,15 @@ fn step(s: Settings) -> i64 {
     let speed = if s.scrub != 0 {
         1250 * i64::from(s.scrub)
     } else if s.playing {
-        1000 + i64::from(s.pitch) + 40 * i64::from(s.nudge)
+        #[cfg(feature = "hercules")]
+        if s.hold {
+            return 0;
+        }
+        let bend = 40 * i64::from(s.nudge);
+        // Bound simultaneous panel and rim nudges by the echo history.
+        #[cfg(feature = "hercules")]
+        let bend = (bend + i64::from(s.bend)).clamp(-40, 40);
+        1000 + i64::from(s.pitch) + bend
     } else {
         return 0;
     };
@@ -139,6 +201,8 @@ impl Deck {
         flange.bypass();
         Self {
             position: 0,
+            #[cfg(feature = "hercules")]
+            platter: Platter::default(),
             last_step: 0,
             cue: 0,
             gain: 0,
@@ -196,8 +260,14 @@ impl Deck {
         } else {
             0
         };
-        if echo != 0 && delta != 0 {
-            let speed = delta.unsigned_abs();
+        // A wheel gesture may approach zero speed. Keep the delay on
+        // the motor tempo, retaining its last tap while the motor stops.
+        #[cfg(feature = "hercules")]
+        let motor = self.platter.motor;
+        #[cfg(not(feature = "hercules"))]
+        let motor = delta;
+        if echo != 0 && motor != 0 {
+            let speed = motor.unsigned_abs();
             self.echo.set_time((period + speed / 2) / speed);
         }
         if echo != 0 || self.echo_gain != 0 {
@@ -242,18 +312,39 @@ impl Deck {
         reason = "A half-scale Q23 peak has at most 23 magnitude bits."
     )]
     fn mix(&mut self, index: usize, s: Settings, gap: u64, out: &mut OutputBlock) {
-        // A cue supersedes the elapsed time. Otherwise the old velocity
-        // still applies to DAC frames skipped before this control update.
+        // A cue supersedes the elapsed time. Only the motor runs during
+        // skipped DAC frames. Extrapolating the last wheel velocity here
+        // would spend the same finite displacement twice.
         if self.cue != s.cue {
-            self.position = 0;
+            #[cfg(not(feature = "hercules"))]
+            {
+                self.position = 0;
+            }
+            #[cfg(feature = "hercules")]
+            {
+                self.position = s.seek;
+                self.platter = Platter::default();
+            }
             self.cue = s.cue;
         } else {
+            #[cfg(feature = "hercules")]
+            let previous = self.platter.motor;
+            #[cfg(not(feature = "hercules"))]
+            let previous = self.last_step;
             self.position = self
                 .position
-                .wrapping_add(gap.wrapping_mul(self.last_step.cast_unsigned()));
+                .wrapping_add(gap.wrapping_mul(previous.cast_unsigned()));
         }
         let start = self.position;
-        let delta = step(s);
+        let motor = step(s);
+        #[cfg(feature = "hercules")]
+        let (motion, correction) = {
+            self.platter.motor = motor;
+            self.platter.motion(s.jog)
+        };
+        #[cfg(not(feature = "hercules"))]
+        let (motion, correction) = (0, 0);
+        let delta = motor + motion;
         let mut samples = [I24::default(); OUTPUT_FRAMES];
         if delta != 0 {
             for sample in &mut samples {
@@ -275,6 +366,7 @@ impl Deck {
                 *x = I24::new_unchecked((self.last.inner() * i) >> 6);
             }
         }
+        self.position = self.position.wrapping_add_signed(correction);
         self.last_step = delta;
         self.effects(s, start, delta, &mut samples);
 
@@ -282,6 +374,9 @@ impl Deck {
         // 7/8 of the signal for slight separation, keeping the kick near
         // center. Even two full-scale returns sum below the DAC rails.
         let target = level(s.gain);
+        // Apply both gains before the ramp, with one half-LSB of rounding.
+        #[cfg(feature = "hercules")]
+        let target = (target * i32::from(s.cross) + 64) >> 7;
         let mut peak = 0;
         for (x, frame) in samples.iter().zip(out) {
             self.gain += (target - self.gain).clamp(-2, 2);
@@ -322,6 +417,10 @@ impl Render for Mixer {
             // bits count the 128 beats before the record loops.
             b.status.rows[i] = u16::try_from((d.position >> 27) & 4095).expect("12-bit row");
             b.status.levels[i] = d.peaks;
+            #[cfg(feature = "hercules")]
+            {
+                b.status.positions[i] = d.position & ((1 << 39) - 1);
+            }
         }
         b.status.render_us = fm1::time::cycles().wrapping_sub(before).div_ceil(24);
     }
@@ -334,6 +433,90 @@ mod tests {
 
     fn player() -> Mixer {
         Mixer::new(Box::leak(Box::new([Storage::new(), Storage::new()])))
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn held_platter_preserves_exact_wheel_travel_across_a_missed_half() {
+        let mut m = player();
+        let mut b = Block::new();
+        b.settings[0].playing = true;
+        b.settings[0].hold = true;
+        b.settings[0].jog = 4 * 248;
+        for half in [0, 2, 3, 4] {
+            m.render(half * N, &mut b);
+        }
+        // A revolution takes 1.8 s at 128 BPM. Rounding each quarter
+        // tick can move its endpoint by at most 992/2 Q32 units.
+        let turn = (384_u64 << 32) / 100;
+        assert!(b.status.positions[0].abs_diff(turn) <= 496);
+        b.settings[0].jog = 0;
+        for half in 5..8 {
+            m.render(half * N, &mut b);
+        }
+        assert_eq!(b.status.positions, [0, 0]);
+        b.settings[0].hold = false;
+        m.render(8 * N, &mut b);
+        assert!(b.status.positions[0] > 0);
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn a_jump_discards_unspent_motion_and_panel_rec_returns_to_zero() {
+        let mut m = player();
+        let mut b = Block::new();
+        let mut c = Controls::new();
+        c.decks[1].jog = -20;
+        b.settings = c.decks;
+        m.render(0, &mut b);
+        assert_eq!(b.status.rows[1] >> 5, 127);
+        c.decks[1].jump((1 << 39) + 12345);
+        b.settings = c.decks;
+        m.render(N, &mut b);
+        assert_eq!(b.status.positions, [0, 12345]);
+        c.focus = 1;
+        c.apply(|b| b == fm1_controls::Button::Rec, |_| false, |_| 0);
+        b.settings = c.decks;
+        m.render(2 * N, &mut b);
+        assert_eq!(b.status.positions, [0, 0]);
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn midi_crossfader_isolates_each_deck_without_stopping_the_other() {
+        let (mut pair, mut a, mut b) = (player(), player(), player());
+        let mut mixed = Block::new();
+        let mut solo = [Block::new(), Block::new()];
+        let mut controls = Controls::new();
+        let mut surface = crate::hercules::Surface::default();
+        for (i, channel) in [0x91, 0x92].into_iter().enumerate() {
+            assert!(surface.apply(&mut controls, mixed.status, [9, channel, 7, 127], 0));
+            solo[i].settings[i].playing = true;
+        }
+        for (half, pos) in [0, 0, 127, 127, 64, 64].into_iter().enumerate() {
+            assert!(surface.apply(&mut controls, mixed.status, [11, 0xb0, 0, pos], 0));
+            let first = half as u64 * N;
+            mixed.settings = controls.decks;
+            pair.render(first, &mut mixed);
+            a.render(first, &mut solo[0]);
+            b.render(first, &mut solo[1]);
+            assert_eq!(mixed.status.positions[0], mixed.status.positions[1]);
+            // Let the 64-frame ramp finish before comparing each stop.
+            if half % 2 == 1 {
+                for (i, &sample) in mixed.pcm.as_flattened().iter().enumerate() {
+                    let l = solo[0].pcm.as_flattened()[i];
+                    let r = solo[1].pcm.as_flattened()[i];
+                    assert_eq!(
+                        sample,
+                        match pos {
+                            0 => l,
+                            127 => r,
+                            _ => l + r,
+                        }
+                    );
+                }
+            }
+        }
     }
 
     #[test]

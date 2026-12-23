@@ -2,6 +2,8 @@
 //! In the effects bank, replace the two gain knobs with four effect knobs.
 //! The stereo meters shrink into the bottom six rows of that panel.
 use super::*;
+#[cfg(feature = "hercules")]
+use crate::radio::LinkState;
 
 fn text(args: core::fmt::Arguments<'_>) -> heapless::String<40> {
     let mut out = heapless::String::new();
@@ -24,14 +26,187 @@ fn channel_name(channel: Channel) -> &'static str {
     }
 }
 
-fn motion(d: Settings) -> &'static str {
-    match (d.scrub, d.nudge, d.playing) {
+pub(super) fn motion(d: Settings) -> &'static str {
+    // Match the transport's precedence. A panel scrub moves even a held
+    // platter. Opposing panel and rim nudges can cancel while playing.
+    let bend = 40 * i16::from(d.nudge);
+    #[cfg(feature = "hercules")]
+    let bend = bend + i16::from(d.bend);
+    match (d.scrub, bend.signum(), d.playing) {
         (-1, _, _) => "REV",
         (1, _, _) => "FWD",
+        #[cfg(feature = "hercules")]
+        (_, _, _) if d.hold => "HOLD",
         (_, -1, true) => "DRAG",
         (_, 1, true) => "PUSH",
         (_, _, true) => "PLAY",
         _ => "STOP",
+    }
+}
+
+/// Keep active effect indicators visible after returning to MIX.
+pub(super) fn indicators(d: Settings) -> (&'static str, &'static str) {
+    let ch = match (d.channel, d.amount) {
+        (_, 0) => "",
+        (Channel::Reverb, _) => "RV",
+        (_, a) if a < 0 => "LP",
+        _ => "HP",
+    };
+    let beat = if d.enabled {
+        match d.beat {
+            Beat::Echo => "ECHO",
+            Beat::Flanger => "FLNG",
+            Beat::Slicer => "SLICE",
+        }
+    } else {
+        ""
+    };
+    (ch, beat)
+}
+
+fn title_background(focus: bool) -> Rgb565 {
+    if focus {
+        rgb565(rack::SELECTED_PLATE)
+    } else {
+        PLATE
+    }
+}
+
+/// The ten-cell label stays visible while mixing. HOME has room for the
+/// encryption state, pairing error code, and retry button.
+#[cfg(feature = "hercules")]
+fn link_label(link: LinkState, home: bool) -> (heapless::String<40>, Rgb565) {
+    let warning = rgb565(rack::PEAK);
+    let (label, color) = match link {
+        LinkState::Off => ("BLE OFF", MUTED),
+        LinkState::Scanning => ("BLE SCAN", APRICOT),
+        LinkState::Connecting if home => ("BLE CONNECTING", APRICOT),
+        LinkState::Connecting => ("BLE LINK", APRICOT),
+        LinkState::Discovering if home => ("BLE DISCOVERING MIDI", APRICOT),
+        LinkState::Discovering => ("MIDI SCAN", APRICOT),
+        LinkState::Ready(true) if home => ("BLE MIDI ENCRYPTED", MINT),
+        LinkState::Ready(false) if home => ("BLE MIDI UNENCRYPTED", APRICOT),
+        LinkState::Ready(true) => ("BLE ENC", MINT),
+        LinkState::Ready(false) => ("BLE OPEN", APRICOT),
+        LinkState::PairFailed(code) if home => {
+            return (
+                text(format_args!("BLE PAIR FAILED {code:02X}  ENV TO RETRY")),
+                warning,
+            );
+        }
+        LinkState::Passkey(key @ 0..=999_999) => {
+            return (text(format_args!("KEY {key:06}")), WHITE);
+        }
+        LinkState::PairFailed(_) => ("ENV RETRY", warning),
+        LinkState::Reset if home => ("BLE STOP FAILED  RESTART FM-1", warning),
+        LinkState::Failed(error) if home => {
+            use fm1_bluetooth::StartError;
+            let stage = match error {
+                StartError::SupplySetup(_) => "P33",
+                StartError::Cpu1Active => "CPU1 ACTIVE",
+                StartError::InterruptInUse => "IRQ IN USE",
+                StartError::Calibration => "CALIBRATION",
+                StartError::Address => "ADDRESS",
+                StartError::Unavailable => "UNAVAILABLE",
+                _ => "START",
+            };
+            return (text(format_args!("BLE {stage}  RESTART FM-1")), warning);
+        }
+        LinkState::Reset | LinkState::Failed(_) | LinkState::Passkey(_) => ("BLE FAULT", warning),
+    };
+    (text(format_args!("{label}")), color)
+}
+
+#[cfg(feature = "hercules")]
+impl Canvas<'_> {
+    pub(super) fn connected(&mut self, peer: crate::radio::PeerName) {
+        use wavegraph_ui::embedded_graphics::mono_font::ascii::FONT_5X8;
+        // Fit the longest 29-byte local name plus brackets and the
+        // confirmation into 240 pixels. Center the pair as a single line.
+        let name = text(format_args!("[ {} ]", peer.label()));
+        let message = "Connected!";
+        let cells = name.len() + 1 + message.len();
+        let (font, y) = if cells <= 38 {
+            (&FONT_6X10, 4)
+        } else {
+            (&FONT_5X8, 5)
+        };
+        let width = usize::try_from(font.character_size.width).expect("glyph width");
+        let left = (WIDTH - width * cells) / 2;
+        let middle =
+            |start, len| u16::try_from(left + width * start + width * len / 2).expect("LCD width");
+        self.rect(0, 0, 240, 17, Rgb565::BLACK);
+        self.rect(0, 17, 240, 1, MINT);
+        self.label(middle(0, name.len()), y, font, &name, WHITE);
+        self.label(
+            middle(name.len() + 1, message.len()),
+            y,
+            font,
+            message,
+            MINT,
+        );
+    }
+
+    pub(super) fn controller(
+        &mut self,
+        i: usize,
+        y: u16,
+        focus: bool,
+        link: LinkState,
+        crossfader: u8,
+    ) -> Area {
+        let cell = Area::new(107, y + 3, 60, 12);
+        self.rect(cell.x, cell.y, cell.w, cell.h, title_background(focus));
+        if i == 0 {
+            let (label, color) = link_label(link, false);
+            self.small(137, y + 4, &label, color);
+        } else {
+            // Round the MIDI range 0..127 onto a 36px throw. Both center
+            // values 63 and 64 land on the middle tick at column 137.
+            let x = 119 + (u16::from(crossfader.min(127)) * 36 + 63) / 127;
+            self.small(111, y + 4, "A", MINT);
+            self.small(163, y + 4, "B", APRICOT);
+            self.rect(119, y + 8, 37, 2, INK);
+            self.rect(137, y + 5, 1, 8, MUTED);
+            self.rect(x - 2, y + 4, 5, 10, WHITE);
+            self.rect(x, y + 5, 1, 8, INK);
+        }
+        cell
+    }
+
+    pub(super) fn diagnostics(&mut self, h: u16, status: Status) {
+        use wavegraph_ui::embedded_graphics::mono_font::ascii::FONT_5X8;
+        let (font, top, step) = if h > 38 {
+            (&FONT_6X10, 3, 13)
+        } else {
+            (&FONT_5X8, 1, 9)
+        };
+        self.rect(0, 0, 240, h, BACK);
+        let fps = text(format_args!(
+            "DJFM  {} FPS  XR {}",
+            status.fps, status.xruns
+        ));
+        let peak = text(format_args!("CPU1 PEAK {} / 2901 US", status.render_us));
+        let (link, color) = link_label(status.link, true);
+        // Three full u32 counters plus ten fixed cells fit the wider font.
+        let midi = text(format_args!(
+            "RX{} TX{} GAPS{}",
+            status.rx, status.tx, status.gaps
+        ));
+        self.label(
+            120,
+            top,
+            font,
+            &fps,
+            if status.xruns > 0 {
+                rgb565(rack::PEAK)
+            } else {
+                MINT
+            },
+        );
+        self.label(120, top + step, font, &peak, WHITE);
+        self.label(120, top + 2 * step, font, &link, color);
+        self.label(120, top + 3 * step, font, &midi, WHITE);
     }
 }
 
@@ -51,11 +226,7 @@ pub(super) fn clocks(row: u16, pitch: i16) -> [u32; 2] {
 impl Canvas<'_> {
     pub(super) fn title(&mut self, i: usize, y: u16, d: Settings, focus: bool) {
         let c = DECK[i];
-        let bg = if focus {
-            rgb565(rack::SELECTED_PLATE)
-        } else {
-            PLATE
-        };
+        let bg = title_background(focus);
         self.rect(0, y, 240, 18, bg);
         self.rect(3, y + 2, 17, 14, c);
         if !focus {
@@ -64,24 +235,10 @@ impl Canvas<'_> {
         self.bold(11, y + 3, ["A", "B"][i], if focus { INK } else { c });
         self.bold(62, y + 3, ["SILVER BOX", "NIGHT SHIFT"][i], WHITE);
         self.rect(105, y + 5, 1, 9, EDGE);
+        #[cfg(not(feature = "hercules"))]
         self.small(137, y + 4, ["WAVEGRAPH", "DJFM"][i], MUTED);
 
-        // Keep active effect indicators visible after returning to MIX.
-        let ch = match (d.channel, d.amount) {
-            (_, 0) => "",
-            (Channel::Reverb, _) => "RV",
-            (_, a) if a < 0 => "LP",
-            _ => "HP",
-        };
-        let beat = if d.enabled {
-            match d.beat {
-                Beat::Echo => "ECHO",
-                Beat::Flanger => "FLNG",
-                Beat::Slicer => "SLICE",
-            }
-        } else {
-            ""
-        };
+        let (ch, beat) = indicators(d);
         if !ch.is_empty() || !beat.is_empty() {
             self.rect(169, y + 3, 52, 12, INK);
             let pair = text(format_args!("{ch} {beat}"));
@@ -98,6 +255,7 @@ impl Canvas<'_> {
         }
     }
 
+    #[cfg(not(feature = "hercules"))]
     pub(super) fn diagnostics(&mut self, h: u16, status: Status) {
         self.rect(0, 0, 240, h, BACK);
         self.bold(

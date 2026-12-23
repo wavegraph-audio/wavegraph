@@ -47,9 +47,23 @@ mod app {
         // reset hook stopped CPU1 and the board has not been acquired.
         // The link reserves both stacks. The large histories and display
         // surface are statics and never travel through either stack.
+        #[cfg(not(feature = "hercules"))]
         let (board, startup) = unsafe { DSP.boot() };
+        // Radio calibration needs the board's 24 MHz clock while CPU1
+        // is still held. Borrow it for the handshake before the panel
+        // clock takes ownership of the timers.
+        #[cfg(feature = "hercules")]
+        let board = fm1::Board::take().expect("board");
         #[cfg(feature = "bench")]
         let bench = crate::bench::Bench::new(&board);
+        #[cfg(feature = "hercules")]
+        let radio = crate::radio::Radio::new(board.bluetooth);
+        #[cfg(feature = "hercules")]
+        // SAFETY: The reset hook and stacks are the same as for DSP.boot().
+        // RTICX still masks CPU0 interrupts. Radio setup has returned.
+        // SOFT6, the debug registers, and the exception vector remain free.
+        // Neither cache RAM nor flash storage is in use.
+        let startup = unsafe { DSP.boot_with_timers(&board.timers) };
         let (wake, polls) = make_channel!(bool, 1);
         let controls = Controls::new();
         let (ready, updates) = make_channel!((), 1);
@@ -76,6 +90,8 @@ mod app {
                 },
                 service: Service {
                     polls,
+                    #[cfg(feature = "hercules")]
+                    radio,
                     #[cfg(feature = "bench")]
                     bench,
                 },
@@ -116,7 +132,7 @@ mod app {
             };
             let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
             let reset = self.recovery.update_level(both, cycles());
-            if reset || cfg!(feature = "bench") {
+            if reset || cfg!(any(feature = "bench", feature = "hercules")) {
                 let _ = self.wake.try_send(reset);
             }
             self.leds = self.shared().input.lock(|(controls, master)| {
@@ -132,15 +148,21 @@ mod app {
     // Run recovery between USB polls. The OCT chord must never reset a
     // bench unit halfway through a DMA copy. A full queue coalesces polls
     // and a held chord retries on the next completed panel sweep.
-    #[async_task(priority = 1, shared = [input])]
+    #[async_task(priority = 1, shared = [input, status])]
     struct Service {
         polls: Receiver<'static, bool, 1>,
         #[cfg(feature = "bench")]
         bench: crate::bench::Bench,
+        #[cfg(feature = "hercules")]
+        radio: crate::radio::Radio,
     }
     impl RticAsyncTask for Service {
         type SpawnInput = ();
         async fn exec(&mut self, (): ()) {
+            #[cfg(feature = "hercules")]
+            let mut session = crate::session::Session::default();
+            #[cfg(feature = "hercules")]
+            let mut last_retry = 0;
             loop {
                 if self.polls.recv().await.expect("panel owns wake sender") {
                     #[cfg(feature = "bench")]
@@ -152,6 +174,46 @@ mod app {
                     self.shared()
                         .input
                         .lock(|(controls, _)| event.apply(controls));
+                }
+                #[cfg(feature = "hercules")]
+                {
+                    // Never wait on the radio with a shared resource held.
+                    // Take one short lock per gesture, so a panel sweep or
+                    // DAC interrupt can run between adjacent MIDI packets.
+                    let now = fm1::time::ticks();
+                    let status = self.shared().status.lock(|s| *s);
+                    let retry = self.shared().input.lock(|(c, _)| c.retry);
+                    let link = self.radio.poll(now, retry != last_retry);
+                    last_retry = retry;
+                    if session.transition(link, self.radio.peer, now) {
+                        self.shared()
+                            .input
+                            .lock(|(c, _)| session.surface.release(c));
+                    }
+                    if matches!(link, crate::radio::LinkState::Ready(_)) {
+                        for _ in 0..16 {
+                            match self.radio.receive() {
+                                Ok(Some(packet)) => {
+                                    self.shared().input.lock(|(c, _)| {
+                                        session.receive(c, status, packet, now);
+                                    });
+                                }
+                                Ok(None) => break,
+                                Err(_) => {
+                                    self.shared().input.lock(|(c, _)| session.gap(c));
+                                    break;
+                                }
+                            }
+                        }
+                        let controls = self.shared().input.lock(|(c, _)| {
+                            session.surface.tick(c, now);
+                            *c
+                        });
+                        session.feedback(&controls, status, now, |packet| {
+                            self.radio.send(packet, now)
+                        });
+                    }
+                    self.shared().status.lock(|s| session.publish(s));
                 }
             }
         }
@@ -192,6 +254,10 @@ mod app {
                     if accepted {
                         s.rows = done.rows;
                         s.levels = done.levels;
+                        #[cfg(feature = "hercules")]
+                        {
+                            s.positions = done.positions;
+                        }
                     }
                 }
             });

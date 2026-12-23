@@ -102,6 +102,40 @@ fn image(file: File, pixels: &[Rgb565]) -> io::Result<()> {
     out.flush()
 }
 
+/// Inject the same packets the controller sends, with no host BLE stack.
+/// Open B into the mix across bar three. At bar thirteen, slide to B as
+/// A drops its kick. Simulate a packet gap before the outro and leave
+/// the crossfader at B, with channel gains still under panel control.
+#[cfg(feature = "hercules")]
+fn controller(
+    session: &mut crate::session::Session,
+    controls: &mut Controls,
+    status: &mut crate::Status,
+    tick: usize,
+    first: usize,
+) {
+    use crate::radio::LinkState;
+    let now = u32::try_from(first * 100 / RATE).expect("30 seconds");
+    let peer = crate::radio::PeerName::from_report(b"DJControl Mix Ultra");
+    session.transition(LinkState::Ready(true), peer, now);
+    let position = match tick {
+        64..=96 => Some((tick - 64) * 2),
+        384..=447 => Some(tick - 320),
+        448 => {
+            session.gap(controls);
+            None
+        }
+        _ => None,
+    };
+    if let Some(value) = position {
+        let cc = [11, 0xb0, 0, u8::try_from(value).expect("7-bit CC")];
+        session.receive(controls, *status, cc, now);
+    }
+    session.surface.tick(controls, now);
+    session.feedback(controls, *status, now, |_| true);
+    session.publish(status);
+}
+
 pub(crate) fn run() -> io::Result<()> {
     let mut directory = None;
     let mut frames = false;
@@ -123,6 +157,8 @@ pub(crate) fn run() -> io::Result<()> {
     let mut mixer = Mixer::new(Box::leak(Box::new([Storage::new(), Storage::new()])));
     let mut block = Block::new();
     let mut controls = Controls::new();
+    #[cfg(feature = "hercules")]
+    let mut session = crate::session::Session::default();
     let mut screen = Screen::new();
     let mut pixels = [Rgb565::BLACK; 240 * 240];
     let mut picture = 0;
@@ -133,6 +169,8 @@ pub(crate) fn run() -> io::Result<()> {
         // Each tick and each video frame spans more than one DAC block.
         if first * 1024 >= tick * RATE * 60 {
             perform(&mut controls, tick);
+            #[cfg(feature = "hercules")]
+            controller(&mut session, &mut controls, &mut block.status, tick, first);
             tick += 1;
         }
         block.settings = controls.decks;
@@ -149,7 +187,8 @@ pub(crate) fn run() -> io::Result<()> {
         }
         if first * FPS >= picture * RATE {
             screen.draw(&mut pixels, &controls, block.status);
-            if frames || STILLS.contains(&picture) {
+            if frames || STILLS.contains(&picture) || (cfg!(feature = "hercules") && picture == 30)
+            {
                 let path = directory.join(format!("frame-{picture:04}.ppm"));
                 image(File::create(path)?, &pixels)?;
             }

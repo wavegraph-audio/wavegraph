@@ -34,7 +34,10 @@ unsafe extern "C" {
 /// Call once on CPU0 in RTICX `init`, with interrupts masked. The BSP
 /// uses TIMER4 to time the handshake, so call before `Board::take`
 /// configures that timer for the application. The reset entry must have
-/// held CPU1 while the startup code initialized static storage.
+/// held CPU1 while the startup code initialized static storage. The worker
+/// may already have replied when CPU0 rejects the launch. It must tolerate
+/// being stopped at any instruction without leaving a lock held or a
+/// cleanup action pending for CPU0.
 ///
 /// Every worker path must fit the 12 KiB user stack reserved by
 /// `wavegraph-runtime.x`. Keep worker storage reserved until reset, even
@@ -66,8 +69,9 @@ pub(super) fn healthy() -> bool {
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".cpu1.text.wavegraph_ready")]
 extern "C" fn fm1_cpu1_probe_word(challenge: u32) -> ! {
-    // SAFETY: the BSP has installed and checked the final USP and SSP before
-    // this callback. Publish readiness on that stack and enter the fixed worker.
+    // SAFETY: the BSP has installed and checked the final USP and SSP.
+    // The reply may race a timeout. The fixed worker waits for a separate
+    // publication from CPU0 before touching the renderer or its mailboxes.
     unsafe {
         cpu1::ready(challenge);
         wavegraph_dsp_main()

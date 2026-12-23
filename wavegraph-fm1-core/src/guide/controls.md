@@ -164,5 +164,5 @@ used the change. The rack uses a `bool` to switch the half-gain route.
 
 [app]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/src/firmware.rs
 [renderer]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/src/firmware/render.rs
-[storage]: https://github.com/fm1-rust/fm1-rust/tree/main/fm1#flash-storage
+[storage]: https://github.com/fm1-rust/fm1-rust/blob/a9abdfe846cef088d531fbd1882255cf68d9566c/fm1/README.md#flash-storage
 [timing]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/README.md#audio-timing-and-stack-measurements

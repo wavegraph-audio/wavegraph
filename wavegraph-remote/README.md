@@ -47,6 +47,9 @@ away from a playing clip.
 
 ## Features
 
+The `usb` and `fm1` features use `fm1-usb` 0.3 and require Rust 1.95.
+The protocol and local CLI still support Rust 1.88.
+
 | Features | Contents |
 | --- | --- |
 | `cli` (default) | `wr` and the host client, with local socket support on Unix |

@@ -33,8 +33,23 @@ pub enum Bank {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub playing: bool,
-    /// A change requests a jump to the first downbeat, even if already paused.
+    /// A change requests a jump, even if already paused.
     pub cue: u8,
+    /// Q32 beats from the first downbeat, modulo the 128-beat arrangement.
+    #[cfg(feature = "hercules")]
+    pub seek: u64,
+    /// Touch stops the motor while leaving the platter free to move.
+    #[cfg(feature = "hercules")]
+    pub hold: bool,
+    /// Wrapping displacement since the last cue, in quarter ticks.
+    #[cfg(feature = "hercules")]
+    pub jog: i32,
+    /// Momentary rim bend in tenths of a percent.
+    #[cfg(feature = "hercules")]
+    pub bend: i8,
+    /// Crossfader multiplier in Q7, where 128 is unity.
+    #[cfg(feature = "hercules")]
+    pub cross: u8,
     /// Tenths of a percent relative to the recording, from -80 to 80.
     pub pitch: i16,
     /// Channel level in percent.
@@ -58,6 +73,16 @@ impl Settings {
         Self {
             playing: false,
             cue: 0,
+            #[cfg(feature = "hercules")]
+            seek: 0,
+            #[cfg(feature = "hercules")]
+            hold: false,
+            #[cfg(feature = "hercules")]
+            jog: 0,
+            #[cfg(feature = "hercules")]
+            bend: 0,
+            #[cfg(feature = "hercules")]
+            cross: 128,
             pitch: 0,
             gain: 70,
             scrub: 0,
@@ -69,6 +94,17 @@ impl Settings {
             enabled: false,
             division: 2,
         }
+    }
+
+    pub(crate) fn jump(&mut self, position: u64) {
+        self.cue = self.cue.wrapping_add(1);
+        #[cfg(feature = "hercules")]
+        {
+            self.seek = position & ((1 << 39) - 1);
+            self.jog = 0;
+        }
+        #[cfg(not(feature = "hercules"))]
+        debug_assert_eq!(position, 0);
     }
 
     fn mix(&mut self, outer: i8, inner: i8) {
@@ -146,6 +182,10 @@ pub struct Controls {
     /// Only channel and beat names are staged. See Settings::assign.
     pub pending: [Settings; 2],
     pub diagnostics: bool,
+    #[cfg(feature = "hercules")]
+    pub crossfader: u8,
+    #[cfg(feature = "hercules")]
+    pub retry: u8,
 }
 
 impl Controls {
@@ -158,6 +198,10 @@ impl Controls {
             bank: Bank::Mix,
             pending: decks,
             diagnostics: false,
+            #[cfg(feature = "hercules")]
+            crossfader: 64,
+            #[cfg(feature = "hercules")]
+            retry: 0,
         }
     }
 
@@ -184,7 +228,7 @@ impl Controls {
 
         let selected = &mut self.decks[self.focus];
         if pressed(Button::Rec) {
-            selected.cue = selected.cue.wrapping_add(1);
+            selected.jump(0);
             selected.playing = false;
         } else if pressed(Button::Play) {
             selected.playing = !selected.playing;
@@ -205,6 +249,16 @@ impl Controls {
         }
 
         self.diagnostics = held(Button::Home.into());
+        #[cfg(feature = "hercules")]
+        if pressed(Button::Env) {
+            self.retry = self.retry.wrapping_add(1);
+        }
+        // Let the player choose when to restore the far deck after a
+        // disconnect. An automatic return could unmute a cued record.
+        #[cfg(feature = "hercules")]
+        if pressed(Button::Lfo) {
+            crate::hercules::crossfade(self, 64);
+        }
         if pressed(Button::Glo) {
             self.overview = !self.overview;
         }
@@ -263,6 +317,8 @@ impl Controls {
         leds.set(Button::Edit, self.bank == Bank::Edit);
         leds.set(Button::Glo, self.overview);
         leds.set(Button::Home, self.diagnostics);
+        #[cfg(feature = "hercules")]
+        leds.set(Button::Lfo, self.crossfader != 64);
         for (i, deck) in self.decks.iter().enumerate() {
             for ([left, right], direction) in [(WHITE[i], deck.scrub), (BLACK[i], deck.nudge)] {
                 leds.set(left, direction < 0);

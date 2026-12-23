@@ -149,9 +149,19 @@ impl Screen {
             canvas.rect(119, top, 2, 240 - top, rgb565(0x24272a));
         }
 
-        // The deck controls and knob assignments change at human speed.
-        // During steady playback only the lit segments need repainting.
-        let repaint = layout || old.decks != controls.decks || old.pending != controls.pending;
+        // Platter ticks and the crossfader can change every poll. Only
+        // redraw the knobs when a displayed value or assignment changes.
+        let effects = |d: Settings| (d.channel, d.amount, d.beat, d.enabled, d.depth, d.division);
+        let repaint = layout
+            || old.pending != controls.pending
+            || (0..2).any(|i| {
+                let (a, b) = (old.decks[i], controls.decks[i]);
+                if fx {
+                    effects(a) != effects(b)
+                } else {
+                    a.gain != b.gain
+                }
+            });
         if repaint {
             canvas.strip(mix, controls);
             dirty[1] = Some(Area::new(0, mix, 240, top - mix));
@@ -161,25 +171,52 @@ impl Screen {
             dirty[1].get_or_insert(meters);
         }
 
-        if controls.diagnostics
-            && (layout
-                || (prior.render_us, prior.xruns, prior.fps)
-                    != (status.render_us, status.xruns, status.fps))
-        {
+        let metrics = |s: Status| {
+            (
+                s.render_us,
+                s.xruns,
+                s.fps,
+                #[cfg(feature = "hercules")]
+                (s.link, s.rx, s.tx, s.gaps, s.banner),
+            )
+        };
+        if controls.diagnostics && (layout || metrics(prior) != metrics(status)) {
             canvas.diagnostics(mix, status);
             dirty[4] = Some(Area::new(0, 0, 240, mix));
         }
 
         for i in 0..2 {
             let d = controls.decks[i];
+            let previous = old.decks[i];
             let row = status.rows[i];
             let before = prior.rows[i];
-            let changed = layout || d != old.decks[i];
             if !controls.diagnostics {
                 let y = if i == 0 { 0 } else { mix / 2 };
-                if changed || old.focus != controls.focus {
-                    canvas.title(i, y, d, controls.focus == i);
+                let focus = controls.focus == i;
+                // Replace all 18 rows on both banner edges, including
+                // expiry while paused with an otherwise unchanged title.
+                #[cfg(feature = "hercules")]
+                let banner_changed = i == 0 && prior.banner != status.banner;
+                #[cfg(not(feature = "hercules"))]
+                let banner_changed = false;
+                let title = layout
+                    || banner_changed
+                    || old.focus != controls.focus
+                    || d.playing != previous.playing
+                    || panel::indicators(d) != panel::indicators(previous);
+                if title {
+                    canvas.title(i, y, d, focus);
                     dirty[4 + i] = Some(Area::new(0, y, 240, 18));
+                }
+                // MIDI traffic changes only HOME's counters. The two artist
+                // cells track the link and the crossfader independently.
+                #[cfg(feature = "hercules")]
+                if title
+                    || (i == 0 && prior.link != status.link)
+                    || (i == 1 && old.crossfader != controls.crossfader)
+                {
+                    let cell = canvas.controller(i, y, focus, status.link, controls.crossfader);
+                    dirty[4 + i].get_or_insert(cell);
                 }
                 if controls.overview {
                     let (start, end) = (wave::cursor(before), wave::cursor(row));
@@ -196,7 +233,7 @@ impl Screen {
 
             // Only the playhead and tempo affect the recorded trace.
             // Coalesce adjacent scrolling decks into one DMA window.
-            if layout || row != before || d.pitch != old.decks[i].pitch {
+            if layout || row != before || d.pitch != previous.pitch {
                 let lane = canvas.wave(i, top, row, d);
                 dirty[0] = Some(if dirty[0].is_some() {
                     Area::new(RAIL, top, 144, 240 - top)
@@ -206,9 +243,19 @@ impl Screen {
             }
 
             let clocks = panel::clocks(row, d.pitch);
+            let changed =
+                layout || d.pitch != previous.pitch || panel::motion(d) != panel::motion(previous);
             if changed || row / 32 != before / 32 || clocks != panel::clocks(before, d.pitch) {
                 dirty[2 + i] = Some(canvas.rail(i, top, row, d, clocks, changed));
             }
+        }
+        // HOME or a transport change may have painted under the banner.
+        // Draw it last and leave both scrolling waveforms untouched.
+        #[cfg(feature = "hercules")]
+        if dirty[4].is_some()
+            && let Some(peer) = status.banner
+        {
+            canvas.connected(peer);
         }
         if layout {
             dirty = [None; 6];
@@ -221,6 +268,8 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "hercules")]
+    use crate::radio::LinkState;
 
     #[test]
     fn retained_rectangles_match_fresh_images() {
@@ -240,6 +289,21 @@ mod tests {
             // crossing a column. Exercise fast seeks, reversals and wrapping.
             status.rows = [row, 4095 - row];
             status.levels = [[0, 255], [u8::try_from(n * 16).expect("level"), 53]];
+            #[cfg(feature = "hercules")]
+            match n {
+                1 => status.link = LinkState::Scanning,
+                2 => status.link = LinkState::Connecting,
+                3 => status.link = LinkState::Discovering,
+                4 => status.link = LinkState::Passkey(42),
+                5 => status.link = LinkState::Ready(true),
+                6 => controls.crossfader = 0,
+                7 => controls.crossfader = 127,
+                11 => status.link = LinkState::Reset,
+                12 => status.link = LinkState::Failed(fm1_bluetooth::StartError::Calibration),
+                13 => status.link = LinkState::PairFailed(5),
+                14 => status.link = LinkState::Ready(false),
+                _ => {}
+            }
             match n {
                 2 => controls.focus = 1,
                 3 => controls.decks[0].pitch = 80,
@@ -271,6 +335,92 @@ mod tests {
             Screen::new().draw(&mut fresh, &controls, status);
             assert!(lcd == fresh, "stale LCD pixels after transition {n}");
             assert_eq!(screen.draw(&mut framebuffer, &controls, status), [None; 6]);
+        }
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn banner_covers_only_the_first_title_and_restores_the_current_pixels() {
+        let mut screen = Screen::new();
+        let mut c = Controls::new();
+        let mut status = Status {
+            link: LinkState::Ready(true),
+            ..Status::default()
+        };
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        let mut fresh = frame;
+        for home in [false, true] {
+            c.diagnostics = home;
+            screen.draw(&mut frame, &c, status);
+            let before = frame;
+            status.banner = Some(crate::radio::PeerName::from_report(
+                b"Hercules DJControl Mix Ultra",
+            ));
+            let dirty = screen.draw(&mut frame, &c, status);
+            assert_eq!(
+                dirty[4],
+                Some(Area::new(0, 0, 240, if home { 56 } else { 18 }))
+            );
+            assert!(frame[17 * WIDTH..18 * WIDTH].iter().all(|p| *p == MINT));
+            assert_eq!(frame[18 * WIDTH..], before[18 * WIDTH..]);
+            assert_eq!(screen.draw(&mut frame, &c, status), [None; 6]);
+            c.decks[0].playing = !c.decks[0].playing;
+            status.rx += 1;
+            screen.draw(&mut frame, &c, status);
+            assert_eq!(frame[0], Rgb565::BLACK);
+            status.banner = None;
+            assert!(screen.draw(&mut frame, &c, status)[4].is_some());
+            Screen::new().draw(&mut fresh, &c, status);
+            assert!(frame == fresh);
+        }
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn platter_and_panel_show_the_combined_motion() {
+        let mut deck = Controls::new().decks[0];
+        deck.playing = true;
+        deck.bend = -40;
+        assert_eq!(panel::motion(deck), "DRAG");
+        deck.nudge = 1;
+        assert_eq!(panel::motion(deck), "PLAY");
+        deck.hold = true;
+        assert_eq!(panel::motion(deck), "HOLD");
+        deck.scrub = 1;
+        assert_eq!(panel::motion(deck), "FWD");
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn midi_counters_only_repaint_on_home() {
+        let mut screen = Screen::new();
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        let mut controls = Controls::new();
+        let mut status = Status::default();
+        screen.draw(&mut frame, &controls, status);
+        status.rx = u32::MAX;
+        status.gaps = u32::MAX;
+        status.tx = u32::MAX;
+        assert_eq!(screen.draw(&mut frame, &controls, status), [None; 6]);
+
+        status.link = LinkState::Ready(false);
+        controls.crossfader = 127;
+        controls.decks[0].cross = 0;
+        controls.decks[1].jog = 10;
+        let dirty = screen.draw(&mut frame, &controls, status);
+        assert_eq!(dirty[..4], [None; 4]);
+        assert_eq!(dirty[4], Some(Area::new(107, 3, 60, 12)));
+        assert_eq!(dirty[5], Some(Area::new(107, 31, 60, 12)));
+
+        controls.diagnostics = true;
+        for (overview, height) in [(true, 56), (false, 38)] {
+            controls.overview = overview;
+            screen.draw(&mut frame, &controls, status);
+            let prior = frame;
+            status.rx -= 1;
+            let dirty = screen.draw(&mut frame, &controls, status);
+            assert_eq!(dirty[4], Some(Area::new(0, 0, 240, height)));
+            assert!(prior != frame);
         }
     }
 
