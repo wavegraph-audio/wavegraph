@@ -22,5 +22,11 @@ wavegraph-instrument = { workspace = true, optional = true }
 wavegraph-voices.workspace = true
 wavegraph-ui = { workspace = true, optional = true }
 
+[build-dependencies]
+wavegraph-compiler = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+wavegraph-compiler = { workspace = true, features = ["build"] }
+
 [lints]
 workspace = true

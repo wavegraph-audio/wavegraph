@@ -1,0 +1,38 @@
+# One pitch gesture drives four independently vibrating harmonic bands.
+# Each String keeps its delay and loss filter inside its feedback loop.
+patch GuitarVoice
+    node frame Articulation
+    node pitch Pitch
+    node root String instance=String.1
+    node body String instance=String.2
+    node edge String instance=String.3
+    node air String instance=String.4
+    node fundamental Gain instance=Gain.1
+    node middle Gain instance=Gain.2
+    node high Gain instance=Gain.3
+    node treble Gain instance=Gain.4
+    node mix Sum
+    node amp Velocity
+
+    connect frame.out pitch.frame
+    connect pitch.out root.cycles
+    connect pitch.out body.cycles
+    connect pitch.out edge.cycles
+    connect pitch.out air.cycles
+
+    connect root.out fundamental.audio
+    connect frame.out fundamental.frame
+    connect body.out middle.audio
+    connect frame.out middle.frame
+    connect edge.out high.audio
+    connect frame.out high.frame
+    connect air.out treble.audio
+    connect frame.out treble.frame
+
+    connect fundamental.out mix.root
+    connect middle.out mix.body
+    connect high.out mix.edge
+    connect treble.out mix.air
+    connect mix.out amp.audio
+    outlet audio amp.out
+end

@@ -98,7 +98,8 @@ impl<'a> KarplusStrong<'a> {
 
 /// A movable Karplus-Strong string with its own `N` slots. The default
 /// average adds half a tick, giving a period of `N + 0.5`. Vary the
-/// tick rate to bend a sounding string without moving its delay tap.
+/// tick rate with [`resample`](Self::resample) to bend a sounding string
+/// without moving its delay tap.
 #[derive(Debug)]
 pub struct FixedKarplusStrong<const N: usize> {
     samples: [f32; N],
@@ -137,6 +138,45 @@ impl<const N: usize> FixedKarplusStrong<N> {
         })
     }
 
+    /// Give this string a variable playback clock. Use `stretch = 1.0` for
+    /// the nominal pitch, or a ratio such as 1.002 to tune it 0.2% sharp.
+    /// Return `None` unless the period is positive and a frame at Nyquist
+    /// advances at most one buffer length or 2^23 ticks, whichever is smaller.
+    /// The first [sample](ResampledString::sample) starts at the next tick.
+    // Keep the conversion at the pluck site. An out-of-line move on
+    // pi32v2 copies the entire feedback buffer through a stack temporary.
+    #[inline(always)]
+    #[must_use]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "The low-frequency period is an approximation in f32."
+    )]
+    pub fn resample(self, stretch: f32) -> Option<ResampledString<N>> {
+        // The loss filter adds about 'weight' ticks to the N stored
+        // samples at low frequencies. For a given input pitch, clocking
+        // this period 'stretch' times faster raises the pitch by that ratio.
+        let ticks_per_cycle = (N as f32 + self.weight) * stretch;
+
+        // A pitch can advance at most half a cycle per frame. Constrain
+        // the period here, once per pick, so the audio loop never needs
+        // to clamp a string's step. Leave room for fractional carry below
+        // 2^24, where subtracting one from an f32 can stop making progress.
+        let limit = 2. * N.min(1 << 23) as f32;
+        if !(ticks_per_cycle > 0. && ticks_per_cycle <= limit) {
+            return None;
+        }
+
+        // Start two ticks behind. The first read fills both interpolation
+        // slots from the running string and lands on the first sample.
+        Some(ResampledString {
+            string: self,
+            ticks_per_cycle,
+            last: 0.,
+            next: 0.,
+            phase: 2.,
+        })
+    }
+
     /// Return one string sample and inject `input` into the feedback loop.
     /// Feed zero to let the string ring.
     #[inline(always)]
@@ -160,6 +200,83 @@ impl<const N: usize> FixedKarplusStrong<N> {
         line.write(input + self.gain * filtered);
         self.next = line.next;
         sample
+    }
+}
+
+/// A fundamental frequency in cycles per output frame. Strings sharing a
+/// pitch can share the range check even when their loop lengths differ.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StringPitch(f32);
+
+impl StringPitch {
+    /// For f Hz at sample rate F, pass f / F. Limit forward motion to
+    /// Nyquist (half a cycle per frame). Negative values and NaN hold
+    /// the current position.
+    #[must_use]
+    #[inline]
+    #[allow(
+        clippy::manual_clamp,
+        reason = "max maps a NaN pitch to a hold. clamp would leave the phase NaN."
+    )]
+    pub fn from_cycles(cycles: f32) -> Self {
+        Self(cycles.max(0.).min(0.5))
+    }
+}
+
+/// A plucked [`FixedKarplusStrong`] read at a continuously variable pitch.
+///
+/// The feedback loop runs on its own clock. Linear interpolation between
+/// two ticks changes only the output, so bends preserve the vibration and
+/// do not add a resampling filter to the feedback path. The caller is
+/// responsible for suppressing partials above the output Nyquist frequency.
+#[derive(Debug)]
+pub struct ResampledString<const N: usize> {
+    string: FixedKarplusStrong<N>,
+    ticks_per_cycle: f32,
+    last: f32,
+    next: f32,
+    phase: f32,
+}
+
+impl<const N: usize> ResampledString<N> {
+    /// Reserve a silent string in a voice bank until the first pick.
+    /// Return `None` for fewer than two slots.
+    #[must_use]
+    pub fn silent() -> Option<Self> {
+        // A stationary, empty loop needs neither filter history nor a
+        // lookahead tick. An all-zero state also lets the compiler clear
+        // several adjacent strings together.
+        Some(Self {
+            string: FixedKarplusStrong::pluck_weighted(&[0.; N], 0., 0.)?,
+            ticks_per_cycle: 0.,
+            last: 0.,
+            next: 0.,
+            phase: 0.,
+        })
+    }
+
+    /// Read the current sample, then use `pitch` for the interval
+    /// leading up to the next read.
+    // The pi32v2 size optimizer otherwise outlines the two equal-length
+    // bands of a Guitar voice, adding two calls per active key per frame.
+    #[inline(always)]
+    pub fn sample(&mut self, pitch: StringPitch) -> f32 {
+        // Advance the feedback once for every whole tick crossed since
+        // the previous output. A skipped tick would change the decay.
+        while self.phase >= 1. {
+            self.phase -= 1.;
+            self.last = self.next;
+            self.next = self.string.tick(0.);
+        }
+
+        // Phase now lies in [0, 1). Interpolate at that fraction of
+        // the interval from the last string tick to its successor.
+        let out = self.last + (self.next - self.last) * self.phase;
+
+        // P ticks per cycle at f / F cycles per frame gives P*f/F ticks
+        // per frame. Retain the fraction for the next interpolation.
+        self.phase += self.ticks_per_cycle * pitch.0;
+        out
     }
 }
 

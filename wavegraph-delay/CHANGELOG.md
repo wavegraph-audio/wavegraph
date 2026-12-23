@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `FixedKarplusStrong::resample` for fractional playback and continuous
+  pitch changes while a string rings. Share one `StringPitch` across
+  strings with different tunings.
 - Add `FixedKarplusStrong::pluck_weighted` for a variable two-tap
   feedback filter on short strings.
 

@@ -60,9 +60,34 @@ assert_eq!(wet, [0.0, 0.0, -0.5, 0.0, -0.25, 0.75]);
 ## Pluck a string
 
 Use [`FixedKarplusStrong<N>`](FixedKarplusStrong) to keep the delay storage
-inside a movable voice. Its fixed period is N + 0.5 ticks. To play at
-440 Hz, advance the string by 440 x (N + 0.5) ticks per second. Use
-[`KarplusStrong`] for a borrowed buffer and fractional tuning.
+inside a movable voice. With the usual two-point average, a low-frequency
+wave takes about N + 0.5 ticks to return. To play at 440 Hz, advance the
+string by 440 x (N + 0.5) ticks per second.
+
+[`FixedKarplusStrong::resample`] gives the string its own playback clock.
+Pass frequency divided by sample rate to [`StringPitch::from_cycles`].
+It bounds the rate once, so a single pitch can drive several strings.
+[`ResampledString::sample`] reads between neighboring ticks while the
+feedback filter runs at every whole tick. A bend changes how quickly the
+stored vibration evolves. The same initial pluck rings through the pitch
+change.
+
+```rust
+use wavegraph_delay::{FixedKarplusStrong, StringPitch};
+
+let mut pick = [0.0; 96];
+pick[..2].copy_from_slice(&[1.0, -1.0]);
+let string = FixedKarplusStrong::pluck(&pick, 0.99).expect("stable string");
+let mut voice = string.resample(1.0).expect("nominal tuning");
+let low = StringPitch::from_cycles(440.0 / 48_000.0);
+let high = StringPitch::from_cycles(880.0 / 48_000.0);
+let a4: [f32; 128] = core::array::from_fn(|_| voice.sample(low));
+let a5: [f32; 128] = core::array::from_fn(|_| voice.sample(high));
+assert_eq!(a4[0], 1.0);
+assert!(a5.iter().any(|&x| x != 0.0));
+```
+
+Use [`KarplusStrong`] for a borrowed buffer and fractional tuning.
 
 At 44,100 Hz, a period of 200.5 samples gives 44,100 / 200.5 = 219.95 Hz,
 close to A3. [`KarplusStrong`] stores 200 samples and remembers the preceding
