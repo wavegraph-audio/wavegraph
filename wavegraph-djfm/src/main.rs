@@ -1,6 +1,6 @@
 //! DJFM is an FM-1 performance experiment with two self-contained records.
-//! CPU1 advances the records, applies effects, and mixes each 128-frame block.
-//! CPU0 passes controls into that block and displays the accepted positions.
+//! The mixer advances both records and applies effects in 128-frame blocks.
+//! The panel displays the positions accepted by the DAC refill task.
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
@@ -10,9 +10,15 @@ mod bench;
 mod controls;
 #[cfg(target_os = "none")]
 mod firmware;
+#[cfg(feature = "hercules")]
+mod hercules;
 #[cfg(not(target_os = "none"))]
 mod preview;
+#[cfg(feature = "hercules")]
+mod radio;
 mod screen;
+#[cfg(feature = "hercules")]
+mod session;
 mod tracks;
 
 /// Display measurements published after a successful DAC refill.
@@ -23,6 +29,18 @@ pub struct Status {
     xruns: u32,
     render_us: u32,
     fps: u16,
+    #[cfg(feature = "hercules")]
+    positions: [u64; 2],
+    #[cfg(feature = "hercules")]
+    link: radio::LinkState,
+    #[cfg(feature = "hercules")]
+    banner: Option<radio::PeerName>,
+    #[cfg(feature = "hercules")]
+    rx: u32,
+    #[cfg(feature = "hercules")]
+    gaps: u32,
+    #[cfg(feature = "hercules")]
+    tx: u32,
 }
 
 /// Consecutive detents double the gated interval from 1/8 to two beats.

@@ -114,10 +114,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "aes"
-version = "0.9.2"
+name = "aead"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8eb277bec05f56a0e0591f155a484cbd0f4f07ff2905051a48c72f004f7ed58"
+checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
+dependencies = [
+ "crypto-common 0.2.2",
+ "inout",
+]
+
+[[package]]
+name = "aes"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
 dependencies = [
  "cipher",
  "cpubits",
@@ -1037,6 +1047,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccm"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0be9b34d99d395af800e996c5784f810f8400ccd64202f91859dc677825b5378"
+dependencies = [
+ "aead",
+ "cipher",
+ "ctr",
+ "ctutils",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1528,6 +1550,15 @@ checksum = "ea691ed9f36489d087419b8b2ba3ef27d89621380b4178c73e2445a379e4e0f4"
 dependencies = [
  "link-section",
  "linktime-proc-macro",
+]
+
+[[package]]
+name = "ctr"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
+dependencies = [
+ "cipher",
 ]
 
 [[package]]
@@ -2158,8 +2189,8 @@ dependencies = [
 
 [[package]]
 name = "fm1"
-version = "0.3.0-pre"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=01a4c957a6ec5f551ee3334f677bbc057719a70e#01a4c957a6ec5f551ee3334f677bbc057719a70e"
+version = "0.3.1"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=c0cb0794932fd47ef58586ca33ae72fe7ea90768#c0cb0794932fd47ef58586ca33ae72fe7ea90768"
 dependencies = [
  "crc",
  "critical-section",
@@ -2174,22 +2205,39 @@ dependencies = [
 
 [[package]]
 name = "fm1-assets"
-version = "0.2.1"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ded05885bf3c37955b1305629a1716d21aec8635b2c4cafd7fb09f28f85b2d7"
+checksum = "7d06e2a853c49940623985b600cebbe6d5e8f26f83d31eef1904eed1899a8568"
+dependencies = [
+ "crc",
+]
 
 [[package]]
 name = "fm1-audio"
-version = "0.3.0-pre"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=01a4c957a6ec5f551ee3334f677bbc057719a70e#01a4c957a6ec5f551ee3334f677bbc057719a70e"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e39cdc3a1ac846766876ad6a1960f05041408734a7a4c5caefbfb2b938e4a2af"
 dependencies = [
  "fm1",
 ]
 
 [[package]]
+name = "fm1-bluetooth"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec935657476d9c1e8bc2fd1b7ead1aefafb530d663a3c0a79d0a27a9cdfd9264"
+dependencies = [
+ "aes",
+ "ccm",
+ "fm1",
+ "heapless",
+]
+
+[[package]]
 name = "fm1-controls"
-version = "0.3.0-pre"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=01a4c957a6ec5f551ee3334f677bbc057719a70e#01a4c957a6ec5f551ee3334f677bbc057719a70e"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e604b2e370daa7f5527cf8ddc7b6451238ae8be9713a81b274e15647a9b6af00"
 dependencies = [
  "critical-section",
  "fm1",
@@ -2198,8 +2246,9 @@ dependencies = [
 
 [[package]]
 name = "fm1-graphics"
-version = "0.3.0-pre"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=01a4c957a6ec5f551ee3334f677bbc057719a70e#01a4c957a6ec5f551ee3334f677bbc057719a70e"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "067d02ea86da7d71ac8ae095883545e31f33c1730d3b001f54ea6625d3c0c147"
 dependencies = [
  "embedded-graphics",
  "embedded-graphics-core",
@@ -2208,8 +2257,9 @@ dependencies = [
 
 [[package]]
 name = "fm1-rticx"
-version = "0.3.0-pre"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=01a4c957a6ec5f551ee3334f677bbc057719a70e#01a4c957a6ec5f551ee3334f677bbc057719a70e"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f27f49e44a2b3d0f967541dfe7489d90d103d8d6ec1e76b8d78e6e0bb08c8a3"
 dependencies = [
  "critical-section",
  "fm1",
@@ -2220,9 +2270,9 @@ dependencies = [
 
 [[package]]
 name = "fm1-usb"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81b64e846c2fef005b0fef450f2b5fd1a8aea8fcc2564014421e08208b47cda0"
+checksum = "a289ceae073f1e4ff593989d04533cb99e384297add5ec5a7f044fda9ab2f682"
 dependencies = [
  "midir",
  "nusb",
@@ -5935,7 +5985,8 @@ dependencies = [
 [[package]]
 name = "rticx-pi32v2"
 version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=01a4c957a6ec5f551ee3334f677bbc057719a70e#01a4c957a6ec5f551ee3334f677bbc057719a70e"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50f8827f158d73c3e22b3696cb5b7c3ff24765778354df2ccf8d840bc180f7d9"
 dependencies = [
  "cc",
  "critical-section",
@@ -5948,7 +5999,8 @@ dependencies = [
 [[package]]
 name = "rticx-pi32v2-macro"
 version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=01a4c957a6ec5f551ee3334f677bbc057719a70e#01a4c957a6ec5f551ee3334f677bbc057719a70e"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3655fac96aa1f79d80e5f1437cd126efe07f5fd4be1ecb6c7628da8c581c467"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7700,6 +7752,7 @@ dependencies = [
  "critical-section",
  "fm1",
  "fm1-audio",
+ "fm1-bluetooth",
  "fm1-controls",
  "fm1-rticx",
  "heapless",
@@ -7707,6 +7760,7 @@ dependencies = [
  "wavegraph-303",
  "wavegraph-808",
  "wavegraph-909",
+ "wavegraph-controller",
  "wavegraph-core",
  "wavegraph-fm1-core",
  "wavegraph-fx",
@@ -9335,8 +9389,9 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 
 [[package]]
 name = "wl82-hal"
-version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=01a4c957a6ec5f551ee3334f677bbc057719a70e#01a4c957a6ec5f551ee3334f677bbc057719a70e"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e0a0c031b5069aab68f1d4bc93596d7bf85c59e66e8194c25a02ada3314ece2"
 dependencies = [
  "embedded-hal",
  "wl82-pac",
@@ -9345,7 +9400,8 @@ dependencies = [
 [[package]]
 name = "wl82-pac"
 version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=01a4c957a6ec5f551ee3334f677bbc057719a70e#01a4c957a6ec5f551ee3334f677bbc057719a70e"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "584522932f8cc87eead7f5a8c6bd17c97eeec52b8475c35fd03be12666b08660"
 
 [[package]]
 name = "writeable"

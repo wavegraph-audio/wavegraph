@@ -46,6 +46,6 @@ jobs:
         run: cargo doc --locked -p wavegraph-fm1-core
 
   tone:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@070691c9d8dce2eebf2e7080f84235696daf7e0d
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
     with:
       script: wavegraph-fm1-core/build-tone.sh

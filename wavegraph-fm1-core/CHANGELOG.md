@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Start CPU1 after Bluetooth calibration with `Runtime::boot_with_timers`.
+  The running board clock continues through the handshake.
 - Start the DSP worker and acquire the board with `Runtime::boot`. Use
   `Startup::start_blocking` for a fixed graph or `Startup::prime` for an
   editable graph with separate DAC startup.
@@ -18,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Use the FM-1 0.3 prerelease for CPU1 startup, audio, and RTICX.
+- Use FM-1 0.3 for CPU1 startup, audio, and RTICX.
   The build helper uses the BSP's linker wrapper and target checks.
 - Allow each application to size its CPU0 stacks at link time. The tone
   example keeps the existing 16 KiB user and 20 KiB supervisor stacks.

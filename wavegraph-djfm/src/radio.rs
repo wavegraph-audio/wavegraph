@@ -1,0 +1,286 @@
+//! Pair with the DJControl Mix Ultra on CPU0. The WL82 interrupts run the
+//! BLE protocol. Only the foreground service chooses a peer and moves MIDI.
+#![cfg_attr(
+    not(target_os = "none"),
+    allow(dead_code, reason = "The host preview has no WL82 radio.")
+)]
+
+use core::mem::ManuallyDrop;
+use fm1::{bluetooth::BluetoothPort, time::Timers};
+use fm1_bluetooth::{BluetoothExt, Failure, Link, MidiCentral, Pairing, ReceiveError, StartError};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum LinkState {
+    #[default]
+    Off,
+    Scanning,
+    Connecting,
+    Discovering,
+    Ready(bool),
+    PairFailed(u8),
+    Passkey(u32),
+    Reset,
+    Failed(StartError),
+}
+
+/// One legacy advertising field has at most 29 name bytes after its
+/// length and type. Keep the spelling and spacing of the matching report.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PeerName([u8; 29]);
+
+impl PeerName {
+    pub(crate) fn from_report(name: &[u8]) -> Self {
+        // The LCD font is ASCII. Discard control bytes and padding before
+        // using the name as part of a bounded, single-line label.
+        let mut bytes = [b' '; 29];
+        for (out, byte) in bytes
+            .iter_mut()
+            .zip(name.iter().filter(|b| b.is_ascii_graphic() || **b == b' '))
+        {
+            *out = *byte;
+        }
+        Self(bytes)
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        core::str::from_utf8(&self.0)
+            .expect("ASCII")
+            .trim_matches([' ', '\0'])
+    }
+}
+
+// Match the FM-1 ble-hercules monitor. The name can arrive in a scan
+// response separate from the MIDI service UUID. GATT checks the service.
+fn hercules(name: &[u8]) -> bool {
+    let compact = name
+        .iter()
+        .filter(|byte| byte.is_ascii_alphanumeric())
+        .map(u8::to_ascii_lowercase);
+    compact.clone().eq(b"djcontrolmixultra".iter().copied())
+        || compact.eq(b"herculesdjcontrolmixultra".iter().copied())
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Search {
+    #[default]
+    Listening,
+    // Remember an accepted attempt until scanning resumes, even if the
+    // entire connection starts and ends between two foreground polls.
+    Attempt(u32),
+    Cooldown(u32),
+    Paused(u8),
+}
+
+impl Search {
+    // Only time out initiation. Discovery, pairing, and an established link
+    // have their own protocol timers. The 100 Hz counter wraps at 2^32.
+    fn timed_out(self, now: u32) -> bool {
+        matches!(self, Self::Attempt(start) if now.wrapping_sub(start) >= 3 * Timers::TICK_HZ)
+    }
+
+    fn scan(&mut self, now: u32, failure: Option<Failure>, retry: bool) {
+        // The stack retains the last failure until a new attempt. Inspect
+        // it once on return to scanning so a retry cannot rearm the pause.
+        *self = match *self {
+            Self::Attempt(_) => match failure {
+                Some(Failure::Pairing(code) | Failure::PairingDisconnected(code)) => {
+                    Self::Paused(code)
+                }
+                Some(Failure::PairingRequired) => Self::Paused(0),
+                _ => Self::Cooldown(now),
+            },
+            Self::Paused(_) if retry => Self::Cooldown(now),
+            Self::Cooldown(start) if now.wrapping_sub(start) >= Timers::TICK_HZ => Self::Listening,
+            state => state,
+        };
+    }
+}
+
+// The BSP's Cpu0 wrapper accepts the raw foreground handle, which the
+// MIDI stack keeps private. Apply the same checks to the owned endpoint.
+struct Cpu0Central(ManuallyDrop<MidiCentral>);
+
+// SAFETY: RTICX moves this unique handle from init to one CPU0 task. It
+// stays private, has no shared accessor, and checks the core before use
+// and destruction. The BSP serializes each operation with both BLE IRQs.
+unsafe impl Send for Cpu0Central {}
+
+impl Cpu0Central {
+    fn get(&mut self) -> &mut MidiCentral {
+        assert_eq!(fm1::identity::core_id(), Some(0));
+        &mut self.0
+    }
+}
+
+impl Drop for Cpu0Central {
+    fn drop(&mut self) {
+        assert_eq!(fm1::identity::core_id(), Some(0));
+        // SAFETY: The endpoint is still initialized and owned exclusively
+        // here. ManuallyDrop keeps its radio shutdown off any other core.
+        unsafe { ManuallyDrop::drop(&mut self.0) };
+    }
+}
+
+pub(crate) struct Radio {
+    central: Result<Cpu0Central, LinkState>,
+    search: Search,
+    pub(crate) peer: PeerName,
+}
+
+impl Radio {
+    /// Call in CPU0 init before starting audio. The BSP reserves the radio
+    /// until reset even on failure. The decks can still play locally.
+    pub(crate) fn new(port: BluetoothPort) -> Self {
+        let central = port
+            .start_midi_central(Pairing::Proactive)
+            .map(|central| Cpu0Central(ManuallyDrop::new(central)))
+            .map_err(|error| match error {
+                StartError::StopFailed => LinkState::Reset,
+                _ => LinkState::Failed(error),
+            });
+        Self {
+            central,
+            search: Search::default(),
+            peer: PeerName::default(),
+        }
+    }
+
+    /// Poll outside RTICX locks. Starting or cancelling an attempt can wait
+    /// for a 40 ms radio window. Only a fresh ENV press should set retry.
+    pub(crate) fn poll(&mut self, now: u32, retry: bool) -> LinkState {
+        let central = match &mut self.central {
+            Ok(endpoint) => endpoint.get(),
+            Err(state) => return *state,
+        };
+
+        let mut link = central.link();
+        if link == Link::Connecting && self.search.timed_out(now) {
+            central.cancel();
+            link = central.link();
+        }
+
+        match link {
+            Link::Scanning => {
+                self.search.scan(now, central.failure(), retry);
+                // Drain during the pause and one-second backoff too. Use
+                // a fresh address on each attempt and cap work at one
+                // scan ring (16 reports) even if interrupts refill it.
+                for _ in 0..16 {
+                    let Some(report) = central.try_scan() else {
+                        break;
+                    };
+                    if self.search == Search::Listening && hercules(&report.name) {
+                        if central.connect(report.peer) {
+                            self.peer = PeerName::from_report(&report.name);
+                            self.search = Search::Attempt(now);
+                            return LinkState::Connecting;
+                        }
+                        if central.link() == Link::StopFailed {
+                            return LinkState::Reset;
+                        }
+                        break;
+                    }
+                }
+                match self.search {
+                    Search::Paused(code) => LinkState::PairFailed(code),
+                    _ => LinkState::Scanning,
+                }
+            }
+            Link::Connecting => LinkState::Connecting,
+            Link::Connected | Link::Ready => match central.passkey() {
+                Some(key) => LinkState::Passkey(key),
+                None if link == Link::Ready => LinkState::Ready(central.midi().encrypted()),
+                None => LinkState::Discovering,
+            },
+            Link::StopFailed => LinkState::Reset,
+            Link::Advertising => LinkState::Reset,
+        }
+    }
+
+    /// Preserve the stack's gap notification before any subsequent packet.
+    pub(crate) fn receive(&mut self) -> Result<Option<[u8; 4]>, ReceiveError> {
+        let Ok(central) = &mut self.central else {
+            return Ok(None);
+        };
+        Ok(central
+            .get()
+            .midi()
+            .try_receive()?
+            .map(|event| event.packet))
+    }
+
+    pub(crate) fn send(&mut self, packet: [u8; 4], now: u32) -> bool {
+        // BLE MIDI takes the low 13 bits of a millisecond clock. The
+        // product wraps at 2^32, a multiple of that wire timestamp period.
+        let ms = now.wrapping_mul(1_000 / Timers::TICK_HZ);
+        self.central
+            .as_mut()
+            .is_ok_and(|central| central.get().midi().try_send(packet, ms).is_ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_only_the_mix_ultra_with_or_without_vendor() {
+        assert!(hercules(b"DJControl Mix Ultra"));
+        assert!(hercules(b"HERCULES DJControl-Mix_Ultra"));
+        assert!(!hercules(b"DJControl Mix"));
+        assert!(!hercules(b"DJControl Mix Ultra 2"));
+        assert!(!hercules(b""));
+    }
+
+    #[test]
+    fn initiation_times_out_after_three_seconds_across_tick_wrap() {
+        let search = Search::Attempt(u32::MAX - 149);
+        assert!(!search.timed_out(149));
+        assert!(search.timed_out(150));
+    }
+
+    #[test]
+    fn ordinary_disconnect_waits_one_second_across_tick_wrap() {
+        let mut search = Search::Attempt(u32::MAX - 349);
+        search.scan(u32::MAX - 49, Some(Failure::Disconnected(8)), false);
+        search.scan(49, None, false);
+        assert_eq!(search, Search::Cooldown(u32::MAX - 49));
+        search.scan(50, None, false);
+        assert_eq!(search, Search::Listening);
+    }
+
+    #[test]
+    fn pairing_waits_for_a_new_press_and_ignores_the_retained_error() {
+        for (failure, code) in [
+            (Failure::PairingRequired, 0),
+            (Failure::Pairing(0xff), 0xff),
+            (Failure::PairingDisconnected(8), 8),
+        ] {
+            let mut search = Search::Attempt(0);
+            search.scan(1, Some(failure), true);
+            search.scan(500, Some(failure), false);
+            assert_eq!(search, Search::Paused(code));
+            search.scan(501, Some(failure), true);
+            assert_eq!(search, Search::Cooldown(501));
+            search.scan(601, Some(failure), false);
+            assert_eq!(search, Search::Listening);
+        }
+    }
+
+    #[test]
+    fn a_failed_start_preserves_local_operation() {
+        fn handoff<T: Send>() {}
+        handoff::<Radio>();
+        let mut radio = Radio {
+            central: Err(LinkState::Failed(StartError::Calibration)),
+            search: Search::default(),
+            peer: PeerName::default(),
+        };
+        assert_eq!(
+            radio.poll(100, true),
+            LinkState::Failed(StartError::Calibration)
+        );
+        assert_eq!(radio.receive(), Ok(None));
+        assert!(!radio.send([9, 0x90, 60, 100], 100));
+    }
+}

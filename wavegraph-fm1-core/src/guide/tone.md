@@ -50,7 +50,7 @@ Install the host packager with the ordinary Rust compiler. If you plan to
 listen on your computer, install the [emulator][emu] with that compiler too.
 
 ```sh
-cargo install --locked --no-default-features --version '=0.2.3' fm1-cli
+cargo install --locked --no-default-features --version '=0.3.0' fm1-cli
 cargo install --locked --git https://github.com/joakimeriksson/fm1-emu fm1-emu
 ```
 
@@ -61,7 +61,7 @@ Rust and LLVM tools. In a separate shell, set these environment variables.
 | --- | --- |
 | `RUSTC` | The pi32v2 Rust compiler's `bin/rustc` |
 | `PI32V2_BIN` | The patched LLVM directory containing `clang`, `llvm-ar`, and `ld.lld` |
-| `PI32V2_TARGET` | The BSP checkout's `fm1/targets/pi32v2-none.json` |
+| `PI32V2_TARGET` | `fm1/targets/pi32v2-none.json` in the build tools checkout |
 
 From the WaveGraph root, run the following with the default target directory.
 

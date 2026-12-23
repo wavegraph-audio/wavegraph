@@ -37,7 +37,7 @@ impl Transport {
         for deck in &mut controls.decks {
             deck.playing = self == Self::Start;
             if deck.playing {
-                deck.cue = deck.cue.wrapping_add(1);
+                deck.jump(0);
             }
         }
     }

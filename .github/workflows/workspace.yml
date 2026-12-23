@@ -123,12 +123,13 @@ jobs:
           cargo metadata --no-deps --locked --format-version 1 |
             jq -r '.packages[] | select(.rust_version == "1.95") | .name' > "$RUNNER_TEMP/rust-1.95-packages"
           mapfile -t newer < "$RUNNER_TEMP/rust-1.95-packages"
-          # Desktop UI adapters and FM-1 packed PCM need Rust 1.95.
-          cargo build --workspace --all-features --exclude wavegraph-ui --exclude wavegraph-sampler --exclude wavegraph-voices --locked "${newer[@]/#/--exclude=}"
+          # Desktop UI adapters, FM-1 packed PCM, and FM-1 USB need Rust 1.95.
+          cargo build --workspace --all-features --exclude wavegraph-ui --exclude wavegraph-sampler --exclude wavegraph-voices --exclude wavegraph-remote --locked "${newer[@]/#/--exclude=}"
+          cargo build -p wavegraph-remote --features library,live,socket-cli --locked
           cargo build -p wavegraph-voices --features resample --locked
           cargo build -p wavegraph-ui --features embedded-graphics,splash-build --locked
           cargo build -p wavegraph-sampler --features ima-adpcm,recording,resample,stereo,ui --locked
-          cargo +1.95.0 build --all-features --locked -p wavegraph-voices -p wavegraph-sampler "${newer[@]/#/--package=}"
+          cargo +1.95.0 build --all-features --locked -p wavegraph-voices -p wavegraph-sampler -p wavegraph-remote "${newer[@]/#/--package=}"
 
   clippy:
     runs-on: ubuntu-latest

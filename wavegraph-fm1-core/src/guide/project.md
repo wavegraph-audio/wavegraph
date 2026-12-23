@@ -18,12 +18,16 @@ Keep the generated `[package]` section of `Cargo.toml`. Replace the empty
 `[dependencies]` section with the following. The paths keep the example,
 runtime, synth, and DSP types on the same revision, including before a
 crates.io release. Adjust them if you named the checkout differently.
-Use the same FM-1 revision as WaveGraph so the audio driver, worker, and
-RTICX agree on their shared types.
+Cargo reads source overrides only from the root project. Copy WaveGraph's
+`fm1` override here so the audio driver, worker, and RTICX share the
+same board types and the runtime can use the running timer at startup.
 
 ```toml
+[patch.crates-io]
+fm1 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "c0cb0794932fd47ef58586ca33ae72fe7ea90768" }
+
 [dependencies]
-fm1-audio = { git = "https://github.com/fm1-rust/fm1-rust", rev = "01a4c957a6ec5f551ee3334f677bbc057719a70e", default-features = false }
+fm1-audio = { version = "0.3.0", default-features = false }
 static_cell = "2.1.1"
 wavegraph-core = { path = "../wavegraph/wavegraph-core" }
 wavegraph-dsp = { path = "../wavegraph/wavegraph-dsp" }
@@ -31,7 +35,7 @@ wavegraph-fm1-core = { path = "../wavegraph/wavegraph-fm1-core" }
 wavegraph-voices = { path = "../wavegraph/wavegraph-voices" }
 
 [target.'cfg(target_os = "none")'.dependencies]
-fm1-rticx = { git = "https://github.com/fm1-rust/fm1-rust", rev = "01a4c957a6ec5f551ee3334f677bbc057719a70e" }
+fm1-rticx = "0.3.0"
 
 [profile.firmware]
 inherits = "release"
@@ -42,7 +46,7 @@ panic = "abort"
 ```
 
 Use `cargo run` once with your host compiler. That creates `Cargo.lock`
-and exercises the oscillator. If this fails, check the paths and revisions
+and exercises the oscillator. If this fails, check the paths and versions
 before debugging the board.
 
 Now set the three [firmware toolchain variables](crate::guide::tone) and run
@@ -91,8 +95,12 @@ Follow the two calls through the rest of the app.
 2. **Acquire the board.** In RTICX `init`, call
    [`DSP.boot()`](crate::Runtime::boot) once. This is the unsafe boundary.
    The reset hook has held CPU1 while memory was initialized. CPU0 still
-   has interrupts masked. The boot handshake needs TIMER4 before
-   `Board::take` configures it, so the helper performs both steps in order.
+   has interrupts masked. The tone uses TIMER4 for the handshake before
+   `Board::take` starts the application clock. For Bluetooth MIDI, take
+   the board first, finish calibration with CPU1 held, and call
+   [`DSP.boot_with_timers(&board.timers)`](crate::Runtime::boot_with_timers)
+   once. That path reads TIMER4 without resetting it. Choose one path
+   per boot, even if the handshake fails.
    Keep `board.panel` and `board.display` for any tasks that need them.
 3. **Build the instrument.** Pass the audio port, the static PCM block,
    and `Tone::new` to [`start_blocking`](crate::Startup::start_blocking).
