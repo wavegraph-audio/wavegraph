@@ -1,6 +1,6 @@
 //! Channel selection and page navigation for the FM-1 panel.
 
-use fm1_controls::{Button, Gesture, Leds, TapHold};
+use fm1_controls::{Button, Gesture, Leds, PianoKey, TapHold};
 use wavegraph_sequencer::track::{InstanceCounter, InstrumentId, TrackId};
 use wavegraph_voices::{Chord, VoiceMode};
 
@@ -8,6 +8,7 @@ use crate::{
     bass::{Control, Knob, PresetSelection, presets::PRESETS},
     fx::{BeatEffect, Device, FilterPick, INSERT_SLOTS, InsertKind},
     instrument::Part,
+    sequencer::pattern::Slot,
 };
 
 pub(super) const CHANNELS: usize = 4;
@@ -40,6 +41,24 @@ pub(super) fn pattern_press_lamp(since: &mut Option<u32>, now: u32) -> Option<bo
         return None;
     }
     Some(age >= PHASE_TICKS)
+}
+
+/// The active pattern blinks every 2^22 ticks of the 24 MHz crystal
+/// (about 175 ms per phase). A recent press overrides only its own key.
+pub(super) fn pattern_lamps(
+    leds: &mut Leds,
+    requested: Slot,
+    active: Slot,
+    press_lamp: Option<bool>,
+    now: u32,
+) {
+    for (key, slot) in Slot::KEYS {
+        let lamp = match (slot == requested, press_lamp) {
+            (true, Some(lamp)) => lamp,
+            _ => slot != active || (now & (1 << 22)) == 0,
+        };
+        leds.set(PianoKey::new(key).expect("physical bank key"), lamp);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -419,7 +438,7 @@ impl SaveButton {
         }
     }
 
-    pub(super) fn scene_chord(&mut self) {
+    pub(super) fn cancel_hold(&mut self) {
         self.jam_held = false;
     }
 
@@ -649,7 +668,7 @@ impl Navigation {
         }
     }
 
-    // Page transitions run only on button edges. Keep them out of the SRAM panel ISR.
+    // Page transitions run only on button edges. Keep them out of the SRAM hot path.
     #[cfg_attr(target_os = "none", inline(never))]
     pub(super) fn press(&mut self, button: PageButton) {
         if self.instrument_swap.is_some() {
@@ -1031,7 +1050,7 @@ mod tests {
         let mut save = SaveButton::default();
         save.update(true, true, false);
         assert!(!save.take_request(true));
-        save.scene_chord();
+        save.cancel_hold();
         save.update(true, false, true);
         assert!(!save.take_request(true));
         save.update(true, true, false);
@@ -1408,6 +1427,32 @@ mod tests {
             nav.turn(0, -1);
             assert_eq!((nav.focus, nav.view), (Channel::Four, view));
         }
+    }
+
+    #[test]
+    fn seq_and_d5_stay_lit_while_the_first_bass_pattern_blinks() {
+        let mut nav = Navigation::INITIAL;
+        assert_eq!(nav.part(), Part::Bass);
+        nav.press(PageButton::Seq);
+        let mut leds = Leds::default();
+        let d5 = PianoKey::WHITE[12];
+        assert_eq!(d5.midi_note(), 74);
+
+        // SEQ and D5 share a scan column. Neither should follow slot 1's
+        // blink, even when that column is lit on successive sweeps.
+        for now in [0, 1 << 22, 1 << 23] {
+            nav.page_lamps(&mut leds, false);
+            pattern_lamps(&mut leds, Slot::FIRST, Slot::FIRST, None, now);
+            assert!(leds.is_on(Button::Seq));
+            assert!(leds.is_on(d5));
+            assert_eq!(leds.is_on(PianoKey::WHITE[0]), now != 1 << 22);
+        }
+
+        // D5 can still blink deliberately when the player selects slot 13.
+        let selected = Slot::at(12);
+        pattern_lamps(&mut leds, selected, selected, None, 1 << 22);
+        assert!(!leds.is_on(d5));
+        assert!(leds.is_on(Button::Seq));
     }
 
     #[test]

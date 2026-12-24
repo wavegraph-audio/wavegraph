@@ -2313,8 +2313,9 @@ dependencies = [
 
 [[package]]
 name = "fm1"
-version = "0.3.1"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=c0cb0794932fd47ef58586ca33ae72fe7ea90768#c0cb0794932fd47ef58586ca33ae72fe7ea90768"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f865ee1d5e6e20bcca48f8c91af820a3ea8d2d78bd9a2287983ccd9ee7b5f6fb"
 dependencies = [
  "crc",
  "critical-section",

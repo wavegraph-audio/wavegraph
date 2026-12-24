@@ -18,14 +18,11 @@ Keep the generated `[package]` section of `Cargo.toml`. Replace the empty
 `[dependencies]` section with the following. The paths keep the example,
 runtime, synth, and DSP types on the same revision, including before a
 crates.io release. Adjust them if you named the checkout differently.
-Cargo reads source overrides only from the root project. Copy WaveGraph's
-`fm1` override here so the audio driver, worker, and RTICX share the
-same board types and the runtime can use the running timer at startup.
+`wavegraph-fm1-core` selects `fm1` 0.3.2 or later in the 0.3 series.
+Cargo resolves the audio driver, worker, and RTICX against the same
+published board types.
 
 ```toml
-[patch.crates-io]
-fm1 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "c0cb0794932fd47ef58586ca33ae72fe7ea90768" }
-
 [dependencies]
 fm1-audio = { version = "0.3.0", default-features = false }
 static_cell = "2.1.1"

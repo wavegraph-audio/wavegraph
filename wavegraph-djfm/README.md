@@ -307,8 +307,9 @@ ffmpeg -framerate 30 -i target/djfm-preview/frame-%04d.ppm \
 
 Follow the [FM-1 toolchain setup](../wavegraph-fm1/README.md#build-and-flash).
 Use the same target specification, compiler, LLVM tools, and `fm1-cli` 0.3.0.
-The workspace pins `fm1` to the [running timer startup change](https://github.com/fm1-rust/fm1-rust/pull/275)
-and uses the released companion crates. No local BSP changes are needed.
+The workspace uses the published FM-1 crates. `fm1` 0.3.2 provides
+[`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.2/fm1/cpu1/fn.start_with_timers.html)
+for starting the audio worker after radio calibration.
 From the workspace root, run `./wavegraph-djfm/build.sh`. With Cargo's default output
 directory, the application package is
 `target/pi32v2-none/firmware/wavegraph-djfm.fwsc`.
@@ -409,4 +410,4 @@ It does all radio I/O outside shared locks.
 [midi]: https://github.com/jvitkauskas/m-flasher/blob/main/src/midi.rs
 [rule]: https://github.com/jvitkauskas/m-flasher/blob/main/linux/70-m-flasher.rules
 [emu]: https://github.com/joakimeriksson/fm1-emu
-[usb]: https://github.com/fm1-rust/fm1-rust/blob/c0cb0794932fd47ef58586ca33ae72fe7ea90768/fm1/src/usb_host.rs
+[usb]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.2/fm1/src/usb_host.rs

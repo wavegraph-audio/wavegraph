@@ -1981,11 +1981,20 @@ contain one copy of the factory patterns in the assets and an empty edit bank ke
 reports the app and asset sizes, the bank's physical range and the free space
 between the assets and the bank.
 
-The workspace pins `fm1` to the [running timer startup change](https://github.com/fm1-rust/fm1-rust/pull/275)
-so DJFM can start CPU1 after radio calibration. The lockfile selects
-the 0.3.0 releases of `fm1-assets`, `fm1-audio`, `fm1-controls`,
-`fm1-graphics`, and `fm1-rticx` from crates.io.
-The panel and audio tasks own TIMER5 and ALNK0.
+The workspace uses `fm1` 0.3.2 from crates.io so DJFM can start CPU1
+after radio calibration. The lockfile selects the 0.3.0 releases of
+`fm1-assets`, `fm1-audio`, `fm1-controls`, `fm1-graphics`, and `fm1-rticx`.
+TIMER5 scans one panel column every 100 us at priority 6. After eleven
+columns it queues the matching key and touch snapshot for the priority 5
+panel task. The scanner can interrupt that task and the priority 4 ALNK0
+refill. The column handler runs from SRAM. The panel task runs from
+flash and sends complete lamp images back without blocking the scan.
+If the four-sweep queue fills, the next accepted sweep carries missed
+note releases and cancels unfinished button gestures.
+On the 303, press SEQ with pattern 01 selected. The first white key
+should blink. SEQ and the fourth white key from the right (D5) share
+column 1 and should both stay steadily lit.
+
 The deadline clock takes TIMER2 directly from the board, so a fast USB
 timeout does not depend on the panel tick.
 

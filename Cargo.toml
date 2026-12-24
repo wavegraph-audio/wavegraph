@@ -36,12 +36,8 @@ rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
 
-[patch.crates-io]
-# Use one fm1 across the board drivers until start_with_timers ships.
-fm1 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "c0cb0794932fd47ef58586ca33ae72fe7ea90768" }
-
 [workspace.dependencies]
-fm1 = "0.3.1"
+fm1 = "0.3.2"
 fm1-assets = { version = "0.3.0", default-features = false }
 fm1-audio = { version = "0.3.0", default-features = false }
 fm1-bluetooth = "0.3.0"

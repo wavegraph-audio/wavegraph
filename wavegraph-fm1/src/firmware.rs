@@ -352,7 +352,7 @@ pub struct Frame {
     pub(super) labels: Labels,
 }
 
-#[fm1_rticx::app(dispatchers = [SOFT0, SOFT1, SOFT2])]
+#[fm1_rticx::app(dispatchers = [SOFT0, SOFT1, SOFT2, SOFT3])]
 mod app {
     use super::render::{RenderBlock, Renderer, ScopeClock};
     use wavegraph_fm1_core::{Driver, OutputHealth, Refilled, peer};
@@ -375,7 +375,7 @@ mod app {
         overload::Overloads,
         panel::{
             CHANNELS, Channel, EditButton, Navigation, PageButton, SaveButton, SceneKey, SelButton,
-            View, pattern_press_lamp,
+            View, pattern_lamps, pattern_press_lamp,
         },
         quick_mix::{self, MUTE_KEYS},
         remote::{Responder, Snapshot, TransportCommand, TransportInbox},
@@ -423,8 +423,18 @@ mod app {
     use wavegraph_wavetable::Tuning;
 
     const SCANS: usize = 8;
+    const SWEEPS: usize = 4;
     const MIDI_EVENTS: usize = 32;
     const PIANO_KEYS: usize = PianoKey::COUNT as usize;
+
+    // Keep velocity and button edges from the same physical sweep together.
+    pub struct Sweep {
+        scan: Scan,
+        touch: PianoTouch,
+        tick: u32,
+        now: u32,
+        missed_releases: Option<u32>,
+    }
 
     pub struct PanelFrame {
         sel: bool,
@@ -656,6 +666,10 @@ mod app {
         // the panel runs, or leave the display alive to report a boot fault.
         let (editor, driver) =
             startup.prime(slot, EDITS.take(), || Renderer::new(instrument, gate));
+        let (raw, sweeps) = make_channel!(Sweep, SWEEPS);
+        static LAMPS: ConstStaticCell<mailbox::Mailbox<Leds>> =
+            ConstStaticCell::new(mailbox::Mailbox::new());
+        let (publish, lamps) = LAMPS.take().split();
         let (scans, input) = make_channel!(PanelFrame, SCANS);
         let (wake_usb, outbound) = make_channel!((), 1);
         let (midi_out, midi_in) = make_channel!(MidiEvent, MIDI_EVENTS);
@@ -754,10 +768,18 @@ mod app {
                     scope_updates: ScopeUpdates::default(),
                     stats: Stats::default(),
                 },
-                panel: Panel {
-                    draw_wake: draw_wake.clone(),
+                matrix: Matrix {
                     timer,
                     controls: controls.into(),
+                    raw,
+                    lamps,
+                    leds,
+                    missed_releases: None,
+                },
+                panel: Panel {
+                    draw_wake: draw_wake.clone(),
+                    sweeps,
+                    publish,
                     piano: PIANO.take(),
                     nav: Navigation::INITIAL,
                     seq,
@@ -821,6 +843,7 @@ mod app {
     #[post_init]
     fn start() {
         StartAudio::spawn(()).expect("one audio startup");
+        Panel::spawn(()).expect("one panel task");
         Edit::spawn(()).expect("one edit task");
         Input::spawn(()).expect("one input task");
         Observe::spawn(()).expect("one scope task");
@@ -828,13 +851,61 @@ mod app {
         Usb::spawn(()).expect("one USB task");
     }
 
-    // The upper seven keys share an LED line with the velocity probe. End its
-    // 100 µs column slot on time even when the audio graph is rendering.
-    #[task(binds = TIMER5, priority = 5, shared = [leds, drum_steps, motion, timing, battery_low, help_visible, save_phase, remote_transport, bank_import])]
-    struct Panel {
-        draw_wake: Sender<'static, (), 1>,
+    // A sweep ends just as column 0 lights. If processing that sweep
+    // delays the next 100 us tick, column 0 stays on too long and column
+    // 1 (SEQ, D5, and OCT+) loses the same time before the next edge.
+    // Let the scanner preempt both the panel task and the audio refill.
+    #[task(binds = TIMER5, priority = 6)]
+    struct Matrix {
         timer: Timer5,
         controls: Cpu0<TouchControls>,
+        raw: Sender<'static, Sweep, SWEEPS>,
+        lamps: mailbox::Receiver<'static, Leds>,
+        leds: Leds,
+        missed_releases: Option<u32>,
+    }
+
+    impl RticTask for Matrix {
+        // SAFETY: startup copies the column handler to executable SRAM.
+        #[unsafe(link_section = ".data.wavegraph_panel")]
+        #[inline(never)]
+        fn exec(&mut self) {
+            self.timer.on_interrupt();
+            // A late update leaves the previous lamps driven. Never wait
+            // for the sequencer while a velocity probe shares an LED line.
+            if let Some(leds) = self.lamps.try_recv() {
+                self.leds = leds;
+            }
+            let Some((scan, touch)) = self.controls.scan(&self.leds) else {
+                return;
+            };
+
+            // Each sweep takes 11 ticks. If the task falls four sweeps
+            // behind, preserve key-ups until a later sweep can carry them.
+            // A lost release could otherwise leave a note sounding forever.
+            let sweep = Sweep {
+                scan,
+                touch,
+                tick: ticks(),
+                now: cycles(),
+                missed_releases: self.missed_releases,
+            };
+            if self.raw.try_send(sweep).is_ok() {
+                self.missed_releases = None;
+            } else {
+                let released = self.missed_releases.get_or_insert(0);
+                for key in scan.released_keys() {
+                    *released |= 1 << key.index();
+                }
+            }
+        }
+    }
+
+    #[async_task(priority = 5, shared = [leds, drum_steps, motion, timing, battery_low, help_visible, save_phase, remote_transport, bank_import])]
+    struct Panel {
+        draw_wake: Sender<'static, (), 1>,
+        sweeps: Receiver<'static, Sweep, SWEEPS>,
+        publish: mailbox::Sender<'static, Leds>,
         piano: &'static mut Piano<PIANO_KEYS>,
         nav: Navigation,
         seq: Sequencer,
@@ -856,17 +927,53 @@ mod app {
         roll: Option<Roll>,
     }
 
-    impl RticTask for Panel {
-        // This scanner preempts audio every 100 us. Its instructions share the flash
-        // cache with the voices unless startup copies them into executable SRAM.
-        // SAFETY: the FM-1 linker and startup place and initialize .data before IRQs run.
-        #[unsafe(link_section = ".data.wavegraph_panel")]
+    impl RticAsyncTask for Panel {
+        type SpawnInput = ();
+        async fn exec(&mut self, (): ()) {
+            while let Ok(sweep) = self.sweeps.recv().await {
+                self.process(sweep);
+                // Only complete lamp images cross the task boundary. If
+                // catching up, the next sweep publishes the state again.
+                let _ = self.publish.try_send(self.leds);
+            }
+        }
+    }
+
+    impl Panel {
+        // A gap can hide both a chord and its release. Cancel pending
+        // holds without interpreting an unseen release as a tap or save.
         #[inline(never)]
-        fn exec(&mut self) {
-            self.timer.on_interrupt();
-            let Some((scan, touch)) = self.controls.scan(&self.leds) else {
-                return;
-            };
+        fn cancel_gestures(&mut self) {
+            self.home_button.cancel();
+            self.quick_mix.cancel();
+            self.octave_chord.cancel();
+            self.sel_button = SelButton::default();
+            self.save_button.cancel_hold();
+            self.step_exit = None;
+            self.drum_taps = None;
+            self.seq.end_drum_gesture();
+            self.shared().help_visible.lock(|flag| *flag = false);
+            self.shared().timing.lock(|t| t.visible = false);
+            let _ = self.draw_wake.try_send(());
+        }
+
+        // Only the column handler needs to run from SRAM. Keep the
+        // once-per-sweep work in flash alongside the page handlers.
+        #[inline(never)]
+        fn process(
+            &mut self,
+            Sweep {
+                scan,
+                touch,
+                tick,
+                now,
+                missed_releases,
+            }: Sweep,
+        ) {
+            if missed_releases.is_some() {
+                self.cancel_gestures();
+            }
+            let missed_releases = missed_releases.unwrap_or_default();
             let low = scan.battery_low() == Some(true);
             if self
                 .shared()
@@ -893,7 +1000,6 @@ mod app {
                     self.seq.back();
                 }
             }
-            let tick = ticks();
             let home = self.home_tap(&scan, tick);
             let page = [
                 (Button::Fx, PageButton::Fx),
@@ -1028,7 +1134,7 @@ mod app {
             let recording_lamp = (self.nav.view == View::Clipboard
                 || self.nav.clip_request.options.tape)
                 && self.shared().motion.lock(|m| match m.clipboard.state {
-                    crate::clipboard::State::Armed => ticks() & 16 == 0,
+                    crate::clipboard::State::Armed => tick & 16 == 0,
                     crate::clipboard::State::Recording | crate::clipboard::State::Dubbing => true,
                     _ => false,
                 });
@@ -1054,7 +1160,6 @@ mod app {
                     ),
             );
             self.nav.page_lamps(&mut self.leds, quick_mix);
-            let now = cycles();
             // Time the recovery chord against the crystal even if scan interrupts run late.
             let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
             if self.octave_chord.update_level(both, now) {
@@ -1092,7 +1197,9 @@ mod app {
                 self.seq.end_drum_gesture();
             }
             // Releases always reach their original owners, including across page changes.
-            for key in scan.released_keys() {
+            for key in PianoKey::all()
+                .filter(|key| scan.released(*key) || missed_releases & (1 << key.index()) != 0)
+            {
                 self.recorder.release(key.midi_note());
                 self.piano
                     .event(channel, assignment, MidiAction::Off(key.midi_note()));
@@ -1123,6 +1230,7 @@ mod app {
                 self.pattern_keys(
                     &scan,
                     channel_changed,
+                    tick,
                     now,
                     key_settings[channel.index()].house,
                     quick_mix,
@@ -1291,7 +1399,7 @@ mod app {
         #[inline(never)]
         fn scene_key(&mut self, action: SceneKey, save: bool) {
             if save {
-                self.save_button.scene_chord();
+                self.save_button.cancel_hold();
             }
             if self.seq.save != SaveStatus::Saving {
                 match action {
@@ -1321,13 +1429,13 @@ mod app {
             &mut self,
             scan: &Scan,
             channel_changed: bool,
+            tick: u32,
             now: u32,
             house_m7: bool,
             quick_mix: bool,
         ) {
             let channel = self.nav.focus;
             let assignment = self.nav.rack.assignments[channel.index()];
-            let tick = ticks();
             if channel_changed {
                 self.pattern_pressed_at = None;
             }
@@ -1369,14 +1477,7 @@ mod app {
             self.seq.pressed_key_dark = press_lamp == Some(false);
             let requested = self.seq.slot(channel, assignment.part);
             let active = sounding.map_or(requested, |bank| bank.slot);
-            for (key, slot) in Slot::KEYS {
-                let lamp = match (slot == requested, press_lamp) {
-                    (true, Some(lamp)) => lamp,
-                    _ => slot != active || (now & (1 << 22)) == 0,
-                };
-                self.leds
-                    .set(PianoKey::new(key).expect("physical bank key"), lamp);
-            }
+            pattern_lamps(&mut self.leds, requested, active, press_lamp, now);
         }
 
         #[inline(never)]
