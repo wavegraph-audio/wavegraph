@@ -4,7 +4,7 @@
 //! owns filesystem cursors and full UTF-8 paths. The LCD gets a short ASCII
 //! snapshot, and the mixer never waits for a sector or copies a filename.
 
-mod analysis;
+pub(crate) mod analysis;
 mod catalog;
 #[cfg(target_os = "none")]
 pub(crate) mod clock;
@@ -288,8 +288,8 @@ impl View {
 pub(crate) struct Visual {
     pub title: String<31>,
     pub bpm: u32,
+    pub key: String<12>,
     pub overview: heapless::Vec<u8, 400>,
-    pub detail: heapless::Vec<u8, 244>,
     pub pending: bool,
 }
 
@@ -297,6 +297,7 @@ struct Source {
     path: Path,
     title: String<31>,
     bpm: u32,
+    key: String<12>,
     analysis: Option<analysis::Path>,
 }
 
@@ -307,6 +308,7 @@ struct MountedTrack {
     file: File,
     visual: Visual,
     analysis: Option<analysis::Path>,
+    detail: Option<analysis::Detail>,
 }
 
 pub(crate) struct Browser<'a> {
@@ -368,7 +370,7 @@ impl<'a> Browser<'a> {
         // directory never writes a deck, even if the focus is playing.
         let folder = || {
             if self.catalog.active {
-                self.catalog.selected().is_none()
+                self.catalog.folder()
             } else {
                 self.list
                     .rows
@@ -382,42 +384,42 @@ impl<'a> Browser<'a> {
             command
         };
         match command {
-            Command::Turn(n) if self.catalog.active => match self.catalog.turn(volume, n).await {
-                Err(Error::Device(error)) => return Err(Error::Device(error)),
-                Err(_) => {
-                    self.catalog.clear();
-                    self.notice = Some("Catalog error - open Files");
+            Command::Turn(_) | Command::Back | Command::Select | Command::Choose(_)
+                if self.catalog.active
+                    && (matches!(command, Command::Turn(_) | Command::Back)
+                        || self.catalog.folder()) =>
+            {
+                match self.catalog.navigate(volume, command, &mut refill).await {
+                    Err(Error::Device(error)) => return Err(Error::Device(error)),
+                    Err(_) => {
+                        self.catalog.clear();
+                        self.notice = Some("Catalog error - open Files");
+                    }
+                    Ok(()) if !self.catalog.active => self.list.load(volume, &mut refill).await?,
+                    Ok(()) => {}
                 }
-                Ok(()) => {}
-            },
-            Command::Turn(n) => self.list.turn(volume, n, &mut refill).await?,
-            Command::Back if self.catalog.active => {
-                self.catalog.active = false;
-                self.list.load(volume, &mut refill).await?;
             }
+            Command::Turn(n) => self.list.turn(volume, n, &mut refill).await?,
             Command::Back if self.list.path.is_empty() && self.catalog.available => {
                 self.catalog.active = true;
             }
             Command::Back => self.list.back(volume, &mut refill).await?,
             Command::Select | Command::Choose(_) if self.catalog.active => {
-                if let Some(track) = self.catalog.selected() {
-                    if let Command::Choose(load) = command {
-                        if wavegraph_media::ExportPath::parse(&track.path).is_ok() {
-                            let source = Source {
-                                path: track.path.clone(),
-                                title: track.title.clone(),
-                                bpm: track.bpm,
-                                analysis: track.analysis.clone(),
-                            };
-                            self.load(volume, load, source, |d| assign(context, d))
-                                .await?;
-                        } else {
-                            self.notice = Some("Invalid recording path");
-                        }
+                if let Command::Choose(load) = command {
+                    let track = self.catalog.recording(volume).await?;
+                    if wavegraph_media::ExportPath::parse(&track.path).is_ok() {
+                        let source = Source {
+                            path: track.path,
+                            title: label(&track.title),
+                            bpm: track.bpm,
+                            key: track.key,
+                            analysis: track.analysis,
+                        };
+                        self.load(volume, load, source, |d| assign(context, d))
+                            .await?;
+                    } else {
+                        self.notice = Some("Invalid recording path");
                     }
-                } else {
-                    self.catalog.active = false;
-                    self.list.load(volume, &mut refill).await?;
                 }
             }
             Command::Select | Command::Choose(_) => {
@@ -439,6 +441,7 @@ impl<'a> Browser<'a> {
                             path,
                             title: label(row.label()),
                             bpm: 0,
+                            key: String::new(),
                             analysis: None,
                         };
                         self.load(volume, load, source, |d| assign(context, d))
@@ -491,10 +494,12 @@ impl<'a> Browser<'a> {
                 visual: Visual {
                     title: source.title,
                     bpm: source.bpm,
+                    key: source.key,
                     pending: source.analysis.is_some(),
                     ..Visual::default()
                 },
                 analysis: source.analysis,
+                detail: None,
             });
         }
         Ok(())
@@ -510,7 +515,8 @@ impl<'a> Browser<'a> {
         let mut changed = false;
         for track in self.loaded.iter_mut().flatten() {
             if let Some(path) = track.analysis.take() {
-                analysis::read(volume, path, &track.path, &mut track.visual, service).await?;
+                track.detail =
+                    analysis::read(volume, path, &track.path, &mut track.visual, service).await?;
                 track.visual.pending = false;
                 changed = true;
             }

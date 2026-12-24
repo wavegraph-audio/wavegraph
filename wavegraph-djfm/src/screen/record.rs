@@ -2,7 +2,38 @@
 //! column gives unsigned height and intensity, so mirror it about the
 //! center line. It cannot recover the signed extrema of the original PCM.
 use super::*;
-use crate::browser::Visual;
+use crate::{browser::Visual, stream::Trace};
+
+/// The LCD only needs the positions and labels from its last update.
+/// Keep both waveform buffers in the player instead of copying them
+/// into the retained display state.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Stamp {
+    pub window: (bool, u32, u32),
+    pub cursor: u8,
+    pub bpm: u32,
+    pub key: &'static str,
+    pub overview_end: u32,
+}
+
+impl Stamp {
+    pub const EMPTY: Self = Self {
+        window: (false, 0, 0),
+        cursor: 0,
+        bpm: 0,
+        key: "",
+        overview_end: 0,
+    };
+    pub fn from_trace(trace: &Trace) -> Self {
+        Self {
+            window: trace.window(),
+            cursor: trace.cursor(),
+            bpm: trace.bpm,
+            key: trace.key,
+            overview_end: trace.end,
+        }
+    }
+}
 
 /// Map a whole PWAV overview onto a display axis. For n input columns
 /// and w pixels, pixel x owns [floor(x*n/w), floor((x+1)*n/w)).
@@ -31,19 +62,26 @@ fn tint(i: usize, column: u8) -> Rgb565 {
 }
 
 impl Canvas<'_> {
-    pub(super) fn usb_overview(&mut self, i: usize, y: u16, overview: &[u8]) {
+    pub(super) fn usb_overview(&mut self, i: usize, y: u16, overview: &[u8], cursor: u8) {
         self.rect(0, y, 240, 10, Rgb565::BLACK);
         for x in 0_u16..234 {
             let column = peak(overview, usize::from(x), 234);
             let level = u16::from(column & 31);
             if level != 0 {
                 let half = (4 * level + 15) / 31;
-                self.rect(3 + x, y + 4 - half, 1, 1 + 2 * half, tint(i, column));
+                let color = tint(i, column);
+                let ink = if x < u16::from(cursor) {
+                    Rgb565::new(color.r() / 2, color.g() / 2, color.b() / 2)
+                } else {
+                    color
+                };
+                self.rect(3 + x, y + 4 - half, 1, 1 + 2 * half, ink);
             }
         }
+        self.rect(3 + u16::from(cursor), y, 1, 10, WHITE);
     }
 
-    pub(super) fn live_lane(&mut self, i: usize, top: u16, trace: &crate::stream::Trace) {
+    pub(super) fn live_lane(&mut self, i: usize, top: u16, trace: &Trace) {
         // The LCD shows past samples above the fixed head and the
         // decoded part of the future below. Leave the divider intact.
         let axis = [83, 156][i];
@@ -97,51 +135,41 @@ impl Canvas<'_> {
         Area::new(x, 197, RAIL, 43)
     }
 
-    pub(super) fn usb_lane(&mut self, i: usize, top: u16, track: &Visual) {
-        let x = [RAIL, 120][i];
-        let axis = [83, 156][i];
+    pub(super) fn usb_info(&mut self, i: usize, top: u16, track: &Visual, live: Stamp) {
         let rail = [0, 240 - RAIL][i];
         let center = rail + RAIL / 2;
         let ink = DECK[i];
-        self.rect(rail, top, RAIL, 240 - top, BACK);
+        self.rect(rail, top, RAIL, 197 - top, BACK);
         self.bold(center, top + 4, "USB", ink);
+        // Preserve each supplied field independently. A tilde marks
+        // a local estimate, whose resolution is one tenth of a BPM.
         let mut bpm = heapless::String::<8>::new();
         if (1..100_000).contains(&track.bpm) {
             let _ = write!(bpm, "{}.{:02}", track.bpm / 100, track.bpm % 100);
+        } else if live.bpm > 0 {
+            let _ = write!(bpm, "~{}.{}", live.bpm / 100, live.bpm / 10 % 10);
         } else {
             let _ = bpm.push_str("--");
         }
-        self.small(center, 138, &bpm, WHITE);
-        self.small(center, 150, "BPM", MUTED);
-
-        // Only a detail stream has a time base. If DAT is all we have,
-        // show the entire overview down the lane and label its scale.
-        let detail = !track.detail.is_empty();
-        self.rect(x, HEAD, 72, 1, WHITE);
-        if !detail && track.overview.is_empty() {
-            if track.pending {
-                self.small(axis, 172, "READING", MUTED);
-            } else {
-                self.small(center, 183, "LIVE", ink);
-            }
-            return;
+        self.small(center, 134, &bpm, WHITE);
+        self.small(center, 146, "BPM", MUTED);
+        let mut key = heapless::String::<7>::new();
+        if !track.key.is_empty() {
+            key = crate::browser::label(&track.key);
+        } else if !live.key.is_empty() {
+            let _ = write!(key, "~{}", live.key);
+        } else {
+            let _ = key.push_str("--");
         }
-        self.small(center, 183, if detail { "DETAIL" } else { "WHOLE" }, ink);
-        for row in 0..240 - HEAD {
-            let n = usize::from(row);
-            let column = if detail {
-                let start = n * 2;
-                if start >= track.detail.len() {
-                    break;
-                }
-                loudest(&track.detail[start..(start + 2).min(track.detail.len())])
-            } else {
-                peak(&track.overview, n, usize::from(240 - HEAD))
-            };
-            if row != 0 {
-                self.usb_column(i, axis, HEAD + row, column);
-            }
-        }
+        self.small(center, 164, &key, WHITE);
+        let source = if live.window.0 {
+            "DETAIL"
+        } else if track.pending {
+            "READING"
+        } else {
+            "LIVE"
+        };
+        self.small(center, 183, source, ink);
     }
 }
 
@@ -150,8 +178,102 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exported_detail_and_preview_only_both_scroll_on_the_retained_lcd() {
+        use crate::{browser::View, stream::State};
+        let mut page = View::default();
+        let mut controls = Controls::new();
+        let mut traces = [Trace::EMPTY; 2];
+        let mut screen = Screen::new();
+        let mut buffer = [Rgb565::BLACK; WIDTH * WIDTH];
+        let mut lcd = buffer;
+        let mut fresh = buffer;
+        for i in 0..2 {
+            let mut track = Visual::default();
+            track.overview.push(255).expect("PWAV");
+            if i == 0 {
+                track.bpm = 12800;
+                track.key = "Cm".try_into().expect("key");
+            }
+            page.loaded[i] = Some(track);
+            assert!(controls.load_usb(i));
+            controls.decks[i].usb_audio = State::Ready;
+            controls.decks[i].playing = true;
+        }
+        let mut exported = [0; 256];
+        exported[3] = 255;
+        traces[0].detail.append(&exported, 256);
+        traces[1].record(3 * 64, 0, 255);
+        screen.set_page(page.clone());
+        for step in 0..6 {
+            match step {
+                1 => {
+                    traces[0].detail.head = 5;
+                    traces[1].head = 4;
+                    traces[1].progress = 9;
+                }
+                2 => {
+                    for t in &mut traces {
+                        t.bpm = 12750;
+                        t.key = "F#m";
+                    }
+                }
+                3 => controls.overview = false,
+                4 => controls.bank = Bank::Fx,
+                5 => {
+                    controls.overview = true;
+                    traces[0].detail.head = 0;
+                    traces[1].head = 0;
+                }
+                _ => {}
+            }
+            let updates = screen.content(
+                &mut Canvas(&mut buffer),
+                &controls,
+                Status::default(),
+                |i| traces[i],
+            );
+            if step == 2 {
+                assert!(updates[2].is_none(), "catalog tags win over estimates");
+                assert!(updates[3].is_some(), "missing estimates now visible");
+            }
+            for area in updates.into_iter().flatten() {
+                for y in area.y..area.y + area.h {
+                    let left = usize::from(y) * WIDTH + usize::from(area.x);
+                    let span = left..left + usize::from(area.w);
+                    lcd[span.clone()].copy_from_slice(&buffer[span]);
+                }
+            }
+            let mut clean = Screen::new();
+            clean.set_page(page.clone());
+            clean.content(&mut Canvas(&mut fresh), &controls, Status::default(), |i| {
+                traces[i]
+            });
+            assert!(lcd == fresh, "stale SPI rectangle in step {step}");
+            let head = usize::from(HEAD) * WIDTH;
+            if step == 0 {
+                assert_eq!(lcd[head + 3 * WIDTH + 83], MINT);
+                assert_eq!(lcd[head + 3 * WIDTH + 156], APRICOT);
+            } else if step == 1 {
+                assert_eq!(lcd[head - 2 * WIDTH + 83], MINT);
+                assert_eq!(lcd[head - WIDTH + 156], APRICOT);
+                assert_eq!(lcd[head + 3 * WIDTH + 83], Rgb565::BLACK);
+                assert_eq!(lcd[head + 3 * WIDTH + 156], Rgb565::BLACK);
+            }
+            assert_eq!(
+                screen.content(
+                    &mut Canvas(&mut buffer),
+                    &controls,
+                    Status::default(),
+                    |i| traces[i]
+                ),
+                [None; 6]
+            );
+        }
+    }
+
+    #[test]
     fn live_peaks_cross_the_head_and_leave_the_neighbor_untouched() {
-        let mut trace = crate::stream::Trace::EMPTY;
+        let mut trace = Trace::EMPTY;
         trace.record(64, 0, 255);
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
         let head = usize::from(HEAD) * WIDTH;

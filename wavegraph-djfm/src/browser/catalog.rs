@@ -1,16 +1,34 @@
-//! One library page, with Files as a virtual first row. Keep a small set
-//! of restart positions, never an index proportional to the collection.
-//! The USB task owns the scratch page and every file cursor on this mount.
-use super::{Item, Path, ROWS, View, label, pdb, snapshot};
-use core::fmt::Write as _;
+//! Group the metadata catalog by performer, then show the selected artist's
+//! tracks by title. Without an index on the drive, each page turn scans the
+//! collection and keeps just the nearest screen of names and file cursors.
+//! USB playback gets a turn between batches even when no row matches.
+use super::{Command, Item, Path, ROWS, View, label, pdb, snapshot};
+use core::{cmp::Ordering, fmt::Write as _};
 use fm1_fat32::{BlockDevice, Error, File, Volume};
 use heapless::String;
 
+pub(super) type Name = String<255>;
+
+// Group before shortening names for the 31-cell LCD. An artist too long
+// for a sort key stays ungrouped: never merge artists on a shared prefix.
+pub(super) fn artist(raw: &str) -> Name {
+    let name = raw.trim();
+    if name.eq_ignore_ascii_case("UnknownArtist") || name.eq_ignore_ascii_case("Unknown artist") {
+        return Name::new();
+    }
+    name.try_into().unwrap_or_default()
+}
+
+pub(super) fn title(raw: &str) -> Name {
+    let name = raw.trim();
+    name.try_into().unwrap_or_else(|_| label(name))
+}
+
 pub(super) struct Track {
-    pub title: String<31>,
-    pub artist: String<31>,
+    pub title: Name,
+    pub artist: Name,
     pub bpm: u32,
-    pub key: String<6>,
+    pub key: String<12>,
     pub path: Path,
     pub analysis: Option<super::analysis::Path>,
 }
@@ -26,28 +44,75 @@ impl Source {
         &mut self,
         volume: &mut Volume<D>,
         bytes: &mut [u8; 4096],
+        names: &mut pdb::Names,
     ) -> Result<Option<Track>, Error<D::Error>> {
         match self {
             Self::Snapshot(cursor) => cursor.next(volume, bytes).await,
-            Self::Device(cursor) => cursor.next(volume, bytes).await,
+            Self::Device(cursor) => cursor.next(volume, bytes, names).await,
         }
     }
 }
 
-#[derive(Clone, Copy)]
-struct Bookmark {
-    page: usize,
-    source: Source,
+#[derive(Clone)]
+struct SortKey {
+    name: Name,
+    // Zero identifies an artist folder. Recordings start at one,
+    // so even identically titled mixes have distinct page boundaries.
+    ordinal: u32,
 }
 
-/// Kept in static RAM on the board, outside the interrupt and worker
-/// stacks. Paths are full UTF-8 even when display labels are truncated.
+impl SortKey {
+    fn folder(&self) -> bool {
+        self.ordinal == 0
+    }
+
+    fn order(&self, other: &Self) -> Ordering {
+        let folded = |s: &u8| s.to_ascii_lowercase();
+        other
+            .folder()
+            .cmp(&self.folder())
+            .then_with(|| {
+                self.name
+                    .as_bytes()
+                    .iter()
+                    .map(folded)
+                    .cmp(other.name.as_bytes().iter().map(folded))
+            })
+            .then_with(|| self.ordinal.cmp(&other.ordinal))
+    }
+}
+
+struct Row {
+    sort: SortKey,
+    before: Source,
+    bpm: u32,
+    key: String<12>,
+    extension: String<4>,
+    songs: u32,
+}
+
+struct Parent {
+    artist: Name,
+    first: Option<SortKey>,
+    page: usize,
+    selected: usize,
+}
+
+enum Direction {
+    Reload,
+    Forward,
+    Backward,
+}
+
+/// Keep one page in static RAM, outside the interrupt and worker stacks.
+/// A cursor per row recovers both full paths only when LOAD needs them.
 pub(crate) struct Catalog {
     bytes: [u8; 4096],
-    rows: heapless::Vec<Track, ROWS>,
+    names: pdb::Names,
+    rows: heapless::Vec<Row, ROWS>,
     first: Option<Source>,
-    next: Option<Source>,
-    saved: [Option<Bookmark>; 16],
+    parent: Option<Parent>,
+    more: bool,
     page: usize,
     selected: usize,
     pub active: bool,
@@ -70,10 +135,11 @@ impl Catalog {
     pub const fn new() -> Self {
         Self {
             bytes: [0; 4096],
+            names: pdb::Names::new(),
             rows: heapless::Vec::new(),
             first: None,
-            next: None,
-            saved: [None; 16],
+            parent: None,
+            more: false,
             page: 0,
             selected: 0,
             active: false,
@@ -110,7 +176,7 @@ impl Catalog {
             self.hint = Some("OneLibrary needs tracks.json");
         }
         if let Some(file) = find(volume, "/PIONEER/rekordbox/export.pdb").await?
-            && let Some(cursor) = pdb::open(volume, file, &mut self.bytes).await?
+            && let Some(cursor) = pdb::open(volume, file, &mut self.bytes, &mut self.names).await?
         {
             self.available = true;
             if self.start(volume, Source::Device(cursor)).await? {
@@ -125,8 +191,9 @@ impl Catalog {
     // different volume or parser. No media handle is shared with audio.
     pub fn clear(&mut self) {
         self.first = None;
-        self.next = None;
-        self.saved.fill(None);
+        self.names.clear();
+        self.parent = None;
+        self.more = false;
         self.rows.clear();
         self.page = 0;
         self.selected = 0;
@@ -138,7 +205,10 @@ impl Catalog {
         source: Source,
     ) -> Result<bool, Error<D::Error>> {
         self.first = Some(source);
-        match self.load(volume, 0, source).await {
+        match self
+            .scan(volume, Direction::Reload, None, &mut async |_| Ok(()))
+            .await
+        {
             Ok(()) => {
                 self.active = true;
                 self.selected = usize::from(!self.rows.is_empty());
@@ -153,97 +223,217 @@ impl Catalog {
         }
     }
 
-    async fn load<D: BlockDevice>(
-        &mut self,
-        volume: &mut Volume<D>,
-        page: usize,
-        mut source: Source,
-    ) -> Result<(), Error<D::Error>> {
-        self.rows.clear();
-        self.next = None;
-        self.page = page;
-        if page != 0 {
-            // Keep the last page with each power-of-two alignment. Short
-            // reverse turns stay local, long jumps can restart from page 0.
-            let slot = (page.trailing_zeros() as usize).min(15);
-            self.saved[slot] = Some(Bookmark { page, source });
-        }
-        // Only the first page reserves a row for Files. Peek past the
-        // end without consuming the first track of the following page.
-        let count = ROWS.saturating_sub(usize::from(page == 0));
-        while self.rows.len() < count {
-            let Some(track) = source.next(volume, &mut self.bytes).await? else {
-                return Ok(());
-            };
-            let _ = self.rows.push(track);
-        }
-        let mut peek = source;
-        if peek.next(volume, &mut self.bytes).await?.is_some() {
-            self.next = Some(source);
-        }
-        Ok(())
-    }
-
     fn offset(&self) -> usize {
         self.page.saturating_mul(ROWS)
     }
 
-    pub async fn turn<D: BlockDevice>(
-        &mut self,
-        volume: &mut Volume<D>,
-        delta: i8,
-    ) -> Result<(), Error<D::Error>> {
-        let Some(first) = self.first else {
-            return Ok(());
-        };
-        let target = self
-            .offset()
-            .saturating_add(self.selected)
-            .saturating_add_signed(isize::from(delta));
-        let page = target / ROWS;
-        if page < self.page {
-            let mark = self
-                .saved
-                .iter()
-                .flatten()
-                .filter(|mark| mark.page <= page)
-                .max_by_key(|mark| mark.page)
-                .copied()
-                .unwrap_or(Bookmark {
-                    page: 0,
-                    source: first,
-                });
-            self.load(volume, mark.page, mark.source).await?;
-        }
-        while self.page < page {
-            let Some(next) = self.next else { break };
-            self.load(volume, self.page.saturating_add(1), next).await?;
-        }
-        let len = self.rows.len().saturating_add(usize::from(self.page == 0));
-        self.selected = target
-            .saturating_sub(self.offset())
-            .min(len.saturating_sub(1));
-        Ok(())
-    }
-
-    /// The synthetic Files entry has no track and can never alias an
-    /// identically named folder or recording from the stick.
-    pub(super) fn selected(&self) -> Option<&Track> {
+    fn selected(&self) -> Option<&Row> {
         self.rows
             .get(self.selected.checked_sub(usize::from(self.page == 0))?)
     }
 
+    // Row zero on the first page is Files at the root and .. inside an
+    // artist. Neither synthetic row can alias a real artist named Files.
+    pub(super) fn folder(&self) -> bool {
+        self.selected().is_none_or(|row| row.sort.folder())
+    }
+
+    /// Restore the parser immediately before this recording. Reading the
+    /// row again avoids keeping six 1 KiB paths for the life of the mount.
+    pub(super) async fn recording<D: BlockDevice>(
+        &mut self,
+        volume: &mut Volume<D>,
+    ) -> Result<Track, Error<D::Error>> {
+        let mut before = self.selected().ok_or(Error::InvalidName)?.before;
+        before
+            .next(volume, &mut self.bytes, &mut self.names)
+            .await?
+            .ok_or(Error::InvalidName)
+    }
+
+    /// Keep the six least keys above a forward boundary or the six
+    /// greatest keys below a backward boundary. If a key drops out, the
+    /// advancing cut cannot admit it again. Repeated folders can therefore
+    /// be counted and merged in one pass with only one page in memory.
+    async fn scan<D: BlockDevice>(
+        &mut self,
+        volume: &mut Volume<D>,
+        direction: Direction,
+        boundary: Option<SortKey>,
+        service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
+    ) -> Result<(), Error<D::Error>> {
+        let Some(mut source) = self.first else {
+            return Ok(());
+        };
+        let reverse = matches!(direction, Direction::Backward);
+        self.rows.clear();
+        self.more = reverse;
+        let limit = ROWS.saturating_sub(usize::from(self.page == 0));
+        // A Device Library lookup can fetch a separate artist page.
+        // Snapshot rows share sectors and need fewer handoffs.
+        let batch = if matches!(source, Source::Device(_)) {
+            1
+        } else {
+            8
+        };
+        let mut ordinal = 0_u32;
+        loop {
+            if ordinal != 0 && ordinal.is_multiple_of(batch) {
+                service(volume).await?;
+                #[cfg(target_os = "none")]
+                embassy_futures::yield_now().await;
+            }
+            let before = source;
+            let Some(track) = source
+                .next(volume, &mut self.bytes, &mut self.names)
+                .await?
+            else {
+                break;
+            };
+            ordinal = ordinal.checked_add(1).ok_or(Error::InvalidName)?;
+            // Group by the exported artist before shortening the display
+            // name. At the root, uncredited songs follow the artist folders.
+            let folder = if let Some(parent) = &self.parent {
+                if !track.artist.eq_ignore_ascii_case(&parent.artist) {
+                    continue;
+                }
+                false
+            } else {
+                !track.artist.is_empty()
+            };
+            let sort = if folder {
+                SortKey {
+                    name: track.artist,
+                    ordinal: 0,
+                }
+            } else {
+                SortKey {
+                    name: track.title,
+                    ordinal,
+                }
+            };
+            if let Some(edge) = &boundary {
+                let order = sort.order(edge);
+                let include = match direction {
+                    Direction::Reload => !order.is_lt(),
+                    Direction::Forward => order.is_gt(),
+                    Direction::Backward => order.is_lt(),
+                };
+                if !include {
+                    continue;
+                }
+            }
+
+            let mut at = match self.rows.binary_search_by(|row| row.sort.order(&sort)) {
+                Ok(i) => {
+                    let row = &mut self.rows[i];
+                    row.songs = row.songs.saturating_add(1);
+                    continue;
+                }
+                Err(i) => i,
+            };
+            if self.rows.len() == limit {
+                self.more = true;
+                if reverse {
+                    if at == 0 {
+                        continue;
+                    }
+                    self.rows.remove(0);
+                    at = at.saturating_sub(1);
+                } else {
+                    if at == limit {
+                        continue;
+                    }
+                    self.rows.pop();
+                }
+            }
+            let mut extension = String::new();
+            if !folder
+                && let Some((_, ext)) = track
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .and_then(|s| s.rsplit_once('.'))
+            {
+                extension = label(ext);
+                extension.make_ascii_uppercase();
+            }
+            let _ = self.rows.insert(
+                at,
+                Row {
+                    sort,
+                    before,
+                    bpm: track.bpm,
+                    key: track.key,
+                    extension,
+                    songs: 1,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Turn within a page without I/O. Store the parent's first sort key
+    /// so returning from an artist takes one scan even on a distant page.
+    pub(super) async fn navigate<D: BlockDevice>(
+        &mut self,
+        volume: &mut Volume<D>,
+        command: Command,
+        service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
+    ) -> Result<(), Error<D::Error>> {
+        if let Command::Turn(delta) = command {
+            let target = self
+                .offset()
+                .saturating_add(self.selected)
+                .saturating_add_signed(isize::from(delta));
+            while target < self.offset() {
+                let edge = self.rows.first().map(|row| row.sort.clone());
+                self.page = self.page.saturating_sub(1);
+                self.scan(volume, Direction::Backward, edge, service)
+                    .await?;
+            }
+            while self.more && target >= self.offset().saturating_add(ROWS) {
+                let edge = self.rows.last().map(|row| row.sort.clone());
+                self.page = self.page.saturating_add(1);
+                self.scan(volume, Direction::Forward, edge, service).await?;
+            }
+            let len = self.rows.len().saturating_add(usize::from(self.page == 0));
+            self.selected = target
+                .saturating_sub(self.offset())
+                .min(len.saturating_sub(1));
+        } else if let Some(parent) = self.parent.take() {
+            self.page = parent.page;
+            self.selected = parent.selected;
+            self.scan(volume, Direction::Reload, parent.first, service)
+                .await?;
+        } else if command == Command::Back || self.selected().is_none() {
+            self.active = false;
+        } else if let Some(row) = self.selected() {
+            self.parent = Some(Parent {
+                artist: row.sort.name.clone(),
+                first: self.rows.first().map(|row| row.sort.clone()),
+                page: self.page,
+                selected: self.selected,
+            });
+            self.page = 0;
+            self.scan(volume, Direction::Reload, None, service).await?;
+            self.selected = usize::from(!self.rows.is_empty());
+        }
+        Ok(())
+    }
+
     pub fn view(&self, view: &mut View) {
-        view.folder = label(match self.first {
-            Some(Source::Device(_)) => "Device Library",
+        view.folder = label(match (&self.parent, self.first) {
+            (Some(parent), _) => &parent.artist,
+            (_, Some(Source::Device(_))) => "Device Library",
             _ => "OneLibrary",
         });
         view.offset = self.offset();
         view.selected = self.selected;
-        view.more = self.next.is_some();
+        view.more = self.more;
         if self.page == 0 {
             let _ = view.items.push(Item {
-                title: label("Files"),
+                title: label(if self.parent.is_some() { ".." } else { "Files" }),
                 kind: label("DIR"),
                 extension: String::new(),
                 folder: true,
@@ -253,39 +443,43 @@ impl Catalog {
             let mut kind = String::new();
             // The list has four cells for rounded BPM. Keep hundredths
             // for the details strip of the highlighted recording.
-            if (1..100_000).contains(&row.bpm) {
+            if row.sort.folder() {
+                let _ = kind.push_str("DIR");
+            } else if (1..100_000).contains(&row.bpm) {
                 let _ = write!(kind, "{}", row.bpm.saturating_add(50) / 100);
             } else {
                 let _ = kind.push_str("---");
             }
-            // A filename is a hint while browsing. Let the decoder
-            // identify the actual format after loading the recording.
-            let mut extension = String::new();
-            if let Some((_, ext)) = row.path.rsplit('/').next().and_then(|s| s.rsplit_once('.')) {
-                extension = label(ext);
-                extension.make_ascii_uppercase();
-            }
             let _ = view.items.push(Item {
-                title: row.title.clone(),
+                title: label(&row.sort.name),
                 kind,
-                extension,
-                folder: false,
+                extension: row.extension.clone(),
+                folder: row.sort.folder(),
             });
         }
         if let Some(track) = self.selected() {
-            let artist =
-                if track.artist.is_empty() || track.artist.eq_ignore_ascii_case("UnknownArtist") {
-                    "Unknown artist"
-                } else {
-                    &track.artist
-                };
+            if track.sort.folder() {
+                let _ = write!(
+                    view.detail,
+                    "{} track{}",
+                    track.songs,
+                    if track.songs == 1 { "" } else { "s" }
+                );
+                return;
+            }
+            let artist = self
+                .parent
+                .as_ref()
+                .map_or("Unknown artist", |p| p.artist.as_str());
             let _ = view.detail.push_str(&label::<20>(artist));
             if (1..100_000).contains(&track.bpm) {
                 let _ = write!(view.detail, "  {}.{:02}", track.bpm / 100, track.bpm % 100);
             }
             if !track.key.is_empty() {
-                let _ = write!(view.detail, "  {}", track.key);
+                let _ = write!(view.detail, "  {}", label::<7>(&track.key));
             }
+        } else if self.parent.is_some() {
+            let _ = view.detail.push_str("Return to the library");
         } else {
             let _ = view
                 .detail
@@ -420,7 +614,7 @@ mod tests {
     #[test]
     fn click_then_load_then_close_survives_the_usb_queue() {
         embassy_futures::block_on(async {
-            let data = br#"{"version":1,"tracks":[{"id":1,"path":"TUNE.MP3","title":"Echo","artist":"Unit","album":"","bpm_centi":12850,"key_name":"Cm","analysis_path":null},{"id":2,"path":"missing.wav","title":"Lost"},{"id":3,"path":"../TUNE.MP3","title":"Bad"}],"playlists":[]}"#;
+            let data = br#"{"version":1,"tracks":[{"id":1,"path":"TUNE.MP3","title":"Echo","artist":"Unit","album":"","bpm_centi":12850,"key_name":"Cm","analysis_path":null},{"id":2,"path":"missing.wav","title":"Lost","artist":"Unit"},{"id":3,"path":"../TUNE.MP3","title":"Wrong path","artist":"Unit"}],"playlists":[]}"#;
             let mut volume = Volume::mount(disk(data)).await.expect("FAT32");
             let mut catalog = Catalog::new();
             let mut browser = Browser::mount(&mut volume, &mut catalog)
@@ -429,9 +623,9 @@ mod tests {
             let page = browser.view();
             assert_eq!(page.folder, "OneLibrary");
             assert_eq!(page.selected, 1);
-            assert_eq!(page.items[page.selected].title, "Echo");
-            assert_eq!(page.items[page.selected].extension, "MP3");
-            assert_eq!(page.detail, "Unit  128.50  Cm");
+            assert_eq!(page.items[page.selected].title, "Unit");
+            assert!(page.items[page.selected].folder);
+            assert_eq!(page.detail, "3 tracks");
 
             // All three Note Ons can arrive in one BLE poll before the
             // storage task wakes. Closing the view must not drop LOAD 2.
@@ -457,6 +651,11 @@ mod tests {
                 .await
                 .expect("browser command");
             assert!(browser.loaded.iter().all(Option::is_none));
+            let page = browser.view();
+            assert_eq!(page.folder, "Unit");
+            assert_eq!(page.items[page.selected].title, "Echo");
+            assert_eq!(page.items[page.selected].extension, "MP3");
+            assert_eq!(page.detail, "Unit  128.50  Cm");
             while let Some(cmd) = c.browser.pop() {
                 browser
                     .act(&mut volume, cmd, |load| load.apply(&mut c))
@@ -466,6 +665,7 @@ mod tests {
             assert!(c.decks.iter().all(|d| d.usb && !d.playing));
             let loaded = browser.view().loaded;
             assert!(loaded.iter().flatten().all(|track| track.title == "Echo"));
+            assert!(loaded.iter().flatten().all(|track| track.key == "Cm"));
             for note in ["Track missing - check export", "Invalid recording path"] {
                 browser
                     .act(&mut volume, Command::Turn(1), |_| true)
@@ -479,6 +679,150 @@ mod tests {
                 assert_eq!(browser.view().loaded, loaded);
             }
         });
+    }
+
+    #[test]
+    fn artists_merge_before_pagination_and_parent_restores_the_selected_folder() {
+        embassy_futures::block_on(async {
+            let mut rows = Vec::new();
+            for (artist, title, path) in [
+                ("Zulu", "gamma", "track3.wav"),
+                ("Fox", "alpha", "F.wav"),
+                ("  ZULU ", "Beta", "track2.wav"),
+                ("", "No Credit", "U.wav"),
+                ("delta", "D", "D.wav"),
+                ("UnknownArtist", "Another", "V.wav"),
+                ("Echo", "E", "E.wav"),
+                ("Charlie", "C", "C.wav"),
+                ("alpha", "A", "A.wav"),
+                ("bravo", "B", "B.wav"),
+                ("zulu", "ALPHA", "TUNE.MP3"),
+            ] {
+                rows.push(format!(
+                    r#"{{"path":"{path}","title":"{title}","artist":"{artist}"}}"#
+                ));
+            }
+            let data = format!(
+                r#"{{"version":1,"tracks":[{}],"playlists":[]}}"#,
+                rows.join(",")
+            );
+            let mut volume = Volume::mount(disk(data.as_bytes())).await.expect("mount");
+            let mut catalog = Catalog::new();
+            let mut browser = Browser::mount(&mut volume, &mut catalog)
+                .await
+                .expect("library");
+            let titles = |page: &View| {
+                page.items
+                    .iter()
+                    .map(|r| r.title.to_string())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                titles(&browser.view()),
+                ["Files", "alpha", "bravo", "Charlie", "delta", "Echo"]
+            );
+            // Folder navigation services audio even if all matching rows are
+            // on the other side of this page's lower bound.
+            let mut refills = 0;
+            browser
+                .act_with(
+                    &mut volume,
+                    Command::Turn(6),
+                    &mut refills,
+                    |_, _| false,
+                    &mut async |count: &mut u32, _| {
+                        *count = count.saturating_add(1);
+                        Ok(())
+                    },
+                )
+                .await
+                .expect("turn to second page");
+            assert!(refills > 0);
+            let artist = browser.view();
+            assert_eq!(titles(&artist), ["Fox", "Zulu", "Another", "No Credit"]);
+            assert_eq!(artist.selected, 1);
+            assert_eq!(artist.detail, "3 tracks");
+            assert!(!artist.more);
+            assert!(!artist.items[2].folder);
+
+            for parent in [Command::Back, Command::Select] {
+                // A playing deck still permits opening folders with SEL.
+                browser
+                    .act(&mut volume, Command::Playing(Deck::A), |_| false)
+                    .await
+                    .expect("artist");
+                let tracks = browser.view();
+                assert_eq!(tracks.folder, "Zulu");
+                assert_eq!(titles(&tracks), ["..", "ALPHA", "Beta", "gamma"]);
+                assert_eq!(tracks.selected, 1);
+                assert_eq!(
+                    browser
+                        .catalog
+                        .recording(&mut volume)
+                        .await
+                        .expect("source")
+                        .path,
+                    "TUNE.MP3"
+                );
+                if parent == Command::Select {
+                    browser
+                        .act(&mut volume, Command::Turn(-1), |_| false)
+                        .await
+                        .expect("up");
+                }
+                browser
+                    .act(&mut volume, parent, |_| false)
+                    .await
+                    .expect("parent");
+                assert_eq!(browser.view(), artist);
+            }
+        });
+    }
+
+    #[test]
+    fn same_title_different_paths_across_artist_pages_stay_loadable() {
+        embassy_futures::block_on(async {
+            let rows = (0..14)
+                .map(|i| format!(r#"{{"path":"{i}.wav","title":"Identical","artist":"Files"}}"#))
+                .collect::<Vec<_>>();
+            let data = format!(
+                r#"{{"version":1,"tracks":[{}],"playlists":[]}}"#,
+                rows.join(",")
+            );
+            let mut volume = Volume::mount(disk(data.as_bytes())).await.expect("mount");
+            let mut catalog = Catalog::new();
+            let mut browser = Browser::mount(&mut volume, &mut catalog)
+                .await
+                .expect("library");
+            let root = browser.view();
+            assert_eq!(root.items.len(), 2);
+            assert_eq!(root.detail, "14 tracks");
+            browser
+                .act(&mut volume, Command::Select, |_| false)
+                .await
+                .expect("artist");
+            for (index, delta) in [(0, 0), (5, 5), (13, 127), (10, -3), (0, -10)] {
+                browser
+                    .act(&mut volume, Command::Turn(delta), |_| false)
+                    .await
+                    .expect("turn");
+                let track = browser
+                    .catalog
+                    .recording(&mut volume)
+                    .await
+                    .expect("source");
+                assert_eq!(track.path.as_str(), format!("{index}.wav"));
+            }
+        });
+    }
+
+    #[test]
+    fn lcd_ellipses_and_unknown_glyphs_are_never_group_keys() {
+        let a = "1234567890123456α1234567890123456";
+        let b = "1234567890123456β1234567890123456";
+        assert_eq!(label::<31>(a), label::<31>(b));
+        assert_ne!(artist(a), artist(b));
+        assert!(artist(&"X".repeat(256)).is_empty());
     }
 
     #[test]
@@ -548,7 +892,8 @@ mod tests {
     fn virtual_files_does_not_mask_a_folder_and_both_directions_page_correctly() {
         embassy_futures::block_on(async {
             let rows = (1..=96)
-                .map(|i| format!(r#"{{"id":{i},"path":"TUNE.MP3","title":"Track {i}"}}"#))
+                .rev()
+                .map(|i| format!(r#"{{"id":{i},"path":"TUNE.MP3","title":"Track {i:02}"}}"#))
                 .collect::<Vec<_>>();
             let data = format!(
                 r#"{{"version":1,"tracks":[{}],"playlists":[]}}"#,
@@ -567,7 +912,7 @@ mod tests {
                 let view = browser.view();
                 assert_eq!(
                     view.items[view.selected].title.as_str(),
-                    format!("Track {n}")
+                    format!("Track {n:02}")
                 );
                 browser
                     .act(&mut volume, Command::Turn(-1), |_| true)

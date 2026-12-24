@@ -134,7 +134,7 @@ pub(crate) struct Screen {
     #[cfg(feature = "browser")]
     next: Option<crate::browser::View>,
     #[cfg(feature = "browser")]
-    live: [(u32, u32); 2],
+    live: [record::Stamp; 2],
 }
 
 impl Screen {
@@ -148,7 +148,7 @@ impl Screen {
             #[cfg(feature = "browser")]
             next: None,
             #[cfg(feature = "browser")]
-            live: [(0, 0); 2],
+            live: [record::Stamp::EMPTY; 2],
         }
     }
 
@@ -184,7 +184,13 @@ impl Screen {
         ) {
             self.previous = None;
         }
-        let dirty = self.content(&mut canvas, controls, status);
+        let dirty = self.content(
+            &mut canvas,
+            controls,
+            status,
+            #[cfg(feature = "browser")]
+            crate::stream::trace,
+        );
         #[cfg(feature = "hercules")]
         self.dialogs.paint(&mut canvas, &dirty);
         dirty
@@ -195,6 +201,7 @@ impl Screen {
         canvas: &mut Canvas<'_>,
         controls: &Controls,
         status: Status,
+        #[cfg(feature = "browser")] trace_for: impl Fn(usize) -> crate::stream::Trace,
     ) -> [Option<Area>; 6] {
         let mut dirty = [None; 6];
         let (old, prior) = self.previous.unwrap_or((*controls, status));
@@ -323,49 +330,63 @@ impl Screen {
 
             #[cfg(feature = "browser")]
             if let Some(track) = self.track(i) {
-                if layout {
-                    if controls.overview && !controls.diagnostics {
-                        let y = if i == 0 { 0 } else { mix / 2 };
-                        canvas.usb_overview(i, y + 18, &track.overview);
-                    }
-                    canvas.usb_lane(i, top, track);
-                }
-                // Keep the exported trace authoritative. On a bare
-                // recording the two ends of the decoded window can
-                // move independently during priming and playback.
-                if track.detail.is_empty() && track.overview.is_empty() && !track.pending {
-                    let trace = if d.usb_audio == crate::stream::State::Ready {
-                        crate::stream::trace(i)
+                let trace = if d.usb_audio == crate::stream::State::Ready {
+                    trace_for(i)
+                } else {
+                    crate::stream::Trace::EMPTY
+                };
+                let old = self.live[i];
+                let live = record::Stamp::from_trace(&trace);
+                // PWAV is a whole-song preview. Never use its presence
+                // to suppress sample-clock motion in the detail lane.
+                if layout || old.window != live.window {
+                    canvas.live_lane(i, top, &trace);
+                    dirty[0] = Some(if dirty[0].is_some() {
+                        Area::new(RAIL, top, 144, 240 - top)
                     } else {
-                        crate::stream::Trace::EMPTY
-                    };
-                    let (head, end) = self.live[i];
-                    if layout || head != trace.head || end != trace.end {
-                        canvas.live_lane(i, top, &trace);
-                        dirty[0] = Some(if dirty[0].is_some() {
-                            Area::new(RAIL, top, 144, 240 - top)
-                        } else {
-                            Area::new([RAIL, 120][i], top, 72, 240 - top)
-                        });
-                        if controls.overview
-                            && !controls.diagnostics
-                            && (layout || end != trace.end)
-                        {
-                            let y = if i == 0 { 0 } else { mix / 2 };
-                            canvas.usb_overview(i, y + 18, &trace.overview);
-                            dirty[4 + i] = Some(Area::new(0, y, 240, 28));
-                        }
-                    }
-                    self.live[i] = (trace.head, trace.end);
+                        Area::new([RAIL, 120][i], top, 72, 240 - top)
+                    });
                 }
-                if layout
+                if controls.overview
+                    && !controls.diagnostics
+                    && (layout
+                        || old.cursor != live.cursor
+                        || (track.overview.is_empty() && old.overview_end != live.overview_end))
+                {
+                    let y = if i == 0 { 0 } else { mix / 2 };
+                    let peaks = if track.overview.is_empty() {
+                        &trace.overview[..]
+                    } else {
+                        &track.overview[..]
+                    };
+                    canvas.usb_overview(i, y + 18, peaks, live.cursor);
+                    dirty[4 + i] = Some(if dirty[4 + i].is_some() {
+                        Area::new(0, y, 240, 28)
+                    } else {
+                        Area::new(0, y + 18, 240, 10)
+                    });
+                }
+                let rail = layout
+                    || old.window.0 != live.window.0
+                    || (old.bpm != live.bpm && track.bpm == 0)
+                    || (old.key != live.key && track.key.is_empty());
+                if rail {
+                    canvas.usb_info(i, top, track, live);
+                }
+                if rail
                     || d.usb_audio != previous.usb_audio
                     || d.playing != previous.playing
                     || d.pitch != previous.pitch
                     || prior.elapsed[i] != status.elapsed[i]
                 {
-                    dirty[2 + i] = Some(canvas.usb_transport(i, d, status.elapsed[i]));
+                    let transport = canvas.usb_transport(i, d, status.elapsed[i]);
+                    dirty[2 + i] = Some(if rail {
+                        Area::new(transport.x, top, RAIL, 240 - top)
+                    } else {
+                        transport
+                    });
                 }
+                self.live[i] = live;
                 continue;
             }
             #[cfg(feature = "browser")]

@@ -10,9 +10,59 @@ use wavegraph_core::sample::I24;
 use wavegraph_fm1_core::OUTPUT_FRAMES;
 
 #[cfg(any(target_os = "none", test))]
+mod estimate;
+#[cfg(any(target_os = "none", test))]
 mod player;
 #[cfg(target_os = "none")]
 pub(crate) use player::{Player, pull, trace};
+
+/// Exported PWV3 detail runs at 150 columns/s. Two adjacent columns
+/// become one 75 Hz LCD row. The 512-row ring retains both the history
+/// above the playhead and the next 121 visible rows below it.
+#[derive(Clone, Copy)]
+pub(crate) struct DetailWindow {
+    pub head: u32,
+    pub end: u32,
+    pub total: u32,
+    rows: [u8; 512],
+}
+
+impl DetailWindow {
+    const EMPTY: Self = Self {
+        head: 0,
+        end: 0,
+        total: 0,
+        rows: [0; 512],
+    };
+
+    /// If USB service falls behind, switch the entire lane to decoded
+    /// samples until it catches up. Never splice two time scales together.
+    pub fn ready(&self) -> bool {
+        self.head < self.total
+            && self.end >= (self.head + 122).min(self.total)
+            && self.end.saturating_sub(512) <= self.head.saturating_sub(50)
+    }
+
+    #[cfg(any(target_os = "none", test))]
+    pub(crate) fn append(&mut self, rows: &[u8], total: u32) {
+        // Each nonfinal read is exactly half the ring, so even the
+        // last partial read fits contiguously.
+        let start = usize::try_from(self.end % 512).expect("row");
+        self.rows[start..start + rows.len()].copy_from_slice(rows);
+        self.end += u32::try_from(rows.len()).expect("half window");
+        self.total = total;
+    }
+
+    fn column(&self, offset: i32) -> u8 {
+        let Some(row) = self.head.checked_add_signed(offset) else {
+            return 0;
+        };
+        if row >= self.end || self.end - row > 512 {
+            return 0;
+        }
+        self.rows[usize::try_from(row % 512).expect("row")]
+    }
+}
 
 /// Keep a small live envelope even on a drive with no rekordbox export.
 /// The queue holds at most 8192 / 64 = 128 columns ahead of the head.
@@ -22,6 +72,11 @@ pub(crate) use player::{Player, pull, trace};
 pub(crate) struct Trace {
     pub head: u32,
     pub end: u32,
+    pub detail: DetailWindow,
+    pub bpm: u32,
+    pub key: &'static str,
+    pub progress: u8,
+    pub frames: u32,
     pub overview: [u8; 234],
     columns: [u8; 256],
 }
@@ -30,6 +85,11 @@ impl Trace {
     pub const EMPTY: Self = Self {
         head: 0,
         end: 0,
+        detail: DetailWindow::EMPTY,
+        bpm: 0,
+        key: "",
+        progress: 0,
+        frames: 0,
         overview: [0; 234],
         columns: [0; 256],
     };
@@ -48,11 +108,42 @@ impl Trace {
         };
         self.end = bin + 1;
         self.overview[x] = self.overview[x].max(column);
+        self.progress = u8::try_from(x).expect("overview column");
+    }
+
+    /// Select one clock for the entire lane and expose the matching
+    /// bounds to the retained display, including a change of source.
+    pub fn window(&self) -> (bool, u32, u32) {
+        if self.detail.ready() {
+            (true, self.detail.head, self.detail.end)
+        } else {
+            (false, self.head, self.end)
+        }
+    }
+
+    /// Match the exported time base where available. With a known
+    /// source length the cursor uses the consumed 64-frame bins, so
+    /// artwork, compression ratio and packet lookahead cannot shift it.
+    /// Otherwise the latest packet gives an approximate byte position.
+    pub fn cursor(&self) -> u8 {
+        if self.detail.head < self.detail.total {
+            u8::try_from(self.detail.head * 234 / self.detail.total).expect("overview column")
+        } else if self.frames != 0 {
+            let x = u64::from(self.head) * 64 * 234 / u64::from(self.frames);
+            u8::try_from(x.min(233)).expect("overview column")
+        } else if self.head == 0 {
+            0
+        } else {
+            self.progress
+        }
     }
 
     /// A negative offset is history. Both edges of the valid interval
     /// matter when the head is near the start or the decoder has stopped.
     pub fn column(&self, offset: i32) -> u8 {
+        if self.detail.ready() {
+            return self.detail.column(offset);
+        }
         let Some(index) = self.head.checked_add_signed(offset) else {
             return 0;
         };

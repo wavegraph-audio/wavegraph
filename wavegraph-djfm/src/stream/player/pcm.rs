@@ -13,7 +13,7 @@ pub(super) struct Stream {
     pub(super) rate48: bool,
     big: bool,
     width: usize,
-    remaining: u32,
+    pub(super) remaining: u32,
 }
 
 fn word(bytes: &[u8], big: bool) -> u32 {

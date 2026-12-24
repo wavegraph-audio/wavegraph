@@ -192,7 +192,12 @@ async fn session(
                 if let Some((i, revision)) = assigned
                     && let Some(track) = &browser.loaded[i]
                 {
-                    player.install(i, track.file, revision);
+                    player.install(
+                        i,
+                        track.file,
+                        revision,
+                        track.visual.bpm == 0 || track.visual.key.is_empty(),
+                    );
                 }
                 PAGE.signal(browser.view());
                 // Yield the drive to the decoders between ANLZ sectors.
@@ -203,7 +208,18 @@ async fn session(
                     })
                     .await;
                 match result {
-                    Ok(true) => PAGE.signal(browser.view()),
+                    Ok(true) => {
+                        // Only newly validated detail cursors cross into the
+                        // player. They never leave this mount or reach the LCD.
+                        for (i, slot) in browser.loaded.iter_mut().enumerate() {
+                            if let Some(detail) =
+                                slot.as_mut().and_then(|track| track.detail.take())
+                            {
+                                player.attach(i, detail);
+                            }
+                        }
+                        PAGE.signal(browser.view());
+                    }
                     Ok(false) => {}
                     Err(error) => {
                         record("ANLZ", &error, port.last_error());

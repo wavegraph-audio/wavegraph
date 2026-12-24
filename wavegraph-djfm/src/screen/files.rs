@@ -263,7 +263,9 @@ mod tests {
         screen.set_page(page.clone());
         screen.draw(&mut frame, &c, status);
         assert_eq!(frame[22 * WIDTH + 4], MINT);
-        assert_eq!(frame[180 * WIDTH + 83], MINT);
+        // The static preview belongs in the overview only. Waiting for
+        // the decoder must not paint it as time-based PCM.
+        assert_eq!(frame[180 * WIDTH + 83], Rgb565::BLACK);
 
         // The reader can finish after the browser has returned to the
         // decks. Invalidate both the title and the rail on format failure.
@@ -274,13 +276,6 @@ mod tests {
         status.ticks = 400;
         screen.draw(&mut frame, &c, status);
 
-        // A short, silent PWV3 is authoritative. Do not repeat it or
-        // leave the previous whole-track trace below it.
-        let track = page.loaded[0].as_mut().expect("deck A");
-        track.detail.push(0).expect("one column");
-        screen.set_page(page);
-        screen.draw(&mut frame, &c, status);
-        assert_eq!(frame[180 * WIDTH + 83], Rgb565::BLACK);
         c.clear_usb();
         screen.set_page(View::message("Waiting for USB", "FAT32"));
         screen.draw(&mut frame, &c, status);

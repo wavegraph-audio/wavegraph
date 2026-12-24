@@ -222,10 +222,8 @@ impl KeyDetector {
 
     #[allow(
         clippy::arithmetic_side_effects,
-        clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
-        clippy::cast_sign_loss,
-        reason = "Pitch indices wrap within the chroma. Nonnegative window shares fit Q24, and their integer square roots fit exactly in f32."
+        reason = "Tuning votes and three-bin sums stay below the Q16 total for any supported clip. Only relative pitch weights need f32 precision."
     )]
     fn score(&self) -> Option<Key> {
         if self.windows < 8 {
@@ -252,7 +250,32 @@ impl KeyDetector {
         };
         let notes = fold(&self.chroma.notes);
         let bass = fold(&self.chroma.bass);
+        Key::from_chroma(&notes, &bass)
+    }
+}
+
+impl Key {
+    /// Score pitch-class weights from a host's own spectral analyzer.
+    /// Both arrays run from C through B and use the same nonnegative
+    /// units. Each `notes` weight includes the corresponding `bass`
+    /// contribution. Invalid or ambiguous profiles return `None`.
+    #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        reason = "Pitch indices wrap within the chroma. Nonnegative window shares fit Q24, and their integer square roots fit exactly in f32."
+    )]
+    pub fn from_chroma(notes: &[f32; 12], bass: &[f32; 12]) -> Option<Self> {
         let total: f32 = notes.iter().sum();
+        if total <= 0.
+            || !total.is_finite()
+            || !notes.iter().zip(bass).all(|(&n, &b)| b >= 0. && b <= n)
+        {
+            return None;
+        }
+
         // A club mix often puts most of its energy into a kick and bassline.
         // Give bass its own say about the tonic. Compress the remaining pitch
         // evidence so quieter chord tones can distinguish major from minor.
@@ -309,5 +332,34 @@ impl Analyzer for KeyDetector {
             self.collect();
         }
         self.estimate = self.score();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Key;
+
+    #[test]
+    fn chroma_requires_finite_weights_and_bass_contained_in_notes() {
+        let mut notes = [0.; 12];
+        let mut bass = [0.; 12];
+        assert!(Key::from_chroma(&notes, &bass).is_none());
+
+        for i in [0, 4, 7] {
+            notes[i] = 1.;
+        }
+        assert_eq!(
+            Key::from_chroma(&notes, &bass).map(Key::traditional),
+            Some("C")
+        );
+        for invalid in [f32::NAN, f32::INFINITY, -1., 2.] {
+            bass[0] = invalid;
+            assert!(Key::from_chroma(&notes, &bass).is_none());
+        }
+        bass[0] = 0.;
+        for invalid in [f32::NAN, f32::INFINITY, -1.] {
+            notes[1] = invalid;
+            assert!(Key::from_chroma(&notes, &bass).is_none());
+        }
     }
 }
