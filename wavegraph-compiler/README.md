@@ -371,6 +371,12 @@ assert_eq!(patch.outputs, [0, 1]);
 
 ## Future work
 
+The [compiler and VM design][design] follows a live 909 edit from WGL to
+the FM-1. It explains how to tune portable bytecode for pi32v2, check a
+precomputed execution plan, and establish what a JIT would have to prove.
+
+[design]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/DESIGN.md
+
 - **Verified compilation.** Have the Rust compiler emit a certificate mapping
   WGL nodes and cables to bytecode instructions and signal buses. A small,
   independent checker could validate each translation against the source
