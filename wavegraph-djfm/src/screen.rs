@@ -45,12 +45,16 @@ const HEAD: u16 = 118;
 const MINT: Rgb565 = rgb565(0x6edecb);
 const APRICOT: Rgb565 = rgb565(0xffaa66);
 const DECK: [Rgb565; 2] = [MINT, APRICOT];
-const INK: Rgb565 = rgb565(rack::INK);
 const WHITE: Rgb565 = rgb565(rack::TEXT);
 const MUTED: Rgb565 = rgb565(rack::MUTED);
-const BACK: Rgb565 = rgb565(rack::BACK);
-const PLATE: Rgb565 = rgb565(rack::PLATE);
-const EDGE: Rgb565 = rgb565(rack::EDGE);
+
+// Keep the side rails close to the black waveform lanes. Neutral steps
+// of eight survive RGB565 quantization even on the five-bit channels.
+const INK: Rgb565 = rgb565(0x080808);
+const BACK: Rgb565 = rgb565(0x101010);
+const PLATE: Rgb565 = rgb565(0x181818);
+const SELECTED_PLATE: Rgb565 = rgb565(0x282828);
+const EDGE: Rgb565 = rgb565(0x404040);
 type Pixels = [Rgb565; WIDTH * WIDTH];
 
 /// A rectangle in the retained surface, with an inclusive top-left corner.
@@ -129,6 +133,8 @@ pub(crate) struct Screen {
     page: Option<crate::browser::View>,
     #[cfg(feature = "browser")]
     next: Option<crate::browser::View>,
+    #[cfg(feature = "browser")]
+    live: [(u32, u32); 2],
 }
 
 impl Screen {
@@ -141,6 +147,8 @@ impl Screen {
             page: None,
             #[cfg(feature = "browser")]
             next: None,
+            #[cfg(feature = "browser")]
+            live: [(0, 0); 2],
         }
     }
 
@@ -170,7 +178,7 @@ impl Screen {
         if self.dialogs.update(
             status,
             #[cfg(feature = "browser")]
-            &controls.browser,
+            controls,
             #[cfg(feature = "browser")]
             self.next.as_ref(),
         ) {
@@ -217,7 +225,7 @@ impl Screen {
         let top = mix + if fx { 50 } else { 30 };
         if layout {
             canvas.0.fill(Rgb565::BLACK);
-            canvas.rect(119, top, 2, 240 - top, rgb565(0x24272a));
+            canvas.rect(119, top, 2, 240 - top, PLATE);
         }
 
         // Platter ticks and the crossfader can change every poll. Only
@@ -250,7 +258,7 @@ impl Screen {
                 #[cfg(feature = "hercules")]
                 (s.link, s.rx, s.tx, s.gaps),
                 #[cfg(feature = "browser")]
-                (s.midi, s.usb_fault),
+                (s.midi, s.usb_fault, s.starvation),
             )
         };
         if controls.diagnostics && (layout || metrics(prior) != metrics(status)) {
@@ -271,7 +279,12 @@ impl Screen {
                     || d.playing != previous.playing
                     || panel::indicators(d) != panel::indicators(previous);
                 #[cfg(feature = "browser")]
-                let usb = self.track(i).map(|track| track.title.as_str());
+                let title = title || d.usb_audio != previous.usb_audio;
+                #[cfg(feature = "browser")]
+                let usb = self
+                    .track(i)
+                    .map(|track| track.title.as_str())
+                    .or(d.usb.then_some("EMPTY"));
                 #[cfg(not(feature = "browser"))]
                 let usb = None;
                 if title {
@@ -313,9 +326,53 @@ impl Screen {
                 if layout {
                     if controls.overview && !controls.diagnostics {
                         let y = if i == 0 { 0 } else { mix / 2 };
-                        canvas.usb_overview(i, y + 18, track);
+                        canvas.usb_overview(i, y + 18, &track.overview);
                     }
                     canvas.usb_lane(i, top, track);
+                }
+                // Keep the exported trace authoritative. On a bare
+                // recording the two ends of the decoded window can
+                // move independently during priming and playback.
+                if track.detail.is_empty() && track.overview.is_empty() && !track.pending {
+                    let trace = if d.usb_audio == crate::stream::State::Ready {
+                        crate::stream::trace(i)
+                    } else {
+                        crate::stream::Trace::EMPTY
+                    };
+                    let (head, end) = self.live[i];
+                    if layout || head != trace.head || end != trace.end {
+                        canvas.live_lane(i, top, &trace);
+                        dirty[0] = Some(if dirty[0].is_some() {
+                            Area::new(RAIL, top, 144, 240 - top)
+                        } else {
+                            Area::new([RAIL, 120][i], top, 72, 240 - top)
+                        });
+                        if controls.overview
+                            && !controls.diagnostics
+                            && (layout || end != trace.end)
+                        {
+                            let y = if i == 0 { 0 } else { mix / 2 };
+                            canvas.usb_overview(i, y + 18, &trace.overview);
+                            dirty[4 + i] = Some(Area::new(0, y, 240, 28));
+                        }
+                    }
+                    self.live[i] = (trace.head, trace.end);
+                }
+                if layout
+                    || d.usb_audio != previous.usb_audio
+                    || d.playing != previous.playing
+                    || d.pitch != previous.pitch
+                    || prior.elapsed[i] != status.elapsed[i]
+                {
+                    dirty[2 + i] = Some(canvas.usb_transport(i, d, status.elapsed[i]));
+                }
+                continue;
+            }
+            #[cfg(feature = "browser")]
+            if cfg!(target_os = "none") || d.usb {
+                if layout {
+                    let hint = if fx { "SEQ LOAD" } else { "SEL LOAD" };
+                    canvas.small([83, 156][i], 168, hint, DECK[i]);
                 }
                 continue;
             }

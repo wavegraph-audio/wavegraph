@@ -8,25 +8,56 @@
     reason = "Each table is indexed by a bounded field in the phase or an 8-bit sample code."
 )]
 
+#[cfg(not(all(target_os = "none", feature = "browser")))]
 use wavegraph_core::sample::I24;
 use wavegraph_ui::embedded_graphics::{pixelcolor::Rgb565, pixelcolor::raw::RawU16};
 
 #[cfg(any(not(feature = "browser"), test))]
 const SOUND: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/beats.bin"));
+#[cfg(not(all(target_os = "none", feature = "browser")))]
 const ORDER: &[u8; 256] = include_bytes!(concat!(env!("OUT_DIR"), "/sequence.bin"));
 const LEVELS: &[u8; 512] = include_bytes!(concat!(env!("OUT_DIR"), "/lut.bin"));
+#[cfg(not(all(target_os = "none", feature = "browser")))]
 const TRACE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/peaks.bin"));
 
+#[cfg(not(all(target_os = "none", feature = "browser")))]
 fn beat(deck: usize, index: usize) -> usize {
     usize::from(ORDER[deck * 128 + (index & 127)])
 }
 
+#[cfg(not(all(target_os = "none", feature = "browser")))]
 /// The overview and the moving trace address the exact same recorded hits.
 pub(crate) fn peak(deck: usize, row: u16) -> (u8, u8, Rgb565) {
     let r = usize::from(row);
     let i = (beat(deck, r >> 5) * 32 + (r & 31)) * 4;
     let color = RawU16::new(u16::from_le_bytes([TRACE[i + 2], TRACE[i + 3]]));
     (TRACE[i], TRACE[i + 1], color.into())
+}
+
+/// Map the two twelve-beat windows to their shared 64-byte strips.
+/// The second window begins ten beats into the second recording.
+#[cfg(feature = "browser")]
+pub(crate) fn intro_peak(deck: usize, row: u16) -> (u8, u8) {
+    let trace = include_bytes!(concat!(env!("OUT_DIR"), "/intro.bin"));
+    let r = usize::from(row);
+    let offset = (r >> 5).wrapping_sub(deck * 10);
+    if offset >= 12 {
+        return (0, 0);
+    }
+    let hit = usize::from(trace[deck * 12 + offset]);
+    let i = 24 + hit * 64 + (r & 31) * 2;
+    (trace[i], trace[i + 1])
+}
+
+// The USB deck view renders ANLZ data. No built-in record is loaded.
+#[cfg(all(target_os = "none", feature = "browser"))]
+pub(crate) fn peak(_: usize, _: u16) -> (u8, u8, Rgb565) {
+    (0, 0, RawU16::new(0).into())
+}
+
+#[cfg(all(target_os = "none", feature = "browser"))]
+pub(crate) fn sample(_: usize, _: u64) -> wavegraph_core::sample::I24 {
+    wavegraph_core::sample::I24::default()
 }
 
 #[inline]
@@ -39,7 +70,7 @@ fn decode(code: u8) -> i32 {
 /// The high bits of the absolute sample index select a page. Its last
 /// byte repeats the next sample, so both taps use a single lookup even
 /// when scratching backwards across a page boundary.
-#[cfg(feature = "browser")]
+#[cfg(all(feature = "browser", not(target_os = "none")))]
 #[inline]
 fn taps(at: usize) -> (u8, u8) {
     const INDEX: &[u8; 36 * 48 * 2] = include_bytes!(concat!(env!("OUT_DIR"), "/index.bin"));
@@ -50,6 +81,7 @@ fn taps(at: usize) -> (u8, u8) {
     (PAGES[offset], PAGES[offset + 1])
 }
 
+#[cfg(not(all(target_os = "none", feature = "browser")))]
 /// Linear interpolation in decoded amplitude keeps the slope independent
 /// of the compander. Both endpoints of every recorded beat are zero, so
 /// the successor of the last sample can be read from the same beat.
@@ -109,6 +141,20 @@ pub(crate) fn scratch(block: u16, output: &mut wavegraph_fm1_core::OutputBlock) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn splash_preserves_both_extrema_for_every_head_position() {
+        for block in 0..=350 {
+            let shift = u16::try_from(head(block) / 512).expect("scratch trajectory");
+            for (deck, start) in [(0, shift), (1, 456 - shift)] {
+                for row in start..start + 240 {
+                    let (left, right, _) = peak(deck, row);
+                    assert_eq!(intro_peak(deck, row), (left, right));
+                }
+            }
+        }
+    }
 
     #[cfg(feature = "browser")]
     #[test]

@@ -65,11 +65,7 @@ pub(super) fn indicators(d: Settings) -> (&'static str, &'static str) {
 }
 
 fn title_background(focus: bool) -> Rgb565 {
-    if focus {
-        rgb565(rack::SELECTED_PLATE)
-    } else {
-        PLATE
-    }
+    if focus { SELECTED_PLATE } else { PLATE }
 }
 
 /// The ten-cell label stays visible while mixing. HOME has room for the
@@ -141,7 +137,7 @@ impl Canvas<'_> {
             let x = left + 12 + (u16::from(crossfader.min(127)) * 36 + 63) / 127;
             self.small(left + 4, y + 4, "A", MINT);
             self.small(left + 56, y + 4, "B", APRICOT);
-            self.rect(left + 12, y + 8, 37, 2, INK);
+            self.rect(left + 12, y + 8, 37, 2, EDGE);
             self.rect(left + 30, y + 5, 1, 8, MUTED);
             self.rect(x - 2, y + 4, 5, 10, WHITE);
             self.rect(x, y + 5, 1, 8, INK);
@@ -157,9 +153,15 @@ impl Canvas<'_> {
             (&FONT_5X8, 1, 9)
         };
         self.rect(0, 0, 240, h, BACK);
+        #[cfg(not(feature = "browser"))]
         let fps = text(format_args!(
             "DJFM  {} FPS  XR {}",
             status.fps, status.xruns
+        ));
+        #[cfg(feature = "browser")]
+        let fps = text(format_args!(
+            "DJFM {} FPS XR {} BUF {}",
+            status.fps, status.xruns, status.starvation
         ));
         let peak = text(format_args!("CPU1 PEAK {} / 2901 US", status.render_us));
         let (link, color) = link_label(status.link, true);
@@ -231,7 +233,18 @@ impl Canvas<'_> {
         self.bold(11, y + 3, ["A", "B"][i], if focus { INK } else { c });
         #[cfg(feature = "browser")]
         if let Some(name) = usb {
-            self.small(97, y + 4, &crate::browser::label::<24>(name), WHITE);
+            if d.playing {
+                for k in 0_u16..6 {
+                    let indent = k.div_ceil(2);
+                    self.rect(23 + k, y + 5 + indent, 1, 9 - 2 * indent, c);
+                }
+            }
+            if let Some(reason) = d.usb_audio.issue() {
+                self.small(44, y + 4, reason, APRICOT);
+                self.small(119, y + 4, &crate::browser::label::<17>(name), WHITE);
+            } else {
+                self.small(101, y + 4, &crate::browser::label::<23>(name), WHITE);
+            }
             self.rect(173, y + 5, 1, 9, EDGE);
             return;
         }

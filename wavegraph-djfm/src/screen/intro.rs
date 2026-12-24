@@ -6,8 +6,7 @@ use crate::tracks;
 
 impl Canvas<'_> {
     pub(super) fn intro(&mut self, block: u16) {
-        // Match the FM-1 scope paper. Draw behind both records, the
-        // playhead, and the lettering so the trace stays uninterrupted.
+        // Keep the green FM-1 grid behind both records and the lettering.
         self.0.fill(rgb565(0x000808));
         for p in (0..240).step_by(24) {
             self.rect(p, 0, 1, 240, rgb565(0x103021));
@@ -25,16 +24,11 @@ impl Canvas<'_> {
                 if (89..=168).contains(&y) {
                     continue;
                 }
-                let (left, right, _) = tracks::peak(deck, origin + y);
+                let (left, right) = tracks::intro_peak(deck, origin + y);
                 let a = u16::from(left) * 33 / 255;
                 let b = u16::from(right) * 33 / 255;
                 self.rect(cx - a, y, 1 + a + b, 1, ink);
             }
-        }
-        self.rect(0, 55, 240, 1, WHITE);
-        for row in 0..4 {
-            self.rect(0, 52 + row, 2 * row + 1, 7 - 2 * row, WHITE);
-            self.rect(239 - 2 * row, 52 + row, 2 * row + 1, 7 - 2 * row, WHITE);
         }
 
         // Four two-bit pixels per byte, highest pair on the left.

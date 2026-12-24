@@ -55,11 +55,15 @@ impl Screen {
                 || link
                 || old.focus != controls.focus
                 || before.playing != deck.playing
+                || before.usb_audio != deck.usb_audio
                 || panel::indicators(before) != panel::indicators(deck)
             {
                 let y = [0, 19][i];
                 let focus = controls.focus == i;
-                let usb = self.track(i).map(|track| track.title.as_str());
+                let usb = self
+                    .track(i)
+                    .map(|track| track.title.as_str())
+                    .or(deck.usb.then_some("EMPTY"));
                 canvas.title(i, y, deck, focus, usb);
                 canvas.controller(i, y, focus, status.link, controls.crossfader, usb.is_some());
                 dirty[4 + i] = Some(Area::new(0, y, 240, 18));
@@ -173,7 +177,15 @@ impl Canvas<'_> {
         } else {
             self.small(18, y + 7, &row.kind, accent);
         }
-        self.left(37, y + 7, &row.title, if selected { INK } else { WHITE });
+        let ink = if selected { INK } else { WHITE };
+        if row.extension.is_empty() {
+            self.left(37, y + 7, &row.title, ink);
+        } else {
+            // 25 six-pixel cells end at x=186. The four format cells
+            // span x=196..219, leaving the selection arrow unobstructed.
+            self.left(37, y + 7, &crate::browser::label::<25>(&row.title), ink);
+            self.small(208, y + 7, &row.extension, accent);
+        }
         if selected {
             self.small(232, y + 7, ">", INK);
         }
@@ -253,6 +265,15 @@ mod tests {
         assert_eq!(frame[22 * WIDTH + 4], MINT);
         assert_eq!(frame[180 * WIDTH + 83], MINT);
 
+        // The reader can finish after the browser has returned to the
+        // decks. Invalidate both the title and the rail on format failure.
+        c.decks[0].usb_audio = crate::stream::State::Unsupported(crate::stream::Format::Block);
+        let dirty = screen.draw(&mut frame, &c, status);
+        assert_eq!(dirty[0], Some(Area::new(0, 0, 240, 240)));
+        assert_eq!(screen.draw(&mut frame, &c, status), [None; 6]);
+        status.ticks = 400;
+        screen.draw(&mut frame, &c, status);
+
         // A short, silent PWV3 is authoritative. Do not repeat it or
         // leave the previous whole-track trace below it.
         let track = page.loaded[0].as_mut().expect("deck A");
@@ -277,6 +298,7 @@ mod tests {
                 .push(Item {
                     title: name.try_into().expect("title"),
                     kind: "MP3".try_into().expect("format"),
+                    extension: Default::default(),
                     folder: false,
                 })
                 .expect("row");

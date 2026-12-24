@@ -7920,6 +7920,7 @@ dependencies = [
 name = "wavegraph-djfm"
 version = "0.3.0-pre"
 dependencies = [
+ "bytemuck",
  "critical-section",
  "embassy-futures",
  "embassy-sync",
@@ -7944,6 +7945,9 @@ dependencies = [
  "wavegraph-fx",
  "wavegraph-lfo",
  "wavegraph-media",
+ "wavegraph-symphonia-bundle-flac",
+ "wavegraph-symphonia-bundle-mp3",
+ "wavegraph-symphonia-core",
  "wavegraph-ui",
  "wavegraph-voices",
 ]

@@ -477,6 +477,33 @@ fn groove(out: &std::path::Path) -> io::Result<()> {
     fs::write(out.join("head.bin"), keys)
 }
 
+/// The scratch head traverses 25..=245 ms at half a row per ms. With
+/// 240 LCD rows the two traces visit rows 12..=361 and 334..=683.
+/// At 32 rows per beat these cover beats 0..12 of A and 10..22 of B.
+#[cfg(feature = "browser")]
+fn intro_peaks(sequence: &[u8], peaks: &[u8]) -> io::Result<Vec<u8>> {
+    // First store one index per visible beat. Repeated hits share a
+    // single strip of 32 min/max pairs. The LCD supplies the colors.
+    let mut hits = Vec::new();
+    let mut trace = Vec::new();
+    let b = 128 + 10;
+    for &hit in sequence[..12].iter().chain(&sequence[b..b + 12]) {
+        let slot = hits.iter().position(|&id| id == hit).unwrap_or_else(|| {
+            let next = hits.len();
+            hits.push(hit);
+            next
+        });
+        trace.push(u8::try_from(slot).map_err(io::Error::other)?);
+    }
+    for hit in hits {
+        let start = usize::from(hit) * 32 * 4;
+        for row in peaks[start..start + 32 * 4].as_chunks::<4>().0 {
+            trace.extend_from_slice(&row[..2]);
+        }
+    }
+    Ok(trace)
+}
+
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=hercules.ld");
@@ -488,6 +515,11 @@ fn main() -> io::Result<()> {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
     #[cfg(feature = "browser")]
     groove(&out)?;
+    // The boot scratch uses the same companding curve as the test records.
+    let lut: Vec<_> = (0..=255)
+        .flat_map(|code| decode(code).to_le_bytes())
+        .collect();
+    fs::write(out.join("lut.bin"), lut)?;
     let mut beats = Vec::new();
     let mut sequence = Vec::new();
     let mut peaks = Vec::new();
@@ -512,12 +544,17 @@ fn main() -> io::Result<()> {
             beats.extend(encoded);
         }
     }
-    let lut: Vec<_> = (0..=255)
-        .flat_map(|code| decode(code).to_le_bytes())
-        .collect();
+    #[cfg(feature = "browser")]
+    {
+        // Analyze on the build host. Only the splash peaks, scratch
+        // texture, trajectory, and companding LUT go into the USB image.
+        fs::write(out.join("intro.bin"), intro_peaks(&sequence, &peaks)?)?;
+        if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
+            return Ok(());
+        }
+    }
     fs::write(out.join("sequence.bin"), sequence)?;
     fs::write(out.join("peaks.bin"), peaks)?;
-    fs::write(out.join("lut.bin"), lut)?;
     #[cfg(feature = "browser")]
     pack(&beats, &out)?;
     fs::write(out.join("beats.bin"), beats)

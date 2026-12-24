@@ -268,6 +268,10 @@ mod app {
             let finished = half.completed.map(|job| job.slot.status);
             self.driver.request(|block, host| {
                 block.settings = settings;
+                #[cfg(feature = "browser")]
+                for (i, window) in block.usb.iter_mut().enumerate() {
+                    crate::stream::pull(i, settings[i], window);
+                }
                 host.begin_block(|()| Ok(()))
             });
             // Include late renders in the high-water mark. Only show the
@@ -287,6 +291,8 @@ mod app {
                             #[cfg(feature = "browser")]
                             {
                                 s.splash = done.splash;
+                                s.elapsed = done.elapsed;
+                                s.starvation = s.starvation.saturating_add(done.starvation);
                             }
                         }
                     }
@@ -334,7 +340,8 @@ mod app {
                 .expect("ST7789");
             static SURFACE: ConstStaticCell<[Rgb565; 240 * 240]> =
                 ConstStaticCell::new([Rgb565::BLACK; 240 * 240]);
-            static STRIP: ConstStaticCell<[[u8; 2]; 3840]> = ConstStaticCell::new([[0; 2]; 3840]);
+            // Eight full-width rows fill one 3840-byte BSP DMA transfer.
+            static STRIP: ConstStaticCell<[[u8; 2]; 1920]> = ConstStaticCell::new([[0; 2]; 1920]);
             let pixels = SURFACE.take();
             let strip = STRIP.take();
             let mut screen = Screen::new();

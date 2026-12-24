@@ -196,8 +196,25 @@ impl Surface {
         | Control::Jog { deck, .. } = &control
             && controls.decks[deck.index()].usb
         {
-            if matches!(control, Control::PlayPause(_)) {
-                controls.browser.unavailable();
+            let i = deck.index();
+            let d = &mut controls.decks[i];
+            match control {
+                Control::PlayPause(_) if d.usb_audio == crate::stream::State::Ready => {
+                    d.playing = !d.playing;
+                    d.bend = 0;
+                }
+                Control::Rewind(_) | Control::Cue(_, true) => {
+                    d.playing = false;
+                    d.bend = 0;
+                    d.jump(0);
+                }
+                Control::Jog {
+                    gesture: Jog::Ring(n),
+                    shifted: false,
+                    ..
+                } if d.playing => self.strips[i].jog(d, false, Jog::Ring(n), now),
+                // Random access needs preroll for the Layer III bit reservoir.
+                _ => {}
             }
             return true;
         }
@@ -253,7 +270,9 @@ impl Surface {
             #[cfg(feature = "browser")]
             Control::Browse(ticks) => controls.browser.browse(ticks),
             #[cfg(feature = "browser")]
-            Control::Load(deck) => controls.browser.pick(deck, decks[deck.index()].playing),
+            Control::Load(deck) => controls
+                .browser
+                .controller_load(deck, decks[deck.index()].playing),
             _ => return false,
         }
         true
@@ -263,8 +282,8 @@ impl Surface {
         for (strip, d) in self.strips.iter_mut().zip(&mut controls.decks) {
             #[cfg(feature = "browser")]
             if d.usb {
-                *strip = Strip::default();
-                continue;
+                strip.button = Cue::Up;
+                strip.marker = 0;
             }
             strip.tick(d, now);
         }
@@ -372,7 +391,10 @@ mod tests {
         r.send([9, 0x91, 13, 127]);
         r.send([9, 0x92, 13, 127]);
         assert_eq!(r.controls.browser.pop(), Some(Command::Playing(Deck::A)));
-        assert_eq!(r.controls.browser.pop(), Some(Command::Choose(Deck::B)));
+        assert_eq!(
+            r.controls.browser.pop(),
+            Some(Command::choose(Deck::B, Some(1)))
+        );
         assert!(r.controls.decks[0].playing);
     }
 
@@ -393,8 +415,8 @@ mod tests {
         for (status, key, expected) in [
             (0x90, 0, Command::Select),
             (0x93, 0, Command::Back),
-            (0x91, 13, Command::Choose(Deck::A)),
-            (0x92, 13, Command::Choose(Deck::B)),
+            (0x91, 13, Command::choose(Deck::A, Some(1))),
+            (0x92, 13, Command::choose(Deck::B, Some(1))),
         ] {
             r.send([9, status, key, 127]);
             for release in [[9, status, key, 0], [8, status & 0xef, key, 64]] {

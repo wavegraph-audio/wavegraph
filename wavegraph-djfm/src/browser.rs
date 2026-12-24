@@ -21,15 +21,44 @@ use fm1_fat32::{BlockDevice, Error, File, Volume};
 use heapless::String;
 use wavegraph_controller::Deck;
 
+/// A Hercules LOAD belongs to the picker visit in which it was pressed.
+/// A panel SEL has no automatic return to the decks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Load {
+    deck: Deck,
+    visit: Option<u8>,
+}
+
+impl Load {
+    /// Run only after the file probe, under the same lock as PLAY.
+    /// If the performer closed and reopened the picker while USB was
+    /// busy, still assign the requested deck but leave the new view alone.
+    pub fn apply(self, controls: &mut crate::controls::Controls) -> bool {
+        if !controls.load_usb(self.deck.index()) {
+            return false;
+        }
+        if self.visit == Some(controls.browser.visit) {
+            controls.browser.open = false;
+        }
+        true
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Command {
     Turn(i8),
     Select,
-    Choose(Deck),
+    Choose(Load),
     Playing(Deck),
     Back,
     Rescan,
     Overflow,
+}
+
+impl Command {
+    pub fn choose(deck: Deck, visit: Option<u8>) -> Self {
+        Self::Choose(Load { deck, visit })
+    }
 }
 
 /// One bounded queue for both surfaces. Preserve the order of a turn and a
@@ -38,7 +67,7 @@ pub(crate) enum Command {
 pub(crate) struct Input {
     pub open: bool,
     closing: bool,
-    pub denied: u8,
+    visit: u8,
     pub home: u8,
     queue: [Option<Command>; 8],
 }
@@ -48,7 +77,7 @@ impl Input {
         Self {
             open: false,
             closing: false,
-            denied: 0,
+            visit: 0,
             home: 0,
             queue: [None; 8],
         }
@@ -100,6 +129,9 @@ impl Input {
 
     fn toggle(&mut self) {
         self.open = !self.open;
+        if self.open {
+            self.visit = self.visit.wrapping_add(1);
+        }
         // A press immediately followed by SEQ must still reach this
         // mount even if the USB task is finishing a previous read.
         self.wake();
@@ -119,23 +151,21 @@ impl Input {
         }
     }
 
-    pub fn choose(&mut self, deck: Deck) {
+    /// Record protection when the performer presses LOAD, even if the
+    /// transport is stopped before the USB task handles this gesture.
+    fn pick(&mut self, deck: Deck, playing: bool, visit: Option<u8>) {
         // The first press reveals the list. Never load an unseen row.
-        if self.open {
-            self.push(Command::Choose(deck));
-        } else {
+        if !self.open {
             self.toggle();
+        } else if playing {
+            self.push(Command::Playing(deck));
+        } else {
+            self.push(Command::choose(deck, visit));
         }
     }
 
-    /// Record protection when the performer presses LOAD, even if the
-    /// transport is stopped before the USB task handles this gesture.
-    pub fn pick(&mut self, deck: Deck, playing: bool) {
-        if playing && self.open {
-            self.push(Command::Playing(deck));
-        } else {
-            self.choose(deck);
-        }
+    pub fn controller_load(&mut self, deck: Deck, playing: bool) {
+        self.pick(deck, playing, Some(self.visit));
     }
 
     /// The encoder opens folders. LOAD chooses the destination for a file.
@@ -145,10 +175,6 @@ impl Input {
         } else {
             self.toggle();
         }
-    }
-
-    pub fn unavailable(&mut self) {
-        self.denied = self.denied.wrapping_add(1);
     }
 
     /// Holding the HOME press that closed a picker must leave both titles
@@ -164,6 +190,7 @@ impl Input {
         &mut self,
         pressed: &impl Fn(Button) -> bool,
         delta: i8,
+        mix: bool,
         focus: usize,
         playing: bool,
     ) -> bool {
@@ -175,7 +202,11 @@ impl Input {
                 return true;
             }
         }
-        if pressed(Button::Seq) {
+        // SELECT chooses a deck in MIX, then becomes the browser dial.
+        // Consume this edge before SEL can also activate the first row.
+        // A simultaneous FX + SEL belongs to the effect controls.
+        let open = !self.open && mix && pressed(Button::Sel) && !pressed(Button::Fx);
+        if open || pressed(Button::Seq) {
             self.toggle();
             return true;
         }
@@ -187,7 +218,7 @@ impl Input {
         } else {
             self.browse(delta);
             if pressed(Button::Sel) {
-                self.pick([Deck::A, Deck::B][focus], playing);
+                self.pick([Deck::A, Deck::B][focus], playing, None);
             }
         }
         true
@@ -222,6 +253,9 @@ pub(crate) fn label<const N: usize>(name: &str) -> String<N> {
 pub(crate) struct Item {
     pub title: String<31>,
     pub kind: String<4>,
+    /// Library rows use the left column for BPM. Files already show
+    /// their extension there, so only catalog rows need this column.
+    pub extension: String<4>,
     pub folder: bool,
 }
 
@@ -291,7 +325,7 @@ impl<'a> Browser<'a> {
         let mut list = List::root(volume.open_root());
         list.library = catalog.available;
         if !catalog.active {
-            list.load(volume).await?;
+            list.load(volume, &mut async |_| Ok(())).await?;
         }
         Ok(Self {
             list,
@@ -301,12 +335,34 @@ impl<'a> Browser<'a> {
         })
     }
 
+    #[cfg(not(target_os = "none"))]
     pub async fn act<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
         command: Command,
-        assign: impl FnOnce(Deck) -> bool,
+        assign: impl FnOnce(Load) -> bool,
     ) -> Result<(), Error<D::Error>> {
+        self.act_with(
+            volume,
+            command,
+            &mut (),
+            |_, d| assign(d),
+            &mut async |_, _| Ok(()),
+        )
+        .await
+    }
+
+    // Both operations need exclusive access to the controls. Pass
+    // the handle through so no lock spans a directory or audio read.
+    async fn act_with<D: BlockDevice, C>(
+        &mut self,
+        volume: &mut Volume<D>,
+        command: Command,
+        context: &mut C,
+        assign: impl FnOnce(&mut C, Load) -> bool,
+        service: &mut impl AsyncFnMut(&mut C, &mut Volume<D>) -> Result<(), Error<D::Error>>,
+    ) -> Result<(), Error<D::Error>> {
+        let mut refill = async |v: &mut Volume<D>| service(context, v).await;
         self.notice = None;
         // SEL is also the panel's folder opener. Entering Files or a
         // directory never writes a deck, even if the focus is playing.
@@ -334,18 +390,18 @@ impl<'a> Browser<'a> {
                 }
                 Ok(()) => {}
             },
-            Command::Turn(n) => self.list.turn(volume, n).await?,
+            Command::Turn(n) => self.list.turn(volume, n, &mut refill).await?,
             Command::Back if self.catalog.active => {
                 self.catalog.active = false;
-                self.list.load(volume).await?;
+                self.list.load(volume, &mut refill).await?;
             }
             Command::Back if self.list.path.is_empty() && self.catalog.available => {
                 self.catalog.active = true;
             }
-            Command::Back => self.list.back(volume).await?,
+            Command::Back => self.list.back(volume, &mut refill).await?,
             Command::Select | Command::Choose(_) if self.catalog.active => {
                 if let Some(track) = self.catalog.selected() {
-                    if let Command::Choose(deck) = command {
+                    if let Command::Choose(load) = command {
                         if wavegraph_media::ExportPath::parse(&track.path).is_ok() {
                             let source = Source {
                                 path: track.path.clone(),
@@ -353,14 +409,15 @@ impl<'a> Browser<'a> {
                                 bpm: track.bpm,
                                 analysis: track.analysis.clone(),
                             };
-                            self.load(volume, deck, source, assign).await?;
+                            self.load(volume, load, source, |d| assign(context, d))
+                                .await?;
                         } else {
                             self.notice = Some("Invalid recording path");
                         }
                     }
                 } else {
                     self.catalog.active = false;
-                    self.list.load(volume).await?;
+                    self.list.load(volume, &mut refill).await?;
                 }
             }
             Command::Select | Command::Choose(_) => {
@@ -370,13 +427,13 @@ impl<'a> Browser<'a> {
                 if row.folder && row.label() == ".." && self.list.path.is_empty() {
                     self.catalog.active = self.catalog.available;
                 } else if row.folder {
-                    match self.list.enter(volume).await {
+                    match self.list.enter(volume, &mut refill).await {
                         Err(Error::NameTooLong | Error::InvalidName) => {
                             self.notice = Some("Folder path too long")
                         }
                         result => result?,
                     }
-                } else if let Command::Choose(deck) = command {
+                } else if let Command::Choose(load) = command {
                     if let Some(path) = self.list.file_path() {
                         let source = Source {
                             path,
@@ -384,7 +441,8 @@ impl<'a> Browser<'a> {
                             bpm: 0,
                             analysis: None,
                         };
-                        self.load(volume, deck, source, assign).await?;
+                        self.load(volume, load, source, |d| assign(context, d))
+                            .await?;
                     } else {
                         self.notice = Some("File path too long");
                     }
@@ -403,9 +461,9 @@ impl<'a> Browser<'a> {
     async fn load<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
-        deck: Deck,
+        load: Load,
         source: Source,
-        assign: impl FnOnce(Deck) -> bool,
+        assign: impl FnOnce(Load) -> bool,
     ) -> Result<(), Error<D::Error>> {
         let file = match volume.open_file(&source.path).await {
             Ok(file) => file,
@@ -424,10 +482,10 @@ impl<'a> Browser<'a> {
             self.notice = Some("Empty file");
         } else if u64::try_from(count).ok() != Some(file.size().min(12)) {
             self.notice = Some("Short read");
-        } else if !assign(deck) {
-            self.notice = Some(["A PLAYING", "B PLAYING"][deck.index()]);
+        } else if !assign(load) {
+            self.notice = Some(["A PLAYING", "B PLAYING"][load.deck.index()]);
         } else {
-            self.loaded[deck.index()] = Some(MountedTrack {
+            self.loaded[load.deck.index()] = Some(MountedTrack {
                 path: source.path,
                 file,
                 visual: Visual {
@@ -447,11 +505,12 @@ impl<'a> Browser<'a> {
     pub async fn analyze<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
+        service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<bool, Error<D::Error>> {
         let mut changed = false;
         for track in self.loaded.iter_mut().flatten() {
             if let Some(path) = track.analysis.take() {
-                analysis::read(volume, path, &track.path, &mut track.visual).await?;
+                analysis::read(volume, path, &track.path, &mut track.visual, service).await?;
                 track.visual.pending = false;
                 changed = true;
             }
@@ -500,6 +559,7 @@ impl<'a> Browser<'a> {
             let _ = view.items.push(Item {
                 title: label(title),
                 kind,
+                extension: String::new(),
                 folder: row.folder,
             });
         }
@@ -541,16 +601,35 @@ mod tests {
         assert!(controls.decks[1].playing);
         for cmd in [
             Command::Turn(3),
-            Command::Choose(Deck::A),
+            Command::choose(Deck::A, None),
             Command::Turn(-1),
-            Command::Choose(Deck::B),
+            Command::choose(Deck::B, Some(1)),
         ] {
             assert_eq!(controls.browser.pop(), Some(cmd));
         }
         controls.apply(|b| b == Button::Seq, |_| false, |_| 0);
         assert!(!controls.browser.open);
+        controls.apply(|b| b == Button::Fx, |_| false, |_| 0);
         controls.apply(|b| b == Button::Sel, |_| false, |_| 0);
         assert!(controls.decks[0].enabled);
+        assert!(!controls.browser.open);
+    }
+
+    #[test]
+    fn sel_opens_then_loads_on_the_focused_deck_only() {
+        let mut c = Controls::new();
+        c.apply(|_| false, |_| false, |e| i8::from(e == Encoder::Select));
+        assert_eq!(c.focus, 1);
+        c.apply(|b| b == Button::Sel, |_| false, |_| 0);
+        assert!(c.browser.open);
+        assert_eq!(c.browser.pop(), None);
+        assert!(!c.decks[1].enabled);
+        c.apply(|b| b == Button::Sel, |_| false, |_| 0);
+        assert_eq!(c.browser.pop(), Some(Command::choose(Deck::B, None)));
+        assert_eq!(c.browser.pop(), None);
+        c.apply(|b| b == Button::Home, |_| false, |_| 0);
+        assert!(!c.browser.open);
+        assert_eq!(c.focus, 1);
     }
 
     #[test]
@@ -580,7 +659,15 @@ mod tests {
         controls.focus = 1;
         controls.apply(|b| b == Button::Play, |_| false, |_| 0);
         assert!(!controls.decks[1].playing);
-        assert_eq!(controls.browser.denied, 2);
+        assert_eq!(controls.decks[1].usb_audio, crate::stream::State::Loading);
+        controls.decks[1].usb_audio = crate::stream::State::Ready;
+        assert!(surface.apply(&mut controls, Status::default(), [9, 0x92, 7, 127], 2));
+        assert!(controls.decks[1].playing);
+        assert!(!controls.load_usb(1));
+        controls.apply(|b| b == Button::Play, |_| false, |_| 0);
+        assert!(!controls.decks[1].playing);
+        controls.apply(|b| b == Button::Rec, |_| false, |_| 0);
+        assert_eq!(controls.decks[1].usb_audio, crate::stream::State::Loading);
         controls.clear_usb();
         assert!(controls.decks[0].playing);
         assert!(!controls.decks[1].usb && !controls.decks[1].playing);
@@ -589,10 +676,10 @@ mod tests {
     #[test]
     fn swaps_discard_old_input_and_overflow_never_loads_the_wrong_row() {
         let mut input = Input::new();
-        input.choose(Deck::B);
+        input.controller_load(Deck::B, false);
         assert_eq!(input.take(false), (true, None));
         input.browse(1);
-        input.choose(Deck::A);
+        input.controller_load(Deck::A, false);
         assert_eq!(input.take(true), (true, None));
         input.browse(1);
         input.browse(2);
@@ -601,7 +688,7 @@ mod tests {
             input.browse(1);
             input.browse(-1);
         }
-        input.choose(Deck::A);
+        input.controller_load(Deck::A, false);
         assert_eq!(input.pop(), Some(Command::Overflow));
         assert_eq!(input.pop(), None);
         input.browse(12);
@@ -641,11 +728,11 @@ mod tests {
                 .await
                 .expect("mount");
             for cmd in [
-                Command::Choose(Deck::A),
+                Command::choose(Deck::A, None),
                 Command::Turn(1),
-                Command::Choose(Deck::B),
+                Command::choose(Deck::B, None),
                 Command::Turn(1),
-                Command::Choose(Deck::A),
+                Command::choose(Deck::A, None),
             ] {
                 browser.act(&mut volume, cmd, |_| true).await.expect("read");
             }
@@ -656,7 +743,7 @@ mod tests {
                 .await
                 .expect("return to WAV");
             browser
-                .act(&mut volume, Command::Choose(Deck::A), |_| false)
+                .act(&mut volume, Command::choose(Deck::A, None), |_| false)
                 .await
                 .expect("PLAY won during file I/O");
             assert_eq!(browser.view().notice, Some("A PLAYING"));

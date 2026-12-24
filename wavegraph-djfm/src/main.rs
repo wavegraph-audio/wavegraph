@@ -1,4 +1,4 @@
-//! DJFM is an FM-1 performance experiment with two self-contained records.
+//! DJFM mixes two USB streams or, in the standalone build, two demo records.
 //! The mixer advances both records and applies effects in 128-frame blocks.
 //! The panel displays the positions accepted by the DAC refill task.
 #![cfg_attr(target_os = "none", no_std)]
@@ -24,6 +24,8 @@ mod radio;
 mod screen;
 #[cfg(feature = "hercules")]
 mod session;
+#[cfg(feature = "browser")]
+mod stream;
 mod tracks;
 
 /// Display measurements published after a successful DAC refill.
@@ -54,6 +56,10 @@ pub struct Status {
     splash: Option<u16>,
     #[cfg(feature = "browser")]
     usb_fault: [u8; 32],
+    #[cfg(feature = "browser")]
+    starvation: u32,
+    #[cfg(feature = "browser")]
+    elapsed: [u32; 2],
 }
 
 /// Consecutive detents double the gated interval from 1/8 to two beats.
