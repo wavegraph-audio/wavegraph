@@ -4,7 +4,8 @@ Mix two records with the keys and encoders on an M-VAVE FM-1. Both records
 loop after 32 bars at 128 BPM in C minor. The display, transport, effects,
 and stereo mix run on the board. The records are built into the application.
 The optional Hercules build connects directly to a DJControl Mix Ultra
-over Bluetooth LE MIDI. Both builds play the same two built-in records.
+over Bluetooth LE MIDI. The browser build adds read-only USB storage.
+All builds play the same two built-in records.
 
 ## First mix
 
@@ -64,15 +65,16 @@ and keeps the new position. Opposite directions on a pair cancel.
 ## Hercules DJControl Mix Ultra
 
 Use `./wavegraph-djfm/build-hercules.sh` for the controller firmware.
-Both builds render audio on CPU1 and write the same package path.
+All builds render audio on CPU1 and write the same package path.
 Save each image separately if comparing them.
 
 1. Start with MASTER low. Disconnect the Mix Ultra from USB and other
    Bluetooth hosts. Boot the FM-1 and wait for **BLE SCAN** above A.
 2. Turn on the controller. The FM-1 looks for the Mix Ultra name, tries
    pairing, and discovers the MIDI service. Once MIDI is ready, the
-   advertised name and **Connected!** appear over the first title for
-   1.5 seconds. The banner returns on reconnect. **BLE ENC** means encrypted
+   center dialog shows the advertised name and **Connected!** for two
+   seconds. Losing an established connection shows **Connection lost**.
+   Reconnecting shows the name again. **BLE ENC** means encrypted
    MIDI is ready. **BLE OPEN** means MIDI is ready without encryption.
    Name matching alone cannot verify the controller's identity. The
    FM-1 keeps its bond in RAM until reset.
@@ -98,8 +100,8 @@ Save each image separately if comparing them.
 | Crossfader | Both decks at full channel gain in the center. Either stop isolates one deck. |
 
 The controller leaves SELECT, the piano keys, and the panel FX bank live.
-Browse and Load are unassigned. Cue points live in RAM. The controller
-lamps show play, paused at cue, and occupied pad slots.
+Only the browser build assigns BROWSE and LOAD. Cue points live in RAM.
+The controller lamps show play, paused at cue, and occupied pad slots.
 
 Power off the controller while holding a platter. The FM-1 should release
 touch, bend, and momentary cue previews, keep the faders in place, and
@@ -108,6 +110,111 @@ it to center the mix from the FM-1. Turn the controller back on to check
 reconnection and lamp refresh. If pairing fails, hold HOME to record the
 error code and tap **ENV** to retry. For **BLE FAULT**, read the stage on
 HOME and restart the FM-1. Panel playback remains available.
+
+## USB file browser
+
+Run `./wavegraph-djfm/build-browser.sh` to try the browser with or without
+the Mix Ultra. Connect one FAT32 stick directly through an externally
+powered OTG adapter. The FM-1 needs external power on the USB bus. Use a
+512-byte sector drive with FAT32 at the start of the disk or in an MBR
+partition. Hubs, GPT, and exFAT are outside this experiment. USB0 is the
+host, so this image cannot also run the USB MIDI bench. The firmware checks
+for chip ID `0x6f01` and relies on the [BSP's USB host DMA requirements][usb].
+
+The browser build starts looking for a drive on boot. **Drive ready**
+means DJFM mounted FAT32 and read the initial listing. Empty-port retries
+stay quiet. Connection dialogs disappear after two seconds and leave all
+controls live. HOME dismisses a dialog and returns to the decks.
+
+Choose the panel deck with SELECT before opening the browser. The two
+headers show the loaded records while you browse. LOAD checks the file
+by reading up to 12 bytes, then replaces the stopped deck immediately.
+The decoder is still missing. A USB deck stays silent and PLAY reports
+**Playback unavailable**. The opposite deck can keep playing.
+
+| Action | FM-1 | Mix Ultra |
+| --- | --- | --- |
+| Open the browser | SEQ | Turn or click BROWSE, or press either LOAD once |
+| Move the highlight | Turn SELECT | Turn BROWSE |
+| Enter a folder | SEL | Click BROWSE or press either LOAD |
+| Load the highlighted file | SEL for the focused deck | (1) for A or (2) for B |
+| Go up | SEL on `..` | Click BROWSE on `..` or SHIFT + BROWSE |
+| Return to the decks | HOME or SEQ | Use HOME or SEQ on the FM-1 |
+
+The test image opens with a short scratch over filtered noise. Start
+with MASTER low. Play, cue jumps, and platter movement interrupt the
+intro. The waveforms follow the same moving head as the startup sound.
+
+A playing deck rejects a load. After a browser action fails, tap HOME
+to exit, release it, and hold HOME again. A retained USB error line replaces the bottom row
+of counters until reboot or the next failed action. Photograph the
+whole line. No log file is written to the drive.
+
+The first screen depends on the drive. A catalog starts on its first
+recording. Turn back one row to reach **Files**. This entry belongs to
+the catalog, so a physical folder named Files remains available in the
+actual root directory. At the root of Files, `..` returns to the library
+at the previous selection. On a drive without a catalog, the root has no
+parent row.
+
+1. A compact WaveGraph OneLibrary snapshot named `tracks.json` in the
+   drive root takes priority. The left column shows rounded BPM. The
+   highlighted track shows artist, exact BPM, and key when known.
+2. Without a usable snapshot, the reader looks for the separate Device
+   Library at `PIONEER/rekordbox/export.pdb`. It reads titles, tempo, and
+   paths from the track table and uses the artist folder under Contents
+   as a hint. These catalogs can differ. DJFM labels the source in use.
+3. On a drive with only `PIONEER/rekordbox/exportLibrary.db`, the browser
+   shows OneLibrary with a preparation hint and a working Files entry.
+   A plain USB stick opens directly in its root directory.
+
+Use the [desktop OneLibrary exporter](../wavegraph-media/README.md)
+to read the native SQLCipher database. For encrypted exports supply your
+database passphrase in `WAVEGRAPH_ONELIBRARY_KEY` on the host. The FM-1
+never needs the passphrase. Run the following from the workspace root
+with the exported volume mounted at the indicated location.
+
+```sh
+cargo run --locked -p wavegraph-media --features onelibrary-db \
+    --example onelibrary_snapshot -- /Volumes/MUSIC > tracks.json
+```
+
+After a successful export, copy the resulting file to the root of that
+same stick. The snapshot contains readable metadata. Refresh it after
+each rekordbox export. The firmware reads tracks in catalog order, with
+one page of labels and paths in RAM. It skips playlists. The compact
+v1 snapshot reader supports files up to 64 MiB and requires each track
+row and the preceding partial sector to fit in 4 KiB.
+
+Files lists folders and music files in disk order. It skips hidden
+entries and macOS sidecars. Long labels keep both ends of the name. The
+LCD substitutes `?` for unsupported characters. Paths can be up to 1,024
+UTF-8 bytes long with up to 24 levels of folders. Tap ARP to rescan a
+mounted drive. Rescanning or losing the drive returns USB decks to the
+stopped demo records. DJFM continues checking for a drive on the mix screen.
+
+### Waveforms from rekordbox
+
+A catalog load follows `analysis_path` in the snapshot or the analysis
+path in the Device Library. DJFM reads PWAV from the DAT file and looks
+for PWV3 in the matching EXT file. **DETAIL** shows the first 1.63 seconds
+below the fixed playhead. **WHOLE** fits the full preview into the lane
+when fine detail is missing. The waveform stays still until a decoder
+can supply a transport clock. Each companion is limited to 4 MiB.
+Files mode has no catalog association. **NO ANLZ** means no usable trace.
+
+For a hardware check, start A and load a catalog track on B. Verify that
+LOAD 1 protects A, LOAD 2 changes the top B title, and HOME shows B's
+analysis. Try PLAY on B while A runs. Turn off the Mix Ultra, reconnect
+it, and remove the drive. Check the dialogs, A's audio, and the XR, GAPS,
+and CPU1 PEAK counters. Also try booting without a drive and plugging
+one in while both demo records play.
+
+To check a controller mapping, highlight a track, click BROWSE, then
+press the two LOAD buttons above the dial in order. Close with SEQ and
+hold HOME without moving any faders. The MIDI line shows the last three
+Note On or nonzero CC messages, newest first. Expect `920D7F 910D7F 90007F`
+for full-velocity presses. Releases do not displace the button events.
 
 ## Try it without a board
 
@@ -123,8 +230,12 @@ The host plays a 16-bar score through the same panel routing, mixer, and
 240 x 240 painter. It writes a 30-second stereo take and five PPM stills
 by default. Add `--features hercules` before the standalone `--` to simulate
 a MIDI connection, crossfades, and a packet gap without a radio. This
-adds a sixth still showing the connection banner. With
-`--frames` it writes all 900 images at 30 fps. To make a
+adds a sixth still showing the connection dialog. Use `--features browser`
+to see `library.ppm`, `loaded.ppm`, `browser.ppm`, and `decks.ppm` from a
+FAT32 volume in memory. The extra stills show MIDI history and the three
+connection events in `midi.ppm`, `connected.ppm`, `mounted.ppm`, and
+`lost.ppm`. With `--frames` it
+writes all 900 images at 30 fps. To make a
 video, run the following command with FFmpeg.
 
 ```sh
@@ -167,7 +278,7 @@ FM1_LCD_TIMED=1 fm1-emu --bin djfm.xip.bin --entry 0x02000120 --ms 1750 \
 
 The regular build has no USB MIDI remote reset. For an isolated test unit,
 run `./wavegraph-djfm/build.sh --features bench` and keep that package under
-a separate name. Both builds write the same output path. Only the qualified
+a separate name. All builds write the same output path. Only the qualified
 0x6f01 chip profile enables the BSP's copied USB MIDI path. It relies on the
 same DMA assumptions as WaveGraph FM-1. Any sender on that port can start
 audio, stop it, or interrupt it to enter download mode.
@@ -212,6 +323,11 @@ random access, including reverse playback. The decoded samples determine
 both signed peaks and the bass, mid, and treble energy colors at 32 rows
 per beat. The waveforms describe the records before effects.
 
+To leave flash space for USB, the browser build stores identical runs of
+256 samples once and uses a 16-bit index per run. Each run includes the
+following sample so the mixer can interpolate at the boundary with one
+lookup. A host test compares all sample pairs with the original beats.
+
 [The mixer](src/audio.rs) interpolates those samples at the DAC's fractional
 frame clock, drives each Beat FX from the same position, and mixes the
 two mono sources with slight stereo separation. [CPU0](src/firmware.rs)
@@ -219,7 +335,7 @@ scans the panel, submits completed audio, and sends changed rectangles
 over SPI. A busy display coalesces refresh requests. Only accepted audio
 blocks advance the displayed positions.
 
-Both builds render on CPU1. The Hercules build needs the BSP's
+All builds render on CPU1. The Hercules and browser builds need the BSP's
 `cpu1::start_with_timers` API. CPU0 takes the board and calibrates the
 radio with CPU1 held. CPU0 then starts the worker using the running
 TIMER4 counter and waits for the first block before starting the DAC.
@@ -230,3 +346,4 @@ It does all radio I/O outside shared locks.
 [midi]: https://github.com/jvitkauskas/m-flasher/blob/main/src/midi.rs
 [rule]: https://github.com/jvitkauskas/m-flasher/blob/main/linux/70-m-flasher.rules
 [emu]: https://github.com/joakimeriksson/fm1-emu
+[usb]: https://github.com/fm1-rust/fm1-rust/blob/c0cb0794932fd47ef58586ca33ae72fe7ea90768/fm1/src/usb_host.rs

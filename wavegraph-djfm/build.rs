@@ -382,9 +382,112 @@ fn analyze(samples: &[u8], peaks: &mut Vec<u8>) {
     }
 }
 
+/// Make room for the USB host in the app-only flash partition. Repeated
+/// drum hits leave many byte-identical stretches in the companded audio.
+/// Store one copy of each 256-sample block and a 16-bit index per position.
+#[cfg(feature = "browser")]
+fn pack(beats: &[u8], out: &std::path::Path) -> io::Result<()> {
+    // Number pages in input order, independently of the hash seed.
+    let mut seen = std::collections::HashMap::new();
+    let mut pages = Vec::new();
+    let mut index = Vec::new();
+    for beat in beats.as_chunks::<SAMPLES>().0 {
+        for (i, block) in beat.as_chunks::<256>().0.iter().enumerate() {
+            // Linear interpolation needs the next sample even at offset
+            // 255. Include it in the key, since two identical hits may
+            // have different successors. At the beat boundary repeat its
+            // final silent sample, just as the unpacked player does.
+            let mut page = [0; 257];
+            page[..256].copy_from_slice(block);
+            page[256] = beat[((i + 1) * 256).min(SAMPLES - 1)];
+            let next = u16::try_from(seen.len()).map_err(io::Error::other)?;
+            let slot = seen.entry(page).or_insert_with(|| {
+                pages.extend_from_slice(&page);
+                next
+            });
+            index.extend(slot.to_le_bytes());
+        }
+    }
+    fs::write(out.join("pages.bin"), pages)?;
+    fs::write(out.join("index.bin"), index)
+}
+
+/// A dry noise texture for the startup scratch. Store one short groove
+/// and its head positions rather than a recording of each pass over it.
+#[cfg(feature = "browser")]
+fn groove(out: &std::path::Path) -> io::Result<()> {
+    // At 16 kHz, 4096 points cover 256 ms. A pair of conjugate poles at
+    // angle 2*pi*f/Fs and radius exp(-pi*width/Fs) shapes the excitation.
+    // Subtract the two-frame delay to reject DC and Nyquist.
+    fn band(f: f32, width: f32) -> impl FnMut(f32) -> f32 {
+        let r = (-PI * width / 16_000.).exp();
+        let b = 2. * r * (2. * PI * f / 16_000.).cos();
+        let (mut x1, mut x2) = (0., 0.);
+        move |x| {
+            let y = x + b * x1 - r * r * x2;
+            let filtered = (y - x2) * (1. - r).sqrt();
+            (x2, x1) = (x1, y);
+            filtered
+        }
+    }
+    let mut low = band(570., 54.);
+    let mut mid = band(1080., 90.);
+    let mut high = band(2490., 195.);
+    let mut air = band(3350., 340.);
+    let mut seed = 5_517_021_u32;
+    let mut texture = [0_f32; 4096];
+    for i in 0..texture.len() {
+        // Repeatable broadband excitation. The top 16 bits give a sample
+        // in [-1, 1) and the short feedback path adds a rough surface.
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let x = f32::from(u16::try_from(seed >> 16).map_err(io::Error::other)?) / 32768. - 1.;
+        let y = 0.54 * low(x) + 0.62 * mid(x) + 0.26 * high(x) + 0.19 * air(x);
+        let echo = if i >= 52 {
+            0.30 * texture[i - 51] + 0.17 * texture[i - 52]
+        } else {
+            0.
+        };
+        texture[i] = (y + echo).tanh() * 0.75;
+    }
+    fs::write(out.join("groove.bin"), texture.map(encode))?;
+
+    // Keyframes use units of 1/16 source sample. Smoothstep has zero
+    // slope at each turnaround. Playback interpolates between consecutive
+    // 128-frame boundaries using the same DAC clock as the display.
+    let mut keys = Vec::new();
+    for block in 0..=350_u16 {
+        let ms = f32::from(block) * 128. * 544. / 24_000.;
+        let (start, span, from, to, bias) = match ms {
+            t if t < 420. => (153., 267., 25., 245., -0.50),
+            t if t < 580. => (420., 160., 245., 25., 0.28),
+            t if t < 688. => (580., 108., 25., 126., 0.36),
+            _ => (688., 205., 126., 25., 0.51),
+        };
+        let u = ((ms - start) / span).clamp(0., 1.);
+        let t = u + bias * u * (1. - u);
+        let position = from + (to - from) * t * t * (3. - 2. * t);
+        // 16 samples/ms, each containing 16 substeps. Biases below
+        // unity preserve monotonicity, so this fits a single u16.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let key = (position * 256.).round() as u16;
+        keys.extend_from_slice(&key.to_le_bytes());
+    }
+    fs::write(out.join("head.bin"), keys)
+}
+
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=hercules.ld");
+    if env::var_os("CARGO_FEATURE_BROWSER").is_some()
+        && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none")
+    {
+        println!("cargo:rustc-link-arg=--defsym=__djfm_browser=1");
+    }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
+    #[cfg(feature = "browser")]
+    groove(&out)?;
     let mut beats = Vec::new();
     let mut sequence = Vec::new();
     let mut peaks = Vec::new();
@@ -415,5 +518,7 @@ fn main() -> io::Result<()> {
     fs::write(out.join("sequence.bin"), sequence)?;
     fs::write(out.join("peaks.bin"), peaks)?;
     fs::write(out.join("lut.bin"), lut)?;
+    #[cfg(feature = "browser")]
+    pack(&beats, &out)?;
     fs::write(out.join("beats.bin"), beats)
 }

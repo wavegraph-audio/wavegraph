@@ -136,6 +136,167 @@ fn controller(
     session.publish(status);
 }
 
+/// Use real FAT32 cursors on a small RAM image. The dummy files exercise
+/// the first-sector read only. The music in the take still comes from DSP.
+#[cfg(feature = "browser")]
+fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
+    use crate::browser::Browser;
+    use fm1_fat32::Volume;
+    use sdmmc_async::testing::{FileSpec, RamCard, fat32_image};
+
+    let data = vec![0; 32 * 1024];
+    let tracks = [
+        (
+            "A       WAV",
+            "A.WAV",
+            "Pressure Drop (Dub)",
+            "Relay",
+            12700,
+            "Fm",
+        ),
+        (
+            "B       AIF",
+            "B.AIF",
+            "Tidal Lock",
+            "Phase Garden",
+            12850,
+            "Cm",
+        ),
+        (
+            "C       MP3",
+            "C.MP3",
+            "Orbital Decay",
+            "Open Loop",
+            13000,
+            "Gm",
+        ),
+        (
+            "D       FLA",
+            "D.flac",
+            "Pulse Width",
+            "Twelve Inch",
+            12600,
+            "Eb",
+        ),
+        (
+            "E       M4A",
+            "E.M4A",
+            "After Hours",
+            "Overtone",
+            12900,
+            "Bb",
+        ),
+    ];
+    let rows = tracks.map(|(_,path,title,artist,bpm,key)| {
+        format!(r#"{{"path":"{path}","title":"{title}","artist":"{artist}","bpm_centi":{bpm},"key_name":"{key}"}}"#)
+    });
+    let index = format!(
+        r#"{{"version":1,"tracks":[{}],"playlists":[]}}"#,
+        rows.join(",")
+    );
+    let mut files = vec![
+        FileSpec {
+            short: "TRACKS~1JSO",
+            name: "tracks.json",
+            long: true,
+            data: index.as_bytes(),
+        },
+        FileSpec {
+            short: "FILES      ",
+            name: "Files",
+            long: true,
+            data: &[0; 512],
+        },
+    ];
+    files.extend(tracks.map(|(short, name, ..)| FileSpec {
+        short,
+        name,
+        long: name.ends_with(".flac"),
+        data: &data,
+    }));
+    let mut disk = fat32_image(true, &files);
+    for entry in disk.as_chunks_mut::<32>().0 {
+        if &entry[..11] == b"FILES      " {
+            entry[11] = 0x10;
+            entry[28..].fill(0);
+        }
+    }
+    embassy_futures::block_on(async {
+        let mut volume = Volume::mount(RamCard::new(disk))
+            .await
+            .map_err(fm1_fat32::ReadError)
+            .map_err(io::Error::other)?;
+        let mut catalog = crate::browser::Catalog::new();
+        let mut browser = Browser::mount(&mut volume, &mut catalog)
+            .await
+            .map_err(fm1_fat32::ReadError)
+            .map_err(io::Error::other)?;
+        let mut controls = Controls::new();
+        let mut session = crate::session::Session::default();
+        let mut screen = Screen::new();
+        let mut pixels = [Rgb565::BLACK; 240 * 240];
+        let mut status = crate::Status::default();
+        session.transition(
+            crate::radio::LinkState::Ready(true),
+            crate::radio::PeerName::from_report(b"DJControl Mix Ultra"),
+            0,
+        );
+        session.publish(&mut status);
+        screen.set_page(browser.view());
+        screen.draw(&mut pixels, &controls, status);
+        image(File::create(directory.join("connected.ppm"))?, &pixels)?;
+        let peer = crate::radio::PeerName::from_report(b"DJControl Mix Ultra");
+        session.transition(crate::radio::LinkState::Ready(true), peer, 200);
+        session.publish(&mut status);
+        screen.draw(&mut pixels, &controls, status);
+        image(File::create(directory.join("mounted.ppm"))?, &pixels)?;
+        session.transition(crate::radio::LinkState::Ready(true), peer, 400);
+        for (packet, still) in [
+            ([9, 0x90, 0, 127], Some("library.ppm")),
+            ([9, 0x91, 13, 127], None),
+            ([11, 0xb0, 1, 1], None),
+            ([9, 0x92, 13, 127], Some("loaded.ppm")),
+            ([9, 0x93, 0, 127], Some("browser.ppm")),
+            ([9, 0x90, 0, 127], None),
+        ] {
+            session.receive(&mut controls, status, packet, 400);
+            session.publish(&mut status);
+            if let (_, Some(cmd)) = controls.browser.take(false) {
+                browser
+                    .act(&mut volume, cmd, |deck| controls.load_usb(deck.index()))
+                    .await
+                    .map_err(fm1_fat32::ReadError)
+                    .map_err(io::Error::other)?;
+            }
+            browser
+                .analyze(&mut volume)
+                .await
+                .map_err(fm1_fat32::ReadError)
+                .map_err(io::Error::other)?;
+            screen.set_page(browser.view());
+            screen.draw(&mut pixels, &controls, status);
+            if let Some(name) = still {
+                image(File::create(directory.join(name))?, &pixels)?;
+            }
+        }
+        controls.apply(|b| b == Button::Home, |b| b == Button::Home.into(), |_| 0);
+        screen.draw(&mut pixels, &controls, status);
+        image(File::create(directory.join("decks.ppm"))?, &pixels)?;
+        controls.apply(|_| false, |_| false, |_| 0);
+        controls.apply(|_| false, |b| b == Button::Home.into(), |_| 0);
+        screen.draw(&mut pixels, &controls, status);
+        image(File::create(directory.join("midi.ppm"))?, &pixels)?;
+        controls.apply(|_| false, |_| false, |_| 0);
+        controls.clear_usb();
+        screen.set_page(crate::browser::View::message("Waiting for USB", "FAT32"));
+        session.transition(crate::radio::LinkState::Scanning, peer, 450);
+        session.publish(&mut status);
+        screen.draw(&mut pixels, &controls, status);
+        image(File::create(directory.join("lost.ppm"))?, &pixels)?;
+        Ok(())
+    })
+}
+
 pub(crate) fn run() -> io::Result<()> {
     let mut directory = None;
     let mut frames = false;
@@ -153,6 +314,8 @@ pub(crate) fn run() -> io::Result<()> {
     }
     let directory = directory.unwrap_or_else(|| PathBuf::from("djfm-preview"));
     fs::create_dir_all(&directory)?;
+    #[cfg(feature = "browser")]
+    browser_frames(&directory)?;
     let mut audio = BufWriter::new(File::create(directory.join("mix.s16le"))?);
     let mut mixer = Mixer::new(Box::leak(Box::new([Storage::new(), Storage::new()])));
     let mut block = Block::new();

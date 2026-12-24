@@ -4,9 +4,14 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
+#[cfg(all(target_os = "none", feature = "bench", feature = "browser"))]
+compile_error!("USB0 cannot be a MIDI device and storage host in the same firmware");
+
 mod audio;
 #[cfg(all(feature = "bench", any(target_os = "none", test)))]
 mod bench;
+#[cfg(feature = "browser")]
+mod browser;
 mod controls;
 #[cfg(target_os = "none")]
 mod firmware;
@@ -34,13 +39,21 @@ pub struct Status {
     #[cfg(feature = "hercules")]
     link: radio::LinkState,
     #[cfg(feature = "hercules")]
-    banner: Option<radio::PeerName>,
+    peer: Option<radio::PeerName>,
+    #[cfg(feature = "hercules")]
+    ticks: u32,
     #[cfg(feature = "hercules")]
     rx: u32,
     #[cfg(feature = "hercules")]
     gaps: u32,
     #[cfg(feature = "hercules")]
     tx: u32,
+    #[cfg(feature = "browser")]
+    midi: [[u8; 3]; 3],
+    #[cfg(feature = "browser")]
+    splash: Option<u16>,
+    #[cfg(feature = "browser")]
+    usb_fault: [u8; 32],
 }
 
 /// Consecutive detents double the gated interval from 1/8 to two beats.

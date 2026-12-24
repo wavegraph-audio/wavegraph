@@ -28,7 +28,15 @@ use wavegraph_ui::{
     palette::{self, rack},
 };
 
+#[cfg(feature = "hercules")]
+mod dialog;
+#[cfg(feature = "browser")]
+mod files;
+#[cfg(feature = "browser")]
+mod intro;
 mod panel;
+#[cfg(feature = "browser")]
+mod record;
 mod wave;
 
 const WIDTH: usize = 240;
@@ -115,11 +123,25 @@ impl Canvas<'_> {
 #[derive(Debug)]
 pub(crate) struct Screen {
     previous: Option<(Controls, Status)>,
+    #[cfg(feature = "hercules")]
+    dialogs: dialog::Dialogs,
+    #[cfg(feature = "browser")]
+    page: Option<crate::browser::View>,
+    #[cfg(feature = "browser")]
+    next: Option<crate::browser::View>,
 }
 
 impl Screen {
     pub(crate) const fn new() -> Self {
-        Self { previous: None }
+        Self {
+            previous: None,
+            #[cfg(feature = "hercules")]
+            dialogs: dialog::Dialogs::new(),
+            #[cfg(feature = "browser")]
+            page: None,
+            #[cfg(feature = "browser")]
+            next: None,
+        }
     }
 
     /// Return the changed waveform, VU, side rail and title rectangles.
@@ -131,8 +153,57 @@ impl Screen {
         status: Status,
     ) -> [Option<Area>; 6] {
         let mut canvas = Canvas(buffer);
+        #[cfg(feature = "browser")]
+        if let Some(block) = status.splash
+            && !controls.browser.open
+            && controls.browser.home == 0
+            && !controls.diagnostics
+        {
+            // No part of the retained mixer survives a full-screen splash.
+            self.previous = None;
+            canvas.intro(block);
+            let mut dirty = [None; 6];
+            dirty[0] = Some(Area::new(0, 0, 240, 240));
+            return dirty;
+        }
+        #[cfg(feature = "hercules")]
+        if self.dialogs.update(
+            status,
+            #[cfg(feature = "browser")]
+            &controls.browser,
+            #[cfg(feature = "browser")]
+            self.next.as_ref(),
+        ) {
+            self.previous = None;
+        }
+        let dirty = self.content(&mut canvas, controls, status);
+        #[cfg(feature = "hercules")]
+        self.dialogs.paint(&mut canvas, &dirty);
+        dirty
+    }
+
+    fn content(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        controls: &Controls,
+        status: Status,
+    ) -> [Option<Area>; 6] {
         let mut dirty = [None; 6];
         let (old, prior) = self.previous.unwrap_or((*controls, status));
+        #[cfg(feature = "browser")]
+        {
+            if controls.browser.open {
+                return self.files(canvas, controls, status);
+            }
+            if old.browser.open || self.changed(0) || self.changed(1) {
+                self.previous = None;
+            }
+            // LOAD, HOME, and a late analysis read may all land between
+            // frames. Adopt incoming titles even with the picker closed.
+            if let Some(page) = self.next.take() {
+                self.page = Some(page);
+            }
+        }
         let layout = self.previous.is_none()
             || old.bank != controls.bank
             || old.overview != controls.overview
@@ -177,7 +248,9 @@ impl Screen {
                 s.xruns,
                 s.fps,
                 #[cfg(feature = "hercules")]
-                (s.link, s.rx, s.tx, s.gaps, s.banner),
+                (s.link, s.rx, s.tx, s.gaps),
+                #[cfg(feature = "browser")]
+                (s.midi, s.usb_fault),
             )
         };
         if controls.diagnostics && (layout || metrics(prior) != metrics(status)) {
@@ -193,19 +266,16 @@ impl Screen {
             if !controls.diagnostics {
                 let y = if i == 0 { 0 } else { mix / 2 };
                 let focus = controls.focus == i;
-                // Replace all 18 rows on both banner edges, including
-                // expiry while paused with an otherwise unchanged title.
-                #[cfg(feature = "hercules")]
-                let banner_changed = i == 0 && prior.banner != status.banner;
-                #[cfg(not(feature = "hercules"))]
-                let banner_changed = false;
                 let title = layout
-                    || banner_changed
                     || old.focus != controls.focus
                     || d.playing != previous.playing
                     || panel::indicators(d) != panel::indicators(previous);
+                #[cfg(feature = "browser")]
+                let usb = self.track(i).map(|track| track.title.as_str());
+                #[cfg(not(feature = "browser"))]
+                let usb = None;
                 if title {
-                    canvas.title(i, y, d, focus);
+                    canvas.title(i, y, d, focus, usb);
                     dirty[4 + i] = Some(Area::new(0, y, 240, 18));
                 }
                 // MIDI traffic changes only HOME's counters. The two artist
@@ -215,10 +285,17 @@ impl Screen {
                     || (i == 0 && prior.link != status.link)
                     || (i == 1 && old.crossfader != controls.crossfader)
                 {
-                    let cell = canvas.controller(i, y, focus, status.link, controls.crossfader);
+                    let cell = canvas.controller(
+                        i,
+                        y,
+                        focus,
+                        status.link,
+                        controls.crossfader,
+                        usb.is_some(),
+                    );
                     dirty[4 + i].get_or_insert(cell);
                 }
-                if controls.overview {
+                if usb.is_none() && controls.overview {
                     let (start, end) = (wave::cursor(before), wave::cursor(row));
                     if layout || start != end {
                         let cursor = canvas.overview(i, y + 18, start, end, layout);
@@ -229,6 +306,18 @@ impl Screen {
                         });
                     }
                 }
+            }
+
+            #[cfg(feature = "browser")]
+            if let Some(track) = self.track(i) {
+                if layout {
+                    if controls.overview && !controls.diagnostics {
+                        let y = if i == 0 { 0 } else { mix / 2 };
+                        canvas.usb_overview(i, y + 18, track);
+                    }
+                    canvas.usb_lane(i, top, track);
+                }
+                continue;
             }
 
             // Only the playhead and tempo affect the recorded trace.
@@ -248,14 +337,6 @@ impl Screen {
             if changed || row / 32 != before / 32 || clocks != panel::clocks(before, d.pitch) {
                 dirty[2 + i] = Some(canvas.rail(i, top, row, d, clocks, changed));
             }
-        }
-        // HOME or a transport change may have painted under the banner.
-        // Draw it last and leave both scrolling waveforms untouched.
-        #[cfg(feature = "hercules")]
-        if dirty[4].is_some()
-            && let Some(peer) = status.banner
-        {
-            canvas.connected(peer);
         }
         if layout {
             dirty = [None; 6];
@@ -340,39 +421,36 @@ mod tests {
 
     #[cfg(feature = "hercules")]
     #[test]
-    fn banner_covers_only_the_first_title_and_restores_the_current_pixels() {
+    fn dialogs_cover_motion_and_restore_the_latest_deck_pixels_across_wrap() {
         let mut screen = Screen::new();
-        let mut c = Controls::new();
+        let controls = Controls::new();
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
         let mut status = Status {
-            link: LinkState::Ready(true),
+            peer: Some(crate::radio::PeerName::from_report(b"DJControl Mix Ultra")),
+            link: LinkState::Ready(false),
+            ticks: u32::MAX - 10,
             ..Status::default()
         };
-        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
-        let mut fresh = frame;
-        for home in [false, true] {
-            c.diagnostics = home;
-            screen.draw(&mut frame, &c, status);
-            let before = frame;
-            status.banner = Some(crate::radio::PeerName::from_report(
-                b"Hercules DJControl Mix Ultra",
-            ));
-            let dirty = screen.draw(&mut frame, &c, status);
-            assert_eq!(
-                dirty[4],
-                Some(Area::new(0, 0, 240, if home { 56 } else { 18 }))
-            );
-            assert!(frame[17 * WIDTH..18 * WIDTH].iter().all(|p| *p == MINT));
-            assert_eq!(frame[18 * WIDTH..], before[18 * WIDTH..]);
-            assert_eq!(screen.draw(&mut frame, &c, status), [None; 6]);
-            c.decks[0].playing = !c.decks[0].playing;
-            status.rx += 1;
-            screen.draw(&mut frame, &c, status);
-            assert_eq!(frame[0], Rgb565::BLACK);
-            status.banner = None;
-            assert!(screen.draw(&mut frame, &c, status)[4].is_some());
-            Screen::new().draw(&mut fresh, &c, status);
-            assert!(frame == fresh);
-        }
+        screen.draw(&mut frame, &controls, status);
+        assert_eq!(frame[85 * WIDTH + 16], MINT);
+        status.rows = [32, 42];
+        status.link = LinkState::Ready(true);
+        status.ticks = 100;
+        screen.draw(&mut frame, &controls, status);
+        assert_eq!(frame[85 * WIDTH + 16], MINT);
+        status.ticks = 190;
+        screen.draw(&mut frame, &controls, status);
+        assert_ne!(frame[85 * WIDTH + 16], MINT);
+        status.peer = None;
+        status.link = LinkState::Scanning;
+        screen.draw(&mut frame, &controls, status);
+        assert_eq!(frame[85 * WIDTH + 16], APRICOT);
+        status.ticks = 390;
+        screen.draw(&mut frame, &controls, status);
+        let mut fresh = [Rgb565::BLACK; WIDTH * WIDTH];
+        Screen::new().draw(&mut fresh, &controls, status);
+        assert!(frame == fresh);
+        assert_eq!(screen.draw(&mut frame, &controls, status), [None; 6]);
     }
 
     #[cfg(feature = "hercules")]
