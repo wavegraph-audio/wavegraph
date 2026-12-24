@@ -1,7 +1,7 @@
 //! Bind a kit's MIDI destinations and signal outputs from one WGL file.
 
 use super::{at_path, read_source, write_output};
-use crate::{CompileError, CompiledSource, NoteOutlet, compile_note_patch};
+use crate::{CompileError, NoteOutlet, compile_note_patch};
 use alloc::{format, string::String, vec::Vec};
 use std::{
     io::{self, Write},
@@ -36,17 +36,19 @@ pub fn note_bindings(patch: impl AsRef<Path>) -> io::Result<()> {
 /// Generate MIDI and signal bindings from the same instrument file.
 ///
 /// The top-level note patch produces `midi.rs` as in [`note_bindings`].
-/// Use [`crate::compile_source`] in `compile` to select a named signal patch
-/// and supply its native catalog. The instrument's `bind` function specializes
-/// that schedule into Rust code for `signals.rs`. Both files land in `OUT_DIR`.
+/// Use [`crate::ir::source`] in `compile` to schedule a named signal patch
+/// against the instrument's native catalog. The instrument's `bind` function
+/// reads the schedule directly and generates Rust for `signals.rs`. Existing
+/// binders that consume bytecode can still pass [`crate::compile_source`]
+/// with their patch name and catalog. Both files land in `OUT_DIR`.
 ///
 /// # Errors
 /// Returns an error if either patch fails to compile, the instrument rejects
 /// the signal schedule, or reading the source or writing a binding fails.
-pub fn instrument_bindings(
+pub fn instrument_bindings<S>(
     patch: impl AsRef<Path>,
-    compile: impl FnOnce(&str) -> Result<CompiledSource, CompileError>,
-    bind: impl FnOnce(&CompiledSource) -> Result<String, String>,
+    compile: impl FnOnce(&str) -> Result<S, CompileError>,
+    bind: impl FnOnce(&S) -> Result<String, String>,
 ) -> io::Result<()> {
     let path = patch.as_ref();
     let source = read_source(path)?;

@@ -4,11 +4,13 @@
 //! The parallel return is stateless, so it can run in the source's sample
 //! loop. Neither the return nor the dry tap needs another audio buffer.
 
-use wavegraph_compiler::{CompileError, CompiledSource, NodeSpec, compile_source};
-use wavegraph_core::bytecode::Op;
+use wavegraph_compiler::{
+    CompileError, NodeSpec,
+    ir::{self, Kind, Source},
+};
 
-pub fn compile(source: &str) -> Result<CompiledSource, CompileError> {
-    compile_source(source, "Tr909", |kind| {
+pub fn compile(source: &str) -> Result<Source, CompileError> {
+    ir::source(source, "Tr909", |kind| {
         let inputs: &[_] = match kind {
             "BassDrum" | "SnareDrum" | "HandClap" | "OneShot" => &[],
             "Drive" => &["in"],
@@ -21,14 +23,11 @@ pub fn compile(source: &str) -> Result<CompiledSource, CompileError> {
     })
 }
 
-pub fn bind(graph: &CompiledSource) -> Result<String, String> {
-    // Every supported instruction produces one bus. Resolve the public name
-    // by bus, even if forward references move a call ahead of its declaration.
+pub fn bind(graph: &Source) -> Result<String, String> {
+    // Each drum and the parallel return export a single value. Look up the
+    // dry voice by that value even when Drive is declared before its source.
     let outlet = |bus: usize| {
-        let mut names = graph
-            .outputs
-            .iter()
-            .filter(|(_, id)| usize::from(*id) == bus);
+        let mut names = graph.outputs().iter().filter(|(_, id)| id.index() == bus);
         match (names.next(), names.next()) {
             (Some((name, _)), None) => Ok(name.as_str()),
             (None, _) => Err("unexported signal"),
@@ -38,21 +37,16 @@ pub fn bind(graph: &CompiledSource) -> Result<String, String> {
     let mut drums = String::new();
     let mut cymbals = String::new();
     let mut drive = None;
-    let mut program = &graph.bytecode[1..];
-    for bus in 0..graph.nodes.len() {
-        let (op, rest) = Op::decode(program).map_err(|e| format!("{e:?}"))?;
-        program = rest;
-        let Op::Call {
-            object,
-            inputs,
-            outputs: 1,
-        } = op
-        else {
-            return Err("the 909 needs native voices before its wide mix".into());
+    for op in graph.operations() {
+        let Kind::Call(object) = op.kind else {
+            return Err(format!(
+                "line {}: the 909 needs native voices before its wide mix",
+                op.line
+            ));
         };
-        let node = &graph.nodes[usize::from(object)];
+        let node = &graph.nodes()[object.index()];
         let error = |why: &str| format!("line {}: '{}': {why}", node.line, node.alias);
-        let name = outlet(bus).map_err(error)?;
+        let name = outlet(op.outputs.start).map_err(error)?;
         let kind = node.kind.as_str();
         if kind != "OneShot" && !node.options.is_empty() {
             return Err(error("unexpected constructor option"));
@@ -85,12 +79,12 @@ pub fn bind(graph: &CompiledSource) -> Result<String, String> {
                 cymbals.push_str(&format!("    {name} => {field}: {index},\n"));
             }
             ("Parallel", "Drive") => {
-                drive = Some(outlet(usize::from(inputs[0])).map_err(error)?);
+                drive = Some(outlet(op.inputs[0].index()).map_err(error)?);
             }
             _ => return Err(error(&format!("cannot bind {kind} to '{name}'"))),
         }
     }
-    if !program.is_empty() || graph.outputs.len() != 7 {
+    if graph.outputs().len() != 7 {
         return Err("expected six dry voices and one parallel return".into());
     }
     let drive = drive.ok_or("missing parallel return")?;

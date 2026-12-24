@@ -2,15 +2,16 @@
 //!
 //! Rust declares the payloads. WGL connects them. Each public inlet starts
 //! one synchronous route through unary maps to native receivers. Specialize
-//! those routes with [`rust_bindings`] in the host's build script.
+//! those routes with [`scheduled_bindings`] for a native renderer or
+//! [`rust_bindings`] when the host also needs portable signal bytecode.
 //! No type IDs, message queues, or message instructions enter the audio graph.
 
 mod rust;
 
-pub use rust::{Control, rust_bindings};
+pub use rust::{Control, rust_bindings, scheduled_bindings};
 
 use crate::{
-    CompileError, CompiledSource, NodeSpec, bind_node, source_signals,
+    CompileError, CompiledSource, NodeSpec, bind_node, ir, source_signals,
     subpatch::{Domain, Graph, Leaf, Pin, qualify},
     syntax,
 };
@@ -133,7 +134,7 @@ pub enum Step {
     },
     /// Call the named receiver on a native signal object.
     Deliver {
-        /// Index in [`CompiledSource::nodes`].
+        /// Index in signal declaration order, unchanged by scheduling or encoding.
         node: usize,
         /// Receiver name from the Rust catalog.
         inlet: &'static str,
@@ -151,13 +152,26 @@ pub struct Route {
     pub steps: Vec<Step>,
 }
 
-/// Build-time bindings for one instrument. Only signals use audio buses.
+/// Build-time bindings for one instrument. The [`ir::Source`] schedule and
+/// its [`CompiledSource`] encoding share the same receiver indices.
 #[derive(Debug, Eq, PartialEq)]
-pub struct Instrument {
-    /// The ordinary signal program, including all native receiver instances.
-    pub signals: CompiledSource,
+pub struct Instrument<S = CompiledSource> {
+    /// Signal program, including all native receiver instances.
+    pub signals: S,
     /// One route per public message inlet, in WGL declaration order.
     pub routes: Vec<Route>,
+}
+
+impl Instrument<ir::Source> {
+    /// Encode the signals for the block interpreter. Routes still address
+    /// the original instances and run in cable order.
+    #[must_use]
+    pub fn into_compiled(self) -> Instrument {
+        Instrument {
+            signals: self.signals.into_compiled(),
+            routes: self.routes,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -417,7 +431,20 @@ impl<'a> Wiring<'a> {
     }
 }
 
-/// Compile a named source with Rust-typed public controls and signal outlets.
+/// Compile a named source with typed control routes and portable signal bytecode.
+///
+/// # Errors
+/// Returns the same errors as [`schedule`].
+pub fn compile(
+    source: &str,
+    name: &str,
+    controls: &[Inlet],
+    catalog: &[(&'static str, Native)],
+) -> Result<Instrument, CompileError> {
+    schedule(source, name, controls, catalog).map(Instrument::into_compiled)
+}
+
+/// Schedule a named source with Rust-typed public controls and signal outlets.
 ///
 /// Each public `inlet` must match a Rust declaration by name. A cable can
 /// cross transparent subpatch boundaries. Conversions require an explicit
@@ -426,12 +453,12 @@ impl<'a> Wiring<'a> {
 /// # Errors
 /// Rejects missing or ambiguous bindings, incompatible payloads, multiple
 /// drivers, cycles, unused message sources, and invalid signal schedules.
-pub fn compile(
+pub fn schedule(
     source: &str,
     name: &str,
     controls: &[Inlet],
     catalog: &[(&'static str, Native)],
-) -> Result<Instrument, CompileError> {
+) -> Result<Instrument<ir::Source>, CompileError> {
     let mut graph = Graph::expand(
         source,
         Domain::Source {

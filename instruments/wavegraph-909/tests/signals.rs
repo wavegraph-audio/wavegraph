@@ -60,7 +60,7 @@ fn commands(lane: Option<Voice>, hits: &[(usize, Voice)]) -> Vec<Event<Message>>
 
 #[test]
 fn seven_processes_match_the_stems_parallel_return_and_clean_key() {
-    let graph = patch::compile(SOURCE).expect("Tr909");
+    let graph = patch::compile(SOURCE).expect("Tr909").into_compiled();
     let program = Program::<7>::decode(&graph.bytecode).expect("seven calls");
     let (n, d) = CLOCK;
     let clips = Samples::X0XPROC1;
@@ -132,7 +132,7 @@ fn seven_processes_match_the_stems_parallel_return_and_clean_key() {
 #[test]
 fn standalone_drum_models_accept_timed_stops_and_retriggers() {
     let graph = patch::compile(SOURCE).expect("Tr909");
-    for node in &graph.nodes {
+    for node in graph.nodes() {
         let (lane, mut voice) = child(node);
         if !matches!(lane, Some(Kick | Snare | Clap)) {
             continue;
@@ -223,4 +223,28 @@ fn reject_graphs_the_fixed_kit_cannot_play() {
         let graph = patch::compile(&SOURCE.replace(from, to)).expect("valid WGL");
         assert!(patch::bind(&graph).is_err(), "accepted {to}");
     }
+}
+
+#[test]
+fn an_intermediate_mix_reports_the_operation_that_would_clip() {
+    // Both dry taps are valid, so the first unsupported operation is the
+    // saturating mix feeding the parallel path. It has no native node ID.
+    let graph = patch::compile(
+        "patch Tr909
+         node kick BassDrum
+         node snare SnareDrum
+         mix sum kick.out snare.out
+         node drive Drive
+         connect sum.out drive.in
+         outlet Kick kick.out
+         outlet Snare snare.out
+         outlet Parallel drive.out
+         end",
+    )
+    .expect("valid WGL");
+    let error = patch::bind(&graph).expect_err("intermediate saturation");
+    assert!(
+        error.contains("line 4:") && error.contains("wide mix"),
+        "{error}"
+    );
 }

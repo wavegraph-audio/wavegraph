@@ -63,7 +63,7 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 3], Compi
         ],
     )?;
     Ok([
-        ("block.rs", block.body),
+        ("block.rs", block.into_expression()),
         ("ramp.rs", voice(source, Tick("envelope"))?),
         ("held.rs", voice(source, Pure("envelope"))?),
     ])

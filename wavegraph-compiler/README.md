@@ -161,10 +161,30 @@ Here the kick drives the sidechain at full level while the mix hears it
 at half level. The kick runs once. The caller can also instantiate `Drum`
 inside a stereo rack and connect `drum.key` to a compressor.
 
-The [808][tr808-wg] keeps its signal and MIDI wiring in one file.
-`compile_source` selects the `Tr808` definition and expands its metal
-section. `compile_note_patch` starts at the top-level MIDI inlet. Each
-compiler follows only the definitions reachable from its entry point.
+### Inspect the signal schedule
+
+The [808][tr808-wg] keeps signal and MIDI wiring in one file. Follow a
+Note On for key 42 through the top-level MIDI inlet. `compile_note_patch`
+routes it to `ClosedHat`. To find the sound that the strike gates,
+`ir::source` expands the metal section of `Tr808`. One `Metal` call produces
+two values. Both hats read the first and the cowbell reads the second.
+The shared oscillator bank advances once.
+
+Use `ir::rack` for a stereo rack or `ir::source` for a named patch. Both
+return a checked [schedule](src/ir.rs). Its three tables answer different
+questions.
+
+| Method | What determines the order? | What the backend sees |
+| --- | --- | --- |
+| `nodes()` | Native declaration order | A `NodeId` selects the state, options, and instance binding. |
+| `operations()` | Dependencies, then declaration order for ties | Each step reads earlier `ValueId`s in port order and assigns a consecutive range of results. |
+| `outputs()` | Stereo sides or named outlet order | Each outlet selects an existing value. Several names can share a tap. |
+
+Count logical values with `value_count()`. A block host can turn the
+schedule into v1 bytecode with `into_compiled()`. The existing `compile`
+and `compile_source` functions do this automatically. A Rust generator
+can use the same operations directly, leaving a shared sample in a
+local variable. The schedule adds no buffers to the renderer.
 
 ### Typed messages
 
@@ -206,7 +226,9 @@ declaration order. Two voices might use `&mut synth.left` and
 uses a local variable and takes no state slot. The host provides the Rust
 paths, checks or executes the returned signal schedule, and includes the
 generated functions in a private module. The [shared synth patch][synth]
-uses a single state slot, once per allocated voice.
+uses a single state slot, once per allocated voice. Its generator uses
+`build::messages::scheduled_bindings` to inspect the dry signal path and
+emit the same routes without encoding bytecode.
 
 Print the bindings or compare the generated calls with handwritten
 dispatch from the workspace root.
@@ -234,8 +256,10 @@ cargo test --locked -p wavegraph-compiler --features build --example subtractive
 
 ### Fuse a source patch into one sample loop
 
-For a graph of single-rate kernels, call `build::fuse` on the signal
-schedule returned by `compile_source` or `rust_bindings`. The build
+For a graph of single-rate kernels, use `build::compile_region` with a
+fixed binding table or `build::FusionPlan::analyze` on an `ir::Source`.
+For already encoded programs, `build::fuse` and `build::fuse_span` check
+the supplied bytes before using the same fusion pass. The build
 script supplies a Rust callable for each object. WGL determines which
 results feed which arguments. In the [subtractive patch][synth],
 `Subtractive` handles typed controls at event boundaries. The voice
@@ -290,15 +314,20 @@ The inner graph runs once per sample of one active key. Its intermediate
 signals stay in locals. This preserves the shared clocks and the
 existing block operations on either side of the fused loop.
 
-Call `build::compile_region` for a named patch with fixed native bindings,
-or `build::fuse_span` for an existing schedule with custom bindings.
-Each binding tells the compiler what can change.
+To inspect a specialization, call `build::plan_region` and iterate over
+`plan.steps()`. Each step pairs the original operation with a Rust binding
+and its placement. The binding tells the compiler what can change.
 
 - `Kernel::Tick` runs once per iteration. Use it for changing inputs,
   oscillator phases, delay lines, and filters with memory.
 - `Kernel::Pure` depends only on its inputs and fixed span parameters.
   If every input is invariant, the compiler emits the call in `setup`
   before the loop. Otherwise it stays in the loop `body`.
+
+Call `plan.emit()` to generate the two Rust fragments. Use
+`span.into_expression()` when the caller evaluates a single tick. It
+includes any setup in the same scope, even if a later change makes a
+previously moving input constant.
 
 The [Hoover bindings][hoover-build] specialize the same graph twice.
 While the contour moves, the level changes every frame. During sustain,

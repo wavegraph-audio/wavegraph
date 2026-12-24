@@ -7,12 +7,13 @@ use alloc::{format, string::String, vec::Vec};
 use wavegraph_compiler::{
     CompileError,
     build::{
+        FusionPlan,
         Kernel::{self, Pure, Tick},
-        compile_region,
+        plan_region,
     },
 };
 
-pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 3], CompileError> {
+pub(super) fn plans(source: &str) -> Result<[FusionPlan<'static>; 3], CompileError> {
     // Envelope rates depend only on panel settings and the gate at the
     // event boundary. Each clock still advances once per rendered frame.
     let mut kernels: Vec<(&str, &[&str], Kernel)> = alloc::vec![
@@ -26,7 +27,7 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 3], Compi
             Pure("Contours::new")
         ),
     ];
-    let contours = compile_region(source, "Tb303Contours", "levels", &kernels)?;
+    let contours = plan_region(source, "Tb303Contours", "levels", &kernels)?;
 
     // Expanding the same subpatch in the voice shares one set of levels
     // between the cutoff and VCA, including on frames without a new cutoff.
@@ -40,8 +41,8 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 3], Compi
         ("HighPass", &["audio"], Tick("coupling")),
         ("Vca", &["audio", "levels"], Pure("vca")),
     ]);
-    let voice = compile_region(source, "Tb303Voice", "audio", &kernels)?;
-    let output = compile_region(
+    let voice = plan_region(source, "Tb303Voice", "audio", &kernels)?;
+    let output = plan_region(
         source,
         "Tb303Output",
         "audio",
@@ -52,6 +53,14 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 3], Compi
             ("Outputs", &["clean", "driven"], Pure("outputs")),
         ],
     )?;
+    Ok([contours, voice, output])
+}
+
+pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 3], CompileError> {
+    let [contours, voice, output] = plans(source)?;
+    let contours = contours.emit()?;
+    let voice = voice.emit()?;
+
     // Scope positions are relative to this event span. Keep the frame
     // index local to the oscillator, outside the signal connections.
     let body = voice.body.replace('\n', "\n        ");
@@ -71,6 +80,6 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 3], Compi
             format!("{{\n{}    {levels}\n}}", contours.setup),
         ),
         ("voice.rs", render),
-        ("output.rs", output.body),
+        ("output.rs", output.emit()?.into_expression()),
     ])
 }

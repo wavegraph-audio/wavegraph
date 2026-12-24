@@ -8,6 +8,7 @@ extern crate std;
 
 #[cfg(feature = "build")]
 pub mod build;
+pub mod ir;
 mod notes;
 mod subpatch;
 mod syntax;
@@ -24,9 +25,9 @@ use alloc::{
     vec::Vec,
 };
 use core::fmt;
-use subpatch::{Domain, Graph, Leaf, Pin, Wire};
+use ir::{Kind, NodeId, Operation, Schedule, ValueId};
+use subpatch::{Graph, Leaf, Pin, Wire};
 use wavegraph_core::InstrumentId;
-use wavegraph_core::bytecode::{Op, VERSION};
 
 /// Signal inlet and outlet names in the order declared by a native processor.
 /// Names must be distinct within each direction. Each dot-separated component
@@ -148,18 +149,11 @@ struct PortRef {
     port: usize,
 }
 
-#[derive(Clone, Copy)]
-enum Instruction {
-    Native(u8),
-    Gain(u8),
-    Mix,
-}
-
 struct Object<'a> {
     alias: &'a str,
     line: usize,
     spec: NodeSpec,
-    instruction: Instruction,
+    kind: Kind,
     sources: Vec<Option<PortRef>>,
 }
 
@@ -184,16 +178,7 @@ pub fn compile(
     source: &str,
     catalog: impl Fn(&str) -> Option<NodeSpec>,
 ) -> Result<CompiledPatch, CompileError> {
-    let graph = Graph::expand(source, Domain::Signal)?;
-    compile_signals(&graph, catalog, |bus| {
-        let output = |index: usize, side: &str| {
-            let binding = graph.stereo[index].as_ref().ok_or_else(|| {
-                CompileError::new(graph.last_line, format!("missing {side} output"))
-            })?;
-            bus(binding)
-        };
-        Ok([output(0, "left")?, output(1, "right")?])
-    })
+    Ok(ir::rack(source, catalog)?.into_compiled())
 }
 
 /// Compile a named WGL `patch` as a source with independent signal outlets.
@@ -211,20 +196,13 @@ pub fn compile_source(
     name: &str,
     catalog: impl Fn(&str) -> Option<NodeSpec>,
 ) -> Result<CompiledSource, CompileError> {
-    let graph = Graph::expand(
-        source,
-        Domain::Source {
-            name,
-            messages: false,
-        },
-    )?;
-    source_signals(&graph, catalog)
+    Ok(ir::source(source, name, catalog)?.into_compiled())
 }
 
 fn source_signals(
     graph: &Graph<'_>,
     catalog: impl Fn(&str) -> Option<NodeSpec>,
-) -> Result<CompiledSource, CompileError> {
+) -> Result<ir::Source, CompileError> {
     if graph.outlets.is_empty() {
         return Err(CompileError::new(
             graph.last_line,
@@ -242,18 +220,18 @@ fn source_signals(
 
 // Both interfaces select from the same scheduled buses. Keep stereo routing
 // a fixed pair so existing callers never allocate a table of outlet names.
-type Bus<'a> = dyn Fn(&subpatch::Binding<'_>) -> Result<u8, CompileError> + 'a;
+type Bus<'a> = dyn Fn(&subpatch::Binding<'_>) -> Result<ValueId, CompileError> + 'a;
 
 fn compile_signals<Outputs>(
     graph: &Graph<'_>,
     catalog: impl Fn(&str) -> Option<NodeSpec>,
     select: impl FnOnce(&Bus<'_>) -> Result<Outputs, CompileError>,
-) -> Result<CompiledPatch<Outputs>, CompileError> {
+) -> Result<Schedule<Outputs>, CompileError> {
     let mut nodes = Vec::new();
     let mut objects = Vec::new();
     for (line, alias, leaf) in &graph.leaves {
         let line = *line;
-        let (spec, instruction) = match leaf {
+        let (spec, kind) = match leaf {
             Leaf::Native(kind, options) => {
                 let id = u8::try_from(nodes.len())
                     .map_err(|_| CompileError::new(line, "patch exceeds 256 native nodes"))?;
@@ -262,16 +240,16 @@ fn compile_signals<Outputs>(
                 })?;
                 spec.validate(kind, line)?;
                 nodes.push(bind_node(line, alias, kind, options)?);
-                (spec, Instruction::Native(id))
+                (spec, Kind::Call(NodeId(id)))
             }
-            Leaf::Gain(level) => (GAIN, Instruction::Gain(*level)),
-            Leaf::Mix => (MIX, Instruction::Mix),
+            Leaf::Gain(level) => (GAIN, Kind::Gain(*level)),
+            Leaf::Mix => (MIX, Kind::Mix),
         };
         objects.push(Object {
             alias,
             line,
             spec,
-            instruction,
+            kind,
             sources: vec![None; spec.inputs.len()],
         });
     }
@@ -282,8 +260,8 @@ fn compile_signals<Outputs>(
     let mut instances = BTreeSet::new();
     for (index, object) in objects.iter().enumerate() {
         ids.insert(Cow::Borrowed(object.alias), index);
-        if let Instruction::Native(id) = object.instruction {
-            let node = &nodes[usize::from(id)];
+        if let Kind::Call(id) = object.kind {
+            let node = &nodes[id.index()];
             if let Some(instance) = node.instance() {
                 if !instances.insert(instance) {
                     return Err(CompileError::new(
@@ -322,16 +300,15 @@ fn compile_signals<Outputs>(
             ));
         }
     }
-    let (bytecode, bases) = schedule(&objects)?;
+    let (operations, bases) = schedule(&objects)?;
     let outputs = select(&|binding| {
         let pin = graph.source(&binding.from, binding.line, |_| {})?;
         let port = resolve_port(&objects, &ids, binding.line, pin, false)?;
-        u8::try_from(bases[port.object].saturating_add(port.port))
-            .map_err(|_| CompileError::new(binding.line, "patch exceeds 256 signal buses"))
+        port.value(&bases, binding.line)
     })?;
-    Ok(CompiledPatch {
+    Ok(Schedule {
         nodes,
-        bytecode,
+        operations,
         outputs,
     })
 }
@@ -393,9 +370,22 @@ fn resolve_port(
     Ok(PortRef { object, port })
 }
 
-// Kahn's algorithm with declaration order as its tie breaker. Object IDs stay
-// fixed even when a forward connection changes the execution order.
-fn schedule(objects: &[Object<'_>]) -> Result<(Vec<u8>, Vec<usize>), CompileError> {
+impl PortRef {
+    // An outlet's position within its producer is fixed by the catalog.
+    // Both internal cables and public exports refer to this same value.
+    fn value(self, bases: &[usize], line: usize) -> Result<ValueId, CompileError> {
+        u8::try_from(bases[self.object].saturating_add(self.port))
+            .map(ValueId)
+            .map_err(|_| CompileError::new(line, "patch exceeds 256 signal buses"))
+    }
+}
+
+// Kahn's algorithm (A. B. Kahn, "Topological sorting of large networks",
+// CACM 5(11), 1962). Keep the lowest declaration index ready to break ties.
+// Node IDs stay fixed even when a forward cable changes the execution order.
+fn schedule(objects: &[Object<'_>]) -> Result<(Vec<Operation>, Vec<usize>), CompileError> {
+    // Count incoming cables, including two ports reading the same value.
+    // Each edge has one matching entry in its producer's consumer list.
     let mut consumers = vec![Vec::new(); objects.len()];
     let mut pending = Vec::with_capacity(objects.len());
     let mut ready = BTreeSet::new();
@@ -414,54 +404,33 @@ fn schedule(objects: &[Object<'_>]) -> Result<(Vec<u8>, Vec<usize>), CompileErro
             ready.insert(id);
         }
     }
+
+    // Only ready operations can consume values. By induction their producers
+    // already have a base, even when the producer appears later in the file.
+    let mut operations = Vec::with_capacity(objects.len());
     let mut bases = vec![0usize; objects.len()];
-    let mut next_bus = 0usize;
-    let mut bytecode = vec![VERSION];
-    // A CALL has a four-byte header and up to 255 one-byte input bus IDs.
-    let mut encoded = [0; 4 + u8::MAX as usize];
+    let mut next = 0;
     while let Some(id) = ready.pop_first() {
         let object = &objects[id];
         let inputs = object
             .sources
             .iter()
             .flatten()
-            .map(|source| {
-                u8::try_from(bases[source.object].saturating_add(source.port))
-                    .map_err(|_| CompileError::new(object.line, "patch exceeds 256 signal buses"))
-            })
+            .map(|source| source.value(&bases, object.line))
             .collect::<Result<Vec<_>, _>>()?;
-        bases[id] = next_bus;
-        next_bus = next_bus.saturating_add(object.spec.outputs.len());
-        if next_bus > 256 {
-            return Err(CompileError::new(
-                object.line,
-                "patch exceeds 256 signal buses",
-            ));
-        }
-        let op = match object.instruction {
-            Instruction::Native(id) => {
-                let outputs = u8::try_from(object.spec.outputs.len()).map_err(|_| {
-                    CompileError::new(object.line, "node exceeds 255 signal outlets")
-                })?;
-                Op::Call {
-                    object: id,
-                    inputs: &inputs,
-                    outputs,
-                }
-            }
-            Instruction::Gain(level) => Op::Gain {
-                input: inputs[0],
-                level,
-            },
-            Instruction::Mix => Op::Mix {
-                left: inputs[0],
-                right: inputs[1],
-            },
-        };
-        let len = op.encode(&mut encoded).map_err(|error| {
-            CompileError::new(object.line, format!("cannot encode instruction: {error:?}"))
-        })?;
-        bytecode.extend_from_slice(&encoded[..len]);
+
+        // Reserve consecutive values for this operation, then release its
+        // dependents. The first new value is also the base of outlet zero.
+        let op = Operation::new(
+            object.kind,
+            inputs,
+            next,
+            object.spec.outputs.len(),
+            object.line,
+        )?;
+        bases[id] = next;
+        next = op.outputs.end;
+        operations.push(op);
         for &dependent in &consumers[id] {
             pending[dependent] = pending[dependent].saturating_sub(1);
             if pending[dependent] == 0 {
@@ -469,6 +438,9 @@ fn schedule(objects: &[Object<'_>]) -> Result<(Vec<u8>, Vec<usize>), CompileErro
             }
         }
     }
+
+    // With no ready producer left, any unsatisfied dependency leads back
+    // to a cycle. Keep the declaration line for the blocked operation.
     if let Some(id) = pending.iter().position(|&count| count > 0) {
         let object = &objects[id];
         return Err(CompileError::new(
@@ -476,5 +448,5 @@ fn schedule(objects: &[Object<'_>]) -> Result<(Vec<u8>, Vec<usize>), CompileErro
             format!("signal cycle prevents scheduling '{}'", object.alias),
         ));
     }
-    Ok((bytecode, bases))
+    Ok((operations, bases))
 }

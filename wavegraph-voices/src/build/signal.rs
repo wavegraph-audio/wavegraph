@@ -27,7 +27,7 @@ pub(super) fn bind(source: &str) -> io::Result<String> {
         ],
     )
     .map_err(io::Error::other)?;
-    Ok(span.body)
+    Ok(span.into_expression())
 }
 
 #[cfg(test)]

@@ -42,6 +42,27 @@ fuses kernels into a sample loop. Swapping rack bytecode cannot change
 either instrument's internal wiring. A host must explicitly expose a
 replaceable graph and the kernels available to it.
 
+## Three steps toward a reusable VM
+
+1. **Share the signal schedule.** The [compiler IR](src/ir.rs) now records
+   each native declaration, ordered operation, input value, output range,
+   and selected tap. The [v1 encoder](src/ir/bytecode.rs) and
+   [Rust fusion pass](src/build/fusion.rs) consume this schedule. An
+   instrument can inspect setup and tick placement before emitting Rust.
+2. **Reuse modules and unify bindings.** Parse each file once, resolve
+   signal and control endpoints against the same instance table, and
+   specialize each region for the host's control states. Preserve cable
+   order and source locations across subpatches. Start with the moving
+   and held contours in Hoover and the three Super Saw control variants.
+3. **Extract the bounded VM and report resource use.** Give the compiler
+   and loader a common vocabulary for object counts, operations, values,
+   and observed taps. Keep independent checks in the loader. Compare
+   the full and half-gain racks against a reference evaluator before
+   experimenting with storage reuse.
+
+These steps keep the v1 wire format. Native code generation on the device
+is a separate research project.
+
 ## Give WGL one meaning before choosing a backend
 
 Resolve names and expand subpatches into a typed intermediate representation
@@ -63,10 +84,9 @@ A span ends when a relevant control changes. A pure calculation with fixed
 inputs can run once per span. A filter with fixed coefficients still has to
 advance its memory every sample.
 
-Lower the typed graph to a schedule that both the bytecode encoder and the
-Rust generator can consume directly. Today [fusion](src/build/fusion.rs)
-decodes the bytes again to recover that schedule. Give a future JIT the
-same scheduling rules.
+Lower the typed graph to the existing signal schedule. Only callers
+supplying an already encoded program need the bytecode import path.
+Give a future JIT the same scheduling rules.
 
 ### Preserve the clocks
 

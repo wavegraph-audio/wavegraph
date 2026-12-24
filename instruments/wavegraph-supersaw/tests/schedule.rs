@@ -7,42 +7,58 @@ const PATCH: &str = include_str!("../supersaw.wg");
 
 #[test]
 fn one_mixer_feeds_both_phases_and_one_control_frame_drives_both_consumers() {
-    let [(_, block), (_, moving), (_, held), (_, sweep), (_, output)] =
-        graph::compile(PATCH).expect("Super Saw");
-    for call in [
-        "stack()",
-        "high_pass(",
-        "decimate(",
-        "controls()",
-        "filter_amp(",
-    ] {
-        assert_eq!(block.matches(call).count(), 1, "{call} in {block}");
-    }
-    for call in ["sample()", "control()", "self.filter.process("] {
-        assert_eq!(output.matches(call).count(), 1, "{call} in {output}");
-    }
+    use wavegraph_compiler::build::{
+        Kernel,
+        Placement::{Setup, Tick},
+    };
 
-    // The VCA must keep running after the filter and velocity settle.
-    let (setup, tick) = held.split_once("for frame in rest").expect("held loop");
-    for call in ["sweep()", "velocity()"] {
-        assert_eq!(moving.matches(call).count(), 1);
-        assert_eq!(setup.matches(call).count(), 1);
-        assert!(!tick.contains(call));
-    }
-    assert!(!setup.contains("amplitude()"));
-    for body in [moving.as_str(), tick] {
-        assert_eq!(body.matches("amplitude()").count(), 1);
-        assert_eq!(body.matches("ControlFrame::new(").count(), 1);
-    }
+    let [block, moving, held, sweep, output] = graph::plans(PATCH).expect("Super Saw");
+    // Keep the seven ramps in one native call. Both oversampled phases
+    // pass through the high-pass and decimator before the output loop.
+    assert!(
+        block.steps().map(|(_, k, p)| (k, p)).eq([
+            "stack",
+            "high_pass",
+            "decimate",
+            "controls",
+            "filter_amp"
+        ]
+        .map(|name| (Kernel::Tick(name), Tick)))
+    );
 
-    // With constant gain the filter still changes at the output rate.
-    let (setup, tick) = sweep.split_once("for frame in rest").expect("sweep loop");
-    for call in ["velocity()", "amplitude()", "core::ops::Mul::mul("] {
-        assert_eq!(setup.matches(call).count(), 1);
-        assert!(!tick.contains(call));
-    }
-    assert_eq!(tick.matches("sweep()").count(), 1);
-    assert!(!setup.contains("sweep()"));
+    // Both the coefficient and the level must read the same control frame.
+    assert!(output.steps().all(|(_, _, p)| p == Tick));
+    assert!(
+        output
+            .steps()
+            .filter_map(|(_, k, _)| match k {
+                Kernel::Tick(name) => Some(name),
+                Kernel::Pure(_) => None,
+            })
+            .eq(["sample", "control", "self.filter.process"])
+    );
+    let [_, frame, coefficients, level, _, _] =
+        <&[_; 6]>::try_from(output.source().operations()).expect("six output operations");
+    assert!(frame.outputs.contains(&coefficients.inputs[0].index()));
+    assert_eq!(level.inputs, coefficients.inputs);
+
+    // Only the binding promises change. In filter, velocity, ADSR, gain,
+    // frame order, the ADSR keeps moving after the sweep settles. When
+    // gain settles first, the sweep must continue instead.
+    assert_eq!(moving.source(), held.source());
+    assert_eq!(moving.source(), sweep.source());
+    assert!(moving.steps().map(|(_, _, p)| p).eq([Tick; 5]));
+    assert!(
+        held.steps()
+            .map(|(_, _, p)| p)
+            .eq([Setup, Setup, Tick, Tick, Tick])
+    );
+    assert!(
+        sweep
+            .steps()
+            .map(|(_, _, p)| p)
+            .eq([Tick, Setup, Setup, Setup, Tick])
+    );
 }
 
 #[test]

@@ -32,5 +32,5 @@ pub(super) fn compile(source: &str) -> Result<String, CompileError> {
     )?;
     // The bank visits one voice at a time. Its only invariant is the
     // zero phase input, which folds to a literal at compile time.
-    Ok(format!("{{\n{}{}\n}}", span.setup, span.body))
+    Ok(span.into_expression())
 }

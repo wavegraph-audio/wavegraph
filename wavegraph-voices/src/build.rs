@@ -12,9 +12,9 @@ use alloc::{format, string::String};
 use std::{env, fs, io, path::PathBuf};
 use wavegraph_compiler::{
     NodeSpec, bind_message,
-    build::messages::{Native, rust_bindings},
+    build::messages::{Native, scheduled_bindings},
 };
-use wavegraph_core::{bytecode::Op, midi::Note};
+use wavegraph_core::midi::Note;
 
 const SOURCE: &str = include_str!("../subtractive.wg");
 
@@ -65,7 +65,7 @@ fn bind(source: &str) -> io::Result<String> {
             bind_message!(receiver "filter.depth" => SubtractiveVoice::set_filter_depth),
         ],
     );
-    let (patch, mut rust) = rust_bindings(
+    let (patch, mut rust) = scheduled_bindings(
         source,
         "Subtractive",
         &controls,
@@ -75,22 +75,13 @@ fn bind(source: &str) -> io::Result<String> {
     )
     .map_err(io::Error::other)?;
 
-    // The existing renderer writes the sole call's first bus straight to
-    // the caller. Reject a gain, mix, or extra tap we would otherwise skip.
+    // The catalog has one source with one output. The schedule calls each
+    // instance once, so a single operation leaves no gain or mix between
+    // the dry voice and the output that the renderer writes directly.
     let graph = patch.signals;
-    if !graph.nodes[0].options.is_empty()
-        || !matches!(graph.outputs.as_slice(), [(name, 0)] if name == "audio")
-        || !matches!(
-            Op::decode(&graph.bytecode[1..]),
-            Ok((
-                Op::Call {
-                    object: 0,
-                    inputs: [],
-                    outputs: 1
-                },
-                []
-            ))
-        )
+    if !matches!(graph.nodes(), [voice] if voice.options.is_empty())
+        || graph.operations().len() != 1
+        || !matches!(graph.outputs().as_slice(), [(name, _)] if name == "audio")
     {
         return Err(io::Error::other("expected one dry voice feeding audio"));
     }
