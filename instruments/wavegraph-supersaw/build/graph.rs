@@ -7,9 +7,9 @@ use alloc::string::String;
 use wavegraph_compiler::{
     CompileError,
     build::{
-        FusedSpan,
+        FusedSpan, FusionPlan,
         Kernel::{self, Pure, Tick},
-        compile_region,
+        plan_region,
     },
 };
 
@@ -19,8 +19,8 @@ fn control(
     sweep: Kernel,
     velocity: Kernel,
     amp: Kernel,
-) -> Result<FusedSpan, CompileError> {
-    compile_region(
+) -> Result<FusionPlan<'static>, CompileError> {
+    plan_region(
         source,
         "SuperSawControl",
         "controls",
@@ -50,8 +50,8 @@ fn remainder(span: FusedSpan) -> String {
     )
 }
 
-pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 5], CompileError> {
-    let block = compile_region(
+pub(super) fn plans(source: &str) -> Result<[FusionPlan<'static>; 5], CompileError> {
+    let block = plan_region(
         source,
         "SuperSawVoice",
         "audio",
@@ -63,7 +63,7 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 5], Compi
             ("FilterAmp", &["audio", "controls"], Tick("filter_amp")),
         ],
     )?;
-    let output = compile_region(
+    let output = plan_region(
         source,
         "SuperSawOutput",
         "audio",
@@ -81,11 +81,16 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 5], Compi
     let moving = control(source, Tick("sweep"), Tick("velocity"), Tick("amplitude"))?;
     let held = control(source, Pure("sweep"), Pure("velocity"), Tick("amplitude"))?;
     let sweep = control(source, Tick("sweep"), Pure("velocity"), Pure("amplitude"))?;
+    Ok([block, moving, held, sweep, output])
+}
+
+pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 5], CompileError> {
+    let [block, moving, held, sweep, output] = plans(source)?;
     Ok([
-        ("voice.rs", block.body),
-        ("control.rs", moving.body),
-        ("held.rs", remainder(held)),
-        ("sweep.rs", remainder(sweep)),
-        ("output.rs", output.body),
+        ("voice.rs", block.emit()?.into_expression()),
+        ("control.rs", moving.emit()?.into_expression()),
+        ("held.rs", remainder(held.emit()?)),
+        ("sweep.rs", remainder(sweep.emit()?)),
+        ("output.rs", output.emit()?.into_expression()),
     ])
 }

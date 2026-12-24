@@ -39,5 +39,8 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 2], Compi
             ("Vca", &["audio", "level"], Pure("amplify")),
         ],
     )?;
-    Ok([("voice.rs", voice.body), ("tone.rs", tone.body)])
+    Ok([
+        ("voice.rs", voice.into_expression()),
+        ("tone.rs", tone.into_expression()),
+    ])
 }

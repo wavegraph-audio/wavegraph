@@ -4,7 +4,9 @@ mod fusion;
 pub mod messages;
 mod notes;
 
-pub use fusion::{FusedSpan, Kernel, compile_region, fuse, fuse_span};
+pub use fusion::{
+    FusedSpan, FusionPlan, Kernel, Placement, compile_region, fuse, fuse_span, plan_region,
+};
 pub use notes::{instrument_bindings, note_bindings};
 
 use crate::{CompiledPatch, NodeSpec};

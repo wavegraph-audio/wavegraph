@@ -7,37 +7,76 @@ const PATCH: &str = include_str!("../tb303.wg");
 
 #[test]
 fn each_state_advances_once_even_at_a_fan_out() {
-    let [(_, contours), (_, voice), (_, output)] = graph::compile(PATCH).expect("303");
-    let once = |body: &str, call: &str| {
-        assert_eq!(body.matches(call).count(), 1, "{call} in {body}");
+    use wavegraph_compiler::build::{
+        Kernel::{Pure, Tick},
+        Placement,
     };
-    for call in [
-        "rates()",
-        "env.decay(",
-        "env.amplitude(",
-        "env.accent(",
-        "Contours::new(",
-    ] {
-        once(&contours, call);
-        once(&voice, call);
+    let [contours, voice, output] = graph::plans(PATCH).expect("303");
+
+    // During silence and playback the same envelope clocks must run. Only
+    // the rate calculation can move ahead of the first sample.
+    for plan in [&contours, &voice] {
+        for (kernel, place) in [
+            (Pure("rates"), Placement::Setup),
+            (Tick("env.decay"), Placement::Tick),
+            (Tick("env.amplitude"), Placement::Tick),
+            (Tick("env.accent"), Placement::Tick),
+            (Pure("Contours::new"), Placement::Tick),
+        ] {
+            let mut occurrences = plan.steps().filter(|&(_, k, _)| k == kernel);
+            assert_eq!(occurrences.next().expect("contour operation").2, place);
+            assert!(occurrences.next().is_none());
+        }
     }
-    let (setup, body) = voice
-        .split_once("for (frame, sample)")
-        .expect("sample loop");
-    once(setup, "rates()");
-    for call in [
-        "glide(",
-        "oscillator(",
-        "cutoff(",
-        "ladder(",
-        "coupling(",
-        "vca(",
-    ] {
-        once(body, call);
-    }
-    for call in ["muffler.sample(", "overdrive.sample(", "outputs("] {
-        once(&output, call);
-    }
+
+    // Fan-out must read the exact same value. Counting producer calls
+    // alone would miss a correctly typed cable from the wrong source.
+    assert!(
+        voice
+            .steps()
+            .filter_map(|(_, k, _)| match k {
+                Tick(name) => Some(name),
+                Pure(_) => None,
+            })
+            .eq([
+                "glide",
+                "env.decay",
+                "env.amplitude",
+                "env.accent",
+                "cutoff",
+                "oscillator",
+                "ladder",
+                "coupling"
+            ])
+    );
+    let input = |kernel, port: usize| {
+        let (op, _, place) = voice
+            .steps()
+            .find(|&(_, k, _)| k == kernel)
+            .expect("voice operation");
+        assert_eq!(place, Placement::Tick);
+        op.inputs[port]
+    };
+    let levels = input(Tick("cutoff"), 0);
+    assert_eq!(levels, input(Pure("vca"), 1));
+    assert!(
+        voice
+            .steps()
+            .any(|(op, k, _)| k == Pure("Contours::new") && op.outputs.contains(&levels.index()))
+    );
+
+    assert!(output.steps().map(|(_, k, _)| k).eq([
+        Tick("voice"),
+        Tick("muffler.sample"),
+        Tick("overdrive.sample"),
+        Pure("outputs")
+    ]));
+    let [_, muffler, drive, taps] = <&[_; 4]>::try_from(output.source().operations())
+        .expect("voice, muffler, overdrive, and output taps");
+    assert!(muffler.outputs.contains(&drive.inputs[0].index()));
+    assert_eq!(taps.inputs[0], drive.inputs[0]);
+    assert!(drive.outputs.contains(&taps.inputs[1].index()));
+    assert!(output.steps().all(|(_, _, p)| p == Placement::Tick));
 }
 
 #[test]

@@ -3,8 +3,11 @@
 
 use wavegraph_compiler::{
     CompileError, NodeSpec, bind_message,
-    build::messages::{Inlet, Instrument, Native, Step, compile, rust_bindings},
+    build::messages::{
+        Inlet, Instrument, Native, Step, compile, rust_bindings, scheduled_bindings,
+    },
     compile_source,
+    ir::Kind,
 };
 
 const VOICE: NodeSpec = NodeSpec {
@@ -49,6 +52,44 @@ fn rust_routes_share_one_conversion_and_address_the_right_instances() {
     );
     let error = bind(&["synth"]).expect_err("missing state slot");
     assert!(error.message.contains("expected 2 Rust targets"));
+}
+
+#[test]
+fn changing_signal_order_preserves_receiver_indices_and_cable_order() {
+    fn set(state: &mut u8, value: u8) {
+        *state = value;
+    }
+
+    // Declare the filter and send it the control first. The oscillator
+    // must still render first because its signal feeds the filter.
+    let source = "patch Lead
+        inlet amount
+        node tone Filter
+        node osc Osc
+        connect amount.out tone.depth
+        connect amount.out osc.depth
+        connect osc.out tone.audio
+        outlet audio tone.out
+    end";
+    let controls = [bind_message!(control amount: u8)];
+    let depth = bind_message!(receiver "depth" => set);
+    let filter = NodeSpec {
+        inputs: &["audio"],
+        outputs: &["out"],
+    };
+    let catalog = [
+        ("Filter", Native::processor(filter, [depth])),
+        ("Osc", Native::processor(VOICE, [depth])),
+    ];
+    let targets = ["&mut synth.tone", "&mut synth.osc"];
+    let (patch, rust) = scheduled_bindings(source, "Lead", &controls, &catalog, "Lead", &targets)
+        .expect("native signal schedule");
+    assert!(matches!(patch.signals.operations()[0].kind, Kind::Call(id) if id.index() == 1));
+    assert!(rust.contains("set(&mut synth.tone, v0);\n    set(&mut synth.osc, v0);"));
+
+    let encoded = rust_bindings(source, "Lead", &controls, &catalog, "Lead", &targets)
+        .expect("portable signal program");
+    assert_eq!(encoded, (patch.into_compiled(), rust));
 }
 
 #[test]

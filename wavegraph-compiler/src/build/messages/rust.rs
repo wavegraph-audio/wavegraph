@@ -1,8 +1,8 @@
 //! Lower validated routes to straight-line Rust. Only the build script
 //! supplies Rust syntax. WGL selects catalog entries and value indices.
 
-use super::{Inlet, Instrument, Native, Step, compile};
-use crate::CompileError;
+use super::{Inlet, Instrument, Native, Step, schedule};
+use crate::{CompileError, ir};
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
 
@@ -58,7 +58,23 @@ impl Control {
     }
 }
 
-/// Compile a source instrument and emit a `pub(super)` function per control.
+/// Generate [`scheduled_bindings`] and encode the signals for the block interpreter.
+///
+/// # Errors
+/// Returns the same errors as [`scheduled_bindings`].
+pub fn rust_bindings(
+    source: &str,
+    name: &str,
+    controls: &[Control],
+    catalog: &[(&'static str, Native)],
+    state: &str,
+    targets: &[&str],
+) -> Result<(Instrument, String), CompileError> {
+    let (patch, rust) = scheduled_bindings(source, name, controls, catalog, state, targets)?;
+    Ok((patch.into_compiled(), rust))
+}
+
+/// Return the signal schedule and emit a `pub(super)` function per control.
 ///
 /// Prefix the inlet with `route_` so Rust keywords remain valid WGL names.
 /// Each function receives `synth: &mut State` (using the supplied `state`
@@ -72,25 +88,26 @@ impl Control {
 /// Check the returned signal program before embedding the generated code.
 ///
 /// # Errors
-/// Returns a [`compile`] error for invalid wiring. Rejects a missing Rust
+/// Returns a [`schedule`] error for invalid wiring. Rejects a missing Rust
 /// binding or a mismatch between the state table and the signal nodes.
-pub fn rust_bindings(
+pub fn scheduled_bindings(
     source: &str,
     name: &str,
     controls: &[Control],
     catalog: &[(&'static str, Native)],
     state: &str,
     targets: &[&str],
-) -> Result<(Instrument, String), CompileError> {
+) -> Result<(Instrument<ir::Source>, String), CompileError> {
     let inlets: Vec<_> = controls.iter().map(|control| control.inlet).collect();
-    let patch = compile(source, name, &inlets, catalog)?;
+    let patch = schedule(source, name, &inlets, catalog)?;
     let end = source.lines().count();
-    if patch.signals.nodes.len() != targets.len() {
+    let nodes = patch.signals.nodes();
+    if nodes.len() != targets.len() {
         return Err(CompileError::new(
             end,
             format!(
                 "expected {} Rust targets, found {}",
-                patch.signals.nodes.len(),
+                nodes.len(),
                 targets.len()
             ),
         ));
@@ -129,7 +146,7 @@ pub fn rust_bindings(
                     writeln!(rust, "    let v{output} = {path}(v{input});")
                 }
                 Step::Deliver { node, inlet, input } => {
-                    let object = &patch.signals.nodes[node];
+                    let object = &nodes[node];
                     let path = native(&object.kind)
                         .and_then(|n| n.inputs.iter().find(|port| port.name == inlet))
                         .and_then(|port| port.receiver)

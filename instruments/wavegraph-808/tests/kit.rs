@@ -123,7 +123,9 @@ const SOURCE: &str = include_str!("../tr808.wg");
 fn a_patch_of_standalone_children_matches_the_kit_stems() {
     // Execute the unmodified WGL bytecode through Process, independently
     // of the generated direct calls used in both of the kit's renderers.
-    let graph = patch::compile(SOURCE).expect("808 signal patch");
+    let graph = patch::compile(SOURCE)
+        .expect("808 signal patch")
+        .into_compiled();
     let program = Program::<7>::decode(&graph.bytecode).expect("seven native calls");
     let mut children: Vec<Box<dyn Process<u8, I24>>> = graph
         .nodes
@@ -188,6 +190,15 @@ fn a_patch_of_standalone_children_matches_the_kit_stems() {
 fn signal_cables_determine_the_specialized_taps() {
     let bind = |source: &str| patch::bind(&patch::compile(source).expect("valid signal graph"));
     let original = bind(SOURCE).expect("factory wiring");
+
+    // Declaring Metal after its three consumers changes the object IDs.
+    // Both taps must still come from the same earlier call in the schedule.
+    let forward = SOURCE.replace("    node bank Metal\n", "").replace(
+        "node bell Cowbell",
+        "node bell Cowbell\n    node bank Metal",
+    );
+    assert_eq!(bind(&forward).expect("forward references"), original);
+
     let rewired = SOURCE.replace("bank.hats open.in", "bank.pair open.in");
     let variant = bind(&rewired).expect("open hat listening to the pair");
     assert_eq!(
@@ -204,6 +215,15 @@ fn signal_cables_determine_the_specialized_taps() {
             .expect_err("wrong source")
             .contains("Metal outlet")
     );
+
+    // An extra outlet must not expose a raw oscillator as a triggerable drum.
+    let exposed = SOURCE
+        .replace("outlet bell", "outlet raw bank.pair\n    outlet bell")
+        .replace(
+            "outlet Kick      kick.out",
+            "outlet Kick kick.out\n    outlet Raw metal.raw",
+        );
+    assert!(bind(&exposed).expect_err("raw tap").contains("raw Metal"));
 }
 
 #[test]

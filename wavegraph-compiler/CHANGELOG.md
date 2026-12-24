@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- Inspect native state bindings, signal dependencies, and output taps with
+  `ir::rack` and `ir::source`. The existing compile functions encode the
+  same schedules as v1 bytecode.
+- Inspect span setup and per-tick operations with `build::FusionPlan`
+  before emitting Rust. Generate typed control routes alongside the
+  schedule with `build::messages::scheduled_bindings`.
+
 ## 0.2.0 (2026-12-12)
 
 - Add the `build` feature for compiling WGL in Cargo build scripts. Combine
