@@ -13,10 +13,13 @@ use crate::{
 pub(crate) struct Session {
     pub surface: Surface,
     link: LinkState,
-    banner: Option<(u32, PeerName)>,
+    peer: Option<PeerName>,
+    ticks: u32,
     rx: u32,
     gaps: u32,
     tx: u32,
+    #[cfg(feature = "browser")]
+    midi: [[u8; 3]; 3],
     last: Option<u32>,
     sent: [[u8; 4]; 20],
 }
@@ -27,19 +30,18 @@ impl Session {
         let was_ready = matches!(self.link, LinkState::Ready(_));
         let ready = matches!(link, LinkState::Ready(_));
         self.link = link;
-        // Show the first MIDI-ready edge for 1.5 seconds, even on idle
-        // decks. Use the board clock so missed LCD frames cannot extend
-        // the banner. Encryption changes on the same link do not retrigger it.
-        const DURATION: u32 = 3 * fm1::time::Timers::TICK_HZ / 2;
+        // Keep the advertised name through encryption changes. The LCD
+        // times each dialog from its first visible frame, even after boot.
+        self.ticks = now;
         if ready && !was_ready {
             self.invalidate();
-            self.banner = Some((now, peer));
-        } else if !ready
-            || self
-                .banner
-                .is_some_and(|(start, _)| now.wrapping_sub(start) >= DURATION)
-        {
-            self.banner = None;
+            #[cfg(feature = "browser")]
+            {
+                self.midi = [[0; 3]; 3];
+            }
+            self.peer = Some(peer);
+        } else if !ready {
+            self.peer = None;
         }
         was_ready && !ready
     }
@@ -56,8 +58,37 @@ impl Session {
         self.invalidate();
     }
 
+    /// Only a displacement advances the sender clock for that deck. A
+    /// packet for the other deck, a cue jump, or a fader cannot bias it.
+    #[cfg(any(target_os = "none", test))]
+    pub fn timed(
+        &mut self,
+        controls: &mut Controls,
+        status: Status,
+        event: fm1_bluetooth::Received,
+        now: u32,
+    ) {
+        let before = controls.decks.map(|d| (d.cue, d.jog));
+        self.receive(controls, status, event.packet, now);
+        for (d, (cue, jog)) in controls.decks.iter_mut().zip(before) {
+            if d.cue == cue && d.jog != jog {
+                d.jog_ms = Some(event.timestamp_ms);
+            }
+        }
+    }
+
     pub fn receive(&mut self, controls: &mut Controls, status: Status, packet: [u8; 4], now: u32) {
         self.rx = self.rx.saturating_add(1);
+        // Capture before mapping so HOME can reveal an unrecognized button.
+        // Keep the last three presses or nonzero CCs, newest first. Ignore
+        // releases so a click followed by LOAD 1 and LOAD 2 fits on screen.
+        #[cfg(feature = "browser")]
+        if let Some((0, message @ [0x90..=0x9f | 0xb0..=0xbf, _, 1..=127])) =
+            wavegraph_controller::usb_midi::decode(packet)
+        {
+            self.midi.rotate_right(1);
+            self.midi[0] = message;
+        }
         self.surface.apply(controls, status, packet, now);
     }
 
@@ -94,10 +125,15 @@ impl Session {
 
     pub fn publish(&self, status: &mut Status) {
         status.link = self.link;
-        status.banner = self.banner.map(|(_, peer)| peer);
+        status.peer = self.peer;
+        status.ticks = self.ticks;
         status.rx = self.rx;
         status.tx = self.tx;
         status.gaps = self.gaps;
+        #[cfg(feature = "browser")]
+        {
+            status.midi = self.midi;
+        }
     }
 }
 
@@ -105,8 +141,38 @@ impl Session {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "browser")]
     #[test]
-    fn banner_waits_for_midi_and_only_returns_on_reconnect() {
+    fn midi_history_includes_unmapped_presses_and_clears_on_reconnect() {
+        let mut s = Session::default();
+        let mut c = Controls::new();
+        let mut status = Status::default();
+        let peer = PeerName::from_report(b"DJControl Mix Ultra");
+        s.transition(LinkState::Ready(false), peer, 1);
+        for packet in [
+            [9, 0x90, 0, 127],
+            [9, 0x90, 0, 0],
+            [11, 0xb0, 1, 1],
+            [9, 0x92, 13, 127],
+            [8, 0x82, 13, 64],
+            [9, 0x90, 1, 42], // Unmapped button.
+            [11, 0xb0, 0, 0],
+            [0x19, 0x91, 13, 127],
+            [9, 0x91, 13, 128],
+        ] {
+            s.receive(&mut c, status, packet, 2);
+        }
+        s.transition(LinkState::Ready(true), peer, 3);
+        s.publish(&mut status);
+        assert_eq!(status.midi, [[0x90, 1, 42], [0x92, 13, 127], [0xb0, 1, 1]]);
+        s.transition(LinkState::Scanning, peer, 4);
+        s.transition(LinkState::Ready(true), peer, 5);
+        s.publish(&mut status);
+        assert_eq!(status.midi, [[0; 3]; 3]);
+    }
+
+    #[test]
+    fn peer_is_visible_exactly_while_midi_is_ready() {
         use LinkState::{Connecting, Discovering, Ready, Scanning};
         let mut s = Session::default();
         let mut status = Status::default();
@@ -120,15 +186,16 @@ mod tests {
             (3, Discovering, false),
             (4, Ready(false), true),
             (153, Ready(true), true),
-            (154, Ready(true), false),
-            (155, Ready(true), false),
-            (156, Scanning, false),
-            (157, Ready(true), true),
-            (158, Scanning, false),
+            (203, Ready(true), true),
+            (204, Ready(true), true),
+            (205, Ready(true), true),
+            (206, Scanning, false),
+            (207, Ready(true), true),
+            (208, Scanning, false),
         ] {
             s.transition(link, peer, start.wrapping_add(elapsed));
             s.publish(&mut status);
-            assert_eq!(status.banner, visible.then_some(peer));
+            assert_eq!(status.peer, visible.then_some(peer));
         }
     }
 
@@ -191,5 +258,22 @@ mod tests {
         );
         assert_eq!(c.decks[1].cross, 128);
         assert!(!c.leds().is_on(fm1_controls::Button::Lfo));
+    }
+
+    #[test]
+    fn controller_time_belongs_to_the_moving_deck() {
+        let mut c = Controls::new();
+        let mut s = Session::default();
+        for (packet, timestamp_ms) in [([11, 0xb1, 10, 1], 8187), ([11, 0xb2, 10, 1], 6)] {
+            let event = fm1_bluetooth::Received {
+                packet,
+                timestamp_ms,
+                last_timestamp_ms: 6,
+            };
+            s.timed(&mut c, Status::default(), event, 12);
+        }
+        assert_eq!(c.decks.map(|d| d.jog_ms), [Some(8187), Some(6)]);
+        s.gap(&mut c);
+        assert_eq!(c.decks.map(|d| d.jog_ms), [None; 2]);
     }
 }

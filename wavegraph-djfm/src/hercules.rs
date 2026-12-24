@@ -86,6 +86,9 @@ impl Strip {
         // resolution. Shift searches at four times normal top speed.
         let (ticks, scale) = match gesture {
             Jog::Touch(held) => {
+                if d.hold != held {
+                    d.jog_ms = None;
+                }
                 d.hold = held;
                 if held {
                     d.bend = 0;
@@ -156,7 +159,7 @@ pub(crate) fn crossfade(c: &mut Controls, position: u8) {
 
 impl Surface {
     /// Only cable zero carries the controller's three-byte MIDI messages.
-    /// The fixed records have no browser or load action.
+    /// Browse and Load address the USB list independently of the live mixer.
     pub(crate) fn apply(
         &mut self,
         controls: &mut Controls,
@@ -167,9 +170,37 @@ impl Surface {
         let Some((0, message)) = usb_midi::decode(packet) else {
             return false;
         };
+        // The openDJ Mix Ultra map assigns note 0 to the BROWSER switch
+        // on the master and Shift channels. Select on a press and go back
+        // on Shift+press. The shared decoder handles turns and LOAD 1/2.
+        #[cfg(feature = "browser")]
+        match message {
+            [0x90, 0, 1..=127] => {
+                controls.browser.select();
+                return true;
+            }
+            [0x93, 0, 1..=127] => {
+                controls.browser.back();
+                return true;
+            }
+            _ => {}
+        }
         let Some(control) = mix_ultra::decode(&message) else {
             return false;
         };
+        #[cfg(feature = "browser")]
+        if let Control::PlayPause(deck)
+        | Control::Cue(deck, _)
+        | Control::Rewind(deck)
+        | Control::HotCue { deck, .. }
+        | Control::Jog { deck, .. } = &control
+            && controls.decks[deck.index()].usb
+        {
+            if matches!(control, Control::PlayPause(_)) {
+                controls.browser.unavailable();
+            }
+            return true;
+        }
         let decks = &mut controls.decks;
         match control {
             Control::PlayPause(deck) => self.strips[deck.index()].play(&mut decks[deck.index()]),
@@ -219,6 +250,10 @@ impl Surface {
             }
             Control::Volume(deck, value) => decks[deck.index()].gain = scale(value, 127, 100),
             Control::Crossfader(value) => crossfade(controls, value),
+            #[cfg(feature = "browser")]
+            Control::Browse(ticks) => controls.browser.browse(ticks),
+            #[cfg(feature = "browser")]
+            Control::Load(deck) => controls.browser.pick(deck, decks[deck.index()].playing),
             _ => return false,
         }
         true
@@ -226,6 +261,11 @@ impl Surface {
 
     pub(crate) fn tick(&mut self, controls: &mut Controls, now: u32) {
         for (strip, d) in self.strips.iter_mut().zip(&mut controls.decks) {
+            #[cfg(feature = "browser")]
+            if d.usb {
+                *strip = Strip::default();
+                continue;
+            }
             strip.tick(d, now);
         }
     }
@@ -236,6 +276,7 @@ impl Surface {
         for (strip, d) in self.strips.iter_mut().zip(&mut controls.decks) {
             strip.cue(d, 0, false);
             d.hold = false;
+            d.jog_ms = None;
             d.bend = 0;
         }
     }
@@ -303,12 +344,67 @@ mod tests {
             [8, 0x91, 7, 127],
             [9, 0x91, 7, 128],
             [9, 0x91, 7, 0],
+            [9, 0x90, 1, 127],  // NEURAL MIX, next to BROWSER.
+            [9, 0x91, 12, 127], // Headphone cue, not LOAD.
+            [0x19, 0x90, 0, 127],
+            #[cfg(not(feature = "browser"))]
+            [9, 0x90, 0, 127],
+            #[cfg(not(feature = "browser"))]
+            [9, 0x93, 0, 127],
+            #[cfg(not(feature = "browser"))]
             [9, 0x92, 13, 127],
+            #[cfg(not(feature = "browser"))]
             [11, 0xb0, 1, 1],
         ] {
             assert!(!r.surface.apply(&mut r.controls, r.status, packet, 0));
         }
         assert_eq!(r.controls, Controls::new());
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn playing_deck_is_protected_at_load_press() {
+        use crate::browser::Command;
+
+        let mut r = Rig::new();
+        r.send([9, 0x90, 0, 127]);
+        r.controls.decks[0].playing = true;
+        r.send([9, 0x91, 13, 127]);
+        r.send([9, 0x92, 13, 127]);
+        assert_eq!(r.controls.browser.pop(), Some(Command::Playing(Deck::A)));
+        assert_eq!(r.controls.browser.pop(), Some(Command::Choose(Deck::B)));
+        assert!(r.controls.decks[0].playing);
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn browser_press_selects_and_load_buttons_address_their_own_decks() {
+        use crate::browser::Command;
+
+        let mut r = Rig::new();
+        r.controls
+            .apply(|_| false, |_| false, |e| i8::from(e == Encoder::Select));
+        r.send([9, 0x90, 0, 127]);
+        assert!(r.controls.browser.open);
+        assert_eq!(r.controls.browser.pop(), None);
+
+        // Multiple messages may arrive in one BLE burst. Neither release
+        // convention should duplicate a selection or send a second Back.
+        for (status, key, expected) in [
+            (0x90, 0, Command::Select),
+            (0x93, 0, Command::Back),
+            (0x91, 13, Command::Choose(Deck::A)),
+            (0x92, 13, Command::Choose(Deck::B)),
+        ] {
+            r.send([9, status, key, 127]);
+            for release in [[9, status, key, 0], [8, status & 0xef, key, 64]] {
+                assert!(!r.surface.apply(&mut r.controls, r.status, release, 0));
+            }
+            assert_eq!(r.controls.browser.pop(), Some(expected));
+            assert_eq!(r.controls.browser.pop(), None);
+        }
+        assert_eq!(r.controls.focus, 1);
+        assert_eq!(r.controls.decks, Controls::new().decks);
     }
 
     #[test]

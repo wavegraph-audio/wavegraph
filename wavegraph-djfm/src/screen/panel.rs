@@ -119,34 +119,6 @@ fn link_label(link: LinkState, home: bool) -> (heapless::String<40>, Rgb565) {
 
 #[cfg(feature = "hercules")]
 impl Canvas<'_> {
-    pub(super) fn connected(&mut self, peer: crate::radio::PeerName) {
-        use wavegraph_ui::embedded_graphics::mono_font::ascii::FONT_5X8;
-        // Fit the longest 29-byte local name plus brackets and the
-        // confirmation into 240 pixels. Center the pair as a single line.
-        let name = text(format_args!("[ {} ]", peer.label()));
-        let message = "Connected!";
-        let cells = name.len() + 1 + message.len();
-        let (font, y) = if cells <= 38 {
-            (&FONT_6X10, 4)
-        } else {
-            (&FONT_5X8, 5)
-        };
-        let width = usize::try_from(font.character_size.width).expect("glyph width");
-        let left = (WIDTH - width * cells) / 2;
-        let middle =
-            |start, len| u16::try_from(left + width * start + width * len / 2).expect("LCD width");
-        self.rect(0, 0, 240, 17, Rgb565::BLACK);
-        self.rect(0, 17, 240, 1, MINT);
-        self.label(middle(0, name.len()), y, font, &name, WHITE);
-        self.label(
-            middle(name.len() + 1, message.len()),
-            y,
-            font,
-            message,
-            MINT,
-        );
-    }
-
     pub(super) fn controller(
         &mut self,
         i: usize,
@@ -154,20 +126,23 @@ impl Canvas<'_> {
         focus: bool,
         link: LinkState,
         crossfader: u8,
+        usb: bool,
     ) -> Area {
-        let cell = Area::new(107, y + 3, 60, 12);
+        // Reclaim the demo FX indicators for longer library titles.
+        let left = if usb { 176 } else { 107 };
+        let cell = Area::new(left, y + 3, 60, 12);
         self.rect(cell.x, cell.y, cell.w, cell.h, title_background(focus));
         if i == 0 {
             let (label, color) = link_label(link, false);
-            self.small(137, y + 4, &label, color);
+            self.small(left + 30, y + 4, &label, color);
         } else {
             // Round the MIDI range 0..127 onto a 36px throw. Both center
-            // values 63 and 64 land on the middle tick at column 137.
-            let x = 119 + (u16::from(crossfader.min(127)) * 36 + 63) / 127;
-            self.small(111, y + 4, "A", MINT);
-            self.small(163, y + 4, "B", APRICOT);
-            self.rect(119, y + 8, 37, 2, INK);
-            self.rect(137, y + 5, 1, 8, MUTED);
+            // values 63 and 64 land on the middle tick.
+            let x = left + 12 + (u16::from(crossfader.min(127)) * 36 + 63) / 127;
+            self.small(left + 4, y + 4, "A", MINT);
+            self.small(left + 56, y + 4, "B", APRICOT);
+            self.rect(left + 12, y + 8, 37, 2, INK);
+            self.rect(left + 30, y + 5, 1, 8, MUTED);
             self.rect(x - 2, y + 4, 5, 10, WHITE);
             self.rect(x, y + 5, 1, 8, INK);
         }
@@ -188,6 +163,21 @@ impl Canvas<'_> {
         ));
         let peak = text(format_args!("CPU1 PEAK {} / 2901 US", status.render_us));
         let (link, color) = link_label(status.link, true);
+        // A click and both LOAD presses fit together, newest on the left.
+        // Leave pairing errors and reconnect instructions visible.
+        #[cfg(feature = "browser")]
+        let link = if matches!(status.link, LinkState::Ready(_)) && status.midi[0][0] != 0 {
+            let (mut line, _) = link_label(status.link, false);
+            let _ = line.push_str(" MIDI");
+            for [status, key, value] in status.midi {
+                if status != 0 {
+                    let _ = write!(line, " {status:02X}{key:02X}{value:02X}");
+                }
+            }
+            line
+        } else {
+            link
+        };
         // Three full u32 counters plus ten fixed cells fit the wider font.
         let midi = text(format_args!(
             "RX{} TX{} GAPS{}",
@@ -206,6 +196,12 @@ impl Canvas<'_> {
         );
         self.label(120, top + step, font, &peak, WHITE);
         self.label(120, top + 2 * step, font, &link, color);
+        #[cfg(feature = "browser")]
+        if status.usb_fault[0] != 0 {
+            let fault = core::str::from_utf8(&status.usb_fault).unwrap_or("USB ERROR");
+            self.label(120, top + 3 * step, font, fault.trim_end(), APRICOT);
+            return;
+        }
         self.label(120, top + 3 * step, font, &midi, WHITE);
     }
 }
@@ -224,7 +220,7 @@ pub(super) fn clocks(row: u16, pitch: i16) -> [u32; 2] {
 }
 
 impl Canvas<'_> {
-    pub(super) fn title(&mut self, i: usize, y: u16, d: Settings, focus: bool) {
+    pub(super) fn title(&mut self, i: usize, y: u16, d: Settings, focus: bool, usb: Option<&str>) {
         let c = DECK[i];
         let bg = title_background(focus);
         self.rect(0, y, 240, 18, bg);
@@ -233,6 +229,14 @@ impl Canvas<'_> {
             self.rect(4, y + 3, 15, 12, bg);
         }
         self.bold(11, y + 3, ["A", "B"][i], if focus { INK } else { c });
+        #[cfg(feature = "browser")]
+        if let Some(name) = usb {
+            self.small(97, y + 4, &crate::browser::label::<24>(name), WHITE);
+            self.rect(173, y + 5, 1, 9, EDGE);
+            return;
+        }
+        #[cfg(not(feature = "browser"))]
+        let _ = usb;
         self.bold(62, y + 3, ["SILVER BOX", "NIGHT SHIFT"][i], WHITE);
         self.rect(105, y + 5, 1, 9, EDGE);
         #[cfg(not(feature = "hercules"))]

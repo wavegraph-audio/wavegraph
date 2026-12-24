@@ -11,6 +11,7 @@
 use wavegraph_core::sample::I24;
 use wavegraph_ui::embedded_graphics::{pixelcolor::Rgb565, pixelcolor::raw::RawU16};
 
+#[cfg(any(not(feature = "browser"), test))]
 const SOUND: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/beats.bin"));
 const ORDER: &[u8; 256] = include_bytes!(concat!(env!("OUT_DIR"), "/sequence.bin"));
 const LEVELS: &[u8; 512] = include_bytes!(concat!(env!("OUT_DIR"), "/lut.bin"));
@@ -34,6 +35,21 @@ fn decode(code: u8) -> i32 {
     i32::from(i16::from_le_bytes([LEVELS[i], LEVELS[i + 1]]))
 }
 
+/// The browser bank stores 12,288 / 256 = 48 page numbers per beat.
+/// The high bits of the absolute sample index select a page. Its last
+/// byte repeats the next sample, so both taps use a single lookup even
+/// when scratching backwards across a page boundary.
+#[cfg(feature = "browser")]
+#[inline]
+fn taps(at: usize) -> (u8, u8) {
+    const INDEX: &[u8; 36 * 48 * 2] = include_bytes!(concat!(env!("OUT_DIR"), "/index.bin"));
+    const PAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pages.bin"));
+    let i = 2 * (at >> 8);
+    let page = u16::from_le_bytes([INDEX[i], INDEX[i + 1]]);
+    let offset = usize::from(page) * 257 + (at & 255);
+    (PAGES[offset], PAGES[offset + 1])
+}
+
 /// Linear interpolation in decoded amplitude keeps the slope independent
 /// of the compander. Both endpoints of every recorded beat are zero, so
 /// the successor of the last sample can be read from the same beat.
@@ -50,8 +66,11 @@ pub(crate) fn sample(deck: usize, pos: u64) -> I24 {
     let base = beat(deck, (pos >> 32) as usize) * 12288;
     let index = (((pos as u32) >> 2) * 3) >> 10;
     let offset = (index >> 8) as usize;
-    let a = decode(SOUND[base + offset]);
-    let b = decode(SOUND[base + (offset + 1).min(12287)]);
+    #[cfg(feature = "browser")]
+    let (a, b) = taps(base + offset);
+    #[cfg(not(feature = "browser"))]
+    let (a, b) = (SOUND[base + offset], SOUND[base + (offset + 1).min(12287)]);
+    let (a, b) = (decode(a), decode(b));
 
     // Q15 times a Q8 weight is Q23. The adjacent-sample difference
     // is at most 65,535 and the interpolant lies between the two ends.
@@ -59,9 +78,47 @@ pub(crate) fn sample(deck: usize, pos: u64) -> I24 {
     I24::new_unchecked((a << 8) + (b - a) * f)
 }
 
+/// One trajectory shared by the display and the two interpolation taps.
+/// A key counts sixteenths of a sample in the 16 kHz startup texture.
+#[cfg(feature = "browser")]
+pub(crate) fn head(block: u16) -> i32 {
+    let keys = include_bytes!(concat!(env!("OUT_DIR"), "/head.bin"));
+    let i = usize::from(block.min(350)) * 2;
+    i32::from(u16::from_le_bytes([keys[i], keys[i + 1]]))
+}
+
+#[cfg(feature = "browser")]
+pub(crate) fn scratch(block: u16, output: &mut wavegraph_fm1_core::OutputBlock) {
+    let source = include_bytes!(concat!(env!("OUT_DIR"), "/groove.bin"));
+    let start = head(block);
+    let travel = head(block + 1) - start;
+    // One key unit is 1/16 sample. Interpolating over 128 frames
+    // makes the phase Q11. Fade near zero speed to avoid a DC step.
+    let gain = travel.abs().min(192);
+    let mut phase = start * 128;
+    for frame in output {
+        let i = usize::try_from(phase >> 11).expect("within the groove");
+        let a = decode(source[i]);
+        let b = decode(source[i + 1]);
+        let pcm = a + (((b - a) * (phase & 2047)) >> 11);
+        *frame = [pcm * gain / 4; 2];
+        phase += travel;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn every_packed_interpolation_pair_matches_the_original() {
+        for (i, beat) in SOUND.as_chunks::<12288>().0.iter().enumerate() {
+            for j in 0..12288 {
+                assert_eq!(taps(i * 12288 + j), (beat[j], beat[(j + 1).min(12287)]));
+            }
+        }
+    }
 
     #[test]
     fn every_scroll_row_matches_the_decoded_record_in_both_directions() {

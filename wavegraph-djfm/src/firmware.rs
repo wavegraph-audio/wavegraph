@@ -56,6 +56,8 @@ mod app {
         let board = fm1::Board::take().expect("board");
         #[cfg(feature = "bench")]
         let bench = crate::bench::Bench::new(&board);
+        #[cfg(feature = "browser")]
+        let stick = Some(board.take_usb().expect("one storage host").into());
         #[cfg(feature = "hercules")]
         let radio = crate::radio::Radio::new(board.bluetooth);
         #[cfg(feature = "hercules")]
@@ -90,6 +92,8 @@ mod app {
                 },
                 service: Service {
                     polls,
+                    #[cfg(feature = "browser")]
+                    stick,
                     #[cfg(feature = "hercules")]
                     radio,
                     #[cfg(feature = "bench")]
@@ -127,6 +131,8 @@ mod app {
     impl RticTask for Panel {
         fn exec(&mut self) {
             self.timers.on_interrupt();
+            #[cfg(feature = "browser")]
+            crate::browser::clock::tick();
             let Some(scan) = self.panel.scan(&self.leds) else {
                 return;
             };
@@ -151,6 +157,8 @@ mod app {
     #[async_task(priority = 1, shared = [input, status])]
     struct Service {
         polls: Receiver<'static, bool, 1>,
+        #[cfg(feature = "browser")]
+        stick: Option<Cpu0<fm1::usb::UsbPort>>,
         #[cfg(feature = "bench")]
         bench: crate::bench::Bench,
         #[cfg(feature = "hercules")]
@@ -159,6 +167,25 @@ mod app {
     impl RticAsyncTask for Service {
         type SpawnInput = ();
         async fn exec(&mut self, (): ()) {
+            #[cfg(feature = "browser")]
+            {
+                let port = self.stick.take().expect("one USB0 owner").into_inner();
+                let mut input = self.shared().input;
+                let drive = crate::browser::usb::run(port, |visit| {
+                    input.lock(|(controls, _)| visit(controls));
+                });
+                // Poll BLE and recovery first on every wake. Returning
+                // drops the USB transfer, mount, and host before reset.
+                embassy_futures::select::select(self.service(), drive).await;
+            }
+            #[cfg(not(feature = "browser"))]
+            self.service().await;
+            peer::download();
+        }
+    }
+
+    impl Service {
+        async fn service(&mut self) {
             #[cfg(feature = "hercules")]
             let mut session = crate::session::Session::default();
             #[cfg(feature = "hercules")]
@@ -167,7 +194,7 @@ mod app {
                 if self.polls.recv().await.expect("panel owns wake sender") {
                     #[cfg(feature = "bench")]
                     self.bench.detach();
-                    peer::download();
+                    return;
                 }
                 #[cfg(feature = "bench")]
                 if let Some(event) = self.bench.poll() {
@@ -195,7 +222,7 @@ mod app {
                             match self.radio.receive() {
                                 Ok(Some(packet)) => {
                                     self.shared().input.lock(|(c, _)| {
-                                        session.receive(c, status, packet, now);
+                                        session.timed(c, status, packet, now);
                                     });
                                 }
                                 Ok(None) => break,
@@ -257,6 +284,10 @@ mod app {
                         #[cfg(feature = "hercules")]
                         {
                             s.positions = done.positions;
+                            #[cfg(feature = "browser")]
+                            {
+                                s.splash = done.splash;
+                            }
                         }
                     }
                 }
@@ -307,6 +338,8 @@ mod app {
             let pixels = SURFACE.take();
             let strip = STRIP.take();
             let mut screen = Screen::new();
+            #[cfg(feature = "browser")]
+            let mut last_usb_fault = [0; 32];
             let mut mark = cycles();
             let mut count = 0_u16;
             let mut fps = 0;
@@ -318,6 +351,17 @@ mod app {
                 let controls = self.shared().input.lock(|(controls, _)| *controls);
                 let mut status = self.shared().status.lock(|s| *s);
                 status.fps = fps;
+                #[cfg(feature = "browser")]
+                {
+                    if let Some(line) = crate::browser::usb::FAILURE.try_take() {
+                        last_usb_fault = line;
+                    }
+                    status.usb_fault = last_usb_fault;
+                }
+                #[cfg(feature = "browser")]
+                if let Some(page) = crate::browser::usb::PAGE.try_take() {
+                    screen.set_page(page);
+                }
                 let dirty = screen.draw(pixels, &controls, status);
                 if dirty.iter().any(Option::is_some) {
                     let mut bus = lcd.as_async(&mut self.delay).expect("SPI1");

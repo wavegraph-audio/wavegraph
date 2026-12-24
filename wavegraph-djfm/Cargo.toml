@@ -10,9 +10,17 @@ publish = false
 [features]
 # Only for an isolated test unit. USB MIDI can interrupt the performance.
 bench = ["fm1/usb-midi-copy"]
+# One powered stick on USB0. The Mix Ultra stays on the radio.
+browser = [
+    "hercules", "dep:wavegraph-media", "dep:fm1-fat32", "dep:embassy-futures", "dep:embassy-sync",
+    "wavegraph-media/anlz",
+    "dep:critical-section", "dep:embassy-time", "dep:embassy-time-driver",
+    "dep:embassy-time-queue-utils", "dep:sdmmc-async",
+]
 hercules = ["dep:fm1-bluetooth", "dep:wavegraph-controller"]
 
 [dependencies]
+embassy-futures = { version = "0.1.2", optional = true }
 fm1.workspace = true
 fm1-audio.workspace = true
 fm1-bluetooth = { workspace = true, optional = true }
@@ -23,15 +31,24 @@ wavegraph-core.workspace = true
 wavegraph-fm1-core.workspace = true
 wavegraph-fx.workspace = true
 wavegraph-lfo.workspace = true
+wavegraph-media = { workspace = true, optional = true }
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
+critical-section = { version = "1", optional = true }
+embassy-sync = { version = "0.9", optional = true }
+embassy-time = { version = "0.5.2", optional = true }
+embassy-time-driver = { version = "0.2.3", features = ["tick-hz-24_000_000"], optional = true }
+embassy-time-queue-utils = { version = "0.3.2", optional = true }
+fm1-fat32 = { version = "0.3.0", optional = true }
 fm1-rticx = { workspace = true, features = ["async-display", "audio"] }
 wavegraph-fx = { workspace = true, features = ["fm1-ram-code"] }
 static_cell = "2.1.1"
 
 [target.'cfg(not(target_os = "none"))'.dependencies]
 critical-section = { version = "1.2", features = ["std"] }
+fm1-fat32 = { version = "0.3.0", default-features = false, optional = true }
+sdmmc-async = { version = "0.3.0", default-features = false, features = ["fat32", "test-support"], optional = true }
 
 [build-dependencies]
 wavegraph-303.workspace = true

@@ -198,15 +198,11 @@ impl Radio {
     }
 
     /// Preserve the stack's gap notification before any subsequent packet.
-    pub(crate) fn receive(&mut self) -> Result<Option<[u8; 4]>, ReceiveError> {
+    pub(crate) fn receive(&mut self) -> Result<Option<fm1_bluetooth::Received>, ReceiveError> {
         let Ok(central) = &mut self.central else {
             return Ok(None);
         };
-        Ok(central
-            .get()
-            .midi()
-            .try_receive()?
-            .map(|event| event.packet))
+        central.get().midi().try_receive()
     }
 
     pub(crate) fn send(&mut self, packet: [u8; 4], now: u32) -> bool {

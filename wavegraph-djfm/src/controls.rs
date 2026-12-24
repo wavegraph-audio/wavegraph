@@ -33,6 +33,9 @@ pub enum Bank {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub playing: bool,
+    /// A file assigned to this deck has no decoder yet.
+    #[cfg(feature = "browser")]
+    pub usb: bool,
     /// A change requests a jump, even if already paused.
     pub cue: u8,
     /// Q32 beats from the first downbeat, modulo the 128-beat arrangement.
@@ -44,6 +47,9 @@ pub struct Settings {
     /// Wrapping displacement since the last cue, in quarter ticks.
     #[cfg(feature = "hercules")]
     pub jog: i32,
+    /// Sender clock of the latest displacement, modulo 8192 milliseconds.
+    #[cfg(feature = "hercules")]
+    pub jog_ms: Option<u16>,
     /// Momentary rim bend in tenths of a percent.
     #[cfg(feature = "hercules")]
     pub bend: i8,
@@ -72,6 +78,8 @@ impl Settings {
     const fn new(beat: Beat) -> Self {
         Self {
             playing: false,
+            #[cfg(feature = "browser")]
+            usb: false,
             cue: 0,
             #[cfg(feature = "hercules")]
             seek: 0,
@@ -79,6 +87,8 @@ impl Settings {
             hold: false,
             #[cfg(feature = "hercules")]
             jog: 0,
+            #[cfg(feature = "hercules")]
+            jog_ms: None,
             #[cfg(feature = "hercules")]
             bend: 0,
             #[cfg(feature = "hercules")]
@@ -96,12 +106,24 @@ impl Settings {
         }
     }
 
+    #[cfg(feature = "browser")]
+    fn set_usb(&mut self, usb: bool) {
+        self.usb = usb;
+        self.jump(0);
+        self.playing = false;
+        self.hold = false;
+        self.bend = 0;
+        self.scrub = 0;
+        self.nudge = 0;
+    }
+
     pub(crate) fn jump(&mut self, position: u64) {
         self.cue = self.cue.wrapping_add(1);
         #[cfg(feature = "hercules")]
         {
             self.seek = position & ((1 << 39) - 1);
             self.jog = 0;
+            self.jog_ms = None;
         }
         #[cfg(not(feature = "hercules"))]
         debug_assert_eq!(position, 0);
@@ -175,6 +197,8 @@ const BLACK: [[PianoKey; 2]; 2] = [
 /// State updated once per completed, debounced panel sweep.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Controls {
+    #[cfg(feature = "browser")]
+    pub(crate) browser: crate::browser::Input,
     pub decks: [Settings; 2],
     pub focus: usize,
     pub overview: bool,
@@ -192,6 +216,8 @@ impl Controls {
     pub const fn new() -> Self {
         let decks = [Settings::new(Beat::Echo), Settings::new(Beat::Slicer)];
         Self {
+            #[cfg(feature = "browser")]
+            browser: crate::browser::Input::new(),
             decks,
             focus: 0,
             overview: true,
@@ -213,6 +239,27 @@ impl Controls {
         );
     }
 
+    /// The file probe may have yielded to PLAY. Check again under the
+    /// same lock that switches sources, without doing I/O in the lock.
+    #[cfg(feature = "browser")]
+    pub(crate) fn load_usb(&mut self, index: usize) -> bool {
+        let deck = &mut self.decks[index];
+        if deck.playing {
+            return false;
+        }
+        deck.set_usb(true);
+        true
+    }
+
+    #[cfg(feature = "browser")]
+    pub(crate) fn clear_usb(&mut self) {
+        for deck in &mut self.decks {
+            if deck.usb {
+                deck.set_usb(false);
+            }
+        }
+    }
+
     pub(crate) fn apply(
         &mut self,
         pressed: impl Fn(Button) -> bool,
@@ -222,18 +269,35 @@ impl Controls {
         // SELECT is directional. More clicks toward the same deck keep it
         // selected, even if the sweep also includes a transport command.
         let selection = turn(Encoder::Select);
-        if selection != 0 {
+        #[cfg(feature = "browser")]
+        let browsing = self.browser.panel(
+            &pressed,
+            selection,
+            self.focus,
+            self.decks[self.focus].playing,
+        );
+        #[cfg(not(feature = "browser"))]
+        let browsing = false;
+        if !browsing && selection != 0 {
             self.focus = usize::from(selection > 0);
         }
 
         let selected = &mut self.decks[self.focus];
+        #[cfg(feature = "browser")]
+        if selected.usb && pressed(Button::Play) {
+            self.browser.unavailable();
+        }
         if pressed(Button::Rec) {
             selected.jump(0);
             selected.playing = false;
         } else if pressed(Button::Play) {
-            selected.playing = !selected.playing;
+            #[cfg(feature = "browser")]
+            let playable = !selected.usb;
+            #[cfg(not(feature = "browser"))]
+            let playable = true;
+            selected.playing = playable && !selected.playing;
         }
-        if pressed(Button::Sel) {
+        if !browsing && pressed(Button::Sel) {
             selected.enabled = !selected.enabled;
         }
         selected.division = turn_bounded(selected.division, turn(Encoder::Algorithm), 1, 0..=4);
@@ -244,11 +308,18 @@ impl Controls {
             i8::from(held(right.into())).saturating_sub(i8::from(held(left.into())))
         };
         for (i, deck) in self.decks.iter_mut().enumerate() {
+            #[cfg(feature = "browser")]
+            if deck.usb {
+                continue;
+            }
             deck.scrub = direction(WHITE[i]);
             deck.nudge = direction(BLACK[i]);
         }
 
-        self.diagnostics = held(Button::Home.into());
+        let home = held(Button::Home.into());
+        #[cfg(feature = "browser")]
+        let home = self.browser.diagnostics(home);
+        self.diagnostics = !browsing && home;
         #[cfg(feature = "hercules")]
         if pressed(Button::Env) {
             self.retry = self.retry.wrapping_add(1);
@@ -301,6 +372,10 @@ impl Controls {
             }
             self.bank = Bank::Fx;
         }
+        #[cfg(feature = "browser")]
+        if pressed(Button::Home) {
+            self.bank = Bank::Mix;
+        }
     }
 
     /// Transport and SEL follow focus. The piano lamps follow both strips.
@@ -317,6 +392,11 @@ impl Controls {
         leds.set(Button::Edit, self.bank == Bank::Edit);
         leds.set(Button::Glo, self.overview);
         leds.set(Button::Home, self.diagnostics);
+        #[cfg(feature = "browser")]
+        if self.browser.open {
+            leds.set(Button::Seq, true);
+            leds.set(Button::Sel, true);
+        }
         #[cfg(feature = "hercules")]
         leds.set(Button::Lfo, self.crossfader != 64);
         for (i, deck) in self.decks.iter().enumerate() {

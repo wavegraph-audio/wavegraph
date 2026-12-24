@@ -1,0 +1,334 @@
+//! Keep the two live deck headers above a six-row USB directory. A turn
+//! repaints just the old and new selections and the details strip.
+use super::*;
+use crate::browser::View;
+
+const LIST: u16 = 58;
+const ROW: u16 = 24;
+const DETAILS: u16 = LIST + 6 * ROW;
+const ICE: Rgb565 = rgb565(0x99d4ff);
+
+impl Screen {
+    pub(crate) fn set_page(&mut self, next: View) {
+        self.next = Some(next);
+    }
+
+    pub(super) fn track(&self, index: usize) -> Option<&crate::browser::Visual> {
+        self.next.as_ref().or(self.page.as_ref())?.loaded[index].as_ref()
+    }
+
+    pub(super) fn changed(&self, index: usize) -> bool {
+        self.next.as_ref().is_some_and(|page| {
+            self.page
+                .as_ref()
+                .and_then(|old| old.loaded[index].as_ref())
+                != page.loaded[index].as_ref()
+        })
+    }
+
+    pub(super) fn files(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        controls: &Controls,
+        status: Status,
+    ) -> [Option<Area>; 6] {
+        let mut dirty = [None; 6];
+        let fresh = self.previous.is_none_or(|(old, _)| !old.browser.open);
+        let (old, prior) = self.previous.unwrap_or((*controls, status));
+        self.previous = Some((*controls, status));
+        if fresh {
+            canvas.0.fill(Rgb565::BLACK);
+        }
+
+        // LOAD can change the title without moving the cursor. The
+        // focused deck and both controller indicators stay independent.
+        for i in 0..2 {
+            let deck = controls.decks[i];
+            let before = old.decks[i];
+            let link = if i == 0 {
+                prior.link != status.link
+            } else {
+                old.crossfader != controls.crossfader
+            };
+            if fresh
+                || self.changed(i)
+                || link
+                || old.focus != controls.focus
+                || before.playing != deck.playing
+                || panel::indicators(before) != panel::indicators(deck)
+            {
+                let y = [0, 19][i];
+                let focus = controls.focus == i;
+                let usb = self.track(i).map(|track| track.title.as_str());
+                canvas.title(i, y, deck, focus, usb);
+                canvas.controller(i, y, focus, status.link, controls.crossfader, usb.is_some());
+                dirty[4 + i] = Some(Area::new(0, y, 240, 18));
+            }
+        }
+        if self.page.is_none() && self.next.is_none() {
+            self.next = Some(View::message("Scanning USB", "Looking for a FAT32 drive"));
+        }
+        if fresh || self.next.is_some() {
+            let before = self.page.as_ref();
+            let page = self.next.as_ref().or(before).expect("initial view");
+            if fresh
+                || before.is_none_or(|p| {
+                    p.offline != page.offline
+                        || p.folder != page.folder
+                        || p.items != page.items
+                        || p.offset != page.offset
+                        || p.more != page.more
+                })
+            {
+                canvas.directory(page, controls.focus);
+                dirty[0] = Some(Area::new(0, 38, 240, 202));
+            } else if let Some(old) = before
+                && old != page
+            {
+                if old.selected != page.selected {
+                    for (slot, index) in [old.selected, page.selected].into_iter().enumerate() {
+                        dirty[slot] = Some(canvas.row(page, index));
+                    }
+                }
+                canvas.details(page, controls.focus);
+                dirty[2] = Some(Area::new(0, DETAILS, 240, 18));
+            }
+            if let Some(page) = self.next.take() {
+                self.page = Some(page);
+            }
+        }
+        if fresh {
+            dirty = [None; 6];
+            dirty[0] = Some(Area::new(0, 0, 240, 240));
+        }
+        dirty
+    }
+}
+
+impl Canvas<'_> {
+    fn left(&mut self, x: u16, y: u16, text: &str, color: Rgb565) {
+        self.small(
+            x + 3 * u16::try_from(text.len()).expect("LCD cells"),
+            y,
+            text,
+            color,
+        );
+    }
+
+    fn directory(&mut self, page: &View, focus: usize) {
+        self.rect(0, 38, 240, 202, BACK);
+        self.rect(0, 38, 240, 20, INK);
+        self.rect(4, 41, 28, 14, ICE);
+        self.bold(18, 42, "USB", INK);
+        self.left(38, 43, &page.folder, WHITE);
+        self.rect(0, 220, 240, 20, PLATE);
+        if let Some((title, hint)) = page.offline {
+            self.bold(120, 114, title, WHITE);
+            self.small(120, 134, hint, ICE);
+            self.small(120, 225, "HOME  Decks", WHITE);
+            return;
+        }
+
+        let number = page.offset / 6 + 1;
+        let mut count = heapless::String::<16>::new();
+        if number > 9999 {
+            let _ = count.push_str("9999+");
+        } else {
+            let _ = write!(count, "{number:02}{}", if page.more { " >" } else { "" });
+        }
+        self.small(218, 43, &count, ICE);
+        if page.items.is_empty() {
+            self.small(120, 110, "No music files or folders", MUTED);
+        }
+        for i in 0..page.items.len() {
+            self.row(page, i);
+        }
+        self.details(page, focus);
+        self.small(120, 225, "SEL Open/Load   1 A   2 B   HOME Decks", WHITE);
+    }
+
+    fn row(&mut self, page: &View, index: usize) -> Area {
+        let row = &page.items[index];
+        let y = LIST + ROW * u16::try_from(index).expect("six rows");
+        let selected = index == page.selected;
+        let bg = if selected {
+            ICE
+        } else if index.is_multiple_of(2) {
+            BACK
+        } else {
+            PLATE
+        };
+        self.rect(0, y, 240, ROW, bg);
+        let accent = if selected {
+            INK
+        } else if row.folder {
+            APRICOT
+        } else {
+            ICE
+        };
+        if row.kind == "DIR" {
+            self.rect(10, y + 6, 7, 3, accent);
+            self.rect(10, y + 8, 15, 9, accent);
+            self.rect(11, y + 10, 13, 1, bg);
+        } else {
+            self.small(18, y + 7, &row.kind, accent);
+        }
+        self.left(37, y + 7, &row.title, if selected { INK } else { WHITE });
+        if selected {
+            self.small(232, y + 7, ">", INK);
+        }
+        Area::new(0, y, 240, ROW)
+    }
+
+    fn details(&mut self, page: &View, focus: usize) {
+        self.rect(0, DETAILS, 240, 18, INK);
+        if let Some(note) = page.notice {
+            self.left(6, DETAILS + 3, note, WHITE);
+            return;
+        } else if !page.detail.is_empty() {
+            self.left(6, DETAILS + 3, &page.detail, ICE);
+            return;
+        } else if page.bytes.is_some() {
+            self.left(
+                6,
+                DETAILS + 3,
+                ["SEL loads A", "SEL loads B"][focus],
+                DECK[focus],
+            );
+        } else {
+            self.left(6, DETAILS + 3, "ARP to rescan", MUTED);
+        }
+        if let Some(bytes) = page.bytes {
+            let mut size = heapless::String::<20>::new();
+            if bytes < 1_000_000 {
+                let _ = write!(size, "{bytes} B");
+            } else {
+                let _ = write!(size, "{}.{} MB", bytes / 1_000_000, bytes / 100_000 % 10);
+            }
+            self.left(
+                234 - 6 * u16::try_from(size.len()).expect("size label"),
+                DETAILS + 3,
+                &size,
+                WHITE,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::Item;
+
+    #[test]
+    fn late_load_replaces_one_title_and_its_trace_after_home() {
+        let mut screen = Screen::new();
+        let mut c = Controls::new();
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        let mut status = Status::default();
+        let mut page = View::default();
+        screen.set_page(page.clone());
+        screen.draw(&mut frame, &c, status);
+        status.ticks = 200;
+        screen.draw(&mut frame, &c, status);
+        let demo = frame;
+
+        // The title arrives after the picker has already closed. The
+        // next page has identical labels, with analysis now available.
+        assert!(c.load_usb(0));
+        page.loaded[0] = Some(crate::browser::Visual {
+            title: "Warehouse".try_into().expect("title"),
+            pending: true,
+            ..Default::default()
+        });
+        screen.set_page(page.clone());
+        screen.draw(&mut frame, &c, status);
+        assert_ne!(frame[..18 * WIDTH], demo[..18 * WIDTH]);
+        assert_eq!(frame[28 * WIDTH..56 * WIDTH], demo[28 * WIDTH..56 * WIDTH]);
+        let track = page.loaded[0].as_mut().expect("deck A");
+        track.pending = false;
+        track.overview.push(0xff).expect("one column");
+        screen.set_page(page.clone());
+        screen.draw(&mut frame, &c, status);
+        assert_eq!(frame[22 * WIDTH + 4], MINT);
+        assert_eq!(frame[180 * WIDTH + 83], MINT);
+
+        // A short, silent PWV3 is authoritative. Do not repeat it or
+        // leave the previous whole-track trace below it.
+        let track = page.loaded[0].as_mut().expect("deck A");
+        track.detail.push(0).expect("one column");
+        screen.set_page(page);
+        screen.draw(&mut frame, &c, status);
+        assert_eq!(frame[180 * WIDTH + 83], Rgb565::BLACK);
+        c.clear_usb();
+        screen.set_page(View::message("Waiting for USB", "FAT32"));
+        screen.draw(&mut frame, &c, status);
+        assert!(frame == demo);
+    }
+
+    #[test]
+    fn edits_disconnect_and_dialog_expiry_leave_no_stale_rows() {
+        let mut c = Controls::new();
+        let mut s = Status::default();
+        let mut page = View::default();
+        page.folder.push('/').expect("root");
+        for name in ["Silver Box", "Night Shift"] {
+            page.items
+                .push(Item {
+                    title: name.try_into().expect("title"),
+                    kind: "MP3".try_into().expect("format"),
+                    folder: false,
+                })
+                .expect("row");
+        }
+        let mut screen = Screen::new();
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        let mut lcd = frame;
+        let mut fresh = frame;
+        for step in 0..10 {
+            match step {
+                0 => {}
+                1 | 8 => c.browser.browse(1),
+                2 => {
+                    page.selected = 1;
+                    page.bytes = Some(5_000_000);
+                }
+                3 => {
+                    page.loaded[1] = Some(crate::browser::Visual {
+                        title: "Night Shift.mp3".try_into().expect("name"),
+                        ..Default::default()
+                    });
+                    assert!(c.load_usb(1));
+                }
+                4 => s.ticks = 200,
+                5 => {
+                    page = View::message("Waiting for USB", "Connect a powered FAT32 stick");
+                    c.clear_usb();
+                }
+                6 | 9 => c.browser.open = false,
+                7 => page = View::default(),
+                _ => unreachable!(),
+            }
+            screen.set_page(page.clone());
+            for area in screen.draw(&mut frame, &c, s).into_iter().flatten() {
+                if step == 2 {
+                    assert!(area.h <= ROW);
+                }
+                for y in area.y..area.y + area.h {
+                    let x = usize::from(y) * WIDTH + usize::from(area.x);
+                    let span = x..x + usize::from(area.w);
+                    lcd[span.clone()].copy_from_slice(&frame[span]);
+                }
+            }
+            let mut full = Screen::new();
+            full.set_page(page.clone());
+            if step == 4 {
+                full.draw(&mut fresh, &c, Status::default());
+                full.previous = None;
+            }
+            full.draw(&mut fresh, &c, s);
+            assert!(lcd == fresh, "step {step}");
+            assert_eq!(screen.draw(&mut frame, &c, s), [None; 6]);
+        }
+    }
+}
