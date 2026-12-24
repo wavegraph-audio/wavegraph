@@ -7982,6 +7982,7 @@ name = "wavegraph-fm1"
 version = "0.3.0-pre"
 dependencies = [
  "critical-section",
+ "embassy-sync",
  "fm1",
  "fm1-assets",
  "fm1-audio",

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Keep the four breaks, RAVE RISE, OH HO, and the clipboard in the standard
+  sampler. Install the [extended bank](INSTALL.md#extended-sample-bank) with
+  M-Flasher to add MIN7 STAB, AIRHORN, LASER ZAP, RAVE STAB, and OOH.
+  Moving those recordings frees 14 sectors (56 KiB) for the Hub build.
 - Play the 909 closed hat directly from flash to reduce the cost of each
   offbeat. The open hat and ride retain lossless compression.
 - Give SAMPLE and TAPE LOOP an 88 KiB shared PCM16 buffer. At 120 and

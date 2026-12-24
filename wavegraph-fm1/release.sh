@@ -30,7 +30,7 @@ export RUSTC="$tools/rust/bin/rustc"
 export PI32V2_BIN="$tools/llvm/bin"
 export PI32V2_TARGET="$tools/bsp/fm1/targets/pi32v2-none.json"
 export PATH="$tools/host/bin:$PI32V2_BIN:$PATH"
-./wavegraph-fm1/build.sh --firmware-hub "$prefix"
+./wavegraph-fm1/build.sh --extended --firmware-hub "$prefix"
 
 version=${GITHUB_REF_NAME#wavegraph-fm1/v}
 image=target/pi32v2-none/firmware/wavegraph-fm1
@@ -39,5 +39,10 @@ mkdir "$dist"
 for ext in fwsc bin; do
     cp "$image.$ext" "$dist/wavegraph-fm1-$version.$ext"
 done
+# Leave a single .fwsc for Hub discovery. Keep the optional M-Flasher
+# install and its backup instructions together in the attested archive.
+extended="wavegraph-fm1-$version-extended"
+cp "$image-extended.fwsc" "$tools/$extended.fwsc"
+zip -j "$dist/$extended.zip" "$tools/$extended.fwsc" wavegraph-fm1/INSTALL.md
 cp "$tools/bsp/fm1-cli/src/package/hub/"{NOTICE,LICENSE-APACHE,LICENSE-MPL} "$dist/"
 cp wavegraph-fm1/INSTALL.md "$dist/"

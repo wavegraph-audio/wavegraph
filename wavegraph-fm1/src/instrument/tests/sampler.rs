@@ -34,7 +34,7 @@ fn factory_breaks_fill_four_bars_at_transport_tempo_and_stop_on_release() {
     for (slot, period) in [2 * BAR, BAR, BAR, BAR].into_iter().enumerate() {
         assert_eq!(usize::from(track.voice.waveform), slot);
         assert!(!track.uses_house_patterns());
-        let bank = [crate::assets::RAVE_BANK[slot]];
+        let bank = [crate::assets::samples().clips[slot]];
         let program = track.sample_program();
         assert_eq!(bank[0].root_note(), 60);
         assert_eq!(program.timbre, Timbre::DRY);
@@ -80,7 +80,7 @@ fn factory_breaks_fill_four_bars_at_transport_tempo_and_stop_on_release() {
 
 #[test]
 fn every_amen_pad_sounds_inside_the_shortened_break() {
-    let bank = [crate::assets::RAVE_BANK[0]];
+    let bank = [crate::assets::samples().clips[0]];
     let mut player = PitchedSampler::new(&bank, 24_400).expect("valid clock");
     let playback = Playback {
         mode: PlaybackMode::Slice,
@@ -103,7 +103,7 @@ fn every_amen_pad_sounds_inside_the_shortened_break() {
 
 #[test]
 fn factory_oh_ho_finishes_both_syllables_after_a_short_strike_and_does_not_wrap() {
-    let bank = [crate::assets::RAVE_BANK[9]];
+    let bank = [crate::assets::samples().clips[9]];
     let program = crate::sampler::Program::BANK[9];
     let strike = [
         Msg::Playback(program.playback),
@@ -133,7 +133,7 @@ fn factory_oh_ho_finishes_both_syllables_after_a_short_strike_and_does_not_wrap(
 #[test]
 fn factory_ooh_repeats_the_complete_grain_and_fades_after_key_up() {
     let (hz, frames, root) = (21_859, 11_096, 73);
-    let bank = [crate::assets::RAVE_BANK[10]];
+    let bank = [crate::assets::samples().clips[10]];
     let program = crate::sampler::Program::BANK[10];
     let mut player = PitchedSampler::new(&bank, hz).expect("factory vocal clock");
     let mut held = vec![0; 3 * frames];

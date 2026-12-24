@@ -12,12 +12,14 @@ assert.ok(["raw", "packed"].includes(mode), "expected raw or packed cymbals");
 assert.ok(["raw", "packed"].includes(samplerMode), "expected raw or packed sampler");
 assert.ok(["original", "lofi"].includes(voicing), "expected original or lofi sampler voicing");
 const lib = pathToFileURL(resolve(flasher, "web/lib") + "/");
-const { appTable, appRead, appFilesStatus, AppStatus, BOOT_AREA, FLASH_SIZE, SECTOR } =
+const { appTable, appRead, appFilesStatus, AppStatus, BOOT_AREA, FLASH_SIZE, SECTOR, parsePackage } =
     await import(new URL("formats.js", lib));
 const { CHIP_KEY, FM1, planFirmware } = await import(new URL("unit.js", lib));
 const previous = new Uint8Array(FLASH_SIZE).fill(0x5a);
-const session = { flash: previous, key: CHIP_KEY, analysis: { board: FM1 } };
+const session = { flash: previous, key: CHIP_KEY, analysis: { board: FM1, firmwareModels: [] } };
 const update = readFileSync(image + ".fwsc");
+const standard = parsePackage(update);
+assert.deepEqual(standard.resources, []);
 const { target } = planFirmware(session, update);
 const raw = readFileSync(image + ".bin");
 const files = appTable(target, CHIP_KEY).filter(e => e.attr === 0x82);
@@ -30,7 +32,8 @@ const assetEnd = assetStart + assets.len;
 assert.equal(assetStart, Math.ceil(appEnd / SECTOR) * SECTOR);
 const end = Math.ceil(assetEnd / SECTOR) * SECTOR;
 assert.ok(end <= 0xe0000);
-assert.equal(raw.length, 0xdc000 - BOOT_AREA - app.addr);
+const rawStart = BOOT_AREA + app.addr;
+assert.ok(raw.subarray(0xdc000 - rawStart).every(b => b === 0xff));
 assert.ok(target.subarray(appEnd, assetStart).every(b => b === 0xff));
 assert.ok(target.subarray(assetEnd, end).every(b => b === 0xff));
 assert.deepEqual(target.subarray(0, BOOT_AREA), previous.subarray(0, BOOT_AREA));
@@ -68,21 +71,63 @@ for (const file of files) {
     assert.equal(appFilesStatus(damaged, CHIP_KEY), AppStatus.BAD_CRC);
 }
 
+// Both emulator images span the gap after SEQ. Only the extended package
+// supplies bytes for the optional samples, in a separate sector-aligned file.
+const highStart = 0xed000;
+const extendedRaw = readFileSync(image + "-extended.bin");
+const high = extendedRaw.subarray(highStart - rawStart);
+assert.equal(extendedRaw.length, raw.length);
+assert.deepEqual(extendedRaw.subarray(0, highStart - rawStart), raw.subarray(0, highStart - rawStart));
+const extended = readFileSync(image + "-extended.fwsc");
+const pkg = parsePackage(extended);
+assert.equal(pkg.identity, standard.identity);
+assert.equal(pkg.resources.length, 1);
+const [resource] = pkg.resources;
+assert.equal(resource.name, "res.bin");
+assert.equal(resource.addr, highStart);
+assert.equal(resource.data.length, Math.ceil(high.length / SECTOR) * SECTOR);
+assert.ok(high.length > 0 && highStart + resource.data.length <= 0xfc000);
+assert.ok(resource.data.subarray(high.length).every(b => b === 0xff));
+
+// The packages use different directories (Hub VM vs. M-Flasher USR).
+// Code, factory data, and saved-edit seeds must still match byte for byte.
+// Compare all the way through the unused gap and the factory sectors.
+const { target: installed } = planFirmware(session, extended);
+const expected = target.slice();
+expected.set(resource.data, highStart);
+assert.equal(appFilesStatus(installed, CHIP_KEY), AppStatus.OK);
+assert.deepEqual(installed.subarray(0, BOOT_AREA), previous.subarray(0, BOOT_AREA));
+assert.deepEqual(installed.subarray(rawStart), expected.subarray(rawStart));
+assert.deepEqual(Buffer.from(appRead(installed, BOOT_AREA, highStart - BOOT_AREA, high.length, CHIP_KEY)), high);
+const withSamples = { ...session, flash: installed };
+assert.deepEqual(planFirmware(withSamples, extended).sectors, []);
+assert.deepEqual(planFirmware(withSamples, update).target, expected, "standard update preserves installed samples");
+// A stale bank can be repaired without rewriting the application.
+const stale = installed.slice();
+stale[highStart] ^= 1;
+const repair = planFirmware({ ...session, flash: stale }, extended);
+assert.deepEqual(repair.sectors, [highStart]);
+assert.deepEqual(repair.target, installed);
+console.log(`res.bin ${high.length} B, ${resource.data.length / SECTOR} sectors`);
+
 // Catch accidental copies left in code, including references to a library's stock banks.
 const code = raw.subarray(0, app.len);
 const upper = raw.subarray(assets.addr - app.addr, assets.addr + assets.len - app.addr);
 const patternNotice = readFileSync(new URL("../../wavegraph-patterns/midi/NOTICE.txt", import.meta.url));
 assert.ok(upper.includes(patternNotice));
-assert.deepEqual(raw.subarray(bankStart - BOOT_AREA - app.addr), Buffer.from(target.subarray(bankStart, 0xdc000)));
-function checkAsset(name, bytes) {
-    const at = upper.indexOf(bytes);
-    assert.ok(at >= 0, `${name} missing from assets.bin`);
-    assert.equal(upper.indexOf(bytes, at + 1), -1, `${name} repeated in assets.bin`);
+assert.deepEqual(raw.subarray(bankStart - rawStart, 0xdc000 - rawStart), Buffer.from(target.subarray(bankStart, 0xdc000)));
+function checkAsset(name, bytes, bank = upper) {
+    const file = bank === high ? "res.bin" : "assets.bin";
+    const other = bank === high ? upper : high;
+    const at = bank.indexOf(bytes);
+    assert.ok(at >= 0, `${name} missing from ${file}`);
+    assert.equal(bank.indexOf(bytes, at + 1), -1, `${name} repeated in ${file}`);
+    assert.ok(!other.includes(bytes), `${name} appears in both banks`);
     assert.ok(!code.includes(bytes), `${name} duplicated in app.bin`);
 }
 
 function checkAbsent(name, bytes) {
-    assert.ok(!upper.includes(bytes) && !code.includes(bytes), `${name} unexpectedly included`);
+    assert.ok(!upper.includes(bytes) && !high.includes(bytes) && !code.includes(bytes), `${name} unexpectedly included`);
 }
 
 // WTD1 stores one directory entry per frame and harmonic limit. Recover
@@ -209,24 +254,24 @@ function checkCymbal(pcm, name) {
 
 // Find the PCM1 clip by its frame count, then check the installed bit stream
 // against the source PCM, including the final, possibly short group.
-function checkPackedClip(pcm, name, predictive) {
+function checkPackedClip(pcm, name, predictive, bank) {
     const frames = pcm.length / 2;
     const header = pcm1Header(frames);
-    const start = upper.indexOf(header);
+    const start = bank.indexOf(header);
     assert.ok(start >= 0, name);
-    assert.equal(upper.indexOf(header, start + 1), -1, name);
-    assert.ok(!upper.includes(pcm), `${name} also present as raw PCM`);
+    assert.equal(bank.indexOf(header, start + 1), -1, name);
+    checkAbsent(name + " raw PCM", pcm);
     let offset = start + header.length;
     let sample = 0, delta = 0;
     for (let first = 0; first < frames; first += 32) {
-        const width = upper.readUInt8(offset++);
+        const width = bank.readUInt8(offset++);
         assert.ok(width >= 1 && width <= 16, name);
         const count = Math.min(32, frames - first);
         for (let i = 0; i < count; i++) {
             let value = 0;
             for (let b = 0; b < width; b++) {
                 const bit = i * width + b;
-                value |= ((upper.readUInt8(offset + (bit >> 3)) >> (bit & 7)) & 1) << b;
+                value |= ((bank.readUInt8(offset + (bit >> 3)) >> (bit & 7)) & 1) << b;
             }
             const sign = 1 << (width - 1);
             let decoded = (value ^ sign) - sign;
@@ -240,7 +285,7 @@ function checkPackedClip(pcm, name, predictive) {
         }
         offset += Math.ceil(count * width / 8);
     }
-    assert.ok(!code.includes(upper.subarray(start, offset)), `${name} duplicated in app.bin`);
+    checkAsset(name, bank.subarray(start, offset), bank);
 }
 
 for (const [path, extension] of [
@@ -262,6 +307,10 @@ for (const [path, extension] of [
         const bytes = readFileSync(new URL(name, dir));
         const rave = path === "../samples/rave/";
         const hitMaster = rave && ["house-m7.s16le", "zap.s16le", "stab.s16le"].includes(name);
+        // The full-rate hits and the raw horn together would exceed 60 KiB.
+        const optional = name === "horn.s16le" || name === "diva-ooh.ima"
+            || (name.endsWith("-lofi.ima") && samplerMode === "packed");
+        const bank = optional ? high : upper;
         const packing = rave ? samplerMode : mode;
         const fullBreak = voicing === "original" && mode === "packed" && samplerMode === "packed";
         const breakName = fullBreak ? "amen.ima" : "amen-compact.ima";
@@ -280,10 +329,9 @@ for (const [path, extension] of [
         } else if (!rave && extension === ".s16le" && packing === "packed") {
             checkCymbal(bytes, name);
         } else if (extension === ".s16le" && (packing === "packed" || (mode === "raw" && hitMaster))) {
-            assert.ok(!code.includes(bytes), `${name} duplicated in app.bin`);
-            checkPackedClip(bytes, name, rave);
+            checkPackedClip(bytes, name, rave, bank);
         } else {
-            checkAsset(name, bytes);
+            checkAsset(name, bytes, bank);
         }
     }
 }

@@ -758,10 +758,19 @@ On the instrument screen, choose a channel with **PRESETS**. Hold **EDIT**,
 turn **PRESETS** to **SAMPLER**, then release **EDIT** to play. A new strip starts on **AMEN BRK**.
 The first four **ALGORITHM** positions are drum loops. Turn clockwise from
 **AMEN BRK** through **SPEED GAR**, **TWO STEP**, and **LOOSE BRK**.
-Continue to **MIN7 STAB**, **RAVE RISE**, **AIRHORN**, **LASER ZAP**,
-**RAVE STAB**, **OH HO**, **OOH**, and the shared **CLIPBOARD**.
-Each strip plays four independent,
-velocity-sensitive sampler voices from the panel, MIDI or sequencer. The
+After those four breaks, the knob steps through the installed sounds
+and wraps from the shared **CLIPBOARD** back to **AMEN BRK**.
+
+| Bank | Remaining sounds in ALGORITHM order |
+| --- | --- |
+| Standard | RAVE RISE, OH HO, CLIPBOARD |
+| [Extended](INSTALL.md#extended-sample-bank) | MIN7 STAB, RAVE RISE, AIRHORN, LASER ZAP, RAVE STAB, OH HO, OOH, CLIPBOARD |
+
+The LCD numbers the installed sounds consecutively. The sampler still
+uses each sound's original slot for its program and pattern selection.
+
+Each strip plays four independent, velocity-sensitive sampler voices
+from the panel, MIDI, or sequencer. The
 LCD shows the original-speed **ROOT** key. The breaks and effects use C4
 (MIDI 60), MIN7 STAB uses D4 (62), and RAVE STAB uses G2 (43). An octave up
 doubles the pitch and halves the duration.
@@ -775,7 +784,7 @@ factory D-minor mix; lower notes also lengthen the phrase. Use sequencer
 triggers for rhythmic repeats, or choose GATE on the EDIT page to cut the
 phrase with key release. LOOP repeats the complete phrase while held.
 
-**OOH** is a 0.508-second sustained vowel texture from the same CC0 pack,
+**OOH** (Extended) is a 0.508-second sustained vowel texture from the same CC0 pack,
 with a calibrated root of C-sharp5 (73). It starts in LOOP mode, with a
 circular crossfade printed into the recording, a 3 ms amplitude attack,
 full sustain, 100 ms release and an open filter. Hold a key for a continuous
@@ -784,11 +793,17 @@ crossfade processing runs on the FM-1. Both vocal roots are measured from
 the recordings; the pack filenames describe musical keys rather than
 individual sung notes.
 
-**MIN7 STAB** prints FM electric-piano tines, detuned reeds, a lower D and two
+**MIN7 STAB** (Extended) prints FM electric-piano tines, detuned reeds, a lower D and two
 short echoes into one sample. Play D4 for D–F–A–C. Hold D4 and add A4 to
 layer in E and G for Dm11. D3 and A3 double those two chords down an octave
 using all four voices. Its factory sequence stays in the rack’s D minor key.
 Pattern 01 leaves room for the 303 attacks and layers a fifth on the turnaround.
+
+To layer chords with the standard bank, [sample a chord into the clipboard](#sample-a-chord-into-the-clipboard).
+Use **WAVETABLE** on its default **House Organ** program, set **ROOT** to D4
+and **LENGTH** to one beat, and press D4. The organ spends all four voices
+on that minor seventh. The sampler plays the recording with one voice per
+key, so you can hold D4 and add A4 to stack a second chord a fifth above it.
 
 Kevin Saunderson describes sampling a chord, playing another chord from it
 and layering the result. The source was the closing minor triad on Nitro
@@ -841,10 +856,10 @@ All four breaks start in **LOOP** mode with the filter bypassed. They follow
 tempo changes in place by varying playback speed and pitch together. The
 other seven recordings keep their keyboard tuning when the transport changes.
 
-All eleven CC0 sounds stream from upper flash. The default bank plays the
+All installed CC0 sounds stream from flash. The default bank plays the
 Amen remake at 12,505 Hz and the one-bar breaks at 10,980 Hz. The house
 minor seventh uses 8 kHz, the rave stab 7,353 Hz and the laser zap 14,706 Hz.
-Those three hits use 10-, 8- and 12-bit quantization respectively before IMA
+Those three Extended hits use 10-, 8-, and 12-bit quantization respectively before IMA
 ADPCM encoding. The airhorn uses lossless PCM1 at 22,059 Hz and the rising
 siren uses its original 14,700 Hz IMA recording. The two vocals share that
 64-byte IMA decoder and occupy 20,224 bytes together. Their nominal 22,050 Hz
@@ -1920,9 +1935,12 @@ lettering has its own [source image](assets/fm1.png) and [packer](assets/pack_lo
 
 ## Build and flash
 
-Install WaveGraph with the [Firmware Hub browser installer][hub] or download the
-`.fwsc` file from the [latest firmware release][firmware] for M-Flasher.
-Both install all 160 factory clips and reset the saved sequencer edits. See the
+Install the standard bank with the [Firmware Hub browser installer][hub] or
+the standalone `.fwsc` from the [latest firmware release][firmware].
+For the extended sample bank, unpack the release's `-extended.zip` and
+install its `.fwsc` with M-Flasher 0.13.0 or later. **Back up first.**
+The extended package can overwrite stock sounds. Both packages install
+all 160 factory sequencer clips and reset saved edits. See the
 [installation guide](INSTALL.md) before flashing.
 The release also includes a raw `.bin` for emulators. To play it in the browser,
 open the [WaveGraph browser emulator].
@@ -1980,6 +1998,12 @@ tar and jq. The package carries the loader and the running instrument answers
 the Hub over USB on the qualified FM-1. The ordinary build remains available
 for M-Flasher. PR builds exercise the Hub format with a test identity.
 
+Run `./wavegraph-fm1/build.sh --extended` to produce the standard pair plus
+`wavegraph-fm1-extended.fwsc` and `wavegraph-fm1-extended.bin`. For the release
+layout, use `./wavegraph-fm1/build.sh --extended --firmware-hub "$FM1_PRODUCT_PREFIX"`.
+Both packages use the same linked executable. The Hub package carries the
+update loader. The extended package uses that extra file entry for `res.bin`.
+
 The same firmware runs on the FM-1 and in the WaveGraph browser emulator.
 The default `pi32v2-simd` feature includes both audio backends. At boot,
 WaveGraph selects paired instructions on the measured AC791N revision
@@ -2012,6 +2036,8 @@ For a host comparison with the 24,400 Hz Amen and lossless PCM1 hits, run
 `cargo test -p wavegraph-fm1 --no-default-features --features packed-cymbals,packed-samples`.
 Both Amen renders contain eight beats at 122 BPM. A host build with all
 default features off uses raw PCM for the horn, zap, and both stabs.
+Disabling either `lofi-samples` or `packed-samples` keeps the three hits in
+the main bank so the optional recordings fit in 60 KiB.
 
 Set the three-digit `FM1_PRODUCT_PREFIX` variable in the GitHub `publish`
 environment before the first Hub release. To cut a release, update the version in `wavegraph-fm1/Cargo.toml` and
@@ -2040,7 +2066,7 @@ fm1-live --bin wavegraph-fm1.xip.bin --entry 0x02000120
 
 ### Flash layout
 
-The `.fwsc` installs two checksummed files. The `fm1-assets` linker script
+Both packages install two checksummed application files. The `fm1-assets` linker script
 places the factory assets on the first 4 KiB boundary after `app.bin`, including
 the code and data copied into RAM at startup. The sampler and renderer read
 their assets through the flash controller's XIP mapping. Before audio starts,
@@ -2051,17 +2077,26 @@ used for saved edits and bank sync are unchanged.
 | Physical flash offsets (end exclusive) | Contents |
 | --- | --- |
 | `0x00000..0x04000` | Installed bootloader and unit configuration. M-Flasher preserves this area on a firmware install. |
-| From `0x04000` | Application directory and `app.bin` (entry at physical `0x04120`), including the sampler clip and wavetable directories. |
-| Next sector after `app.bin`, up to `0xD6000` | The `assets.bin` file holds the 909 hats and ride, the rave sample bank and its credits, the House and Analog Organ banks, both WaveEdit banks, the boot cue and its seek table, both splash bitmaps, the display font atlases and panel lettering, and the factory patterns and their credits. |
+| From `0x04000` | Application directory and `app.bin` (entry at physical `0x04120`), including the sampler manifest and wavetable directory. |
+| Next sector after `app.bin`, up to `0xD6000` | The `assets.bin` file holds the 909 hats and ride, the standard samples and all sample credits, the House and Analog Organ banks, both WaveEdit banks, the boot cue and its seek table, both splash bitmaps, the display font atlases and panel lettering, and the factory patterns and their credits. |
 | `0xD6000..0xDC000` | Two three-sector copies of the SEQ edits. Each copy holds an eight-byte factory identifier and up to 11,768 bytes of scenes, takes and step edits. The installer initializes the first and erases the second. |
-| `0xDC000..0x100000` | Outside the installed application image. During a Hub update the running firmware uses `0xE0000..0xE5000` to stage the incoming loader. The final unit-specific MAC sector stays reserved. |
+| `0xDC000..0xED000` | Outside both payloads. A Hub update stages its loader at `0xE0000..0xE5000`. This gap also keeps the known Bluetooth pairing sectors clear. |
+| `0xED000..0xFC000` | Optional `res.bin`. The five extended recordings use 57,616 bytes in fifteen 4 KiB sectors. Standard packages leave this region alone. |
+| `0xFC000..0x100000` | Reserved, including the unit-specific MAC sector. |
 
 The two files share the sectors below `0xD6000`. Growth in the application
 first consumes the padding up to the next 4 KiB boundary, then moves all of
 `assets.bin` by whole sectors. Assets can also use the last sector's padding.
 `tests/flash-layout.mjs` reports both growth limits. They share the same
-unused sectors, so adding them would count those sectors twice. The fixed
-end of the installed SEQ bank keeps the raw image length constant.
+unused sectors, so adding them would count those sectors twice. Both raw
+emulator images span the optional recordings. The standard image models
+erased bytes there.
+
+CPU0 checks each optional recording against the CRC-32 in the linked
+manifest before audio starts. A missing, outdated, or damaged recording
+leaves its original slot silent. The knob and LCD share a list of available
+slots. Playback, the per-strip edits, and the clipboard use the original
+slot IDs. No recording is copied into SRAM.
 
 Each sound uses a layout suited to its playback pattern. The 909 reads
 the closed hat directly. The open hat and ride play sequentially, so WGR1
@@ -2070,13 +2105,13 @@ Seekable chromatic samples retain PCM1.
 The [wavetable directory](../instruments/wavegraph-wavetable/README.md#reading-compressed-cycles-from-flash)
 supports direct phase and frame lookup without a decompressed bank in RAM.
 
-M-Flasher installs through the end of the SEQ bank. A first install can
+Both packages install through the end of the SEQ bank. A first install can
 overwrite stock settings or Felucca projects, samples, and presets in that range.
 Keep a full flash backup to recover those data when switching firmware. Subsequent
 installs write only changed sectors. M-Flasher labels the range through the end of
 `assets.bin` as **FIRMWARE** on its map. When code growth moves the asset file
 to a new sector, the installer may rewrite its contents. The raw emulator
-`.bin` preserves both files' linked addresses. [M-Flasher firmware installation][flasher-install]
+`.bin` preserves the linked addresses. [M-Flasher firmware installation][flasher-install]
 and [FM-1 flash layouts][flash-layout].
 
 ## License
@@ -2110,7 +2145,7 @@ license) under both licenses above, without additional terms or conditions.
 [release workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/release-fm1.yml
 [WaveGraph browser emulator]: https://wavegraph.org/fm1/
 [hub]: https://thefirmwarehub.com/firmware/wavegraphfm1/
-[flasher-install]: https://github.com/jvitkauskas/m-flasher/blob/8fbece7348d758ac284325eed455781675ac95ff/src/ops.rs#L360-L405
+[flasher-install]: https://github.com/jvitkauskas/m-flasher/blob/018e3de02f7395f576a5b49f183102e045d09535/src/ops.rs
 [flash-layout]: https://sbegueria.github.io/fm1-dev-wiki/Flash-Storage.html
 [fm1-emu]: https://github.com/joakimeriksson/fm1-emu
 [FM-1 build tools]: https://github.com/fm1-rust/fm1-rust/tree/0fd47d4b52fc321c1f24f2f5b61f05853111c3d0/fm1

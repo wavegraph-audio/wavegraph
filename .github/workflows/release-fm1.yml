@@ -60,7 +60,7 @@ jobs:
       contents: read
       attestations: read
     steps:
-      - name: Verify the published package and emulator image against the tagged source
+      - name: Verify both firmware packages and the emulator image against the tagged source
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -68,13 +68,13 @@ jobs:
           SOURCE: ${{ needs.verify.outputs.source }}
         run: |
           set -euo pipefail
-          for ext in fwsc bin; do
-            file="wavegraph-fm1-$VERSION.$ext"
+          base="wavegraph-fm1-$VERSION"
+          for file in "$base.fwsc" "$base.bin" "$base-extended.zip"; do
             gh release download "$GITHUB_REF_NAME" --pattern "$file"
             gh attestation verify "$file" --repo "$GH_REPO" \
               --source-ref "$GITHUB_REF" --source-digest "$SOURCE" \
               --signer-workflow zvenson/fm1-build/.github/workflows/build.yml \
-              --signer-digest 5ba8c359b1744cc53c4530b15eff52d0d5c1255b # fm1-build v1 tag object for commit 85a003a
+              --signer-digest 6caadfebef82a25185b370e3fbc8680e6e2d658d # fm1-build v2 tag object for commit 20ea552
           done
 
   pages:

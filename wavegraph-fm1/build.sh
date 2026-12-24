@@ -3,6 +3,11 @@
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 out=${CARGO_TARGET_DIR:-"$root/target"}
+extended=false
+if [ "${1:-}" = --extended ]; then
+    extended=true
+    shift
+fi
 loader=
 if [ "${1:-}" = --firmware-hub ]; then
     shift
@@ -37,6 +42,13 @@ WAVEGRAPH_LINK_SCRIPT=clipboard.ld "$root/wavegraph-fm1-core/build.sh" --manifes
     -p wavegraph-fm1 --target-dir "$out" -Ztrim-paths \
     --config 'profile.firmware.trim-paths="object"' "$@"
 image="$out/pi32v2-none/firmware/wavegraph-fm1"
+if [ "$extended" = true ]; then
+    # Package the same ELF under a second name. The Hub loader and the
+    # M-Flasher sample resource occupy mutually exclusive package entries.
+    cp "$image" "$image-extended"
+    fm1 package --high-assets --storage-seed WGSE:.wavegraph_factory "$image-extended"
+    rm "$image-extended"
+fi
 if [ -n "$loader" ]; then
     exec fm1 package --firmware-hub "$loader" --storage-seed WGSE:.wavegraph_factory "$image"
 fi

@@ -51,12 +51,13 @@ jobs:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
     with:
       script: wavegraph-fm1/tests/build-for-ci.sh
-      # Exercise the release format with a fixture prefix.
+      # Exercise both release formats from one link with a fixture prefix.
       args: |
+        --extended
         --firmware-hub
         000
       artifact-name: wavegraph-fm1
-      artifact-path: target/pi32v2-none/firmware/wavegraph-fm1.[bef]*
+      artifact-path: target/pi32v2-none/firmware/wavegraph-fm1*.[bef]*
 
   cpu1-supersaw-stack:
     needs: firmware
@@ -153,7 +154,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: jvitkauskas/m-flasher
-          ref: 8fbece7348d758ac284325eed455781675ac95ff # 0.12.1
+          ref: 018e3de02f7395f576a5b49f183102e045d09535 # v0.13.0 installs res.bin
           path: .ci/m-flasher
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -165,5 +166,7 @@ jobs:
         env:
           WAVEGRAPH_IMAGE: ${{ github.workspace }}/dist/wavegraph-fm1
         run: cargo test --locked -p wavegraph-fm1 packaged_factory_bank -- --ignored
-      - name: Check idle audio and PLAY in the FM-1 emulator
-        run: bash wavegraph-fm1/tests/boot-audio.sh dist/wavegraph-fm1.bin
+      - name: Check idle audio and PLAY with and without the extended sample bank
+        run: |
+          bash wavegraph-fm1/tests/boot-audio.sh dist/wavegraph-fm1.bin
+          bash wavegraph-fm1/tests/boot-audio.sh dist/wavegraph-fm1-extended.bin

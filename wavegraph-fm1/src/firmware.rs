@@ -603,6 +603,7 @@ mod app {
         let board = crate::usb_midi::recover(board, identity);
         let mut storage = board.take_storage().expect("one flash port");
         let (patterns, song) = flash::mount(&mut storage);
+        crate::assets::mount_samples();
         #[cfg(feature = "firmware-hub")]
         let power = board.take_power().expect("one power controller");
         let mut seq = Sequencer::INITIAL;
