@@ -57,6 +57,7 @@ wavegraph-voices.workspace = true
 wavegraph-wavetable = { workspace = true, features = ["ui", "compact"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
+embassy-sync = "0.9"
 wavegraph-guitar = { workspace = true, features = ["compact"] }
 wavegraph-fm1-core.workspace = true
 wavegraph-fx = { workspace = true, features = ["fm1-ram-code"] }

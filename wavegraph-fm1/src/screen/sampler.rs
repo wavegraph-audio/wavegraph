@@ -52,9 +52,10 @@ impl Panel {
         labels: &Labels,
         (entering, take): (bool, Option<crate::clipboard::Take>),
     ) -> Result<(), Error> {
+        let samples = assets::samples();
         let header = Header {
             channel: labels.channel,
-            slot: labels.voice.waveform,
+            slot: samples.position(labels.voice.waveform),
             source: labels.voice_tap,
             key: labels.voice.note_name(),
             velocity: labels.voice.gate.note.map_or(0, |n| n.velocity),
@@ -64,7 +65,7 @@ impl Panel {
             root: if labels.voice.waveform == assets::CLIPBOARD_SLOT {
                 take.map(|t| t.root)
             } else {
-                Some(assets::RAVE_BANK[usize::from(labels.voice.waveform)].root_note())
+                Some(samples.clips[usize::from(labels.voice.waveform)].root_note())
             },
         };
         let mut program = labels.sampler;

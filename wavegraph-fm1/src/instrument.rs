@@ -273,7 +273,7 @@ impl Voice {
     pub(super) fn turn_waveform(&mut self, part: Part, detents: i8) {
         self.waveform = match part {
             Part::Mono | Part::Polysynth => turn_index(self.waveform, detents, 4),
-            Part::Sampler => turn_index(self.waveform, detents, crate::assets::SAMPLE_NAMES.len()),
+            Part::Sampler => crate::assets::samples().turn(self.waveform, detents),
             Part::Bass => turn_index(self.waveform, detents, 2),
             // Wavetable also changes the keyboard and amp in Track::select_wave.
             Part::Wavetable => self.waveform,
@@ -1813,7 +1813,7 @@ impl<'a> Node<'a> {
             Part::Hoover => Player::Hoover(Hoover::new(self.tuning)),
             Part::Guitar => Player::Guitar,
             Part::Sampler => Player::Sampler(
-                PitchedSampler::at_sample_rate(&crate::assets::RAVE_BANK, self.sample_rate)
+                PitchedSampler::at_sample_rate(&crate::assets::samples().clips, self.sample_rate)
                     .expect("factory sample bank and audio clock"),
             ),
             // Reserve headroom before the resonant signal is converted to Q23.

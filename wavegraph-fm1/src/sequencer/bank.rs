@@ -424,9 +424,10 @@ mod tests {
         unpack::decode(packed, &mut image).expect("installed bank");
         assert_eq!(&image, factory::IMAGE);
         assert_eq!(u16::from_le_bytes([image[6], image[7]]), 6 + 160 * 2);
-        // The two three-sector copies follow the assets. Copy A's header
-        // occupies one page before the WGE1 tag and the factory fingerprint.
-        let seed = &raw[raw.len() - 6 * 4096 + 256..];
+        // The emulator image now spans the optional samples above SEQ.
+        // Its first byte maps to physical 0x04120. Copy A starts at
+        // 0xD6000, one header page before the WGE1 tag and fingerprint.
+        let seed = &raw[0xd6000 - 0x4120 + 256..];
         assert_eq!(&seed[..4], b"WGE1");
         assert_eq!(
             &seed[4..8],
