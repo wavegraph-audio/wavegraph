@@ -20,7 +20,7 @@ pub(super) struct Stream {
     pub(super) block: usize,
     pub(super) rate48: bool,
     max_bytes: usize,
-    remaining: Option<u64>,
+    pub(super) remaining: Option<u64>,
     // A sync word can straddle two reads. Preserve the preceding byte
     // plus at most one read before lending the packet to the other deck.
     tail: [u8; SECTOR + 1],

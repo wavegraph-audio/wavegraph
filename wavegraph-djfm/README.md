@@ -159,9 +159,9 @@ beginning and pauses it. At the end, the track reopens paused.
 
 Pitch, black-key and rim nudges, gain, crossfader, and effects work on
 the forward stream. The beat effects still use the demo clock of 128 BPM
-adjusted by pitch and bend. The display shows the exported BPM, elapsed
-source time, and pitch. Random seeking, scratching, hot cues, gapless
-trim, and cue previews are outside this first streaming test.
+adjusted by pitch and bend. The rails show the recording's original BPM
+and key, elapsed source time, and pitch. Random seeking, scratching,
+hot cues, gapless trim, and cue previews are outside this streaming test.
 
 | Action | FM-1 | Mix Ultra |
 | --- | --- | --- |
@@ -183,20 +183,24 @@ to exit, release it, and hold HOME again. A retained USB error line replaces the
 of counters until reboot or the next failed action. Photograph the
 whole line. No log file is written to the drive.
 
-The first screen depends on the drive. A catalog starts on its first
-recording. Turn back one row to reach **Files**. This entry belongs to
-the catalog, so a physical folder named Files remains available in the
-actual root directory. At the root of Files, `..` returns to the library
-at the previous selection. On a drive without a catalog, the root has no
-parent row.
+The first screen depends on the drive. A catalog starts on the first
+artist folder, or the first song if there are no artist credits. Click
+BROWSE or press SEL to open a folder. Songs inside are sorted by title.
+The folder's first row, `..`, and SHIFT + BROWSE both return to the
+previously highlighted artist. Uncredited songs follow the folders at
+the root. Turn back to the first row for **Files**. This shortcut leaves
+any real folder named Files on the drive accessible. At the root of
+Files, `..` returns to the library. On a drive without a catalog the
+root has no parent row.
 
 1. A compact WaveGraph OneLibrary snapshot named `tracks.json` in the
    drive root takes priority. The left column shows rounded BPM. The
    highlighted track shows artist, exact BPM, and key when known.
 2. Without a usable snapshot, the reader looks for the separate Device
-   Library at `PIONEER/rekordbox/export.pdb`. It reads titles, tempo, and
-   paths from the track table and uses the artist folder under Contents
-   as a hint. These catalogs can differ. DJFM labels the source in use.
+   Library at `PIONEER/rekordbox/export.pdb`. It joins each track to its
+   artist and key by ID. The index holds 64 artist pages and 24 key names.
+   If the artist is unavailable, DJFM tries the artist folder under
+   Contents. These catalogs can differ. DJFM labels the source in use.
 3. On a drive with only `PIONEER/rekordbox/exportLibrary.db`, the browser
    shows OneLibrary with a preparation hint and a working Files entry.
    A plain USB stick opens directly in its root directory.
@@ -214,13 +218,18 @@ cargo run --locked -p wavegraph-media --features onelibrary-db \
 
 After a successful export, copy the resulting file to the root of that
 same stick. The snapshot contains readable metadata. Refresh it after
-each rekordbox export. The firmware reads tracks in catalog order, with
-one page of labels and paths in RAM. It skips playlists. The compact
-v1 snapshot reader supports files up to 64 MiB and requires each track
+each rekordbox export. The firmware groups and sorts before shortening
+names for the LCD. ASCII case is ignored. The sort key holds up to 255
+UTF-8 bytes. Longer artist names stay ungrouped. Turning within a page
+needs no reads. Entering an artist or crossing a page rescans the catalog,
+keeping six entries and their file positions in RAM. Large catalogs can
+take longer to browse. Audio gets turns during the scan.
+The reader skips playlists. The compact v1 snapshot reader supports
+files up to 64 MiB and requires each track
 row and the preceding partial sector to fit in 4 KiB.
 
 Files keeps `..` first, then folders, then music files. Each group
-sorts by full name, ignoring ASCII case. Library order stays intact.
+sorts by full name, ignoring ASCII case.
 Page turns rescan the directory to keep only six rows in memory. Large
 directories can take longer. The player gets a turn every eight entries.
 Hidden entries and macOS sidecars stay out of the list.
@@ -230,28 +239,45 @@ UTF-8 bytes long with up to 24 levels of folders. Tap ARP to rescan a
 mounted drive. Rescanning or losing the drive empties both decks. DJFM
 continues checking for a drive on the mix screen.
 
-### Waveforms
+### Scrolling waveforms and analysis
 
-A catalog load follows `analysis_path` in the snapshot or the analysis
-path in the Device Library. DJFM reads PWAV from the DAT file and looks
-for PWV3 in the matching EXT file. **DETAIL** shows the first 1.63 seconds
-below the fixed playhead. **WHOLE** fits the full preview into the lane
-when fine detail is missing. Both previews stay fixed while the time
-counter advances. Each companion is limited to 4 MiB.
-Files mode has no catalog association.
+The white line marks the current source position. Both lanes scroll up.
+Pause a deck to freeze its lane. CUE returns it to the beginning. Pitch
+and bend change how fast that deck's samples pass the line.
 
-**LIVE** appears when neither preview is available. The decoder keeps
-one peak per 64 source frames in a 256-column ring per deck. Played
-audio scrolls up past the white line. Blank space below it is audio
-the decoder has yet to reach. A full 8192-frame queue gives at most
-186 ms of lookahead at 44.1 kHz before pitch adjustments.
+- **DETAIL** uses rekordbox PWV3. DJFM follows the catalog's analysis
+  path, checking the DAT file and then its EXT companion. It validates
+  each file before saving the position of the detail data. The player
+  reads 512 bytes at a time when both audio queues have enough data.
+  Each pair of 150 Hz columns gives one LCD row. The 121 rows below
+  the line show about 1.61 seconds at normal speed. Each companion
+  file is limited to 4 MiB.
+- **LIVE** uses the actual decoded PCM when there is no usable detail
+  window, even when a PWAV overview exists. Files mode always uses this
+  path. The decoder keeps one peak per 64 source frames. A full queue
+  gives up to 186 ms at 44.1 kHz or 171 ms at 48 kHz. The lower edge
+  can go blank until the decoder has more audio. The scale is finer
+  than DETAIL.
 
-The small overview fills as blocks decode. Its horizontal position is
-the fraction of the file read, so variable bitrate and metadata affect
-its time scale. The vertical playhead follows samples consumed by the
-mixer. CUE retains the overview on that deck. Replacing the track or
-removing the drive clears it. All generated peaks stay in SRAM. DJFM
-writes neither the DJ drive nor internal flash.
+The horizontal strips show PWAV when available. Otherwise an overview
+fills as the track decodes. DJFM uses the declared frame count for
+PCM and FLAC with a known duration. A byte-position estimate for other
+files can drift with variable bitrate and large tags. This estimate
+does not drive the vertical lane.
+
+An exported BPM or key takes priority independently. A leading `~`
+marks a local estimate from the mono signal before pitch and effects.
+Press PLAY to collect evidence. The tempo detector looks for a pulse
+between 60 and 200 BPM after six seconds of signal and checks again
+every two seconds. Key detection needs at least eight tonal windows
+(about two seconds of pitched audio) and scores major and minor keys.
+Silence, drums, or an ambiguous intro can leave either field blank.
+Half-time and double-time readings are possible. The estimates are for
+the display and do not change Beat FX timing.
+
+CUE retains the accumulated overview and estimates. Replacing a track
+or removing the drive clears them. All generated data stays in SRAM.
+DJFM writes neither the DJ drive nor internal flash.
 
 For a hardware check, start one MP3 on A and browse for a different MP3.
 Verify that LOAD 1 protects A and LOAD 2 returns to the decks with the
@@ -259,7 +285,7 @@ new title on B. Start B, crossfade between them, then pause and
 rewind just B. Hold HOME and check BUF (deck blocks missing decoded
 samples), XR (DAC misses), GAPS (MIDI), and CPU1 PEAK (mix time).
 Watch BUF while opening large directories and loading tracks with
-analysis. CPU1 PEAK excludes decoding on CPU0. Repeat with 16-bit FLAC
+analysis. CPU1 PEAK excludes decoding and analysis on CPU0. Repeat with 16-bit FLAC
 on A, then a 24-bit, 48 kHz FLAC on B. Check pitch at +8% with the rim
 held forward. Mix a 24-bit WAV with a 24-bit AIFF and watch BUF under
 the higher USB read load. Load from Files, check LIVE on each strip,

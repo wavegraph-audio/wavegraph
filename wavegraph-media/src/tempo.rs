@@ -36,6 +36,14 @@ impl TempoEstimate {
 #[derive(Debug)]
 pub struct TempoDetector {
     transient: FirstTransient,
+    pulse: PulseDetector,
+}
+
+/// The tempo estimator alone, for embedded hosts that do not need the
+/// first attack's sample position. Its history is measured in 10 ms
+/// bins, so storage stays constant at every supported sample rate.
+#[derive(Debug)]
+pub struct PulseDetector {
     rate: u32,
     phase: u32,
     filter_shift: u32,
@@ -57,20 +65,57 @@ impl Default for TempoDetector {
     }
 }
 
+impl TempoDetector {
+    /// Start a fresh detector at the rate of the PCM supplied by the host.
+    /// Accepts 8–192 kHz inclusive.
+    #[must_use]
+    pub const fn new(rate: u32) -> Option<Self> {
+        match PulseDetector::new(rate) {
+            Some(pulse) => Some(Self {
+                transient: FirstTransient::new(rate),
+                pulse,
+            }),
+            None => None,
+        }
+    }
+
+    /// Current estimate, first evaluated after six seconds and then every
+    /// two seconds. Weak or insufficient rhythmic evidence returns `None`.
+    #[must_use]
+    pub const fn estimate(&self) -> Option<TempoEstimate> {
+        self.pulse.estimate()
+    }
+
+    /// Frame of the first significant attack in the decoded stereo stream.
+    /// Available after up to eight milliseconds of lookahead or at EOF. Once
+    /// published, the anchor stays fixed. A quiet recording can have no anchor.
+    #[must_use]
+    pub const fn first_transient_frame(&self) -> Option<usize> {
+        self.transient.anchor
+    }
+
+    /// Consume one stereo frame. Rectify each channel before combining them
+    /// so hard-panned and opposite-polarity drums retain their transients.
+    pub fn push_frame(&mut self, samples: [i16; 2]) {
+        if self.transient.anchor.is_none() {
+            self.transient.push(samples);
+        }
+        self.pulse.push_frame(samples);
+    }
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Both filters stay inside the PCM16 range. Phase is bounded by the PCM rate plus 100, and accumulated 8-bit products are halved at 32768 ticks."
 )]
-impl TempoDetector {
-    /// Start a fresh detector at the rate of the PCM supplied by the host.
-    /// Accepts 8–192 kHz inclusive.
+impl PulseDetector {
+    /// Start at the decoded sample rate in Hz, from 8 to 192 kHz.
     #[must_use]
     pub const fn new(rate: u32) -> Option<Self> {
         if rate < 8_000 || rate > 192_000 {
             return None;
         }
         Some(Self {
-            transient: FirstTransient::new(rate),
             rate,
             phase: 0,
             filter_shift: (rate / 600).ilog2(),
@@ -94,24 +139,8 @@ impl TempoDetector {
         self.estimate
     }
 
-    /// Frame of the first significant attack in the decoded stereo stream.
-    /// Available after up to eight milliseconds of lookahead or at EOF. Once
-    /// published, the anchor stays fixed. A quiet recording can have no anchor.
-    #[must_use]
-    pub const fn first_transient_frame(&self) -> Option<usize> {
-        self.transient.anchor
-    }
-
-    /// Consume one stereo frame. Rectify each channel before combining them
-    /// so hard-panned and opposite-polarity drums retain their transients.
+    /// Consume one PCM16 frame. Duplicate a mono sample in both channels.
     pub fn push_frame(&mut self, samples: [i16; 2]) {
-        if self.transient.anchor.is_none() {
-            self.transient.push(samples);
-        }
-        self.push_pulse(samples);
-    }
-
-    fn push_pulse(&mut self, samples: [i16; 2]) {
         for ((bass, mid), sample) in self.bass.iter_mut().zip(&mut self.mid).zip(samples) {
             let x = i32::from(sample);
             *bass += (x - *bass) >> self.filter_shift;
@@ -250,13 +279,13 @@ impl Analyzer for TempoDetector {
         }
         // The fixed anchor needs no further work while estimating tempo.
         for frame in samples {
-            self.push_pulse(frame);
+            self.pulse.push_frame(frame);
         }
     }
 
     fn finish(&mut self) {
         self.transient.finish();
         // The final partial 10 ms bin is too short for a comparable onset.
-        self.estimate = self.score();
+        self.pulse.estimate = self.pulse.score();
     }
 }

@@ -166,7 +166,7 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
             "C       MP3",
             "C.MP3",
             "Orbital Decay",
-            "Open Loop",
+            "Relay",
             13000,
             "Gm",
         ),
@@ -232,6 +232,11 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
             .map_err(fm1_fat32::ReadError)
             .map_err(io::Error::other)?;
         let mut controls = Controls::new();
+        // These stills model the USB image, which starts with two
+        // empty decks even though the host has demo records available.
+        for deck in &mut controls.decks {
+            deck.usb = true;
+        }
         let mut session = crate::session::Session::default();
         let mut screen = Screen::new();
         let mut pixels = [Rgb565::BLACK; 240 * 240];
@@ -252,12 +257,22 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
         image(File::create(directory.join("mounted.ppm"))?, &pixels)?;
         session.transition(crate::radio::LinkState::Ready(true), peer, 400);
         for (packet, still) in [
+            // Overtone, Phase Garden, Relay, Twelve Inch. Relay has
+            // two tracks in title order. Load Pressure Drop into A.
             ([9, 0x90, 0, 127], Some("library.ppm")),
-            ([9, 0x91, 13, 127], None),
-            ([9, 0x90, 0, 127], None),
+            ([11, 0xb0, 1, 2], None),
+            ([9, 0x90, 0, 127], Some("artist.ppm")),
             ([11, 0xb0, 1, 1], None),
+            ([9, 0x91, 13, 127], None),
+            // Reopen, leave the artist with SHIFT+BROWSE, then step
+            // back to Phase Garden and load its only track into B.
+            ([9, 0x90, 0, 127], None),
+            ([9, 0x93, 0, 127], None),
+            ([11, 0xb0, 1, 127], None),
+            ([9, 0x90, 0, 127], None),
             ([9, 0x92, 13, 127], Some("loaded.ppm")),
             ([9, 0x90, 0, 127], None),
+            ([9, 0x93, 0, 127], None),
             ([9, 0x93, 0, 127], Some("browser.ppm")),
             ([9, 0x90, 0, 127], None),
         ] {

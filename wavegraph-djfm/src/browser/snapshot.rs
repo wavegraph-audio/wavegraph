@@ -220,8 +220,8 @@ fn parse(bytes: &mut [u8]) -> Option<Track> {
     Some(Track {
         path: path.try_into().ok()?,
         analysis,
-        title: label(title),
-        artist: label(artist),
+        title: super::catalog::title(title),
+        artist: super::catalog::artist(artist),
         key: label(key),
         bpm,
     })
