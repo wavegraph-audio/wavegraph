@@ -1,13 +1,14 @@
 # WaveGraph DJFM
 
-Mix two records with the keys and encoders on an M-VAVE FM-1. Both records
-loop after 32 bars at 128 BPM in C minor. The display, transport, effects,
-and stereo mix run on the board. The records are built into the application.
-The optional Hercules build connects directly to a DJControl Mix Ultra
-over Bluetooth LE MIDI. The browser build adds read-only USB storage.
-All builds play the same two built-in records.
+Mix two records with the keys and encoders on an M-VAVE FM-1. The display,
+transport, effects, and stereo mix run on the board. The standalone and
+Hercules images loop two built-in records after 32 bars at 128 BPM in C
+minor. The [USB browser](#usb-file-browser) image starts with two empty
+decks and streams MP3, FLAC, WAV, and AIFF from a FAT32 drive. The Hercules
+and USB images can connect directly to a DJControl Mix Ultra over Bluetooth
+LE MIDI.
 
-## First mix
+## First mix with the built-in records
 
 1. Start with MASTER low. Both records are stopped. Press PLAY to start
    **A, Silver Box**. Listen for the 303 slides over the 909 kick.
@@ -40,7 +41,9 @@ All builds play the same two built-in records.
 - FX toggles the knob bank. The outer controls sweep a low-pass filter
   on the left and a high-pass on the right, with dry in the middle.
   Reverb starts dry on the left. Leaving FX keeps both effects running.
-- SEL toggles the focused deck's Beat FX. ALGORITHM steps through 1/8,
+- In the USB image SEL opens the library from MIX. In FX or EDIT, SEL
+  toggles the focused deck's Beat FX. The other images keep that toggle
+  in all three banks. ALGORITHM steps through 1/8,
   1/4, 1/2, 1, and 2 **beats**. Changing focus leaves both platters and
   all four numbered encoders assigned to their physical decks.
 - In FX, press EDIT to browse Filter or Reverb on the outside and Echo,
@@ -129,23 +132,53 @@ controls live. HOME dismisses a dialog and returns to the decks.
 Choose the panel deck with SELECT before opening the browser. The two
 headers show the loaded records while you browse. LOAD checks the file
 by reading up to 12 bytes, then replaces the stopped deck immediately.
-The decoder is still missing. A USB deck stays silent and PLAY reports
-**Playback unavailable**. The opposite deck can keep playing.
+You can mix any two of these stereo formats. ANLZ is optional.
+
+| File | Sample rate | Encoding |
+| --- | --- | --- |
+| MP3 | 44.1 kHz | MPEG-1 Layer III |
+| FLAC | 44.1 or 48 kHz | Native FLAC, up to 4608 samples per channel and 28 KiB per frame |
+| WAV | 44.1 or 48 kHz | Packed 16-bit or 24-bit integer PCM, including extensible PCM |
+| AIFF | 44.1 or 48 kHz | 16-bit or 24-bit integer PCM, including AIFF-C `NONE`, `twos`, and `sowt` |
+
+DJFM averages each stereo pair into the strip's mono PCM16 queue before
+the mixer effects. Float WAV, RF64, and compressed AIFF-C are unsupported.
+
+The browser shows the filename extension. The decoder checks the bytes
+when you load the track. A two-second dialog names the deck and the
+reason for a rejected load. Its short label stays beside the track.
+**RATE** means an unsupported sample rate. **CHANS** requires stereo.
+**BLOCK** and **PACKET** indicate the FLAC limits above. **BITS** and
+**CODEC** flag unsupported PCM widths or encodings. **ERROR** means
+a read or decode failed. An unsupported track leaves the other deck live.
+A USB device failure invalidates both file handles.
+
+At **READY**, press PLAY to start or pause. PLAY during **READING**
+leaves the deck paused. REC or controller CUE returns that deck to the
+beginning and pauses it. At the end, the track reopens paused.
+
+Pitch, black-key and rim nudges, gain, crossfader, and effects work on
+the forward stream. The beat effects still use the demo clock of 128 BPM
+adjusted by pitch and bend. The display shows the exported BPM, elapsed
+source time, and pitch. Random seeking, scratching, hot cues, gapless
+trim, and cue previews are outside this first streaming test.
 
 | Action | FM-1 | Mix Ultra |
 | --- | --- | --- |
-| Open the browser | SEQ | Turn or click BROWSE, or press either LOAD once |
+| Open the browser | SEL in MIX, or SEQ in any bank | Turn or click BROWSE, or press either LOAD once |
 | Move the highlight | Turn SELECT | Turn BROWSE |
 | Enter a folder | SEL | Click BROWSE or press either LOAD |
-| Load the highlighted file | SEL for the focused deck | (1) for A or (2) for B |
+| Load the highlighted file | SEL for the focused deck, stay in the picker | (1) for A or (2) for B, return to the decks |
 | Go up | SEL on `..` | Click BROWSE on `..` or SHIFT + BROWSE |
 | Return to the decks | HOME or SEQ | Use HOME or SEQ on the FM-1 |
 
 The test image opens with a short scratch over filtered noise. Start
-with MASTER low. Play, cue jumps, and platter movement interrupt the
-intro. The waveforms follow the same moving head as the startup sound.
+with MASTER low. The waveforms follow the same moving head as the startup
+sound. Loading a track interrupts the intro.
 
-A playing deck rejects a load. After a browser action fails, tap HOME
+A folder, missing file, or playing deck leaves the picker open. Hercules
+LOAD returns to the decks after assignment. A later decoder error appears
+on the selected deck. After a browser action fails, tap HOME
 to exit, release it, and hold HOME again. A retained USB error line replaces the bottom row
 of counters until reboot or the next failed action. Photograph the
 whole line. No log file is written to the drive.
@@ -186,35 +219,60 @@ one page of labels and paths in RAM. It skips playlists. The compact
 v1 snapshot reader supports files up to 64 MiB and requires each track
 row and the preceding partial sector to fit in 4 KiB.
 
-Files lists folders and music files in disk order. It skips hidden
-entries and macOS sidecars. Long labels keep both ends of the name. The
+Files keeps `..` first, then folders, then music files. Each group
+sorts by full name, ignoring ASCII case. Library order stays intact.
+Page turns rescan the directory to keep only six rows in memory. Large
+directories can take longer. The player gets a turn every eight entries.
+Hidden entries and macOS sidecars stay out of the list.
+Long labels keep both ends of the name. The
 LCD substitutes `?` for unsupported characters. Paths can be up to 1,024
 UTF-8 bytes long with up to 24 levels of folders. Tap ARP to rescan a
-mounted drive. Rescanning or losing the drive returns USB decks to the
-stopped demo records. DJFM continues checking for a drive on the mix screen.
+mounted drive. Rescanning or losing the drive empties both decks. DJFM
+continues checking for a drive on the mix screen.
 
-### Waveforms from rekordbox
+### Waveforms
 
 A catalog load follows `analysis_path` in the snapshot or the analysis
 path in the Device Library. DJFM reads PWAV from the DAT file and looks
 for PWV3 in the matching EXT file. **DETAIL** shows the first 1.63 seconds
 below the fixed playhead. **WHOLE** fits the full preview into the lane
-when fine detail is missing. The waveform stays still until a decoder
-can supply a transport clock. Each companion is limited to 4 MiB.
-Files mode has no catalog association. **NO ANLZ** means no usable trace.
+when fine detail is missing. Both previews stay fixed while the time
+counter advances. Each companion is limited to 4 MiB.
+Files mode has no catalog association.
 
-For a hardware check, start A and load a catalog track on B. Verify that
-LOAD 1 protects A, LOAD 2 changes the top B title, and HOME shows B's
-analysis. Try PLAY on B while A runs. Turn off the Mix Ultra, reconnect
-it, and remove the drive. Check the dialogs, A's audio, and the XR, GAPS,
-and CPU1 PEAK counters. Also try booting without a drive and plugging
-one in while both demo records play.
+**LIVE** appears when neither preview is available. The decoder keeps
+one peak per 64 source frames in a 256-column ring per deck. Played
+audio scrolls up past the white line. Blank space below it is audio
+the decoder has yet to reach. A full 8192-frame queue gives at most
+186 ms of lookahead at 44.1 kHz before pitch adjustments.
 
-To check a controller mapping, highlight a track, click BROWSE, then
-press the two LOAD buttons above the dial in order. Close with SEQ and
-hold HOME without moving any faders. The MIDI line shows the last three
-Note On or nonzero CC messages, newest first. Expect `920D7F 910D7F 90007F`
-for full-velocity presses. Releases do not displace the button events.
+The small overview fills as blocks decode. Its horizontal position is
+the fraction of the file read, so variable bitrate and metadata affect
+its time scale. The vertical playhead follows samples consumed by the
+mixer. CUE retains the overview on that deck. Replacing the track or
+removing the drive clears it. All generated peaks stay in SRAM. DJFM
+writes neither the DJ drive nor internal flash.
+
+For a hardware check, start one MP3 on A and browse for a different MP3.
+Verify that LOAD 1 protects A and LOAD 2 returns to the decks with the
+new title on B. Start B, crossfade between them, then pause and
+rewind just B. Hold HOME and check BUF (deck blocks missing decoded
+samples), XR (DAC misses), GAPS (MIDI), and CPU1 PEAK (mix time).
+Watch BUF while opening large directories and loading tracks with
+analysis. CPU1 PEAK excludes decoding on CPU0. Repeat with 16-bit FLAC
+on A, then a 24-bit, 48 kHz FLAC on B. Check pitch at +8% with the rim
+held forward. Mix a 24-bit WAV with a 24-bit AIFF and watch BUF under
+the higher USB read load. Load from Files, check LIVE on each strip,
+and verify that pausing freezes that deck's trace. Try an unsupported
+file on a stopped deck and check that
+the other deck continues playing. Disconnect and reconnect
+the controller, then remove the drive. Both decks should go silent.
+
+To check a controller mapping, highlight a track and press LOAD 1.
+Click BROWSE to reopen the picker, then press LOAD 2. Hold HOME without
+moving any faders. The MIDI line shows the last three Note On or nonzero
+CC messages, newest first. Expect `920D7F 90007F 910D7F` for full-velocity
+presses. Releases do not displace the button events.
 
 ## Try it without a board
 
@@ -315,7 +373,7 @@ REC and the power switch independently of the firmware.
 
 ## Where the sound comes from
 
-[The build script](build.rs) synthesizes 36 beats with WaveGraph voices
+For the demo images [the build script](build.rs) synthesizes 36 beats
 at 52,428.8 Hz. Each beat occupies 12,288 bytes after low-pass filtering,
 decimation by two, and signed square-root companding. A 128-entry score
 per deck selects the beats. This trades source fidelity for immediate
@@ -323,10 +381,15 @@ random access, including reverse playback. The decoded samples determine
 both signed peaks and the bass, mid, and treble energy colors at 32 rows
 per beat. The waveforms describe the records before effects.
 
-To leave flash space for USB, the browser build stores identical runs of
-256 samples once and uses a 16-bit index per run. Each run includes the
-following sample so the mixer can interpolate at the boundary with one
-lookup. A host test compares all sample pairs with the original beats.
+The USB image omits the demo audio. The build host saves just the peak
+pairs needed for the two startup traces, sharing repeated beats.
+CPU0 alternates between two Symphonia decoders. They share a 28674-byte
+packet buffer and two 4608-sample, 32-bit planes. Each strip feeds the
+existing 8192-sample mono PCM16 queue, including for 24-bit FLAC input.
+The DAC task copies at most 157 input samples per strip into the next
+CPU1 block. It never waits on USB. The first quarter beat of echo stays
+at full rate. Longer delays use lower-bandwidth history up to two beats.
+Host previews retain the demo bank for regression tests.
 
 [The mixer](src/audio.rs) interpolates those samples at the DAC's fractional
 frame clock, drives each Beat FX from the same position, and mixes the

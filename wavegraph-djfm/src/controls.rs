@@ -33,9 +33,11 @@ pub enum Bank {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub playing: bool,
-    /// A file assigned to this deck has no decoder yet.
+    /// Browser firmware always uses USB. Host previews can also use the demo.
     #[cfg(feature = "browser")]
     pub usb: bool,
+    #[cfg(feature = "browser")]
+    pub usb_audio: crate::stream::State,
     /// A change requests a jump, even if already paused.
     pub cue: u8,
     /// Q32 beats from the first downbeat, modulo the 128-beat arrangement.
@@ -79,7 +81,9 @@ impl Settings {
         Self {
             playing: false,
             #[cfg(feature = "browser")]
-            usb: false,
+            usb: cfg!(target_os = "none"),
+            #[cfg(feature = "browser")]
+            usb_audio: crate::stream::State::Empty,
             cue: 0,
             #[cfg(feature = "hercules")]
             seek: 0,
@@ -108,8 +112,13 @@ impl Settings {
 
     #[cfg(feature = "browser")]
     fn set_usb(&mut self, usb: bool) {
-        self.usb = usb;
         self.jump(0);
+        self.usb = usb || cfg!(target_os = "none");
+        self.usb_audio = if usb {
+            crate::stream::State::Loading
+        } else {
+            crate::stream::State::Empty
+        };
         self.playing = false;
         self.hold = false;
         self.bend = 0;
@@ -119,6 +128,10 @@ impl Settings {
 
     pub(crate) fn jump(&mut self, position: u64) {
         self.cue = self.cue.wrapping_add(1);
+        #[cfg(feature = "browser")]
+        if self.usb_audio == crate::stream::State::Ready {
+            self.usb_audio = crate::stream::State::Loading;
+        }
         #[cfg(feature = "hercules")]
         {
             self.seek = position & ((1 << 39) - 1);
@@ -254,7 +267,9 @@ impl Controls {
     #[cfg(feature = "browser")]
     pub(crate) fn clear_usb(&mut self) {
         for deck in &mut self.decks {
-            if deck.usb {
+            // An empty port can retry during the boot scratch. Avoid
+            // issuing a new cue unless a real assignment was lost.
+            if deck.usb && deck.usb_audio != crate::stream::State::Empty {
                 deck.set_usb(false);
             }
         }
@@ -273,6 +288,7 @@ impl Controls {
         let browsing = self.browser.panel(
             &pressed,
             selection,
+            self.bank == Bank::Mix,
             self.focus,
             self.decks[self.focus].playing,
         );
@@ -284,15 +300,11 @@ impl Controls {
 
         let selected = &mut self.decks[self.focus];
         #[cfg(feature = "browser")]
-        if selected.usb && pressed(Button::Play) {
-            self.browser.unavailable();
-        }
+        let playable = !selected.usb || selected.usb_audio == crate::stream::State::Ready;
         if pressed(Button::Rec) {
             selected.jump(0);
             selected.playing = false;
         } else if pressed(Button::Play) {
-            #[cfg(feature = "browser")]
-            let playable = !selected.usb;
             #[cfg(not(feature = "browser"))]
             let playable = true;
             selected.playing = playable && !selected.playing;
@@ -310,6 +322,7 @@ impl Controls {
         for (i, deck) in self.decks.iter_mut().enumerate() {
             #[cfg(feature = "browser")]
             if deck.usb {
+                deck.nudge = direction(BLACK[i]);
                 continue;
             }
             deck.scrub = direction(WHITE[i]);

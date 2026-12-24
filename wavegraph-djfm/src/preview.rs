@@ -254,8 +254,10 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
         for (packet, still) in [
             ([9, 0x90, 0, 127], Some("library.ppm")),
             ([9, 0x91, 13, 127], None),
+            ([9, 0x90, 0, 127], None),
             ([11, 0xb0, 1, 1], None),
             ([9, 0x92, 13, 127], Some("loaded.ppm")),
+            ([9, 0x90, 0, 127], None),
             ([9, 0x93, 0, 127], Some("browser.ppm")),
             ([9, 0x90, 0, 127], None),
         ] {
@@ -263,13 +265,13 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
             session.publish(&mut status);
             if let (_, Some(cmd)) = controls.browser.take(false) {
                 browser
-                    .act(&mut volume, cmd, |deck| controls.load_usb(deck.index()))
+                    .act(&mut volume, cmd, |load| load.apply(&mut controls))
                     .await
                     .map_err(fm1_fat32::ReadError)
                     .map_err(io::Error::other)?;
             }
             browser
-                .analyze(&mut volume)
+                .analyze(&mut volume, &mut async |_| Ok(()))
                 .await
                 .map_err(fm1_fat32::ReadError)
                 .map_err(io::Error::other)?;

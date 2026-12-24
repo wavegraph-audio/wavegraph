@@ -1,4 +1,6 @@
-//! Keep one screen of names and a small index into the current FAT32 directory.
+//! Keep one globally sorted screen of FAT32 names. A page boundary is
+//! the cursor of a real entry, so even a long UTF-8 name costs one cursor
+//! per parent. Never store the whole directory or sort just one disk page.
 //! Cursors belong to a single mount. Drop the list with the volume on a read
 //! error or drive removal, including when the same drive comes back.
 
@@ -35,11 +37,27 @@ fn visible(entry: &DirEntry) -> bool {
 
 pub(crate) struct Row {
     name: Name,
+    before: Directory,
     pub folder: bool,
     pub size: u64,
 }
 
 impl Row {
+    fn order(&self, other: &Self) -> core::cmp::Ordering {
+        // Compare full names, not LCD labels. Fold ASCII without a
+        // Unicode table and use the original bytes to break ties.
+        fn folded(name: &str) -> impl Iterator<Item = u8> {
+            name.bytes().map(|b| b.to_ascii_lowercase())
+        }
+        let a = self.name.as_str();
+        let b = other.name.as_str();
+        other
+            .folder
+            .cmp(&self.folder)
+            .then_with(|| folded(a).cmp(folded(b)))
+            .then_with(|| a.cmp(b))
+    }
+
     // The filesystem omits dot entries. Reserve an empty name for our
     // own parent row, which has no corresponding path on disk.
     pub fn label(&self) -> &str {
@@ -63,24 +81,29 @@ impl Row {
 }
 
 #[derive(Clone, Copy)]
-struct Page {
-    number: usize,
-    start: Directory,
-}
-
-#[derive(Clone, Copy)]
 struct Position {
-    page: Page,
+    start: Directory,
+    first: Option<Directory>,
+    page: usize,
     row: usize,
 }
 
 impl Position {
     fn start(start: Directory) -> Self {
         Self {
-            page: Page { number: 0, start },
+            start,
+            first: None,
+            page: 0,
             row: 0,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Reload,
+    Forward,
+    Backward,
 }
 
 pub(crate) struct List {
@@ -89,9 +112,8 @@ pub(crate) struct List {
     pub path: Path,
     pub rows: Vec<Row, ROWS>,
     position: Position,
-    next: Option<Directory>,
+    more: bool,
     parents: Vec<Position, 24>,
-    bookmarks: [Option<Page>; 16],
 }
 
 impl List {
@@ -100,10 +122,9 @@ impl List {
             path: Path::new(),
             rows: Vec::new(),
             position: Position::start(start),
-            next: None,
+            more: false,
             library: false,
             parents: Vec::new(),
-            bookmarks: [None; 16],
         }
     }
 
@@ -112,11 +133,11 @@ impl List {
     }
 
     pub fn offset(&self) -> usize {
-        self.position.page.number.saturating_mul(ROWS)
+        self.position.page.saturating_mul(ROWS)
     }
 
     pub fn has_more(&self) -> bool {
-        self.next.is_some()
+        self.more
     }
 
     /// Preserve the complete filename even if the LCD shortened its label.
@@ -127,127 +148,144 @@ impl List {
         Some(path)
     }
 
-    async fn read<D: BlockDevice>(
-        volume: &mut Volume<D>,
-        dir: &mut Directory,
-    ) -> Result<Option<Row>, Error<D::Error>> {
-        while let Some(entry) = volume.next_entry(dir).await? {
-            if visible(&entry) {
-                return Ok(Some(Row {
-                    name: entry.name,
-                    size: entry.size,
-                    folder: entry.is_directory,
-                }));
-            }
-        }
-        Ok(None)
-    }
-
-    fn parent_row(&self, page: Page) -> bool {
-        page.number == 0 && (self.library || !self.parents.is_empty())
-    }
-
-    pub async fn load<D: BlockDevice>(
+    /// Select the nearest six names on the requested side of the
+    /// boundary. A full forward page discards its greatest candidate.
+    /// A backward page discards its least. The retained rows therefore
+    /// remain sorted, regardless of the order of entries on disk.
+    async fn scan<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
+        direction: Direction,
+        service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<(), Error<D::Error>> {
+        let reverse = matches!(direction, Direction::Backward);
+        let edge = match direction {
+            Direction::Forward => self.rows.last().map(|row| row.before),
+            Direction::Backward => self.rows.first().map(|row| row.before),
+            Direction::Reload => self.position.first,
+        };
         self.rows.clear();
-        self.next = None;
-        let page = self.position.page;
-        if self.parent_row(page) {
-            let _ = self.rows.push(Row {
-                name: Name::empty(),
-                size: 0,
-                folder: true,
-            });
-        }
-        let mut dir = page.start;
-        while !self.rows.is_full() {
-            let Some(row) = Self::read(volume, &mut dir).await? else {
+        let boundary = if let Some(mut before) = edge {
+            Some(
+                volume
+                    .next_entry(&mut before)
+                    .await?
+                    .ok_or(Error::InvalidCluster)?,
+            )
+        } else {
+            None
+        };
+        let boundary = boundary.map(|entry| Row {
+            before: self.position.start,
+            name: entry.name,
+            folder: entry.is_directory,
+            size: entry.size,
+        });
+
+        let parent = self.position.page == 0 && (self.library || !self.parents.is_empty());
+        let limit = ROWS.saturating_sub(usize::from(parent));
+        self.more = reverse;
+        let mut dir = self.position.start;
+        let mut count = 0_u8;
+        loop {
+            let before = dir;
+            let Some(entry) = volume.next_entry(&mut dir).await? else {
                 break;
             };
-            let _ = self.rows.push(row);
-        }
-        // Look past any filtered entries before promising another page.
-        // Keep the cursor before the first match, so it remains selectable.
-        if self.rows.is_full() {
-            let mut peek = dir;
-            if Self::read(volume, &mut peek).await?.is_some() {
-                self.next = Some(dir);
+            // Hidden files and sidecars cost USB time too. Give the
+            // player a turn even in a directory with no playable names.
+            count = count.wrapping_add(1);
+            if count & 7 == 0 {
+                service(volume).await?;
+                #[cfg(target_os = "none")]
+                embassy_futures::yield_now().await;
             }
+            if !visible(&entry) {
+                continue;
+            }
+            let row = Row {
+                before,
+                name: entry.name,
+                folder: entry.is_directory,
+                size: entry.size,
+            };
+            if let Some(bound) = &boundary {
+                let order = row.order(bound);
+                let include = match direction {
+                    Direction::Reload => !order.is_lt(),
+                    Direction::Forward => order.is_gt(),
+                    Direction::Backward => order.is_lt(),
+                };
+                if !include {
+                    continue;
+                }
+            }
+            let mut at = self.rows.partition_point(|r| r.order(&row).is_lt());
+            if self.rows.len() == limit {
+                self.more = true;
+                if reverse {
+                    if at == 0 {
+                        continue;
+                    }
+                    self.rows.remove(0);
+                    at = at.saturating_sub(1);
+                } else {
+                    if at == limit {
+                        continue;
+                    }
+                    self.rows.pop();
+                }
+            }
+            let _ = self.rows.insert(at, row);
+        }
+
+        // A reload restores the first entry inclusively. Page zero
+        // never needs a lower bound, even with the synthetic parent.
+        self.position.first = if self.position.page == 0 {
+            None
+        } else {
+            self.rows.first().map(|row| row.before)
+        };
+        if parent {
+            let _ = self.rows.insert(
+                0,
+                Row {
+                    before: self.position.start,
+                    name: Name::empty(),
+                    size: 0,
+                    folder: true,
+                },
+            );
         }
         self.position.row = self.position.row.min(self.rows.len().saturating_sub(1));
         Ok(())
     }
 
-    fn remember(&mut self, page: Page) {
-        // FAT cursors advance only. Preserve the latest odd page, the
-        // latest page divisible by 2 but not 4, then 4 but not 8, etc.
-        // This keeps short reverse turns local while retaining landmarks
-        // for longer jumps. Beyond 16 levels the coarsest slot is shared.
-        let level = usize::try_from(page.number.trailing_zeros()).expect("usize bit count");
-        let slot = level.min(self.bookmarks.len().saturating_sub(1));
-        self.bookmarks[slot] = Some(page);
-    }
-
-    async fn rewind<D: BlockDevice>(
+    pub async fn load<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
-        target: usize,
+        service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<(), Error<D::Error>> {
-        // A child folder borrows the bookmark table. On returning to a
-        // parent we can always reconstruct a missing cursor from its path.
-        let mut page = match self
-            .bookmarks
-            .iter()
-            .flatten()
-            .filter(|page| page.number <= target)
-            .max_by_key(|page| page.number)
-        {
-            Some(page) => *page,
-            None => Page {
-                number: 0,
-                start: volume.open_dir(&self.path).await?,
-            },
-        };
-        while page.number < target {
-            self.remember(page);
-            // Only real, visible entries advance the directory cursor.
-            // A synthetic parent takes one of the six slots on page zero.
-            for _ in usize::from(self.parent_row(page))..ROWS {
-                Self::read(volume, &mut page.start)
-                    .await?
-                    .ok_or(Error::InvalidCluster)?;
-            }
-            page.number = page.number.saturating_add(1);
-        }
-        self.position.page = page;
-        self.load(volume).await
+        self.scan(volume, Direction::Reload, service).await
     }
 
     pub async fn turn<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
         delta: i8,
+        service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<(), Error<D::Error>> {
-        // Resolve the signed encoder change once, even when it spans
-        // several pages. Moving within the page requires no USB transfer.
         let target = self
             .offset()
             .saturating_add(self.selected())
             .saturating_add_signed(isize::from(delta));
-        if target < self.offset() {
-            self.rewind(volume, target / ROWS).await?;
+        while target < self.offset() {
+            self.position.page = self.position.page.saturating_sub(1);
+            self.scan(volume, Direction::Backward, service).await?;
         }
-        while target >= self.offset().saturating_add(ROWS) {
-            let Some(start) = self.next else { break };
-            let page = self.position.page;
-            self.remember(page);
-            self.position.page = Page {
-                number: page.number.saturating_add(1),
-                start,
-            };
-            self.load(volume).await?;
+        while self.more && target >= self.offset().saturating_add(ROWS) {
+            self.position.page = self.position.page.saturating_add(1);
+            self.scan(volume, Direction::Forward, service).await?;
         }
         self.position.row = target
             .saturating_sub(self.offset())
@@ -258,12 +296,13 @@ impl List {
     pub async fn enter<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
+        service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<(), Error<D::Error>> {
         let Some(row) = self.rows.get(self.selected()).filter(|row| row.folder) else {
             return Ok(());
         };
         if row.name.is_empty() {
-            return self.back(volume).await;
+            return self.back(volume, service).await;
         }
         if self.parents.is_full() {
             return Err(Error::NameTooLong);
@@ -280,19 +319,18 @@ impl List {
         };
         let _ = self.parents.push(self.position);
         self.position = Position::start(start);
-        self.bookmarks.fill(None);
-        self.load(volume).await
+        self.load(volume, service).await
     }
 
     pub async fn back<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
+        service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<(), Error<D::Error>> {
         if let Some(parent) = self.parents.pop() {
             self.path.truncate(self.path.rfind('/').unwrap_or(0));
             self.position = parent;
-            self.bookmarks.fill(None);
-            self.load(volume).await?;
+            self.load(volume, service).await?;
         }
         Ok(())
     }
@@ -330,7 +368,9 @@ mod tests {
     async fn browse(card: RamCard) -> (Volume<RamCard>, List) {
         let mut volume = Volume::mount(card).await.expect("mount");
         let mut list = List::root(volume.open_root());
-        list.load(&mut volume).await.expect("root");
+        list.load(&mut volume, &mut async |_| Ok(()))
+            .await
+            .expect("root");
         (volume, list)
     }
 
@@ -370,29 +410,59 @@ mod tests {
                 let (mut volume, mut list) = browse(RamCard::new(image)).await;
                 assert_eq!(list.rows.len(), count);
                 assert!(!list.has_more());
-                list.turn(&mut volume, i8::MAX).await.expect("past end");
+                list.turn(&mut volume, i8::MAX, &mut async |_| Ok(()))
+                    .await
+                    .expect("past end");
                 assert_eq!(list.selected(), count.saturating_sub(1));
                 assert_eq!(list.file_path().is_none(), count == 0);
-                list.turn(&mut volume, i8::MIN).await.expect("past start");
+                list.turn(&mut volume, i8::MIN, &mut async |_| Ok(()))
+                    .await
+                    .expect("past start");
                 assert_eq!(list.selected(), 0);
             }
         });
     }
 
     #[test]
+    fn mixed_case_compares_full_names_across_pages() {
+        run(async {
+            let mut entries: Vec<_, 7> = tracks().into_iter().rev().collect();
+            entries.extend([FileSpec {
+                short: "AFTER   FLA",
+                name: "after.flac",
+                long: true,
+                data: b"fLaC",
+            }]);
+            let (mut volume, mut list) = browse(RamCard::new(fat32_image(false, &entries))).await;
+            assert_eq!(list.rows[0].label(), "A.MP3");
+            assert_eq!(list.rows[1].label(), "after.flac");
+            list.turn(&mut volume, 6, &mut async |_| Ok(()))
+                .await
+                .expect("last");
+            assert_eq!(list.rows[0].label(), "F.AAC");
+            list.turn(&mut volume, -5, &mut async |_| Ok(()))
+                .await
+                .expect("back");
+            assert_eq!(list.file_path().as_deref(), Some("/after.flac"));
+        });
+    }
+
+    #[test]
     fn selected_path_opens_the_original_utf8_filename() {
         run(async {
-            const TRACK: &str = "Café after midnight (Original Club Mix).FlAc";
+            const TRACK: &str = "zéro after midnight (Original Club Mix).FlAc";
             let mut entries: Vec<_, 7> = tracks().into_iter().collect();
             entries.extend([FileSpec {
-                short: "CAFEAF~1FLA",
+                short: "ZEROAF~1FLA",
                 name: TRACK,
                 long: true,
                 data: b"fLaC",
             }]);
             let (mut volume, mut list) = browse(RamCard::new(fat32_image(true, &entries))).await;
             assert!(list.has_more());
-            list.turn(&mut volume, 8).await.expect("next page");
+            list.turn(&mut volume, 8, &mut async |_| Ok(()))
+                .await
+                .expect("next page");
             assert_eq!(list.offset(), ROWS);
             assert_eq!(list.rows[0].label(), TRACK);
             assert_eq!(list.rows[0].size, 4);
@@ -424,6 +494,7 @@ mod tests {
                 .take(120)
                 .enumerate()
             {
+                let index = 119_usize.saturating_sub(index);
                 slot[..11].copy_from_slice(format!("SONG{index:04}MP3").as_bytes());
                 slot[11] = 0x20;
             }
@@ -444,25 +515,38 @@ mod tests {
             folder[11] = 0x10;
             folder[28..].fill(0);
             let (mut volume, mut list) = browse(RamCard::new(image)).await;
-            list.turn(&mut volume, 6).await.expect("select folder");
-            list.enter(&mut volume).await.expect("open folder");
+            assert_eq!(list.rows[0].label(), "MUSIC");
+            list.enter(&mut volume, &mut async |_| Ok(()))
+                .await
+                .expect("open folder");
             assert_eq!(list.path, "/MUSIC");
             assert_eq!(list.rows[0].label(), "..");
             assert!(list.file_path().is_none());
 
-            list.turn(&mut volume, i8::MAX).await.expect("last file");
+            let mut refills = 0_usize;
+            list.turn(&mut volume, i8::MAX, &mut async |_| {
+                refills = refills.saturating_add(1);
+                Ok(())
+            })
+            .await
+            .expect("last file");
+            assert!(refills > 0);
             for index in (0..120).rev() {
                 let path = list.file_path().expect("song");
                 assert_eq!(path.as_str(), format!("/MUSIC/SONG{index:04}.MP3"));
-                list.turn(&mut volume, -1).await.expect("rewind");
+                list.turn(&mut volume, -1, &mut async |_| Ok(()))
+                    .await
+                    .expect("rewind");
             }
-            list.enter(&mut volume).await.expect("virtual parent");
-            assert!(list.path.is_empty());
-            assert_eq!(list.offset(), ROWS);
-            assert_eq!(list.rows[list.selected()].label(), "MUSIC");
-            list.turn(&mut volume, -1)
+            list.enter(&mut volume, &mut async |_| Ok(()))
                 .await
-                .expect("parent's first page");
+                .expect("virtual parent");
+            assert!(list.path.is_empty());
+            assert_eq!(list.offset(), 0);
+            assert_eq!(list.rows[list.selected()].label(), "MUSIC");
+            list.turn(&mut volume, 6, &mut async |_| Ok(()))
+                .await
+                .expect("last file");
             assert_eq!(list.rows[list.selected()].label(), "F.AAC");
         });
     }

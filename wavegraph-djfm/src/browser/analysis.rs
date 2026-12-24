@@ -36,6 +36,7 @@ async fn companion<D: BlockDevice>(
     path: &str,
     recording: &str,
     visual: &mut Visual,
+    service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
 ) -> Result<(), Error<D::Error>> {
     let mut file = match volume.open_file(path).await {
         Ok(file) if file.size() <= 4 * 1024 * 1024 => file,
@@ -57,6 +58,7 @@ async fn companion<D: BlockDevice>(
         &mut buffer,
         async |dst| {
             embassy_futures::yield_now().await;
+            service(volume).await?;
             volume.read_file(&mut file, dst).await
         },
         |event| match event {
@@ -112,14 +114,15 @@ pub(super) async fn read<D: BlockDevice>(
     mut path: Path,
     recording: &str,
     visual: &mut Visual,
+    service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
 ) -> Result<(), Error<D::Error>> {
-    companion(volume, &path, recording, visual).await?;
+    companion(volume, &path, recording, visual, service).await?;
     if visual.detail.is_empty() {
         // The validated suffix is three ASCII bytes in either spelling.
         let stem = path.len().saturating_sub(3);
         path.truncate(stem);
-        path.push_str("EXT").expect("replaces DAT");
-        companion(volume, &path, recording, visual).await?;
+        path.push_str("EXT").map_err(|_| Error::NameTooLong)?;
+        companion(volume, &path, recording, visual, service).await?;
     }
     Ok(())
 }
@@ -169,9 +172,11 @@ mod tests {
                     .expect("FAT32");
                 let mut visual = Visual::default();
                 let path = "/ANLZ0000.DAT".try_into().expect("fixture");
-                read(&mut volume, path, "A.wav", &mut visual)
-                    .await
-                    .expect("read");
+                read(&mut volume, path, "A.wav", &mut visual, &mut async |_| {
+                    Ok(())
+                })
+                .await
+                .expect("read");
                 assert_eq!(visual.overview.as_slice(), &[1, 34, 31, 16]);
                 if data.len() == ext.len() {
                     assert_eq!(visual.detail.as_slice(), &[7, 48, 30, 10]);

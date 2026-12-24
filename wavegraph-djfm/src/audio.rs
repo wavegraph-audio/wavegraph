@@ -1,6 +1,5 @@
-//! One random-access transport and two serial effect slots per record.
-//! The DAC frame number is authoritative. Rejoining after a late block
-//! skips the missing music on both decks, preserving their relative phase.
+//! Two effect slots per strip. Built-in records track the DAC timeline.
+//! USB strips advance only when CPU0 supplied a fresh PCM window.
 #![allow(
     clippy::arithmetic_side_effects,
     reason = "Q23 audio, Q7 levels and bounded per-block increments. Record positions wrap explicitly."
@@ -27,6 +26,8 @@ type Mono = [I24; OUTPUT_FRAMES];
 pub(crate) struct Block {
     pub settings: [Settings; 2],
     pub status: Status,
+    #[cfg(feature = "browser")]
+    pub usb: [crate::stream::Window; 2],
     pcm: OutputBlock,
 }
 
@@ -60,7 +61,13 @@ impl Block {
                 splash: None,
                 #[cfg(feature = "browser")]
                 usb_fault: [0; 32],
+                #[cfg(feature = "browser")]
+                starvation: 0,
+                #[cfg(feature = "browser")]
+                elapsed: [0; 2],
             },
+            #[cfg(feature = "browser")]
+            usb: [crate::stream::Window::SILENT; 2],
             pcm: [[0; 2]; OUTPUT_FRAMES],
         }
     }
@@ -73,15 +80,30 @@ impl AudioBlock for Block {
 
 // The slowest playing deck is 128 * (1 - .08 - .04) BPM. At 24 MHz / 544,
 // a two-beat echo needs ceil(2 * 60 * 24000000 / (544 * 112.64)) frames.
-// Round up to 48,000 so even that tap fits native PCM16 history.
+// Keep a quarter beat at full rate for USB playback. With one extra
+// interpolation tap, the two extensions cover 6000 * 4 = 24000 and
+// 3001 * 16 = 48016 frames. Across both decks this frees 36000 bytes
+// for the shared decoder buffers without shortening the two-beat tap.
+#[cfg(feature = "browser")]
+const NATIVE: usize = 6000;
+#[cfg(not(feature = "browser"))]
+const NATIVE: usize = 48000;
 pub(crate) struct Storage {
-    echo: [i16; 48000],
+    echo: [i16; NATIVE],
+    #[cfg(feature = "browser")]
+    mid: [u8; 6001],
+    #[cfg(feature = "browser")]
+    long: [u8; 3002],
     room: [i32; REVERB_SAMPLES],
 }
 impl Storage {
     pub const fn new() -> Self {
         Self {
-            echo: [0; 48000],
+            echo: [0; NATIVE],
+            #[cfg(feature = "browser")]
+            mid: [0; 6001],
+            #[cfg(feature = "browser")]
+            long: [0; 3002],
             room: [0; REVERB_SAMPLES],
         }
     }
@@ -243,6 +265,11 @@ impl Deck {
     }
 
     fn new(store: &'static mut Storage) -> Self {
+        let echo = Delay::with_rate(&mut store.echo, fm1_audio::FRAME_RATE).expect("native line");
+        #[cfg(feature = "browser")]
+        let echo = echo
+            .with_long_taps(&mut store.mid, &mut store.long)
+            .expect("two beats");
         let mut flange = Flanger::new(RATE).expect("positive rate");
         flange.bypass();
         Self {
@@ -257,7 +284,7 @@ impl Deck {
             cutoff: 0,
             room: Reverb::new(&mut store.room),
             room_gain: 0,
-            echo: Delay::with_rate(&mut store.echo, fm1_audio::FRAME_RATE).expect("two beats"),
+            echo,
             echo_gain: 0,
             flange,
             gate: Slicer::new(RATE).expect("positive rate"),
@@ -353,15 +380,16 @@ impl Deck {
         }
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "A half-scale Q23 peak has at most 23 magnitude bits."
-    )]
-    fn mix(&mut self, index: usize, s: Settings, gap: u64, out: &mut OutputBlock) {
-        // The other strip may already have written this block. Leave its
-        // samples intact and never send demo audio or FX returns to a USB deck.
+    fn mix(
+        &mut self,
+        index: usize,
+        s: Settings,
+        gap: u64,
+        #[cfg(feature = "browser")] window: &crate::stream::Window,
+        out: &mut OutputBlock,
+    ) {
         #[cfg(feature = "browser")]
-        if s.usb {
+        if cfg!(target_os = "none") || s.usb {
             // Retire the old returns once. Otherwise removing the drive
             // could unfreeze a delay from before the load.
             if self.cue != s.cue {
@@ -377,12 +405,31 @@ impl Deck {
                     self.echo_gain = 0;
                 }
                 self.flange.bypass();
+                self.gate = Slicer::new(RATE).expect("positive rate");
+                self.gated = false;
+                self.position = 0;
+                self.last_step = 0;
+                self.gain = 0;
+                self.peaks = [0; 2];
             }
-            self.position = 0;
-            self.platter = Platter::default();
-            self.last_step = 0;
-            self.peaks = [0; 2];
-            self.gain = 0;
+            if s.usb_audio != crate::stream::State::Ready {
+                self.position = 0;
+                self.peaks = [0; 2];
+                self.last_step = 0;
+                self.gain = 0;
+                return;
+            }
+
+            // The reader has already advanced by the PCM copied for this
+            // job. Freeze the beat clock on pause or starvation. Do not
+            // consume another block to compensate for a missed DAC slot.
+            let motor = if window.active() { step(s) } else { 0 };
+            let start = self.position;
+            self.platter.motor = motor;
+            self.position = start.wrapping_add_signed(motor * 128);
+            let mut samples = [I24::default(); OUTPUT_FRAMES];
+            window.render(&mut samples);
+            self.finish(index, s, start, window.active(), &mut samples, out);
             return;
         }
 
@@ -448,25 +495,43 @@ impl Deck {
             }
             #[cfg(not(feature = "hercules"))]
             self.play_motor(index, motor, &mut samples);
+        }
+        self.finish(index, s, start, moving, &mut samples, out);
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "The peak meter is clamped to one byte."
+    )]
+    fn finish(
+        &mut self,
+        index: usize,
+        s: Settings,
+        start: u64,
+        moving: bool,
+        samples: &mut Mono,
+        out: &mut OutputBlock,
+    ) {
+        if moving {
             self.last = samples[OUTPUT_FRAMES - 1];
             // Resume can land at a crest. Bring in the source across
             // 64 frames, leaving any active effect tails uninterrupted.
             if self.last_step == 0 {
-                for (i, x) in (0..64).zip(&mut samples) {
+                for (i, x) in (0..64).zip(samples.iter_mut()) {
                     *x = I24::new_unchecked((x.inner() * i) >> 6);
                 }
             }
         } else if self.last_step != 0 {
             // Fade the last sample to silence without moving the stopped
             // platter. No signal enters the effects after this short ramp.
-            for (i, x) in (0..64).rev().zip(&mut samples) {
+            for (i, x) in (0..64).rev().zip(samples.iter_mut()) {
                 *x = I24::new_unchecked((self.last.inner() * i) >> 6);
             }
         }
         // Beat effects follow the signed mean velocity of this block.
         let delta = self.position.wrapping_sub(start).cast_signed() / 128;
         self.last_step = if moving && delta == 0 { 1 } else { delta };
-        self.effects(s, start, delta, &mut samples);
+        self.effects(s, start, delta, samples);
 
         // Each strip can reach half scale. Give the opposite channel
         // 7/8 of the signal for slight separation, keeping the kick near
@@ -520,9 +585,15 @@ impl Render for Mixer {
             let block = first_frame / OUTPUT_FRAMES as u64;
             self.starting &= block < 350
                 && b.settings.iter().all(|d| {
-                    !d.usb && !d.playing && !d.hold && d.jog == 0 && d.scrub == 0 && d.cue == 0
+                    d.usb_audio == crate::stream::State::Empty
+                        && !d.playing
+                        && !d.hold
+                        && d.jog == 0
+                        && d.scrub == 0
+                        && d.cue == 0
                 });
             b.status.splash = None;
+            b.status.starvation = 0;
             if self.starting {
                 let key = u16::try_from(block).expect("startup key");
                 tracks::scratch(key, &mut b.pcm);
@@ -532,7 +603,19 @@ impl Render for Mixer {
             }
         }
         for (i, d) in self.decks.iter_mut().enumerate() {
-            d.mix(i, b.settings[i], gap, &mut b.pcm);
+            #[cfg(feature = "browser")]
+            {
+                b.status.elapsed[i] = b.usb[i].seconds;
+                b.status.starvation += u32::from(b.usb[i].starved);
+            }
+            d.mix(
+                i,
+                b.settings[i],
+                gap,
+                #[cfg(feature = "browser")]
+                &b.usb[i],
+                &mut b.pcm,
+            );
             // Five fractional bits resolve 32 rows per beat. Seven more
             // bits count the 128 beats before the record loops.
             b.status.rows[i] = u16::try_from((d.position >> 27) & 4095).expect("12-bit row");

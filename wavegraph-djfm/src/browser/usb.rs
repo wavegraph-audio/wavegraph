@@ -2,7 +2,7 @@
 //! during enumeration, disconnect debounce, and asynchronous sector reads.
 
 use super::{Browser, Catalog, Command, View};
-use crate::controls::Controls;
+use crate::{controls::Controls, stream::Player};
 use core::fmt::Write as _;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use embassy_time::{Duration, Timer, with_timeout};
@@ -85,9 +85,11 @@ pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut
     // must retire DMA before buffer reuse, including on the loader path.
     let mut host = unsafe { port.into_storage_host() };
     let catalog = storage();
+    let mut player = Player::take();
     loop {
-        let result = session(&mut host, &mut input, catalog).await;
+        let result = session(&mut host, &mut input, catalog, &mut player).await;
         input(&mut |controls| controls.clear_usb());
+        player.clear();
         catalog.clear();
         // The session has dropped the disk, bus, pipes, and all file
         // cursors. A retry always starts with a fresh host port.
@@ -115,6 +117,7 @@ async fn session(
     host: &mut StorageHost,
     input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
     catalog: &mut Catalog,
+    player: &mut Player<'_>,
 ) -> Result<(), Error<UsbError>> {
     let port = host.embassy_port();
     let bus = usb::BusState::new();
@@ -134,13 +137,20 @@ async fn session(
         if port.disconnected().await {
             return Err(Error::Device(UsbError::Disconnected));
         }
+        let pumped = match player.pump(&mut volume, input).await {
+            Ok(pumped) => pumped,
+            Err(error) => {
+                record("AUDIO", &error, port.last_error());
+                return Err(error);
+            }
+        };
         let mut next = None;
         input(&mut |c| {
             next = c.browser.take(false).1;
-            if let Some(Command::Choose(deck)) = next
-                && c.decks[deck.index()].playing
+            if let Some(Command::Choose(load)) = next
+                && c.decks[load.deck.index()].playing
             {
-                next = Some(Command::Playing(deck));
+                next = Some(Command::Playing(load.deck));
             }
         });
         match next {
@@ -152,19 +162,47 @@ async fn session(
                     Command::Choose(_) => "LOAD",
                     _ => "FOLDER",
                 };
+                let mut assigned = None;
                 let result = browser
-                    .act(&mut volume, action, |deck| {
-                        let mut accepted = false;
-                        input(&mut |c| accepted = c.load_usb(deck.index()));
-                        accepted
-                    })
+                    .act_with(
+                        &mut volume,
+                        action,
+                        input,
+                        |input, load| {
+                            let mut accepted = false;
+                            input(&mut |c| {
+                                let i = load.deck.index();
+                                accepted = load.apply(c);
+                                if accepted {
+                                    assigned = Some((i, c.decks[i].cue));
+                                }
+                            });
+                            accepted
+                        },
+                        &mut async |input, vol| {
+                            player.pump(vol, input).await?;
+                            Ok(())
+                        },
+                    )
                     .await;
                 if let Err(error) = result {
                     record(operation, &error, port.last_error());
                     return Err(error);
                 }
+                if let Some((i, revision)) = assigned
+                    && let Some(track) = &browser.loaded[i]
+                {
+                    player.install(i, track.file, revision);
+                }
                 PAGE.signal(browser.view());
-                match browser.analyze(&mut volume).await {
+                // Yield the drive to the decoders between ANLZ sectors.
+                let result = browser
+                    .analyze(&mut volume, &mut async |vol| {
+                        player.pump(vol, input).await?;
+                        Ok(())
+                    })
+                    .await;
+                match result {
                     Ok(true) => PAGE.signal(browser.view()),
                     Ok(false) => {}
                     Err(error) => {
@@ -173,10 +211,16 @@ async fn session(
                     }
                 }
             }
+            None if pumped => continue,
             None => {
                 // Only the notification wait is cancellable. Never time
                 // out a live sector transfer and then reuse the mount.
-                let _ = with_timeout(Duration::from_millis(100), WAKE.wait()).await;
+                let ms = if browser.loaded.iter().any(Option::is_some) {
+                    8
+                } else {
+                    100
+                };
+                let _ = with_timeout(Duration::from_millis(ms), WAKE.wait()).await;
             }
         }
     }

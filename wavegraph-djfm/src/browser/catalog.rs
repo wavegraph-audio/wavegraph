@@ -245,6 +245,7 @@ impl Catalog {
             let _ = view.items.push(Item {
                 title: label("Files"),
                 kind: label("DIR"),
+                extension: String::new(),
                 folder: true,
             });
         }
@@ -257,9 +258,17 @@ impl Catalog {
             } else {
                 let _ = kind.push_str("---");
             }
+            // A filename is a hint while browsing. Let the decoder
+            // identify the actual format after loading the recording.
+            let mut extension = String::new();
+            if let Some((_, ext)) = row.path.rsplit('/').next().and_then(|s| s.rsplit_once('.')) {
+                extension = label(ext);
+                extension.make_ascii_uppercase();
+            }
             let _ = view.items.push(Item {
                 title: row.title.clone(),
                 kind,
+                extension,
                 folder: false,
             });
         }
@@ -334,6 +343,81 @@ mod tests {
     }
 
     #[test]
+    fn controller_load_returns_only_the_originating_picker_to_the_decks() {
+        async fn execute(
+            browser: &mut Browser<'_>,
+            volume: &mut Volume<RamCard>,
+            c: &mut Controls,
+        ) {
+            let cmd = c.browser.pop().expect("queued gesture");
+            browser
+                .act(volume, cmd, |load| load.apply(c))
+                .await
+                .expect("browser command");
+        }
+
+        embassy_futures::block_on(async {
+            let data = br#"{"version":1,"tracks":[{"id":1,"path":"TUNE.MP3","title":"Echo"},{"id":2,"path":"missing.wav","title":"Lost"}],"playlists":[]}"#;
+            let mut volume = Volume::mount(disk(data)).await.expect("FAT32");
+            let mut catalog = Catalog::new();
+            let mut browser = Browser::mount(&mut volume, &mut catalog)
+                .await
+                .expect("browser");
+            let mut c = Controls::new();
+            let mut s = Session::default();
+            let mut send = |c: &mut Controls, packet| s.receive(c, Status::default(), packet, 1);
+            let browse = [9, 0x90, 0, 127];
+            let load_a = [9, 0x91, 13, 127];
+            let load_b = [9, 0x92, 13, 127];
+
+            // Both buttons return to the mixer, without changing panel
+            // focus. A press on the decks only opens the picker.
+            for (i, button) in [load_a, load_b].into_iter().enumerate() {
+                send(&mut c, button);
+                assert!(c.browser.open);
+                assert_eq!(c.browser.pop(), None);
+                send(&mut c, button);
+                assert!(c.browser.open);
+                execute(&mut browser, &mut volume, &mut c).await;
+                assert!(!c.browser.open);
+                assert!(c.decks[i].usb);
+                assert_eq!(c.focus, 0);
+            }
+
+            // PLAY racing with the probe must win. A later LOAD still
+            // completes if HOME and a fresh browse arrive before USB.
+            send(&mut c, browse);
+            send(&mut c, load_a);
+            c.decks[0].playing = true;
+            execute(&mut browser, &mut volume, &mut c).await;
+            assert!(c.browser.open);
+            assert_eq!(browser.view().notice, Some("A PLAYING"));
+            c.decks[0].playing = false;
+            let cue = c.decks[0].cue;
+            send(&mut c, load_a);
+            c.apply(|b| b == Button::Home, |_| false, |_| 0);
+            send(&mut c, browse);
+            execute(&mut browser, &mut volume, &mut c).await;
+            assert!(c.browser.open);
+            assert_ne!(c.decks[0].cue, cue);
+
+            // A missing file and a folder both keep navigation live.
+            send(&mut c, [11, 0xb0, 1, 1]);
+            execute(&mut browser, &mut volume, &mut c).await;
+            send(&mut c, load_b);
+            execute(&mut browser, &mut volume, &mut c).await;
+            assert_eq!(browser.view().notice, Some("Track missing - check export"));
+            assert!(c.browser.open);
+            send(&mut c, [11, 0xb0, 1, 126]);
+            execute(&mut browser, &mut volume, &mut c).await;
+            send(&mut c, load_b);
+            execute(&mut browser, &mut volume, &mut c).await;
+            assert_eq!(browser.view().folder, "Files");
+            assert!(c.browser.open);
+        });
+    }
+
+    #[test]
     fn click_then_load_then_close_survives_the_usb_queue() {
         embassy_futures::block_on(async {
             let data = br#"{"version":1,"tracks":[{"id":1,"path":"TUNE.MP3","title":"Echo","artist":"Unit","album":"","bpm_centi":12850,"key_name":"Cm","analysis_path":null},{"id":2,"path":"missing.wav","title":"Lost"},{"id":3,"path":"../TUNE.MP3","title":"Bad"}],"playlists":[]}"#;
@@ -346,6 +430,7 @@ mod tests {
             assert_eq!(page.folder, "OneLibrary");
             assert_eq!(page.selected, 1);
             assert_eq!(page.items[page.selected].title, "Echo");
+            assert_eq!(page.items[page.selected].extension, "MP3");
             assert_eq!(page.detail, "Unit  128.50  Cm");
 
             // All three Note Ons can arrive in one BLE poll before the
@@ -374,7 +459,7 @@ mod tests {
             assert!(browser.loaded.iter().all(Option::is_none));
             while let Some(cmd) = c.browser.pop() {
                 browser
-                    .act(&mut volume, cmd, |deck| c.load_usb(deck.index()))
+                    .act(&mut volume, cmd, |load| load.apply(&mut c))
                     .await
                     .expect("browser command");
             }
@@ -387,7 +472,7 @@ mod tests {
                     .await
                     .expect("browser command");
                 browser
-                    .act(&mut volume, Command::Choose(Deck::B), |_| true)
+                    .act(&mut volume, Command::choose(Deck::B, None), |_| true)
                     .await
                     .expect("browser command");
                 assert_eq!(browser.view().notice, Some(note));
