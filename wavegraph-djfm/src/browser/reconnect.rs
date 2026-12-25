@@ -10,12 +10,57 @@
 //! Neither the interrupt handlers nor CPU1 wait on this path.
 
 use super::medium::Medium;
-use core::{cell::Cell, convert::Infallible};
+use core::{
+    cell::Cell,
+    convert::Infallible,
+    pin::Pin,
+    task::{Context, Poll, Waker},
+};
 use embassy_sync::{blocking_mutex::raw::NoopRawMutex, signal::Signal};
 use fm1_fat32::{BLOCK_SIZE, BlockDevice};
 
 type Sector = [u8; BLOCK_SIZE];
 type Slot<T> = Signal<NoopRawMutex, T>;
+
+// Allow one eighth of a millisecond between checks by the enclosing
+// service task. At 24 MHz this is 3,000 timer ticks, about 1/23 of a
+// 128-frame audio block. A single poll can run past this soft limit.
+const READ_TICKS: u32 = fm1::time::Timers::CRYSTAL_HZ / 8_000;
+const POLL_LIMIT: usize = 32;
+
+/// Poll one physical READ without unwinding the entire storage task for
+/// every USB packet. The FM-1 bulk driver checks the controller and wakes
+/// itself while waiting. A two-sector read has 16 data packets of 64 bytes.
+///
+/// Coalesce those wakes only inside the audio transfer. On either limit
+/// we schedule the real task unconditionally, so even a stalled clock or
+/// a lost inner wake cannot strand the transfer. The outer task still owns
+/// timeouts and reconnection. Panel and DAC interrupts remain enabled.
+#[inline(never)]
+pub(super) fn poll_read<F: Future>(
+    mut read: Pin<&mut F>,
+    cx: &mut Context<'_>,
+    audio: bool,
+    mut cycles: impl FnMut() -> u32,
+) -> Poll<F::Output> {
+    if !audio {
+        return read.poll(cx);
+    }
+
+    let start = cycles();
+    let mut local = Context::from_waker(Waker::noop());
+    for _ in 0..POLL_LIMIT {
+        if let Poll::Ready(result) = read.as_mut().poll(&mut local) {
+            return Poll::Ready(result);
+        }
+        // The free-running timer wraps about every 179 seconds.
+        if cycles().wrapping_sub(start) >= READ_TICKS {
+            break;
+        }
+    }
+    cx.waker().wake_by_ref();
+    Poll::Pending
+}
 
 /// A new exchange for each logical mount prevents a late completion or
 /// stale LOAD from crossing over to a replacement drive.
@@ -241,6 +286,60 @@ mod tests {
     };
     use fm1_fat32::Volume;
     use sdmmc_async::testing::{FileSpec, RamCard, fat32_image};
+    extern crate alloc;
+    use alloc::{sync::Arc, task::Wake};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn only_audio_coalesces_packet_wakes_and_returns_the_original_error() {
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut read = core::pin::pin!(async {
+            for _ in 0..16 {
+                embassy_futures::yield_now().await;
+            }
+            Err::<(), _>(42)
+        });
+        assert!(poll_read(read.as_mut(), &mut cx, false, || unreachable!()).is_pending());
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            poll_read(read.as_mut(), &mut cx, true, || 0),
+            Poll::Ready(Err(42))
+        );
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn stalled_reads_yield_and_reschedule_even_on_timer_wrap_or_a_frozen_clock() {
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+        let polls = Cell::new(0);
+        let mut read = core::pin::pin!(core::future::poll_fn(|_| {
+            polls.set(polls.get() + 1);
+            Poll::<()>::Pending
+        }));
+        let clock = || {
+            u32::MAX
+                .wrapping_add(u32::try_from(polls.get()).expect("bounded polls") * (READ_TICKS / 2))
+        };
+        assert!(poll_read(read.as_mut(), &mut cx, true, clock).is_pending());
+        assert_eq!(polls.get(), 2);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        assert!(poll_read(read.as_mut(), &mut cx, true, || 0).is_pending());
+        assert_eq!(polls.get(), 2 + POLL_LIMIT);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
+    }
 
     #[test]
     fn probes_never_move_a_failed_reads_deadline() {

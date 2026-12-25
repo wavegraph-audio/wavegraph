@@ -119,6 +119,7 @@ impl Queue {
 
     fn reset(&mut self) {
         self.rewind();
+        self.trace.generation = self.trace.generation.wrapping_add(1);
         self.trace.overview.fill(0);
         self.trace.frames = 0;
         self.trace.rate48 = false;
@@ -143,7 +144,7 @@ impl Queue {
         self.trace.end = 0;
         self.trace.progress = 0;
         self.trace.columns.fill(0);
-        self.trace.detail.rows.fill(0);
+        self.trace.detail.first = 0;
         self.trace.detail.head = 0;
         self.trace.detail.end = 0;
         self.trace.detail.total = 0;
@@ -365,26 +366,30 @@ impl<'a> Reader<'a> {
         self.codec.reset();
     }
 
-    /// Advance the validated detail cursor only when neither deck
-    /// needs more audio. Resume the saved FAT cursor during continuous
-    /// playback. After a long jump, start with the oldest visible sector.
+    /// Resume at the next sector, or the oldest visible one after a jump.
+    fn next_detail(&self) -> Option<(u32, u32)> {
+        let detail = self.detail?;
+        let (head, end) = access(self.pipe, |q| (q.trace.detail.head, q.trace.detail.end));
+        // Ask for another sector with two seconds of margin beyond the
+        // 150 visible bins. After adding 256 pairs, the 768-bin ring
+        // still holds at least 768 - 300 - 256 = 212 bins of history.
+        let first = end.max(head.saturating_sub(HALF_WINDOW) / 256 * 256);
+        (first * 2 < detail.columns && end <= head + 2 * HALF_WINDOW).then_some((first, end))
+    }
+
+    /// Advance the validated detail cursor by at most one sector.
     async fn refill_detail<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
         packet: &mut Packet,
     ) -> Result<bool, Error<D::Error>> {
+        let Some((first, end)) = self.next_detail() else {
+            return Ok(false);
+        };
         let (Some(detail), Some(file)) = (self.detail, self.detail_file.as_mut()) else {
             return Ok(false);
         };
-        let (head, end) = access(self.pipe, |q| (q.trace.detail.head, q.trace.detail.end));
-        // One sector contains 256 pairs. Begin refilling with 42 bins
-        // beyond the visible 150, leaving 768 - 192 - 256 = 320 bins
-        // behind the needle after the newest sector arrives.
-        let first = end.max(head.saturating_sub(HALF_WINDOW) / 256 * 256);
         let offset = first * 2;
-        if offset >= detail.columns || end > head + 192 {
-            return Ok(false);
-        }
         if first != end {
             let start = detail.anchor.position() + u64::try_from(detail.skip).expect("sector");
             volume.seek(file, start + u64::from(offset)).await?;
@@ -406,6 +411,9 @@ impl<'a> Reader<'a> {
             packet[i] = if a & 31 > b & 31 { a } else { b };
         }
         access(self.pipe, |q| {
+            if first != end {
+                q.trace.detail.first = first;
+            }
             q.trace.detail.end = first;
             q.trace
                 .detail
@@ -718,25 +726,36 @@ impl Player<'_> {
     /// A short playing queue may borrow three consecutive turns. The
     /// fourth always goes to the waiting reader so even an unbuffered
     /// seek can make progress. No pending cue or cursor changes here.
-    fn prioritize(&mut self, input: &mut impl FnMut(&mut dyn FnMut(&mut Controls))) {
+    /// Return whether a pending waveform sector can precede the next
+    /// audio packet. Waiting for two completely full rings can starve
+    /// the display indefinitely even with a comfortable playing lead.
+    fn prioritize(&mut self, input: &mut impl FnMut(&mut dyn FnMut(&mut Controls))) -> bool {
         let next = self.next;
         let other = next ^ 1;
-        if self.readers[next].deferred >= 3 || self.readers.iter().any(|r| r.start.is_none()) {
-            return;
+        if self.readers[next].deferred >= 3 {
+            return false;
         }
         let mut rates = [0; 2];
+        let mut seeking = false;
         input(&mut |controls| {
             for (rate, d) in rates.iter_mut().zip(&controls.decks) {
+                seeking |= d.usb_audio == State::Seeking;
                 if running(d) {
                     *rate = d.motor_rate().unsigned_abs();
                 }
             }
         });
         let lead = lead_ms(self.readers[other].pipe, rates[other]);
-        if lead < LEAD_MS && lead < lead_ms(self.readers[next].pipe, rates[next]) {
+        let next_lead = lead_ms(self.readers[next].pipe, rates[next]);
+        if lead < next_lead && self.readers[next].start.is_some() {
             self.readers[next].deferred += 1;
             self.next = other;
         }
+        !seeking
+            && lead == LEAD_MS
+            && next_lead == LEAD_MS
+            && self.readers.iter().all(|r| r.start.is_none() || r.primed)
+            && self.readers.iter().any(|r| r.next_detail().is_some())
     }
 
     /// Pick a deck at each packet boundary. A full queue must not
@@ -747,8 +766,9 @@ impl Player<'_> {
         volume: &mut Volume<D>,
         input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
     ) -> Result<bool, Error<D::Error>> {
-        self.prioritize(input);
-        for _ in 0..2 {
+        let detail_first = self.prioritize(input);
+        let audio_turns = if detail_first { 0 } else { 2 };
+        for _ in 0..audio_turns {
             let i = self.next;
             self.next ^= 1;
             let reader = &mut self.readers[i];
@@ -961,8 +981,8 @@ impl Player<'_> {
             embassy_futures::yield_now().await;
             return Ok(true);
         }
-        // Audio has first refusal on the shared packet buffer. At most
-        // one 512-byte detail block before checking both decks again.
+        // Both playing decks have a safe lead or neither reader could
+        // supply audio. Check both again after just one detail sector.
         for reader in &mut self.readers {
             match reader.refill_detail(volume, self.packet).await {
                 Ok(true) => return Ok(true),
@@ -975,7 +995,9 @@ impl Player<'_> {
                 }
             }
         }
-        Ok(false)
+        // A moving head can invalidate the prefetch decision. In that
+        // case check audio again immediately instead of sleeping 8 ms.
+        Ok(detail_first)
     }
 }
 
@@ -1229,6 +1251,38 @@ mod tests {
             player.install(0, file, 2, true);
             assert!(player.readers[0].detail_file.is_none());
             assert_eq!(access(&pipes[1], |q| q.trace.detail.end), 0);
+
+            // A real FAT detail read can get a turn before either queue
+            // is full. At +2.3%, 9,000 frames last just under 200 ms.
+            let mut controls = Controls::new();
+            for (i, pipe) in pipes.iter().enumerate() {
+                assert!(controls.load_usb(i));
+                controls.decks[i].usb_audio = State::Ready;
+                controls.decks[i].playing = true;
+                player.install(i, file, controls.decks[i].cue, false);
+                player.readers[i].primed = true;
+                access(pipe, |q| q.len = 9_000);
+            }
+            player.attach(0, detail);
+            controls.decks[1].pitch = 23;
+            assert!(!player.prioritize(&mut |f| f(&mut controls)));
+            access(&pipes[1], |q| q.len = 9_100);
+            assert!(
+                player
+                    .pump(&mut volume, &mut |f| f(&mut controls))
+                    .await
+                    .expect("prefetch")
+            );
+            assert_eq!(
+                access(&pipes[0], |q| (q.len, q.trace.detail.end)),
+                (9_000, 256)
+            );
+            assert_eq!(access(&pipes[1], |q| q.len), 9_100);
+            controls.decks[1].jump(0);
+            assert!(
+                !player.prioritize(&mut |f| f(&mut controls)),
+                "CUE takes priority"
+            );
         });
     }
 
@@ -1280,6 +1334,30 @@ mod tests {
         });
         publish(&quiet, 64, true, &pipe, 9, |_| {});
         access(&pipe, |q| assert_eq!(q.trace.column(0), 0));
+    }
+
+    #[test]
+    fn incomplete_export_extends_a_short_queue_only_where_rows_exist() {
+        for rate48 in [false, true] {
+            let mut q = Queue::new();
+            q.trace.rate48 = rate48;
+            let row = if rate48 { 640 } else { 588 };
+            q.position(200 * row);
+            q.trace.detail.append(&[31; 256], 800);
+            assert!(!q.trace.detail.ready());
+            q.trace.record(q.consumed, 1, 0);
+            assert_eq!(q.trace.peak(0), Some(0), "decoded silence");
+            assert_eq!(q.trace.peak(35), Some(31), "partial future");
+            assert_eq!(q.trace.peak(90), None, "past the end of the sector");
+            q.rewind();
+            q.trace.detail.first = 256;
+            q.trace.detail.end = 256;
+            q.trace.detail.append(&[7; 256], 800);
+            q.position(260 * row);
+            assert!(!q.trace.detail.ready());
+            assert_eq!(q.trace.peak(-10), None, "previous read is invalid");
+            assert_eq!(q.trace.peak(10), Some(7));
+        }
     }
 
     #[test]
