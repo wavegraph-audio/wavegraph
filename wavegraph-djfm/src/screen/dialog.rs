@@ -1,14 +1,13 @@
-//! Transient connection feedback. Keep the modal appearance local to the
+//! Persistent failures only. Keep the modal appearance local to the
 //! LCD so no notification consumes a transport or platter gesture.
 use super::*;
 use crate::radio::PeerName;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Notice {
-    Connected(PeerName),
     Lost(PeerName),
     #[cfg(feature = "browser")]
-    Mounted,
+    Usb(&'static str, &'static str),
     #[cfg(feature = "browser")]
     Rejected(usize, crate::stream::State),
 }
@@ -18,9 +17,8 @@ pub(super) struct Dialogs {
     peer: Option<PeerName>,
     current: Option<(u32, Notice)>,
     #[cfg(feature = "browser")]
-    mounted: bool,
-    #[cfg(feature = "browser")]
-    announce_drive: bool,
+    usb_error: bool,
+    lost: Option<(u32, PeerName)>,
     #[cfg(feature = "browser")]
     home: u8,
     #[cfg(feature = "browser")]
@@ -33,9 +31,8 @@ impl Dialogs {
             peer: None,
             current: None,
             #[cfg(feature = "browser")]
-            mounted: false,
-            #[cfg(feature = "browser")]
-            announce_drive: false,
+            usb_error: false,
+            lost: None,
             #[cfg(feature = "browser")]
             home: 0,
             #[cfg(feature = "browser")]
@@ -59,34 +56,33 @@ impl Dialogs {
             self.current = None;
         }
 
-        #[cfg(feature = "browser")]
-        if let Some(page) = page {
-            let mounted = page.offline.is_none();
-            if !mounted {
-                self.announce_drive = false;
-                if matches!(self.current, Some((_, Notice::Mounted))) {
-                    self.current = None;
-                }
-            } else if !self.mounted {
-                self.announce_drive = true;
+        // Only a MIDI-ready peer can be lost. Suppress short gaps,
+        // failed probes and a stale alert after a successful reconnect.
+        if let Some(peer) = status.peer {
+            self.peer = Some(peer);
+            self.lost = None;
+            if matches!(self.current, Some((_, Notice::Lost(_)))) {
+                self.current = None;
             }
-            self.mounted = mounted;
-        }
-
-        // A failed connection attempt never had a MIDI-ready peer. Only
-        // an actual loss names the last connected device. Reconnect always
-        // supersedes a stale disconnect, including a rapid reconnect.
-        if self.peer != status.peer {
-            if let Some(peer) = status.peer {
-                self.current = Some((now, Notice::Connected(peer)));
-            } else if let Some(peer) = self.peer {
-                self.current = Some((now, Notice::Lost(peer)));
-            }
-            self.peer = status.peer;
+        } else if let Some(peer) = self.peer.take() {
+            self.lost = Some((now, peer));
         }
 
         #[cfg(feature = "browser")]
         {
+            // The storage task has already retried. Announce one error
+            // per failure, even while fresh probes continue in the background.
+            if let Some(page) = page {
+                if page.usb_error
+                    && !self.usb_error
+                    && let Some((title, hint)) = page.offline
+                {
+                    self.current = Some((now, Notice::Usb(title, hint)));
+                } else if !page.usb_error && matches!(self.current, Some((_, Notice::Usb(..)))) {
+                    self.current = None;
+                }
+                self.usb_error = page.usb_error;
+            }
             // Decoder results arrive after the title. Remember the cue
             // even after the dialog expires, and leave a second failure
             // pending until the first has had its two seconds.
@@ -102,24 +98,26 @@ impl Dialogs {
                     self.shown[i] = None;
                 } else if self.home != input.home {
                     self.shown[i] = Some(deck.cue);
-                } else if self.shown[i] != Some(deck.cue)
-                    && matches!(self.current, None | Some((_, Notice::Mounted)))
-                {
+                } else if self.shown[i] != Some(deck.cue) && self.current.is_none() {
                     self.shown[i] = Some(deck.cue);
                     self.current = Some((now, Notice::Rejected(i, deck.usb_audio)));
                 }
             }
 
-            // If both arrive in the same frame, show the drive next.
-            if self.current.is_none() && self.announce_drive {
-                self.current = Some((now, Notice::Mounted));
-                self.announce_drive = false;
-            }
             if self.home != input.home {
                 self.home = input.home;
+                self.lost = None;
                 self.current = None;
-                self.announce_drive = false;
+            } else if controls.startup == crate::startup::Startup::Standalone {
+                self.lost = None;
             }
+        }
+        if let Some((at, peer)) = self.lost
+            && self.current.is_none()
+            && now.wrapping_sub(at) >= fm1::time::Timers::TICK_HZ
+        {
+            self.current = Some((now, Notice::Lost(peer)));
+            self.lost = None;
         }
         before != self.current
     }
@@ -127,7 +125,7 @@ impl Dialogs {
     /// On a transition the caller rebuilds the underlying frame once.
     /// During animation repaint over intersecting dirty rectangles before
     /// SPI reads them, leaving the other retained pixels untouched.
-    pub(super) fn paint(&self, canvas: &mut Canvas<'_>, dirty: &[Option<Area>]) {
+    pub(super) fn paint(&self, canvas: &mut Canvas<'_, impl Stored>, dirty: &[Option<Area>]) {
         let Some((_, notice)) = &self.current else {
             return;
         };
@@ -135,7 +133,6 @@ impl Dialogs {
             return;
         }
         let (kind, title, detail, accent) = match notice {
-            Notice::Connected(peer) => ("BLUETOOTH MIDI", "Connected!", peer.label(), MINT),
             Notice::Lost(peer) => ("BLUETOOTH MIDI", "Connection lost", peer.label(), APRICOT),
             #[cfg(feature = "browser")]
             Notice::Rejected(i, state) => {
@@ -145,14 +142,9 @@ impl Dialogs {
                 (["DECK A", "DECK B"][*i], title, detail, APRICOT)
             }
             #[cfg(feature = "browser")]
-            Notice::Mounted => (
-                "USB STORAGE",
-                "Drive ready",
-                "FAT32 filesystem readable",
-                MINT,
-            ),
+            Notice::Usb(title, hint) => ("USB STORAGE", *title, *hint, APRICOT),
         };
-        canvas.rect(14, 83, 212, 74, Rgb565::BLACK);
+        canvas.rect(14, 83, 212, 74, BLACK);
         canvas.rect(16, 85, 208, 70, accent);
         canvas.rect(17, 86, 206, 68, INK);
         canvas.rect(17, 86, 206, 18, PLATE);
@@ -198,26 +190,40 @@ mod tests {
     }
 
     #[test]
-    fn simultaneous_connections_queue_once_and_a_failed_probe_never_announces() {
+    fn success_is_quiet_and_short_gaps_never_open_a_dialog() {
         let mut dialogs = Dialogs::new();
         let mut status = Status::default();
         let controls = Controls::new();
-        let offline = View::message("Reading USB", "FAT32");
-        assert!(!dialogs.update(status, &controls, Some(&offline)));
         let peer = PeerName::from_report(b"DJControl Mix Ultra");
         status.peer = Some(peer);
-        let mounted = View::default();
-        assert!(dialogs.update(status, &controls, Some(&mounted)));
-        assert_eq!(dialogs.current, Some((0, Notice::Connected(peer))));
-        status.ticks = 200;
-        assert!(dialogs.update(status, &controls, None));
-        assert_eq!(dialogs.current, Some((200, Notice::Mounted)));
-        status.ticks = 400;
-        assert!(dialogs.update(status, &controls, Some(&mounted)));
-        assert_eq!(dialogs.current, None);
+        assert!(!dialogs.update(status, &controls, Some(&View::default())));
         status.peer = None;
-        assert!(dialogs.update(status, &controls, None));
-        assert_eq!(dialogs.current, Some((400, Notice::Lost(peer))));
-        assert!(!dialogs.update(status, &controls, Some(&offline)));
+        assert!(!dialogs.update(status, &controls, None));
+        status.ticks = 99;
+        status.peer = Some(peer);
+        assert!(!dialogs.update(status, &controls, None));
+        status.ticks = 200;
+        assert!(!dialogs.update(status, &controls, None));
+        assert_eq!(dialogs.current, None);
+    }
+
+    #[test]
+    fn persistent_usb_error_is_shown_once_until_recovery() {
+        let mut dialogs = Dialogs::new();
+        let mut status = Status::default();
+        let controls = Controls::new();
+        let mut page = View::message("USB read failed", "Check drive");
+        assert!(!dialogs.update(status, &controls, Some(&page)));
+        page.usb_error = true;
+        assert!(dialogs.update(status, &controls, Some(&page)));
+        assert!(matches!(dialogs.current, Some((_, Notice::Usb(..)))));
+        status.ticks = 201;
+        assert!(dialogs.update(status, &controls, Some(&page)));
+        assert!(!dialogs.update(status, &controls, Some(&page)));
+        assert_eq!(dialogs.current, None);
+        assert!(!dialogs.update(status, &controls, Some(&View::default())));
+        assert!(dialogs.update(status, &controls, Some(&page)));
+        assert!(dialogs.update(status, &controls, Some(&View::default())));
+        assert_eq!(dialogs.current, None);
     }
 }

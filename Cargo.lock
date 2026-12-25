@@ -2314,8 +2314,7 @@ dependencies = [
 [[package]]
 name = "fm1"
 version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f865ee1d5e6e20bcca48f8c91af820a3ea8d2d78bd9a2287983ccd9ee7b5f6fb"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=e23bbca87064ea302f1c2dcf0fef73f9c5316f18#e23bbca87064ea302f1c2dcf0fef73f9c5316f18"
 dependencies = [
  "crc",
  "critical-section",
@@ -2362,8 +2361,7 @@ dependencies = [
 [[package]]
 name = "fm1-controls"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e604b2e370daa7f5527cf8ddc7b6451238ae8be9713a81b274e15647a9b6af00"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=e23bbca87064ea302f1c2dcf0fef73f9c5316f18#e23bbca87064ea302f1c2dcf0fef73f9c5316f18"
 dependencies = [
  "critical-section",
  "fm1",

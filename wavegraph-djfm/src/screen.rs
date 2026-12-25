@@ -2,7 +2,8 @@
 //!
 //! The two waveforms move underneath a fixed playhead at row 118. GLO and FX
 //! change how much of the *past* is visible, leaving the next kick in place.
-//! CPU0 keeps one RGB565 image and sends only rectangles whose pixels changed.
+//! CPU0 retains one image and sends only rectangles whose pixels changed.
+//! USB uses one palette byte per pixel and expands it on the way to SPI.
 #![allow(
     clippy::arithmetic_side_effects,
     reason = "Layout coordinates are bounded by 240, track positions by 4095 and pitch by 80 tenths of a percent."
@@ -10,7 +11,7 @@
 
 use crate::{
     Status,
-    controls::{Bank, Beat, Channel, Controls, Settings},
+    controls::{Bank, Beat, BeatFx, Channel, Controls, Route, Settings},
 };
 use core::{convert::Infallible, fmt::Write as _};
 use wavegraph_ui::{
@@ -32,30 +33,44 @@ use wavegraph_ui::{
 mod dialog;
 #[cfg(feature = "browser")]
 mod files;
+mod ink;
 #[cfg(feature = "browser")]
 mod intro;
 mod panel;
 #[cfg(feature = "browser")]
 mod record;
+#[cfg(feature = "browser")]
+mod waiting;
 mod wave;
 
 const WIDTH: usize = 240;
 const RAIL: u16 = 48;
 const HEAD: u16 = 118;
-const MINT: Rgb565 = rgb565(0x6edecb);
-const APRICOT: Rgb565 = rgb565(0xffaa66);
-const DECK: [Rgb565; 2] = [MINT, APRICOT];
-const WHITE: Rgb565 = rgb565(rack::TEXT);
-const MUTED: Rgb565 = rgb565(rack::MUTED);
+use ink::*;
 
-// Keep the side rails close to the black waveform lanes. Neutral steps
-// of eight survive RGB565 quantization even on the five-bit channels.
-const INK: Rgb565 = rgb565(0x080808);
-const BACK: Rgb565 = rgb565(0x101010);
-const PLATE: Rgb565 = rgb565(0x181818);
-const SELECTED_PLATE: Rgb565 = rgb565(0x282828);
-const EDGE: Rgb565 = rgb565(0x404040);
-type Pixels = [Rgb565; WIDTH * WIDTH];
+#[cfg(all(feature = "browser", any(target_os = "none", test)))]
+pub(crate) type Pixels = [Ink; WIDTH * WIDTH];
+#[cfg(all(not(feature = "browser"), target_os = "none"))]
+pub(crate) type Pixels = [Rgb565; WIDTH * WIDTH];
+
+#[cfg(all(feature = "browser", any(target_os = "none", test)))]
+pub(crate) const fn blank() -> Pixels {
+    [BLACK; WIDTH * WIDTH]
+}
+#[cfg(all(not(feature = "browser"), target_os = "none"))]
+pub(crate) const fn blank() -> Pixels {
+    [Rgb565::BLACK; WIDTH * WIDTH]
+}
+
+/// Expand only changed pixels directly into the existing DMA strip.
+#[cfg(any(target_os = "none", all(test, feature = "browser")))]
+#[inline]
+pub(crate) fn pack(line: &mut [[u8; 2]], src: &[impl Copy + Into<Rgb565>]) {
+    for (bytes, &pixel) in line.iter_mut().zip(src) {
+        let color: Rgb565 = pixel.into();
+        *bytes = color.into_storage().to_be_bytes();
+    }
+}
 
 /// A rectangle in the retained surface, with an inclusive top-left corner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,19 +85,33 @@ impl Area {
     const fn new(x: u16, y: u16, w: u16, h: u16) -> Self {
         Self { x, y, w, h }
     }
+
+    /// The display reserves one transfer window for the mixer. Coalesce
+    /// simultaneous knob and meter changes without entering either lane.
+    fn include(self, dirty: &mut Option<Self>) {
+        let Some(old) = *dirty else {
+            *dirty = Some(self);
+            return;
+        };
+        let x = self.x.min(old.x);
+        let y = self.y.min(old.y);
+        let right = (self.x + self.w).max(old.x + old.w);
+        let bottom = (self.y + self.h).max(old.y + old.h);
+        *dirty = Some(Self::new(x, y, right - x, bottom - y));
+    }
 }
 
-struct Canvas<'a>(&'a mut Pixels);
-impl OriginDimensions for Canvas<'_> {
+struct Canvas<'a, P>(&'a mut [P; WIDTH * WIDTH]);
+impl<P> OriginDimensions for Canvas<'_, P> {
     fn size(&self) -> Size {
         Size::new(240, 240)
     }
 }
 
-impl DrawTarget for Canvas<'_> {
-    type Color = Rgb565;
+impl<P: Stored> DrawTarget for Canvas<'_, P> {
+    type Color = Ink;
     type Error = Infallible;
-    fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(
+    fn draw_iter<I: IntoIterator<Item = Pixel<Ink>>>(
         &mut self,
         pixels: I,
     ) -> Result<(), Infallible> {
@@ -91,21 +120,22 @@ impl DrawTarget for Canvas<'_> {
                 && x < WIDTH
                 && y < WIDTH
             {
-                self.0[y * WIDTH + x] = color;
+                self.0[y * WIDTH + x] = color.into();
             }
         }
         Ok(())
     }
 }
 
-impl Canvas<'_> {
-    fn rect(&mut self, x: u16, y: u16, w: u16, h: u16, c: Rgb565) {
+impl<P: Stored> Canvas<'_, P> {
+    fn rect(&mut self, x: u16, y: u16, w: u16, h: u16, c: Ink) {
+        let c = P::from(c);
         for row in y..y + h {
             let base = usize::from(row) * WIDTH + usize::from(x);
             self.0[base..base + usize::from(w)].fill(c);
         }
     }
-    fn label(&mut self, cx: u16, top: u16, font: &MonoFont<'_>, text: &str, c: Rgb565) {
+    fn label(&mut self, cx: u16, top: u16, font: &MonoFont<'_>, text: &str, c: Ink) {
         // Every label uses printable ASCII in a fixed-pitch font. Center
         // the complete character cells so changing digits cannot move a dial.
         let width = i32::try_from(font.character_size.width).expect("glyph width");
@@ -114,10 +144,10 @@ impl Canvas<'_> {
         let _ =
             Text::with_baseline(text, at, MonoTextStyle::new(font, c), Baseline::Top).draw(self);
     }
-    fn small(&mut self, cx: u16, top: u16, text: &str, c: Rgb565) {
+    fn small(&mut self, cx: u16, top: u16, text: &str, c: Ink) {
         self.label(cx, top, &FONT_6X10, text, c);
     }
-    fn bold(&mut self, cx: u16, top: u16, text: &str, c: Rgb565) {
+    fn bold(&mut self, cx: u16, top: u16, text: &str, c: Ink) {
         self.label(cx, top, &FONT_7X13_BOLD, text, c);
     }
 }
@@ -156,7 +186,7 @@ impl Screen {
     /// An idle deck incurs no transfer unless its controls change.
     pub(crate) fn draw(
         &mut self,
-        buffer: &mut Pixels,
+        buffer: &mut [impl Stored; WIDTH * WIDTH],
         controls: &Controls,
         status: Status,
     ) -> [Option<Area>; 6] {
@@ -198,7 +228,7 @@ impl Screen {
 
     fn content(
         &mut self,
-        canvas: &mut Canvas<'_>,
+        canvas: &mut Canvas<'_, impl Stored>,
         controls: &Controls,
         status: Status,
         #[cfg(feature = "browser")] trace_for: impl Fn(usize) -> crate::stream::Trace,
@@ -210,6 +240,12 @@ impl Screen {
             if controls.browser.open {
                 return self.files(canvas, controls, status);
             }
+            if controls.startup.waiting() {
+                return self.waiting(canvas, controls, status);
+            }
+            if old.startup.waiting() {
+                self.previous = None;
+            }
             if old.browser.open || self.changed(0) || self.changed(1) {
                 self.previous = None;
             }
@@ -220,7 +256,7 @@ impl Screen {
             }
         }
         let layout = self.previous.is_none()
-            || old.bank != controls.bank
+            || (old.bank == Bank::Mix) != (controls.bank == Bank::Mix)
             || old.overview != controls.overview
             || old.diagnostics != controls.diagnostics;
         self.previous = Some((*controls, status));
@@ -231,30 +267,17 @@ impl Screen {
         let fx = controls.bank != Bank::Mix;
         let top = mix + if fx { 50 } else { 30 };
         if layout {
-            canvas.0.fill(Rgb565::BLACK);
+            canvas.0.fill(BLACK.into());
             canvas.rect(119, top, 2, 240 - top, PLATE);
         }
 
-        // Platter ticks and the crossfader can change every poll. Only
-        // redraw the knobs when a displayed value or assignment changes.
-        let effects = |d: Settings| (d.channel, d.amount, d.beat, d.enabled, d.depth, d.division);
-        let repaint = layout
-            || old.pending != controls.pending
-            || (0..2).any(|i| {
-                let (a, b) = (old.decks[i], controls.decks[i]);
-                if fx {
-                    effects(a) != effects(b)
-                } else {
-                    a.gain != b.gain
-                }
-            });
-        if repaint {
-            canvas.strip(mix, controls);
-            dirty[1] = Some(Area::new(0, mix, 240, top - mix));
-        }
-        if repaint || prior.levels != status.levels {
-            let meters = canvas.meters(mix, fx, status.levels);
-            dirty[1].get_or_insert(meters);
+        // EDIT replaces the outer controls in place. A change to the
+        // shared effect must leave both the waveform and meter history alone.
+        dirty[1] = canvas.strip(mix, controls, (!layout).then_some(&old));
+        if layout || (!fx && dirty[1].is_some()) || prior.levels != status.levels {
+            canvas
+                .meters(mix, controls, status.levels)
+                .include(&mut dirty[1]);
         }
 
         let metrics = |s: Status| {
@@ -280,13 +303,6 @@ impl Screen {
             let before = prior.rows[i];
             if !controls.diagnostics {
                 let y = if i == 0 { 0 } else { mix / 2 };
-                let focus = controls.focus == i;
-                let title = layout
-                    || old.focus != controls.focus
-                    || d.playing != previous.playing
-                    || panel::indicators(d) != panel::indicators(previous);
-                #[cfg(feature = "browser")]
-                let title = title || d.usb_audio != previous.usb_audio;
                 #[cfg(feature = "browser")]
                 let usb = self
                     .track(i)
@@ -294,27 +310,13 @@ impl Screen {
                     .or(d.usb.then_some("EMPTY"));
                 #[cfg(not(feature = "browser"))]
                 let usb = None;
-                if title {
-                    canvas.title(i, y, d, focus, usb);
-                    dirty[4 + i] = Some(Area::new(0, y, 240, 18));
-                }
-                // MIDI traffic changes only HOME's counters. The two artist
-                // cells track the link and the crossfader independently.
-                #[cfg(feature = "hercules")]
-                if title
-                    || (i == 0 && prior.link != status.link)
-                    || (i == 1 && old.crossfader != controls.crossfader)
-                {
-                    let cell = canvas.controller(
-                        i,
-                        y,
-                        focus,
-                        status.link,
-                        controls.crossfader,
-                        usb.is_some(),
-                    );
-                    dirty[4 + i].get_or_insert(cell);
-                }
+                dirty[4 + i] = canvas.header(
+                    i,
+                    y,
+                    usb,
+                    (controls, &status),
+                    (!layout).then_some((&old, &prior)),
+                );
                 if usb.is_none() && controls.overview {
                     let (start, end) = (wave::cursor(before), wave::cursor(row));
                     if layout || start != end {
@@ -330,16 +332,17 @@ impl Screen {
 
             #[cfg(feature = "browser")]
             if let Some(track) = self.track(i) {
-                let trace = if d.usb_audio == crate::stream::State::Ready {
+                let mut trace = if d.usb_audio == crate::stream::State::Ready {
                     trace_for(i)
                 } else {
                     crate::stream::Trace::EMPTY
                 };
                 let old = self.live[i];
-                let live = record::Stamp::from_trace(&trace);
+                let live = old.next(&mut trace, track, &d, status.ticks);
+                let redraw = layout || d.cue != previous.cue;
                 // PWAV is a whole-song preview. Never use its presence
                 // to suppress sample-clock motion in the detail lane.
-                if layout || old.window != live.window {
+                if redraw || old.window != live.window {
                     canvas.live_lane(i, top, &trace);
                     dirty[0] = Some(if dirty[0].is_some() {
                         Area::new(RAIL, top, 144, 240 - top)
@@ -349,7 +352,7 @@ impl Screen {
                 }
                 if controls.overview
                     && !controls.diagnostics
-                    && (layout
+                    && (redraw
                         || old.cursor != live.cursor
                         || (track.overview.is_empty() && old.overview_end != live.overview_end))
                 {
@@ -366,26 +369,30 @@ impl Screen {
                         Area::new(0, y + 18, 240, 10)
                     });
                 }
-                let rail = layout
-                    || old.window.0 != live.window.0
-                    || (old.bpm != live.bpm && track.bpm == 0)
-                    || (old.key != live.key && track.key.is_empty());
+                let rail =
+                    layout || old.bpm != live.bpm || (old.key != live.key && track.key.is_empty());
                 if rail {
                     canvas.usb_info(i, top, track, live);
                 }
-                if rail
+                // A pitch detent only changes its own row. The title
+                // already carries the play symbol, so pausing does not
+                // force another transfer of the two stationary clocks.
+                let pitch = (rail || d.pitch != previous.pitch)
+                    .then(|| canvas.pitch(i, record::pitch_y(top), d.pitch));
+                let clocks = (rail
                     || d.usb_audio != previous.usb_audio
-                    || d.playing != previous.playing
-                    || d.pitch != previous.pitch
-                    || prior.elapsed[i] != status.elapsed[i]
-                {
-                    let transport = canvas.usb_transport(i, d, status.elapsed[i]);
-                    dirty[2 + i] = Some(if rail {
-                        Area::new(transport.x, top, RAIL, 240 - top)
-                    } else {
-                        transport
+                    || old.remaining != live.remaining
+                    || prior.elapsed[i] != status.elapsed[i])
+                    .then(|| {
+                        canvas.usb_transport(i, d.usb_audio, status.elapsed[i], live.remaining)
                     });
-                }
+                dirty[2 + i] = match (pitch, clocks) {
+                    (Some(row), Some(_)) => {
+                        let y = if rail { top } else { row.y };
+                        Some(Area::new(row.x, y, RAIL, 240 - y))
+                    }
+                    _ => pitch.or(clocks),
+                };
                 self.live[i] = live;
                 continue;
             }
@@ -471,7 +478,7 @@ mod tests {
                 8 => controls.bank = Bank::Fx,
                 9 => controls.decks[0].amount = -50,
                 10 => controls.bank = Bank::Edit,
-                11 => controls.pending[1].beat = Beat::Flanger,
+                11 => controls.pending = Channel::Reverb,
                 12 => controls.overview = false,
                 13 => controls.diagnostics = true,
                 14 => controls.diagnostics = false,
@@ -510,20 +517,19 @@ mod tests {
             ..Status::default()
         };
         screen.draw(&mut frame, &controls, status);
-        assert_eq!(frame[85 * WIDTH + 16], MINT);
-        status.rows = [32, 42];
-        status.link = LinkState::Ready(true);
-        status.ticks = 100;
-        screen.draw(&mut frame, &controls, status);
-        assert_eq!(frame[85 * WIDTH + 16], MINT);
-        status.ticks = 190;
-        screen.draw(&mut frame, &controls, status);
         assert_ne!(frame[85 * WIDTH + 16], MINT);
         status.peer = None;
         status.link = LinkState::Scanning;
         screen.draw(&mut frame, &controls, status);
+        assert_ne!(frame[85 * WIDTH + 16], APRICOT);
+        status.ticks = 89;
+        screen.draw(&mut frame, &controls, status);
         assert_eq!(frame[85 * WIDTH + 16], APRICOT);
-        status.ticks = 390;
+        status.rows = [32, 42];
+        status.ticks = 250;
+        screen.draw(&mut frame, &controls, status);
+        assert_eq!(frame[85 * WIDTH + 16], APRICOT);
+        status.ticks = 289;
         screen.draw(&mut frame, &controls, status);
         let mut fresh = [Rgb565::BLACK; WIDTH * WIDTH];
         Screen::new().draw(&mut fresh, &controls, status);
@@ -565,7 +571,7 @@ mod tests {
         controls.decks[1].jog = 10;
         let dirty = screen.draw(&mut frame, &controls, status);
         assert_eq!(dirty[..4], [None; 4]);
-        assert_eq!(dirty[4], Some(Area::new(107, 3, 60, 12)));
+        assert_eq!(dirty[4], Some(Area::new(145, 5, 18, 7)));
         assert_eq!(dirty[5], Some(Area::new(107, 31, 60, 12)));
 
         controls.diagnostics = true;
@@ -578,6 +584,27 @@ mod tests {
             assert_eq!(dirty[4], Some(Area::new(0, 0, 240, height)));
             assert!(prior != frame);
         }
+    }
+
+    #[test]
+    fn audio_warning_matches_the_fm1_deadline_window_even_across_wrap() {
+        let mut s = Status {
+            xruns: 1,
+            ticks: u32::MAX - 10,
+            misses: [0, u32::MAX - 10],
+            ..Default::default()
+        };
+        let amber = Some(AMBER);
+        assert_eq!(panel::lights(&s)[1], amber);
+        s.ticks = 10;
+        s.xruns = 2;
+        s.misses = [s.misses[1], s.ticks];
+        assert_eq!(panel::lights(&s)[1], Some(RED));
+        s.ticks = 110;
+        assert_eq!(panel::lights(&s)[1], None);
+        s.misses = [10, 110];
+        s.xruns = 3;
+        assert_eq!(panel::lights(&s)[1], amber);
     }
 
     #[test]

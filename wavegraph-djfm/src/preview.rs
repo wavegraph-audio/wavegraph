@@ -27,9 +27,8 @@ const FRAMES: usize = RATE * 30;
 const FPS: usize = 30;
 const STILLS: [usize; 5] = [120, 195, 285, 442, 550];
 
-/// Sample the performance at eight panel sweeps per quarter note. The
-/// private switch matrix lives on the board. Supply its three queries to
-/// the same routing code so a detent always has its real bank and step.
+/// Sample the performance at eight panel sweeps per quarter note. Pair
+/// each simulated switch snapshot with the detents from that same sweep.
 fn perform(controls: &mut Controls, tick: usize) {
     use Button::{Edit, Fx, Glo, Play, Rec, Sel};
     use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Select};
@@ -65,7 +64,7 @@ fn perform(controls: &mut Controls, tick: usize) {
         |encoder| match (encoder, beat, sub) {
             // Lower B for the scratch, launch on bar three, and blend.
             (Select, 4 | 25 | 56, 0) => 1,
-            (Select, 16 | 34, 0) => -1,
+            (Select, 16 | 34 | 54, 0) => -1,
             (Knob3, 4, 0) => -23,
             (Knob3, 8..12, 0 | 2 | 4 | 6) => 1,
             (Knob2, 8..12, 0 | 4) => -1,
@@ -73,8 +72,9 @@ fn perform(controls: &mut Controls, tick: usize) {
             // Sweep A's high-pass through a half-beat echo. Follow with
             // an accelerating slicer fill on B before opening EDIT.
             (Knob1, 16..20, 0 | 2 | 4 | 6) => 1,
-            (Knob1, 20..24, 0 | 2 | 4 | 6) | (Algorithm, 26 | 27, 0) => -1,
+            (Knob1, 20..24, 0 | 2 | 4 | 6) | (Knob2, 26 | 27, 0) | (Algorithm, 25, 0) => -1,
             (Knob2, 30, 0) | (Knob4, 31, 0) => 1,
+            (Algorithm, 34, 0) => -1,
 
             // Bring up B's new reverb while A's flanger is engaged.
             (Knob4, 34..40, 0 | 2 | 4 | 6) => 1,
@@ -89,7 +89,7 @@ fn perform(controls: &mut Controls, tick: usize) {
             _ => 0,
         },
     );
-    debug_assert_eq!(controls.leds().is_on(Glo), controls.overview);
+    debug_assert!(controls.leds(&mut Default::default(), 0).is_on(Glo));
 }
 
 fn image(file: File, pixels: &[Rgb565]) -> io::Result<()> {
@@ -231,35 +231,44 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
             .await
             .map_err(fm1_fat32::ReadError)
             .map_err(io::Error::other)?;
-        let mut controls = Controls::new();
-        // These stills model the USB image, which starts with two
-        // empty decks even though the host has demo records available.
-        for deck in &mut controls.decks {
-            deck.usb = true;
-        }
+        let mut controls = Controls::boot();
         let mut session = crate::session::Session::default();
         let mut screen = Screen::new();
         let mut pixels = [Rgb565::BLACK; 240 * 240];
-        let mut status = crate::Status::default();
-        session.transition(
-            crate::radio::LinkState::Ready(true),
-            crate::radio::PeerName::from_report(b"DJControl Mix Ultra"),
-            0,
-        );
-        session.publish(&mut status);
-        screen.set_page(browser.view());
+        let mut status = crate::Status {
+            splash: Some(0),
+            ..Default::default()
+        };
         screen.draw(&mut pixels, &controls, status);
-        image(File::create(directory.join("connected.ppm"))?, &pixels)?;
+        image(File::create(directory.join("splash.ppm"))?, &pixels)?;
+        controls.intro.presented();
+        status.splash = None;
         let peer = crate::radio::PeerName::from_report(b"DJControl Mix Ultra");
-        session.transition(crate::radio::LinkState::Ready(true), peer, 200);
+        let ready = crate::radio::LinkState::Ready(true);
+        session.transition(crate::radio::LinkState::Scanning, peer, 0);
         session.publish(&mut status);
+        screen.draw(&mut pixels, &controls, status);
+        image(File::create(directory.join("waiting.ppm"))?, &pixels)?;
+        let mut page = browser.view();
+        page.volume = "MYMUSIC".try_into().expect("FAT label");
+        controls.startup.mount(true);
+        controls.check_startup(200, status.link, false);
+        screen.set_page(page);
         screen.draw(&mut pixels, &controls, status);
         image(File::create(directory.join("mounted.ppm"))?, &pixels)?;
-        session.transition(crate::radio::LinkState::Ready(true), peer, 400);
+        session.transition(ready, peer, 300);
+        session.publish(&mut status);
+        controls.check_startup(300, ready, false);
+        screen.draw(&mut pixels, &controls, status);
+        image(File::create(directory.join("connected.ppm"))?, &pixels)?;
+        session.transition(ready, peer, 400);
+        session.publish(&mut status);
+        controls.check_startup(400, ready, false);
+        screen.draw(&mut pixels, &controls, status);
+        image(File::create(directory.join("library.ppm"))?, &pixels)?;
         for (packet, still) in [
             // Overtone, Phase Garden, Relay, Twelve Inch. Relay has
             // two tracks in title order. Load Pressure Drop into A.
-            ([9, 0x90, 0, 127], Some("library.ppm")),
             ([11, 0xb0, 1, 2], None),
             ([9, 0x90, 0, 127], Some("artist.ppm")),
             ([11, 0xb0, 1, 1], None),
@@ -296,6 +305,7 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
                 image(File::create(directory.join(name))?, &pixels)?;
             }
         }
+        debug_assert!(browser.view().loaded.iter().all(Option::is_some));
         controls.apply(|b| b == Button::Home, |b| b == Button::Home.into(), |_| 0);
         screen.draw(&mut pixels, &controls, status);
         image(File::create(directory.join("decks.ppm"))?, &pixels)?;
@@ -307,6 +317,9 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
         controls.clear_usb();
         screen.set_page(crate::browser::View::message("Waiting for USB", "FAT32"));
         session.transition(crate::radio::LinkState::Scanning, peer, 450);
+        session.publish(&mut status);
+        screen.draw(&mut pixels, &controls, status);
+        session.transition(crate::radio::LinkState::Scanning, peer, 550);
         session.publish(&mut status);
         screen.draw(&mut pixels, &controls, status);
         image(File::create(directory.join("lost.ppm"))?, &pixels)?;
@@ -334,7 +347,7 @@ pub(crate) fn run() -> io::Result<()> {
     #[cfg(feature = "browser")]
     browser_frames(&directory)?;
     let mut audio = BufWriter::new(File::create(directory.join("mix.s16le"))?);
-    let mut mixer = Mixer::new(Box::leak(Box::new([Storage::new(), Storage::new()])));
+    let mut mixer = Mixer::new(Box::leak(Box::new(Storage::new())));
     let mut block = Block::new();
     let mut controls = Controls::new();
     #[cfg(feature = "hercules")]
@@ -354,6 +367,7 @@ pub(crate) fn run() -> io::Result<()> {
             tick += 1;
         }
         block.settings = controls.decks;
+        block.fx = controls.fx;
         mixer.render(first as u64, &mut block);
         let mut pcm = [[0; 2]; OUTPUT_FRAMES];
         block.write(&mut pcm);
@@ -397,15 +411,21 @@ mod tests {
                 5 => assert_eq!(b.scrub, 1),
                 6 => assert_eq!(b.scrub, -1),
                 8 => assert!(a.playing && b.playing && b.scrub == 0),
-                20 => assert!(a.enabled && a.amount > 0),
-                27 => assert!(b.enabled && b.division == 0),
+                20 => assert!(controls.fx.enabled && a.amount > 0),
+                27 => assert!(controls.fx.enabled && controls.fx.division == 0),
                 32 => {
                     assert_eq!(controls.bank, Bank::Edit);
-                    assert_eq!((a.beat, b.channel), (Beat::Echo, Channel::Filter));
+                    assert_eq!(
+                        (controls.fx.beat, b.channel),
+                        (Beat::Slicer, Channel::Filter)
+                    );
                 }
                 34 => {
                     assert_eq!(controls.bank, Bank::Fx);
-                    assert_eq!((a.beat, b.channel), (Beat::Flanger, Channel::Reverb));
+                    assert_eq!(
+                        (controls.fx.beat, b.channel),
+                        (Beat::Flanger, Channel::Reverb)
+                    );
                 }
                 56 => assert!(!a.playing && b.playing),
                 _ => {}

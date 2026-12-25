@@ -145,6 +145,15 @@ impl Radio {
         }
     }
 
+    /// Drop the foreground endpoint on CPU0 outside the panel lock. The
+    /// BSP masks the radio IRQs and stops the current scan or connection.
+    /// Its port stays reserved until boot, so this choice lasts until reset.
+    pub(crate) fn stop(&mut self) {
+        if self.central.is_ok() {
+            self.central = Err(LinkState::Off);
+        }
+    }
+
     /// Poll outside RTICX locks. Starting or cancelling an attempt can wait
     /// for a 40 ms radio window. Only a fresh ENV press should set retry.
     pub(crate) fn poll(&mut self, now: u32, retry: bool) -> LinkState {

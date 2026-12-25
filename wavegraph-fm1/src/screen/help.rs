@@ -266,7 +266,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
         ),
         View::BeatFx(effect) => {
             let title = match effect {
-                BeatEffect::Echo => "SHARED ECHO / WHITE KEYS: SEND STEPS",
+                BeatEffect::Echo => super::beat_fx::ECHO_GUIDE,
                 BeatEffect::Slicer => "SLICER / 16 WHITE KEYS: TOGGLE STEPS",
                 BeatEffect::Filter => "PCF / PATTERN CONTROLLED FILTER",
                 BeatEffect::Flanger => "FLANGER / SEL: APPLY OR BYPASS",
@@ -287,7 +287,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
                     "PRESETS   Choose channel",
                     "K1        Shared beat division",
                     "K2-4      Edit shown parameters",
-                    "SEL       Apply, bypass or gate Echo",
+                    "SEL       Apply, bypass or gate send",
                     "FX        Open Channel FX",
                     "GLO  Master FX        HOME  Back",
                 ]

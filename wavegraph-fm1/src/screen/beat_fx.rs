@@ -22,6 +22,7 @@ use wavegraph_fx::{BeatDivision, FILTER_PATTERNS, FilterMode, StepPattern};
 use wavegraph_ui::{embedded::rgb565, palette::rack};
 
 pub(super) const SCOPE: Range<u16> = 216..SIZE;
+pub(super) const ECHO_GUIDE: &str = "ALGO: ECHO/SPIRAL  WHITE: SEND STEPS";
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Panel {
@@ -31,6 +32,7 @@ pub(super) struct Panel {
     beats: BeatDivision,
     bpm: u16,
     return_enabled: bool,
+    spiral: bool,
     echo_input_open: bool,
     slicer_enabled: bool,
     filter: FilterSettings,
@@ -74,6 +76,7 @@ impl Panel {
             beats: fx.beats,
             bpm: labels.seq.transport.bpm,
             return_enabled: fx.delay.enabled,
+            spiral: effect == BeatEffect::Echo && fx.spiral,
             echo_input_open: fx.echo_input_open,
             slicer_enabled: slicer.enabled,
             filter: fx.filters[labels.channel.index()],
@@ -103,6 +106,7 @@ impl Panel {
                 0..16 => old.channel == self.channel,
                 16..32 => {
                     old.effect == self.effect
+                        && old.spiral == self.spiral
                         && old.channel == self.channel
                         && (self.effect != BeatEffect::Filter
                             || old.filter.pick.edited() == self.filter.pick.edited())
@@ -122,6 +126,7 @@ impl Panel {
                 176..200 => true,
                 _ => {
                     old.effect == self.effect
+                        && old.spiral == self.spiral
                         && old.return_enabled == self.return_enabled
                         && old.echo_input_open == self.echo_input_open
                         && old.slicer_enabled == self.slicer_enabled
@@ -149,6 +154,7 @@ impl Panel {
                             }
                             BeatEffect::Filter => "SELECT: PCF",
                             BeatEffect::Slicer => "SELECT: SLICER",
+                            BeatEffect::Echo if self.spiral => "SELECT: SPIRAL",
                             BeatEffect::Echo => "SELECT: SHARED ECHO",
                             BeatEffect::Flanger => "SELECT: FLANGER",
                         },
@@ -249,7 +255,7 @@ impl Panel {
                 }
                 152..176 => band.label(
                     match self.effect {
-                        BeatEffect::Echo => "WHITE KEYS / ECHO SEND STEPS",
+                        BeatEffect::Echo => ECHO_GUIDE,
                         BeatEffect::Slicer => "16 WHITE KEYS: TOGGLE STEPS",
                         BeatEffect::Flanger => "LFO SWEEP / ONE CYCLE",
                         BeatEffect::Filter => unreachable!(),
@@ -283,6 +289,7 @@ impl Panel {
                     };
                     band.label(
                         match self.effect {
+                            BeatEffect::Echo if self.spiral => "SPIRAL OUT",
                             BeatEffect::Echo => "ECHO RETURN",
                             BeatEffect::Flanger => "FLANGER OUT",
                             BeatEffect::Slicer => "SLICER OUT / CYCLE",

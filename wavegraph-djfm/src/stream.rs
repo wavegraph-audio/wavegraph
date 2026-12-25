@@ -64,21 +64,27 @@ impl DetailWindow {
     }
 }
 
+/// The live envelope needs one column per 64 source samples. A full
+/// queue can span a partial first and last column. Leave room for the
+/// entire queue and the 50 rows above the playhead with overviews hidden.
+const LIVE_COLUMNS: usize = 512;
+
 /// Keep a small live envelope even on a drive with no rekordbox export.
-/// The queue holds at most 8192 / 64 = 128 columns ahead of the head.
-/// A 256-column ring leaves at least 128 behind it. Only the LCD uses
-/// these peaks, so an empty lane never delays a DAC request.
+/// Only the LCD uses these peaks, so an empty lane never delays a DAC request.
 #[derive(Clone, Copy)]
 pub(crate) struct Trace {
     pub head: u32,
     pub end: u32,
     pub detail: DetailWindow,
     pub bpm: u32,
-    pub key: &'static str,
+    // None lets the linker zero-initialize the entire PCM queue in SRAM.
+    // Even an empty string slice needs a non-null address in the image.
+    pub key: Option<&'static str>,
     pub progress: u8,
     pub frames: u32,
+    pub rate48: bool,
     pub overview: [u8; 234],
-    columns: [u8; 256],
+    columns: [u8; LIVE_COLUMNS],
 }
 
 impl Trace {
@@ -87,11 +93,12 @@ impl Trace {
         end: 0,
         detail: DetailWindow::EMPTY,
         bpm: 0,
-        key: "",
+        key: None,
         progress: 0,
         frames: 0,
+        rate48: false,
         overview: [0; 234],
-        columns: [0; 256],
+        columns: [0; LIVE_COLUMNS],
     };
 
     /// Merge one run contained within a 64-sample column. Partial
@@ -100,7 +107,7 @@ impl Trace {
     #[cfg(any(target_os = "none", test))]
     pub fn record(&mut self, pos: u32, x: usize, column: u8) {
         let bin = pos / 64;
-        let index = usize::from(bin.to_le_bytes()[0]);
+        let index = usize::try_from(bin).expect("32-bit column") % LIVE_COLUMNS;
         self.columns[index] = if pos.is_multiple_of(64) {
             column
         } else {
@@ -138,6 +145,27 @@ impl Trace {
         }
     }
 
+    /// Count remaining source seconds, rounding a partial second up.
+    /// PCM and FLAC can supply a frame count. The queue stores one
+    /// peak per 64 frames, so the head trails playback by at most 63.
+    /// Otherwise use the exported 75 Hz clock when available. Byte
+    /// offsets in compressed audio cannot tell us how long is left.
+    pub fn remaining(&self) -> Option<u32> {
+        if self.frames != 0 {
+            let left = self.frames.saturating_sub(self.head.saturating_mul(64));
+            Some(left.div_ceil(if self.rate48 { 48_000 } else { 44_100 }))
+        } else if self.detail.total != 0 {
+            Some(
+                self.detail
+                    .total
+                    .saturating_sub(self.detail.head)
+                    .div_ceil(75),
+            )
+        } else {
+            None
+        }
+    }
+
     /// A negative offset is history. Both edges of the valid interval
     /// matter when the head is near the start or the decoder has stopped.
     pub fn column(&self, offset: i32) -> u8 {
@@ -147,10 +175,11 @@ impl Trace {
         let Some(index) = self.head.checked_add_signed(offset) else {
             return 0;
         };
-        if index >= self.end || self.end - index > 256 {
+        if index >= self.end || self.end - index > u32::try_from(LIVE_COLUMNS).expect("ring length")
+        {
             return 0;
         }
-        self.columns[usize::from(index.to_le_bytes()[0])]
+        self.columns[usize::try_from(index).expect("32-bit column") % LIVE_COLUMNS]
     }
 }
 
@@ -234,29 +263,39 @@ impl State {
     }
 }
 
-/// At 48 kHz and +12%, the Q16 step is 79859. The last of 128
-/// outputs reads index floor((65535 + 127 * 79859) / 65536) = 155
-/// at the largest initial phase. Include index 156 for interpolation.
+/// Both ends of a wheel velocity ramp are limited to two source frames
+/// per output. Even a reversal spans at most 2 * 128 source frames.
+/// Include the starting frame and one more tap for linear interpolation.
 #[derive(Clone, Copy)]
 pub(crate) struct Window {
-    pcm: [i16; 157],
-    phase: usize,
-    step: usize,
+    pcm: [i16; 2 * OUTPUT_FRAMES + 2],
+    phase: i32,
+    step: i32,
+    change: i32,
+    travel: Option<(i32, bool)>,
     pub seconds: u32,
     pub starved: bool,
 }
 
 impl Window {
     pub const SILENT: Self = Self {
-        pcm: [0; 157],
+        pcm: [0; 2 * OUTPUT_FRAMES + 2],
         phase: 0,
         step: 0,
+        change: 0,
+        travel: None,
         seconds: 0,
         starved: false,
     };
 
     pub fn active(&self) -> bool {
-        self.step != 0
+        self.step != 0 || self.change != 0
+    }
+
+    /// Actual signed Q16 travel in source frames and the 48 kHz flag
+    /// during a scrub or wheel stroke. Ordinary playback uses the motor.
+    pub fn travel(&self) -> Option<(i32, bool)> {
+        self.travel
     }
 
     pub fn render(&self, samples: &mut [I24; OUTPUT_FRAMES]) {
@@ -264,16 +303,27 @@ impl Window {
             return;
         }
         let mut phase = self.phase;
+        // At the midpoint of interval i, the velocity is the starting
+        // step plus (2*i + 1) / 256 of the change. Summing those midpoints
+        // integrates a linear ramp exactly over 128 output frames. Carry
+        // the low eight bits so reverse strokes meet the next window too.
+        let mut velocity = (self.step << 8) + self.change;
+        let mut residue = 0;
         for sample in samples {
             // Keep all 16 phase bits in the accumulator. Using ten bits for
             // the weight keeps the Q15 weighted sum inside signed i32.
             // The sum has 25 fractional bits, so drop two to get DAC Q23.
-            let at = phase >> 16;
-            let f = i32::try_from((phase >> 6) & 1023).expect("ten bits");
+            // At the oldest retained sample, hold until the wheel returns.
+            let position = phase.max(0);
+            let at = usize::try_from(position >> 16).expect("window index");
+            let f = (position >> 6) & 1023;
             let a = i32::from(self.pcm[at]);
             let b = i32::from(self.pcm[at + 1]);
             *sample = I24::new_unchecked((a * (1024 - f) + b * f) >> 2);
-            phase += self.step;
+            let total = velocity + residue;
+            phase += total >> 8;
+            residue = total & 255;
+            velocity += 2 * self.change;
         }
     }
 }

@@ -4,15 +4,15 @@
 use super::*;
 use crate::tracks;
 
-impl Canvas<'_> {
+impl<P: Stored> Canvas<'_, P> {
     pub(super) fn intro(&mut self, block: u16) {
         // Keep the green FM-1 grid behind both records and the lettering.
-        self.0.fill(rgb565(0x000808));
+        self.0.fill(GLASS.into());
         for p in (0..240).step_by(24) {
-            self.rect(p, 0, 1, 240, rgb565(0x103021));
-            self.rect(0, p, 240, 1, rgb565(0x103021));
+            self.rect(p, 0, 1, 240, GRID);
+            self.rect(0, p, 240, 1, GRID);
         }
-        self.rect(0, 120, 240, 1, rgb565(0x215539));
+        self.rect(0, 120, 240, 1, GRID_CENTER);
         let shift = u16::try_from(tracks::head(block) / 512).expect("half a row per ms");
         for (deck, ink) in DECK.into_iter().enumerate() {
             let (cx, origin) = if deck == 0 {
@@ -31,16 +31,15 @@ impl Canvas<'_> {
             }
         }
 
+        self.wordmark(92);
+    }
+
+    pub(super) fn wordmark(&mut self, top: u16) {
         // Four two-bit pixels per byte, highest pair on the left.
         let title = include_bytes!("../../../wavegraph-fm1/assets/wordmark.2bpp");
-        let inks = [
-            Rgb565::BLACK,
-            Rgb565::new(0, 17, 4),
-            Rgb565::new(0, 35, 7),
-            Rgb565::new(6, 63, 15),
-        ];
+        let inks = [BLACK, LOGO_SHADOW, LOGO_BODY, LOGO_EDGE].map(P::from);
         for (row, packed) in title.as_chunks::<52>().0.iter().enumerate() {
-            let base = (92 + row) * WIDTH + 16;
+            let base = (usize::from(top) + row) * WIDTH + 16;
             for x in 0..208 {
                 let ink = (packed[x / 4] >> (6 - 2 * (x % 4))) & 3;
                 if ink != 0 {
@@ -62,10 +61,10 @@ impl Canvas<'_> {
                 for col in 0..5 {
                     if bits & (16 >> col) != 0 {
                         let x = 69 + index * 24 + col * 4 + (6 - row) * 2;
-                        let y = 134 + row * 4;
-                        self.rect(x, y, 5, 5, rgb565(0xff168a));
+                        let y = top + 42 + row * 4;
+                        self.rect(x, y, 5, 5, MODEL);
                         if row == 0 {
-                            self.rect(x, y, 5, 1, rgb565(0xff94cf));
+                            self.rect(x, y, 5, 1, HIGHLIGHT);
                         }
                     }
                 }

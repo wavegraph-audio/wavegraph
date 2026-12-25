@@ -37,6 +37,12 @@ rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
 
+# Keep the panel types and the new function buttons on the same revision
+# until fm1 0.3.3 and fm1-controls 0.3.1 are available together.
+[patch.crates-io]
+fm1 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "e23bbca87064ea302f1c2dcf0fef73f9c5316f18" }
+fm1-controls = { git = "https://github.com/fm1-rust/fm1-rust", rev = "e23bbca87064ea302f1c2dcf0fef73f9c5316f18" }
+
 [workspace.dependencies]
 fm1 = "0.3.2"
 fm1-assets = { version = "0.3.0", default-features = false }

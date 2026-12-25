@@ -1,10 +1,16 @@
 //! Two permanent deck strips share one transport and one effect editor.
 //!
-//! A sweep chooses the focused transport first. Numbered encoders and platter
-//! keys always address their physical deck. The audio worker sees only the
-//! live settings, so browsing the editor cannot interrupt either record.
+//! SELECT focuses transport in MIX and routes Beat FX while its panel is
+//! visible. The two insert amounts, platters, and transport stay independent
+//! of the route. The audio worker sees only committed insert choices.
 
-use fm1_controls::{Button, Encoder, Leds, PianoKey, PlayLedState, Scan, Switch, turn_bounded};
+#[cfg(not(target_os = "none"))]
+use fm1_controls::Switch;
+use fm1_controls::{
+    Button, Encoder, Leds, PianoKey, PlayColor, Scan,
+    buttons::{ButtonGroup, ButtonLights, FunctionButtonId as Id, FunctionButtons, Rate},
+    turn_bounded,
+};
 
 /// Outside encoders select an unsynchronized effect in EDIT.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,12 +19,71 @@ pub enum Channel {
     Reverb,
 }
 
-/// Inside encoders select a tempo-synchronized effect in EDIT.
+/// ALGORITHM selects the tempo-synchronized effect while FX is visible.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Beat {
     Echo,
+    Spiral,
     Flanger,
     Slicer,
+}
+
+/// The shared return can follow a single strip or the master mix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Route {
+    A,
+    B,
+    Master,
+}
+
+/// One set of synchronized controls follows the selected source. Switching
+/// sources changes neither transport focus nor either insert's amount.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BeatFx {
+    pub route: Route,
+    pub beat: Beat,
+    /// Wet depth in percent, retained across bypass.
+    pub depth: u8,
+    pub enabled: bool,
+    /// Index into 1/8, 1/4, 1/2, 1, and 2 quarter notes.
+    pub division: u8,
+}
+
+impl BeatFx {
+    pub const fn new() -> Self {
+        Self {
+            route: Route::A,
+            beat: Beat::Echo,
+            depth: 35,
+            enabled: false,
+            division: 2,
+        }
+    }
+
+    fn route(&mut self, ticks: i8) {
+        let routes = [Route::A, Route::B, Route::Master];
+        let current = match self.route {
+            Route::A => 0,
+            Route::B => 1,
+            Route::Master => 2,
+        };
+        self.route = routes[usize::from(turn_bounded(current, ticks, 1, 0..=2))];
+    }
+
+    fn algorithm(&mut self, ticks: i8) {
+        let current = match self.beat {
+            Beat::Echo => 0_i16,
+            Beat::Spiral => 1,
+            Beat::Flanger => 2,
+            Beat::Slicer => 3,
+        };
+        self.beat = match current.saturating_add(i16::from(ticks)).rem_euclid(4) {
+            0 => Beat::Echo,
+            1 => Beat::Spiral,
+            2 => Beat::Flanger,
+            _ => Beat::Slicer,
+        };
+    }
 }
 
 /// Each bank changes what the same four physical encoders do.
@@ -29,7 +94,7 @@ pub enum Bank {
     Edit,
 }
 
-/// One deck's transport, platter, and two active effect slots.
+/// One deck's transport, platter, and insert.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub playing: bool,
@@ -68,16 +133,28 @@ pub struct Settings {
     pub channel: Channel,
     /// Filter spans -50 (low-pass) to +50 (high-pass). Reverb spans 0 to 100.
     pub amount: i8,
-    pub beat: Beat,
-    /// Wet depth in percent, retained across bypass.
-    pub depth: u8,
-    pub enabled: bool,
-    /// Index into 1/8, 1/4, 1/2, 1, and 2 quarter notes.
-    pub division: u8,
 }
 
 impl Settings {
-    const fn new(beat: Beat) -> Self {
+    /// SELECT can move focus in the same sweep as PLAY. Refresh the
+    /// transport bindings against the destination before reading the edge.
+    fn transport(&self, buttons: &mut FunctionButtons) {
+        #[cfg(feature = "browser")]
+        if self.usb && !self.playing && self.usb_audio != crate::stream::State::Ready {
+            buttons.unregister(Id::Play);
+            buttons.unregister(Id::Rec);
+            return;
+        }
+        buttons.register(Id::Rec);
+        buttons.register(Id::Play);
+        buttons.play_mut().set_color(if self.playing {
+            PlayColor::Green
+        } else {
+            PlayColor::Amber
+        });
+    }
+
+    const fn new() -> Self {
         Self {
             playing: false,
             #[cfg(feature = "browser")]
@@ -103,10 +180,6 @@ impl Settings {
             nudge: 0,
             channel: Channel::Filter,
             amount: 0,
-            beat,
-            depth: 35,
-            enabled: false,
-            division: 2,
         }
     }
 
@@ -147,7 +220,7 @@ impl Settings {
         self.gain = turn_bounded(self.gain, inner, 2, 0..=100);
     }
 
-    fn effect(&mut self, outer: i8, inner: i8) {
+    fn effect(&mut self, outer: i8) {
         // The two filter halves each take 25 detents to traverse. The even
         // stops keep the bypass point reachable from either extreme.
         let limits = match self.channel {
@@ -158,41 +231,6 @@ impl Settings {
             .amount
             .saturating_add(outer.saturating_mul(2))
             .clamp(limits.0, limits.1);
-        self.depth = turn_bounded(self.depth, inner, 5, 0..=100);
-    }
-
-    fn choose(&mut self, outer: i8, inner: i8) {
-        // Two channel effects alternate on odd turns. Wrap the beat selector
-        // modulo three so either direction works across the ends of the list.
-        if outer % 2 != 0 {
-            self.channel = match self.channel {
-                Channel::Filter => Channel::Reverb,
-                Channel::Reverb => Channel::Filter,
-            };
-        }
-        let start = match self.beat {
-            Beat::Echo => 0_i16,
-            Beat::Flanger => 1,
-            Beat::Slicer => 2,
-        };
-        self.beat = match start.saturating_add(i16::from(inner)).rem_euclid(3) {
-            0 => Beat::Echo,
-            1 => Beat::Flanger,
-            _ => Beat::Slicer,
-        };
-    }
-
-    fn assign(&mut self, choice: Self) {
-        // A replacement starts dry. Copy only the two assignments so that
-        // transport, platter, and beat timing edits made in EDIT survive.
-        if self.channel != choice.channel {
-            self.channel = choice.channel;
-            self.amount = 0;
-        }
-        if self.beat != choice.beat {
-            self.beat = choice.beat;
-            self.enabled = false;
-        }
     }
 }
 
@@ -211,45 +249,109 @@ const BLACK: [[PianoKey; 2]; 2] = [
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Controls {
     #[cfg(feature = "browser")]
+    pub(crate) intro: crate::startup::Intro,
+    #[cfg(feature = "browser")]
+    pub(crate) startup: crate::startup::Startup,
+    #[cfg(feature = "browser")]
     pub(crate) browser: crate::browser::Input,
     pub decks: [Settings; 2],
     pub focus: usize,
     pub overview: bool,
     pub bank: Bank,
-    /// Only channel and beat names are staged. See Settings::assign.
-    pub pending: [Settings; 2],
+    pub fx: BeatFx,
+    /// EDIT stages the common insert type, never the amounts or transport.
+    pub pending: Channel,
     pub diagnostics: bool,
     #[cfg(feature = "hercules")]
     pub crossfader: u8,
     #[cfg(feature = "hercules")]
     pub retry: u8,
+    /// Only a paused pairing attempt can consume ENV.
+    #[cfg(feature = "hercules")]
+    pub pairing_failed: bool,
 }
 
 impl Controls {
     pub const fn new() -> Self {
-        let decks = [Settings::new(Beat::Echo), Settings::new(Beat::Slicer)];
+        let decks = [Settings::new(); 2];
         Self {
+            #[cfg(feature = "browser")]
+            intro: crate::startup::Intro::Skip,
+            #[cfg(feature = "browser")]
+            startup: crate::startup::Startup::Running,
             #[cfg(feature = "browser")]
             browser: crate::browser::Input::new(),
             decks,
             focus: 0,
             overview: true,
             bank: Bank::Mix,
-            pending: decks,
+            fx: BeatFx::new(),
+            pending: Channel::Filter,
             diagnostics: false,
             #[cfg(feature = "hercules")]
             crossfader: 64,
             #[cfg(feature = "hercules")]
             retry: 0,
+            #[cfg(feature = "hercules")]
+            pairing_failed: false,
         }
     }
 
+    /// USB and MIDI can change the page between sweeps. Derive it from
+    /// live state for input, then again after dispatch for the next sweep.
+    /// Keep PWM history in the scanner, outside the mixer's snapshots.
+    pub(crate) fn buttons(&self) -> FunctionButtons {
+        let mut buttons = FunctionButtons::new();
+        buttons.register(Id::Home);
+        #[cfg(feature = "hercules")]
+        if self.pairing_failed {
+            buttons.register(Id::Env);
+        }
+        #[cfg(feature = "browser")]
+        if self.startup.waiting() {
+            if self.startup.offers_sel() {
+                buttons.register(Id::Sel).pulse(Rate::Slow);
+            }
+            return buttons;
+        }
+
+        // GLO is a true toggle. SEL changes roles with the page, so
+        // opening a folder must never change the Beat FX latch.
+        buttons.register_toggle(Id::Glo).steady();
+        buttons.set_on(Id::Glo, self.overview);
+        buttons.register(Id::Sel);
+        let fx = buttons.register(Id::Fx);
+        if self.bank != Bank::Mix {
+            fx.blink(Rate::Slow);
+            let edit = buttons.register(Id::Edit);
+            if self.bank == Bank::Edit {
+                edit.blink(Rate::Fast);
+            }
+        }
+        #[cfg(feature = "browser")]
+        {
+            buttons.register(Id::Seq);
+            if self.browser.open {
+                buttons.register(Id::Arp);
+            }
+        }
+        #[cfg(feature = "browser")]
+        let effect = !self.browser.open && self.bank != Bank::Mix;
+        #[cfg(not(feature = "browser"))]
+        let effect = true;
+        if effect && !self.fx.enabled {
+            buttons.register(Id::Sel).dim();
+        }
+        #[cfg(feature = "hercules")]
+        if self.crossfader != 64 {
+            buttons.register(Id::Lfo);
+        }
+        self.decks[self.focus].transport(&mut buttons);
+        buttons
+    }
+
     pub fn scan(&mut self, scan: &Scan) {
-        self.apply(
-            |button| scan.pressed(button),
-            |switch| scan.is_down(switch),
-            |encoder| scan.encoder_delta(encoder),
-        );
+        self.route(scan, |encoder| scan.encoder_delta(encoder));
     }
 
     /// The file probe may have yielded to PLAY. Check again under the
@@ -266,6 +368,7 @@ impl Controls {
 
     #[cfg(feature = "browser")]
     pub(crate) fn clear_usb(&mut self) {
+        self.startup.mount(false);
         for deck in &mut self.decks {
             // An empty port can retry during the boot scratch. Avoid
             // issuing a new cue unless a real assignment was lost.
@@ -275,18 +378,70 @@ impl Controls {
         }
     }
 
+    /// The host preview supplies detents separately. Build a debounced
+    /// sweep so its button presses use the same registrations as hardware.
+    #[cfg(not(target_os = "none"))]
     pub(crate) fn apply(
         &mut self,
         pressed: impl Fn(Button) -> bool,
         held: impl Fn(Switch) -> bool,
         turn: impl Fn(Encoder) -> i8,
     ) {
-        // SELECT is directional. More clicks toward the same deck keep it
-        // selected, even if the sweep also includes a transport command.
+        let mut before = Vec::new();
+        let mut now = Vec::new();
+        for button in Button::ALL {
+            let key = Switch::Button(button);
+            if pressed(button) {
+                now.push(key);
+            } else if held(key) {
+                before.push(key);
+                now.push(key);
+            }
+        }
+        now.extend(PianoKey::all().map(Switch::Piano).filter(|&key| held(key)));
+        self.route(&Scan::from_switches(&before, &now), turn);
+    }
+
+    fn route(&mut self, scan: &Scan, turn: impl Fn(Encoder) -> i8) {
+        let mut buttons = self.buttons();
+        buttons.update(scan);
+        #[cfg(feature = "hercules")]
+        if buttons[Id::Env].pressed() {
+            self.retry = self.retry.wrapping_add(1);
+            self.pairing_failed = false;
+        }
+        #[cfg(feature = "browser")]
+        if self.startup.waiting() {
+            if buttons[Id::Home].pressed() {
+                self.intro = crate::startup::Intro::Skip;
+                self.startup = crate::startup::Startup::Running;
+                self.browser.home();
+            } else if buttons[Id::Sel].pressed() {
+                self.startup = crate::startup::Startup::Standalone;
+                self.pairing_failed = false;
+                self.browser.browse(0);
+            }
+            // The press that reveals a list must not select its first row.
+            return;
+        }
+        // Route all coalesced turns to the bank that will be drawn.
+        // When leaving EDIT, apply the last detent before committing.
+        let fx = buttons[Id::Fx].pressed();
+        let edit = buttons[Id::Edit].pressed();
+        let leaving = self.bank == Bank::Edit && (fx || edit);
+        match self.bank {
+            Bank::Mix if fx => self.bank = Bank::Fx,
+            Bank::Fx if fx => self.bank = Bank::Mix,
+            Bank::Fx if edit => {
+                self.pending = self.decks[0].channel;
+                self.bank = Bank::Edit;
+            }
+            _ => {}
+        }
         let selection = turn(Encoder::Select);
         #[cfg(feature = "browser")]
         let browsing = self.browser.panel(
-            &pressed,
+            &buttons,
             selection,
             self.bank == Bank::Mix,
             self.focus,
@@ -294,124 +449,108 @@ impl Controls {
         );
         #[cfg(not(feature = "browser"))]
         let browsing = false;
-        if !browsing && selection != 0 {
-            self.focus = usize::from(selection > 0);
+        if !browsing {
+            if self.bank == Bank::Mix {
+                if selection != 0 {
+                    self.focus = usize::from(selection > 0);
+                    self.decks[self.focus].transport(&mut buttons);
+                }
+            } else {
+                self.fx.route(selection);
+                self.fx.algorithm(turn(Encoder::Algorithm));
+            }
         }
 
         let selected = &mut self.decks[self.focus];
-        #[cfg(feature = "browser")]
-        let playable = !selected.usb || selected.usb_audio == crate::stream::State::Ready;
-        if pressed(Button::Rec) {
+        if buttons.rec().pressed() {
             selected.jump(0);
             selected.playing = false;
-        } else if pressed(Button::Play) {
-            #[cfg(not(feature = "browser"))]
-            let playable = true;
-            selected.playing = playable && !selected.playing;
+        } else if buttons.play().pressed() {
+            selected.playing = !selected.playing;
         }
-        if !browsing && pressed(Button::Sel) {
-            selected.enabled = !selected.enabled;
+        if !browsing && buttons[Id::Sel].pressed() {
+            self.fx.enabled = !self.fx.enabled;
         }
-        selected.division = turn_bounded(selected.division, turn(Encoder::Algorithm), 1, 0..=4);
 
         // Recompute both platters from levels every sweep. Opposite keys
         // cancel, and releasing either restores the direction still held.
         let direction = |[left, right]: [PianoKey; 2]| {
-            i8::from(held(right.into())).saturating_sub(i8::from(held(left.into())))
+            i8::from(scan.is_down(right)).saturating_sub(i8::from(scan.is_down(left)))
         };
         for (i, deck) in self.decks.iter_mut().enumerate() {
             #[cfg(feature = "browser")]
-            if deck.usb {
-                deck.nudge = direction(BLACK[i]);
+            if deck.usb && deck.usb_audio != crate::stream::State::Ready {
+                deck.scrub = 0;
+                deck.nudge = 0;
                 continue;
             }
             deck.scrub = direction(WHITE[i]);
             deck.nudge = direction(BLACK[i]);
         }
 
-        let home = held(Button::Home.into());
+        let home = buttons[Id::Home].is_down();
         #[cfg(feature = "browser")]
         let home = self.browser.diagnostics(home);
         self.diagnostics = !browsing && home;
-        #[cfg(feature = "hercules")]
-        if pressed(Button::Env) {
-            self.retry = self.retry.wrapping_add(1);
-        }
         // Let the player choose when to restore the far deck after a
         // disconnect. An automatic return could unmute a cued record.
         #[cfg(feature = "hercules")]
-        if pressed(Button::Lfo) {
+        if buttons[Id::Lfo].pressed() {
             crate::hercules::crossfade(self, 64);
         }
-        if pressed(Button::Glo) {
-            self.overview = !self.overview;
-        }
+        self.overview = buttons[Id::Glo].is_on();
 
-        // Enter a bank before routing coalesced turns. Delay leaving EDIT
-        // until after its final detent so it cannot leak into a live knob.
-        let fx = pressed(Button::Fx);
-        let edit = pressed(Button::Edit);
-        let leaving = self.bank == Bank::Edit && (fx || edit);
-        match self.bank {
-            Bank::Mix if fx => self.bank = Bank::Fx,
-            Bank::Fx if fx => self.bank = Bank::Mix,
-            Bank::Fx if edit => {
-                self.pending = self.decks;
-                self.bank = Bank::Edit;
-            }
-            _ => {}
-        }
-
-        // The two inner encoders meet at the center. Reverse B's pair so
-        // each strip receives its outside and inside turns in that order.
         let [k1, k2, k3, k4] = Encoder::KNOBS.map(turn);
-        for (i, (outer, inner)) in [(k1, k2), (k4, k3)].into_iter().enumerate() {
-            if (outer, inner) == (0, 0) {
-                continue;
+        match self.bank {
+            Bank::Mix => {
+                self.decks[0].mix(k1, k2);
+                self.decks[1].mix(k4, k3);
             }
-            match self.bank {
-                Bank::Mix => self.decks[i].mix(outer, inner),
-                Bank::Fx => self.decks[i].effect(outer, inner),
-                Bank::Edit => self.pending[i].choose(outer, inner),
+            Bank::Fx | Bank::Edit => {
+                self.fx.division = turn_bounded(self.fx.division, k2, 1, 0..=4);
+                self.fx.depth = turn_bounded(self.fx.depth, k3, 5, 0..=100);
+                if self.bank == Bank::Fx {
+                    self.decks[0].effect(k1);
+                    self.decks[1].effect(k4);
+                } else if k1 % 2 != 0 || k4 % 2 != 0 {
+                    // Either outside knob switches both inserts. Simultaneous
+                    // turns count once, so a two-handed edit cannot cancel itself.
+                    self.pending = match self.pending {
+                        Channel::Filter => Channel::Reverb,
+                        Channel::Reverb => Channel::Filter,
+                    };
+                }
             }
         }
 
-        // FX cancels, even if EDIT is pressed simultaneously.
         if leaving {
             if !fx {
-                for (deck, choice) in self.decks.iter_mut().zip(self.pending) {
-                    deck.assign(choice);
+                // Reset both amounts to dry only on a type change. A
+                // negative filter setting is not a valid reverb level.
+                for deck in &mut self.decks {
+                    if deck.channel != self.pending {
+                        deck.channel = self.pending;
+                        deck.amount = 0;
+                    }
                 }
             }
             self.bank = Bank::Fx;
         }
         #[cfg(feature = "browser")]
-        if pressed(Button::Home) {
+        if buttons[Id::Home].pressed() {
             self.bank = Bank::Mix;
         }
     }
 
-    /// Transport and SEL follow focus. The piano lamps follow both strips.
-    pub fn leds(&self) -> Leds {
+    /// One PWM sample per complete sweep, independent of LCD traffic.
+    pub fn leds(&self, lights: &mut ButtonLights, tick: u32) -> Leds {
         let mut leds = Leds::default();
-        let deck = self.decks[self.focus];
-        leds.set_play(if deck.playing {
-            PlayLedState::Green
-        } else {
-            PlayLedState::Red
-        });
-        leds.set(Button::Sel, deck.enabled);
-        leds.set(Button::Fx, self.bank != Bank::Mix);
-        leds.set(Button::Edit, self.bank == Bank::Edit);
-        leds.set(Button::Glo, self.overview);
-        leds.set(Button::Home, self.diagnostics);
         #[cfg(feature = "browser")]
-        if self.browser.open {
-            leds.set(Button::Seq, true);
-            leds.set(Button::Sel, true);
-        }
-        #[cfg(feature = "hercules")]
-        leds.set(Button::Lfo, self.crossfader != 64);
+        let tick = self.startup.lamp_tick(tick);
+        lights.apply(&self.buttons(), &mut leds, tick);
+        // The two-second recovery chord is available on every page.
+        leds.set(Button::OctaveDown, true);
+        leds.set(Button::OctaveUp, true);
         for (i, deck) in self.decks.iter().enumerate() {
             for ([left, right], direction) in [(WHITE[i], deck.scrub), (BLACK[i], deck.nudge)] {
                 leds.set(left, direction < 0);
@@ -426,9 +565,9 @@ impl Controls {
 mod tests {
     use super::*;
     use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Select};
+    use fm1_controls::PlayLedState;
 
-    // Scan owns its matrix privately. Substitute just the three queries a
-    // sweep supplies and run the ordinary panel routing and LED code.
+    // Supply simultaneous switch edges, held piano keys, and encoder turns.
     fn sweep(c: &mut Controls, buttons: &[Button], notes: &[u8], turns: &[(Encoder, i8)]) {
         c.apply(
             |button| buttons.contains(&button),
@@ -446,17 +585,52 @@ mod tests {
     }
 
     #[test]
+    fn overview_toggles_once_per_press_and_stays_available() {
+        let mut c = Controls::new();
+        let glo = [Button::Glo.into()];
+        c.scan(&Scan::from_switches(&[], &glo));
+        c.scan(&Scan::from_switches(&glo, &glo));
+        assert!(!c.overview);
+        assert!(c.buttons()[Id::Glo].available());
+        c.scan(&Scan::from_switches(&glo, &[]));
+        c.scan(&Scan::from_switches(&[], &glo));
+        assert!(c.overview);
+        assert!(c.buttons()[Id::Glo].is_on());
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn transport_follows_the_new_focus_even_on_the_select_sweep() {
+        let mut c = Controls::boot();
+        sweep(&mut c, &[Button::Home], &[], &[]);
+        assert!(!c.buttons().play().available());
+        assert!(!c.buttons().rec().available());
+        assert!(!c.buttons()[Id::Edit].available());
+        assert!(!c.buttons()[Id::Arp].available());
+        c.decks[1].usb_audio = crate::stream::State::Ready;
+        sweep(&mut c, &[Button::Play], &[], &[(Select, 1)]);
+        assert!(c.decks[1].playing);
+        assert_eq!(c.buttons().play().color(), PlayColor::Green);
+        sweep(&mut c, &[Button::Play], &[], &[(Select, -1)]);
+        assert!(!c.buttons().play().available());
+        assert!(!c.decks[0].playing);
+        assert!(c.decks[1].playing);
+    }
+
+    #[test]
     fn both_platters_are_live_independent_of_focus_and_transport() {
         let mut c = Controls::new();
         sweep(&mut c, &[Button::Play], &[53, 78], &[]);
         assert_eq!((c.decks[0].scrub, c.decks[1].nudge), (-1, 1));
-        assert!(c.leds().is_on(PianoKey::WHITE[0]));
-        assert!(c.leds().is_on(PianoKey::BLACK[10]));
-        assert_eq!(c.leds().play(), PlayLedState::Green);
+        let mut lights = ButtonLights::default();
+        let leds = c.leds(&mut lights, 0);
+        assert!(leds.is_on(PianoKey::WHITE[0]));
+        assert!(leds.is_on(PianoKey::BLACK[10]));
+        assert_eq!(leds.play(), PlayLedState::Green);
 
         sweep(&mut c, &[], &[53, 55, 75, 78], &[(Select, 2)]);
         assert_eq!((c.decks[0].scrub, c.decks[1].nudge), (0, 0));
-        assert_eq!(c.leds().play(), PlayLedState::Red);
+        assert_eq!(c.leds(&mut lights, 1).play(), PlayLedState::Red);
         sweep(&mut c, &[Button::Play], &[55, 75], &[]);
         assert_eq!((c.decks[0].scrub, c.decks[1].nudge), (1, -1));
         assert!(c.decks.iter().all(|d| d.playing));
@@ -491,19 +665,19 @@ mod tests {
         sweep(&mut c, &[], &[], &[(Algorithm, 1)]);
         sweep(&mut c, &[], &[], &[(Knob2, 2), (Knob3, -2), (Knob4, 4)]);
         sweep(&mut c, &[], &[], &[(Algorithm, 1)]);
-        assert_eq!(c.focus, 1);
-        assert_eq!(
-            c.decks.map(|d| (d.enabled, d.division)),
-            [(false, 2), (true, 3)]
-        );
-        assert_eq!(c.decks.map(|d| (d.amount, d.depth)), [(-8, 45), (8, 25)]);
-        assert!(c.leds().is_on(Button::Sel));
+        assert_eq!(c.focus, 0);
+        assert_eq!(c.fx.route, Route::B);
+        assert_eq!(c.fx.beat, Beat::Spiral);
+        assert_eq!((c.fx.enabled, c.fx.division, c.fx.depth), (true, 4, 25));
+        assert_eq!(c.decks.map(|d| d.amount), [-8, 8]);
+        assert!(c.buttons()[Id::Sel].available());
 
         let live = c.decks;
         sweep(&mut c, &[Button::Fx, Button::Glo, Button::Home], &[], &[]);
         assert_eq!(c.bank, Bank::Mix);
         assert!(c.diagnostics);
-        assert!(!c.leds().is_on(Button::Glo));
+        assert!(c.buttons()[Id::Glo].available());
+        assert!(!c.buttons()[Id::Glo].is_on());
         c.scan(&Scan::default());
         assert!(!c.diagnostics);
         assert_eq!(c.decks, live);
@@ -520,9 +694,9 @@ mod tests {
         );
         let before = c.decks;
         sweep(&mut c, &[Button::Edit], &[], &[(Knob1, -1), (Knob3, 1)]);
-        assert_eq!(c.pending[0].channel, Channel::Reverb);
-        assert_eq!(c.pending[1].beat, Beat::Echo);
-        assert!(c.leds().is_on(Button::Edit));
+        assert_eq!(c.pending, Channel::Reverb);
+        assert_eq!(c.fx.beat, Beat::Echo);
+        assert!(c.buttons()[Id::Edit].available());
         assert_eq!(c.decks, before);
         sweep(&mut c, &[Button::Fx], &[], &[(Knob4, 1)]);
         assert_eq!(c.decks, before);
@@ -532,15 +706,57 @@ mod tests {
         sweep(&mut c, &[Button::Edit], &[53], &[(Knob4, 1)]);
         assert_eq!(c.bank, Bank::Fx);
         let [a, b] = c.decks;
-        assert_eq!((a.beat, a.enabled, a.division), (Beat::Flanger, false, 3));
+        assert_eq!(
+            (c.fx.beat, c.fx.enabled, c.fx.division),
+            (Beat::Spiral, true, 3)
+        );
         assert_eq!(
             (a.channel, a.amount, a.scrub, a.playing),
-            (Channel::Filter, 10, -1, true)
+            (Channel::Reverb, 0, -1, true)
+        );
+        assert_eq!((b.channel, b.amount), (Channel::Reverb, 0));
+        sweep(&mut c, &[], &[], &[(Knob1, 4), (Knob4, 15)]);
+        assert_eq!(c.decks.map(|d| d.amount), [8, 30]);
+        sweep(&mut c, &[Button::Edit], &[], &[(Knob1, 1), (Knob4, 1)]);
+        assert_eq!(c.pending, Channel::Filter);
+        sweep(&mut c, &[Button::Edit], &[], &[]);
+        assert_eq!(
+            c.decks.map(|d| (d.channel, d.amount)),
+            [(Channel::Filter, 0); 2]
+        );
+    }
+
+    #[test]
+    fn master_route_is_independent_of_transport_and_algorithm() {
+        let mut c = Controls::new();
+        sweep(&mut c, &[], &[], &[(Select, 1)]);
+        sweep(
+            &mut c,
+            &[Button::Fx, Button::Play],
+            &[],
+            &[(Select, 7), (Algorithm, -1)],
+        );
+        assert_eq!((c.focus, c.decks[1].playing), (1, true));
+        assert_eq!((c.fx.route, c.fx.beat), (Route::Master, Beat::Slicer));
+        sweep(
+            &mut c,
+            &[],
+            &[],
+            &[(Select, -1), (Algorithm, 1), (Knob2, -1), (Knob3, 2)],
         );
         assert_eq!(
-            (b.channel, b.amount, b.beat),
-            (Channel::Reverb, 0, Beat::Slicer)
+            (c.fx.route, c.fx.beat, c.fx.division, c.fx.depth),
+            (Route::B, Beat::Echo, 1, 45)
         );
+        sweep(&mut c, &[Button::Sel], &[], &[(Select, -7), (Algorithm, 2)]);
+        assert_eq!(
+            (c.fx.enabled, c.fx.route, c.fx.beat),
+            (true, Route::A, Beat::Flanger)
+        );
+        assert_eq!(c.focus, 1);
+        sweep(&mut c, &[Button::Fx], &[], &[]);
+        sweep(&mut c, &[], &[], &[(Select, -1)]);
+        assert_eq!((c.focus, c.fx.route), (0, Route::A));
     }
 
     #[test]
@@ -555,7 +771,8 @@ mod tests {
         sweep(&mut c, &[], &[], &turns);
         assert_eq!(c.decks.map(|d| (d.pitch, d.gain)), [(-80, 100), (80, 0)]);
         sweep(&mut c, &[Button::Fx], &[], &turns);
-        assert_eq!(c.decks.map(|d| (d.amount, d.depth)), [(-50, 100), (50, 0)]);
+        assert_eq!(c.decks.map(|d| d.amount), [-50, 50]);
+        assert_eq!((c.fx.division, c.fx.depth), (4, 0));
         sweep(&mut c, &[], &[], &[(Knob1, 25), (Knob4, -25)]);
         assert_eq!(c.decks.map(|d| d.amount), [0, 0]);
     }

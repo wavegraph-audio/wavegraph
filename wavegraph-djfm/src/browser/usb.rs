@@ -1,49 +1,29 @@
 //! The only USB0 owner. Keep the radio and the player's recovery chord live
 //! during enumeration, disconnect debounce, and asynchronous sector reads.
 
-use super::{Browser, Catalog, Command, View};
+use super::{
+    Browser, Catalog, Command, View,
+    drive::Label,
+    reconnect::{Exchange, Recovery, Server},
+};
 use crate::{controls::Controls, stream::Player};
 use core::fmt::Write as _;
+use embassy_futures::select::{Either, select};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
-use embassy_time::{Duration, Timer, with_timeout};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use fm1::{
     usb::UsbPort,
-    usb_host::{Error as UsbError, StorageHost},
+    usb_host::{Error as UsbError, Port, StorageHost},
 };
-use fm1_fat32::{Error, Volume, usb};
+use fm1_fat32::{Error, usb};
 
 /// The display task retains this line across remounts. Do not mutate the
 /// drive to diagnose a failed read, or hold references to its old port.
 pub(crate) static FAILURE: Signal<CriticalSectionRawMutex, [u8; 32]> = Signal::new();
 
-fn record(action: &str, error: &Error<UsbError>, cause: Option<UsbError>) {
+fn record(action: &str, error: core::fmt::Arguments<'_>) {
     let mut line = heapless::String::<64>::new();
-    let _ = write!(line, "USB {action} ");
-    match error {
-        Error::Device(device) => {
-            // A generic pipe transfer may hide a hardware timeout. Only
-            // consult the previous low-level error for that specific case.
-            let detail = match device {
-                UsbError::Transfer => cause.unwrap_or(*device),
-                other => *other,
-            };
-            match detail {
-                UsbError::PacketTimeout { packet, status } => {
-                    let _ = write!(line, "TO {status:02X} {packet}");
-                }
-                UsbError::RegisterTimeout { register, write } => {
-                    let op = if write { "WR" } else { "RD" };
-                    let _ = write!(line, "REG {op} {register:02X}");
-                }
-                other => {
-                    let _ = write!(line, "{other:?}");
-                }
-            }
-        }
-        other => {
-            let _ = write!(line, "{other:?}");
-        }
-    }
+    let _ = write!(line, "USB {action} {error}");
     let mut row = [b' '; 32];
     for (cell, byte) in row.iter_mut().zip(line.bytes()) {
         *cell = if byte.is_ascii_graphic() || byte == b' ' {
@@ -72,10 +52,9 @@ fn storage() -> &'static mut Catalog {
 /// Poll from startup so a performer can confirm a drive from the decks.
 pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut Controls))) {
     if fm1::identity::chip_id() != Some(0x6f01) {
-        PAGE.signal(View::message(
-            "USB host unavailable",
-            "Requires a qualified FM-1",
-        ));
+        let mut page = View::message("USB host unavailable", "Requires a qualified FM-1");
+        page.usb_error = true;
+        PAGE.signal(page);
         core::future::pending::<()>().await;
     }
     // SAFETY: This opt-in image requires the BSP's qualified USB host
@@ -86,64 +65,239 @@ pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut
     let mut host = unsafe { port.into_storage_host() };
     let catalog = storage();
     let mut player = Player::take();
+    let mut mount = Recovery::default();
+    PAGE.signal(View::message(
+        "Waiting for USB",
+        "Connect a powered FAT32 stick",
+    ));
     loop {
-        let result = session(&mut host, &mut input, catalog, &mut player).await;
-        input(&mut |controls| controls.clear_usb());
+        let started = now();
+        let exchange = Exchange::default();
+        let result = select(
+            serve(&mut host, &exchange, mount.limit()),
+            session(&exchange, &mut input, catalog, &mut player),
+        )
+        .await;
+        let exit = match result {
+            Either::First(exit) => exit,
+            Either::Second(Ok(())) => Exit::Rescan,
+            Either::Second(Err(error)) => {
+                record(exchange.action.get(), format_args!("{error:?}"));
+                Exit::Unreadable
+            }
+        };
+        // Both futures have dropped. No failed DMA session, queued LOAD or
+        // logical file can cross an explicit rescan or a change of medium.
+        input(&mut |controls| {
+            controls.clear_usb();
+            let _ = controls.browser.take(true);
+        });
         player.clear();
         catalog.clear();
-        // The session has dropped the disk, bus, pipes, and all file
-        // cursors. A retry always starts with a fresh host port.
-        let message = match result {
-            Ok(()) => {
-                PAGE.signal(View::message("Scanning USB", "Looking for a FAT32 drive"));
+        let incomplete = matches!(exit, Exit::Unreadable) && !exchange.mounted.get();
+        if let Some(wait) = mount.retry_mount(incomplete, started, now()) {
+            Timer::after_millis(wait).await;
+            continue;
+        }
+        let (title, hint) = match exit {
+            Exit::Changed | Exit::Rescan | Exit::Empty => {
+                PAGE.signal(View::message(
+                    "Waiting for USB",
+                    "Connect a powered FAT32 stick",
+                ));
+                if matches!(exit, Exit::Empty) {
+                    Timer::after_millis(400).await;
+                }
                 continue;
             }
-            Err(Error::Device(UsbError::Disconnected)) => {
-                ("Waiting for USB", "Connect a powered FAT32 stick")
-            }
-            Err(Error::Device(UsbError::Unsupported)) => {
-                ("Unsupported USB device", "One drive, no hub")
-            }
-            Err(Error::Device(_)) => ("USB read failed", "Check drive and OTG power"),
-            Err(_) => ("Cannot read FAT32", "Check partition and filesystem"),
+            Exit::Unsupported => ("Unsupported USB device", "One drive, no hub"),
+            Exit::Timeout => ("USB drive unavailable", "Check drive and OTG power"),
+            Exit::Unreadable => ("Cannot read USB drive", "Check drive and FAT32 format"),
         };
-        PAGE.signal(View::message(message.0, message.1));
-        // Avoid a continuously self-waking attach loop on an empty port.
+        let mut page = View::message(title, hint);
+        page.usb_error = true;
+        PAGE.signal(page);
         Timer::after_millis(1200).await;
     }
 }
 
+/// A spent connection never returns to the live path. An idle empty
+/// socket is ordinary at boot. A changed volume starts a fresh library.
+#[derive(Clone, Copy, Debug)]
+enum Exit {
+    Empty,
+    Changed,
+    Rescan,
+    Unreadable,
+    Unsupported,
+    Timeout,
+}
+
+fn now() -> u64 {
+    Instant::now().as_millis()
+}
+
+/// Embassy's ordinary with_deadline prefers work when both futures
+/// finish together. Give an expired recovery timer priority instead,
+/// including on the first poll after a disconnect debounce.
+async fn before<T>(
+    limit: Instant,
+    operation: impl Future<Output = Result<T, UsbError>>,
+) -> Result<T, UsbError> {
+    if Instant::now() >= limit {
+        return Err(UsbError::NotReady);
+    }
+    match select(Timer::at(limit), operation).await {
+        Either::First(()) => Err(UsbError::NotReady),
+        Either::Second(result) => result,
+    }
+}
+
+/// Each attempt owns all USB-specific borrows. A deadline or failed I/O
+/// drops the drive, device, bus and port together. No cursor or controller
+/// reference to the old transport crosses the next call to embassy_port.
+async fn connection(
+    port: &Port<'_>,
+    exchange: &Exchange,
+    server: &mut Server,
+    recovery: &mut Recovery,
+    started: &mut u64,
+) -> Result<Exit, UsbError> {
+    let deadline = Instant::from_millis(recovery.deadline(*started));
+    let bus = usb::BusState::new();
+    let device = before(deadline, usb::enumerate(port, &bus)).await?;
+    let mut drive = before(deadline, device.open()).await?;
+    let mut scratch = [0; 512];
+    if !before(deadline, server.attach(exchange, &mut drive, &mut scratch)).await? {
+        return Ok(Exit::Changed);
+    }
+
+    // A verified reattachment completes an idle disconnect. For an
+    // outstanding read keep the original deadline through the replay.
+    if !server.has_pending(exchange) {
+        recovery.recovered();
+    }
+    loop {
+        *started = now();
+        if port.disconnected().await {
+            return Err(UsbError::Disconnected);
+        }
+        // Poll for removal even when FAT is serving cache hits. Only an
+        // idle wait is cancelled here. A cancelled transfer ends this port.
+        if with_timeout(Duration::from_millis(100), server.requested(exchange))
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        *started = now();
+        // The BSP bounds individual packets. Bound the entire sector too,
+        // including status, so a slow command leaves time to re-enumerate.
+        let limit = recovery
+            .deadline(*started)
+            .min(started.saturating_add(1200));
+        before(
+            Instant::from_millis(limit),
+            server.transfer(exchange, &mut drive, &mut scratch),
+        )
+        .await?;
+        recovery.recovered();
+    }
+}
+
+/// Keep a failed LBA, the medium fingerprint and one absolute deadline
+/// across failed probes. Repeating a READ is safe. Nothing here can send
+/// a write, interpret a browser gesture, or advance a decoder.
+async fn serve(host: &mut StorageHost, exchange: &Exchange, mount_limit: Option<u64>) -> Exit {
+    // A boot failure may require a whole new logical mount. Replacing
+    // its exchange must not buy another eight seconds. A healthy initial
+    // library scan has no arbitrary total time limit.
+    let mount_expired = async {
+        if let Some(until) = mount_limit {
+            Timer::at(Instant::from_millis(until)).await;
+            if !exchange.mounted.get() {
+                return Exit::Unreadable;
+            }
+        }
+        core::future::pending().await
+    };
+    match select(mount_expired, physical(host, exchange)).await {
+        Either::First(exit) | Either::Second(exit) => exit,
+    }
+}
+
+async fn physical(host: &mut StorageHost, exchange: &Exchange) -> Exit {
+    let mut server = Server::default();
+    let mut recovery = Recovery::default();
+    loop {
+        let mut started = now();
+        let error = {
+            let port = host.embassy_port();
+            match connection(&port, exchange, &mut server, &mut recovery, &mut started).await {
+                Ok(exit) => return exit,
+                Err(UsbError::Transfer) => port.last_error().unwrap_or(UsbError::Transfer),
+                Err(other) => other,
+            }
+        };
+        if !server.attached_before() && error == UsbError::Disconnected {
+            return Exit::Empty;
+        }
+        let action = exchange.action.get();
+        match error {
+            UsbError::PacketTimeout { packet, status } => {
+                record(action, format_args!("TO {status:02X} {packet}"));
+            }
+            UsbError::RegisterTimeout { register, write } => {
+                let op = if write { "WR" } else { "RD" };
+                record(action, format_args!("REG {op} {register:02X}"));
+            }
+            // An absent socket during the next probe should not overwrite
+            // the original packet or register timeout on HOME.
+            UsbError::Disconnected if recovery.limit().is_some() => {}
+            other => record(action, format_args!("{other:?}")),
+        }
+        if server.attached_before() && !server.identifiable() && !exchange.mounted.get() {
+            // Cannot attach an unknown device to the current volume. An
+            // incomplete initial mount is inexpensive to restart.
+            return Exit::Unreadable;
+        }
+        let terminal = if error == UsbError::Unsupported {
+            Exit::Unsupported
+        } else {
+            Exit::Timeout
+        };
+        let Some(ms) = recovery.retry(started, now()) else {
+            return terminal;
+        };
+        Timer::after_millis(ms).await;
+        if now() >= recovery.deadline(started) {
+            return terminal;
+        }
+    }
+}
+
 async fn session(
-    host: &mut StorageHost,
+    exchange: &Exchange,
     input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
     catalog: &mut Catalog,
     player: &mut Player<'_>,
-) -> Result<(), Error<UsbError>> {
-    let port = host.embassy_port();
-    let bus = usb::BusState::new();
-    let device = usb::enumerate(&port, &bus).await.map_err(Error::Device)?;
-    PAGE.signal(View::message("Reading USB", "Opening FAT32 root"));
-    let drive = device.open().await.map_err(Error::Device)?;
-    let mut volume = Volume::mount(drive).await?;
+) -> Result<(), Error<core::convert::Infallible>> {
+    exchange.action.set("MOUNT");
+    let drive = exchange.open().await;
+    let label = Label::default();
+    let mut volume = label.mount(drive).await?;
+    exchange.awaiting_root.set(true);
     let mut browser = Browser::mount(&mut volume, catalog).await?;
+    browser.volume = label.name();
     input(&mut |c| {
         let _ = c.browser.take(true);
+        c.startup.mount(true);
     });
     PAGE.signal(browser.view());
 
     loop {
-        // A cached page can outlive a physical unplug. Check before using
-        // it, and every 100 ms even when the display has returned to MIX.
-        if port.disconnected().await {
-            return Err(Error::Device(UsbError::Disconnected));
-        }
-        let pumped = match player.pump(&mut volume, input).await {
-            Ok(pumped) => pumped,
-            Err(error) => {
-                record("AUDIO", &error, port.last_error());
-                return Err(error);
-            }
-        };
+        exchange.action.set("AUDIO");
+        let pumped = player.pump(&mut volume, input).await?;
         let mut next = None;
         input(&mut |c| {
             next = c.browser.take(false).1;
@@ -163,7 +317,8 @@ async fn session(
                     _ => "FOLDER",
                 };
                 let mut assigned = None;
-                let result = browser
+                exchange.action.set(operation);
+                browser
                     .act_with(
                         &mut volume,
                         action,
@@ -184,11 +339,7 @@ async fn session(
                             Ok(())
                         },
                     )
-                    .await;
-                if let Err(error) = result {
-                    record(operation, &error, port.last_error());
-                    return Err(error);
-                }
+                    .await?;
                 if let Some((i, revision)) = assigned
                     && let Some(track) = &browser.loaded[i]
                 {
@@ -201,6 +352,7 @@ async fn session(
                 }
                 PAGE.signal(browser.view());
                 // Yield the drive to the decoders between ANLZ sectors.
+                exchange.action.set("ANLZ");
                 let result = browser
                     .analyze(&mut volume, &mut async |vol| {
                         player.pump(vol, input).await?;
@@ -221,10 +373,7 @@ async fn session(
                         PAGE.signal(browser.view());
                     }
                     Ok(false) => {}
-                    Err(error) => {
-                        record("ANLZ", &error, port.last_error());
-                        return Err(error);
-                    }
+                    Err(error) => return Err(error),
                 }
             }
             None if pumped => continue,

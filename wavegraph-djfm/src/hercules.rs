@@ -1,4 +1,4 @@
-//! DJControl Mix Ultra gestures for the two fixed records.
+//! DJControl Mix Ultra gestures for the two decks.
 //!
 //! CPU0 applies packets in arrival order, independent of the panel's focus
 //! and effect bank. Markers use the last audible Q32 beat positions. Wheel
@@ -170,6 +170,18 @@ impl Surface {
         let Some((0, message)) = usb_midi::decode(packet) else {
             return false;
         };
+        // The library owns these gestures only once the list is visible.
+        // Keep continuous mixer controls live during the startup greeting.
+        #[cfg(feature = "browser")]
+        if controls.startup.waiting()
+            && (matches!(message, [0x90 | 0x93, 0, _])
+                || matches!(
+                    mix_ultra::decode(&message),
+                    Some(Control::Browse(_) | Control::Load(_))
+                ))
+        {
+            return true;
+        }
         // The openDJ Mix Ultra map assigns note 0 to the BROWSER switch
         // on the master and Shift channels. Select on a press and go back
         // on Shift+press. The shared decoder handles turns and LOAD 1/2.
@@ -208,12 +220,14 @@ impl Surface {
                     d.bend = 0;
                     d.jump(0);
                 }
+                // The PCM window owns the physical limits of wheel travel.
+                // Hold, direction, and packet timing match the demo decks.
                 Control::Jog {
-                    gesture: Jog::Ring(n),
-                    shifted: false,
-                    ..
-                } if d.playing => self.strips[i].jog(d, false, Jog::Ring(n), now),
-                // Random access needs preroll for the Layer III bit reservoir.
+                    gesture, shifted, ..
+                } if d.usb_audio == crate::stream::State::Ready || gesture == Jog::Touch(false) => {
+                    self.strips[i].jog(d, shifted, gesture, now);
+                }
+                // Arbitrary hot cues still need decoder preroll.
                 _ => {}
             }
             return true;
@@ -460,10 +474,14 @@ mod tests {
         r.controls
             .apply(|_| false, |_| false, |e| i8::from(e == Encoder::Algorithm));
         let [a, b] = r.controls.decks;
-        assert_eq!(r.controls.focus, 1);
+        assert_eq!(r.controls.focus, 0);
+        assert_eq!(r.controls.fx.route, crate::controls::Route::B);
         assert_eq!((a.pitch, a.gain, a.playing), (-80, 100, true));
         assert_eq!((b.pitch, b.gain, b.playing), (40, 100, false));
-        assert_eq!((a.division, b.division, b.amount), (2, 4, 2));
+        assert_eq!(
+            (r.controls.fx.beat, b.amount),
+            (crate::controls::Beat::Flanger, 2)
+        );
 
         for (v, gains) in [
             (0, [128, 0]),

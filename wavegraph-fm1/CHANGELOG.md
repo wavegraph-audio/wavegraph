@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- On Beat FX Echo, turn ALGORITHM right for Spiral and left for Echo.
+  Change the beat division to bend Spiral's pitch while a repeat rings.
+  Both modes share the send steps, input gate, and delay memory.
 - Keep the four breaks, RAVE RISE, OH HO, and the clipboard in the standard
   sampler. Install the [extended bank](INSTALL.md#extended-sample-bank) with
   M-Flasher to add MIN7 STAB, AIRHORN, LASER ZAP, RAVE STAB, and OOH.

@@ -1,6 +1,8 @@
 //! Fixed-size panels share one pair of clocks and one set of meter readings.
-//! In the effects bank, replace the two gain knobs with four effect knobs.
-//! The stereo meters shrink into the bottom six rows of that panel.
+//! In FX, the outside knobs address the two channel amounts. The inside
+//! pair and the routing display belong to a single Beat FX processor.
+//! EDIT replaces only the channel controls. The bottom six rows retain
+//! both stereo meters while the performer picks a new insert.
 use super::*;
 #[cfg(feature = "hercules")]
 use crate::radio::LinkState;
@@ -16,6 +18,7 @@ fn beat_name(beat: Beat) -> &'static str {
         Beat::Echo => "ECHO",
         Beat::Flanger => "FLANGER",
         Beat::Slicer => "SLICER",
+        Beat::Spiral => "SPIRAL",
     }
 }
 
@@ -44,47 +47,105 @@ pub(super) fn motion(d: Settings) -> &'static str {
     }
 }
 
-/// Keep active effect indicators visible after returning to MIX.
-pub(super) fn indicators(d: Settings) -> (&'static str, &'static str) {
-    let ch = match (d.channel, d.amount) {
-        (_, 0) => "",
-        (Channel::Reverb, _) => "RV",
-        (_, a) if a < 0 => "LP",
-        _ => "HP",
-    };
-    let beat = if d.enabled {
-        match d.beat {
-            Beat::Echo => "ECHO",
-            Beat::Flanger => "FLNG",
-            Beat::Slicer => "SLICE",
-        }
-    } else {
-        ""
-    };
-    (ch, beat)
+/// Leave the full title width to the track names. An active insert
+/// appears under its own meter. Show a master effect under both meters
+/// with an M prefix to distinguish it from a single routed deck.
+fn indicators(ctl: &Controls) -> [(&'static str, &'static str); 2] {
+    [0, 1].map(|i| {
+        let d = ctl.decks[i];
+        let ch = match (d.channel, d.amount) {
+            (_, 0) => "",
+            (Channel::Reverb, _) => "RV",
+            (_, a) if a < 0 => "LP",
+            _ => "HP",
+        };
+        let beat = match (ctl.fx.enabled, ctl.fx.route, i) {
+            (true, Route::A, 0) | (true, Route::B, 1) => beat_name(ctl.fx.beat),
+            (true, Route::Master, _) => match ctl.fx.beat {
+                Beat::Echo => "M ECHO",
+                Beat::Flanger => "M FLANGER",
+                Beat::Slicer => "M SLICER",
+                Beat::Spiral => "M SPIRAL",
+            },
+            _ => "",
+        };
+        (ch, beat)
+    })
 }
 
-fn title_background(focus: bool) -> Rgb565 {
+fn meter_top(ctl: &Controls) -> u16 {
+    if indicators(ctl) == [("", ""); 2] {
+        8
+    } else {
+        4
+    }
+}
+
+pub(super) fn title_background(focus: bool) -> Ink {
     if focus { SELECTED_PLATE } else { PLATE }
 }
 
-/// The ten-cell label stays visible while mixing. HOME has room for the
-/// encryption state, pairing error code, and retry button.
+/// Use the two most recent DMA timestamps, even when the LCD skipped a
+/// frame between misses. As on WaveGraph FM-1, show amber for one second
+/// after a miss and red if the two deadlines fell within the same second.
+pub(super) fn lights(status: &Status) -> [Option<Ink>; 2] {
+    const SECOND: u32 = fm1::time::Timers::TICK_HZ;
+    let [previous, last] = status.misses;
+    let audio = if status.xruns == 0 || status.ticks.wrapping_sub(last) >= SECOND {
+        None
+    } else if status.xruns > 1 && last.wrapping_sub(previous) < SECOND {
+        Some(RED)
+    } else {
+        Some(AMBER)
+    };
+    #[cfg(feature = "hercules")]
+    let radio = match status.link {
+        LinkState::Ready(_) => Some(GREEN),
+        LinkState::Scanning
+        | LinkState::Connecting
+        | LinkState::Discovering
+        | LinkState::Passkey(_)
+            if status.ticks % SECOND < SECOND / 2 =>
+        {
+            Some(BLUE)
+        }
+        _ => None,
+    };
+    #[cfg(not(feature = "hercules"))]
+    let radio = None;
+    [radio, audio]
+}
+
+impl<P: Stored> Canvas<'_, P> {
+    /// Same seven-pixel disc and spacing for both indicators. Keep the
+    /// right cell reserved so an audio warning never moves the radio light.
+    pub(super) fn lights(&mut self, usb: bool, bg: Ink, status: &Status) -> Area {
+        let left = if usb { 219 } else { 145 };
+        let cell = Area::new(left, 5, 18, 7);
+        self.rect(cell.x, cell.y, cell.w, cell.h, bg);
+        for (x, color) in [left, left + 11].into_iter().zip(lights(status)) {
+            if let Some(ink) = color {
+                for (row, inset) in (0_u16..).zip([2, 1, 0, 0, 0, 1, 2]) {
+                    self.rect(x + inset, cell.y + row, 7 - 2 * inset, 1, ink);
+                }
+            }
+        }
+        cell
+    }
+}
+
+/// Reserve the detailed radio state and recovery instructions for HOME.
 #[cfg(feature = "hercules")]
-fn link_label(link: LinkState, home: bool) -> (heapless::String<40>, Rgb565) {
-    let warning = rgb565(rack::PEAK);
+pub(super) fn link_label(link: LinkState) -> (heapless::String<40>, Ink) {
+    let warning = PEAK;
     let (label, color) = match link {
         LinkState::Off => ("BLE OFF", MUTED),
         LinkState::Scanning => ("BLE SCAN", APRICOT),
-        LinkState::Connecting if home => ("BLE CONNECTING", APRICOT),
-        LinkState::Connecting => ("BLE LINK", APRICOT),
-        LinkState::Discovering if home => ("BLE DISCOVERING MIDI", APRICOT),
-        LinkState::Discovering => ("MIDI SCAN", APRICOT),
-        LinkState::Ready(true) if home => ("BLE MIDI ENCRYPTED", MINT),
-        LinkState::Ready(false) if home => ("BLE MIDI UNENCRYPTED", APRICOT),
-        LinkState::Ready(true) => ("BLE ENC", MINT),
-        LinkState::Ready(false) => ("BLE OPEN", APRICOT),
-        LinkState::PairFailed(code) if home => {
+        LinkState::Connecting => ("BLE CONNECTING", APRICOT),
+        LinkState::Discovering => ("BLE DISCOVERING MIDI", APRICOT),
+        LinkState::Ready(true) => ("BLE MIDI ENCRYPTED", MINT),
+        LinkState::Ready(false) => ("BLE MIDI UNENCRYPTED", APRICOT),
+        LinkState::PairFailed(code) => {
             return (
                 text(format_args!("BLE PAIR FAILED {code:02X}  ENV TO RETRY")),
                 warning,
@@ -93,9 +154,8 @@ fn link_label(link: LinkState, home: bool) -> (heapless::String<40>, Rgb565) {
         LinkState::Passkey(key @ 0..=999_999) => {
             return (text(format_args!("KEY {key:06}")), WHITE);
         }
-        LinkState::PairFailed(_) => ("ENV RETRY", warning),
-        LinkState::Reset if home => ("BLE STOP FAILED  RESTART FM-1", warning),
-        LinkState::Failed(error) if home => {
+        LinkState::Reset => ("BLE STOP FAILED  RESTART FM-1", warning),
+        LinkState::Failed(error) => {
             use fm1_bluetooth::StartError;
             let stage = match error {
                 StartError::SupplySetup(_) => "P33",
@@ -108,30 +168,19 @@ fn link_label(link: LinkState, home: bool) -> (heapless::String<40>, Rgb565) {
             };
             return (text(format_args!("BLE {stage}  RESTART FM-1")), warning);
         }
-        LinkState::Reset | LinkState::Failed(_) | LinkState::Passkey(_) => ("BLE FAULT", warning),
+        LinkState::Passkey(_) => ("BLE FAULT", warning),
     };
     (text(format_args!("{label}")), color)
 }
 
 #[cfg(feature = "hercules")]
-impl Canvas<'_> {
-    pub(super) fn controller(
-        &mut self,
-        i: usize,
-        y: u16,
-        focus: bool,
-        link: LinkState,
-        crossfader: u8,
-        usb: bool,
-    ) -> Area {
+impl<P: Stored> Canvas<'_, P> {
+    pub(super) fn crossfader(&mut self, y: u16, focus: bool, crossfader: u8, usb: bool) -> Area {
         // Reclaim the demo FX indicators for longer library titles.
         let left = if usb { 176 } else { 107 };
         let cell = Area::new(left, y + 3, 60, 12);
         self.rect(cell.x, cell.y, cell.w, cell.h, title_background(focus));
-        if i == 0 {
-            let (label, color) = link_label(link, false);
-            self.small(left + 30, y + 4, &label, color);
-        } else {
+        {
             // Round the MIDI range 0..127 onto a 36px throw. Both center
             // values 63 and 64 land on the middle tick.
             let x = left + 12 + (u16::from(crossfader.min(127)) * 36 + 63) / 127;
@@ -164,13 +213,19 @@ impl Canvas<'_> {
             status.fps, status.xruns, status.starvation
         ));
         let peak = text(format_args!("CPU1 PEAK {} / 2901 US", status.render_us));
-        let (link, color) = link_label(status.link, true);
+        let (link, color) = link_label(status.link);
         // A click and both LOAD presses fit together, newest on the left.
         // Leave pairing errors and reconnect instructions visible.
         #[cfg(feature = "browser")]
         let link = if matches!(status.link, LinkState::Ready(_)) && status.midi[0][0] != 0 {
-            let (mut line, _) = link_label(status.link, false);
-            let _ = line.push_str(" MIDI");
+            let mut line = text(format_args!(
+                "BLE {} MIDI",
+                if status.link == LinkState::Ready(true) {
+                    "ENC"
+                } else {
+                    "OPEN"
+                }
+            ));
             for [status, key, value] in status.midi {
                 if status != 0 {
                     let _ = write!(line, " {status:02X}{key:02X}{value:02X}");
@@ -190,11 +245,7 @@ impl Canvas<'_> {
             top,
             font,
             &fps,
-            if status.xruns > 0 {
-                rgb565(rack::PEAK)
-            } else {
-                MINT
-            },
+            if status.xruns > 0 { PEAK } else { MINT },
         );
         self.label(120, top + step, font, &peak, WHITE);
         self.label(120, top + 2 * step, font, &link, color);
@@ -221,8 +272,48 @@ pub(super) fn clocks(row: u16, pitch: i16) -> [u32; 2] {
     ]
 }
 
-impl Canvas<'_> {
-    pub(super) fn title(&mut self, i: usize, y: u16, d: Settings, focus: bool, usb: Option<&str>) {
+impl<P: Stored> Canvas<'_, P> {
+    /// The library and the mixer share the same live headers. A blink
+    /// only transfers the lamp cells, even on a long stationary title.
+    pub(super) fn header(
+        &mut self,
+        i: usize,
+        y: u16,
+        usb: Option<&str>,
+        (controls, status): (&Controls, &Status),
+        previous: Option<(&Controls, &Status)>,
+    ) -> Option<Area> {
+        let d = controls.decks[i];
+        let focus = controls.focus == i;
+        let redraw = previous.is_none_or(|(old, _)| {
+            let before = old.decks[i];
+            #[cfg(feature = "browser")]
+            if before.usb_audio != d.usb_audio {
+                return true;
+            }
+            old.focus != controls.focus || before.playing != d.playing
+        });
+        let mut area = None;
+        if redraw {
+            self.title(i, y, d, focus, usb);
+            area = Some(Area::new(0, y, 240, 18));
+        }
+        if i == 0 && (redraw || previous.is_some_and(|(_, prior)| lights(prior) != lights(status)))
+        {
+            let lamp = self.lights(usb.is_some(), title_background(focus), status);
+            area.get_or_insert(lamp);
+        }
+        #[cfg(feature = "hercules")]
+        if i == 1
+            && (redraw || previous.is_some_and(|(old, _)| old.crossfader != controls.crossfader))
+        {
+            let cell = self.crossfader(y, focus, controls.crossfader, usb.is_some());
+            area.get_or_insert(cell);
+        }
+        area
+    }
+
+    fn title(&mut self, i: usize, y: u16, d: Settings, focus: bool, usb: Option<&str>) {
         let c = DECK[i];
         let bg = title_background(focus);
         self.rect(0, y, 240, 18, bg);
@@ -242,10 +333,14 @@ impl Canvas<'_> {
             if let Some(reason) = d.usb_audio.issue() {
                 self.small(44, y + 4, reason, APRICOT);
                 self.small(119, y + 4, &crate::browser::label::<17>(name), WHITE);
+            } else if i == 0 {
+                self.small(122, y + 4, &crate::browser::label::<30>(name), WHITE);
             } else {
                 self.small(101, y + 4, &crate::browser::label::<23>(name), WHITE);
             }
-            self.rect(173, y + 5, 1, 9, EDGE);
+            if i == 1 {
+                self.rect(173, y + 5, 1, 9, EDGE);
+            }
             return;
         }
         #[cfg(not(feature = "browser"))]
@@ -253,14 +348,8 @@ impl Canvas<'_> {
         self.bold(62, y + 3, ["SILVER BOX", "NIGHT SHIFT"][i], WHITE);
         self.rect(105, y + 5, 1, 9, EDGE);
         #[cfg(not(feature = "hercules"))]
-        self.small(137, y + 4, ["WAVEGRAPH", "DJFM"][i], MUTED);
+        self.small(125, y + 4, ["WG", "DJFM"][i], MUTED);
 
-        let (ch, beat) = indicators(d);
-        if !ch.is_empty() || !beat.is_empty() {
-            self.rect(169, y + 3, 52, 12, INK);
-            let pair = text(format_args!("{ch} {beat}"));
-            self.small(195, y + 4, pair.trim(), c);
-        }
         if d.playing {
             for k in 0_u16..8 {
                 let indent = k.div_ceil(2);
@@ -282,11 +371,7 @@ impl Canvas<'_> {
                 "DJFM  {} FPS  XR {}",
                 status.fps, status.xruns
             )),
-            if status.xruns > 0 {
-                rgb565(rack::PEAK)
-            } else {
-                MINT
-            },
+            if status.xruns > 0 { PEAK } else { MINT },
         );
         self.small(
             120,
@@ -297,6 +382,45 @@ impl Canvas<'_> {
         if h > 38 {
             self.small(120, 38, "RELEASE HOME TO RETURN", MUTED);
         }
+    }
+
+    /// A rail fits three doubled 7x13 cells, with three pixels left on
+    /// each side. Center shorter values in the same space. Draw the
+    /// source at the left edge of its final box, then expand from the
+    /// bottom right so no write covers a pixel we still need to read.
+    pub(super) fn tempo(&mut self, cx: u16, top: u16, bpm: u32) {
+        let mut digits = heapless::String::<3>::new();
+        if (1..=999).contains(&bpm) {
+            let _ = write!(digits, "{bpm}");
+        } else {
+            let _ = digits.push_str("--");
+        }
+        let w = u16::try_from(digits.len() * 7).expect("three digits");
+        let left = cx - w;
+        self.bold(left + w / 2, top, &digits, WHITE);
+        let base = usize::from(top) * WIDTH + usize::from(left);
+        for y in (0..13).rev() {
+            for k in (0..usize::from(w)).rev() {
+                let pixel = self.0[base + y * WIDTH + k];
+                let dst = base + 2 * (y * WIDTH + k);
+                self.0[dst..dst + 2].fill(pixel);
+                self.0[dst + WIDTH..dst + WIDTH + 2].fill(pixel);
+            }
+        }
+    }
+
+    pub(super) fn pitch(&mut self, i: usize, top: u16, pitch: i16) -> Area {
+        let x = [0, 240 - RAIL][i];
+        self.rect(x, top, RAIL, 13, BACK);
+        let p = pitch.unsigned_abs();
+        let sign = if pitch < 0 { '-' } else { '+' };
+        self.bold(
+            x + RAIL / 2,
+            top,
+            &text(format_args!("{sign}{}.{}%", p / 10, p % 10)),
+            DECK[i],
+        );
+        Area::new(x, top, RAIL, 13)
     }
 
     pub(super) fn rail(
@@ -321,33 +445,11 @@ impl Canvas<'_> {
                 c,
             );
 
-            // A pitch detent is one part per thousand. Double the 7x13
-            // glyphs by traversing the source from the bottom right so
-            // the 42x26 BPM number expands in place inside its 48px rail.
-            let bpm = (128 * (1000 + i32::from(d.pitch)) + 500) / 1000;
-            self.bold(cx - 11, top + 15, &text(format_args!("{bpm}")), WHITE);
-            let base = usize::from(top + 15) * WIDTH + usize::from(cx - 21);
-            for y in (0..13).rev() {
-                for k in (0..21).rev() {
-                    let pixel = self.0[base + y * WIDTH + k];
-                    let dst = base + 2 * (y * WIDTH + k);
-                    self.0[dst..dst + 2].fill(pixel);
-                    self.0[dst + WIDTH..dst + WIDTH + 2].fill(pixel);
-                }
-            }
+            // A pitch detent is one part per thousand. Round once.
+            let speed = u32::try_from(1000 + i32::from(d.pitch)).expect("positive tempo");
+            self.tempo(cx, top + 15, (128 * speed + 500) / 1000);
             self.small(cx, top + 41, "BPM", MUTED);
-            let p = d.pitch.unsigned_abs();
-            self.bold(
-                cx,
-                top + 52,
-                &text(format_args!(
-                    "{}{}.{}%",
-                    if d.pitch < 0 { '-' } else { '+' },
-                    p / 10,
-                    p % 10
-                )),
-                c,
-            );
+            self.pitch(i, top + 52, d.pitch);
             self.small(cx, 180, "ELAPSED", MUTED);
             self.small(cx, 209, "REMAIN", MUTED);
         }
@@ -376,100 +478,173 @@ impl Canvas<'_> {
     }
 
     fn dial(&mut self, x: u16, y: u16, value: u8) {
-        let silver = palette::TB303_DIAL;
         let knob = Dial {
             center: wavegraph_ui::Point::new(i32::from(x), i32::from(y)),
             scale: 1,
             pointer: dial_pointer(value, 100),
             colors: DialColors {
                 shadow: INK,
-                skirt: rgb565(silver.skirt),
-                cap: rgb565(silver.cap),
-                bevel: rgb565(silver.bevel),
-                pointer: rgb565(silver.pointer),
+                skirt: SKIRT,
+                cap: CAP,
+                bevel: BEVEL,
+                pointer: POINTER,
                 tick: MUTED,
             },
         };
         let _ = knob.paint(&mut Embedded::new(self));
     }
 
-    pub(super) fn strip(&mut self, y: u16, ctl: &Controls) {
+    /// The three groups occupy 55 + 1 + 128 + 1 + 55 pixels. A fixed
+    /// display above K2/K3 shows the one live assignment even in EDIT.
+    pub(super) fn strip(&mut self, y: u16, ctl: &Controls, old: Option<&Controls>) -> Option<Area> {
         if ctl.bank == Bank::Mix {
+            if old.is_some_and(|p| {
+                p.decks.map(|d| d.gain) == ctl.decks.map(|d| d.gain)
+                    && indicators(p) == indicators(ctl)
+            }) {
+                return None;
+            }
             self.rect(0, y, 240, 30, PLATE);
             self.rect(0, y, 240, 1, EDGE);
             self.rect(119, y + 3, 2, 24, INK);
             for (d, x) in ctl.decks.iter().zip([102, 136]) {
                 self.dial(x, y + 14, d.gain);
             }
-            self.rect(4, y + 6, 83, 17, Rgb565::BLACK);
-            self.rect(153, y + 6, 83, 17, Rgb565::BLACK);
+            let top = y + meter_top(ctl);
+            for (i, (ch, beat)) in indicators(ctl).into_iter().enumerate() {
+                let x = [4, 153][i];
+                self.rect(x, top - 2, 83, 17, BLACK);
+                if !ch.is_empty() || !beat.is_empty() {
+                    let pair = text(format_args!("{ch}  {beat}"));
+                    self.small(x + 41, y + 19, pair.trim(), DECK[i]);
+                }
+            }
+            return Some(Area::new(0, y, 240, 30));
+        }
+
+        let mut dirty = None;
+        if old.is_none() {
+            self.rect(0, y, 240, 50, BLACK);
+            dirty = Some(Area::new(0, y, 240, 50));
+        }
+        for (i, x) in [0, 185].into_iter().enumerate() {
+            if old.is_none_or(|p| {
+                p.bank != ctl.bank
+                    || p.decks[i].channel != ctl.decks[i].channel
+                    || if ctl.bank == Bank::Edit {
+                        p.pending != ctl.pending
+                    } else {
+                        p.decks[i].amount != ctl.decks[i].amount
+                    }
+            }) {
+                self.insert(x, y, i, ctl);
+                Area::new(x, y, 55, 43).include(&mut dirty);
+            }
+        }
+        let fx = ctl.fx;
+        let display = |b: BeatFx| (b.route, b.beat, b.enabled);
+        if old.is_none_or(|p| display(p.fx) != display(fx)) {
+            self.assignment(y, fx);
+            Area::new(56, y, 128, 13).include(&mut dirty);
+        }
+        if old.is_none_or(|p| p.fx.division != fx.division) {
+            // The five beat intervals are equally spaced knob detents.
+            let value = fx.division.min(4) * 25;
+            let label = crate::division(fx.division).label();
+            self.beat_control(56, y + 13, value, "BEAT", label);
+            Area::new(56, y + 13, 64, 30).include(&mut dirty);
+        }
+        if old.is_none_or(|p| p.fx.depth != fx.depth) {
+            let label = text(format_args!("{}%", fx.depth));
+            self.beat_control(120, y + 13, fx.depth, "DEPTH", &label);
+            Area::new(120, y + 13, 64, 30).include(&mut dirty);
+        }
+        dirty
+    }
+
+    fn insert(&mut self, x: u16, y: u16, i: usize, ctl: &Controls) {
+        let d = ctl.decks[i];
+        let cx = x + 27;
+        self.rect(x, y, 55, 43, PLATE);
+        if ctl.bank == Bank::Edit {
+            // Both outer encoders stage the same choice. Keep the live
+            // insert and its two independent amounts until confirmation.
+            let changed = ctl.pending != d.channel;
+            self.small(cx, y, ["K1 EDIT", "K4 EDIT"][i], DECK[i]);
+            self.rect(x + 2, y + 13, 51, 15, if changed { DELAY } else { EDGE });
+            self.bold(
+                cx,
+                y + 14,
+                channel_name(ctl.pending),
+                if changed { INK } else { WHITE },
+            );
+            self.small(
+                cx,
+                y + 31,
+                if changed { "PENDING" } else { "ACTIVE" },
+                if changed { DELAY } else { MUTED },
+            );
             return;
         }
 
-        // The inner knobs always address Beat FX. Editing changes only
-        // the proposed assignment while the title reports the live slot.
-        self.rect(0, y, 240, 50, Rgb565::BLACK);
-        for k in 0..4 {
-            let i = k / 2;
-            let d = ctl.decks[i];
-            let c = DECK[i];
-            let x = [0, 60, 120, 180][k];
-            let cx = x + 30;
-            let beat = k == 1 || k == 2;
-            self.rect(x, y, 59, 43, PLATE);
-            if ctl.bank == Bank::Edit {
-                let p = ctl.pending[i];
-                let (kind, name, changed) = if beat {
-                    ("BEAT", beat_name(p.beat), p.beat != d.beat)
-                } else {
-                    ("CH", channel_name(p.channel), p.channel != d.channel)
-                };
-                self.small(cx, y, &text(format_args!("K{} {kind}", k + 1)), c);
-                self.rect(
-                    x + 2,
-                    y + 13,
-                    55,
-                    15,
-                    if changed { rgb565(rack::DELAY) } else { EDGE },
-                );
-                self.bold(cx, y + 14, name, if changed { INK } else { WHITE });
-                self.small(
-                    cx,
-                    y + 31,
-                    if changed { "PENDING" } else { "ACTIVE" },
-                    if changed { rgb565(rack::DELAY) } else { MUTED },
-                );
-            } else if beat {
-                let division = crate::division(d.division).label();
-                let name = beat_name(d.beat);
-                self.small(cx, y, name, if d.enabled { c } else { MUTED });
-                self.dial(cx - 1, y + 21, d.depth);
-                let amount = text(format_args!("{division} {}%", d.depth));
-                self.small(cx, y + 33, &amount, if d.enabled { WHITE } else { MUTED });
-            } else {
-                let position = if d.channel == Channel::Filter {
-                    d.amount + 50
-                } else {
-                    d.amount
-                };
-                self.small(cx, y, channel_name(d.channel), c);
-                self.dial(cx - 1, y + 21, position.unsigned_abs());
-                let label = match (d.channel, d.amount) {
-                    (_, 0) => text(format_args!("DRY")),
-                    (Channel::Filter, p) => text(format_args!(
-                        "{} {}%",
-                        if p < 0 { "LP" } else { "HP" },
-                        p.unsigned_abs() * 2
-                    )),
-                    (_, p) => text(format_args!("{p}%")),
-                };
-                self.small(cx, y + 33, &label, WHITE);
-            }
+        let name = text(format_args!(
+            "{} {}",
+            ["A", "B"][i],
+            channel_name(d.channel)
+        ));
+        self.small(cx, y, &name, DECK[i]);
+        let position = if d.channel == Channel::Filter {
+            d.amount + 50
+        } else {
+            d.amount
+        };
+        self.dial(cx, y + 21, position.unsigned_abs());
+        let label = match (d.channel, d.amount) {
+            (_, 0) => text(format_args!("DRY")),
+            (Channel::Filter, p) => text(format_args!(
+                "{} {}%",
+                if p < 0 { "LP" } else { "HP" },
+                p.unsigned_abs() * 2
+            )),
+            (_, p) => text(format_args!("{p}%")),
+        };
+        self.small(cx, y + 33, &label, WHITE);
+    }
+
+    fn assignment(&mut self, y: u16, fx: BeatFx) {
+        // Keep the route and bypass lamps at fixed positions. Even
+        // MASTER and FLANGER fit side by side in the shared readout.
+        let (route, color) = match fx.route {
+            Route::A => ("A", MINT),
+            Route::B => ("B", APRICOT),
+            Route::Master => ("MASTER", DELAY),
+        };
+        self.rect(56, y, 128, 13, INK);
+        self.rect(57, y + 1, 40, 11, color);
+        self.small(77, y + 2, route, INK);
+        self.bold(127, y, beat_name(fx.beat), WHITE);
+        self.rect(157, y + 1, 26, 11, if fx.enabled { LIVE } else { EDGE });
+        if fx.enabled {
+            self.small(170, y + 2, "ON", INK);
+        } else {
+            self.small(170, y + 2, "OFF", WHITE);
         }
     }
 
-    pub(super) fn meters(&mut self, y: u16, fx: bool, levels: [[u8; 2]; 2]) -> Area {
-        let (first, pitch, h) = if fx { (y + 44, 6, 2) } else { (y + 8, 4, 6) };
+    fn beat_control(&mut self, x: u16, y: u16, value: u8, name: &str, label: &str) {
+        self.rect(x, y, 64, 30, SELECTED_PLATE);
+        self.dial(x + 15, y + 14, value);
+        self.small(x + 47, y + 3, name, MUTED);
+        self.bold(x + 47, y + 14, label, WHITE);
+    }
+
+    pub(super) fn meters(&mut self, y: u16, ctl: &Controls, levels: [[u8; 2]; 2]) -> Area {
+        let fx = ctl.bank != Bank::Mix;
+        let (first, pitch, h) = if fx {
+            (y + 44, 6, 2)
+        } else {
+            (y + meter_top(ctl), 4, 6)
+        };
         for (i, deck) in levels.into_iter().enumerate() {
             for (channel, level) in deck.into_iter().enumerate() {
                 let y = first + if channel == 0 { 0 } else { h + 1 };
@@ -479,20 +654,102 @@ impl Canvas<'_> {
                     let x = if fx { 0 } else { 6 } + j * pitch;
                     let x = if i == 0 { x } else { 240 - x - (pitch - 1) };
                     let color = match j {
-                        0..14 => rack::LIVE,
-                        14..18 => rack::HOT,
-                        _ => rack::PEAK,
+                        0..14 => LIVE,
+                        14..18 => HOT,
+                        _ => PEAK,
                     };
-                    self.rect(
-                        x,
-                        y,
-                        pitch - 1,
-                        h,
-                        if j < count { rgb565(color) } else { EDGE },
-                    );
+                    self.rect(x, y, pitch - 1, h, if j < count { color } else { EDGE });
                 }
             }
         }
         Area::new(0, first, 240, 2 * h + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mix_identifies_the_live_route_and_keeps_insert_amounts_separate() {
+        let mut ctl = Controls::new();
+        ctl.decks[0].amount = -15;
+        ctl.decks[1].amount = 12;
+        ctl.fx.beat = Beat::Spiral;
+        ctl.fx.enabled = true;
+        ctl.fx.route = Route::A;
+        assert_eq!(indicators(&ctl), [("LP", "SPIRAL"), ("HP", "")]);
+        ctl.fx.route = Route::B;
+        assert_eq!(indicators(&ctl), [("LP", ""), ("HP", "SPIRAL")]);
+        ctl.fx.route = Route::Master;
+        assert_eq!(indicators(&ctl), [("LP", "M SPIRAL"), ("HP", "M SPIRAL")]);
+        ctl.fx.enabled = false;
+        assert_eq!(indicators(&ctl), [("LP", ""), ("HP", "")]);
+    }
+
+    #[test]
+    fn route_and_inner_knobs_stay_live_while_editing_the_insert() {
+        let mut ctl = Controls::new();
+        ctl.bank = Bank::Fx;
+        ctl.fx.route = Route::A;
+        ctl.fx.enabled = true;
+        ctl.fx.beat = Beat::Echo;
+        ctl.fx.division = 2;
+        ctl.fx.depth = 35;
+        let mut screen = Screen::new();
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        let mut lcd = frame;
+        let mut fresh = frame;
+        let mut status = Status::default();
+        for step in 0..10 {
+            match step {
+                1 => ctl.fx.route = Route::Master,
+                2 => ctl.bank = Bank::Edit,
+                3 => ctl.pending = Channel::Reverb,
+                4 => ctl.fx.beat = Beat::Flanger,
+                5 => ctl.fx.division = 4,
+                6 => ctl.fx.depth = 100,
+                7 => ctl.fx.enabled = false,
+                8 => {
+                    ctl.fx.route = Route::B;
+                    status.levels[1] = [200, 255];
+                }
+                9 => ctl.bank = Bank::Mix,
+                _ => {}
+            }
+            let areas = screen.draw(&mut frame, &ctl, status);
+            if let Some(area) = match step {
+                1 | 4 | 7 => Some(Area::new(56, 56, 128, 13)),
+                2 | 3 => Some(Area::new(0, 56, 240, 43)),
+                5 => Some(Area::new(56, 69, 64, 30)),
+                6 => Some(Area::new(120, 69, 64, 30)),
+                8 => Some(Area::new(0, 56, 240, 49)),
+                _ => None,
+            } {
+                assert_eq!(areas, [None, Some(area), None, None, None, None]);
+            }
+            for area in areas.into_iter().flatten() {
+                for row in area.y..area.y + area.h {
+                    let x = usize::from(row) * WIDTH + usize::from(area.x);
+                    let span = x..x + usize::from(area.w);
+                    lcd[span.clone()].copy_from_slice(&frame[span]);
+                }
+            }
+            if step < 9 {
+                let route = match ctl.fx.route {
+                    Route::A => MINT,
+                    Route::B => APRICOT,
+                    Route::Master => DELAY,
+                };
+                assert_eq!(lcd[58 * WIDTH + 58], route);
+                assert_eq!(
+                    lcd[58 * WIDTH + 158],
+                    if ctl.fx.enabled { LIVE } else { EDGE }
+                );
+            }
+            Screen::new().draw(&mut fresh, &ctl, status);
+            assert!(lcd == fresh, "stale mixer transfer in step {step}");
+            assert_eq!(screen.draw(&mut frame, &ctl, status), [None; 6]);
+        }
     }
 }
