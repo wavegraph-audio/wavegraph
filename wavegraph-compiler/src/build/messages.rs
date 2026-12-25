@@ -11,12 +11,11 @@ mod rust;
 pub use rust::{Control, rust_bindings, scheduled_bindings};
 
 use crate::{
-    CompileError, CompiledSource, NodeSpec, bind_node, ir, source_signals,
-    subpatch::{Domain, Graph, Leaf, Pin, qualify},
+    CompileError, CompiledSource, Module, Node, NodeSpec, Signals, ir,
+    subpatch::{Domain, Graph, Pin},
     syntax,
 };
 use alloc::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     format,
     string::String,
@@ -192,8 +191,6 @@ struct Wiring<'a> {
     senders: Vec<Sender>,
     outputs: BTreeMap<Pin<'a>, usize>,
     inputs: BTreeMap<Pin<'a>, (Payload, Target)>,
-    aliases: BTreeMap<String, String>,
-    instances: BTreeSet<String>,
 }
 
 impl<'a> Wiring<'a> {
@@ -209,45 +206,25 @@ impl<'a> Wiring<'a> {
         index
     }
 
-    // Resolve IDs in their declaring scope before checking for two drivers
-    // of one port. An alias and its instance ID refer to the same receiver.
-    fn canonical<'p>(&self, pin: &'p Pin<'a>) -> Cow<'p, Pin<'a>> {
-        match self.aliases.get(&pin.alias) {
-            Some(alias) => Cow::Owned(Pin::new(alias, pin.port)),
-            None => Cow::Borrowed(pin),
-        }
-    }
-
     fn register(
         &mut self,
-        line: usize,
-        alias: &str,
+        binding: &Node,
         kind: &'static str,
-        options: &[(&str, &str)],
         spec: &Native,
         node: usize,
-    ) -> Result<(), CompileError> {
-        let binding = bind_node(line, alias, kind, options)?;
-        if let Some(id) = binding.instance() {
-            if !self.instances.insert(id.into()) {
-                return Err(CompileError::new(
-                    line,
-                    format!("duplicate instance ID '{id}'"),
-                ));
-            }
-            let address = qualify(binding.scoped_alias().0, id);
-            self.aliases.insert(address, alias.into());
-        }
-        let map = match spec.output {
-            Output::Signals(_) => None,
+    ) -> Result<Option<NodeSpec>, CompileError> {
+        let line = binding.line;
+        let alias = &binding.alias;
+        let (signals, map) = match spec.output {
+            Output::Signals(signals) => (Some(signals), None),
             Output::Message(payload) => {
-                if options.iter().any(|(key, _)| *key != "instance") {
+                if binding.options.iter().any(|(key, _)| key != "instance") {
                     return Err(CompileError::new(
                         line,
                         "a message map takes no constructor options",
                     ));
                 }
-                Some(self.sender(line, alias, payload))
+                (None, Some(self.sender(line, alias, payload)))
             }
         };
         for &Inlet { name, payload, .. } in &spec.inputs {
@@ -262,7 +239,7 @@ impl<'a> Wiring<'a> {
                 None => Target::Receiver(node, name),
             };
             let pin = Pin::new(alias, name);
-            if matches!(spec.output, Output::Signals(signals) if signals.inputs.contains(&name))
+            if signals.is_some_and(|signals| signals.inputs.contains(&name))
                 || self.inputs.insert(pin, (payload, target)).is_some()
             {
                 return Err(CompileError::new(
@@ -271,7 +248,7 @@ impl<'a> Wiring<'a> {
                 ));
             }
         }
-        Ok(())
+        Ok(signals)
     }
 
     // Split at native endpoints, after following the same transparent links
@@ -281,10 +258,10 @@ impl<'a> Wiring<'a> {
         for wire in core::mem::take(&mut graph.wires) {
             let line = wire.line;
             let mut path = vec![line];
-            let from = self.canonical(graph.source(&wire.from, line, |link| path.push(link.line))?);
-            let to = self.canonical(&wire.to);
-            let source = self.outputs.get(&*from);
-            let target = self.inputs.get(&*to);
+            let (from, origin) = graph.source(&wire.from, line, |link| path.push(link.line))?;
+            let to = &wire.to;
+            let source = self.outputs.get(from);
+            let target = self.inputs.get(to);
             let (source, expected, target) = match (source, target) {
                 (None, None) => {
                     graph.wires.push(wire);
@@ -293,7 +270,7 @@ impl<'a> Wiring<'a> {
                 (Some(&source), Some(&(payload, target))) => (source, payload, target),
                 (None, _) => {
                     return Err(CompileError::new(
-                        line,
+                        origin,
                         format!(
                             "expected message outlet '{}.{}' for '{}.{}'",
                             from.alias, from.port, to.alias, to.port
@@ -325,7 +302,7 @@ impl<'a> Wiring<'a> {
                     ),
                 ));
             }
-            if !driven.insert(to.into_owned()) {
+            if !driven.insert(wire.to.clone()) {
                 return Err(CompileError::new(
                     line,
                     format!(
@@ -347,8 +324,8 @@ impl<'a> Wiring<'a> {
 
         let mut transparent = Vec::new();
         for (name, outlet) in &graph.outlets {
-            let from = graph.source(&outlet.from, outlet.line, |_| {})?;
-            if self.outputs.contains_key(&*self.canonical(from)) {
+            let (from, _) = graph.source(&outlet.from, outlet.line, |_| {})?;
+            if self.outputs.contains_key(from) {
                 return Err(CompileError::new(
                     outlet.line,
                     format!("outlet '{name}' requires a signal"),
@@ -356,8 +333,8 @@ impl<'a> Wiring<'a> {
             }
         }
         for (pin, link) in &graph.links {
-            let from = graph.source(&link.from, link.line, |_| {})?;
-            if self.outputs.contains_key(&*self.canonical(from)) {
+            let (from, _) = graph.source(&link.from, link.line, |_| {})?;
+            if self.outputs.contains_key(from) {
                 transparent.push(pin.clone());
             }
         }
@@ -459,13 +436,36 @@ pub fn schedule(
     controls: &[Inlet],
     catalog: &[(&'static str, Native)],
 ) -> Result<Instrument<ir::Source>, CompileError> {
-    let mut graph = Graph::expand(
-        source,
-        Domain::Source {
-            name,
-            messages: true,
-        },
-    )?;
+    schedule_module(&Module::parse(source)?, name, controls, catalog)
+}
+
+/// Resolve typed controls and signal calls from one parsed definition.
+/// Public inlets and native objects are local to this expansion.
+///
+/// # Errors
+/// Returns the binding and scheduling errors described by [schedule].
+pub fn schedule_module(
+    module: &Module<'_>,
+    name: &str,
+    controls: &[Inlet],
+    catalog: &[(&'static str, Native)],
+) -> Result<Instrument<ir::Source>, CompileError> {
+    resolve(module, name, controls, catalog, |_| Ok(()))
+}
+
+// Message maps vanish when routes are flattened. Let a backend check their
+// bindings while the declaration line and expanded alias are still available.
+fn resolve(
+    module: &Module<'_>,
+    name: &str,
+    controls: &[Inlet],
+    catalog: &[(&'static str, Native)],
+    missing_map: impl Fn(&Node) -> Result<(), CompileError>,
+) -> Result<Instrument<ir::Source>, CompileError> {
+    let mut graph = module.expand(Domain::Source {
+        name,
+        messages: true,
+    })?;
     let mut wiring = Wiring::default();
     let mut public = BTreeMap::new();
     for &control in controls {
@@ -491,8 +491,8 @@ pub fn schedule(
         ));
     }
 
-    // Remove message-only objects before assigning signal IDs. Keep the
-    // remaining declarations in their original order, including built-ins.
+    // One catalog lookup determines both the signal signature and the
+    // receivers. Only processors consume state slots in the signal table.
     let mut kinds = BTreeMap::new();
     for (kind, spec) in catalog {
         if kinds.insert(*kind, spec).is_some() {
@@ -502,25 +502,18 @@ pub fn schedule(
             ));
         }
     }
-    let mut node = 0usize;
-    for (line, alias, leaf) in core::mem::take(&mut graph.leaves) {
-        if let Leaf::Native(kind, ref options) = leaf {
-            let (&key, spec) = kinds
-                .get_key_value(kind)
-                .ok_or_else(|| CompileError::new(line, format!("unknown node type '{kind}'")))?;
-            wiring.register(line, &alias, key, options, spec, node)?;
-            if let Output::Message(_) = spec.output {
-                continue;
-            }
-            node = node.saturating_add(1);
+    let signals = Signals::register(&mut graph, |binding, index| {
+        let (&kind, spec) = kinds
+            .get_key_value(binding.kind.as_str())
+            .ok_or_else(|| binding.unknown_kind())?;
+        let signals = wiring.register(binding, kind, spec, index)?;
+        if signals.is_none() && spec.conversion.is_none() {
+            missing_map(binding)?;
         }
-        graph.leaves.push((line, alias, leaf));
-    }
+        Ok(signals)
+    })?;
     wiring.split(&mut graph)?;
     let routes = wiring.routes(&roots)?;
-    let signals = source_signals(&graph, |kind| match kinds.get(kind)?.output {
-        Output::Signals(spec) => Some(spec),
-        Output::Message(_) => None,
-    })?;
+    let signals = signals.source(&graph)?;
     Ok(Instrument { signals, routes })
 }

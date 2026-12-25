@@ -115,14 +115,13 @@ fn an_unbound_map_or_receiver_never_turns_into_a_rust_path() {
         )
         .expect_err("missing function path")
     };
-    assert!(
-        error(Native::map(core::convert::identity::<u8>))
-            .message
-            .contains("map 'convert'")
-    );
+    let map = error(Native::map(core::convert::identity::<u8>));
+    assert_eq!(map.line, 3);
+    assert!(map.message.contains("map 'convert' at 'm'"));
     let missing = error(bind_message!(map core::convert::identity::<u8>));
     assert_eq!(missing.line, 4);
     assert!(missing.message.contains("voice.key"));
+    assert!(missing.message.contains("at 'v'"));
 }
 
 fn instrument(source: &str) -> Result<Instrument, CompileError> {

@@ -1,10 +1,10 @@
 //! Fuse a source schedule at the granularity chosen by its host.
 
 use crate::{
-    CompileError, CompiledSource, Node, NodeSpec,
+    CompileError, CompiledSource, Module, Node, NodeSpec,
     ir::{self, Kind, Source},
 };
-use alloc::{borrow::Cow, collections::BTreeMap, format, string::String, vec, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
 use core::fmt::Write;
 use wavegraph_core::InstrumentId;
 
@@ -87,8 +87,10 @@ pub fn compile_region(
 /// such as `Adsr.1` and `Adsr.2` in the table and matching `instance=`
 /// declarations in WGL. Each kind has one input signature and one output
 /// named `out`. Each ID selects its own Rust state, independent of local
-/// aliases and declaration order. Use [`FusionPlan::analyze`] for custom
-/// options or to specialize one existing schedule several times.
+/// aliases and declaration order. Use [`Module::plan_region`] to build
+/// several regions from one file and [`FusionPlan::specialize`] to reuse
+/// one schedule across control states. [`FusionPlan::analyze`] accepts
+/// custom constructor options.
 ///
 /// A fixed gain can move outside the loop. The multiply still consumes a
 /// new oscillator sample on each tick, even though the multiply is pure.
@@ -126,63 +128,82 @@ pub fn plan_region(
     outlet: &str,
     bindings: &[(&str, &'static [&'static str], Kernel)],
 ) -> Result<FusionPlan<'static>, CompileError> {
-    let end = source.lines().count();
-    // WGL resolves ports by kind before scheduling calls. A repeated kind
-    // must therefore agree on argument order even if the Rust methods differ.
-    let mut ports = BTreeMap::new();
-    let mut roles = BTreeMap::new();
-    for &(role, inputs, kernel) in bindings {
-        // Unaddressed native kinds can be arbitrary WGL words, e.g.
-        // `low-pass`. Only a canonical ID names an instance here.
-        let kind = InstrumentId::parse(role).map_or(role, |id| id.kind);
-        if roles.insert(role, kernel).is_some() {
+    Module::parse(source)?.plan_region(name, outlet, bindings)
+}
+
+impl Module<'_> {
+    /// Resolve one named region in this module and bind its native calls.
+    ///
+    /// Supply the same roles, ports, and kernels as [`plan_region`].
+    /// Each plan owns its schedule, so it can outlive the module. All
+    /// [specializations](FusionPlan::specialize) share that schedule.
+    ///
+    /// # Errors
+    /// Rejects the same invalid graphs and bindings as [`plan_region`].
+    pub fn plan_region(
+        &self,
+        name: &str,
+        outlet: &str,
+        bindings: &[(&str, &'static [&'static str], Kernel)],
+    ) -> Result<FusionPlan<'static>, CompileError> {
+        let end = self.last_line();
+        // WGL resolves ports by kind before scheduling calls. A repeated kind
+        // must therefore agree on argument order even if the Rust methods differ.
+        let mut ports = BTreeMap::new();
+        let mut roles = BTreeMap::new();
+        for &(role, inputs, kernel) in bindings {
+            // Unaddressed native kinds can be arbitrary WGL words, e.g.
+            // `low-pass`. Only a canonical ID names an instance here.
+            let kind = InstrumentId::parse(role).map_or(role, |id| id.kind);
+            if roles.insert(role, kernel).is_some() {
+                return Err(CompileError::new(
+                    end,
+                    format!("duplicate binding for {role}"),
+                ));
+            }
+            if let Some(previous) = ports.insert(kind, inputs) {
+                if roles.contains_key(kind) {
+                    return Err(CompileError::new(
+                        end,
+                        format!("use explicit instances for {kind}"),
+                    ));
+                }
+                if previous != inputs {
+                    return Err(CompileError::new(
+                        end,
+                        format!("conflicting inputs for {kind}"),
+                    ));
+                }
+            }
+        }
+        let graph = self.source(name, |kind| {
+            Some(NodeSpec {
+                inputs: ports.get(kind)?,
+                outputs: &["out"],
+            })
+        })?;
+        if !matches!(graph.outputs().as_slice(), [(port, _)] if port == outlet) {
             return Err(CompileError::new(
                 end,
-                format!("duplicate binding for {role}"),
+                format!("expected a single '{outlet}' outlet"),
             ));
         }
-        if let Some(previous) = ports.insert(kind, inputs) {
-            if roles.contains_key(kind) {
-                return Err(CompileError::new(
-                    end,
-                    format!("use explicit instances for {kind}"),
-                ));
-            }
-            if previous != inputs {
-                return Err(CompileError::new(
-                    end,
-                    format!("conflicting inputs for {kind}"),
-                ));
-            }
-        }
-    }
-    let graph = ir::source(source, name, |kind| {
-        Some(NodeSpec {
-            inputs: ports.get(kind)?,
-            outputs: &["out"],
-        })
-    })?;
-    if !matches!(graph.outputs().as_slice(), [(port, _)] if port == outlet) {
-        return Err(CompileError::new(
-            end,
-            format!("expected a single '{outlet}' outlet"),
-        ));
-    }
 
-    // Consume each role once. An explicit ID can never fall back to a
-    // bare kind or bind by declaration order.
-    let plan = FusionPlan::bind(Cow::Owned(graph), |node| {
-        let role = match node.options.as_slice() {
-            [] => node.kind.as_str(),
-            [_] => node.instance()?,
-            _ => return None,
-        };
-        roles.remove(role)
-    })?;
-    if let Some(kind) = roles.keys().next() {
-        return Err(CompileError::new(end, format!("missing {kind} in {name}")));
+        // Consume each role once. An explicit ID can never fall back to a
+        // bare kind or bind by declaration order.
+        let plan = FusionPlan::bind(PlanSource::Shared(Arc::new(graph)), |node| {
+            let role = match node.options.as_slice() {
+                [] => node.kind.as_str(),
+                [_] => node.instance()?,
+                _ => return None,
+            };
+            roles.remove(role)
+        })?;
+        if let Some(kind) = roles.keys().next() {
+            return Err(CompileError::new(end, format!("missing {kind} in {name}")));
+        }
+        Ok(plan)
     }
-    Ok(plan)
 }
 
 /// Fuse a tick and move invariant calculations outside the loop.
@@ -223,8 +244,26 @@ pub enum Placement {
 /// any Rust. The host chooses the span boundaries and the unit of a tick.
 #[derive(Clone, Debug)]
 pub struct FusionPlan<'a> {
-    source: Cow<'a, Source>,
+    source: PlanSource<'a>,
     bindings: Vec<(Kernel, Placement)>,
+}
+
+// A host may already own a checked schedule. Compiling a named region
+// creates one here instead. Cloning either handle preserves the graph
+// and gives each control state its own placement decisions.
+#[derive(Clone, Debug)]
+enum PlanSource<'a> {
+    Borrowed(&'a Source),
+    Shared(Arc<Source>),
+}
+
+impl PlanSource<'_> {
+    fn get(&self) -> &Source {
+        match self {
+            Self::Borrowed(source) => source,
+            Self::Shared(source) => source,
+        }
+    }
 }
 
 impl<'a> FusionPlan<'a> {
@@ -242,13 +281,14 @@ impl<'a> FusionPlan<'a> {
         source: &'a Source,
         kernel: impl FnMut(&Node) -> Option<Kernel>,
     ) -> Result<Self, CompileError> {
-        Self::bind(Cow::Borrowed(source), kernel)
+        Self::bind(PlanSource::Borrowed(source), kernel)
     }
 
     fn bind(
-        source: Cow<'a, Source>,
+        graph: PlanSource<'a>,
         mut kernel: impl FnMut(&Node) -> Option<Kernel>,
     ) -> Result<Self, CompileError> {
+        let source = graph.get();
         let [(_, output)] = source.outputs().as_slice() else {
             return Err(CompileError::new(0, "fusion requires one signal outlet"));
         };
@@ -271,20 +311,12 @@ impl<'a> FusionPlan<'a> {
                 CompileError::new(node.line, format!("no scalar binding for {role}"))
             })?;
 
-            // Every input comes from an earlier call. A pure call can
-            // move to setup exactly when all of those calls moved too.
-            // Mark every input used even if one already forced a tick.
-            let mut placement = match binding {
-                Kernel::Pure(_) => Placement::Setup,
-                Kernel::Tick(_) => Placement::Tick,
-            };
+            // Reachability depends only on the wiring. Check it once,
+            // even when the host will specialize this loop many times.
             for input in &op.inputs {
                 used[input.index()] = true;
-                if bindings[input.index()].1 == Placement::Tick {
-                    placement = Placement::Tick;
-                }
             }
-            bindings.push((binding, placement));
+            bindings.push((binding, Placement::Tick));
         }
 
         // Edges point forward, so every path eventually reaches a value
@@ -297,19 +329,94 @@ impl<'a> FusionPlan<'a> {
                 "every signal must reach the outlet",
             ));
         }
-        Ok(Self { source, bindings })
+        Ok(Self {
+            source: graph,
+            bindings,
+        }
+        .place())
+    }
+
+    // Every input comes from an earlier call. A pure call can move to
+    // setup exactly when all its inputs moved too. After a control changes
+    // state, one forward pass propagates the change to all its consumers.
+    fn place(mut self) -> Self {
+        for (index, op) in self.source.get().operations().iter().enumerate() {
+            let fixed = matches!(self.bindings[index].0, Kernel::Pure(_))
+                && op
+                    .inputs
+                    .iter()
+                    .all(|input| self.bindings[input.index()].1 == Placement::Setup);
+            self.bindings[index].1 = if fixed {
+                Placement::Setup
+            } else {
+                Placement::Tick
+            };
+        }
+        self
+    }
+
+    /// Change selected kernels for a different span of the same voice.
+    ///
+    /// Address a call by its canonical instance ID or, for a node without
+    /// an ID, its kind. The host guarantees that a [`Kernel::Pure`] binding
+    /// is valid over the whole span. For example, a held envelope can move
+    /// to setup along with a pure pitch calculation it drives. A stateful
+    /// oscillator reading that pitch still advances every tick.
+    ///
+    /// The new plan shares the original schedule, retains all other kernels,
+    /// and recomputes placements in execution order. The original plan
+    /// remains available for the next attack.
+    ///
+    /// # Errors
+    /// Rejects duplicate overrides and roles that name zero or multiple calls.
+    pub fn specialize(&self, overrides: &[(&str, Kernel)]) -> Result<Self, CompileError> {
+        let mut plan = self.clone();
+        let mut changes = BTreeMap::new();
+        for &(role, kernel) in overrides {
+            if changes.insert(role, (kernel, false)).is_some() {
+                return Err(CompileError::new(
+                    0,
+                    format!("duplicate override for {role}"),
+                ));
+            }
+        }
+
+        // Declaration order identifies state. Execution order identifies
+        // the binding being replaced. A forward cable can make them differ.
+        let source = self.source();
+        for (op, binding) in source.operations().iter().zip(&mut plan.bindings) {
+            let Kind::Call(id) = op.kind else {
+                unreachable!("fusion accepts only native calls");
+            };
+            let node = &source.nodes()[id.index()];
+            let role = node.instance().unwrap_or(&node.kind);
+            if let Some((kernel, seen)) = changes.get_mut(role) {
+                if *seen {
+                    return Err(CompileError::new(
+                        node.line,
+                        format!("ambiguous override for {role}"),
+                    ));
+                }
+                *seen = true;
+                binding.0 = *kernel;
+            }
+        }
+        if let Some((role, _)) = changes.iter().find(|(_, (_, seen))| !seen) {
+            return Err(CompileError::new(0, format!("unknown override '{role}'")));
+        }
+        Ok(plan.place())
     }
 
     /// Resolve the original declarations and outlet names for this plan.
     #[must_use]
     pub fn source(&self) -> &Source {
-        &self.source
+        self.source.get()
     }
 
     /// Inspect operations in schedule order with the host's binding and the
     /// inferred placement. Within each placement the order stays unchanged.
     pub fn steps(&self) -> impl ExactSizeIterator<Item = (&ir::Operation, Kernel, Placement)> {
-        self.source
+        self.source()
             .operations()
             .iter()
             .zip(&self.bindings)
@@ -471,6 +578,103 @@ mod tests {
             assert!(error.message.contains(reason), "{error}");
         }
         assert!(compile_region(source, "Lead", "audio", &[bare]).is_err());
+    }
+
+    #[test]
+    fn specializing_one_instance_preserves_the_schedule_and_recomputes_its_consumers() {
+        use Kernel::{Pure, Tick};
+        use Placement::{Setup, Tick as PerTick};
+
+        // The output is declared first and consumes two clocks. A held
+        // left clock moves its own conversion to setup. The sum still
+        // needs a fresh value until the right clock also stops.
+        let plan = Module::parse(
+            "patch Voice
+             node sum Pair
+             node pitch Pitch
+             node right Env instance=Env.2
+             node left Env instance=Env.1
+             connect left.out pitch.in
+             connect pitch.out sum.left
+             connect right.out sum.right
+             outlet audio sum.out
+             end",
+        )
+        .expect("module")
+        .plan_region(
+            "Voice",
+            "audio",
+            &[
+                ("Pair", &["left", "right"], Pure("sum")),
+                ("Pitch", &["in"], Pure("pitch")),
+                ("Env.1", &[], Tick("left")),
+                ("Env.2", &[], Tick("right")),
+            ],
+        )
+        .expect("two clocks");
+        let left = plan
+            .specialize(&[("Env.1", Pure("held"))])
+            .expect("left held");
+        let both = left
+            .specialize(&[("Env.2", Pure("fixed"))])
+            .expect("both held");
+        let moving = both
+            .specialize(&[("Env.1", Tick("left")), ("Env.2", Tick("right"))])
+            .expect("moving again");
+        assert!(core::ptr::eq(plan.source(), moving.source()));
+        assert!(plan.steps().all(|(_, _, p)| p == PerTick));
+        assert!(
+            left.steps()
+                .map(|(_, _, p)| p)
+                .eq([PerTick, Setup, Setup, PerTick])
+        );
+        assert!(both.steps().all(|(_, _, p)| p == Setup));
+        assert_eq!(
+            moving.emit().expect("moving"),
+            plan.emit().expect("original")
+        );
+        assert!(left.emit().expect("left").setup.contains("held()"));
+
+        // An explicit ID cannot be addressed by its kind or local alias.
+        for role in ["Env", "Env.3", "left"] {
+            assert!(plan.specialize(&[(role, Pure("constant"))]).is_err());
+        }
+        assert!(
+            plan.specialize(&[("Env.1", Pure("one")), ("Env.1", Tick("two"))])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_custom_schedule_cannot_specialize_two_anonymous_clocks_by_kind() {
+        let source = ir::source(
+            "patch Voice
+             node left Env
+             node right Env
+             node sum Pair
+             connect left.out sum.left
+             connect right.out sum.right
+             outlet audio sum.out
+             end",
+            "Voice",
+            |kind| {
+                Some(NodeSpec {
+                    inputs: if kind == "Pair" {
+                        &["left", "right"]
+                    } else {
+                        &[]
+                    },
+                    outputs: &["out"],
+                })
+            },
+        )
+        .expect("valid graph");
+        let plan = FusionPlan::analyze(&source, |_| Some(Kernel::Tick("next"))).expect("checked");
+        let error = plan
+            .specialize(&[("Env", Kernel::Pure("held"))])
+            .expect_err("ambiguous role");
+        assert_eq!(error.line, 3);
+        assert!(error.message.contains("ambiguous"));
     }
 
     #[test]

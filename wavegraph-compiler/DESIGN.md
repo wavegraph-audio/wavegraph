@@ -49,11 +49,12 @@ replaceable graph and the kernels available to it.
    and selected tap. The [v1 encoder](src/ir/bytecode.rs) and
    [Rust fusion pass](src/build/fusion.rs) consume this schedule. An
    instrument can inspect setup and tick placement before emitting Rust.
-2. **Reuse modules and unify bindings.** Parse each file once, resolve
-   signal and control endpoints against the same instance table, and
-   specialize each region for the host's control states. Preserve cable
-   order and source locations across subpatches. Start with the moving
-   and held contours in Hoover and the three Super Saw control variants.
+2. **Reuse modules and unify bindings.** A [module](src/subpatch.rs)
+   holds parsed definitions. Each expansion assigns the native state
+   slots once for both signal calls and typed receivers. The
+   [Hoover](../instruments/wavegraph-hoover/build/graph.rs) and
+   [Super Saw](../instruments/wavegraph-supersaw/build/graph.rs) builds
+   share one checked schedule across the variants of each region.
 3. **Extract the bounded VM and report resource use.** Give the compiler
    and loader a common vocabulary for object counts, operations, values,
    and observed taps. Keep independent checks in the loader. Compare
@@ -62,6 +63,26 @@ replaceable graph and the kernels available to it.
 
 These steps keep the v1 wire format. Native code generation on the device
 is a separate research project.
+
+### Specialize a control span
+
+In Super Saw, velocity can stop moving while the filter continues to
+sweep. After the first frame, the host knows which controls will remain
+fixed for the rest of the span. It selects a loop generated at build time.
+
+| Super Saw loop | Filter sweep | Velocity | Amplitude | Gain |
+| --- | --- | --- | --- | --- |
+| Moving | Tick | Tick | Tick | Tick |
+| Held filter and velocity | Setup | Setup | Tick | Tick |
+| Sweep only | Tick | Setup | Setup | Setup |
+
+Gain multiplies velocity by amplitude. It can move out of the loop only
+when both inputs are fixed. Each input precedes its consumer in the
+schedule, so a single forward pass propagates a change through the graph.
+`FusionPlan::specialize` shares the checked operations and recomputes
+placement for each variant. The host supplies the purity assumptions
+and must end a span when they cease to hold. No variant selector or
+purity promise is encoded in v1.
 
 ## Give WGL one meaning before choosing a backend
 

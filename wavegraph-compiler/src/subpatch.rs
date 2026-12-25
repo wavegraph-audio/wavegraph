@@ -14,6 +14,19 @@ use alloc::{
 type Line<'a> = (usize, Statement<'a>);
 type Definitions<'a> = BTreeMap<&'a str, Vec<Line<'a>>>;
 
+/// Parsed WGL text shared by the rack, note, and named patch compilers.
+///
+/// A module borrows names and options from the input. It owns definition
+/// boundaries and line numbers, but no catalog or mutable instrument state.
+/// Each expansion has its own scope, recursion checks, and instance budget.
+/// A failed binding therefore leaves other entry points available.
+#[derive(Debug)]
+pub struct Module<'a> {
+    root: Vec<Line<'a>>,
+    definitions: Definitions<'a>,
+    last_line: usize,
+}
+
 // Bound expansion even for a tree of patches containing only virtual ports.
 const MAX_INSTANCES: usize = 4096;
 
@@ -107,8 +120,13 @@ pub(super) enum Domain<'a> {
     Notes,
 }
 
-impl<'a> Graph<'a> {
-    pub fn expand(source: &'a str, domain: Domain<'_>) -> Result<Self, CompileError> {
+impl<'a> Module<'a> {
+    /// Parse the entire file once. References can precede definitions.
+    ///
+    /// # Errors
+    /// Reports syntax errors and duplicate, nested, or unclosed definitions.
+    /// Only expansion checks the wiring and catalog of the selected patch.
+    pub fn parse(source: &'a str) -> Result<Self, CompileError> {
         let mut root = Vec::new();
         let mut definitions = Definitions::new();
         let mut current = None;
@@ -146,19 +164,33 @@ impl<'a> Graph<'a> {
                 format!("missing end for patch '{name}'"),
             ));
         }
-        let mut graph = Self {
+        Ok(Self {
+            root,
+            definitions,
             last_line,
-            ..Self::default()
+        })
+    }
+
+    /// One-based location for a missing declaration at the end of the file.
+    #[must_use]
+    pub const fn last_line(&self) -> usize {
+        self.last_line
+    }
+
+    pub(super) fn expand(&self, domain: Domain<'_>) -> Result<Graph<'a>, CompileError> {
+        let mut graph = Graph {
+            last_line: self.last_line,
+            ..Graph::default()
         };
         // A source instrument exports named signals directly. Start at its
         // definition, without inventing a stereo parent or copying its buses.
         let body = match domain {
-            Domain::Source { name, .. } => definitions.get(name).ok_or_else(|| {
-                CompileError::new(last_line, format!("unknown source patch '{name}'"))
+            Domain::Source { name, .. } => self.definitions.get(name).ok_or_else(|| {
+                CompileError::new(self.last_line, format!("unknown source patch '{name}'"))
             })?,
-            _ => &root,
+            _ => &self.root,
         };
-        graph.instantiate(body, &definitions, domain)?;
+        graph.instantiate(body, &self.definitions, domain)?;
         let mut wires = Vec::new();
         for wire in core::mem::take(&mut graph.wires) {
             if let Some((_, internal)) = graph.inputs.get(&wire.to) {
@@ -190,6 +222,34 @@ impl<'a> Graph<'a> {
         }
         graph.wires = wires;
         Ok(graph)
+    }
+}
+
+impl<'a> Graph<'a> {
+    // Native instance IDs may occur at either end of a cable and on
+    // forwarded ports. Substitute just the object part, once, before
+    // deciding whether a cable carries a signal or a typed message.
+    pub fn resolve_instances(&mut self, aliases: &BTreeMap<String, String>) {
+        if aliases.is_empty() {
+            return;
+        }
+        let resolve = |pin: &mut Pin<'_>| {
+            if let Some(alias) = aliases.get(&pin.alias) {
+                pin.alias.clone_from(alias);
+            }
+        };
+        for wire in &mut self.wires {
+            resolve(&mut wire.from);
+            resolve(&mut wire.to);
+        }
+        for binding in self
+            .links
+            .values_mut()
+            .chain(self.stereo.iter_mut().flatten())
+            .chain(self.outlets.iter_mut().map(|(_, binding)| binding))
+        {
+            resolve(&mut binding.from);
+        }
     }
 
     fn instantiate(
@@ -370,13 +430,15 @@ impl<'a> Graph<'a> {
 
     /// Follow transparent boundaries back to a leaf, visiting bindings from
     /// consumer to producer. Count hops so a cycle made entirely of forwarded
-    /// ports also fails, before scheduling.
+    /// ports also fails, before scheduling. Return the line that names the
+    /// final outlet so a forwarding parent never takes the blame for a typo.
     pub fn source<'g>(
         &'g self,
         mut pin: &'g Pin<'a>,
         line: usize,
         mut visit: impl FnMut(&Binding<'a>),
-    ) -> Result<&'g Pin<'a>, CompileError> {
+    ) -> Result<(&'g Pin<'a>, usize), CompileError> {
+        let mut origin = line;
         let mut remaining = self.links.len();
         while let Some(link) = self.links.get(pin) {
             remaining = remaining.checked_sub(1).ok_or_else(|| {
@@ -384,7 +446,8 @@ impl<'a> Graph<'a> {
             })?;
             visit(link);
             pin = &link.from;
+            origin = link.line;
         }
-        Ok(pin)
+        Ok((pin, origin))
     }
 }

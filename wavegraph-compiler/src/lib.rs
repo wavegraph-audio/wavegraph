@@ -14,10 +14,10 @@ mod subpatch;
 mod syntax;
 
 pub use notes::{NoteOutlet, compile_note_patch};
+pub use subpatch::Module;
 pub use syntax::Endpoint;
 
 use alloc::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
@@ -84,6 +84,13 @@ pub struct Node {
 }
 
 impl Node {
+    fn unknown_kind(&self) -> CompileError {
+        CompileError::new(
+            self.line,
+            format!("unknown node type '{}' at '{}'", self.kind, self.alias),
+        )
+    }
+
     /// Canonical ID declared by `instance=`, independent of the local alias.
     #[must_use]
     pub fn instance(&self) -> Option<&str> {
@@ -121,6 +128,8 @@ pub type CompiledSource = CompiledPatch<Vec<(String, u8)>>;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompileError {
     /// One-based source line, or the end of the file for a missing declaration.
+    /// Zero means there is no source location, as with an unknown host
+    /// override or an invalid bytecode instruction.
     pub line: usize,
     /// Description of what could not be compiled.
     pub message: String,
@@ -149,8 +158,8 @@ struct PortRef {
     port: usize,
 }
 
-struct Object<'a> {
-    alias: &'a str,
+struct Object {
+    alias: String,
     line: usize,
     spec: NodeSpec,
     kind: Kind,
@@ -199,119 +208,141 @@ pub fn compile_source(
     Ok(ir::source(source, name, catalog)?.into_compiled())
 }
 
-fn source_signals(
-    graph: &Graph<'_>,
-    catalog: impl Fn(&str) -> Option<NodeSpec>,
-) -> Result<ir::Source, CompileError> {
-    if graph.outlets.is_empty() {
-        return Err(CompileError::new(
-            graph.last_line,
-            "a source patch requires a signal outlet",
-        ));
+// One registration pass assigns state slots before either kind of cable
+// is resolved. The signal scheduler also sees stateless gains and mixes.
+struct Signals {
+    nodes: Vec<Node>,
+    objects: Vec<Object>,
+}
+
+impl Signals {
+    fn source(self, graph: &Graph<'_>) -> Result<ir::Source, CompileError> {
+        if graph.outlets.is_empty() {
+            return Err(CompileError::new(
+                graph.last_line,
+                "a source patch requires a signal outlet",
+            ));
+        }
+        self.schedule(graph, |bus| {
+            graph
+                .outlets
+                .iter()
+                .map(|(name, binding)| Ok(((*name).into(), bus(binding)?)))
+                .collect()
+        })
     }
-    compile_signals(graph, catalog, |bus| {
-        graph
-            .outlets
+
+    // In the signal-only language every catalog entry owns a state slot.
+    fn bind(
+        graph: &mut Graph<'_>,
+        catalog: impl Fn(&str) -> Option<NodeSpec>,
+    ) -> Result<Self, CompileError> {
+        Self::register(graph, |node, _| {
+            catalog(&node.kind)
+                .map(Some)
+                .ok_or_else(|| node.unknown_kind())
+        })
+    }
+
+    // The callback can attach typed receivers to the next native slot. A
+    // message-only conversion returns None and consumes neither a slot nor a bus.
+    fn register(
+        graph: &mut Graph<'_>,
+        mut register: impl FnMut(&Node, usize) -> Result<Option<NodeSpec>, CompileError>,
+    ) -> Result<Self, CompileError> {
+        let mut nodes = Vec::new();
+        let mut objects = Vec::new();
+        let mut aliases = BTreeMap::new();
+        let mut instances = BTreeSet::new();
+        for (line, alias, leaf) in core::mem::take(&mut graph.leaves) {
+            let (spec, kind) = match leaf {
+                Leaf::Native(kind, options) => {
+                    let node = bind_node(line, &alias, kind, &options)?;
+                    if let Some(id) = node.instance() {
+                        if !instances.insert(id.to_string()) {
+                            return Err(CompileError::new(
+                                line,
+                                format!("duplicate instance ID '{id}' at '{alias}'"),
+                            ));
+                        }
+                        // IDs must be unique across the graph. Only a cable
+                        // in the declaring scope can use that spelling.
+                        aliases.insert(subpatch::qualify(node.scoped_alias().0, id), alias.clone());
+                    }
+                    let Some(spec) = register(&node, nodes.len())? else {
+                        continue;
+                    };
+                    let id = u8::try_from(nodes.len())
+                        .map_err(|_| CompileError::new(line, "patch exceeds 256 native nodes"))?;
+                    spec.validate(kind, line)?;
+                    nodes.push(node);
+                    (spec, Kind::Call(NodeId(id)))
+                }
+                Leaf::Gain(level) => (GAIN, Kind::Gain(level)),
+                Leaf::Mix => (MIX, Kind::Mix),
+            };
+            objects.push(Object {
+                alias,
+                line,
+                spec,
+                kind,
+                sources: vec![None; spec.inputs.len()],
+            });
+        }
+
+        graph.resolve_instances(&aliases);
+        Ok(Self { nodes, objects })
+    }
+
+    fn schedule<Outputs>(
+        self,
+        graph: &Graph<'_>,
+        select: impl FnOnce(&Bus<'_>) -> Result<Outputs, CompileError>,
+    ) -> Result<Schedule<Outputs>, CompileError> {
+        let Self { nodes, mut objects } = self;
+        let ids = objects
             .iter()
-            .map(|(name, binding)| Ok(((*name).into(), bus(binding)?)))
-            .collect()
-    })
+            .enumerate()
+            .map(|(index, object)| (object.alias.clone(), index))
+            .collect();
+
+        // Check exported ports even if this parent instance leaves one unused.
+        for binding in graph.links.values() {
+            let (pin, line) = graph.source(&binding.from, binding.line, |_| {})?;
+            resolve_port(&objects, &ids, line, pin, false)?;
+        }
+        for Wire { line, from, to } in &graph.wires {
+            let line = *line;
+            let (pin, origin) = graph.source(from, line, |_| {})?;
+            let source = resolve_port(&objects, &ids, origin, pin, false)?;
+            let inlet = resolve_port(&objects, &ids, line, to, true)?;
+            if objects[inlet.object].sources[inlet.port]
+                .replace(source)
+                .is_some()
+            {
+                return Err(CompileError::new(
+                    line,
+                    format!("inlet '{}.{}' already connected", to.alias, to.port),
+                ));
+            }
+        }
+        let (operations, bases) = schedule(&objects)?;
+        let outputs = select(&|binding| {
+            let (pin, line) = graph.source(&binding.from, binding.line, |_| {})?;
+            let port = resolve_port(&objects, &ids, line, pin, false)?;
+            port.value(&bases, binding.line)
+        })?;
+        Ok(Schedule {
+            nodes,
+            operations,
+            outputs,
+        })
+    }
 }
 
 // Both interfaces select from the same scheduled buses. Keep stereo routing
 // a fixed pair so existing callers never allocate a table of outlet names.
 type Bus<'a> = dyn Fn(&subpatch::Binding<'_>) -> Result<ValueId, CompileError> + 'a;
-
-fn compile_signals<Outputs>(
-    graph: &Graph<'_>,
-    catalog: impl Fn(&str) -> Option<NodeSpec>,
-    select: impl FnOnce(&Bus<'_>) -> Result<Outputs, CompileError>,
-) -> Result<Schedule<Outputs>, CompileError> {
-    let mut nodes = Vec::new();
-    let mut objects = Vec::new();
-    for (line, alias, leaf) in &graph.leaves {
-        let line = *line;
-        let (spec, kind) = match leaf {
-            Leaf::Native(kind, options) => {
-                let id = u8::try_from(nodes.len())
-                    .map_err(|_| CompileError::new(line, "patch exceeds 256 native nodes"))?;
-                let spec = catalog(kind).ok_or_else(|| {
-                    CompileError::new(line, format!("unknown node type '{kind}'"))
-                })?;
-                spec.validate(kind, line)?;
-                nodes.push(bind_node(line, alias, kind, options)?);
-                (spec, Kind::Call(NodeId(id)))
-            }
-            Leaf::Gain(level) => (GAIN, Kind::Gain(*level)),
-            Leaf::Mix => (MIX, Kind::Mix),
-        };
-        objects.push(Object {
-            alias,
-            line,
-            spec,
-            kind,
-            sources: vec![None; spec.inputs.len()],
-        });
-    }
-
-    // Both spellings address the same object. IDs are unique across the
-    // project, but cables can only reach nodes in their own patch.
-    let mut ids = BTreeMap::new();
-    let mut instances = BTreeSet::new();
-    for (index, object) in objects.iter().enumerate() {
-        ids.insert(Cow::Borrowed(object.alias), index);
-        if let Kind::Call(id) = object.kind {
-            let node = &nodes[id.index()];
-            if let Some(instance) = node.instance() {
-                if !instances.insert(instance) {
-                    return Err(CompileError::new(
-                        node.line,
-                        format!("duplicate instance ID '{instance}'"),
-                    ));
-                }
-                let (scope, _) = node.scoped_alias();
-                ids.insert(Cow::Owned(subpatch::qualify(scope, instance)), index);
-            }
-        }
-    }
-
-    // Check exported ports even if this parent instance leaves one unused.
-    for binding in graph.links.values() {
-        let pin = graph.source(&binding.from, binding.line, |_| {})?;
-        resolve_port(&objects, &ids, binding.line, pin, false)?;
-    }
-    for Wire { line, from, to } in &graph.wires {
-        let line = *line;
-        let source = resolve_port(
-            &objects,
-            &ids,
-            line,
-            graph.source(from, line, |_| {})?,
-            false,
-        )?;
-        let inlet = resolve_port(&objects, &ids, line, to, true)?;
-        if objects[inlet.object].sources[inlet.port]
-            .replace(source)
-            .is_some()
-        {
-            return Err(CompileError::new(
-                line,
-                format!("inlet '{}.{}' already connected", to.alias, to.port),
-            ));
-        }
-    }
-    let (operations, bases) = schedule(&objects)?;
-    let outputs = select(&|binding| {
-        let pin = graph.source(&binding.from, binding.line, |_| {})?;
-        let port = resolve_port(&objects, &ids, binding.line, pin, false)?;
-        port.value(&bases, binding.line)
-    })?;
-    Ok(Schedule {
-        nodes,
-        operations,
-        outputs,
-    })
-}
 
 fn bind_node(
     line: usize,
@@ -348,8 +379,8 @@ fn bind_node(
 }
 
 fn resolve_port(
-    objects: &[Object<'_>],
-    ids: &BTreeMap<Cow<'_, str>, usize>,
+    objects: &[Object],
+    ids: &BTreeMap<String, usize>,
     line: usize,
     pin: &Pin<'_>,
     inlet: bool,
@@ -383,7 +414,7 @@ impl PortRef {
 // Kahn's algorithm (A. B. Kahn, "Topological sorting of large networks",
 // CACM 5(11), 1962). Keep the lowest declaration index ready to break ties.
 // Node IDs stay fixed even when a forward cable changes the execution order.
-fn schedule(objects: &[Object<'_>]) -> Result<(Vec<Operation>, Vec<usize>), CompileError> {
+fn schedule(objects: &[Object]) -> Result<(Vec<Operation>, Vec<usize>), CompileError> {
     // Count incoming cables, including two ports reading the same value.
     // Each edge has one matching entry in its producer's consumer list.
     let mut consumers = vec![Vec::new(); objects.len()];

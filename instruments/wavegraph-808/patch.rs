@@ -5,12 +5,17 @@
 //! registers. The other drums can run a span at a time on the FM-1.
 
 use wavegraph_compiler::{
-    CompileError, NodeSpec,
-    ir::{self, Kind, Source},
+    CompileError, Module, NodeSpec,
+    ir::{Kind, Source},
 };
 
+#[cfg(test)]
 pub fn compile(source: &str) -> Result<Source, CompileError> {
-    ir::source(source, "Tr808", |kind| {
+    schedule(&Module::parse(source)?)
+}
+
+pub fn schedule(module: &Module<'_>) -> Result<Source, CompileError> {
+    module.source("Tr808", |kind| {
         let inputs: &[_] = match kind {
             "Metal" => {
                 return Some(NodeSpec {
