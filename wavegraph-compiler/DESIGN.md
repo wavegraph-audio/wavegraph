@@ -266,11 +266,16 @@ existing objects of one 909.
 
 ## What we have to prove
 
-First specify the typed graph and portable VM in Lean. Allow the Rust
-compiler to propose a translation and supply evidence mapping each node
-and cable to its calls and buses. An independent checker must establish
-more than the validity of a schedule. A valid schedule can still send the
-wrong drum through the drive.
+The [portable VM model](../wavegraph-lean/) proves that its verifier
+accepts only schedules with valid bus accesses and unique calls. Given
+total processors that fill their declared outputs, each accepted schedule
+can render a block. The Rust VM and Lean model run the same conformance
+cases. A proof connecting the two implementations remains open.
+
+Next, specify the typed graph in Lean. Allow the Rust compiler to propose
+a translation and supply evidence mapping each node and cable to its
+calls and buses. A valid schedule can still send the wrong drum through
+the drive.
 
 | Check | Claim for every accepted result |
 | --- | --- |
@@ -278,9 +283,10 @@ wrong drum through the drive.
 | Program to plan | The plan preserves those results within the storage bounds. Each required stateful operation runs exactly once per prescribed tick. |
 | Plan to native code | Execution terminates, stays within its permitted memory and control flow, and implements the plan, including its observable state transitions. |
 
-Begin with the full and half-gain racks. Treat native processors as state
-transitions with explicit contracts. Prove the gain rule, then prove that
-switching routes preserves the processor calls and their state. Test both
+The [Q23 proof](../wavegraph-lean/WaveGraph/Q23.lean) establishes the gain
+rule above. For the full and half-gain racks, model native processors as
+state transitions with explicit contracts. Prove that switching routes
+preserves the processor calls, emitted events, and next state. Test both
 accepted plans and deliberately broken ones, including an overwritten
 clean tap and a stale instance binding.
 

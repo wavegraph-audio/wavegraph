@@ -65,6 +65,12 @@ signal storage separately from processor state, queues, and the decoded
 table. It cannot bound the running time of a native processor. The host
 chooses trusted implementations and checks that they meet its deadline.
 
+The [Lean model](https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-lean)
+proves bus bounds, unique calls, and successful block execution for
+schedules accepted by its verifier under an explicit processor contract.
+Host tests compare the Rust and Lean verifiers on compiled FM-1 rack
+programs and edits to their bytes and taps.
+
 See [wavegraph-core] for the v1 wire format, [wavegraph-compiler] for
 WGL source, and [wavegraph-dsp] for a software backend and a worked example
 of changing the route during a held note.
