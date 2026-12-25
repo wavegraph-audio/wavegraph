@@ -32,9 +32,10 @@ enum Reveal {
 /// into the retained display state.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Stamp {
-    cue: u8,
+    pub generation: u32,
     reveal: Reveal,
     pub window: (bool, u32, u32),
+    pub detail_end: u32,
     pub cursor: u8,
     pub bpm_tenths: u32,
     pub estimated: bool,
@@ -46,9 +47,10 @@ pub(super) struct Stamp {
 
 impl Stamp {
     pub const EMPTY: Self = Self {
-        cue: 0,
+        generation: 0,
         reveal: Reveal::New,
         window: (false, 0, 0),
+        detail_end: 0,
         cursor: 0,
         bpm_tenths: 0,
         estimated: false,
@@ -69,9 +71,10 @@ impl Stamp {
             _ => 0,
         };
         Self {
-            cue: 0,
+            generation: trace.generation,
             reveal: Reveal::New,
             window: trace.window(),
+            detail_end: trace.detail.end,
             cursor: trace.cursor(),
             bpm_tenths,
             estimated: !supplied && bpm_tenths != 0,
@@ -101,15 +104,13 @@ impl Stamp {
         now: u32,
     ) -> Self {
         let mut live = Self::from_trace(trace, track, deck);
-        live.cue = deck.cue;
-        if deck.usb_audio != State::Ready {
+        if !deck.loaded() {
             return live;
         }
 
-        // A replacement can have the same title and arrive between LCD
-        // frames. Use the transport revision even when no loading frame
-        // was visible. Layout changes alone preserve the decision.
-        let prior = if self.cue == deck.cue {
+        // Wait only on first load. CUE changes the transport revision,
+        // including on a buffered return to zero between LCD frames.
+        let prior = if self.generation == trace.generation {
             self.reveal
         } else {
             Reveal::New
@@ -117,6 +118,7 @@ impl Stamp {
         live.reveal = match prior {
             Reveal::Visible => prior,
             _ if trace.detail.ready()
+                || deck.usb_audio == State::Seeking
                 || !track.expects_detail
                 || deck.playing
                 || deck.seek != 0
@@ -139,6 +141,7 @@ impl Stamp {
         // export whenever it arrives, including after a long cue jump.
         if let Reveal::Waiting(_) = live.reveal {
             trace.end = 0;
+            trace.detail.total = 0;
             live.window = trace.window();
         }
         live
@@ -222,6 +225,55 @@ impl Lane {
 
 const PAD: [Ink; 8] = [RED, AMBER, LEMON, LIVE, AQUA, BLUE, VIOLET, MODEL];
 
+// Two seconds on either side of the cue at the higher supported sample
+// rate, plus the column containing the cue. Keep only amplitudes here.
+// Recalling a picture must never make a PCM sample available to the DAC.
+const SIDE: u32 = 96_000_u32.div_ceil(LIVE_FRAMES);
+
+#[derive(Debug)]
+pub(super) struct CuePreview {
+    first: u32,
+    peaks: [u8; (2 * SIDE + 1) as usize],
+}
+
+impl CuePreview {
+    pub const EMPTY: Self = Self {
+        first: 0,
+        peaks: [0; (2 * SIDE + 1) as usize],
+    };
+
+    pub fn clear(&mut self) {
+        self.peaks.fill(0);
+    }
+
+    /// Default CUE returns to frame zero. Moving a marker changes the
+    /// range of absolute bins, so discard the previous projection.
+    fn anchor(&mut self, cues: &Cues) {
+        let frame = u32::try_from(cues.master().unwrap_or(0)).unwrap_or_default();
+        let first = (frame / LIVE_FRAMES).saturating_sub(SIDE);
+        if self.first != first {
+            self.clear();
+            self.first = first;
+        }
+    }
+
+    /// Pin peaks as they pass through the visible lane. A fresh decoder
+    /// window may be empty for several frames after a long CUE jump.
+    /// Only fill holes inside this track's saved interval. PWV3 bins
+    /// span 588 or 640 frames, so project them onto the finer 512-frame
+    /// grid for the preview only. Native detail always wins on screen.
+    fn column(&mut self, frame: u32, value: Option<u8>) -> u8 {
+        let index = (frame / LIVE_FRAMES).wrapping_sub(self.first);
+        let Some(saved) = self.peaks.get_mut(index as usize) else {
+            return value.unwrap_or_default();
+        };
+        if let Some(value) = value {
+            *saved = value;
+        }
+        *saved
+    }
+}
+
 impl<P: Stored> Canvas<'_, P> {
     pub(super) fn usb_overview(&mut self, i: usize, y: u16, overview: &[u8], cursor: u8) {
         self.rect(0, y, 240, 10, BLACK);
@@ -244,6 +296,7 @@ impl<P: Stored> Canvas<'_, P> {
         trace: &Trace,
         end_frame: u32,
         cues: &Cues,
+        preview: &mut CuePreview,
     ) {
         let lane = Lane::new(top, trace);
         let axis = [83, 156][i];
@@ -265,6 +318,10 @@ impl<P: Stored> Canvas<'_, P> {
         // for nearest-row rounding, avoiding division inside the scan.
         let past = lane.span / 2;
         let mut offset = -i32::try_from(past / lane.bin).expect("two seconds");
+        preview.anchor(cues);
+        // Bins before the beginning wrap well above the last valid bin.
+        // They cannot hit the cache and the outside region is masked.
+        let mut frame = lane.frame.wrapping_sub((past / lane.bin) * lane.bin);
         let mut pixel = (past % lane.bin) * lane.height + past;
         let mut edge = lane.span;
         for y in top..240 {
@@ -272,7 +329,8 @@ impl<P: Stored> Canvas<'_, P> {
             // the tallest bin and its own intensity within each row.
             let mut column = 0;
             while pixel < edge {
-                let value = trace.column(offset);
+                let value = preview.column(frame, trace.peak(offset));
+                frame = frame.wrapping_add(lane.bin);
                 if value & 31 > column & 31 {
                     column = value;
                 }
@@ -462,6 +520,64 @@ mod tests {
     }
 
     #[test]
+    fn master_preview_survives_preroll_but_never_replaces_silence_or_a_new_track() {
+        use wavegraph_dj_core::Key;
+
+        for origin in [0, 512_000] {
+            let mut controls = Controls::new();
+            assert!(controls.load_usb(0));
+            controls.decks[0].usb_audio = State::Ready;
+            if origin != 0 {
+                assert_eq!(controls.cues[0].press(Key::Master, false, origin), None);
+                assert_eq!(controls.cues[0].release(Key::Master), None);
+            }
+            let mut page = crate::browser::View::default();
+            page.loaded[0] = Some(Visual::default());
+            let mut screen = Screen::new();
+            screen.set_page(page);
+            let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+            let mut draw = |controls: &Controls, trace: Trace| {
+                screen.content(&mut Canvas(&mut frame), controls, Status::default(), |_| {
+                    trace
+                });
+                frame[(86_usize.midpoint(240) + 8) * WIDTH + 84]
+            };
+            let mut trace = Trace::EMPTY;
+            trace.generation = 1;
+            let center = u32::try_from(origin).expect("test position");
+            trace.head = center / 64;
+            let peak = center + 18 * LIVE_FRAMES;
+            trace.record(peak, 5, 255);
+            assert_eq!(draw(&controls, trace), MINT);
+
+            // The rolling trace has long since evicted this cue.
+            let mut empty = Trace::EMPTY;
+            empty.generation = 1;
+            empty.head = (center + 441_000) / 64;
+            assert_eq!(draw(&controls, empty), Rgb565::BLACK);
+            controls.decks[0].jump(origin);
+            assert_eq!(draw(&controls, empty), MINT, "during decoder restart");
+            empty.head = center / 64;
+            controls.decks[0].usb_audio = State::Ready;
+            empty.record(center, 0, 0);
+            assert_eq!(draw(&controls, empty), MINT, "short preroll");
+
+            empty.record(peak + 64, 5, 0);
+            assert_eq!(draw(&controls, empty), Rgb565::BLACK, "decoded silence");
+            // A louder run completes the next part of the same bin.
+            trace.record(peak + 128, 5, 255);
+            assert_eq!(draw(&controls, trace), MINT);
+            empty.generation += 1;
+            empty.end = 0;
+            assert_eq!(
+                draw(&controls, empty),
+                Rgb565::BLACK,
+                "same title, new track"
+            );
+        }
+    }
+
+    #[test]
     fn only_the_pending_export_lane_waits_for_its_first_window() {
         let mut controls = Controls::new();
         let mut page = crate::browser::View::default();
@@ -553,6 +669,9 @@ mod tests {
             let mut replacement = deck;
             replacement.cue = replacement.cue.wrapping_add(1);
             let mut next = trace;
+            let recalled = resumed.next(&mut next, &track, &replacement, 28);
+            assert_eq!(recalled.window, trace.window(), "same track, new cue");
+            next.generation += 1;
             let fresh = resumed.next(&mut next, &track, &replacement, 28);
             assert_eq!(fresh.window, (false, 0, 0));
             assert_eq!(next.column(1), 0);
@@ -688,10 +807,10 @@ mod tests {
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
         let head = 68_usize.midpoint(240) * WIDTH;
         frame[head + 156] = APRICOT.into();
-        Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY);
+        Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY, &mut { CuePreview::EMPTY });
         assert_eq!(frame[head + 84 + WIDTH], MINT);
         trace.head = 4 * LIVE_FRAMES / 64;
-        Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY);
+        Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY, &mut { CuePreview::EMPTY });
         assert_eq!(frame[head + 84 - WIDTH], MINT);
         assert_eq!(frame[head + 83], LOGO_EDGE);
         assert_eq!(frame[head + 84 + WIDTH], Rgb565::BLACK);
@@ -737,7 +856,8 @@ mod tests {
                 }
                 for top in [68_u16, 86, 88, 106] {
                     let mut frame = blank();
-                    Canvas(&mut frame).live_lane(0, top, &trace, 0, &cues);
+                    Canvas(&mut frame)
+                        .live_lane(0, top, &trace, 0, &cues, &mut { CuePreview::EMPTY });
                     let head = top.midpoint(240);
                     assert_eq!(frame[usize::from(head) * WIDTH + 83], LOGO_EDGE);
                     for (slot, ink) in [(0, RED), (1, AMBER)] {
@@ -758,12 +878,14 @@ mod tests {
         let mut trace = Trace::EMPTY;
         trace.record(0, 0, 0);
         let pixel = |y: usize| y * WIDTH + 90;
-        Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY);
+        Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY, &mut { CuePreview::EMPTY });
         assert_ne!(OUTSIDE, BACK);
         assert_eq!(frame[pixel(153)], OUTSIDE);
         assert_eq!(frame[pixel(155)], BLACK);
         assert_eq!(frame[pixel(239)], BLACK, "unknown duration");
-        Canvas(&mut frame).live_lane(0, 68, &trace, 44_100, &Cues::EMPTY);
+        Canvas(&mut frame).live_lane(0, 68, &trace, 44_100, &Cues::EMPTY, &mut {
+            CuePreview::EMPTY
+        });
         assert_eq!(frame[pixel(196)], BLACK, "silence inside the track");
         assert_eq!(frame[pixel(197)], OUTSIDE, "file ends one second ahead");
     }

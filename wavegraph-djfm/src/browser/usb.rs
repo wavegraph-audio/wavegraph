@@ -4,7 +4,7 @@
 use super::{
     Browser, Catalog, Command, View,
     drive::Label,
-    reconnect::{Exchange, ReadBuffer, Recovery, Server},
+    reconnect::{Exchange, ReadBuffer, Recovery, Server, poll_read},
 };
 use crate::{controls::Controls, stream::Player};
 use core::{
@@ -219,7 +219,10 @@ async fn connection(
         before(
             Instant::from_millis(limit),
             server.transfer(exchange, &mut buffer, async |lba, sectors| {
-                drive.read(lba, sectors).await
+                let audio = exchange.action.get() == "AUDIO";
+                let mut read = pin!(drive.read(lba, sectors));
+                core::future::poll_fn(|cx| poll_read(read.as_mut(), cx, audio, fm1::time::cycles))
+                    .await
             }),
         )
         .await?;

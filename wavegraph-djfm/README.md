@@ -187,6 +187,12 @@ left, the shorter queue gets priority and the display waits at least
 30 ms between paints. Below 100 ms it waits at least 60 ms. Controls and
 audio keep their normal cadence.
 
+During an audio read the FM-1 polls the same USB command up to 32 times
+per service turn. It checks the timer after each pending poll and yields
+after 125 microseconds. The panel and DAC can still interrupt the turn.
+This reduces the number of trips through the scheduler while the drive
+transfers 64-byte packets. It leaves the USB recovery deadlines intact.
+
 The first reconnect starts immediately. Further attempts wait 50, 100,
 200, then at most 400 ms each. An outstanding read has one eight-second
 recovery budget, including re-enumeration and its replay. Successful
@@ -347,12 +353,18 @@ When a catalog track may have exported detail, the centerline and
 playhead appear first. The lane waits for the export, a confirmed miss,
 or up to half a second after **READY**. PLAY takes priority immediately.
 Live peaks and a late export use the same scale. Files mode has no
-wait. Audio and the overview stay live.
+wait. Audio and the overview stay live. Returning to a cue within the
+same track skips the initial wait. The display saves up to two seconds
+of peaks on each side of the master cue, or at the start until a cue
+is set. This preview covers only positions already displayed. It cannot
+speed up audio seeking or replace missing samples.
 
 - **Exported detail** uses rekordbox PWV3. DJFM follows the catalog's analysis
   path, checking the DAT file and then its EXT companion. It validates
   each file before saving the position of the detail data. The player
-  reads 512 bytes at a time when both audio queues have enough data.
+  can fetch one 512-byte sector once both playing decks have at least
+  200 ms of audio or no audio reader can progress. When the full window
+  is missing, available export rows can still extend the live peaks.
   Each pair of 150 Hz columns gives one peak in a 768-bin ring. Each
   companion file is limited to 4 MiB.
 - **Live detail** uses the actual decoded PCM when there is no usable detail
@@ -400,9 +412,12 @@ source audio, updated independently after at least one second of packets.
 Zero appears before the first measurement. IN covers the reader from
 request to publication, including USB waits. RUN excludes the gaps
 between polls, retaining parsing, decoding, analysis, and interruptions.
+It also counts time polling USB inside a turn, so RUN can rise while IN
+falls. Compare IN, the queue leads, and changes in BUF first.
 At neutral pitch a sustained IN sum above 1,000 means the two readers
 cannot keep up together. A single high reading can reflect loading or
-a retry. Compare several readings over the same passage.
+a retry. For a deck playing at +2.3%, multiply its IN value by 1.023
+before adding the two costs. Compare several readings over the same passage.
 
 Watch BUF while opening large directories and loading tracks with
 analysis. CPU1 PEAK excludes decoding and analysis on CPU0. Repeat with 16-bit FLAC

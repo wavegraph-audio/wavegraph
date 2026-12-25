@@ -165,6 +165,8 @@ pub(crate) struct Screen {
     next: Option<crate::browser::View>,
     #[cfg(feature = "browser")]
     live: [record::Stamp; 2],
+    #[cfg(feature = "browser")]
+    previews: [record::CuePreview; 2],
 }
 
 impl Screen {
@@ -179,6 +181,8 @@ impl Screen {
             next: None,
             #[cfg(feature = "browser")]
             live: [record::Stamp::EMPTY; 2],
+            #[cfg(feature = "browser")]
+            previews: [const { record::CuePreview::EMPTY }; 2],
         }
     }
 
@@ -349,21 +353,14 @@ impl Screen {
                 let changed_cues = *cues != old.cues[i];
                 let old = self.live[i];
                 let live = old.next(&mut trace, track, &d, status.ticks);
-                let redraw = layout || d.cue != previous.cue;
+                let redraw = layout || d.cue != previous.cue || old.generation != live.generation;
                 // PWAV is a whole-song preview. Never use its presence
                 // to suppress sample-clock motion in the detail lane.
-                if redraw
+                let draw_lane = redraw
                     || changed_cues
                     || old.window != live.window
-                    || old.end_frame != live.end_frame
-                {
-                    canvas.live_lane(i, top, &trace, live.end_frame, cues);
-                    dirty[0] = Some(if dirty[0].is_some() {
-                        Area::new(RAIL, top, 144, 240 - top)
-                    } else {
-                        Area::new([RAIL, 120][i], top, 72, 240 - top)
-                    });
-                }
+                    || old.detail_end != live.detail_end
+                    || old.end_frame != live.end_frame;
                 if controls.overview
                     && !controls.diagnostics
                     && (redraw
@@ -409,6 +406,18 @@ impl Screen {
                     }
                     _ => pitch.or(clocks),
                 };
+                if draw_lane {
+                    let preview = &mut self.previews[i];
+                    if old.generation != live.generation || !d.loaded() {
+                        preview.clear();
+                    }
+                    canvas.live_lane(i, top, &trace, live.end_frame, cues, preview);
+                    dirty[0] = Some(if dirty[0].is_some() {
+                        Area::new(RAIL, top, 144, 240 - top)
+                    } else {
+                        Area::new([RAIL, 120][i], top, 72, 240 - top)
+                    });
+                }
                 self.live[i] = live;
                 continue;
             }

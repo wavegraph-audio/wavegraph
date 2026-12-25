@@ -77,6 +77,76 @@ fn timed_controller_packets_reach_usb_audio_independently_of_panel_focus() {
 }
 
 #[test]
+fn moving_b_tempo_preserves_both_playing_decks_and_fractional_positions() {
+    let mut session = crate::session::Session::default();
+    let mut c = Controls::new();
+    let mut queues = [Queue::new(), Queue::new()];
+    for (i, q) in queues.iter_mut().enumerate() {
+        assert!(c.load_usb(i));
+        c.decks[i].usb_audio = State::Ready;
+        c.decks[i].playing = true;
+        ramp(q, PREROLL);
+    }
+    let revisions = c.decks.map(|d| d.cue);
+    let mut position = [0_i32; 2];
+    let mut out = Window::SILENT;
+    let mut pcm = [I24::SILENCE; OUTPUT_FRAMES];
+
+    // Pick up B at center, set +2.0%, then replay the three CCs from
+    // HOME in arrival order. Three DAC blocks take about 8.7 ms.
+    for (timestamp_ms, value, pitch) in [
+        (0, 64, 0),
+        (9, 48, 20),
+        (17, 0x2c, 25),
+        (26, 0x2d, 24),
+        (35, 0x2e, 23),
+    ] {
+        let event = fm1_bluetooth::Received {
+            packet: [11, 0xb2, 8, value],
+            timestamp_ms,
+            last_timestamp_ms: timestamp_ms,
+        };
+        session.timed(
+            &mut c,
+            crate::Status::default(),
+            event,
+            u32::from(timestamp_ms) / 10,
+        );
+        assert_eq!(c.decks.map(|d| d.pitch), [0, pitch]);
+        assert_eq!(c.decks.map(|d| d.cue), revisions);
+
+        for _ in 0..3 {
+            for (i, q) in queues.iter_mut().enumerate() {
+                q.pull(c.decks[i], &mut out);
+                assert!(out.active() && !out.starved);
+                assert_eq!(out.phase, position[i] & 0xffff);
+                out.render(&mut pcm);
+
+                // At 44.1 kHz unity is 65510 Q16 frames per DAC frame.
+                // The ramp rises by one PCM16 unit per source frame, so
+                // converting the absolute Q16 cursor to PCM24 drops 8 bits.
+                let speed = if i == 0 {
+                    1000
+                } else {
+                    1000 + i32::from(pitch)
+                };
+                let step = (65510 * speed + 500) / 1000;
+                for sample in pcm {
+                    assert_eq!(sample.inner(), position[i] >> 8);
+                    position[i] += step;
+                }
+                let frame = u32::try_from(position[i] >> 16).expect("forward");
+                assert_eq!(
+                    (q.consumed, out.frame, q.phase),
+                    (frame, frame, position[i] & 0xffff)
+                );
+                assert_eq!(usize::try_from(frame).expect("position") + q.len, PREROLL);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_held_platter_stops_the_motor_and_scratches_both_rates_across_wrap() {
     for rate48 in [false, true] {
         let mut q = Queue::new();

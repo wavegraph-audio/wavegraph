@@ -30,6 +30,7 @@ const HALF_WINDOW: u32 = 2 * 75;
 #[derive(Clone, Copy)]
 pub(crate) struct DetailWindow {
     pub head: u32,
+    first: u32,
     pub end: u32,
     pub total: u32,
     rows: [u8; DETAIL_BINS as usize],
@@ -38,6 +39,7 @@ pub(crate) struct DetailWindow {
 impl DetailWindow {
     const EMPTY: Self = Self {
         head: 0,
+        first: 0,
         end: 0,
         total: 0,
         rows: [0; DETAIL_BINS as usize],
@@ -48,7 +50,7 @@ impl DetailWindow {
     pub fn ready(&self) -> bool {
         self.head < self.total
             && self.end >= (self.head + HALF_WINDOW).min(self.total)
-            && self.end.saturating_sub(DETAIL_BINS) <= self.head.saturating_sub(HALF_WINDOW)
+            && self.first <= self.head.saturating_sub(HALF_WINDOW)
     }
 
     #[cfg(any(target_os = "none", test))]
@@ -58,17 +60,14 @@ impl DetailWindow {
         let start = usize::try_from(self.end % DETAIL_BINS).expect("row");
         self.rows[start..start + rows.len()].copy_from_slice(rows);
         self.end += u32::try_from(rows.len()).expect("one sector");
+        self.first = self.first.max(self.end.saturating_sub(DETAIL_BINS));
         self.total = total;
     }
 
-    fn column(&self, offset: i32) -> u8 {
-        let Some(row) = self.head.checked_add_signed(offset) else {
-            return 0;
-        };
-        if row >= self.end || self.end - row > DETAIL_BINS {
-            return 0;
-        }
-        self.rows[usize::try_from(row % DETAIL_BINS).expect("row")]
+    fn peak(&self, row: u32) -> Option<u8> {
+        (self.first..self.end)
+            .contains(&row)
+            .then(|| self.rows[usize::try_from(row % DETAIL_BINS).expect("row")])
     }
 }
 
@@ -82,8 +81,12 @@ const LIVE_COLUMNS: usize = 256;
 /// Only the LCD uses these peaks, so an empty lane never delays a DAC request.
 #[derive(Clone, Copy)]
 pub(crate) struct Trace {
+    /// A new assignment, even with the same title, invalidates LCD caches.
+    /// Transport revisions within the same track leave this unchanged.
+    pub generation: u32,
     pub head: u32,
     pub end: u32,
+    first_bin: u32,
     pub detail: DetailWindow,
     pub bpm: u32,
     // None lets the linker zero-initialize the entire PCM queue in SRAM.
@@ -98,8 +101,10 @@ pub(crate) struct Trace {
 
 impl Trace {
     pub const EMPTY: Self = Self {
+        generation: 0,
         head: 0,
         end: 0,
+        first_bin: 0,
         detail: DetailWindow::EMPTY,
         bpm: 0,
         key: None,
@@ -116,6 +121,9 @@ impl Trace {
     #[cfg(any(target_os = "none", test))]
     pub fn record(&mut self, pos: u32, x: usize, column: u8) {
         let bin = pos / LIVE_FRAMES;
+        if self.end == 0 {
+            self.first_bin = bin;
+        }
         let index = usize::try_from(bin).expect("32-bit column") % LIVE_COLUMNS;
         self.columns[index] = if pos.is_multiple_of(LIVE_FRAMES) {
             column
@@ -176,22 +184,35 @@ impl Trace {
         }
     }
 
-    /// A negative offset is history. Both edges of the valid interval
-    /// matter when the head is near the start or the decoder has stopped.
-    pub fn column(&self, offset: i32) -> u8 {
+    /// A zero peak is silence. Only missing data may use the cue preview.
+    /// Keep a partial export visible beyond the decoded lead by mapping
+    /// the live bin's first sample back to its absolute 75 Hz row.
+    pub fn peak(&self, offset: i32) -> Option<u8> {
         if self.detail.ready() {
-            return self.detail.column(offset);
+            return self
+                .detail
+                .peak(self.detail.head.checked_add_signed(offset)?);
         }
-        // Include the producer's last partial column in the visible ring.
         let runs = LIVE_FRAMES / 64;
         let end = self.end.div_ceil(runs);
-        let Some(index) = (self.head / runs).checked_add_signed(offset) else {
-            return 0;
-        };
-        if index >= end || end - index > u32::try_from(LIVE_COLUMNS).expect("ring length") {
-            return 0;
+        let index = (self.head / runs).checked_add_signed(offset)?;
+        if (self.first_bin..end).contains(&index)
+            && end - index <= u32::try_from(LIVE_COLUMNS).expect("ring length")
+        {
+            return Some(
+                self.columns[usize::try_from(index).expect("32-bit column") % LIVE_COLUMNS],
+            );
         }
-        self.columns[usize::try_from(index).expect("32-bit column") % LIVE_COLUMNS]
+        if self.detail.total == 0 {
+            return None;
+        }
+        let row = index.checked_mul(LIVE_FRAMES)? / if self.rate48 { 640 } else { 588 };
+        self.detail.peak(row)
+    }
+
+    #[cfg(test)]
+    pub fn column(&self, offset: i32) -> u8 {
+        self.peak(offset).unwrap_or_default()
     }
 }
 
