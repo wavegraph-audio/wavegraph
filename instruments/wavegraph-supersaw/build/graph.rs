@@ -5,42 +5,12 @@ extern crate alloc;
 
 use alloc::string::String;
 use wavegraph_compiler::{
-    CompileError,
+    CompileError, Module,
     build::{
         FusedSpan, FusionPlan,
-        Kernel::{self, Pure, Tick},
-        plan_region,
+        Kernel::{Pure, Tick},
     },
 };
-
-/// The clock that is still moving must run even when the other has settled.
-fn control(
-    source: &str,
-    sweep: Kernel,
-    velocity: Kernel,
-    amp: Kernel,
-) -> Result<FusionPlan<'static>, CompileError> {
-    plan_region(
-        source,
-        "SuperSawControl",
-        "controls",
-        &[
-            ("FilterSweep", &[], sweep),
-            ("VelocitySlew", &[], velocity),
-            ("Adsr", &[], amp),
-            (
-                "Gain",
-                &["velocity", "envelope"],
-                Pure("core::ops::Mul::mul"),
-            ),
-            (
-                "ControlFrame",
-                &["filter", "gain"],
-                Pure("ControlFrame::new"),
-            ),
-        ],
-    )
-}
 
 fn remainder(span: FusedSpan) -> String {
     format!(
@@ -51,8 +21,8 @@ fn remainder(span: FusedSpan) -> String {
 }
 
 pub(super) fn plans(source: &str) -> Result<[FusionPlan<'static>; 5], CompileError> {
-    let block = plan_region(
-        source,
+    let module = Module::parse(source)?;
+    let block = module.plan_region(
         "SuperSawVoice",
         "audio",
         &[
@@ -63,8 +33,7 @@ pub(super) fn plans(source: &str) -> Result<[FusionPlan<'static>; 5], CompileErr
             ("FilterAmp", &["audio", "controls"], Tick("filter_amp")),
         ],
     )?;
-    let output = plan_region(
-        source,
+    let output = module.plan_region(
         "SuperSawOutput",
         "audio",
         &[
@@ -76,11 +45,37 @@ pub(super) fn plans(source: &str) -> Result<[FusionPlan<'static>; 5], CompileErr
             ("Vca", &["in", "gain"], Pure("core::ops::Mul::mul")),
         ],
     )?;
-    // After the first frame the host can prove that just one branch
-    // is stationary. Lift its values out of the remaining sample loop.
-    let moving = control(source, Tick("sweep"), Tick("velocity"), Tick("amplitude"))?;
-    let held = control(source, Pure("sweep"), Pure("velocity"), Tick("amplitude"))?;
-    let sweep = control(source, Tick("sweep"), Pure("velocity"), Pure("amplitude"))?;
+    let moving = module.plan_region(
+        "SuperSawControl",
+        "controls",
+        &[
+            ("FilterSweep", &[], Tick("sweep")),
+            ("VelocitySlew", &[], Tick("velocity")),
+            ("Adsr", &[], Tick("amplitude")),
+            (
+                "Gain",
+                &["velocity", "envelope"],
+                Pure("core::ops::Mul::mul"),
+            ),
+            (
+                "ControlFrame",
+                &["filter", "gain"],
+                Pure("ControlFrame::new"),
+            ),
+        ],
+    )?;
+
+    // After the first frame the host can prove that one branch has
+    // settled. Lift its values out of the remaining sample loop and
+    // keep the other clock running on the same control graph.
+    let held = moving.specialize(&[
+        ("FilterSweep", Pure("sweep")),
+        ("VelocitySlew", Pure("velocity")),
+    ])?;
+    let sweep = moving.specialize(&[
+        ("VelocitySlew", Pure("velocity")),
+        ("Adsr", Pure("amplitude")),
+    ])?;
     Ok([block, moving, held, sweep, output])
 }
 

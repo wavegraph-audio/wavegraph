@@ -5,15 +5,15 @@ extern crate alloc;
 
 use alloc::{format, string::String, vec::Vec};
 use wavegraph_compiler::{
-    CompileError,
+    CompileError, Module,
     build::{
         FusionPlan,
         Kernel::{self, Pure, Tick},
-        plan_region,
     },
 };
 
 pub(super) fn plans(source: &str) -> Result<[FusionPlan<'static>; 3], CompileError> {
+    let module = Module::parse(source)?;
     // Envelope rates depend only on panel settings and the gate at the
     // event boundary. Each clock still advances once per rendered frame.
     let mut kernels: Vec<(&str, &[&str], Kernel)> = alloc::vec![
@@ -27,7 +27,7 @@ pub(super) fn plans(source: &str) -> Result<[FusionPlan<'static>; 3], CompileErr
             Pure("Contours::new")
         ),
     ];
-    let contours = plan_region(source, "Tb303Contours", "levels", &kernels)?;
+    let contours = module.plan_region("Tb303Contours", "levels", &kernels)?;
 
     // Expanding the same subpatch in the voice shares one set of levels
     // between the cutoff and VCA, including on frames without a new cutoff.
@@ -41,9 +41,8 @@ pub(super) fn plans(source: &str) -> Result<[FusionPlan<'static>; 3], CompileErr
         ("HighPass", &["audio"], Tick("coupling")),
         ("Vca", &["audio", "levels"], Pure("vca")),
     ]);
-    let voice = plan_region(source, "Tb303Voice", "audio", &kernels)?;
-    let output = plan_region(
-        source,
+    let voice = module.plan_region("Tb303Voice", "audio", &kernels)?;
+    let output = module.plan_region(
         "Tb303Output",
         "audio",
         &[

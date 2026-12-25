@@ -45,8 +45,8 @@ fn one_mixer_feeds_both_phases_and_one_control_frame_drives_both_consumers() {
     // Only the binding promises change. In filter, velocity, ADSR, gain,
     // frame order, the ADSR keeps moving after the sweep settles. When
     // gain settles first, the sweep must continue instead.
-    assert_eq!(moving.source(), held.source());
-    assert_eq!(moving.source(), sweep.source());
+    assert!(core::ptr::eq(moving.source(), held.source()));
+    assert!(core::ptr::eq(moving.source(), sweep.source()));
     assert!(moving.steps().map(|(_, _, p)| p).eq([Tick; 5]));
     assert!(
         held.steps()

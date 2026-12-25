@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Parse a file once with `Module` and reuse it for MIDI, stereo, named
+  signal, and typed control entry points. Bind state slots once for
+  signal calls and typed receivers, including through subpatches.
+- Derive control variants from a shared schedule with
+  `FusionPlan::specialize`. Existing text entry points remain available.
+  The v1 bytecode format is unchanged.
+
 - Inspect native state bindings, signal dependencies, and output taps with
   `ir::rack` and `ir::source`. The existing compile functions encode the
   same schedules as v1 bytecode.

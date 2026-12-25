@@ -163,12 +163,20 @@ inside a stereo rack and connect `drum.key` to a compressor.
 
 ### Inspect the signal schedule
 
-The [808][tr808-wg] keeps signal and MIDI wiring in one file. Follow a
-Note On for key 42 through the top-level MIDI inlet. `compile_note_patch`
-routes it to `ClosedHat`. To find the sound that the strike gates,
-`ir::source` expands the metal section of `Tr808`. One `Metal` call produces
-two values. Both hats read the first and the cowbell reads the second.
+The [808][tr808-wg] keeps signal and MIDI wiring in one file. Call
+`Module::parse` once and keep the source text alive while choosing entry
+points. Follow a Note On for key 42 through the top-level MIDI inlet.
+`module.notes()` routes it to `ClosedHat`. To find the sound that the strike
+gates, `module.source("Tr808", catalog)` expands the metal section. One
+`Metal` call produces two values. Both hats read the first and the cowbell
+reads the second.
 The shared oscillator bank advances once.
+
+The module borrows names from the text. Each expansion starts with fresh
+instance bindings, so a kit and a single voice can use different catalogs.
+A schedule owns the resolved names and can outlive the module. Use
+`module.rack(catalog)` for the top-level stereo wiring. The text entry
+points below parse a temporary module for callers with a single graph.
 
 Use `ir::rack` for a stereo rack or `ir::source` for a named patch. Both
 return a checked [schedule](src/ir.rs). Its three tables answer different
@@ -187,6 +195,12 @@ can use the same operations directly, leaving a shared sample in a
 local variable. The schedule adds no buffers to the renderer.
 
 ### Typed messages
+
+Use `build::messages::schedule_module` to inspect typed routes, or
+`module.scheduled_bindings(...)` to generate their Rust calls. Both bind
+receivers to the same declaration slots as the signal schedule. A map can
+have an instance ID, but it consumes no signal state. A cable inside a
+subpatch can only use IDs from its own scope.
 
 A cutoff edit and a decay edit can both fit in a `u16`. Sending one to the
 other's receiver is still a wiring error. In the [subtractive example][lead],
@@ -329,7 +343,39 @@ Call `plan.emit()` to generate the two Rust fragments. Use
 includes any setup in the same scope, even if a later change makes a
 previously moving input constant.
 
-The [Hoover bindings][hoover-build] specialize the same graph twice.
+The [Hoover bindings][hoover-build] use `module.plan_region` to schedule
+the voice once, then derive the held plan from the moving plan.
+
+```rust
+# #[cfg(feature = "build")]
+# fn example() -> Result<(), wavegraph_compiler::CompileError> {
+use wavegraph_compiler::{Module, build::{Kernel::{Pure, Tick}, Placement}};
+
+let module = Module::parse(
+    "patch Voice
+         node env Contour
+         node pitch Pitch
+         node osc Phase
+         connect env.out pitch.level
+         connect pitch.out osc.step
+         outlet audio osc.out
+     end",
+)?;
+let moving = module.plan_region("Voice", "audio", &[
+    ("Contour", &[], Tick("envelope")),
+    ("Pitch", &["level"], Pure("pitch")),
+    ("Phase", &["step"], Tick("phase")),
+])?;
+let held = moving.specialize(&[("Contour", Pure("envelope"))])?;
+assert!(moving.steps().all(|(_, _, p)| p == Placement::Tick));
+assert!(held.steps().map(|(_, _, p)| p)
+    .eq([Placement::Setup, Placement::Setup, Placement::Tick]));
+# Ok(())
+# }
+# #[cfg(feature = "build")]
+# example().unwrap();
+```
+
 While the contour moves, the level changes every frame. During sustain,
 the source becomes constant, so its pitch and cutoff calculations move
 out of the loop too. The phase accumulator remains stateful even with a
@@ -373,8 +419,9 @@ voices, in outlet declaration order. Routing selects destinations for the
 original note. The host retains its frame, velocity and channel binding.
 
 The 808 and 909 enable the compiler's `build` feature in their Cargo build
-dependencies. Each calls `wavegraph_compiler::build::note_bindings` with
-its own patch and includes the generated `midi.rs` beside its `Voice` enum.
+dependencies. Each calls `wavegraph_compiler::build::module_bindings` to
+generate both `midi.rs` and `signals.rs` from one parse. The kit includes
+`midi.rs` beside its `Voice` enum.
 For example, the [909 patch][tr909-wg] accepts both 36 and 35 for the kick
 and transmits 36. The firmware dispatches the strike with a static match.
 

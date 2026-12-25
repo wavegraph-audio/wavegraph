@@ -38,10 +38,7 @@
 
 mod bytecode;
 
-use crate::{
-    CompileError, Node, NodeSpec, compile_signals, source_signals,
-    subpatch::{Domain, Graph},
-};
+use crate::{CompileError, Module, Node, NodeSpec, Signals, subpatch::Domain};
 use alloc::{format, string::String, vec::Vec};
 use core::ops::Range;
 
@@ -171,16 +168,45 @@ pub fn rack(
     source: &str,
     catalog: impl Fn(&str) -> Option<NodeSpec>,
 ) -> Result<Schedule, CompileError> {
-    let graph = Graph::expand(source, Domain::Signal)?;
-    compile_signals(&graph, catalog, |bus| {
-        let output = |index: usize, side: &str| {
-            let binding = graph.stereo[index].as_ref().ok_or_else(|| {
-                CompileError::new(graph.last_line, format!("missing {side} output"))
-            })?;
-            bus(binding)
-        };
-        Ok([output(0, "left")?, output(1, "right")?])
-    })
+    Module::parse(source)?.rack(catalog)
+}
+
+impl Module<'_> {
+    /// Schedule the top-level stereo wiring against a native catalog.
+    ///
+    /// # Errors
+    /// Returns the graph and resource errors described by [rack].
+    pub fn rack(
+        &self,
+        catalog: impl Fn(&str) -> Option<NodeSpec>,
+    ) -> Result<Schedule, CompileError> {
+        let mut graph = self.expand(Domain::Signal)?;
+        Signals::bind(&mut graph, catalog)?.schedule(&graph, |bus| {
+            let output = |index: usize, side: &str| {
+                let binding = graph.stereo[index].as_ref().ok_or_else(|| {
+                    CompileError::new(graph.last_line, format!("missing {side} output"))
+                })?;
+                bus(binding)
+            };
+            Ok([output(0, "left")?, output(1, "right")?])
+        })
+    }
+    /// Schedule one source definition, preserving its named exports.
+    /// The returned schedule owns its bindings and can outlive the module.
+    ///
+    /// # Errors
+    /// Returns the graph and resource errors described by [source].
+    pub fn source(
+        &self,
+        name: &str,
+        catalog: impl Fn(&str) -> Option<NodeSpec>,
+    ) -> Result<Source, CompileError> {
+        let mut graph = self.expand(Domain::Source {
+            name,
+            messages: false,
+        })?;
+        Signals::bind(&mut graph, catalog)?.source(&graph)
+    }
 }
 
 /// Resolve a named source patch for a build script or a bytecode host.
@@ -192,12 +218,5 @@ pub fn source(
     name: &str,
     catalog: impl Fn(&str) -> Option<NodeSpec>,
 ) -> Result<Source, CompileError> {
-    let graph = Graph::expand(
-        source,
-        Domain::Source {
-            name,
-            messages: false,
-        },
-    )?;
-    source_signals(&graph, catalog)
+    Module::parse(source)?.source(name, catalog)
 }

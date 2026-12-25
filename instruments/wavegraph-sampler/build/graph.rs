@@ -5,18 +5,15 @@ extern crate alloc;
 
 use alloc::string::String;
 use wavegraph_compiler::{
-    CompileError,
-    build::{
-        Kernel::{Pure, Tick},
-        compile_region,
-    },
+    CompileError, Module,
+    build::Kernel::{Pure, Tick},
 };
 
 pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 2], CompileError> {
+    let module = Module::parse(source)?;
     // Put the bypass at Tone's input. The dry and shaped paths can then
     // share one copy of the decoder, interpolation, and gain operations.
-    let voice = compile_region(
-        source,
+    let voice = module.plan_region(
         "SamplerVoice",
         "audio",
         &[
@@ -27,8 +24,7 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 2], Compi
             ("Tone", &["audio"], Tick("self.tone.process")),
         ],
     )?;
-    let tone = compile_region(
-        source,
+    let tone = module.plan_region(
         "SamplerTone",
         "audio",
         &[
@@ -40,7 +36,7 @@ pub(super) fn compile(source: &str) -> Result<[(&'static str, String); 2], Compi
         ],
     )?;
     Ok([
-        ("voice.rs", voice.into_expression()),
-        ("tone.rs", tone.into_expression()),
+        ("voice.rs", voice.emit()?.into_expression()),
+        ("tone.rs", tone.emit()?.into_expression()),
     ])
 }
