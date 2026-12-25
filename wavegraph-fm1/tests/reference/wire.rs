@@ -2,8 +2,12 @@
 //! A changed byte can describe a different valid graph. The expected
 //! result is agreement with the grammar, not blanket rejection.
 
-use super::{CODE, TAPS, budget};
-use wavegraph_core::bytecode::Resources;
+use super::{CODE, I24, Software, TAPS, budget};
+use std::{
+    fs::File,
+    io::{self, BufWriter, Write},
+};
+use wavegraph_core::{Dsp, bytecode::Resources};
 use wavegraph_dsp::bytecode::{Program, verify};
 
 /// Read the v1 grammar with slice patterns instead of `Op::decode`.
@@ -57,9 +61,12 @@ fn requirements(bytes: &[u8], taps: &[u8]) -> Option<Resources> {
     Some(report)
 }
 
-fn check(bytes: &[u8], taps: &[u8]) {
+/// Compare both VM entry points with the grammar. Lean checks the portable
+/// verifier's result before the FM-1's smaller instruction and port limits.
+fn check(bytes: &[u8], taps: &[u8], cases: &mut Option<BufWriter<File>>) -> io::Result<()> {
     let expected = requirements(bytes, taps);
-    assert_eq!(verify(bytes, taps).ok(), expected, "{bytes:?} {taps:?}");
+    let verified = verify(bytes, taps).ok();
+    assert_eq!(verified, expected, "{bytes:?} {taps:?}");
 
     // A valid stream can still exceed either inline table. Binding to
     // the actual processors and reserving their buffers are later checks.
@@ -72,13 +79,41 @@ fn check(bytes: &[u8], taps: &[u8]) {
         fits,
         "{bytes:?} {taps:?}"
     );
+
+    // Prefix each byte sequence with its length so even truncated code
+    // has an unambiguous end. Only accepted programs carry a report.
+    if let Some(out) = cases {
+        write!(out, "{}", bytes.len())?;
+        for byte in bytes {
+            write!(out, " {byte}")?;
+        }
+        write!(out, " {}", taps.len())?;
+        for tap in taps {
+            write!(out, " {tap}")?;
+        }
+        if let Some(r) = verified {
+            write!(
+                out,
+                " {} {} {} {} {} {} {}",
+                r.operations, r.objects, r.calls, r.values, r.taps, r.max_inputs, r.max_outputs
+            )?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
 }
 
 #[test]
-fn every_truncation_and_single_byte_edit_of_both_racks() {
+fn every_truncation_and_single_byte_edit_of_both_racks() -> io::Result<()> {
+    // Ordinary host tests need no files. CI replays the same cases in Lean.
+    let mut cases = std::env::var_os("WAVEGRAPH_LEAN_CASES")
+        .map(File::create)
+        .transpose()?
+        .map(BufWriter::new);
+
     for (code, taps) in CODE.into_iter().zip(TAPS) {
-        for end in 0..code.len() {
-            check(&code[..end], &taps);
+        for end in 0..=code.len() {
+            check(&code[..end], &taps, &mut cases)?;
         }
 
         // Keep the code/tap boundary fixed while changing one position
@@ -90,10 +125,38 @@ fn every_truncation_and_single_byte_edit_of_both_racks() {
                 if value != old {
                     image[index] = value;
                     let (program, outputs) = image.split_at(code.len());
-                    check(program, outputs);
+                    check(program, outputs, &mut cases)?;
                 }
             }
             image[index] = old;
         }
     }
+
+    // Object 7 needs eight slots. Mixing its one bus with itself, then
+    // selecting that sum twice, still advances only one processor.
+    check(&[1, 1, 7, 0, 1, 3, 0, 0], &[1, 1], &mut cases)?;
+
+    // A 255-output source and one gain fill the bus table. A sink can
+    // still read bus 255, but calling the sink twice or appending a
+    // 257th bus must fail. A zero-output call still owns a state slot.
+    let full = [1, 1, 0, 0, 255, 2, 254, 64, 1, 255, 1, 0, 255];
+    check(&full, &[255], &mut cases)?;
+    for extra in [&[1, 255, 1, 0, 255][..], &[2, 255, 64]] {
+        check(&[&full[..], extra].concat(), &[255], &mut cases)?;
+    }
+
+    // Odd counts expose rounding at half gain. Both Q23 rails expose
+    // clipping above unity. Replay the software backend's signed counts.
+    if let Some(mut out) = cases {
+        let inputs = [I24::MIN.inner(), -3, -1, 0, 1, 3, I24::MAX.inner()].map(I24::from_pcm_i32);
+        let mut outputs = inputs.map(|_| I24::SILENCE);
+        for level in [0, 1, 64, 127, 128, 129, 255] {
+            Software.gain(&inputs, level, &mut outputs);
+            for (x, y) in inputs.into_iter().zip(outputs) {
+                writeln!(out, "gain {} {level} {}", x.inner(), y.inner())?;
+            }
+        }
+        out.flush()?;
+    }
+    Ok(())
 }

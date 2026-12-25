@@ -1,0 +1,9 @@
+name = "wavegraph-lean"
+defaultTargets = ["WaveGraph"]
+
+[leanOptions]
+warningAsError = true
+autoImplicit = false
+
+[[lean_lib]]
+name = "WaveGraph"

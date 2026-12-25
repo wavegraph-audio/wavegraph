@@ -1,0 +1,68 @@
+name: wavegraph-lean
+
+on:
+  pull_request:
+    paths: &proof-paths
+      - 'wavegraph-lean/**'
+      - 'wavegraph-core/**'
+      - 'wavegraph-vm/**'
+      - 'wavegraph-compiler/**'
+      - 'wavegraph-dsp/**'
+      - 'wavegraph-fm1/assets/**'
+      - 'wavegraph-fm1/src/instrument/budget.rs'
+      - 'wavegraph-fm1/tests/reference.rs'
+      - 'wavegraph-fm1/tests/reference/**'
+      - 'wavegraph-fm1/Cargo.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/wavegraph-lean.yml'
+  push:
+    branches: [main]
+    paths: *proof-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      # Limit peak memory while replaying the modules.
+      LEAN_NUM_THREADS: '1'
+      # A missing theorem must fail the export even if it wrote a header.
+      LEAN_ABORT_ON_PANIC: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: wavegraph-lean
+          build: 'true'
+          leanchecker: 'true'
+          leanchecker-args: WaveGraph
+          use-github-cache: 'false'
+      - name: Check proof dependencies and axioms with Nanoda
+        working-directory: wavegraph-lean
+        run: |
+          lake env leanexport WaveGraph -- \
+            WaveGraph.verify_sound WaveGraph.render_total WaveGraph.Q23.gain64 \
+            > .lake/proofs.ndjson
+          lake env nanoda_bin nanoda.json < .lake/proofs.ndjson
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Collect verifier reports and gain results from Rust
+        env:
+          WAVEGRAPH_LEAN_CASES: ${{ runner.temp }}/cases.txt
+        run: cargo test --locked -p wavegraph-fm1 --test reference
+      - name: Compare the executable model with Rust
+        working-directory: wavegraph-lean
+        run: lake env lean -DwarningAsError=true --run Conformance.lean < "$RUNNER_TEMP/cases.txt"

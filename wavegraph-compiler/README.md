@@ -488,10 +488,11 @@ precomputed execution plan, and establish what a JIT would have to prove.
   independent checker could validate each translation against the source
   patch. Keep the compiler in Rust and use Lean to prove that every
   translation the checker accepts preserves the patch's behavior.
-- **Formal verification of schedules.** Prove that every compiled signal
-  program reads only buses produced earlier in the same block, stays within
-  its object and bus limits, and calls each native instance exactly once
-  per block.
+- **Schedule coverage.** The [Lean VM model](https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-lean)
+  proves that an accepted schedule calls each object at most once.
+  A replacement can leave a voice disconnected. Prove that the compiler
+  also covers every required node of the source graph, giving exactly
+  one call per required instance per block.
 - **Nominal types.** Extend [typed messages][lead] to
   controls such as `Seconds`, `Decibels`, and `MidiNote`. Require an explicit
   conversion from a MIDI note to a filter cutoff in hertz. Keep type checks
