@@ -1,0 +1,99 @@
+[package]
+name = "wavegraph-fft"
+description = "Fast Fourier transforms with runtime SIMD selection for WaveGraph"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["algorithms", "multimedia::audio", "science"]
+keywords = ["audio", "dsp", "fft", "fourier", "simd"]
+exclude = ["tools/"]
+autobenches = false
+
+[features]
+default = ["avx", "sse", "neon"]
+avx = []
+sse = []
+neon = []
+# AArch64 complex multiply-accumulate intrinsics require Rust 1.102 or later.
+fcma = []
+wasm_simd = []
+
+[dependencies]
+num-complex = "0.4"
+num-integer = "0.1.40"
+num-traits = "0.2"
+primal-check = "0.3.3"
+strength_reduce = "0.2.4"
+transpose = "0.2"
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.36"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "bench_check_neon"
+harness = false
+
+[[bench]]
+name = "bench_check_scalar"
+harness = false
+
+[[bench]]
+name = "bench_check_sse"
+harness = false
+
+[[bench]]
+name = "bench_compare_scalar_neon"
+harness = false
+
+[[bench]]
+name = "bench_compare_scalar_sse_avx"
+harness = false
+
+[[bench]]
+name = "bench_compare_scalar_wasm_simd"
+harness = false
+
+[[bench]]
+name = "bench_wavegraph_fft"
+harness = false
+
+[[bench]]
+name = "bench_wavegraph_fft_fcma"
+harness = false
+
+[[bench]]
+name = "bench_wavegraph_fft_neon"
+harness = false
+
+[[bench]]
+name = "bench_wavegraph_fft_scalar"
+harness = false
+
+[[bench]]
+name = "bench_wavegraph_fft_sse"
+harness = false
+
+[[bench]]
+name = "bench_wavegraph_fft_wasm_simd"
+harness = false
+
+[[bench]]
+name = "compare_3n2m_strategies"
+harness = false
+
+[[bench]]
+name = "bench_compare_neon_fcma"
+required-features = ["fcma", "neon"]
+harness = false

@@ -1,0 +1,362 @@
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "reference FFT tests use small buffers and floating point differences"
+)]
+
+use alloc::sync::Arc;
+
+use num_complex::Complex;
+use num_traits::{Float, One, ToPrimitive, Zero};
+
+use rand::distr::{Distribution, Uniform, uniform::SampleUniform};
+use rand::{SeedableRng, rngs::StdRng};
+
+use crate::algorithm::butterflies::{
+    Butterfly1, Butterfly2, Butterfly3, Butterfly4, Butterfly5, Butterfly6, Butterfly7, Butterfly8,
+    Butterfly9, Butterfly12, Butterfly16,
+};
+use crate::simd::parallel_fft::ParallelFft;
+use crate::simd::simd_array::{SimdComplexArray, SimdComplexArrayMut};
+use crate::simd::simd_vector::SimdVector;
+use crate::{Direction, FftNum, Length, algorithm::Dft};
+use crate::{Fft, FftDirection, array_utils};
+
+/// The seed for the random number generator used to generate
+/// random signals. It's defined here so that we have deterministic
+/// tests
+const RNG_SEED: [u8; 32] = [
+    1, 9, 1, 0, 1, 1, 4, 3, 1, 4, 9, 8, 4, 1, 4, 8, 2, 8, 1, 2, 2, 2, 6, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+];
+
+pub fn random_signal<T: FftNum + SampleUniform>(length: usize) -> Vec<Complex<T>> {
+    let mut sig = Vec::with_capacity(length);
+    let normal_dist: Uniform<T> = Uniform::new(
+        T::zero(),
+        T::from_f32(10.0).expect("10 fits the test scalar"),
+    )
+    .expect("nonempty finite sample interval");
+    let mut rng: StdRng = SeedableRng::from_seed(RNG_SEED);
+    for _ in 0..length {
+        sig.push(Complex {
+            re: normal_dist.sample(&mut rng),
+            im: normal_dist.sample(&mut rng),
+        });
+    }
+    sig
+}
+
+pub fn compare_vectors<T: FftNum + Float>(vec1: &[Complex<T>], vec2: &[Complex<T>]) -> bool {
+    assert_eq!(vec1.len(), vec2.len());
+    let mut error = T::zero();
+    for (&a, &b) in vec1.iter().zip(vec2.iter()) {
+        error = error + (a - b).norm();
+    }
+    (error.to_f64().expect("test scalar converts to f64")
+        / vec1.len().to_f64().expect("test length fits f64"))
+        < 0.1f64
+}
+pub fn first_diff<T: FftNum + Float>(vec1: &[Complex<T>], vec2: &[Complex<T>]) -> Option<usize> {
+    assert_eq!(vec1.len(), vec2.len());
+    for (i, (&a, &b)) in vec1.iter().zip(vec2.iter()).enumerate() {
+        if (a - b)
+            .norm()
+            .to_f64()
+            .is_none_or(|error| !error.is_finite() || error > 0.1)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+pub fn check_fft_algorithm<T: FftNum + Float + SampleUniform>(
+    fft: &dyn Fft<T>,
+    len: usize,
+    direction: FftDirection,
+) {
+    assert_eq!(
+        fft.len(),
+        len,
+        "Algorithm reported incorrect size. Expected {}, got {}",
+        len,
+        fft.len()
+    );
+    assert_eq!(
+        fft.fft_direction(),
+        direction,
+        "Algorithm reported incorrect FFT direction"
+    );
+
+    let n = 3;
+
+    //test the forward direction
+    let dft = Dft::new(len, direction);
+
+    let dirty_scratch_value = Complex::one() * T::from_i32(100).expect("100 fits the test scalar");
+
+    // set up buffers
+    let reference_input = random_signal(len * n);
+    let mut expected_output = reference_input.clone();
+    let mut dft_scratch = vec![Zero::zero(); dft.get_inplace_scratch_len()];
+    dft.process_with_scratch(&mut expected_output, &mut dft_scratch);
+
+    // test process()
+    {
+        let mut buffer = reference_input.clone();
+
+        fft.process(&mut buffer);
+
+        assert!(
+            compare_vectors(&expected_output, &buffer),
+            "process() failed, length = {}, direction = {}, first diff = {:?}",
+            len,
+            direction,
+            first_diff(&expected_output, &buffer)
+        )
+    }
+
+    // test process_with_scratch()
+    {
+        let mut buffer = reference_input.clone();
+        let mut scratch = vec![Zero::zero(); fft.get_inplace_scratch_len()];
+
+        fft.process_with_scratch(&mut buffer, &mut scratch);
+
+        assert!(
+            compare_vectors(&expected_output, &buffer),
+            "process_with_scratch() failed, length = {}, direction = {}",
+            len,
+            direction
+        );
+
+        // make sure this algorithm works correctly with dirty scratch
+        if !scratch.is_empty() {
+            for item in scratch.iter_mut() {
+                *item = dirty_scratch_value;
+            }
+            buffer.copy_from_slice(&reference_input);
+
+            fft.process_with_scratch(&mut buffer, &mut scratch);
+
+            assert!(
+                compare_vectors(&expected_output, &buffer),
+                "process_with_scratch() failed the 'dirty scratch' test, length = {}, direction = {}",
+                len,
+                direction
+            );
+        }
+    }
+
+    // test process_outofplace_with_scratch()
+    {
+        let mut input = reference_input.clone();
+        let mut scratch = vec![Zero::zero(); fft.get_outofplace_scratch_len()];
+        let mut output = vec![Zero::zero(); n * len];
+
+        fft.process_outofplace_with_scratch(&mut input, &mut output, &mut scratch);
+
+        assert!(
+            compare_vectors(&expected_output, &output),
+            "process_outofplace_with_scratch() failed, length = {}, direction = {}",
+            len,
+            direction
+        );
+
+        // make sure this algorithm works correctly with dirty scratch
+        if !scratch.is_empty() {
+            for item in scratch.iter_mut() {
+                *item = dirty_scratch_value;
+            }
+            input.copy_from_slice(&reference_input);
+
+            fft.process_outofplace_with_scratch(&mut input, &mut output, &mut scratch);
+
+            assert!(
+                compare_vectors(&expected_output, &output),
+                "process_outofplace_with_scratch() failed the 'dirty scratch' test, length = {}, direction = {}",
+                len,
+                direction
+            );
+        }
+    }
+
+    // test process_immutable_with_scratch()
+    {
+        let mut input = reference_input.clone();
+        let mut scratch = vec![Zero::zero(); fft.get_immutable_scratch_len()];
+        let mut output = vec![Zero::zero(); n * len];
+
+        fft.process_immutable_with_scratch(&input, &mut output, &mut scratch);
+
+        assert!(
+            compare_vectors(&expected_output, &output),
+            "process_immutable_with_scratch() failed, length = {}, direction = {}",
+            len,
+            direction
+        );
+
+        // make sure this algorithm works correctly with dirty scratch
+        if !scratch.is_empty() {
+            for item in scratch.iter_mut() {
+                *item = dirty_scratch_value;
+            }
+            input.copy_from_slice(&reference_input);
+
+            fft.process_immutable_with_scratch(&input, &mut output, &mut scratch);
+
+            assert!(
+                compare_vectors(&expected_output, &output),
+                "process_immutable_with_scratch() failed the 'dirty scratch' test, length = {}, direction = {}",
+                len,
+                direction
+            );
+        }
+    }
+}
+
+pub fn check_parallel_fft<V: SimdVector + core::fmt::Debug, const LEN: usize>(
+    fft: &dyn ParallelFft<V, LEN>,
+    direction: FftDirection,
+) where
+    V::ScalarType: Float + SampleUniform,
+{
+    let dft = Dft::new(LEN, direction);
+
+    let n = 3 * V::COMPLEX_PER_VECTOR;
+
+    // compute expected data
+    let reference_input = random_signal::<V::ScalarType>(LEN * n);
+    let mut reference_output = reference_input.clone();
+    let mut dft_scratch = vec![Zero::zero(); dft.get_inplace_scratch_len()];
+    dft.process_with_scratch(&mut reference_output, &mut dft_scratch);
+
+    for (input, expected_output) in reference_input
+        .chunks(LEN * V::COMPLEX_PER_VECTOR)
+        .zip(reference_output.chunks(LEN * V::COMPLEX_PER_VECTOR))
+    {
+        // transpose both the expected input and output - the data is contiguous right now and we want it strided
+        let mut transposed_input = vec![Complex::zero(); LEN * V::COMPLEX_PER_VECTOR];
+        let mut transposed_expected_output = vec![Complex::zero(); LEN * V::COMPLEX_PER_VECTOR];
+
+        unsafe {
+            array_utils::transpose_small(LEN, V::COMPLEX_PER_VECTOR, input, &mut transposed_input)
+        };
+        unsafe {
+            array_utils::transpose_small(
+                LEN,
+                V::COMPLEX_PER_VECTOR,
+                expected_output,
+                &mut transposed_expected_output,
+            )
+        };
+
+        // Load data into vectors
+        let data = core::array::from_fn(|i| unsafe {
+            transposed_input.as_slice().load(i * V::COMPLEX_PER_VECTOR)
+        });
+
+        // Compute column FFT
+        let data = fft.parallel_fft(data);
+
+        // store back to memory
+        let mut result = vec![Complex::zero(); LEN * V::COMPLEX_PER_VECTOR];
+        for (i, vector) in data.into_iter().enumerate() {
+            unsafe {
+                result
+                    .as_mut_slice()
+                    .store(vector, i * V::COMPLEX_PER_VECTOR)
+            };
+        }
+
+        assert!(
+            compare_vectors(&transposed_expected_output, &result),
+            "parallel_fft() failed, length = {}, direction = {}",
+            LEN,
+            direction
+        );
+    }
+}
+
+// A fake FFT algorithm that requests much more scratch than it needs. You can use this as an inner FFT to other algorithms to test their scratch-supplying logic
+#[derive(Debug)]
+pub struct BigScratchAlgorithm {
+    pub len: usize,
+
+    pub inplace_scratch: usize,
+    pub outofplace_scratch: usize,
+    pub immut_scratch: usize,
+
+    pub direction: FftDirection,
+}
+impl<T: FftNum> Fft<T> for BigScratchAlgorithm {
+    fn process_immutable_with_scratch(
+        &self,
+        _input: &[Complex<T>],
+        _output: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) {
+        assert!(
+            scratch.len() >= self.immut_scratch,
+            "Not enough immut scratch provided, self={:?}, provided scratch={}",
+            self,
+            scratch.len()
+        );
+    }
+    fn process_with_scratch(&self, _buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+        assert!(
+            scratch.len() >= self.inplace_scratch,
+            "Not enough inplace scratch provided, self={:?}, provided scratch={}",
+            self,
+            scratch.len()
+        );
+    }
+    fn process_outofplace_with_scratch(
+        &self,
+        _input: &mut [Complex<T>],
+        _output: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) {
+        assert!(
+            scratch.len() >= self.outofplace_scratch,
+            "Not enough OOP scratch provided, self={:?}, provided scratch={}",
+            self,
+            scratch.len()
+        );
+    }
+    fn get_inplace_scratch_len(&self) -> usize {
+        self.inplace_scratch
+    }
+    fn get_outofplace_scratch_len(&self) -> usize {
+        self.outofplace_scratch
+    }
+    fn get_immutable_scratch_len(&self) -> usize {
+        self.immut_scratch
+    }
+}
+impl Length for BigScratchAlgorithm {
+    fn len(&self) -> usize {
+        self.len
+    }
+}
+impl Direction for BigScratchAlgorithm {
+    fn fft_direction(&self) -> FftDirection {
+        self.direction
+    }
+}
+
+pub fn construct_base<T: FftNum>(n: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+    match n {
+        1 => Arc::new(Butterfly1::new(direction)),
+        2 => Arc::new(Butterfly2::new(direction)),
+        3 => Arc::new(Butterfly3::new(direction)),
+        4 => Arc::new(Butterfly4::new(direction)),
+        5 => Arc::new(Butterfly5::new(direction)),
+        6 => Arc::new(Butterfly6::new(direction)),
+        7 => Arc::new(Butterfly7::new(direction)),
+        8 => Arc::new(Butterfly8::new(direction)),
+        9 => Arc::new(Butterfly9::new(direction)),
+        12 => Arc::new(Butterfly12::new(direction)),
+        16 => Arc::new(Butterfly16::new(direction)),
+        _ => unimplemented!(),
+    }
+}

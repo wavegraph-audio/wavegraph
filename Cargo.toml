@@ -16,6 +16,7 @@ members = [
     "wavegraph-djfm",
     "wavegraph-dsp",
     "wavegraph-envelopes",
+    "wavegraph-fft",
     "wavegraph-fx",
     "wavegraph-instrument",
     "wavegraph-fm1",
