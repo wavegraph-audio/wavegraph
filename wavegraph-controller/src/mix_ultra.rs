@@ -11,11 +11,14 @@ use core::fmt;
 use wavegraph_core::midi::{MidiMessage, Note};
 
 pub use crate::Jog;
-use crate::{Control, Deck};
+use crate::{Control, Deck, EqBand};
 
 const CUE: u8 = 0x06;
 const PLAY: u8 = 0x07;
 const LOAD: u8 = 0x0d;
+// The hardware capture linked above reports 91 11 7F on the left FX
+// selector. The two deck channels use the same note assignments.
+const FX: u8 = 0x11;
 
 /// A complete Mix Ultra input message, formatted as hex bytes and its decoded gesture.
 #[derive(Clone, Copy, Debug)]
@@ -80,7 +83,8 @@ fn signed_ticks(value: u8) -> i8 {
 
 /// Map one complete MIDI 1.0 message to a DJ control.
 ///
-/// Cue and platter touch report both edges. Play, Load and Rewind act on press.
+/// Cue, hot cue pads, and platter touch report both edges.
+/// Play, Stutter, Load, and Rewind act on press.
 #[must_use]
 pub fn decode(message: &[u8]) -> Option<Control> {
     let bytes: [u8; 3] = message.try_into().ok()?;
@@ -100,18 +104,25 @@ pub fn decode(message: &[u8]) -> Option<Control> {
         4 => (Deck::A, true),
         5 => (Deck::B, true),
         channel @ (6 | 7) => {
-            let MidiMessage::On(Note {
-                number: note @ 0..=15,
-                ..
-            }) = message
-            else {
-                return None;
+            // Notes 0..7 and 8..15 address the same eight physical pads.
+            // Only the press selects an action. A release on either layer
+            // ends the same gesture. Higher notes belong to other modes.
+            let deck = if channel == 6 { Deck::A } else { Deck::B };
+            return match message {
+                MidiMessage::On(Note {
+                    number: note @ 0..=15,
+                    ..
+                }) => Some(Control::HotCue {
+                    deck,
+                    slot: note & 7,
+                    clear: note >= 8,
+                }),
+                MidiMessage::Off(note @ 0..=15) => Some(Control::HotCueRelease {
+                    deck,
+                    slot: note & 7,
+                }),
+                _ => None,
             };
-            return Some(Control::HotCue {
-                deck: if channel == 6 { Deck::A } else { Deck::B },
-                slot: note & 7,
-                clear: note >= 8,
-            });
         }
         _ => return None,
     };
@@ -121,7 +132,9 @@ pub fn decode(message: &[u8]) -> Option<Control> {
         gesture,
     };
     Some(match message {
+        MidiMessage::On(Note { number: PLAY, .. }) if shifted => Control::Stutter(deck),
         MidiMessage::On(Note { number: PLAY, .. }) => Control::PlayPause(deck),
+        MidiMessage::On(Note { number: FX, .. }) if !shifted => Control::Fx(deck),
         MidiMessage::On(Note { number: LOAD, .. }) if !shifted => Control::Load(deck),
         MidiMessage::On(Note { number: CUE, .. }) if shifted => Control::Rewind(deck),
         MidiMessage::On(Note { number: CUE, .. }) => Control::Cue(deck, true),
@@ -131,7 +144,13 @@ pub fn decode(message: &[u8]) -> Option<Control> {
         MidiMessage::Off(0x08) => jog(Jog::Touch(false)),
         MidiMessage::Control(0x09, value) => jog(Jog::Ring(signed_ticks(value))),
         MidiMessage::Control(0x0a, value) => jog(Jog::Top(signed_ticks(value))),
+        // Use the coarse seven-bit CCs once per move. Ignore the paired
+        // fine values at CC+32 and the separate Shift layer (e.g. gain).
         MidiMessage::Control(0, value) if !shifted => Control::Volume(deck, value),
+        MidiMessage::Control(1, value) if !shifted => Control::Filter(deck, value),
+        MidiMessage::Control(2, value) if !shifted => Control::Eq(deck, EqBand::Low, value),
+        MidiMessage::Control(3, value) if !shifted => Control::Eq(deck, EqBand::Mid, value),
+        MidiMessage::Control(4, value) if !shifted => Control::Eq(deck, EqBand::High, value),
         MidiMessage::Control(8, value) if !shifted => Control::Tempo(deck, value),
         _ => return None,
     })
@@ -147,6 +166,12 @@ pub const fn play_led(deck: Deck, playing: bool) -> [u8; 3] {
 #[must_use]
 pub const fn cue_led(deck: Deck, cued: bool) -> [u8; 3] {
     led(deck, CUE, cued)
+}
+
+/// Address the FX selector using the deck's note-on lamp convention.
+#[must_use]
+pub const fn fx_led(deck: Deck, enabled: bool) -> [u8; 3] {
+    led(deck, FX, enabled)
 }
 
 /// Encode a hot cue pad LED on its dedicated pad channel. Slots are zero-based.
@@ -177,11 +202,11 @@ mod tests {
     #[test]
     fn routes_presses_and_ignores_releases() {
         for (deck, channel, shifted) in [(Deck::A, 1, 4), (Deck::B, 2, 5)] {
-            for play_channel in [channel, shifted] {
-                assert_eq!(
-                    decode(&[0x90 | play_channel, 7, 127]),
-                    Some(Control::PlayPause(deck))
-                );
+            for (play_channel, action) in [
+                (channel, Control::PlayPause(deck)),
+                (shifted, Control::Stutter(deck)),
+            ] {
+                assert_eq!(decode(&[0x90 | play_channel, 7, 127]), Some(action));
                 assert_eq!(decode(&[0x90 | play_channel, 7, 0]), None);
                 assert_eq!(decode(&[0x80 | play_channel, 7, 64]), None);
             }
@@ -190,6 +215,9 @@ mod tests {
                 Some(Control::Load(deck))
             );
             assert_eq!(decode(&[0x90 | channel, 13, 0]), None);
+            assert_eq!(decode(&fx_led(deck, true)), Some(Control::Fx(deck)));
+            assert_eq!(decode(&fx_led(deck, false)), None);
+            assert_eq!(decode(&[0x90 | shifted, FX, 127]), None);
         }
     }
 
@@ -201,6 +229,24 @@ mod tests {
             assert_eq!(decode(&[0xb0, 1, wire]), Some(Control::Browse(detents)));
         }
         assert_eq!(decode(&[0xb0, 1, 0]), None);
+    }
+
+    #[test]
+    fn channel_knobs_ignore_fine_values_and_shifted_gain() {
+        for (deck, channel, shift) in [(Deck::A, 0xb1, 0xb4), (Deck::B, 0xb2, 0xb5)] {
+            for value in [0, 63, 64, 127] {
+                for (cc, action) in [
+                    (1, Control::Filter(deck, value)),
+                    (2, Control::Eq(deck, EqBand::Low, value)),
+                    (3, Control::Eq(deck, EqBand::Mid, value)),
+                    (4, Control::Eq(deck, EqBand::High, value)),
+                ] {
+                    assert_eq!(decode(&[channel, cc, value]), Some(action));
+                    assert_eq!(decode(&[channel, cc + 32, value]), None);
+                    assert_eq!(decode(&[shift, cc, value]), None);
+                }
+            }
+        }
     }
 
     #[test]
@@ -278,13 +324,16 @@ mod tests {
                         decode(&[status, note, 1]),
                         Some(Control::HotCue { deck, slot, clear })
                     );
-                    assert_eq!(decode(&[status, note, 0]), None);
-                    assert_eq!(decode(&[status - 16, note, 127]), None);
+                    let release = Some(Control::HotCueRelease { deck, slot });
+                    assert_eq!(decode(&[status, note, 0]), release);
+                    assert_eq!(decode(&[status - 16, note, 127]), release);
                 }
                 assert_eq!(hot_cue_led(deck, slot, true), Some([status, slot, 127]));
                 assert_eq!(hot_cue_led(deck, slot, false), Some([status, slot, 0]));
             }
             assert_eq!(decode(&[status, 0x10, 127]), None); // Loop mode.
+            assert_eq!(decode(&[status, 0x10, 0]), None);
+            assert_eq!(decode(&[status - 16, 0x10, 127]), None);
             assert_eq!(hot_cue_led(deck, 8, true), None);
         }
     }

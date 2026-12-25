@@ -14,6 +14,7 @@ pub(super) struct Stream {
     big: bool,
     width: usize,
     pub(super) remaining: u32,
+    pub(super) skip: u32,
 }
 
 fn word(bytes: &[u8], big: bool) -> u32 {
@@ -41,6 +42,7 @@ impl Stream {
             big,
             width: usize::from(bits / 8),
             remaining: 0,
+            skip: 0,
         })
     }
 
@@ -114,6 +116,15 @@ impl Stream {
         packet: &mut Packet,
         pcm: &mut Planes,
     ) -> Result<Outcome, Error<D::Error>> {
+        // The chunk parser has validated the entire stereo extent.
+        // A frame index therefore determines the exact byte location,
+        // independent of channel width, endianness, and trailing tags.
+        if self.skip != 0 {
+            let frames = core::mem::take(&mut self.skip).min(self.remaining);
+            let next = file.position() + u64::from(frames) * 2 * self.width as u64;
+            volume.seek(file, next).await?;
+            self.remaining -= frames;
+        }
         if self.remaining == 0 {
             return Ok(Outcome::End);
         }

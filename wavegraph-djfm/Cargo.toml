@@ -18,7 +18,7 @@ browser = [
     "dep:critical-section", "dep:embassy-time", "dep:embassy-time-driver",
     "dep:embassy-time-queue-utils", "dep:sdmmc-async",
 ]
-hercules = ["dep:fm1-bluetooth", "dep:wavegraph-controller"]
+hercules = ["dep:fm1-bluetooth", "dep:wavegraph-controller", "dep:wavegraph-dj-core"]
 
 [dependencies]
 embassy-sync = { version = "0.9", optional = true }
@@ -34,6 +34,7 @@ symphonia-bundle-mp3 = { package = "wavegraph-symphonia-bundle-mp3", version = "
 symphonia-core = { package = "wavegraph-symphonia-core", version = "0.6.0", default-features = false, optional = true }
 wavegraph-controller = { workspace = true, optional = true }
 wavegraph-core.workspace = true
+wavegraph-dj-core = { workspace = true, optional = true }
 wavegraph-fm1-core.workspace = true
 wavegraph-fx.workspace = true
 wavegraph-lfo.workspace = true

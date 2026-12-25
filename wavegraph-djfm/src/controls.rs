@@ -98,6 +98,12 @@ pub enum Bank {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub playing: bool,
+    /// Strip gains in whole dB, low to high, before the insert.
+    #[cfg(feature = "hercules")]
+    pub eq: [i8; 3],
+    /// Dedicated filter position while the panel controls reverb.
+    #[cfg(feature = "hercules")]
+    pub filter: i8,
     /// Browser firmware always uses USB. Host previews can also use the demo.
     #[cfg(feature = "browser")]
     pub usb: bool,
@@ -105,7 +111,7 @@ pub struct Settings {
     pub usb_audio: crate::stream::State,
     /// A change requests a jump, even if already paused.
     pub cue: u8,
-    /// Q32 beats from the first downbeat, modulo the 128-beat arrangement.
+    /// Absolute PCM frame on USB, or cyclic Q32 beats on a demo record.
     #[cfg(feature = "hercules")]
     pub seek: u64,
     /// Touch stops the motor while leaving the platter free to move.
@@ -136,11 +142,36 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Persistent tempo in parts per thousand. One pitch detent is 0.1%.
+    /// Show the setting even with the motor stopped or a hand on the rim.
+    pub(crate) fn tempo_rate(&self) -> i16 {
+        1000_i16.saturating_add(self.pitch.clamp(-80, 80))
+    }
+
+    /// Both the USB resampler and the beat clock use this running rate.
+    /// Combine the two momentary nudges before enforcing the 4% limit.
+    pub(crate) fn motor_rate(&self) -> i16 {
+        let bend = 40_i16.saturating_mul(i16::from(self.nudge));
+        #[cfg(feature = "hercules")]
+        let bend = bend.saturating_add(i16::from(self.bend));
+        self.tempo_rate().saturating_add(bend.clamp(-40, 40))
+    }
+
+    /// Both surfaces accept transport on a validated track even while
+    /// its decoder is catching up with the most recent cue.
+    pub(crate) fn loaded(&self) -> bool {
+        #[cfg(feature = "browser")]
+        if self.usb {
+            use crate::stream::State;
+            return matches!(self.usb_audio, State::Ready | State::Seeking);
+        }
+        true
+    }
+
     /// SELECT can move focus in the same sweep as PLAY. Refresh the
     /// transport bindings against the destination before reading the edge.
     fn transport(&self, buttons: &mut FunctionButtons) {
-        #[cfg(feature = "browser")]
-        if self.usb && !self.playing && self.usb_audio != crate::stream::State::Ready {
+        if !self.loaded() && !self.playing {
             buttons.unregister(Id::Play);
             buttons.unregister(Id::Rec);
             return;
@@ -157,6 +188,10 @@ impl Settings {
     const fn new() -> Self {
         Self {
             playing: false,
+            #[cfg(feature = "hercules")]
+            eq: [0; 3],
+            #[cfg(feature = "hercules")]
+            filter: 0,
             #[cfg(feature = "browser")]
             usb: cfg!(target_os = "none"),
             #[cfg(feature = "browser")]
@@ -203,7 +238,7 @@ impl Settings {
         self.cue = self.cue.wrapping_add(1);
         #[cfg(feature = "browser")]
         if self.usb_audio == crate::stream::State::Ready {
-            self.usb_audio = crate::stream::State::Loading;
+            self.usb_audio = crate::stream::State::Seeking;
         }
         #[cfg(feature = "hercules")]
         {
@@ -255,6 +290,9 @@ pub struct Controls {
     #[cfg(feature = "browser")]
     pub(crate) browser: crate::browser::Input,
     pub decks: [Settings; 2],
+    /// Only CPU0 needs the markers. Keep them out of each audio job.
+    #[cfg(feature = "hercules")]
+    pub(crate) cues: [wavegraph_dj_core::Cues; 2],
     pub focus: usize,
     pub overview: bool,
     pub bank: Bank,
@@ -282,6 +320,8 @@ impl Controls {
             #[cfg(feature = "browser")]
             browser: crate::browser::Input::new(),
             decks,
+            #[cfg(feature = "hercules")]
+            cues: [wavegraph_dj_core::Cues::EMPTY; 2],
             focus: 0,
             overview: true,
             bank: Bank::Mix,
@@ -363,12 +403,14 @@ impl Controls {
             return false;
         }
         deck.set_usb(true);
+        self.cues[index] = wavegraph_dj_core::Cues::EMPTY;
         true
     }
 
     #[cfg(feature = "browser")]
     pub(crate) fn clear_usb(&mut self) {
         self.startup.mount(false);
+        self.cues.fill(wavegraph_dj_core::Cues::EMPTY);
         for deck in &mut self.decks {
             // An empty port can retry during the boot scratch. Avoid
             // issuing a new cue unless a real assignment was lost.
@@ -419,9 +461,8 @@ impl Controls {
             } else if buttons[Id::Sel].pressed() {
                 self.startup = crate::startup::Startup::Standalone;
                 self.pairing_failed = false;
-                self.browser.browse(0);
             }
-            // The press that reveals a list must not select its first row.
+            // Consume the bypass press. Only a fresh SEL opens the library.
             return;
         }
         // Route all coalesced turns to the bank that will be drawn.
@@ -463,10 +504,19 @@ impl Controls {
 
         let selected = &mut self.decks[self.focus];
         if buttons.rec().pressed() {
+            #[cfg(feature = "hercules")]
+            self.cues[self.focus].cancel();
             selected.jump(0);
             selected.playing = false;
         } else if buttons.play().pressed() {
-            selected.playing = !selected.playing;
+            #[cfg(feature = "hercules")]
+            {
+                selected.playing = self.cues[self.focus].play(selected.playing);
+            }
+            #[cfg(not(feature = "hercules"))]
+            {
+                selected.playing = !selected.playing;
+            }
         }
         if !browsing && buttons[Id::Sel].pressed() {
             self.fx.enabled = !self.fx.enabled;
@@ -529,6 +579,10 @@ impl Controls {
                 // negative filter setting is not a valid reverb level.
                 for deck in &mut self.decks {
                     if deck.channel != self.pending {
+                        #[cfg(feature = "hercules")]
+                        {
+                            deck.filter = 0;
+                        }
                         deck.channel = self.pending;
                         deck.amount = 0;
                     }

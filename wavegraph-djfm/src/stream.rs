@@ -14,17 +14,25 @@ mod estimate;
 #[cfg(any(target_os = "none", test))]
 mod player;
 #[cfg(target_os = "none")]
-pub(crate) use player::{Player, pull, trace};
+pub(crate) use player::{Player, bounds, display_budget, pull, trace};
 
-/// Exported PWV3 detail runs at 150 columns/s. Two adjacent columns
-/// become one 75 Hz LCD row. The 512-row ring retains both the history
-/// above the playhead and the next 121 visible rows below it.
+#[cfg(not(target_os = "none"))]
+pub(crate) fn bounds(_: usize) -> (u32, bool) {
+    (0, false)
+}
+
+/// PWV3 has 150 columns/s. Pairing adjacent columns gives 75 bins/s.
+/// Three sectors hold two seconds on either side of the needle even
+/// just after a 256-bin refill overwrites the oldest sector.
+const DETAIL_BINS: u32 = 3 * 256;
+const HALF_WINDOW: u32 = 2 * 75;
+
 #[derive(Clone, Copy)]
 pub(crate) struct DetailWindow {
     pub head: u32,
     pub end: u32,
     pub total: u32,
-    rows: [u8; 512],
+    rows: [u8; DETAIL_BINS as usize],
 }
 
 impl DetailWindow {
@@ -32,24 +40,24 @@ impl DetailWindow {
         head: 0,
         end: 0,
         total: 0,
-        rows: [0; 512],
+        rows: [0; DETAIL_BINS as usize],
     };
 
-    /// If USB service falls behind, switch the entire lane to decoded
-    /// samples until it catches up. Never splice two time scales together.
+    /// If USB service falls behind, use live peaks until both halves
+    /// of the visible interval are available.
     pub fn ready(&self) -> bool {
         self.head < self.total
-            && self.end >= (self.head + 122).min(self.total)
-            && self.end.saturating_sub(512) <= self.head.saturating_sub(50)
+            && self.end >= (self.head + HALF_WINDOW).min(self.total)
+            && self.end.saturating_sub(DETAIL_BINS) <= self.head.saturating_sub(HALF_WINDOW)
     }
 
     #[cfg(any(target_os = "none", test))]
     pub(crate) fn append(&mut self, rows: &[u8], total: u32) {
-        // Each nonfinal read is exactly half the ring, so even the
+        // Each nonfinal read is exactly a third of the ring, so even the
         // last partial read fits contiguously.
-        let start = usize::try_from(self.end % 512).expect("row");
+        let start = usize::try_from(self.end % DETAIL_BINS).expect("row");
         self.rows[start..start + rows.len()].copy_from_slice(rows);
-        self.end += u32::try_from(rows.len()).expect("half window");
+        self.end += u32::try_from(rows.len()).expect("one sector");
         self.total = total;
     }
 
@@ -57,17 +65,18 @@ impl DetailWindow {
         let Some(row) = self.head.checked_add_signed(offset) else {
             return 0;
         };
-        if row >= self.end || self.end - row > 512 {
+        if row >= self.end || self.end - row > DETAIL_BINS {
             return 0;
         }
-        self.rows[usize::try_from(row % 512).expect("row")]
+        self.rows[usize::try_from(row % DETAIL_BINS).expect("row")]
     }
 }
 
-/// The live envelope needs one column per 64 source samples. A full
-/// queue can span a partial first and last column. Leave room for the
-/// entire queue and the 50 rows above the playhead with overviews hidden.
-const LIVE_COLUMNS: usize = 512;
+/// Combine eight 64-frame producer runs into one peak. At 48 kHz the
+/// oldest visible peak is 188 columns back. A full 28,672-frame PCM
+/// ring adds at most 57, fitting alongside the export in 1 KiB per deck.
+pub(crate) const LIVE_FRAMES: u32 = 512;
+const LIVE_COLUMNS: usize = 256;
 
 /// Keep a small live envelope even on a drive with no rekordbox export.
 /// Only the LCD uses these peaks, so an empty lane never delays a DAC request.
@@ -101,19 +110,20 @@ impl Trace {
         columns: [0; LIVE_COLUMNS],
     };
 
-    /// Merge one run contained within a 64-sample column. Partial
+    /// Merge one 64-frame run into a 512-frame column. Partial
     /// runs occur at packet boundaries. Reset each recycled column
     /// only on its first sample, keeping the louder run on either side.
     #[cfg(any(target_os = "none", test))]
     pub fn record(&mut self, pos: u32, x: usize, column: u8) {
-        let bin = pos / 64;
+        let bin = pos / LIVE_FRAMES;
         let index = usize::try_from(bin).expect("32-bit column") % LIVE_COLUMNS;
-        self.columns[index] = if pos.is_multiple_of(64) {
+        self.columns[index] = if pos.is_multiple_of(LIVE_FRAMES) {
             column
         } else {
             self.columns[index].max(column)
         };
-        self.end = bin + 1;
+        // The transport clock retains its finer 64-frame resolution.
+        self.end = pos / 64 + 1;
         self.overview[x] = self.overview[x].max(column);
         self.progress = u8::try_from(x).expect("overview column");
     }
@@ -146,8 +156,8 @@ impl Trace {
     }
 
     /// Count remaining source seconds, rounding a partial second up.
-    /// PCM and FLAC can supply a frame count. The queue stores one
-    /// peak per 64 frames, so the head trails playback by at most 63.
+    /// PCM and FLAC can supply a frame count. The queue counts 64-frame
+    /// runs, so the head trails playback by at most 63 frames.
     /// Otherwise use the exported 75 Hz clock when available. Byte
     /// offsets in compressed audio cannot tell us how long is left.
     pub fn remaining(&self) -> Option<u32> {
@@ -172,11 +182,13 @@ impl Trace {
         if self.detail.ready() {
             return self.detail.column(offset);
         }
-        let Some(index) = self.head.checked_add_signed(offset) else {
+        // Include the producer's last partial column in the visible ring.
+        let runs = LIVE_FRAMES / 64;
+        let end = self.end.div_ceil(runs);
+        let Some(index) = (self.head / runs).checked_add_signed(offset) else {
             return 0;
         };
-        if index >= self.end || self.end - index > u32::try_from(LIVE_COLUMNS).expect("ring length")
-        {
+        if index >= end || end - index > u32::try_from(LIVE_COLUMNS).expect("ring length") {
             return 0;
         }
         self.columns[usize::try_from(index).expect("32-bit column") % LIVE_COLUMNS]
@@ -188,11 +200,13 @@ pub(crate) fn trace(_: usize) -> Trace {
     Trace::EMPTY
 }
 
-/// Only a primed deck may enter PLAY. Error states keep the selected title.
+/// The first load must validate the format before it can accept transport.
+/// A seek on a known track keeps listening to both presses and releases.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum State {
     Empty,
     Loading,
+    Seeking,
     Ready,
     #[cfg(any(target_os = "none", test))]
     Unsupported(Format),
@@ -258,7 +272,7 @@ impl State {
                 "Audio read failed",
                 "Check for damaged or short data",
             )),
-            Self::Empty | Self::Loading | Self::Ready => None,
+            Self::Empty | Self::Loading | Self::Seeking | Self::Ready => None,
         }
     }
 }
@@ -273,6 +287,9 @@ pub(crate) struct Window {
     step: i32,
     change: i32,
     travel: Option<(i32, bool)>,
+    /// Source frame immediately after the samples handed to the mixer.
+    /// The DAC publishes it only when this window has reached the output.
+    pub frame: u32,
     pub seconds: u32,
     pub starved: bool,
 }
@@ -284,6 +301,7 @@ impl Window {
         step: 0,
         change: 0,
         travel: None,
+        frame: 0,
         seconds: 0,
         starved: false,
     };

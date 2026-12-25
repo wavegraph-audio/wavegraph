@@ -1,0 +1,211 @@
+//! Recall cues in source frames, independent of the mixer clock and pitch.
+//! Reposition inside the PCM ring whenever possible. Outside that window,
+//! recover a packet boundary and let the normal alternating decoder turns
+//! run silently up to the requested sample.
+
+use super::{CAPACITY, Controls, Estimate, FRAME, File, HISTORY, Platter, Queue, Reader, access};
+
+impl Queue {
+    pub(super) fn position(&mut self, frame: u32) {
+        self.consumed = frame;
+        self.trace.head = frame / 64;
+        // One 75 Hz row consumes 44100 / 75 = 588 or 48000 / 75 = 640
+        // source frames. This follows bends, pitch, and actual starvation.
+        self.trace.detail.head = frame / if self.trace.rate48 { 640 } else { 588 };
+    }
+
+    /// The decoder owns the far end of the ring. Neither the platter
+    /// nor a jump within retained audio can change its position.
+    pub(super) fn producer(&self) -> u32 {
+        self.consumed
+            .saturating_add(u32::try_from(self.len).expect("ring length"))
+    }
+
+    /// Repartition the occupied arc at a known point in that arc,
+    /// including the end while skipping the prefix of a packet.
+    pub(super) fn advance_to(&mut self, frame: u32) {
+        let span = self.history + self.len;
+        let end = (self.first + self.len) % CAPACITY;
+        self.len = usize::try_from(self.producer() - frame).expect("ring length");
+        self.history = (span - self.len).min(HISTORY);
+        self.first = (end + CAPACITY - self.len) % CAPACITY;
+        self.position(frame);
+    }
+
+    pub(super) fn recall(&mut self, target: u32) -> bool {
+        // The upper endpoint is exclusive. A frame there has yet to
+        // be decoded, and a previous deck's sample may occupy its cell.
+        let oldest = self
+            .consumed
+            .saturating_sub(u32::try_from(self.history).expect("history"));
+        if !(oldest..self.producer()).contains(&target) {
+            return false;
+        }
+        self.advance_to(target);
+        self.phase = 0;
+        self.platter = Platter::new();
+        self.wheel = 0;
+        self.refilling = false;
+        true
+    }
+}
+
+/// The shortest supported Layer III frame carries at least 66 main-data
+/// bytes (104 bytes at 32 kb/s less header, CRC, and stereo side info).
+/// MPEG-1 can refer back 511 bytes, so eight frames cover the reservoir.
+/// A ninth restores the overlap and polyphase filter before the earliest
+/// retained sample. See ISO/IEC 11172-3, Layer III main_data_begin.
+const WARM: usize = 9 * FRAME + HISTORY;
+
+/// Index one packet boundary every 8192 frames. Even with the entire
+/// PCM ring ahead of the head, eight buckets still span the MP3 warmup.
+const STRIDE: u32 = 8192;
+const NEAR: usize = 8;
+const _: () = assert!((NEAR - 1) * STRIDE as usize > CAPACITY + WARM);
+const FAR: usize = 4;
+const MARKS: usize = 9;
+
+#[derive(Clone, Copy)]
+struct Bookmark {
+    cursor: File,
+    frame: u32,
+    skip: u16,
+}
+
+/// Pin the packet preceding each saved cue before the rolling cache
+/// evicts it. A second, coarser ring covers short backward searches.
+pub(super) struct Bookmarks {
+    entries: [Option<Bookmark>; NEAR + FAR + MARKS],
+}
+
+impl Bookmarks {
+    pub(super) const EMPTY: Self = Self {
+        entries: [None; NEAR + FAR + MARKS],
+    };
+
+    fn before(&self, frame: u32) -> Option<Bookmark> {
+        self.entries
+            .iter()
+            .flatten()
+            .filter(|b| b.frame <= frame)
+            .max_by_key(|b| b.frame)
+            .copied()
+    }
+}
+
+impl Reader<'_> {
+    fn restart_limit(&self, frame: u32) -> u32 {
+        // Only MP3 has a bit reservoir. FLAC and PCM start at their
+        // own packet boundaries without depending on earlier samples.
+        if self.flac.is_none() && self.raw.is_none() {
+            frame.saturating_sub(u32::try_from(WARM).expect("MP3 preroll"))
+        } else {
+            frame
+        }
+    }
+
+    pub(super) fn remember(
+        &mut self,
+        i: usize,
+        input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
+        end: u32,
+        frames: usize,
+    ) {
+        let start = end - u32::try_from(frames).expect("one packet");
+        if end / STRIDE == start / STRIDE {
+            return;
+        }
+
+        // Pin only at bucket boundaries. The controls lock covers the
+        // snapshot alone, never a search or a filesystem operation.
+        let mut markers = [None; MARKS];
+        input(&mut |c| markers = c.cues[i].markers());
+        for (slot, marker) in markers.into_iter().enumerate() {
+            if let Some(frame) = marker.and_then(|m| u32::try_from(m).ok()) {
+                self.bookmarks.entries[NEAR + FAR + slot] =
+                    self.bookmarks.before(self.restart_limit(frame));
+            }
+        }
+
+        let cursor = self.cursor.expect("open stream");
+        let (cursor, skip) = self
+            .flac
+            .as_ref()
+            .map_or((cursor, 0), |s| s.bookmark(cursor));
+        let entry = Some(Bookmark {
+            cursor,
+            frame: end,
+            skip,
+        });
+        let bucket = usize::try_from(end / STRIDE).expect("32-bit frame");
+        self.bookmarks.entries[bucket % NEAR] = entry;
+        // Every eighth bucket starts about 1.5 seconds after the prior one.
+        if bucket.is_multiple_of(8) {
+            self.bookmarks.entries[NEAR + (bucket / 8) % FAR] = entry;
+        }
+    }
+
+    /// Return true if this deck can sound on the next audio block.
+    /// Otherwise a single packet per pump keeps both decks serviced.
+    pub(super) fn jump(&mut self, revision: u8, target: u32) -> bool {
+        self.revision = revision;
+        let prior = core::mem::replace(&mut self.target, target);
+        if !self.primed && prior == target {
+            // Releasing a pad while its recall is in flight just changes
+            // whether the motor should run once the target is ready.
+            return false;
+        }
+        if self.primed && access(self.pipe, |q| q.recall(target)) {
+            return true;
+        }
+
+        // A target ahead of the decoder can often reuse the warm
+        // decoder. A farther saved cursor wins if already available.
+        let end = access(self.pipe, |q| q.producer());
+        let saved = self.bookmarks.before(self.restart_limit(target));
+        let mut frame = end;
+        // Reversing a search during MP3 preroll can move its destination
+        // into the reservoir warmup. Recompute the safe restart point
+        // rather than exposing those samples through the scratch history.
+        if target < end || (!self.primed && target < prior) || saved.is_some_and(|b| b.frame > end)
+        {
+            let Some(b) = saved else {
+                self.rewind(revision);
+                return false;
+            };
+            self.cursor = Some(b.cursor);
+            frame = b.frame;
+            // The original producer frame plus the unread frames is the
+            // declared total, invariant across every successful jump.
+            if let Some(raw) = &mut self.raw {
+                raw.remaining = end + raw.remaining - frame;
+            } else if let Some(flac) = &mut self.flac {
+                let total = u64::from(end) + flac.remaining.unwrap_or_default();
+                flac.restore(b.cursor, b.skip, total, frame);
+            } else {
+                self.codec.reset();
+            }
+        }
+
+        // On a fresh search, keep any short suffix for reverse strokes.
+        // For long PCM skips the exact byte offset is cheaper than reading
+        // every intermediate sector. Compressed tracks use whole packets.
+        if let Some(raw) = &mut self.raw
+            && target.saturating_sub(frame) > STRIDE
+        {
+            raw.skip = target
+                .saturating_sub(frame)
+                .saturating_sub(u32::try_from(HISTORY).expect("history"))
+                .min(raw.remaining);
+            frame += raw.skip;
+        }
+        self.primed = false;
+        self.detail_file = self.detail.map(|d| d.anchor);
+        *self.estimate = Estimate::EMPTY;
+        access(self.pipe, |q| {
+            q.rewind();
+            q.position(frame);
+        });
+        false
+    }
+}

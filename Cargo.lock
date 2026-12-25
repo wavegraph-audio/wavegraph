@@ -7910,6 +7910,7 @@ dependencies = [
  "wavegraph-compiler",
  "wavegraph-controller",
  "wavegraph-core",
+ "wavegraph-dj-core",
  "wavegraph-dsp",
  "wavegraph-fx",
  "wavegraph-media",
@@ -7917,6 +7918,10 @@ dependencies = [
  "wavegraph-ui",
  "wgpu 30.0.2",
 ]
+
+[[package]]
+name = "wavegraph-dj-core"
+version = "0.3.0-pre"
 
 [[package]]
 name = "wavegraph-djfm"
@@ -7943,6 +7948,7 @@ dependencies = [
  "wavegraph-909",
  "wavegraph-controller",
  "wavegraph-core",
+ "wavegraph-dj-core",
  "wavegraph-fm1-core",
  "wavegraph-fx",
  "wavegraph-lfo",

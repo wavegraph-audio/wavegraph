@@ -1,0 +1,6 @@
+# Service::poll enters Player::take once. Its two decoder calls share a
+# callee and run sequentially. Add the decoder frame once in CI.
+route = [
+    "<rticx_pi32v2::executor::Slot<wavegraph_djfm::firmware::app::__rticx_async_Service::{closure#0}, wavegraph_djfm::firmware::app::__rticx_async_Service> as rticx_pi32v2::executor::Driver<wavegraph_djfm::firmware::app::Service, ()>>::poll",
+    "<wavegraph_djfm::stream::player::Player>::take",
+]

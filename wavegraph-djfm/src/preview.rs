@@ -265,6 +265,10 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
         session.publish(&mut status);
         controls.check_startup(400, ready, false);
         screen.draw(&mut pixels, &controls, status);
+        image(File::create(directory.join("empty.ppm"))?, &pixels)?;
+        session.receive(&mut controls, status, [9, 0x90, 0, 127], 400);
+        session.publish(&mut status);
+        screen.draw(&mut pixels, &controls, status);
         image(File::create(directory.join("library.ppm"))?, &pixels)?;
         for (packet, still) in [
             // Overtone, Phase Garden, Relay, Twelve Inch. Relay has

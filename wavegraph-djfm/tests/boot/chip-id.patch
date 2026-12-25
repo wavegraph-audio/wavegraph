@@ -1,0 +1,13 @@
+--- a/crates/fm1-soc/src/lib.rs
++++ b/crates/fm1-soc/src/lib.rs
+@@ -1339,4 +1339,10 @@
+     #[inline(never)]
+     fn read32_slow(&mut self, addr: u32) -> u32 {
++        // Model the FM-1 revision used for the storage host and retain
++        // the access so the test can verify it exercised this path.
++        if addr == 0x10200 {
++            self.log_unknown(addr, 4, false, 0x6f01);
++            return 0x6f01;
++        }
+         match self.region(addr) {
+             Region::Xip => {

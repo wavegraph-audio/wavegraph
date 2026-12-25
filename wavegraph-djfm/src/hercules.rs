@@ -1,14 +1,15 @@
 //! DJControl Mix Ultra gestures for the two decks.
 //!
 //! CPU0 applies packets in arrival order, independent of the panel's focus
-//! and effect bank. Markers use the last audible Q32 beat positions. Wheel
+//! and effect bank. Markers use the last audible source positions. Wheel
 //! motion accumulates between render blocks, so a burst preserves every turn.
 
 use crate::{
     Status,
-    controls::{Controls, Settings},
+    controls::{Controls, Route, Settings},
 };
 use wavegraph_controller::{Control, Deck, Jog, mix_ultra, usb_midi};
+use wavegraph_dj_core::{Jump, Key, tempo};
 
 #[derive(Default)]
 pub(crate) struct Surface {
@@ -17,68 +18,41 @@ pub(crate) struct Surface {
 
 #[derive(Default)]
 struct Strip {
-    marker: u64,
-    pads: [Option<u64>; 8],
-    button: Cue,
     rim_at: u32,
+    /// Last physical tempo value, in the same units as Settings.pitch.
+    fader: Option<i16>,
+    /// A short dark interval acknowledges a retrigger on an occupied pad.
+    flash: Option<(u8, u32)>,
 }
 
-#[derive(Default, PartialEq)]
-enum Cue {
-    #[default]
-    Up,
-    Down,
-    // Only this jump revision belongs to the held audition. A later
-    // panel rewind or pad recall must survive the eventual Cue release.
-    Preview(u8),
+fn position(d: &Settings, status: &Status, i: usize) -> u64 {
+    // Several MIDI events can arrive in one radio poll. Until the new
+    // block reaches the DAC, never stamp a pad with the old track's head.
+    if status.revisions[i] == d.cue {
+        status.positions[i]
+    } else {
+        d.seek
+    }
+}
+
+fn jump(d: &mut Settings, action: Option<Jump>) {
+    if let Some(j) = action {
+        d.jump(j.target);
+        d.playing = j.playing;
+        d.bend = 0;
+    }
 }
 
 impl Strip {
-    fn previewing(&self, d: &Settings) -> bool {
-        d.playing && self.button == Cue::Preview(d.cue)
-    }
-
-    fn play(&mut self, d: &mut Settings) {
-        // PLAY latches a live audition. If a panel stop intervened before
-        // this packet, cancel the old release and start a new playback.
-        let latch = self.previewing(d);
-        if self.button != Cue::Up {
-            self.button = Cue::Down;
+    fn tempo(&mut self, d: &mut Settings, value: u8) {
+        let next = tempo(value, 80);
+        // A knob edit or reconnect can leave the fader on the wrong
+        // side of the active tempo. Accept either an exact match or a
+        // crossing so a skipped MIDI step cannot make pickup impossible.
+        let previous = self.fader.replace(next).unwrap_or(next);
+        if (previous.min(next)..=previous.max(next)).contains(&d.pitch) {
+            d.pitch = next;
         }
-        if !latch {
-            d.playing = !d.playing;
-            d.bend = 0;
-        }
-    }
-
-    fn cue(&mut self, d: &mut Settings, position: u64, pressed: bool) {
-        if !pressed {
-            if self.previewing(d) {
-                d.jump(self.marker);
-                d.playing = false;
-                d.bend = 0;
-            }
-            self.button = Cue::Up;
-            return;
-        }
-        if self.button != Cue::Up {
-            return;
-        }
-
-        // While playing, return to the marker. While paused, set it at
-        // the audible head, or audition if already there.
-        let preview = !d.playing && position == self.marker;
-        if !d.playing {
-            self.marker = position;
-        }
-        d.jump(self.marker);
-        d.playing = preview;
-        d.bend = 0;
-        self.button = if preview {
-            Cue::Preview(d.cue)
-        } else {
-            Cue::Down
-        };
     }
 
     fn jog(&mut self, d: &mut Settings, shifted: bool, gesture: Jog, now: u32) {
@@ -113,30 +87,34 @@ impl Strip {
     }
 
     fn tick(&mut self, d: &mut Settings, now: u32) {
-        // A panel stop or rewind ends the audition, even if PLAY is
-        // pressed again before the physical Cue button comes up.
-        if let Cue::Preview(revision) = self.button
-            && (!d.playing || revision != d.cue)
+        if self
+            .flash
+            .is_some_and(|(_, start)| now.wrapping_sub(start) >= 8)
         {
-            self.button = Cue::Down;
+            self.flash = None;
         }
-        if !d.playing {
+        // The rim bends only for the lifetime of a packet burst.
+        // Unlike the platter top there is no inertial release ramp.
+        if !d.playing || now.wrapping_sub(self.rim_at) >= 6 {
             d.bend = 0;
         }
-        if d.bend == 0 {
-            return;
-        }
-
-        // Round the desktop 1/16 s hold to six 100 Hz ticks. Its release
-        // of 1 basis point per 8 frames at 44.1 kHz is about 0.55% per
-        // tick. Use 0.6% and advance only by the elapsed release ticks.
-        let elapsed = now.wrapping_sub(self.rim_at).saturating_sub(6);
-        let decay = i8::try_from(elapsed).unwrap_or(i8::MAX).saturating_mul(6);
-        d.bend = d
-            .bend
-            .saturating_sub(d.bend.clamp(decay.saturating_neg(), decay));
-        self.rim_at = self.rim_at.wrapping_add(elapsed);
     }
+}
+
+/// One revolution at 33 1/3 rpm takes 1.8 s. At 50x search speed,
+/// 248 signed ticks span 90 seconds of source audio. Round the signed
+/// distance once per packet and clamp it to known track boundaries.
+#[cfg(feature = "browser")]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Signed seven-bit counts, at most 48 kHz."
+)]
+fn search(head: u64, ticks: i8, frames: u32, rate48: bool) -> u64 {
+    let rate = if rate48 { 48_000 } else { 44_100 };
+    let distance = (i64::from(ticks.unsigned_abs()) * rate * 90 + 124) / 248;
+    let end = frames.checked_sub(1).unwrap_or(u32::MAX);
+    head.saturating_add_signed(distance * i64::from(ticks.signum()))
+        .min(u64::from(end))
 }
 
 // Map [0, span] to [0, limit] with nearest rounding. MIDI spans are
@@ -200,84 +178,118 @@ impl Surface {
         let Some(control) = mix_ultra::decode(&message) else {
             return false;
         };
-        #[cfg(feature = "browser")]
-        if let Control::PlayPause(deck)
-        | Control::Cue(deck, _)
-        | Control::Rewind(deck)
-        | Control::HotCue { deck, .. }
-        | Control::Jog { deck, .. } = &control
-            && controls.decks[deck.index()].usb
-        {
-            let i = deck.index();
-            let d = &mut controls.decks[i];
-            match control {
-                Control::PlayPause(_) if d.usb_audio == crate::stream::State::Ready => {
-                    d.playing = !d.playing;
-                    d.bend = 0;
-                }
-                Control::Rewind(_) | Control::Cue(_, true) => {
-                    d.playing = false;
-                    d.bend = 0;
-                    d.jump(0);
-                }
-                // The PCM window owns the physical limits of wheel travel.
-                // Hold, direction, and packet timing match the demo decks.
-                Control::Jog {
-                    gesture, shifted, ..
-                } if d.usb_audio == crate::stream::State::Ready || gesture == Jog::Touch(false) => {
-                    self.strips[i].jog(d, shifted, gesture, now);
-                }
-                // Arbitrary hot cues still need decoder preroll.
-                _ => {}
-            }
-            return true;
-        }
         let decks = &mut controls.decks;
         match control {
-            Control::PlayPause(deck) => self.strips[deck.index()].play(&mut decks[deck.index()]),
-            Control::Cue(deck, pressed) => {
+            Control::PlayPause(deck)
+            | Control::Stutter(deck)
+            | Control::Cue(deck, _)
+            | Control::Rewind(deck)
+            | Control::HotCue { deck, .. }
+            | Control::HotCueRelease { deck, .. }
+            | Control::Jog { deck, .. } => {
                 let i = deck.index();
-                self.strips[i].cue(&mut decks[i], status.positions[i], pressed);
-            }
-            Control::Rewind(deck) => {
-                let i = deck.index();
-                self.strips[i].button = Cue::Up;
-                decks[i].jump(0);
-                decks[i].playing = false;
-                decks[i].bend = 0;
-            }
-            Control::HotCue { deck, slot, clear } => {
-                let i = deck.index();
-                let strip = &mut self.strips[i];
-                let pad = &mut strip.pads[usize::from(slot)];
-                if clear {
-                    *pad = None;
-                } else if let Some(pos) = *pad {
-                    strip.button = Cue::Up;
-                    decks[i].jump(pos);
-                    decks[i].playing = true;
-                    decks[i].bend = 0;
-                } else {
-                    *pad = Some(status.positions[i]);
+                let d = &mut decks[i];
+                if !d.loaded()
+                    && !matches!(
+                        control,
+                        Control::Jog {
+                            gesture: Jog::Touch(false),
+                            ..
+                        }
+                    )
+                {
+                    return true;
                 }
+                let at = position(d, &status, i);
+                let cues = &mut controls.cues[i];
+                let strip = &mut self.strips[i];
+                let action = match control {
+                    Control::PlayPause(_) => {
+                        d.playing = cues.play(d.playing);
+                        d.bend = 0;
+                        None
+                    }
+                    Control::Cue(_, true) => cues.press(Key::Master, d.playing, at),
+                    Control::Cue(_, false) => cues.release(Key::Master),
+                    Control::Stutter(_) => {
+                        cues.cancel();
+                        Some(Jump {
+                            target: cues.master().unwrap_or(0),
+                            playing: true,
+                        })
+                    }
+                    Control::Rewind(_) => {
+                        cues.cancel();
+                        Some(Jump {
+                            target: 0,
+                            playing: false,
+                        })
+                    }
+                    Control::HotCue {
+                        slot, clear: true, ..
+                    } => {
+                        strip.flash = None;
+                        cues.clear(slot)
+                    }
+                    Control::HotCue { slot, .. } => {
+                        let recall = cues.press(Key::Pad(slot), d.playing, at);
+                        if recall.is_some() {
+                            strip.flash = Some((slot, now));
+                        }
+                        recall
+                    }
+                    Control::HotCueRelease { slot, .. } => cues.release(Key::Pad(slot)),
+                    #[cfg(feature = "browser")]
+                    Control::Jog {
+                        shifted: true,
+                        gesture: Jog::Ring(n) | Jog::Top(n),
+                        ..
+                    } if d.usb && n != 0 => {
+                        let (frames, rate48) = crate::stream::bounds(i);
+                        let target = search(at, n, frames, rate48);
+                        (target != at).then_some(Jump {
+                            target,
+                            playing: d.playing,
+                        })
+                    }
+                    Control::Jog {
+                        gesture, shifted, ..
+                    } => {
+                        strip.jog(d, shifted, gesture, now);
+                        None
+                    }
+                    _ => unreachable!(),
+                };
+                jump(d, action);
             }
-            Control::Jog {
-                deck,
-                shifted,
-                gesture,
-            } => {
-                let i = deck.index();
-                self.strips[i].jog(&mut decks[i], shifted, gesture, now);
+            Control::Fx(deck) => {
+                let route = if deck == Deck::A { Route::A } else { Route::B };
+                controls.fx.enabled = !controls.fx.enabled || controls.fx.route != route;
+                controls.fx.route = route;
             }
             Control::Tempo(deck, value) => {
-                // The detent at 64 splits the fader into 64 steps toward
-                // +8% and 63 toward -8%. Round once to panel tenths.
-                let distance = value.abs_diff(64);
-                decks[deck.index()].pitch = if value <= 64 {
-                    i16::from(scale(distance, 64, 80))
+                self.strips[deck.index()].tempo(&mut decks[deck.index()], value)
+            }
+            Control::Eq(deck, band, value) => {
+                decks[deck.index()].eq[band.index()] =
+                    scale(value, 127, 24).cast_signed().saturating_sub(12);
+            }
+            Control::Filter(deck, value) => {
+                let d = &mut decks[deck.index()];
+                // The center detent must be dry even though the two
+                // halves have different lengths.
+                let knob = if value <= 64 {
+                    scale(64_u8.saturating_sub(value), 64, 50)
+                        .cast_signed()
+                        .saturating_neg()
                 } else {
-                    i16::from(scale(distance, 63, 80)).saturating_neg()
+                    scale(value.saturating_sub(64), 63, 50).cast_signed()
                 };
+                if d.channel == crate::controls::Channel::Filter {
+                    d.amount = knob;
+                } else {
+                    d.filter = knob;
+                }
             }
             Control::Volume(deck, value) => decks[deck.index()].gain = scale(value, 127, 100),
             Control::Crossfader(value) => crossfade(controls, value),
@@ -293,49 +305,80 @@ impl Surface {
     }
 
     pub(crate) fn tick(&mut self, controls: &mut Controls, now: u32) {
-        for (strip, d) in self.strips.iter_mut().zip(&mut controls.decks) {
-            #[cfg(feature = "browser")]
-            if d.usb {
-                strip.button = Cue::Up;
-                strip.marker = 0;
+        for ((strip, d), cues) in self
+            .strips
+            .iter_mut()
+            .zip(&mut controls.decks)
+            .zip(&mut controls.cues)
+        {
+            if !d.playing {
+                cues.cancel();
             }
             strip.tick(d, now);
         }
     }
 
-    /// End gestures whose releases may be lost. Keep the mixer in place
-    /// so a disconnect cannot bring an off-air deck into the output.
+    /// A gap can swallow both releases and fader movements. Restore
+    /// held previews and require pickup again, preserving the mix.
     pub(crate) fn release(&mut self, controls: &mut Controls) {
-        for (strip, d) in self.strips.iter_mut().zip(&mut controls.decks) {
-            strip.cue(d, 0, false);
+        for ((strip, d), cues) in self
+            .strips
+            .iter_mut()
+            .zip(&mut controls.decks)
+            .zip(&mut controls.cues)
+        {
+            let release = cues.disconnect();
+            if d.playing {
+                jump(d, release);
+            }
+            *strip = Strip::default();
             d.hold = false;
             d.jog_ms = None;
             d.bend = 0;
         }
     }
 
-    /// Snapshot in deck order. The sender can compare each packet with
-    /// its last successful write and invalidate all twenty after a gap.
-    pub(crate) fn leds(&self, controls: &Controls, status: Status) -> [[u8; 4]; 20] {
+    /// The two decks share one 100 Hz clock. PLAY makes two complete
+    /// cycles per second and CUE makes four. Split the latter's 25 ticks
+    /// into 12 dark and 13 lit ticks without drifting out of phase.
+    pub(crate) fn leds(&self, controls: &Controls, status: Status) -> [[u8; 4]; LAMPS] {
         let packet = |msg| usb_midi::encode(0, msg).expect("Mix Ultra LED");
-        let mut packets = [[0; 4]; 20];
+        let mut packets = [[0; 4]; LAMPS];
+        let slow = status.ticks % 50 < 25;
+        let fast = status.ticks % 25 < 13;
         for (deck, row) in [Deck::A, Deck::B]
             .into_iter()
-            .zip(packets.as_chunks_mut::<10>().0)
+            .zip(packets.as_chunks_mut::<11>().0)
         {
             let i = deck.index();
-            let strip = &self.strips[i];
-            let playing = controls.decks[i].playing;
-            let cued = !playing && status.positions[i] == strip.marker;
-            row[0] = packet(mix_ultra::play_led(deck, playing));
-            row[1] = packet(mix_ultra::cue_led(deck, cued));
-            for ((slot, pad), led) in (0..8).zip(&strip.pads).zip(&mut row[2..]) {
-                *led = packet(mix_ultra::hot_cue_led(deck, slot, pad.is_some()).expect("pad A-H"));
+            let d = &controls.decks[i];
+            let cues = &controls.cues[i];
+            let loaded = d.loaded();
+            let rolling = d.playing && !cues.previewing();
+            let cued = if d.playing {
+                cues.master().is_some()
+            } else {
+                cues.master() == Some(position(d, &status, i)) || fast
+            };
+            row[0] = packet(mix_ultra::play_led(deck, loaded && (rolling || slow)));
+            row[1] = packet(mix_ultra::cue_led(deck, loaded && cued));
+            for (slot, led) in (0..8).zip(&mut row[2..10]) {
+                let on = loaded
+                    && cues.hot(slot).is_some()
+                    && !self.strips[i].flash.is_some_and(|(n, _)| n == slot);
+                *led = packet(mix_ultra::hot_cue_led(deck, slot, on).expect("pad A-H"));
             }
+            let routed = matches!(
+                (deck, controls.fx.route),
+                (Deck::A, Route::A) | (Deck::B, Route::B)
+            );
+            row[10] = packet(mix_ultra::fx_led(deck, controls.fx.enabled && routed));
         }
         packets
     }
 }
+
+pub(crate) const LAMPS: usize = 2 * (2 + 8 + 1);
 
 #[cfg(test)]
 mod tests {
@@ -364,7 +407,7 @@ mod tests {
             );
         }
 
-        fn leds(&self) -> [[u8; 4]; 20] {
+        fn leds(&self) -> [[u8; 4]; LAMPS] {
             self.surface.leds(&self.controls, self.status)
         }
     }
@@ -456,6 +499,8 @@ mod tests {
                 ))
             },
         );
+        r.send([11, 0xb1, 8, 64]);
+        r.send([11, 0xb2, 8, 64]);
         for (v, pitch, gain) in [
             (0, 80, 0),
             (63, 1, 50),
@@ -475,7 +520,7 @@ mod tests {
             .apply(|_| false, |_| false, |e| i8::from(e == Encoder::Algorithm));
         let [a, b] = r.controls.decks;
         assert_eq!(r.controls.focus, 0);
-        assert_eq!(r.controls.fx.route, crate::controls::Route::B);
+        assert_eq!(r.controls.fx.route, Route::B);
         assert_eq!((a.pitch, a.gain, a.playing), (-80, 100, true));
         assert_eq!((b.pitch, b.gain, b.playing), (40, 100, false));
         assert_eq!(
@@ -503,13 +548,14 @@ mod tests {
         r.status.positions[1] = marker;
         let down = [9, 0x92, 6, 127];
         let up = [8, 0x85, 6, 64];
-        assert_eq!(r.leds()[11], [9, 0x92, 6, 0]);
+        r.status.ticks = 18;
+        assert_eq!(r.leds()[12], [9, 0x92, 6, 0]);
         r.send(down);
         r.send(down);
-        assert_eq!(r.leds()[11], [9, 0x92, 6, 127]);
+        assert_eq!(r.leds()[12], [9, 0x92, 6, 127]);
         r.send(up);
         r.send(down);
-        assert_eq!(r.leds()[10], [9, 0x92, 7, 127]);
+        assert_eq!(r.leds()[11], [9, 0x92, 7, 127]);
         r.send(up);
         assert!(!r.controls.decks[1].playing);
         assert_eq!(r.controls.decks[1].seek, marker);
@@ -535,21 +581,28 @@ mod tests {
         r.status.positions[0] = marker;
         r.send([9, 0x96, 7, 127]);
         r.send([9, 0x97, 0, 127]);
+        r.send([8, 0x86, 7, 64]);
+        r.send([9, 0x97, 0, 0]);
         assert!(r.controls.decks.iter().all(|d| !d.playing));
         r.status.positions[0] = 0;
         let mut expected = initial;
         expected[9] = [9, 0x96, 7, 127];
-        expected[12] = [9, 0x97, 0, 127];
+        expected[13] = [9, 0x97, 0, 127];
         assert_eq!(r.leds(), expected);
 
         r.send([9, 0x91, 6, 127]);
         r.send([9, 0x96, 7, 127]);
         r.send([9, 0x91, 6, 0]);
+        assert_eq!(r.leds()[9][3], 0);
+        r.surface.tick(&mut r.controls, 8);
+        assert_eq!(r.leds()[9][3], 127);
+        r.send([9, 0x91, 7, 127]);
+        r.send([9, 0x96, 7, 0]);
         r.send([9, 0x96, 15, 127]);
         assert_eq!(r.controls.decks[0].seek, marker);
         assert!(r.controls.decks[0].playing);
         assert_eq!(r.leds()[9], [9, 0x96, 7, 0]);
-        assert_eq!(r.leds()[12], [9, 0x97, 0, 127]);
+        assert_eq!(r.leds()[13], [9, 0x97, 0, 127]);
     }
 
     #[test]
@@ -574,7 +627,7 @@ mod tests {
             r.surface
                 .apply(&mut r.controls, r.status, [11, 0xb2, 9, 64], now)
         );
-        for (elapsed, expected) in [(6, -40), (7, -34), (7, -34), (9, -22), (13, 0)] {
+        for (elapsed, expected) in [(5, -40), (6, 0), (7, 0)] {
             r.surface.tick(&mut r.controls, now.wrapping_add(elapsed));
             assert_eq!(r.controls.decks[1].bend, expected);
         }
@@ -585,6 +638,9 @@ mod tests {
     fn a_gap_releases_touch_preview_and_bend_but_preserves_the_mix() {
         let mut r = Rig::new();
         r.send([9, 0x91, 6, 127]);
+        r.send([9, 0x91, 6, 0]);
+        r.send([9, 0x91, 6, 127]);
+        assert!(r.controls.decks[0].playing);
         r.send([9, 0x91, 8, 127]);
         r.send([9, 0x92, 7, 127]);
         r.send([11, 0xb2, 9, 1]);
@@ -602,15 +658,150 @@ mod tests {
 
     #[test]
     fn a_late_cue_release_respects_panel_rewind_and_play() {
-        for stop in [Button::Rec, Button::Play] {
+        for buttons in [&[Button::Rec, Button::Play][..], &[Button::Play]] {
             let mut r = Rig::new();
             r.send([9, 0x91, 6, 127]);
-            for button in [stop, Button::Play] {
-                r.controls.apply(|b| b == button, |_| false, |_| 0);
+            r.send([9, 0x91, 6, 0]);
+            r.send([9, 0x91, 6, 127]);
+            assert!(r.controls.cues[0].previewing());
+            for button in buttons {
+                r.controls.apply(|b| b == *button, |_| false, |_| 0);
                 r.surface.tick(&mut r.controls, 0);
             }
             r.send([8, 0x81, 6, 0]);
             assert!(r.controls.decks[0].playing);
         }
+    }
+
+    #[test]
+    fn tempo_waits_for_pickup_after_panel_changes_and_gaps() {
+        let mut r = Rig::new();
+        r.send([11, 0xb1, 8, 2]);
+        assert_eq!(r.controls.decks[0].pitch, 0);
+        r.send([11, 0xb1, 8, 66]);
+        assert_eq!(r.controls.decks[0].pitch, -3);
+        r.controls.apply(
+            |_| false,
+            |_| false,
+            |e| if e == Encoder::Knob1 { 13 } else { 0 },
+        );
+        r.send([11, 0xb1, 8, 60]);
+        assert_eq!(r.controls.decks[0].pitch, 10);
+        r.send([11, 0xb1, 8, 55]);
+        assert_eq!(r.controls.decks[0].pitch, 11);
+        r.surface.release(&mut r.controls);
+        r.send([11, 0xb1, 8, 127]);
+        assert_eq!(r.controls.decks[0].pitch, 11);
+    }
+
+    #[test]
+    fn mixer_knobs_and_shared_fx_follow_the_physical_strip() {
+        let mut r = Rig::new();
+        let fx = r.controls.fx;
+        for (cc, value) in [(2, 127), (3, 0), (4, 64), (1, 0)] {
+            r.send([11, 0xb2, cc, value]);
+        }
+        assert_eq!(r.controls.decks[1].eq, [12, -12, 0]);
+        assert_eq!(r.controls.decks[1].amount, -50);
+        assert_eq!(r.controls.decks[0], Controls::new().decks[0]);
+        r.send([11, 0xb2, 1, 64]);
+        assert_eq!(r.controls.decks[1].amount, 0);
+        r.controls.decks[1].channel = crate::controls::Channel::Reverb;
+        r.controls.decks[1].amount = 73;
+        r.send([11, 0xb2, 1, 127]);
+        assert_eq!(
+            (r.controls.decks[1].filter, r.controls.decks[1].amount),
+            (50, 73)
+        );
+        for (ch, route, lamps) in [
+            (0x91, Route::A, [127, 0]),
+            (0x92, Route::B, [0, 127]),
+            (0x92, Route::B, [0, 0]),
+        ] {
+            r.send([9, ch, 0x11, 127]);
+            assert_eq!(r.controls.fx.route, route);
+            assert_eq!(r.controls.fx.enabled, lamps != [0, 0]);
+            assert_eq!([r.leds()[10][3], r.leds()[21][3]], lamps);
+            assert_eq!(r.controls.fx.beat, fx.beat);
+            assert_eq!(r.controls.focus, 0);
+        }
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn usb_cue_points_are_owned_by_the_loaded_track() {
+        use crate::stream::State;
+        let mut r = Rig::new();
+        r.controls.decks[0].usb = true;
+        assert_eq!([r.leds()[0][3], r.leds()[1][3]], [0, 0]);
+        r.send([9, 0x96, 1, 127]);
+        assert_eq!(r.controls.cues[0].hot(1), None);
+        assert!(r.controls.load_usb(0));
+        r.controls.decks[0].usb_audio = State::Ready;
+        r.status.revisions[0] = r.controls.decks[0].cue;
+        r.status.positions[0] = 123_456;
+        r.send([9, 0x96, 1, 127]);
+        r.send([9, 0x96, 1, 0]);
+        assert!(!r.controls.decks[0].playing);
+        r.status.positions[0] = 987_654;
+        r.send([9, 0x96, 1, 127]);
+        assert_eq!(r.controls.decks[0].seek, 123_456);
+        assert!(r.controls.decks[0].playing);
+        assert!(!r.controls.load_usb(0));
+        r.status.ticks = 32;
+        assert_eq!(r.leds()[0][3], 0);
+        r.send([8, 0x86, 1, 48]);
+        assert!(!r.controls.decks[0].playing);
+        assert_eq!(r.controls.decks[0].seek, 123_456);
+        r.send([9, 0x96, 1, 127]);
+        r.send([9, 0x91, 7, 127]);
+        r.send([9, 0x96, 1, 0]);
+        assert!(r.controls.decks[0].playing);
+        assert_eq!(r.leds()[0][3], 127);
+        r.send([9, 0x96, 1, 127]);
+        r.send([9, 0x96, 1, 0]);
+        assert!(r.controls.decks[0].playing);
+        r.send([9, 0x91, 6, 127]);
+        assert_eq!(r.controls.decks[0].seek, 0);
+        assert!(r.controls.load_usb(0));
+        assert_eq!(r.controls.cues[0].hot(1), None);
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn shifted_search_covers_ninety_seconds_and_clamps_at_both_ends() {
+        for (rate48, span) in [(false, 3_969_000), (true, 4_320_000)] {
+            let mut frame = 0;
+            for _ in 0..4 {
+                frame = search(frame, 62, 0, rate48);
+            }
+            assert_eq!(frame, span);
+            assert_eq!(search(5, -1, 0, rate48), 0);
+            assert_eq!(search(5, 1, 25, rate48), 24);
+        }
+    }
+
+    #[test]
+    fn transport_lamps_share_phase_and_follow_play_intent() {
+        let mut r = Rig::new();
+        for tick in 0..100 {
+            r.status.ticks = tick;
+            let lamps = r.leds();
+            for i in [0, 11] {
+                assert_eq!(lamps[i][3] != 0, tick % 50 < 25);
+                assert_eq!(lamps[i + 1][3] != 0, tick % 25 < 13);
+            }
+        }
+        r.send([9, 0x91, 7, 127]);
+        r.send([9, 0x91, 8, 127]);
+        assert_eq!([r.leds()[0][3], r.leds()[1][3]], [127, 0]);
+        r.send([9, 0x91, 8, 0]);
+        r.send([9, 0x91, 7, 127]);
+        r.send([9, 0x91, 6, 127]);
+        r.send([9, 0x91, 6, 0]);
+        r.send([9, 0x91, 6, 127]);
+        assert_eq!([r.leds()[0][3], r.leds()[1][3]], [0, 127]);
+        r.send([9, 0x91, 7, 127]);
+        assert_eq!([r.leds()[0][3], r.leds()[1][3]], [127, 127]);
     }
 }

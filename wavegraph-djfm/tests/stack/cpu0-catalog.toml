@@ -1,0 +1,6 @@
+# Follow one catalog walk into the source reader. The supervisor
+# allowance covers subsequent calls below the reader prologue.
+route = [
+    "<wavegraph_djfm::browser::catalog::Catalog>::start::<wavegraph_djfm::browser::drive::Observed<wavegraph_djfm::browser::reconnect::Disk>>::{closure#0}",
+    "<wavegraph_djfm::browser::catalog::Source>::next::<wavegraph_djfm::browser::drive::Observed<wavegraph_djfm::browser::reconnect::Disk>>::{closure#0}",
+]

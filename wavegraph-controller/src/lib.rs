@@ -33,6 +33,25 @@ impl Deck {
     }
 }
 
+/// The three equalizer knobs on each mixer channel, ordered by frequency.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EqBand {
+    /// Bass.
+    Low,
+    /// Midrange.
+    Mid,
+    /// Treble.
+    High,
+}
+
+impl EqBand {
+    /// Index into the channel's low, mid, and high settings.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// A physical jog-wheel gesture. Turns report signed relative ticks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Jog {
@@ -50,6 +69,10 @@ pub enum Jog {
 pub enum Control {
     /// Toggle the deck transport on a button press.
     PlayPause(Deck),
+    /// Press Shift+Play to retrigger the main cue.
+    Stutter(Deck),
+    /// Select or bypass the shared beat effect on this deck.
+    Fx(Deck),
     /// Press or release the deck's main Cue button.
     Cue(Deck, bool),
     /// Press a performance pad in Hot Cue mode. Slots run from zero (A) to seven (H).
@@ -60,6 +83,13 @@ pub enum Control {
         slot: u8,
         /// Shift+pad deletes the cue.
         clear: bool,
+    },
+    /// Release the physical pad, even if Shift changed while it was held.
+    HotCueRelease {
+        /// Physical deck.
+        deck: Deck,
+        /// Zero-based pad number.
+        slot: u8,
     },
     /// Return to the beginning of the track and pause.
     Rewind(Deck),
@@ -76,6 +106,10 @@ pub enum Control {
     Tempo(Deck, u8),
     /// Set channel volume from silence (0) to unity (127).
     Volume(Deck, u8),
+    /// Set the channel filter from its absolute seven-bit knob position.
+    Filter(Deck, u8),
+    /// Set one channel EQ band from its absolute seven-bit knob position.
+    Eq(Deck, EqBand, u8),
     /// Load the selected track into the deck.
     Load(Deck),
     /// Set the crossfader, from fully left (0) to fully right (127).

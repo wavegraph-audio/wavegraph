@@ -35,10 +35,17 @@ The player mapping covers the browser encoder, Load, Play, Cue, Shift+Cue,
 both jog wheels, both tempo and channel-volume faders, and the crossfader.
 The wheels report touch and release plus signed top and ring movement on
 each Shift layer. Cue reports both button edges for momentary auditioning.
-All five faders report absolute seven-bit positions. Crossfader 0 selects
+Shift+Play reports a separate Stutter press to retrigger the main cue.
+The filter, three EQ knobs per deck, and all five faders report absolute
+seven-bit positions. The mapping ignores the fine adjustments in paired
+CCs and keeps Shift+High separate from the EQ. Crossfader 0 selects
 deck A and 127 selects deck B. Each deck has independent Play and Cue LEDs.
+The FX selector reports a press on deck note 0x11. The experimental
+`mix_ultra::fx_led` uses the same address for feedback.
 In HOT CUE mode, the eight pad presses select slots A–H and Shift+pad clears
-the corresponding slot. `mix_ultra::hot_cue_led` lights an occupied pad on
+the corresponding slot. Both layers report `Control::HotCueRelease` for the
+same slot, so an audition can end even if Shift changed while the pad was
+held. `mix_ultra::hot_cue_led` lights an occupied pad on
 its deck’s performance-pad channel. The other pad modes have separate addresses.
 
 A desktop or mobile MIDI callback can pass its message directly to

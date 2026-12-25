@@ -4,10 +4,14 @@
 use super::{
     Browser, Catalog, Command, View,
     drive::Label,
-    reconnect::{Exchange, Recovery, Server},
+    reconnect::{Exchange, ReadBuffer, Recovery, Server},
 };
 use crate::{controls::Controls, stream::Player};
-use core::fmt::Write as _;
+use core::{
+    fmt::Write as _,
+    pin::{Pin, pin},
+    task::{Context, Poll},
+};
 use embassy_futures::select::{Either, select};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -48,6 +52,15 @@ fn storage() -> &'static mut Catalog {
     INDEX.init_with(Catalog::new)
 }
 
+/// Keep the mounted session's scratch space out of decoder setup on SOFT0.
+/// Setup uses about 30 KiB and a USB poll can reserve another 24 KiB.
+/// Inlining both into the same poll exceeds the 48 KiB supervisor stack.
+/// The boundary must be on the poll itself, not the future constructor.
+#[inline(never)]
+fn poll_session<F: Future>(session: Pin<&mut F>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    session.poll(cx)
+}
+
 /// A new drive starts with no old gestures, file handles, or bookmarks.
 /// Poll from startup so a performer can confirm a drive from the decks.
 pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut Controls))) {
@@ -73,11 +86,13 @@ pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut
     loop {
         let started = now();
         let exchange = Exchange::default();
-        let result = select(
-            serve(&mut host, &exchange, mount.limit()),
-            session(&exchange, &mut input, catalog, &mut player),
-        )
-        .await;
+        let result = {
+            let mut active = pin!(select(
+                serve(&mut host, &exchange, mount.limit()),
+                session(&exchange, &mut input, catalog, &mut player),
+            ));
+            core::future::poll_fn(|cx| poll_session(active.as_mut(), cx)).await
+        };
         let exit = match result {
             Either::First(exit) => exit,
             Either::Second(Ok(())) => Exit::Rescan,
@@ -167,8 +182,13 @@ async fn connection(
     let bus = usb::BusState::new();
     let device = before(deadline, usb::enumerate(port, &bus)).await?;
     let mut drive = before(deadline, device.open()).await?;
-    let mut scratch = [0; 512];
-    if !before(deadline, server.attach(exchange, &mut drive, &mut scratch)).await? {
+    let mut buffer = ReadBuffer::new();
+    if !before(
+        deadline,
+        server.attach(exchange, &mut drive, &mut buffer.sectors[0]),
+    )
+    .await?
+    {
         return Ok(Exit::Changed);
     }
 
@@ -198,7 +218,9 @@ async fn connection(
             .min(started.saturating_add(1200));
         before(
             Instant::from_millis(limit),
-            server.transfer(exchange, &mut drive, &mut scratch),
+            server.transfer(exchange, &mut buffer, async |lba, sectors| {
+                drive.read(lba, sectors).await
+            }),
         )
         .await?;
         recovery.recovered();
