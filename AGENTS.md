@@ -18,11 +18,80 @@ Preserve `-Dwarnings` when adding target-specific flags. Reusable workflows
 do not inherit the caller's `env`, so check the flags where Cargo runs.
 Fix warnings on every supported toolchain, including the crate's MSRV.
 
+## Prevent recurring bugs at the source
+
+When two pieces of state can disagree, find the operation that lets
+them diverge. Prefer one source of truth and derive the other value.
+Where a rule must hold across callers, encode it in the owning type or
+a checked transition. Add a regression test at that boundary. Keep
+hardware access narrow so the same safe logic runs in host tests.
+
+Start with a concrete use case and put the invariant where the data
+lives. Give callers a safe default. When several callers repeat the
+same bookkeeping, move it behind a shared operation. Keep register
+access, DMA ownership, and interrupt synchronization in the BSP.
+Prefer `#![forbid(unsafe_code)]` for the software built on top of it.
+
+Make CI reject violations of each rule it can check. Prefer a type
+error for an invalid operation and a compile-fail test that keeps it
+invalid. Exercise the real implementation with simulated inputs and
+check the observable result. Verify the relevant job actually runs on
+changes to the owning crate and its dependencies. When practical,
+reintroduce the failure locally and confirm that the check catches it.
+Document what still needs a physical device.
+
 ## Instrument UI design
 
 Consult [wavegraph-ui/DESIGN.md](wavegraph-ui/DESIGN.md) when making UI
 design decisions in this workspace. It describes how to measure an
 instrument, allocate rack space, and keep drawing and input aligned.
+
+### Light every available FM-1 button
+
+**If a player can press a labeled button here, they must be able to
+read it in the dark.** Apply this rule in WaveGraph FM-1 and DJFM,
+including ways out of pages, modifiers, chords, and long presses.
+OCT- and OCT+ follow the same rule. Piano keys have separate musical
+feedback.
+
+The [fm1-controls button API](https://docs.rs/fm1-controls/latest/fm1_controls/buttons/)
+couples input to light. WaveGraph decides which actions belong on the
+current page. Use `ButtonGroup` to register each action once on
+`FunctionButtons`, then read the same binding by `FunctionButtonId`.
+A registered action lights its label by default. Unregistering it
+disables its input and clears its lamp. For example, if DJFM opens
+a picker with EDIT only in FX, leaving FX must remove that binding.
+Never maintain a second list of visible labels.
+
+Keep normal startup states steady. Use the BSP's equal on/off blink
+for an explicit mode such as EDIT or solo, and pulse on a musical
+division. Use `register_toggle` when every press flips a local switch.
+If a preset, remote command, hold, or chord can change the result, use
+`register` and derive the indication from the owner of that state.
+
+For example, SEL reflects pattern playback on the scope and the strip
+activator in the mixer. Show enabled at full brightness and disabled
+with `Animation::Dim`. Keep modifiers such as SEL+key erase steady.
+Only blink SEL for the focused solo. A second latch would drift from
+the mix. A dim label still accepts input on every sweep.
+
+Call `update` once per complete sweep. Read edges and chords from
+the binding even during a blink's dark interval. Keep one `ButtonLights`
+across page changes and call `apply` once per sweep. Pass the audio
+clock's position via `LightTime::synced` for musical pulses. Let the
+BSP handle PWM and both PLAY/STOP colors. If the column interrupt can
+repeat an image, advance the BSP's `DimPwm` at each physical sweep
+boundary. Keep binding, gesture handling, and animation rendering out
+of the column interrupt.
+
+Test input and lamp output together at boot and after changes to the
+page, focus, connected devices, or held modifiers. Include a chord in
+one sweep, a press during a blink, and both PLAY/STOP channels going
+dark on unbind. Verify the duty limits over a complete PWM cycle in
+CI. On hardware, watch a full fade in the dark. The label should stay
+readable at the bottom and the change in brightness should be clear.
+Record the selected setting and any visible flicker with the test
+results. Keep the calibrated default in the BSP so both apps inherit it.
 
 ### Preserve two-handed performance
 
@@ -50,6 +119,12 @@ verify ALGORITHM browses presets again.
 Keep application-specific code in the application crate. `wavegraph-fm1`
 owns its flash layout and panel wiring, `wg338` owns its rack layout, and
 `wavegraph-dj` owns its deck workflow and controller bindings.
+
+Share behavior common to WaveGraph FM-1 and DJFM in `wavegraph-fm1-core`.
+Keep it usable by a third app without importing either firmware. Each
+app chooses its actions and mappings. General button groups, scanning,
+and lamp patterns belong in `fm1-controls`. Use the pinned BSP's APIs
+where available and keep any compatibility code at the shared boundary.
 
 Upstream crates provide reusable components. Name their modules, types,
 and Cargo features for the instrument, format, or operation they provide.

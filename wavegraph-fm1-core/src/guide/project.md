@@ -18,7 +18,7 @@ Keep the generated `[package]` section of `Cargo.toml`. Replace the empty
 `[dependencies]` section with the following. The paths keep the example,
 runtime, synth, and DSP types on the same revision, including before a
 crates.io release. Adjust them if you named the checkout differently.
-`wavegraph-fm1-core` selects `fm1` 0.3.2 or later in the 0.3 series.
+`wavegraph-fm1-core` selects `fm1` 0.3.3 or later in the 0.3 series.
 Cargo resolves the audio driver, worker, and RTICX against the same
 published board types.
 

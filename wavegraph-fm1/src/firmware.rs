@@ -163,8 +163,10 @@ impl Settings {
         }
     }
 
-    fn sel_lamp(&self) -> bool {
-        match self.nav.view {
+    /// SEL follows the setting it edits. A modifier or one-shot action
+    /// has no persistent off state, so leave its label at full brightness.
+    fn sel_setting(&self) -> Option<bool> {
+        Some(match self.nav.view {
             View::Mixer | View::Channel => self.mixer.0[self.nav.focus.index()].enabled,
             View::BeatFx(crate::fx::BeatEffect::Echo) => {
                 self.fx.echo_input_open && self.fx.delay.enabled
@@ -180,41 +182,24 @@ impl Settings {
             }
             View::Lfo => self.tracks[self.nav.focus.index()].lfo.enabled,
             View::Arp => self.tracks[self.nav.focus.index()].arp.enabled,
-            View::Fx => self.nav.insert_slot().is_some_and(|slot| {
+            View::Fx => {
+                let slot = self.nav.insert_slot()?;
                 self.tracks[self.nav.focus.index()].inserts[usize::from(slot)].enabled()
-            }),
+            }
             View::MasterFx(Some(row)) => self.fx.enabled(row),
-            View::Envelope if self.nav.part() == Part::Hoover => {
-                self.tracks[self.nav.focus.index()].hoover_page()
-                    != crate::instrument::HooverPage::Times
-            }
-            View::Envelope
-                if matches!(
-                    self.nav.part(),
-                    Part::Mono
-                        | Part::Polysynth
-                        | Part::Supersaw
-                        | Part::Wavetable
-                        | Part::Fm
-                        | Part::Sampler
-                ) =>
-            {
-                self.tracks[self.nav.focus.index()].envelope_target != EnvelopeTarget::Amp
-            }
-            View::Envelope if self.nav.part().is_kit() => self.tracks[self.nav.focus.index()]
-                .drum_mix()
-                .page
-                .level_offset()
-                .is_some(),
             View::Scope => self.seq.enabled[self.nav.focus.index()],
-            View::SampleEdit | View::Envelope => self.tracks[self.nav.focus.index()].voice_tap,
+            View::SampleEdit => self.tracks[self.nav.focus.index()].voice_tap,
+            View::Envelope if matches!(self.nav.part(), Part::Bass | Part::Guitar) => {
+                self.tracks[self.nav.focus.index()].voice_tap
+            }
             View::Sequencer => match self.seq.page {
-                Some(SeqPage::Generate) => self.seq.preview_bars != 0,
-                Some(SeqPage::Step | SeqPage::Jam | SeqPage::Take) => false,
+                Some(SeqPage::Generate | SeqPage::Step | SeqPage::Jam | SeqPage::Take) => {
+                    return None;
+                }
                 _ => self.seq.enabled[self.seq.channel.index()],
             },
-            _ => false,
-        }
+            _ => return None,
+        })
     }
 }
 
@@ -352,7 +337,7 @@ pub struct Frame {
     pub(super) labels: Labels,
 }
 
-#[fm1_rticx::app(dispatchers = [SOFT0, SOFT1, SOFT2, SOFT3])]
+#[fm1_rticx::app(dispatchers = [SOFT0, SOFT1, SOFT2])]
 mod app {
     use super::render::{RenderBlock, Renderer, ScopeClock};
     use wavegraph_fm1_core::{Driver, OutputHealth, Refilled, peer};
@@ -367,21 +352,21 @@ mod app {
             Instrument, Master, Node, Note, Part, Programs, RoutedEvents,
         },
         keys::{
-            BLACK_KEYS, DrumTap, KeyMap, Keys, MidiAction, MidiEvent, PanelPads, Piano, Press,
-            STEP_KEYS, decode_input,
+            BLACK_KEYS, DrumTap, KeyMap, Keys, MidiAction, MidiEvent, Piano, Press, STEP_KEYS,
+            decode_input,
         },
         midi_out::OutputQueue,
         mixer::{Mixer, Sends},
         overload::Overloads,
         panel::{
-            CHANNELS, Channel, EditButton, Navigation, PageButton, SaveButton, SceneKey, SelButton,
-            View, pattern_lamps, pattern_press_lamp,
+            Buttons, CHANNELS, Channel, EditButton, Lamps, Navigation, PageButton, SaveButton,
+            SceneKey, SelButton, View, pattern_lamps, pattern_press_lamp,
         },
         quick_mix::{self, MUTE_KEYS},
         remote::{Responder, Snapshot, TransportCommand, TransportInbox},
         screen::Screen,
         sequencer::{
-            DrumKits, SeqPage, Sequencer,
+            BankPosition, DrumKits, Position, SeqPage, Sequencer,
             bank::{flash, transfer::Import},
             edit::{Address, BankAction, EDITS, Recorder},
             generate::Roll,
@@ -393,8 +378,8 @@ mod app {
     use core::pin::pin;
     use fm1_audio::{FRAME_RATE, OUTPUT_FRAMES, Output, Refill, Stats};
     use fm1_controls::{
-        Button, Encoder, Gesture, Leds, PianoKey, PianoTouch, PlayLedState, Scan, TapHold,
-        TouchControls,
+        Button, Encoder, Gesture, Leds, PianoKey, PianoTouch, Scan, TapHold, TouchControls,
+        buttons::{ButtonGroup, DimPwm, FunctionButtonId as Id, Recording},
     };
     use fm1_rticx::{
         bsp::{
@@ -408,6 +393,7 @@ mod app {
         rticx::asynchronous::{
             channel::{Receiver, Sender},
             make_channel,
+            yield_now::yield_now,
         },
         time::{Clock, DeadlineClock, ExtU32, Timebase, Timer5, TimerSlot},
     };
@@ -422,8 +408,14 @@ mod app {
     use wavegraph_fx::{ChannelMixer, Delay, REVERB_SAMPLES, Reverb};
     use wavegraph_wavetable::Tuning;
 
-    const SCANS: usize = 8;
-    const SWEEPS: usize = 4;
+    // Keep the former four raw and eight decoded slots' worth of input
+    // history (12 x 1.1 ms) without buffering copies of the sequencer.
+    const SWEEPS: usize = 12;
+    // A gap restarts the 303 trace. Four 128-frame blocks at 44.1 kHz
+    // cover 11.6 ms of CPU0 jitter. Observe may own one more while the
+    // interrupt fills the queue. These buffers never delay audio output.
+    const SCOPE_QUEUE: usize = 4;
+    const SCOPE_POOL: usize = SCOPE_QUEUE + 1;
     const MIDI_EVENTS: usize = 32;
     const PIANO_KEYS: usize = PianoKey::COUNT as usize;
 
@@ -434,18 +426,6 @@ mod app {
         tick: u32,
         now: u32,
         missed_releases: Option<u32>,
-    }
-
-    pub struct PanelFrame {
-        sel: bool,
-        echo_step_edited: bool,
-        quick_mix: bool,
-        faders: [(bool, u8); CHANNELS],
-        scan: Scan,
-        seq: Sequencer,
-        nav: Navigation,
-        pads: [PanelPads; CHANNELS],
-        held: Vec<Press, PIANO_KEYS>,
     }
 
     const RATE_HZ: u32 = (FRAME_RATE.0 + FRAME_RATE.1 / 2) / FRAME_RATE.1;
@@ -488,8 +468,6 @@ mod app {
     struct Shared {
         settings: Performance,
         bumper: Bumper,
-        leds: (Leds, [KeySettings; CHANNELS]),
-        drum_steps: u16,
         frame: Frame,
         battery_low: bool,
         help_visible: bool,
@@ -667,10 +645,9 @@ mod app {
         let (editor, driver) =
             startup.prime(slot, EDITS.take(), || Renderer::new(instrument, gate));
         let (raw, sweeps) = make_channel!(Sweep, SWEEPS);
-        static LAMPS: ConstStaticCell<mailbox::Mailbox<Leds>> =
+        static LAMPS: ConstStaticCell<mailbox::Mailbox<Lamps>> =
             ConstStaticCell::new(mailbox::Mailbox::new());
         let (publish, lamps) = LAMPS.take().split();
-        let (scans, input) = make_channel!(PanelFrame, SCANS);
         let (wake_usb, outbound) = make_channel!((), 1);
         let (midi_out, midi_in) = make_channel!(MidiEvent, MIDI_EVENTS);
         // The RTICX entry frame lives on the user stack while interrupts run.
@@ -681,12 +658,12 @@ mod app {
         static PIANO: ConstStaticCell<Piano<PIANO_KEYS>> = ConstStaticCell::new(Piano::new());
         static HELD: ConstStaticCell<Vec<Press, PIANO_KEYS>> = ConstStaticCell::new(Vec::new());
         static CAPTURE: StaticCell<Capture> = StaticCell::new();
-        // Observe can be interrupted with one block in hand while two more
-        // queue up. Transfer ownership of each buffer so ALNK0 never copies
+        // Transfer ownership of each buffer so ALNK0 never copies
         // an entire trace and label set under the channel's interrupt mask.
-        static SCOPES: [StaticCell<ScopeBlock>; 3] = [const { StaticCell::new() }; 3];
-        let (tap, blocks) = make_channel!(&'static mut ScopeBlock, 2);
-        let (mut recycle, free) = make_channel!(&'static mut ScopeBlock, 3);
+        static SCOPES: [StaticCell<ScopeBlock>; SCOPE_POOL] =
+            [const { StaticCell::new() }; SCOPE_POOL];
+        let (tap, blocks) = make_channel!(&'static mut ScopeBlock, SCOPE_QUEUE);
+        let (mut recycle, free) = make_channel!(&'static mut ScopeBlock, SCOPE_POOL);
         for slot in &SCOPES {
             let block = slot.init_with(|| ScopeBlock {
                 samples: [0; OUTPUT_FRAMES],
@@ -704,8 +681,15 @@ mod app {
         let mut controls = board.panel.into_touch_controls();
         controls.enable_battery();
         let mut leds = Leds::default();
-        leds.set_play(PlayLedState::Red);
-        leds.set(Button::Sel, initial.sel_lamp());
+        let mut buttons = Buttons::new();
+        buttons.bind(
+            &initial.nav,
+            &initial.seq,
+            false,
+            initial.sel_setting(),
+            Recording::Idle,
+        );
+        let image = buttons.render(&mut leds, 0, None, 0);
         (
             Shared {
                 settings: Performance {
@@ -715,8 +699,6 @@ mod app {
                     pending_tracks: 0,
                 },
                 bumper: Bumper::default(),
-                leds: (leds, [KeySettings::default(); CHANNELS]),
-                drum_steps: 0,
                 frame: Frame {
                     trace: FLAT,
                     labels: initial.labels(false),
@@ -773,7 +755,8 @@ mod app {
                     controls: controls.into(),
                     raw,
                     lamps,
-                    leds,
+                    image,
+                    dim: DimPwm::default(),
                     missed_releases: None,
                 },
                 panel: Panel {
@@ -784,8 +767,9 @@ mod app {
                     nav: Navigation::INITIAL,
                     seq,
                     saved_song: song,
-                    scans,
                     leds,
+                    drum_steps: 0,
+                    buttons,
                     octave_chord: TapHold::new(2 * Timers::CRYSTAL_HZ),
                     edit_button: EditButton::default(),
                     step_exit: None,
@@ -794,14 +778,10 @@ mod app {
                     save_button: SaveButton::default(),
                     quick_mix: quick_mix::button(),
                     faders: Mixer::INITIAL,
-                    echo_step_edited: false,
                     pattern_pressed_at: None,
                     drum_taps: None,
                     recorder: Recorder::default(),
                     roll: None,
-                },
-                input: Input {
-                    input,
                     alternate_sends: [Sends::GUITAR; CHANNELS],
                     last_drum_row: None,
                     midi: midi_in,
@@ -845,7 +825,6 @@ mod app {
         StartAudio::spawn(()).expect("one audio startup");
         Panel::spawn(()).expect("one panel task");
         Edit::spawn(()).expect("one edit task");
-        Input::spawn(()).expect("one input task");
         Observe::spawn(()).expect("one scope task");
         Draw::spawn(()).expect("one display task");
         Usb::spawn(()).expect("one USB task");
@@ -860,8 +839,9 @@ mod app {
         timer: Timer5,
         controls: Cpu0<TouchControls>,
         raw: Sender<'static, Sweep, SWEEPS>,
-        lamps: mailbox::Receiver<'static, Leds>,
-        leds: Leds,
+        lamps: mailbox::Receiver<'static, Lamps>,
+        image: Lamps,
+        dim: DimPwm,
         missed_releases: Option<u32>,
     }
 
@@ -871,17 +851,15 @@ mod app {
         #[inline(never)]
         fn exec(&mut self) {
             self.timer.on_interrupt();
-            // A late update leaves the previous lamps driven. Never wait
-            // for the sequencer while a velocity probe shares an LED line.
-            if let Some(leds) = self.lamps.try_recv() {
-                self.leds = leds;
-            }
-            let Some((scan, touch)) = self.controls.scan(&self.leds) else {
+            let Some((scan, touch)) = self.controls.scan(&self.image.leds) else {
                 return;
             };
 
-            // Each sweep takes 11 ticks. If the task falls four sweeps
-            // behind, preserve key-ups until a later sweep can carry them.
+            // scan has already driven column 0. Use one image for the next
+            // eleven slots (1..=10, then 0), even if the producer runs late.
+            self.image.advance(self.lamps.try_recv(), &mut self.dim);
+
+            // If the queue fills, carry key-ups into the next accepted sweep.
             // A lost release could otherwise leave a note sounding forever.
             let sweep = Sweep {
                 scan,
@@ -901,17 +879,20 @@ mod app {
         }
     }
 
-    #[async_task(priority = 5, shared = [leds, drum_steps, motion, timing, battery_low, help_visible, save_phase, remote_transport, bank_import])]
+    // Only column dwell time needs priority over audio. Handle each sweep
+    // alongside scope capture, below both the audio and USB interrupts.
+    #[async_task(priority = 2, shared = [settings, midi_epoch, desired_gain, motion, timing, battery_low, help_visible, save_phase, remote_transport, bank_import])]
     struct Panel {
         draw_wake: Sender<'static, (), 1>,
         sweeps: Receiver<'static, Sweep, SWEEPS>,
-        publish: mailbox::Sender<'static, Leds>,
+        publish: mailbox::Sender<'static, Lamps>,
         piano: &'static mut Piano<PIANO_KEYS>,
         nav: Navigation,
         seq: Sequencer,
         saved_song: Song,
-        scans: Sender<'static, PanelFrame, SCANS>,
         leds: Leds,
+        drum_steps: u16,
+        buttons: Buttons,
         octave_chord: TapHold,
         edit_button: EditButton,
         step_exit: Option<Channel>,
@@ -920,23 +901,18 @@ mod app {
         save_button: SaveButton,
         quick_mix: TapHold,
         faders: Mixer,
-        echo_step_edited: bool,
         pattern_pressed_at: Option<u32>,
         drum_taps: Option<(Slot, wavegraph_909::Voice, [DrumTap; 16])>,
         recorder: Recorder,
         roll: Option<Roll>,
-    }
-
-    impl RticAsyncTask for Panel {
-        type SpawnInput = ();
-        async fn exec(&mut self, (): ()) {
-            while let Ok(sweep) = self.sweeps.recv().await {
-                self.process(sweep);
-                // Only complete lamp images cross the task boundary. If
-                // catching up, the next sweep publishes the state again.
-                let _ = self.publish.try_send(self.leds);
-            }
-        }
+        alternate_sends: [Sends; CHANNELS],
+        last_drum_row: Option<(Address, wavegraph_909::Voice, u32)>,
+        midi: Receiver<'static, MidiEvent, MIDI_EVENTS>,
+        trs: Cpu0<MidlyRx>,
+        keys: &'static mut Keys<PIANO_KEYS>,
+        held: &'static mut Vec<Press, PIANO_KEYS>,
+        edit_wake: Sender<'static, (), 1>,
+        settings: &'static mut Settings,
     }
 
     impl Panel {
@@ -957,8 +933,9 @@ mod app {
             let _ = self.draw_wake.try_send(());
         }
 
-        // Only the column handler needs to run from SRAM. Keep the
-        // once-per-sweep work in flash alongside the page handlers.
+        // SAFETY: startup copies this hot path into executable SRAM. Page
+        // handlers stay in flash. No interrupt mask spans a whole sweep.
+        #[unsafe(link_section = ".data.wavegraph_panel")]
         #[inline(never)]
         fn process(
             &mut self,
@@ -982,41 +959,37 @@ mod app {
             {
                 let _ = self.draw_wake.try_send(());
             }
-            // Start with the UI button lamps each sweep, then add the physical key lamps.
-            let (base, key_settings) = self.shared().leds.lock(|leds| *leds);
-            self.leds = base;
-            let song = self.shared().motion.lock(|m| m.song);
+            // Sample the audio clock once. ALNK can now interrupt this
+            // task, even between routing a REC press and drawing its lamp.
+            self.leds = Leds::default();
+            self.buttons.actions.update(&scan);
+            let (song, position, transport, banks, clipboard) = self
+                .shared()
+                .motion
+                .lock(|m| (m.song, m.position, m.transport, m.banks, m.clipboard.state));
             self.seq.follow_song(song, &self.nav.rack);
-            self.save_sequence(&scan, song);
+            self.save_sequence(song);
             // This task owns the sequencer. Publishing through its ordinary
             // snapshot keeps remote transport changes across every later scan.
             if let Some(command) = self.shared().remote_transport.lock(TransportInbox::take) {
                 self.recorder = Recorder::default();
                 command.apply(&mut self.seq);
             }
-            if self.seq.save != SaveStatus::Saving && scan.pressed(Button::Play) {
+            if self.seq.save != SaveStatus::Saving && self.buttons.actions[Id::Play].pressed() {
                 self.seq.transport.toggle();
                 if !self.seq.transport.playing() && self.seq.page == Some(SeqPage::Record) {
                     self.seq.back();
                 }
             }
             let home = self.home_tap(&scan, tick);
-            let page = [
-                (Button::Fx, PageButton::Fx),
-                (Button::Env, PageButton::Env),
-                (Button::Lfo, PageButton::Lfo),
-                (Button::Arp, PageButton::Arp),
-                (Button::Seq, PageButton::Seq),
-            ]
-            .into_iter()
-            .find(|(button, _)| scan.pressed(*button))
-            .map(|(_, page)| page);
-            let other_page =
-                page.is_some() || scan.pressed(Button::Edit) || scan.pressed(Button::Rec);
-            let release_glo = scan.released(Button::Glo);
+            let page = self.buttons.page_press();
+            let other_page = page.is_some()
+                || self.buttons.actions[Id::Edit].pressed()
+                || self.buttons.actions[Id::Rec].pressed();
+            let release_glo = self.buttons.actions[Id::Glo].released();
             // The last detent may share a sweep with GLO-up. Finish it on the fader.
             let finishing_mix = self.quick_mix.is_held() && release_glo && !other_page && !home;
-            let glo = if scan.is_down(Button::Glo) || release_glo {
+            let glo = if self.buttons.actions[Id::Glo].is_down() || release_glo {
                 self.glo_page(&scan, tick, other_page)
             } else {
                 None
@@ -1028,17 +1001,17 @@ mod app {
             // where the same drum key would start a new pattern.
             let in_step = self.seq.page == Some(SeqPage::Step)
                 && page.is_none()
-                && !scan.pressed(Button::Rec)
+                && !self.buttons.actions[Id::Rec].pressed()
                 && scan.encoder_delta(Encoder::Presets) == 0;
-            let pressed = scan.pressed(Button::Edit);
-            let settle = in_step && pressed && !scan.is_down(Button::Sel);
+            let pressed = self.buttons.actions[Id::Edit].pressed();
+            let settle = in_step && pressed && !self.buttons.actions[Id::Sel].is_down();
             let pending = self.step_exit == Some(self.nav.focus) && in_step;
             self.step_exit = settle.then_some(self.nav.focus);
             let previous_view = self.nav.view;
             let previous_channel = self.nav.focus;
             let previous_insert_slot = self.nav.insert_slot();
             let mut presets = scan.encoder_delta(Encoder::Presets);
-            let down = scan.is_down(Button::Edit);
+            let down = self.buttons.actions[Id::Edit].is_down();
             let edit = if page.is_none()
                 && (self.nav.instrument_swap.is_some() || (pressed && self.nav.can_swap()))
             {
@@ -1073,7 +1046,7 @@ mod app {
             if !quick_mix {
                 self.nav.turn_algorithm(algorithm);
             }
-            // Keep the detent time in the navigation snapshot even if the scan queue is full.
+            // Keep the original sweep time when catching up on buffered detents.
             let channel_changed = self.nav.focus != previous_channel;
             if home
                 || channel_changed
@@ -1092,14 +1065,15 @@ mod app {
             }
             let song_page = matches!(self.seq.page, Some(SeqPage::Jam | SeqPage::Take))
                 && self.nav.view == View::Sequencer;
-            let rec = scan.pressed(Button::Rec) && (song_page || !self.record_clipboard(&scan));
+            let rec = self.buttons.actions[Id::Rec].pressed()
+                && (song_page || !self.record_clipboard(clipboard));
             if rec && self.nav.view != View::Sequencer {
                 self.nav.press(PageButton::Seq);
             }
             let sel = if quick_mix
                 || self.nav.view.is_mixer()
-                || scan.is_down(Button::Sel)
-                || scan.released(Button::Sel)
+                || self.buttons.actions[Id::Sel].is_down()
+                || self.buttons.actions[Id::Sel].released()
             {
                 self.select_and_mix(&scan, quick_mix, tick)
             } else {
@@ -1122,44 +1096,10 @@ mod app {
                     rec,
                     channel_changed,
                     edit.filter(|_| !other_page_button),
-                    key_settings[self.nav.focus.index()].house,
+                    self.settings.tracks[self.nav.focus.index()].uses_house_patterns(),
                     self.seq.can_save(song),
                 );
             }
-            self.leds.set_play(if self.seq.transport.playing() {
-                PlayLedState::Green
-            } else {
-                PlayLedState::Red
-            });
-            let recording_lamp = (self.nav.view == View::Clipboard
-                || self.nav.clip_request.options.tape)
-                && self.shared().motion.lock(|m| match m.clipboard.state {
-                    crate::clipboard::State::Armed => tick & 16 == 0,
-                    crate::clipboard::State::Recording | crate::clipboard::State::Dubbing => true,
-                    _ => false,
-                });
-            self.leds.set(
-                Button::Rec,
-                recording_lamp
-                    || self.seq.page == Some(SeqPage::Record)
-                    || (self.seq.jam.recording && (song.recording || tick & 16 == 0)),
-            );
-            let blink = tick & 32 == 0;
-            if (quick_mix || self.nav.view.has_solo_button())
-                && self.nav.solo == Some(self.nav.focus)
-            {
-                self.leds.set(Button::Sel, blink);
-            }
-            self.leds.set(
-                Button::Edit,
-                (self.nav.instrument_swap.is_some() && blink)
-                    || matches!(self.seq.page, Some(SeqPage::Step | SeqPage::Generate))
-                    || matches!(
-                        self.nav.view,
-                        View::VoiceMode | View::SampleEdit | View::BeatFx(_)
-                    ),
-            );
-            self.nav.page_lamps(&mut self.leds, quick_mix);
             // Time the recovery chord against the crystal even if scan interrupts run late.
             let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
             if self.octave_chord.update_level(both, now) {
@@ -1172,15 +1112,6 @@ mod app {
             } else if scan.pressed(Button::OctaveUp) {
                 self.piano.shift_octave(1);
             }
-            let octave = self.piano.octave;
-            // At 24 MHz these bits toggle every 350 ms and 175 ms respectively.
-            let lit = match octave.unsigned_abs() {
-                1 => now & (1 << 23) == 0,
-                2 => now & (1 << 22) == 0,
-                _ => true,
-            };
-            self.leds.set(Button::OctaveDown, octave < 0 && lit);
-            self.leds.set(Button::OctaveUp, octave > 0 && lit);
             let channel = self.nav.focus;
             let assignment = self.nav.rack.assignments[channel.index()];
             let rows = self.seq.drum_row(assignment.part).is_some();
@@ -1204,12 +1135,22 @@ mod app {
                 self.piano
                     .event(channel, assignment, MidiAction::Off(key.midi_note()));
             }
+            let track = &self.settings.tracks[channel.index()];
+            let keys = KeySettings {
+                map: KeyMap::for_track(track),
+                house: track.uses_house_patterns(),
+                guitar: track.guitar_mode(),
+            };
             if self.seq.page == Some(SeqPage::Record) || self.recorder.at.is_some() {
-                self.recorder
-                    .set_guitar_mode(key_settings[channel.index()].guitar);
-                self.record_position(assignment.part, key_settings[channel.index()].house);
+                self.recorder.set_guitar_mode(keys.guitar);
+                let playing = position
+                    .filter(|_| transport.is_some_and(|t| t.same_run(self.seq.transport)))
+                    .map(|p| (p, banks[self.seq.channel.index()]));
+                self.record_position(assignment.part, keys.house, playing);
             }
             if self.nav.view == View::BeatFx(crate::fx::BeatEffect::Filter) {
+                self.nav.filter_picks[channel.index()].enabled ^=
+                    self.buttons.actions[Id::Sel].pressed();
                 Self::filter_keys(
                     &mut self.leds,
                     &scan,
@@ -1217,7 +1158,7 @@ mod app {
                 );
             } else if let Some(pattern) = self.nav.beat_pattern_mut() {
                 let changed = Self::beat_keys(&mut self.leds, &scan, pattern);
-                self.echo_step_edited |=
+                self.settings.fx.clocked_delay |=
                     changed && self.nav.view == View::BeatFx(crate::fx::BeatEffect::Echo);
             } else if self.seq.page == Some(SeqPage::Generate) {
                 if self.seq.generator.pitched(assignment.part) {
@@ -1227,22 +1168,22 @@ mod app {
                     }
                 }
             } else if self.seq.page == Some(SeqPage::Pattern) {
-                self.pattern_keys(
-                    &scan,
-                    channel_changed,
-                    tick,
-                    now,
-                    key_settings[channel.index()].house,
-                    quick_mix,
-                );
+                if channel_changed {
+                    self.pattern_pressed_at = None;
+                }
+                let sounding = self
+                    .seq
+                    .transport
+                    .playing()
+                    .then_some(banks[channel.index()]);
+                self.pattern_keys(&scan, sounding, tick, now, keys.house, quick_mix);
             } else if rows {
                 self.drum_keys(&scan, &touch, quick_mix);
             } else {
                 self.pattern_pressed_at = None;
                 self.seq.pressed_key_dark = false;
                 let jam = self.seq.page == Some(SeqPage::Jam);
-                let save = scan.is_down(Button::Save);
-                let keys = key_settings[channel.index()];
+                let save = self.buttons.actions[Id::Save].is_down();
                 let slices = assignment.part == Part::Sampler && keys.map == KeyMap::Slices;
                 if slices {
                     for note in crate::assets::PAD_NOTES.into_iter().chain([60]) {
@@ -1275,7 +1216,7 @@ mod app {
                             None => continue,
                         };
                         let physical = Note { number, velocity };
-                        self.strike_key(channel, assignment, physical, keys, &scan);
+                        self.strike_key(channel, assignment, physical, keys);
                     }
                 }
                 if jam {
@@ -1288,19 +1229,40 @@ mod app {
                     self.leds.set(key, self.faders.0[i].enabled);
                 }
             }
-            if !self.scans.is_full() {
-                let _ = self.scans.try_send(PanelFrame {
-                    sel,
-                    echo_step_edited: core::mem::take(&mut self.echo_step_edited),
-                    quick_mix,
-                    faders: self.faders.0.map(|strip| (strip.enabled, strip.level)),
-                    scan,
-                    seq: self.seq.snapshot(song),
-                    nav: quick_mix::display(self.nav, quick_mix),
-                    pads: self.piano.pads,
-                    held: self.piano.held.clone(),
-                });
-            }
+            self.apply_panel(&scan, song, sel, quick_mix);
+            // Render the state that won this sweep, including any tape
+            // command or mixer change. A late image never stalls scanning.
+            let recording = if self.seq.page == Some(SeqPage::Record)
+                || (self.seq.jam.recording && song.recording)
+            {
+                Recording::Recording
+            } else if self.seq.jam.recording {
+                Recording::Armed
+            } else if self.nav.view == View::Clipboard || self.nav.clip_request.options.tape {
+                match clipboard {
+                    crate::clipboard::State::Armed => Recording::Armed,
+                    crate::clipboard::State::Recording | crate::clipboard::State::Dubbing => {
+                        Recording::Recording
+                    }
+                    _ => Recording::Idle,
+                }
+            } else {
+                Recording::Idle
+            };
+            self.buttons.bind(
+                &self.nav,
+                &self.seq,
+                quick_mix,
+                self.settings.sel_setting(),
+                recording,
+            );
+            let image = self.buttons.render(
+                &mut self.leds,
+                tick,
+                position.map(|p| p.beat_phase),
+                self.piano.octave,
+            );
+            let _ = self.publish.try_send(image);
         }
     }
 
@@ -1308,7 +1270,7 @@ mod app {
         // Keep bank handling in flash with the SAVE button handler. The panel
         // scanner runs from SRAM on every column interrupt.
         #[inline(never)]
-        fn save_sequence(&mut self, scan: &Scan, song: Progress) {
+        fn save_sequence(&mut self, song: Progress) {
             if let Some((status, song, import)) =
                 self.shared().save_phase.lock(|phase| match *phase {
                     Phase::Done(status, song, import) => {
@@ -1363,8 +1325,9 @@ mod app {
             let seq = self.nav.view == View::Sequencer;
             self.save_button.update(
                 self.seq.page == Some(SeqPage::Jam),
-                seq && self.seq.page != Some(SeqPage::Generate) && scan.pressed(Button::Save),
-                scan.released(Button::Save),
+                seq && self.seq.page != Some(SeqPage::Generate)
+                    && self.buttons.actions[Id::Save].pressed(),
+                self.buttons.actions[Id::Save].released(),
             );
             // A stopped transport request may reach the panel before the final
             // recorded bar arrives from the audio worker. Write the completed take.
@@ -1376,10 +1339,12 @@ mod app {
             {
                 self.start_pattern_save(None);
             }
-            if scan.released(Button::Save) || (!seq && scan.pressed(Button::Save)) {
+            if self.buttons.actions[Id::Save].released()
+                || (!seq && self.buttons.actions[Id::Save].pressed())
+            {
                 self.shared()
                     .timing
-                    .lock(|t| t.visible = scan.is_down(Button::Save));
+                    .lock(|t| t.visible = self.buttons.actions[Id::Save].is_down());
                 let _ = self.draw_wake.try_send(());
             }
         }
@@ -1428,7 +1393,7 @@ mod app {
         fn pattern_keys(
             &mut self,
             scan: &Scan,
-            channel_changed: bool,
+            sounding: Option<BankPosition>,
             tick: u32,
             now: u32,
             house_m7: bool,
@@ -1436,14 +1401,6 @@ mod app {
         ) {
             let channel = self.nav.focus;
             let assignment = self.nav.rack.assignments[channel.index()];
-            if channel_changed {
-                self.pattern_pressed_at = None;
-            }
-            let sounding = self
-                .seq
-                .transport
-                .playing()
-                .then(|| self.shared().motion.lock(|m| m.banks[channel.index()]));
             let actions = [BankAction::New, BankAction::Duplicate, BankAction::Return];
             let mut action = None;
             for (key, command) in BLACK_KEYS.into_iter().zip(actions) {
@@ -1493,10 +1450,10 @@ mod app {
 
         // REC arbitration and per-page editing run outside the SRAM scan loop.
         #[inline(never)]
-        fn record_clipboard(&mut self, scan: &Scan) -> bool {
+        fn record_clipboard(&mut self, clipboard: crate::clipboard::State) -> bool {
             let tape_busy = self.nav.view == View::Sequencer
                 && self.nav.clip_request.options.tape
-                && self.shared().motion.lock(|m| m.clipboard.state.is_active());
+                && clipboard.is_active();
             // Keep REC available while performing on an instrument or its FX.
             // SEQ takes it back for note entry once the tape pass is finished.
             let capture_rec = self.nav.view == View::Clipboard
@@ -1505,7 +1462,7 @@ mod app {
             if capture_rec {
                 if self.nav.view == View::Clipboard
                     && self.nav.clip_request.options.tape
-                    && scan.is_down(Button::Sel)
+                    && self.buttons.actions[Id::Sel].is_down()
                     && !self.seq.transport.playing()
                 {
                     self.nav.clip_request.clear();
@@ -1526,7 +1483,7 @@ mod app {
             if self.seq.page != Some(SeqPage::Step) {
                 self.seq.turn(select, third);
             } else if self.nav.part().is_kit() {
-                if select < 0 && scan.is_down(Button::Sel) && !self.seq.drum_pads {
+                if select < 0 && self.buttons.actions[Id::Sel].is_down() && !self.seq.drum_pads {
                     if self.seq.save != SaveStatus::Saving && self.seq.channel == self.nav.focus {
                         self.drum_taps = None;
                         self.seq.end_drum_gesture();
@@ -1545,7 +1502,7 @@ mod app {
                     &EDITS,
                     self.nav.part(),
                     [select, third, scan.encoder_delta(Encoder::Knob4)],
-                    scan.is_down(Button::Sel),
+                    self.buttons.actions[Id::Sel].is_down(),
                     &self.saved_song,
                 );
             }
@@ -1584,8 +1541,13 @@ mod app {
             if self.seq.page == Some(SeqPage::Take) {
                 if !self.seq.transport.playing() && take_ready {
                     let [first, second, third, fourth] = scan.knob_deltas();
-                    self.seq
-                        .edit_take(first, second, third, fourth, scan.pressed(Button::Sel));
+                    self.seq.edit_take(
+                        first,
+                        second,
+                        third,
+                        fourth,
+                        self.buttons.actions[Id::Sel].pressed(),
+                    );
                 }
                 return;
             }
@@ -1602,7 +1564,7 @@ mod app {
                 self.seq.open_generator();
                 return;
             } else if edit == Some(PageButton::Edit) {
-                if self.seq.page == Some(SeqPage::Step) && scan.is_down(Button::Sel) {
+                if self.seq.page == Some(SeqPage::Step) && self.buttons.actions[Id::Sel].is_down() {
                     if let Some(at) = self.seq.edit_address(self.nav.part(), house_m7, None) {
                         self.seq.entry.clear_message();
                         if EDITS.restore(at) {
@@ -1623,7 +1585,7 @@ mod app {
                 house_m7,
                 scan.encoder_delta(Encoder::Knob2),
             );
-            if scan.pressed(Button::Sel) && self.seq.page != Some(SeqPage::Step) {
+            if self.buttons.actions[Id::Sel].pressed() && self.seq.page != Some(SeqPage::Step) {
                 self.seq.toggle_track(self.seq.channel);
             }
         }
@@ -1657,7 +1619,7 @@ mod app {
                 self.seq.generator.set_root(key.midi_note());
             }
             self.seq.preview_dirty |= old != self.seq.generator;
-            if scan.pressed(Button::Sel) {
+            if self.buttons.actions[Id::Sel].pressed() {
                 self.seq.preview_dirty = false;
                 self.roll = Some(Roll::new(
                     self.seq.generator,
@@ -1668,7 +1630,7 @@ mod app {
                 ));
                 self.seq.full = false;
             }
-            let mut keep = scan.pressed(Button::Edit);
+            let mut keep = self.buttons.actions[Id::Edit].pressed();
             if let Some(roll) = &mut self.roll {
                 roll.keep |= keep;
                 if !roll.advance(&EDITS) {
@@ -1692,15 +1654,17 @@ mod app {
 
         #[inline(never)]
         fn home_tap(&mut self, scan: &Scan, tick: u32) -> bool {
-            let down = scan.is_down(Button::Home);
-            if !down && !scan.released(Button::Home) {
+            let down = self.buttons.actions[Id::Home].is_down();
+            if !down && !self.buttons.actions[Id::Home].released() {
                 return false;
             }
             let visible = self.home_button.is_held();
             // Another gesture owns its action. Held notes may keep ringing under the guide.
-            let interrupted = Button::ALL
+            let interrupted = Id::ALL
                 .into_iter()
-                .any(|b| b != Button::Home && scan.is_down(b))
+                .any(|id| id != Id::Home && self.buttons.actions[id].is_down())
+                || scan.is_down(Button::OctaveDown)
+                || scan.is_down(Button::OctaveUp)
                 || scan.any_encoder_turned()
                 || scan.pressed_keys().next().is_some();
             let tap = if interrupted {
@@ -1721,11 +1685,11 @@ mod app {
 
         #[inline(never)]
         fn glo_page(&mut self, scan: &Scan, tick: u32, other_page: bool) -> Option<PageButton> {
-            let pressed = scan.pressed(Button::Glo);
-            let down = scan.is_down(Button::Glo);
+            let pressed = self.buttons.actions[Id::Glo].pressed();
+            let down = self.buttons.actions[Id::Glo].is_down();
             // The first button can already have opened the rack. The second
             // completes the chord there too, keeping its return page intact.
-            if scan.chord_pressed(Button::Glo, Button::Fx) {
+            if self.buttons.actions.chord_pressed(Id::Glo, Id::Fx) {
                 self.quick_mix.cancel();
                 return Some(PageButton::GlobalFx);
             }
@@ -1735,7 +1699,7 @@ mod app {
             }
             let used = down
                 && !self.quick_mix.is_held()
-                && (scan.pressed(Button::Sel)
+                && (self.buttons.actions[Id::Sel].pressed()
                     || scan.any_encoder_turned()
                     || MUTE_KEYS.into_iter().any(|index| {
                         scan.pressed(PianoKey::new(index).expect("physical mute key"))
@@ -1758,13 +1722,13 @@ mod app {
             } else {
                 [false; CHANNELS]
             };
-            let down = scan.is_down(Button::Sel);
+            let down = self.buttons.actions[Id::Sel].is_down();
             if view == View::Scope {
                 return self.sel_button.scope(
                     &mut self.nav,
                     &mut self.seq,
-                    scan.chord_pressed(Button::Home, Button::Sel),
-                    scan.pressed(Button::Sel),
+                    self.buttons.actions.chord_pressed(Id::Home, Id::Sel),
+                    self.buttons.actions[Id::Sel].pressed(),
                     down,
                     tick,
                 );
@@ -1777,8 +1741,8 @@ mod app {
             let sel = self.sel_button.select(
                 &mut self.nav,
                 view,
-                scan.pressed(Button::Sel) && !mute_chord,
-                down && !(momentary && scan.released(Button::Glo)),
+                self.buttons.actions[Id::Sel].pressed() && !mute_chord,
+                down && !(momentary && self.buttons.actions[Id::Glo].released()),
                 tick,
             );
             if !view.is_mixer() {
@@ -1812,7 +1776,7 @@ mod app {
             for (key, voice) in voices {
                 self.leds.set(key, voice == self.seq.drum_voice);
             }
-            let steps = self.shared().drum_steps.lock(|mask| *mask);
+            let steps = self.drum_steps;
             let (_, voice, taps) = self.drum_taps.get_or_insert_with(|| {
                 (
                     self.seq.slot(channel, part),
@@ -1844,7 +1808,7 @@ mod app {
                 let pressed = scan.pressed(key).then(|| {
                     (
                         touch.velocity(key).unwrap_or(127),
-                        scan.is_down(Button::Sel),
+                        self.buttons.actions[Id::Sel].is_down(),
                     )
                 });
                 let action = tap.scan(pressed, down, third, || {
@@ -1880,7 +1844,6 @@ mod app {
 
         #[inline(never)]
         fn filter_keys(leds: &mut Leds, scan: &Scan, pick: &mut crate::fx::FilterPick) {
-            pick.enabled ^= scan.pressed(Button::Sel);
             // Recall first so white keys in the same scan edit the newly selected pattern.
             let black = (0u8..10)
                 .zip(BLACK_KEYS)
@@ -1922,14 +1885,14 @@ mod app {
         // Sample one sounding address for both held notes and all new strikes
         // in this sweep, even if the render thread moves on during the scan.
         #[inline(never)]
-        fn record_position(&mut self, part: Part, house_m7: bool) {
+        fn record_position(
+            &mut self,
+            part: Part,
+            house_m7: bool,
+            playing: Option<(Position, BankPosition)>,
+        ) {
             let at =
                 if self.seq.page == Some(SeqPage::Record) && self.seq.save != SaveStatus::Saving {
-                    let playing = self.shared().motion.lock(|m| {
-                        m.position
-                            .filter(|_| m.transport.is_some_and(|t| t.same_run(self.seq.transport)))
-                            .map(|p| (p, m.banks[self.seq.channel.index()]))
-                    });
                     self.seq.edit_address(part, house_m7, playing)
                 } else {
                     None
@@ -1948,9 +1911,9 @@ mod app {
             assignment: crate::panel::Assignment,
             physical: Note,
             settings: KeySettings,
-            scan: &Scan,
         ) {
-            let erase = self.seq.page == Some(SeqPage::Step) && scan.is_down(Button::Sel);
+            let erase =
+                self.seq.page == Some(SeqPage::Step) && self.buttons.actions[Id::Sel].is_down();
             let note = self
                 .piano
                 .keyboard_note(channel, assignment, physical, settings.map, erase);
@@ -1971,25 +1934,12 @@ mod app {
         }
     }
 
-    #[async_task(priority = 2, shared = [settings, leds, drum_steps, midi_epoch, desired_gain])]
-    struct Input {
-        input: Receiver<'static, PanelFrame, SCANS>,
-        alternate_sends: [Sends; CHANNELS],
-        last_drum_row: Option<(Address, wavegraph_909::Voice, u32)>,
-        midi: Receiver<'static, MidiEvent, MIDI_EVENTS>,
-        trs: Cpu0<MidlyRx>,
-        keys: &'static mut Keys<PIANO_KEYS>,
-        held: &'static mut Vec<Press, PIANO_KEYS>,
-        edit_wake: Sender<'static, (), 1>,
-        settings: &'static mut Settings,
-    }
-
-    impl RticAsyncTask for Input {
+    impl RticAsyncTask for Panel {
         type SpawnInput = ();
         async fn exec(&mut self, (): ()) {
             loop {
-                let (scan, first) = {
-                    let panel = pin!(self.input.recv());
+                let (sweep, first) = {
+                    let panel = pin!(self.sweeps.recv());
                     let midi = pin!(self.midi.recv());
                     match select(panel, midi).await {
                         Either::Left((Ok(scan), _)) => (Some(scan), None),
@@ -2003,18 +1953,23 @@ mod app {
                         Either::Left((Err(_), _)) => return,
                     }
                 };
-                let old_lamp = self.settings.sel_lamp();
-                if let Some(scan) = scan {
-                    self.apply_panel(scan);
+                if let Some(sweep) = sweep {
+                    self.process(sweep);
                 } else {
                     self.apply_midi(first);
                 }
-                self.publish(old_lamp);
+                self.publish_settings();
+
+                // A buffered receive can complete without suspending. Give
+                // Observe a turn between sweeps when catching up after a stall.
+                if !self.sweeps.is_empty() {
+                    yield_now().await;
+                }
             }
         }
     }
 
-    impl Input {
+    impl Panel {
         // Decoding a saved bar for all sixteen lamps belongs below the audio IRQ.
         fn update_drum_steps(&mut self, seq: &Sequencer, part: Part) {
             let row = seq.drum_row(part).and_then(|voice| {
@@ -2034,21 +1989,13 @@ mod app {
                     }
                 }
             }
-            self.shared().drum_steps.lock(|mask| *mask = steps);
+            self.drum_steps = steps;
         }
 
-        fn apply_panel(&mut self, frame: PanelFrame) {
-            let PanelFrame {
-                sel,
-                echo_step_edited,
-                quick_mix,
-                faders,
-                scan,
-                seq,
-                nav,
-                pads,
-                held,
-            } = frame;
+        #[inline(never)]
+        fn apply_panel(&mut self, scan: &Scan, song: Progress, sel: bool, quick_mix: bool) {
+            let nav = quick_mix::display(self.nav, quick_mix);
+            let seq = self.seq.snapshot(song);
             let channel = nav.focus;
             let view = nav.view;
             self.update_drum_steps(&seq, nav.part());
@@ -2057,17 +2004,12 @@ mod app {
             }
             self.settings.nav = nav;
             self.settings.quick_mix = quick_mix;
-            // A grid press may have happened in a dropped scan. Apply it before
-            // this frame's controls, so a subsequent master FREE command still wins.
-            self.settings.fx.clocked_delay |= echo_step_edited;
             self.settings.seq = seq;
             let tracks = &mut self.settings.tracks;
             for channel in Channel::ALL {
                 let i = channel.index();
-                (
-                    self.settings.mixer.0[i].enabled,
-                    self.settings.mixer.0[i].level,
-                ) = faders[i];
+                self.settings.mixer.0[i].enabled = self.faders.0[i].enabled;
+                self.settings.mixer.0[i].level = self.faders.0[i].level;
                 self.settings.fx.filters[i].pick = nav.filter_picks[i];
                 if tracks[i].sync_strip(
                     channel,
@@ -2078,11 +2020,11 @@ mod app {
                 ) {
                     self.keys.clear(channel);
                 }
-                pads[i].apply(&mut tracks[i]);
+                self.piano.pads[i].apply(&mut tracks[i]);
             }
-            if *self.held != held {
-                self.keys.panel(self.held, &held, tracks);
-                *self.held = held;
+            if *self.held != self.piano.held {
+                self.keys.panel(self.held, &self.piano.held, tracks);
+                self.held.clone_from(&self.piano.held);
             }
             self.apply_midi(None);
             // A full panel scan takes 1.1 ms, about 3.4 MIDI bytes at
@@ -2181,7 +2123,7 @@ mod app {
             });
         }
 
-        fn publish(&mut self, old_lamp: bool) {
+        fn publish_settings(&mut self) {
             for channel in Channel::ALL {
                 let track = &mut self.settings.tracks[channel.index()];
                 self.keys
@@ -2206,18 +2148,6 @@ mod app {
                 }
                 if changed {
                     current.revision = current.revision.wrapping_add(1);
-                }
-            });
-            let sel_lamp = settings.sel_lamp();
-            let key_settings = settings.tracks.each_ref().map(|track| KeySettings {
-                map: KeyMap::for_track(track),
-                house: track.uses_house_patterns(),
-                guitar: track.guitar_mode(),
-            });
-            self.shared().leds.lock(|(leds, keys)| {
-                *keys = key_settings;
-                if old_lamp != sel_lamp {
-                    leds.set(Button::Sel, sel_lamp);
                 }
             });
         }
@@ -2347,8 +2277,8 @@ mod app {
         #[cfg(feature = "qualified-usb")]
         usb_staging: &'static mut fm1_audio::OutputBlock,
         wake_usb: Option<Sender<'static, (), 1>>,
-        tap: Sender<'static, &'static mut ScopeBlock, 2>,
-        free: Receiver<'static, &'static mut ScopeBlock, 3>,
+        tap: Sender<'static, &'static mut ScopeBlock, SCOPE_QUEUE>,
+        free: Receiver<'static, &'static mut ScopeBlock, SCOPE_POOL>,
         scope_updates: ScopeUpdates,
         stats: Stats,
     }
@@ -2660,8 +2590,8 @@ mod app {
     #[async_task(priority = 2, shared = [frame, timing])]
     struct Observe {
         draw_wake: Sender<'static, (), 1>,
-        blocks: Receiver<'static, &'static mut ScopeBlock, 2>,
-        recycle: Sender<'static, &'static mut ScopeBlock, 3>,
+        blocks: Receiver<'static, &'static mut ScopeBlock, SCOPE_QUEUE>,
+        recycle: Sender<'static, &'static mut ScopeBlock, SCOPE_POOL>,
         capture: &'static mut Capture,
         previous: Option<Labels>,
     }
@@ -3134,7 +3064,7 @@ mod app {
                 } else if self.updates.recv().await.is_err() {
                     return;
                 }
-                fm1_rticx::rticx::asynchronous::yield_now::yield_now().await;
+                yield_now().await;
             }
         }
     }
