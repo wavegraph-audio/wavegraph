@@ -1,0 +1,24 @@
+[package]
+name = "wavegraph-vm"
+description = "Bounded verifier and block interpreter for WaveGraph signal bytecode"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["embedded", "multimedia::audio", "no-std"]
+keywords = ["audio", "dsp", "no-alloc", "bytecode"]
+edition = "2024"
+rust-version.workspace = true
+
+[features]
+async = ["dep:critical-section"]
+
+[dependencies]
+critical-section = { version = "1.2", optional = true }
+heapless.workspace = true
+wavegraph-core.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true

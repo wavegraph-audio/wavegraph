@@ -8,6 +8,7 @@ on:
       - 'wavegraph-audio/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-vm/**'
       - 'wavegraph-voices/**'
       - 'wavegraph-delay/**'
       - 'wavegraph-dsp/**'

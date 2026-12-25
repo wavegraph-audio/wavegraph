@@ -7860,6 +7860,7 @@ dependencies = [
  "peg",
  "wavegraph-core",
  "wavegraph-dsp",
+ "wavegraph-vm",
  "wavegraph-voices",
 ]
 
@@ -7960,6 +7961,7 @@ dependencies = [
  "critical-section",
  "heapless",
  "wavegraph-core",
+ "wavegraph-vm",
  "wavegraph-voices",
 ]
 
@@ -8426,6 +8428,15 @@ dependencies = [
  "wavegraph-patterns",
  "wavegraph-sequencer",
  "wavegraph-ui",
+]
+
+[[package]]
+name = "wavegraph-vm"
+version = "0.3.0-pre"
+dependencies = [
+ "critical-section",
+ "heapless",
+ "wavegraph-core",
 ]
 
 [[package]]

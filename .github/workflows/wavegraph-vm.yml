@@ -1,0 +1,48 @@
+name: wavegraph-vm
+
+on:
+  pull_request:
+    paths: &wavegraph-vm-paths
+      - 'wavegraph-vm/**'
+      - 'wavegraph-core/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/wavegraph-vm.yml'
+  push:
+    branches: [main]
+    paths: *wavegraph-vm-paths
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv6m-none-eabi,thumbv7em-none-eabihf
+      - name: Host tests
+        run: cargo test -p wavegraph-vm --all-features --locked
+      - name: no_std builds
+        run: >-
+          cargo build -p wavegraph-vm --lib --release --no-default-features --locked
+          --target thumbv6m-none-eabi --target thumbv7em-none-eabihf
+      - name: no_std builds with async control
+        run: >-
+          cargo build -p wavegraph-vm --lib --release --features async --locked
+          --target thumbv6m-none-eabi --target thumbv7em-none-eabihf

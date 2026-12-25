@@ -38,7 +38,7 @@
 
 mod bytecode;
 
-use crate::{CompileError, Module, Node, NodeSpec, Signals, subpatch::Domain};
+use crate::{CompileError, Module, Node, NodeSpec, Resources, Signals, subpatch::Domain};
 use alloc::{format, string::String, vec::Vec};
 use core::ops::Range;
 
@@ -157,6 +157,45 @@ impl<Outputs> Schedule<Outputs> {
     #[must_use]
     pub fn value_count(&self) -> usize {
         self.operations.last().map_or(0, |op| op.outputs.end)
+    }
+
+    // Each WGL declaration has one call and occupies one dense state slot.
+    // Built-ins occupy instruction and signal space but pass no slices to
+    // a native processor. Count directly from the IR before encoding.
+    fn measure(&self, taps: usize) -> Resources {
+        let mut report = Resources {
+            objects: self.nodes.len(),
+            calls: self.nodes.len(),
+            operations: self.operations.len(),
+            values: self.value_count(),
+            taps,
+            ..Resources::default()
+        };
+        for operation in &self.operations {
+            if let Kind::Call(_) = operation.kind {
+                report.max_inputs = report.max_inputs.max(operation.inputs.len());
+                report.max_outputs = report.max_outputs.max(operation.outputs.len());
+            }
+        }
+        report
+    }
+}
+
+impl Schedule {
+    /// Block VM requirements for the stereo rack, including both taps
+    /// even when the left and right channels share a bus.
+    #[must_use]
+    pub fn resources(&self) -> Resources {
+        self.measure(self.outputs.len())
+    }
+}
+
+impl Source {
+    /// Block VM requirements for the source and its named taps. A fused
+    /// Rust loop can use scalar locals in place of these logical buses.
+    #[must_use]
+    pub fn resources(&self) -> Resources {
+        self.measure(self.outputs.len())
     }
 }
 

@@ -22,6 +22,7 @@ wavegraph-core.workspace = true
 
 [dev-dependencies]
 wavegraph-dsp.workspace = true
+wavegraph-vm.workspace = true
 wavegraph-voices.workspace = true
 
 [package.metadata.docs.rs]

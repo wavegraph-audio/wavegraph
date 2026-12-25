@@ -38,7 +38,7 @@ and the signed 24-bit PCM layout are unchanged.
 Only hosts and apps select concrete instruments. To build a new instrument,
 use [wavegraph-voices](wavegraph-voices/) for the shared oscillator, filter,
 percussion, voice allocation, and one-shot playback components. The
-[DSP interpreter](wavegraph-dsp/) binds processors through `Process`.
+[block interpreter](wavegraph-vm/) binds processors through `Process`.
 It can run a new instrument without a dependency on its crate.
 
 ### Workspace packages
@@ -52,7 +52,7 @@ It can run a new instrument without a dependency on its crate.
 | [`wavegraph-controller`](wavegraph-controller/) | Allocation-free external controller protocols | [![crates.io][controller-version]][controller-crate] | [![docs.rs][controller-docs-badge]][controller-docs] |
 | [`wavegraph-core`](wavegraph-core/) | Patch objects, events, PCM samples, and bytecode instructions | [![crates.io][core-version]][core-crate] | [![docs.rs][core-docs-badge]][core-docs] |
 | [`wavegraph-delay`](wavegraph-delay/) | Delay lines, comb and allpass filters, plucked strings, and waveguides | [![crates.io][delay-version]][delay-crate] | [![docs.rs][delay-docs-badge]][delay-docs] |
-| [`wavegraph-dsp`](wavegraph-dsp/) | DSP and bytecode interpreter | [![crates.io][dsp-version]][dsp-crate] | [![docs.rs][dsp-docs-badge]][dsp-docs] |
+| [`wavegraph-dsp`](wavegraph-dsp/) | Gain, mixing, buffer handoff, and the C API | [![crates.io][dsp-version]][dsp-crate] | [![docs.rs][dsp-docs-badge]][dsp-docs] |
 | [`wavegraph-envelopes`](wavegraph-envelopes/) | Sample-clocked ADSR and multistage envelopes, including Hoover’s MKS-50 contour | [![crates.io][envelopes-version]][envelopes-crate] | [![docs.rs][envelopes-docs-badge]][envelopes-docs] |
 | [`wavegraph-fm1`](wavegraph-fm1/) | Four-channel instrument and sequencer firmware for the FM-1 | [![Firmware release][fm1-version]][fm1-firmware] | [![controls][fm1-docs-badge]][fm1-docs] |
 | [`wavegraph-fm1-core`](wavegraph-fm1-core/) | Run your own DSP graph on CPU1 with RTICX and the FM-1 DAC on CPU0 | [![crates.io][fm1-core-version]][fm1-core-crate] | [![docs.rs][fm1-core-docs-badge]][fm1-core-docs] |
@@ -66,6 +66,7 @@ It can run a new instrument without a dependency on its crate.
 | [`wavegraph-sequencer`](wavegraph-sequencer/) | Allocation-free clip playback, transport, scenes, and takes | [![crates.io][sequencer-version]][sequencer-crate] | [![docs.rs][sequencer-docs-badge]][sequencer-docs] |
 | [`wavegraph-ui`](wavegraph-ui/) | Portable controls for instrument panels | [![crates.io][ui-version]][ui-crate] | [![docs.rs][ui-docs-badge]][ui-docs] |
 | [`wavegraph-vibefm`](wavegraph-vibefm/) | Four-channel acid rack, mixer, and step sequencer for VIBE FM | Prototype | [![play][vibefm-docs-badge]][vibefm-docs] |
+| [`wavegraph-vm`](wavegraph-vm/) | Verify signal bytecode, bind native processors, and render blocks | [![crates.io][vm-version]][vm-crate] | [![docs.rs][vm-docs-badge]][vm-docs] |
 | [`wavegraph-voices`](wavegraph-voices/) | Oscillators, filters, percussion, PCM playback, and voice allocation | [![crates.io][voices-version]][voices-crate] | [![docs.rs][voices-docs-badge]][voices-docs] |
 | [`wg338`](wg338/) | GPU-drawn four-instrument rack and step sequencer | [![crates.io][wg338-version]][wg338-crate] | [![controls][wg338-docs-badge]][wg338-docs] |
 | [`wavegraph-dj`](wavegraph-dj/) | Two stereo decks, stacked waveforms, and a music library | [![crates.io][dj-version]][dj-crate] | [![docs.rs][dj-docs-badge]][dj-docs] |
@@ -219,6 +220,10 @@ bundled samples, wavetables and firmware assets.
 [remote-crate]: https://crates.io/crates/wavegraph-remote
 [remote-docs-badge]: https://docs.rs/wavegraph-remote/badge.svg
 [remote-docs]: https://docs.rs/wavegraph-remote/
+[vm-version]: https://img.shields.io/crates/v/wavegraph-vm?logo=rust
+[vm-crate]: https://crates.io/crates/wavegraph-vm
+[vm-docs-badge]: https://docs.rs/wavegraph-vm/badge.svg
+[vm-docs]: https://docs.rs/wavegraph-vm/
 [voices-version]: https://img.shields.io/crates/v/wavegraph-voices?logo=rust
 [voices-crate]: https://crates.io/crates/wavegraph-voices
 [voices-docs-badge]: https://docs.rs/wavegraph-voices/badge.svg

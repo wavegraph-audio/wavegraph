@@ -13,7 +13,7 @@ order, and the left and right output bus IDs. It supports `no_std` with `alloc`.
 This patch averages a stereo input on the left output and sends the original
 right channel to the right output. The [render test][render] compiles
 the [patch file][stereo] and checks both channels through the
-`wavegraph-dsp` interpreter.
+`wavegraph-vm` interpreter with the software backend from `wavegraph-dsp`.
 
 ```text
 node input stereo
@@ -193,6 +193,36 @@ schedule into v1 bytecode with `into_compiled()`. The existing `compile`
 and `compile_source` functions do this automatically. A Rust generator
 can use the same operations directly, leaving a shared sample in a
 local variable. The schedule adds no buffers to the renderer.
+
+### Size a block host
+
+Call `schedule.resources()` before consuming a rack or named source.
+With the `build` feature, `build::rack` returns this schedule for a set
+of files. Budget one state slot per native object, one instruction per
+operation, and one mono block per value. A shared tap adds no samples.
+
+For example, sending one source to both sides of a stereo output takes
+one block. Adding a gain to just the right side takes a second block.
+At 128 frames per block and four bytes per sample, the two blocks need
+`2 * 128 * 4 = 1024` bytes. The loader can recompute these counts from
+the encoded instructions and the output list alone.
+
+```rust
+use wavegraph_compiler::{NodeSpec, ir};
+
+let rack = ir::rack(
+    "node mic input
+     gain half mic.out 64
+     output left mic.out
+     output right half.out",
+    |kind| (kind == "input").then_some(NodeSpec { inputs: &[], outputs: &["out"] }),
+)?;
+let usage = rack.resources();
+assert_eq!(usage.signal_bytes::<f32>(128), Some(1024));
+let patch = rack.into_compiled();
+assert_eq!(wavegraph_vm::verify(&patch.bytecode, &patch.outputs), Ok(usage));
+# Ok::<(), wavegraph_compiler::CompileError>(())
+```
 
 ### Typed messages
 

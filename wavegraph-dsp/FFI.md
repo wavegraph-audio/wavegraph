@@ -1,6 +1,7 @@
 # Embedding wavegraph-dsp from C
 
-An allocation-free C interface to the [`wavegraph-dsp`][dsp] graph interpreter.
+[`wavegraph-dsp`][dsp] provides an allocation-free C interface to the
+[`wavegraph-vm` interpreter](../wavegraph-vm/).
 A C or C++ application supplies processors, controls the audio callback, and
 renders compiled bytecode into its own planar `float` buffers. Block lengths
 can change from call to call. No Rust allocator, worker thread, audio device,

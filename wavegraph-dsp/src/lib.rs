@@ -11,7 +11,7 @@ pub use wavegraph_core::{Event, Op, Port, Process, ProcessContext, Tuning, midi}
 
 pub mod bytecode;
 #[cfg(feature = "async")]
-pub mod control;
+pub use wavegraph_vm::control;
 pub mod dsp;
 #[cfg(feature = "ffi")]
 #[allow(unsafe_code)]

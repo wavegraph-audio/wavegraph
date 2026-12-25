@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Share the v1 signal program's storage requirements between compilers
+  and interpreters with `bytecode::Resources`.
+
 - Import `I24`, `Sample`, `FromSample`, and `pcm16_from_f32` from
   `wavegraph_core::sample`. Remove the separate `wavegraph-sample` dependency
   and migrate all users of `I24` together so they share one type.

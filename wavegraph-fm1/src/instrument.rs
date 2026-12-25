@@ -2217,8 +2217,10 @@ pub(super) const DRY_HEADROOM: u8 = 3;
 pub(super) const SCOPE_BUS: usize = 13;
 const REVERB_RETURN: usize = 17;
 const DELAY_RETURN: usize = 18;
-const MASTER_BUS: usize = 19;
-pub(super) const BUS_COUNT: usize = MASTER_BUS + 4;
+mod budget;
+pub(super) use budget::BUS_COUNT;
+#[cfg(test)]
+use budget::MASTER_BUS;
 
 /// An isolated post-insert strip, or the live faders plus shared effects.
 /// Reconstruct the dry sum from the strips so the tape return cannot feed back.
@@ -2355,7 +2357,7 @@ impl Channel {
     }
 }
 
-type Plan = Program<'static, 11, 8>;
+type Plan = Program<'static, { budget::OPS }, { budget::PORTS }>;
 pub(super) type AudioProcess<'a> = dyn Process<Message, I24> + Send + 'a;
 pub(super) struct Programs([Plan; 2]);
 
@@ -2380,10 +2382,14 @@ pub(super) fn routing(half_gain: bool) -> &'static RackRoute {
 
 impl Programs {
     pub(super) fn decode() -> Result<Self, Error> {
-        Ok(Self([
-            Plan::decode(routing(false).code)?,
-            Plan::decode(routing(true).code)?,
-        ]))
+        let load = |route: &'static RackRoute| {
+            let plan = Plan::load(route.code, &route.outputs)?;
+            if plan.buses() > BUS_COUNT {
+                return Err(Error::Buffers);
+            }
+            Ok(plan)
+        };
+        Ok(Self([load(routing(false))?, load(routing(true))?]))
     }
 
     pub(super) fn bind<'a>(
@@ -2453,7 +2459,7 @@ pub(super) struct Instrument<'a> {
     previous_take: Option<crate::clipboard::Take>,
     pub(super) inspect_beat: Option<(BeatEffect, Channel)>,
     programs: &'a Programs,
-    patch: Patch<'a, 'a, Message, I24, 8, AudioProcess<'a>>,
+    patch: Patch<'a, 'a, Message, I24, { budget::PORTS }, AudioProcess<'a>>,
     pub(super) half_gain: bool,
     mixer: Mixer,
     previous_mixer: Option<Mixer>,
