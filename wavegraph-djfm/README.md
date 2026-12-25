@@ -24,13 +24,20 @@ LE MIDI.
 
 ## Controls
 
+An illuminated function button is available on the current page.
+GLO and SEQ light steadily, even with the overview or browser open.
+FX and EDIT blink only after you enter their respective pages.
+When SEL controls Beat FX, it glows dimly in bypass and brightly when engaged.
+PLAY/STOP shows amber when stopped and green when playing. PLAY/STOP
+and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
+
 | Bank | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
 | MIX | Pitch A | Gain A | Gain B | Pitch B |
-| FX | Channel A | Beat depth A | Beat depth B | Channel B |
-| EDIT in FX | Channel type A | Beat type A | Beat type B | Channel type B |
+| FX | Insert A | Beat interval | Beat depth | Insert B |
+| EDIT in FX | Insert type | Beat interval | Beat depth | Insert type |
 
-- Turn SELECT toward A (left) or B (right). PLAY stops or resumes the
+- In MIX, turn SELECT toward A (left) or B (right). PLAY stops or resumes the
   focused deck. REC stops it and returns to the first downbeat.
 - Pitch spans +/-8% in 0.1% steps. Gain spans 0 to 100%, starting at 70%.
   MASTER controls the final output.
@@ -38,17 +45,21 @@ LE MIDI.
   stays at row 118. The detail lanes keep their recorded amplitudes even
   at zero gain. The meters show each strip after gain and before MASTER.
   Elapsed is record time. Remaining accounts for pitch.
-- FX toggles the knob bank. The outer controls sweep a low-pass filter
-  on the left and a high-pass on the right, with dry in the middle.
-  Reverb starts dry on the left. Leaving FX keeps both effects running.
-- In the USB image SEL opens the library from MIX. In FX or EDIT, SEL
-  toggles the focused deck's Beat FX. The other images keep that toggle
-  in all three banks. ALGORITHM steps through 1/8,
-  1/4, 1/2, 1, and 2 **beats**. Changing focus leaves both platters and
-  all four numbered encoders assigned to their physical decks.
-- In FX, press EDIT to browse Filter or Reverb on the outside and Echo,
-  Flanger, or Slicer on the inside. Press EDIT again to apply, or FX to
-  cancel. Replacements start dry. Transport and timing changes stay live.
+- Press FX to reveal the shared Beat FX unit. Turn SELECT to route it to
+  A, B, or Master. Transport focus stays where you left it in MIX.
+  ALGORITHM selects Echo, Spiral, Flanger, or Slicer. Press SEL to turn
+  the effect on or off. On the USB build SEL in MIX opens the library.
+- K2 chooses 1/8, 1/4, 1/2, 1, or 2 beats. K3 controls depth. Try
+  changing the interval during a Spiral tail. Opening up the delay lowers
+  the returning pitch. Shortening it raises the pitch. Echo crossfades
+  between taps instead. Changing routes or algorithms clears the old
+  effect history. Master follows A's clock while it plays, switching to
+  B if A stops or runs out of samples.
+- K1 and K4 set independent amounts for the same insert type. Filter
+  sweeps from low-pass through dry at center to high-pass. Reverb starts
+  dry at the left. In FX press EDIT, then turn either outside knob to
+  choose Filter or Reverb for both decks. EDIT commits, starting dry on
+  a change. FX cancels. Beat FX remain live throughout the edit.
 - Hold HOME to see completed LCD updates in the last roughly one-second
   window, XR (DMA releases with a gap, miss, or late write), and the peak
   mixer time since boot. A 128-frame block allows about 2,901 us.
@@ -72,13 +83,12 @@ All builds render audio on CPU1 and write the same package path.
 Save each image separately if comparing them.
 
 1. Start with MASTER low. Disconnect the Mix Ultra from USB and other
-   Bluetooth hosts. Boot the FM-1 and wait for **BLE SCAN** above A.
+   Bluetooth hosts. Boot the FM-1 and look for the blinking blue light.
 2. Turn on the controller. The FM-1 looks for the Mix Ultra name, tries
-   pairing, and discovers the MIDI service. Once MIDI is ready, the
-   center dialog shows the advertised name and **Connected!** for two
-   seconds. Losing an established connection shows **Connection lost**.
-   Reconnecting shows the name again. **BLE ENC** means encrypted
-   MIDI is ready. **BLE OPEN** means MIDI is ready without encryption.
+   pairing, and discovers the MIDI service. The light turns steady green
+   when MIDI is ready. Hold HOME to check encryption and pairing details.
+   A lost connection lasting a second brings up **Connection lost**.
+   The blue light blinks again during reconnection.
    Name matching alone cannot verify the controller's identity. The
    FM-1 keeps its bond in RAM until reset.
 3. Move the crossfader and check the slider above B. Press PLAY on B
@@ -88,7 +98,10 @@ Save each image separately if comparing them.
    LED writes accepted by the radio queue. Check that GAPS (reported
    disconnects or overruns) and XR stay steady during a long jog sweep.
    CPU1 PEAK measures the longest render of a 128-frame block. XR also
-   counts missed DAC deadlines on CPU0.
+   counts missed DAC deadlines on CPU0. The rightmost light is the
+   WaveGraph FM-1 overload indicator. One missed deadline turns it amber.
+   A second miss within one second turns it red. The light goes out a
+   second after the latest miss. USB starvation has its own BUF counter.
 
 | Mix Ultra control | DJFM action |
 | --- | --- |
@@ -124,12 +137,46 @@ partition. Hubs, GPT, and exFAT are outside this experiment. USB0 is the
 host, so this image cannot also run the USB MIDI bench. The firmware checks
 for chip ID `0x6f01` and relies on the [BSP's USB host DMA requirements][usb].
 
-The browser build starts looking for a drive on boot. **Drive ready**
-means DJFM mounted FAT32 and read the initial listing. Empty-port retries
-stay quiet. Connection dialogs disappear after two seconds and leave all
-controls live. HOME dismisses a dialog and returns to the decks.
+The scratch and its 1.02-second animation start when the first full
+splash frame reaches the LCD, even with a drive already attached.
+After the splash, **Waiting for USB+Bluetooth** shows two checkboxes.
+The drive checks in after FAT32 mounts and the initial listing succeeds.
+Its volume label replaces USB Drive when available. The advertised name
+replaces Bluetooth Controller when MIDI is ready. Once both are checked,
+**Let's go!** appears for a second and the library opens.
 
-Choose the panel deck with SELECT before opening the browser. The two
+- For panel-only use, wait for **SEL** to pulse alongside the prompt.
+  It starts bright, fades to 5/128 duty, and returns to full brightness
+  every 2.56 seconds. A fresh press anywhere in the fade opens the
+  library without selecting a row and stops the radio until reboot.
+  When both devices are ready, the pulse stops. SEL lights steadily
+  in the library, where the next press opens a folder or loads a track.
+- **HOME** goes straight to the decks and keeps the radio active.
+  Turn SELECT to choose the panel deck, then press SEL to browse again.
+
+The file browser and both decoders use one read-only logical disk. If a
+USB transfer fails, the USB task reconnects in the background. The picker
+keeps its position, and the playheads keep moving while buffered audio
+remains. When a queue runs dry, that deck waits at the same source position
+and resumes after 3,456 samples have arrived or the reader reaches EOF.
+
+The first reconnect starts immediately. Further attempts wait 50, 100,
+200, then at most 400 ms each. An outstanding read has one eight-second
+recovery budget, including re-enumeration and its replay. Successful
+enumeration alone cannot renew that budget. Hold HOME for the last USB
+fault, including faults that recovered without a dialog.
+
+The USB task discards the physical port, bus, device, and drive on each
+failure. Before continuing the logical mount it checks the capacity and
+rereads up to twelve sampled sectors, including the FAT32 volume serial,
+root directory, and recent data. This detects accidental swaps. Identical
+clones and changes outside the sample can pass. Use a read-only library
+and do not edit it during a set. A different or unidentifiable drive starts
+fresh. If the connection stays down, **USB drive unavailable** appears,
+the decks clear, and background probes continue. No write or LOAD is
+replayed. HOME dismisses the alert and returns to the decks.
+
+The first panel load defaults to A. The two
 headers show the loaded records while you browse. LOAD checks the file
 by reading up to 12 bytes, then replaces the stopped deck immediately.
 You can mix any two of these stereo formats. ANLZ is optional.
@@ -151,16 +198,25 @@ reason for a rejected load. Its short label stays beside the track.
 **BLOCK** and **PACKET** indicate the FLAC limits above. **BITS** and
 **CODEC** flag unsupported PCM widths or encodings. **ERROR** means
 a read or decode failed. An unsupported track leaves the other deck live.
-A USB device failure invalidates both file handles.
+Only a terminal USB failure or a new logical mount invalidates both assignments.
 
 At **READY**, press PLAY to start or pause. PLAY during **READING**
 leaves the deck paused. REC or controller CUE returns that deck to the
 beginning and pauses it. At the end, the track reopens paused.
 
-Pitch, black-key and rim nudges, gain, crossfader, and effects work on
-the forward stream. The beat effects still use the demo clock of 128 BPM
+Touch the platter to hold a playing record. Turn the top to scratch
+in either direction, then release to resume. A paused deck stays paused.
+Try the outer white keys for the same back-and-forth motion on the FM-1.
+Rim messages bend a playing deck and move a paused one in smaller steps.
+The black keys still nudge. SHIFT asks for a faster search. The reader
+limits motion to two source frames per DAC frame in either direction.
+
+Reverse travel stops at the oldest buffered sample, up to 6,144 frames
+behind the furthest point reached (139 ms at 44.1 kHz or 128 ms at 48 kHz).
+At the start of a track, move forward first. Each deck retains its own
+history in the existing ring. The beat effects use a clock of 128 BPM
 adjusted by pitch and bend. The rails show the recording's original BPM
-and key, elapsed source time, and pitch. Random seeking, scratching,
+and key, elapsed source time, and pitch. Random seeking,
 hot cues, gapless trim, and cue previews are outside this streaming test.
 
 | Action | FM-1 | Mix Ultra |
@@ -241,23 +297,31 @@ continues checking for a drive on the mix screen.
 
 ### Scrolling waveforms and analysis
 
-The white line marks the current source position. Both lanes scroll up.
+Each waveform has a vertical centerline. The white horizontal line marks
+the current source position. Both lanes scroll up.
 Pause a deck to freeze its lane. CUE returns it to the beginning. Pitch
 and bend change how fast that deck's samples pass the line.
 
-- **DETAIL** uses rekordbox PWV3. DJFM follows the catalog's analysis
+When a catalog track may have exported detail, the centerline and
+playhead appear first. The lane waits for the export, a confirmed miss,
+or up to half a second after **READY**. PLAY takes priority immediately.
+If live detail appears first, the lane keeps that scale until the next
+load or cue. Files mode has no wait. Audio and the overview stay live.
+
+- **Exported detail** uses rekordbox PWV3. DJFM follows the catalog's analysis
   path, checking the DAT file and then its EXT companion. It validates
   each file before saving the position of the detail data. The player
   reads 512 bytes at a time when both audio queues have enough data.
   Each pair of 150 Hz columns gives one LCD row. The 121 rows below
   the line show about 1.61 seconds at normal speed. Each companion
   file is limited to 4 MiB.
-- **LIVE** uses the actual decoded PCM when there is no usable detail
+- **Live detail** uses the actual decoded PCM when there is no usable detail
   window, even when a PWAV overview exists. Files mode always uses this
-  path. The decoder keeps one peak per 64 source frames. A full queue
-  gives up to 186 ms at 44.1 kHz or 171 ms at 48 kHz. The lower edge
+  path. The decoder keeps one peak per 64 source frames. With full
+  scratch history, up to 22,528 frames remain for read-ahead
+  (511 ms at 44.1 kHz or 469 ms at 48 kHz). The lower edge
   can go blank until the decoder has more audio. The scale is finer
-  than DETAIL.
+  than exported detail.
 
 The horizontal strips show PWAV when available. Otherwise an overview
 fills as the track decodes. DJFM uses the declared frame count for
@@ -265,8 +329,11 @@ PCM and FLAC with a known duration. A byte-position estimate for other
 files can drift with variable bitrate and large tags. This estimate
 does not drive the vertical lane.
 
-An exported BPM or key takes priority independently. A leading `~`
-marks a local estimate from the mono signal before pitch and effects.
+The top of each rail shows the original BPM rounded to a whole number.
+The catalog retains the exact value. Pitch and key follow, then elapsed
+source time and, with a known frame count or PWV3 length, time remaining.
+An exported BPM or key takes priority independently. A tilde on the BPM
+label or before the key marks a local estimate from the mono signal before pitch and effects.
 Press PLAY to collect evidence. The tempo detector looks for a pulse
 between 60 and 200 BPM after six seconds of signal and checks again
 every two seconds. Key detection needs at least eight tonal windows
@@ -276,7 +343,7 @@ Half-time and double-time readings are possible. The estimates are for
 the display and do not change Beat FX timing.
 
 CUE retains the accumulated overview and estimates. Replacing a track
-or removing the drive clears them. All generated data stays in SRAM.
+or retiring its logical mount clears them. All generated data stays in SRAM.
 DJFM writes neither the DJ drive nor internal flash.
 
 For a hardware check, start one MP3 on A and browse for a different MP3.
@@ -288,11 +355,15 @@ Watch BUF while opening large directories and loading tracks with
 analysis. CPU1 PEAK excludes decoding and analysis on CPU0. Repeat with 16-bit FLAC
 on A, then a 24-bit, 48 kHz FLAC on B. Check pitch at +8% with the rim
 held forward. Mix a 24-bit WAV with a 24-bit AIFF and watch BUF under
-the higher USB read load. Load from Files, check LIVE on each strip,
+the higher USB read load. Load from Files, check each moving waveform,
 and verify that pausing freezes that deck's trace. Try an unsupported
 file on a stopped deck and check that
 the other deck continues playing. Disconnect and reconnect
-the controller, then remove the drive. Both decks should go silent.
+the controller, then briefly reseat the same drive. After the queues
+drain, playback should hold, then resume without losing the decks.
+Leave it unplugged for over eight seconds and check for a single
+**USB drive unavailable** alert. Insert a different drive. Neither
+of the original tracks should resume.
 
 To check a controller mapping, highlight a track and press LOAD 1.
 Click BROWSE to reopen the picker, then press LOAD 2. Hold HOME without
@@ -314,11 +385,11 @@ The host plays a 16-bar score through the same panel routing, mixer, and
 240 x 240 painter. It writes a 30-second stereo take and five PPM stills
 by default. Add `--features hercules` before the standalone `--` to simulate
 a MIDI connection, crossfades, and a packet gap without a radio. This
-adds a sixth still showing the connection dialog. Use `--features browser`
+adds a sixth still showing the connection light. Use `--features browser`
 to see `library.ppm`, `loaded.ppm`, `browser.ppm`, and `decks.ppm` from a
-FAT32 volume in memory. The extra stills show MIDI history and the three
-connection events in `midi.ppm`, `connected.ppm`, `mounted.ppm`, and
-`lost.ppm`. With `--frames` it
+FAT32 volume in memory. The extra stills show startup, MIDI history, and
+connection loss in `waiting.ppm`, `mounted.ppm`, `connected.ppm`,
+`midi.ppm`, and `lost.ppm`. With `--frames` it
 writes all 900 images at 30 fps. To make a
 video, run the following command with FFmpeg.
 
@@ -333,12 +404,19 @@ ffmpeg -framerate 30 -i target/djfm-preview/frame-%04d.ppm \
 
 Follow the [FM-1 toolchain setup](../wavegraph-fm1/README.md#build-and-flash).
 Use the same target specification, compiler, LLVM tools, and `fm1-cli` 0.3.0.
-The workspace uses the published FM-1 crates. `fm1` 0.3.2 provides
+This build pins `fm1` and `fm1-controls` together at
+[fm1-rust #281](https://github.com/fm1-rust/fm1-rust/pull/281)
+to exercise the function buttons before release. The BSP includes
 [`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.2/fm1/cpu1/fn.start_with_timers.html)
 for starting the audio worker after radio calibration.
 From the workspace root, run `./wavegraph-djfm/build.sh`. With Cargo's default output
 directory, the application package is
 `target/pi32v2-none/firmware/wavegraph-djfm.fwsc`.
+
+The standalone, Hercules, and browser packages use `FM-1_128` for
+DJFM, a nod to 128 BPM. The number identifies the app in the package
+header. The browser uses USB0 to host the drive, so it cannot answer
+the Firmware Hub's USB MIDI identity query while browsing.
 
 Back up the unit before replacing the installed application. With
 M-Bootloader installed, hold REC while powering on, connect USB, choose
@@ -412,17 +490,21 @@ The USB image omits the demo audio. The build host saves just the peak
 pairs needed for the two startup traces, sharing repeated beats.
 CPU0 alternates between two Symphonia decoders. They share a 28674-byte
 packet buffer and two 4608-sample, 32-bit planes. Each strip feeds the
-existing 8192-sample mono PCM16 queue, including for 24-bit FLAC input.
-The DAC task copies at most 157 input samples per strip into the next
+28,672-sample mono PCM16 queue, including for 24-bit FLAC input.
+The queue refills in whole packets and can be partly full during normal
+playback. A full reconnect takes longer than the buffered audio lasts.
+The DAC task copies at most 258 input samples per strip into the next
 CPU1 block. It never waits on USB. The first quarter beat of echo stays
 at full rate. Longer delays use lower-bandwidth history up to two beats.
 Host previews retain the demo bank for regression tests.
 
 [The mixer](src/audio.rs) interpolates those samples at the DAC's fractional
-frame clock, drives each Beat FX from the same position, and mixes the
+frame clock, routes one Beat FX processor, and mixes the
 two mono sources with slight stereo separation. [CPU0](src/firmware.rs)
 scans the panel, submits completed audio, and sends changed rectangles
-over SPI. A busy display coalesces refresh requests. Only accepted audio
+over SPI. The USB image retains 57,600 palette indices. Each changed
+rectangle expands to its original RGB565 words in the DMA strip.
+A busy display coalesces refresh requests. Only accepted audio
 blocks advance the displayed positions.
 
 All builds render on CPU1. The Hercules and browser builds need the BSP's

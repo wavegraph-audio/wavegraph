@@ -9,14 +9,22 @@ mod catalog;
 #[cfg(target_os = "none")]
 pub(crate) mod clock;
 mod directory;
+#[cfg(any(target_os = "none", test))]
+mod drive;
+#[cfg(any(target_os = "none", test))]
+mod medium;
 mod pdb;
+#[cfg(any(target_os = "none", test))]
+mod reconnect;
 mod snapshot;
 #[cfg(target_os = "none")]
 pub(crate) mod usb;
 
 pub(crate) use catalog::Catalog;
 use directory::{List, Path, ROWS};
+#[cfg(test)]
 use fm1_controls::Button;
+use fm1_controls::buttons::{FunctionButtonId as Id, FunctionButtons};
 use fm1_fat32::{BlockDevice, Error, File, Volume};
 use heapless::String;
 use wavegraph_controller::Deck;
@@ -184,40 +192,48 @@ impl Input {
         held && !self.closing
     }
 
+    /// Dismiss the intro or dialog even if no picker needs closing.
+    pub fn home(&mut self) {
+        self.home = self.home.wrapping_add(1);
+        if self.open {
+            self.closing = true;
+            self.toggle();
+        }
+    }
+
     /// Claim SELECT, SEL, and HOME for the entire transition sweep. All
     /// transport, platter, gain, and FX knob edges continue to the mixer.
     pub fn panel(
         &mut self,
-        pressed: &impl Fn(Button) -> bool,
+        buttons: &FunctionButtons,
         delta: i8,
         mix: bool,
         focus: usize,
         playing: bool,
     ) -> bool {
-        if pressed(Button::Home) {
-            self.home = self.home.wrapping_add(1);
-            if self.open {
-                self.closing = true;
-                self.toggle();
+        if buttons[Id::Home].pressed() {
+            let was_open = self.open;
+            self.home();
+            if was_open {
                 return true;
             }
         }
         // SELECT chooses a deck in MIX, then becomes the browser dial.
         // Consume this edge before SEL can also activate the first row.
         // A simultaneous FX + SEL belongs to the effect controls.
-        let open = !self.open && mix && pressed(Button::Sel) && !pressed(Button::Fx);
-        if open || pressed(Button::Seq) {
+        let open = !self.open && mix && buttons[Id::Sel].pressed() && !buttons[Id::Fx].pressed();
+        if open || buttons[Id::Seq].pressed() {
             self.toggle();
             return true;
         }
         if !self.open {
             return false;
         }
-        if pressed(Button::Arp) {
+        if buttons[Id::Arp].pressed() {
             self.push(Command::Rescan);
         } else {
             self.browse(delta);
-            if pressed(Button::Sel) {
+            if buttons[Id::Sel].pressed() {
                 self.pick([Deck::A, Deck::B][focus], playing, None);
             }
         }
@@ -262,6 +278,10 @@ pub(crate) struct Item {
 /// A snapshot contains no handles into a mount. It can outlive one redraw.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct View {
+    /// The FAT volume label, empty for an unnamed or unreadable drive.
+    pub volume: String<11>,
+    /// A persistent failure, distinct from waiting, scanning, or retrying.
+    pub usb_error: bool,
     pub folder: String<26>,
     pub items: heapless::Vec<Item, ROWS>,
     pub selected: usize,
@@ -290,7 +310,9 @@ pub(crate) struct Visual {
     pub bpm: u32,
     pub key: String<12>,
     pub overview: heapless::Vec<u8, 400>,
-    pub pending: bool,
+    /// A companion is being checked or contains a validated PWV3 cursor.
+    /// Raw files and preview-only exports can show PCM immediately.
+    pub expects_detail: bool,
 }
 
 struct Source {
@@ -312,6 +334,7 @@ struct MountedTrack {
 }
 
 pub(crate) struct Browser<'a> {
+    volume: String<11>,
     list: List,
     catalog: &'a mut Catalog,
     loaded: [Option<MountedTrack>; 2],
@@ -330,6 +353,7 @@ impl<'a> Browser<'a> {
             list.load(volume, &mut async |_| Ok(())).await?;
         }
         Ok(Self {
+            volume: String::new(),
             list,
             catalog,
             loaded: [None, None],
@@ -495,7 +519,7 @@ impl<'a> Browser<'a> {
                     title: source.title,
                     bpm: source.bpm,
                     key: source.key,
-                    pending: source.analysis.is_some(),
+                    expects_detail: source.analysis.is_some(),
                     ..Visual::default()
                 },
                 analysis: source.analysis,
@@ -517,7 +541,9 @@ impl<'a> Browser<'a> {
             if let Some(path) = track.analysis.take() {
                 track.detail =
                     analysis::read(volume, path, &track.path, &mut track.visual, service).await?;
-                track.visual.pending = false;
+                // The player takes the cursor before the next LCD snapshot.
+                // Keep the result even after ownership changes hands.
+                track.visual.expects_detail = track.detail.is_some();
                 changed = true;
             }
         }
@@ -525,7 +551,10 @@ impl<'a> Browser<'a> {
     }
 
     pub fn view(&self) -> View {
-        let mut view = View::default();
+        let mut view = View {
+            volume: self.volume.clone(),
+            ..View::default()
+        };
         if self.catalog.active {
             self.catalog.view(&mut view);
         } else {
@@ -586,7 +615,7 @@ mod tests {
     fn two_hands_can_browse_and_play_without_switching_focus() {
         let mut controls = Controls::new();
         controls.apply(|b| b == Button::Seq, |_| false, |_| 0);
-        assert!(controls.leds().is_on(Button::Seq));
+        assert!(controls.buttons()[Id::Seq].available());
         controls.apply(
             |b| matches!(b, Button::Sel | Button::Play),
             |_| false,
@@ -597,7 +626,7 @@ mod tests {
             },
         );
         assert!(controls.decks[0].playing);
-        assert!(!controls.decks[0].enabled);
+        assert!(!controls.fx.enabled);
         assert_eq!(controls.decks[1].gain, 68);
         let mut surface = Surface::default();
         for p in [[11, 0xb0, 1, 127], [9, 0x92, 13, 127], [9, 0x92, 7, 127]] {
@@ -617,7 +646,7 @@ mod tests {
         assert!(!controls.browser.open);
         controls.apply(|b| b == Button::Fx, |_| false, |_| 0);
         controls.apply(|b| b == Button::Sel, |_| false, |_| 0);
-        assert!(controls.decks[0].enabled);
+        assert!(controls.fx.enabled);
         assert!(!controls.browser.open);
     }
 
@@ -629,7 +658,7 @@ mod tests {
         c.apply(|b| b == Button::Sel, |_| false, |_| 0);
         assert!(c.browser.open);
         assert_eq!(c.browser.pop(), None);
-        assert!(!c.decks[1].enabled);
+        assert!(!c.fx.enabled);
         c.apply(|b| b == Button::Sel, |_| false, |_| 0);
         assert_eq!(c.browser.pop(), Some(Command::choose(Deck::B, None)));
         assert_eq!(c.browser.pop(), None);

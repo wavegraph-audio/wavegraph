@@ -66,6 +66,8 @@ pub enum Message {
     BeatPhase(u32),
     /// Digital delay feedback in percent, clamped to 95. Zero gives one echo.
     Feedback(u8),
+    /// Use a moving tap with a pitch glide instead of crossfading echo taps.
+    Spiral(bool),
     /// Select a detector signal inlet on a sidechain insert. Inlet 0 keys from the program.
     SidechainKey(u8),
     /// Percentage of the insert's maximum gain reduction, 0..=100.

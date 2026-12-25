@@ -25,6 +25,8 @@ mod screen;
 #[cfg(feature = "hercules")]
 mod session;
 #[cfg(feature = "browser")]
+mod startup;
+#[cfg(feature = "browser")]
 mod stream;
 mod tracks;
 
@@ -34,6 +36,8 @@ pub struct Status {
     rows: [u16; 2],
     levels: [[u8; 2]; 2],
     xruns: u32,
+    /// Last two missed DAC deadlines on the same 100 Hz clock as the LCD.
+    misses: [u32; 2],
     render_us: u32,
     fps: u16,
     #[cfg(feature = "hercules")]
@@ -42,7 +46,6 @@ pub struct Status {
     link: radio::LinkState,
     #[cfg(feature = "hercules")]
     peer: Option<radio::PeerName>,
-    #[cfg(feature = "hercules")]
     ticks: u32,
     #[cfg(feature = "hercules")]
     rx: u32,

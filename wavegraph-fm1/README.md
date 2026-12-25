@@ -178,7 +178,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | FX on an instrument | Open Beat FX on the focused channel. Tap FX again for Channel FX. HOME stays lit as FX switches banks. Tap HOME on either bank's main page to return to the instrument. |
 | Channel FX | Edit the channel’s two insert slots and sends. Turn SELECT to pick a slot and ALGORITHM to choose its effect. PRESETS switches channel and keeps the slot selected. For 3-BAND EQ, knobs 1–3 adjust low, mid and high by ±12 dB. Press SEL to bypass the selected effect. HOME returns to the sends, where knobs 2 and 3 set reverb and delay. |
 | Knobs 1–4 with CHORUS selected | Set rate, depth, wet-path tone and wet/dry mix. Both taps fold into the mono strip. |
-| Beat FX | Turn SELECT for Echo, Flanger, Slicer or PCF. Turn PRESETS for the channel. Knob 1 sets the beat division shared by the four effects. |
+| Beat FX | Turn SELECT for Echo, Flanger, Slicer, or PCF. On Echo, turn ALGORITHM right for Spiral and left for Echo. PRESETS chooses the channel. Knob 1 sets the shared beat division. |
 | EDIT within the FX banks | Also switches banks. From the master rack it opens Beat FX. |
 | Knobs 1–4 with FLANGER selected in a channel insert slot | Set LFO rate, sweep depth, feedback and wet/dry mix. Full feedback sends 75% of the delayed signal back into the line. At 50% mix the dry signal and moving delay tap have equal weight. |
 | GLO then FX, or FX then GLO | Open the global rack. SELECT highlights a device. HOME clears the highlight, then returns to the page that opened the rack. |
@@ -1595,7 +1595,7 @@ pages only moves the observation point.
 
 | Effect | What BEATS measures | Knob 2 | Knob 3 | Knob 4 | SEL |
 | --- | --- | --- | --- | --- | --- |
-| Echo | Spacing between repeats | Focused channel’s send | Repeat feedback | Global return | Open or close the Echo input |
+| Echo / Spiral | Spacing between repeats | Focused channel’s send | Repeat feedback | Global return | Open or close the Echo input |
 | Flanger | One whole triangle sweep | Wet/dry mix | Comb feedback | Sweep width | Apply to the focused channel, or bypass there |
 | Slicer | One whole 16-step pattern | Attenuation on unlit steps | — | — | Enable or bypass the focused channel |
 | PCF | One whole 16-step filter rhythm | Resting cutoff | Resonance | Envelope amount | Enable or bypass the focused channel |
@@ -1605,12 +1605,18 @@ dotted values. Changing tempo retimes all four effects. Flanger, Slicer and PCF 
 to song position during playback and keep cycling at the master BPM when stopped.
 One Beat Flanger can be routed to any of the four strips after its insert slots.
 
-On Echo, the **16 white keys** toggle the focused channel’s sixteen send steps.
-Start with every step lit. Turn up Depth and turn off all but the first step
+On Echo, turn **ALGORITHM** right for **Spiral** or left for **Echo**. Both
+use the same delay line, so you can switch while a repeat is ringing.
+Spiral spreads each repeat into reflections. Turn **Knob 1** during a tail
+to bend its pitch. Longer intervals bend down and shorter ones bend up.
+
+In either mode, the **16 white keys** toggle the focused channel’s send steps.
+Start with every step lit. Turn up **Knob 2** and turn off all but the first step
 to echo the downbeat. All dry audio keeps playing and the repeats ring over
 the closed steps. Stopping the sequencer suspends the step mask for live playing.
-Browsing to Echo leaves the delay clock alone. Turning an Echo knob, pressing
-SEL or toggling one of its send steps selects BEAT timing for the shared delay.
+Browsing to Echo or switching algorithms leaves the delay clock alone.
+Turning an Echo knob, pressing SEL, or toggling one of its send steps selects
+BEAT timing for the shared delay.
 
 For an echo throw, start with **SEND CLOSED**. Press **SEL** just before the
 hit you want to catch, then press it again. The dry mix carries on and the

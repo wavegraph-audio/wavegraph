@@ -5335,6 +5335,52 @@ mod tests {
     }
 
     #[test]
+    fn spiral_diffuses_a_captured_echo_with_the_send_closed() -> Result<(), Error> {
+        use crate::fx::BeatEffect;
+
+        with_instrument(32_000, |rack| {
+            let mut tracks = Track::TEST_TRACKS;
+            tracks[0].voice.gate.note = Some(note(69, 100));
+            rack.sequences = [false; CHANNELS];
+            let mut mixer = Mixer::DRY;
+            mixer.0[0].delay = 128;
+            rack.set_mixer(mixer);
+
+            // Capture one repeat in ordinary Echo. At 240 BPM a beat lasts
+            // 32,000 / 4 frames, so one sixteenth fills a 500-frame block.
+            rack.transport.bpm = 240;
+            let mut fx = Fx::INITIAL;
+            fx.feedback = 50;
+            fx.delay.wet = 128;
+            fx.beats = wavegraph_fx::BeatDivision::from_ratio(1, 16).expect("1/16 beat");
+            rack.set_fx(fx);
+            let mut buses = [[I24::default(); 500]; BUS_COUNT];
+            rack.render(tracks, &mut buses)?;
+            let captured = buses[DELAY_SEND].map(|s| s.inner() / 256);
+            assert!(captured.iter().any(|&s| s != 0));
+
+            // Select Spiral from another strip and close the input. The
+            // shared PCM16 history must survive, with no dry signal added.
+            fx.edit_beat(Channel::Four, BeatEffect::Echo, [0; 4], 1, true);
+            rack.set_fx(fx);
+            rack.render(tracks, &mut buses)?;
+            assert_eq!(buses[DELAY_SEND], [I24::default(); 500]);
+            assert_eq!(
+                buses[DELAY_RETURN].map(I24::inner),
+                captured.map(|s| s << 8)
+            );
+
+            // Echo would simply halve the captured signal. Spiral feeds
+            // shorter reflections back into the second repeat as well.
+            rack.render(tracks, &mut buses)?;
+            let tail = buses[DELAY_RETURN].map(I24::inner);
+            assert!(tail.iter().any(|&s| s != 0));
+            assert_ne!(tail, captured.map(|s| (s / 2) << 8));
+            Ok(())
+        })
+    }
+
+    #[test]
     fn strip_activators_and_solo_gate_live_and_sequenced_audio_and_both_sends() -> Result<(), Error>
     {
         with_instrument(32_000, |rack| {

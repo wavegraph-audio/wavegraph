@@ -434,7 +434,7 @@ impl Catalog {
         if self.page == 0 {
             let _ = view.items.push(Item {
                 title: label(if self.parent.is_some() { ".." } else { "Files" }),
-                kind: label("DIR"),
+                kind: label(if self.parent.is_some() { "DIR" } else { "USB" }),
                 extension: String::new(),
                 folder: true,
             });
@@ -796,11 +796,14 @@ mod tests {
                 .expect("library");
             let root = browser.view();
             assert_eq!(root.items.len(), 2);
+            assert_eq!(root.items[0].kind, "USB");
+            assert_eq!(root.items[1].kind, "DIR");
             assert_eq!(root.detail, "14 tracks");
             browser
                 .act(&mut volume, Command::Select, |_| false)
                 .await
                 .expect("artist");
+            assert_eq!(browser.view().items[0].kind, "DIR");
             for (index, delta) in [(0, 0), (5, 5), (13, 127), (10, -3), (0, -10)] {
                 browser
                     .act(&mut volume, Command::Turn(delta), |_| false)
@@ -926,6 +929,7 @@ mod tests {
                 .expect("browser command");
             assert_eq!(browser.view().items[0].title, "..");
             assert_eq!(browser.view().items[1].title, "Files");
+            assert_eq!(browser.view().items[1].kind, "DIR");
             browser
                 .act(&mut volume, Command::Turn(1), |_| true)
                 .await

@@ -388,6 +388,7 @@ pub(super) struct Fx {
     pub(super) time_ms: u16,
     pub(super) beats: BeatDivision,
     pub(super) clocked_delay: bool,
+    pub(super) spiral: bool,
     pub(super) echo_input_open: bool,
     pub(super) flanger_target: Option<crate::panel::Channel>,
     pub(super) beat_flanger: FlangerControls,
@@ -412,6 +413,7 @@ impl Fx {
         },
         decay: 90,
         clocked_delay: true,
+        spiral: false,
         echo_input_open: true,
         beats: BeatDivision::DOTTED_EIGHTH,
         flanger_target: None,
@@ -444,7 +446,11 @@ impl Fx {
         match effect {
             BeatEffect::Filter => self.filters[channel.index()].edit(knobs, algorithm),
             BeatEffect::Echo => {
-                // Opening the bank or changing focus preserves a free-running rack delay.
+                // Both algorithms share the same return. Switching a ringing tail
+                // must leave the rack delay's time and the input gate alone.
+                if algorithm != 0 {
+                    self.spiral = algorithm > 0;
+                }
                 self.clocked_delay |= sel || knobs != [0; 4];
                 // Depth is the focused strip's existing post-fader send.
                 self.feedback = self
@@ -529,7 +535,7 @@ impl Fx {
         device: Device,
         bpm: u16,
         previous_bpm: u16,
-    ) -> Vec<Event<Message>, 4> {
+    ) -> Vec<Event<Message>, 5> {
         let mut events = Vec::new();
         let mut push = |changed, message: FxMessage| {
             if changed {
@@ -545,6 +551,10 @@ impl Fx {
                 (self.reverb, previous.map(|p| p.reverb))
             }
             Device::Delay => {
+                push(
+                    previous.is_none_or(|p| p.spiral != self.spiral),
+                    FxMessage::Spiral(self.spiral),
+                );
                 if self.clocked_delay {
                     push(
                         previous.is_none_or(|p| !p.clocked_delay || p.beats != self.beats)
@@ -722,8 +732,6 @@ mod tests {
         let mut fx = free;
         for channel in Channel::ALL {
             fx.edit_beat(channel, BeatEffect::Echo, [0; 4], 0, false);
-            // ALGORITHM has no assignment on Beat Echo.
-            fx.edit_beat(channel, BeatEffect::Echo, [0; 4], 1, false);
         }
         assert_eq!(fx, free);
         assert!(
@@ -748,6 +756,78 @@ mod tests {
                     .any(|event| matches!(event.message, Message::Fx(FxMessage::BeatTime(_))))
             );
         }
+    }
+
+    #[test]
+    fn spiral_switches_the_shared_return_without_retiming_or_reopening_the_send() {
+        use crate::panel::Channel;
+
+        let mut echo = Fx::INITIAL;
+        echo.edit_beat(Channel::One, BeatEffect::Echo, [0; 4], 0, true);
+        echo.edit(Device::Delay, [12, 0, 0, -1], false);
+        assert!(!echo.clocked_delay && !echo.echo_input_open);
+
+        let mut fx = echo;
+        fx.edit_beat(Channel::One, BeatEffect::Echo, [0; 4], 1, false);
+        assert_eq!(
+            fx,
+            Fx {
+                spiral: true,
+                ..echo
+            }
+        );
+        assert_eq!(
+            fx.return_events(Some(echo), Device::Delay, 122, 122)
+                .as_slice(),
+            &[at(FxMessage::Spiral(true))]
+        );
+        assert!(
+            fx.return_events(Some(echo), Device::Reverb, 122, 122)
+                .is_empty()
+        );
+
+        let spiral = fx;
+        fx.edit_beat(Channel::Four, BeatEffect::Echo, [0; 4], 0, false);
+        fx.edit_beat(Channel::Four, BeatEffect::Echo, [0; 4], 2, false);
+        assert_eq!(fx, spiral);
+        assert!(
+            fx.return_events(Some(spiral), Device::Delay, 122, 122)
+                .is_empty()
+        );
+        fx.edit_beat(Channel::Four, BeatEffect::Echo, [0; 4], -1, false);
+        assert_eq!(fx, echo);
+        assert_eq!(
+            fx.return_events(Some(spiral), Device::Delay, 122, 122)
+                .as_slice(),
+            &[at(FxMessage::Spiral(false))]
+        );
+    }
+
+    #[test]
+    fn spiral_and_all_delay_controls_fit_in_one_snapshot() {
+        let mut fx = Fx::INITIAL;
+        fx.edit_beat(
+            crate::panel::Channel::One,
+            BeatEffect::Echo,
+            [1, 0, 1, 1],
+            1,
+            false,
+        );
+        fx.edit(Device::Delay, [0; 4], true);
+        assert_eq!(
+            fx.return_events(Some(Fx::INITIAL), Device::Delay, 122, 122)
+                .as_slice(),
+            &[
+                at(FxMessage::Spiral(true)),
+                at(FxMessage::BeatTime(BeatClock {
+                    beats: fx.beats,
+                    bpm: 122
+                })),
+                at(FxMessage::Feedback(fx.feedback)),
+                at(FxMessage::Wet(fx.delay.wet)),
+                at(FxMessage::Enabled(false)),
+            ]
+        );
     }
 
     #[test]

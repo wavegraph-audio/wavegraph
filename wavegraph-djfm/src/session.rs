@@ -242,8 +242,9 @@ mod tests {
         assert!(!c.decks[0].hold);
         assert_eq!(c.decks[1].cross, 0);
         assert_eq!((status.gaps, status.xruns), (1, 7));
-        assert!(c.leds().is_on(fm1_controls::Button::Lfo));
+        assert!(c.buttons()[fm1_controls::buttons::FunctionButtonId::Lfo].available());
         assert_eq!(c.retry, 0);
+        c.pairing_failed = true;
         c.apply(
             |button| button == fm1_controls::Button::Env,
             |_| false,
@@ -257,7 +258,7 @@ mod tests {
             |_| 0,
         );
         assert_eq!(c.decks[1].cross, 128);
-        assert!(!c.leds().is_on(fm1_controls::Button::Lfo));
+        assert!(!c.buttons()[fm1_controls::buttons::FunctionButtonId::Lfo].available());
     }
 
     #[test]

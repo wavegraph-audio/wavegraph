@@ -6,7 +6,6 @@ use crate::browser::View;
 const LIST: u16 = 58;
 const ROW: u16 = 24;
 const DETAILS: u16 = LIST + 6 * ROW;
-const ICE: Rgb565 = rgb565(0x99d4ff);
 
 impl Screen {
     pub(crate) fn set_page(&mut self, next: View) {
@@ -28,7 +27,7 @@ impl Screen {
 
     pub(super) fn files(
         &mut self,
-        canvas: &mut Canvas<'_>,
+        canvas: &mut Canvas<'_, impl Stored>,
         controls: &Controls,
         status: Status,
     ) -> [Option<Area>; 6] {
@@ -37,37 +36,23 @@ impl Screen {
         let (old, prior) = self.previous.unwrap_or((*controls, status));
         self.previous = Some((*controls, status));
         if fresh {
-            canvas.0.fill(Rgb565::BLACK);
+            canvas.0.fill(BLACK.into());
         }
 
         // LOAD can change the title without moving the cursor. The
         // focused deck and both controller indicators stay independent.
         for i in 0..2 {
-            let deck = controls.decks[i];
-            let before = old.decks[i];
-            let link = if i == 0 {
-                prior.link != status.link
-            } else {
-                old.crossfader != controls.crossfader
-            };
-            if fresh
-                || self.changed(i)
-                || link
-                || old.focus != controls.focus
-                || before.playing != deck.playing
-                || before.usb_audio != deck.usb_audio
-                || panel::indicators(before) != panel::indicators(deck)
-            {
-                let y = [0, 19][i];
-                let focus = controls.focus == i;
-                let usb = self
-                    .track(i)
-                    .map(|track| track.title.as_str())
-                    .or(deck.usb.then_some("EMPTY"));
-                canvas.title(i, y, deck, focus, usb);
-                canvas.controller(i, y, focus, status.link, controls.crossfader, usb.is_some());
-                dirty[4 + i] = Some(Area::new(0, y, 240, 18));
-            }
+            let usb = self
+                .track(i)
+                .map(|track| track.title.as_str())
+                .or(controls.decks[i].usb.then_some("EMPTY"));
+            dirty[4 + i] = canvas.header(
+                i,
+                [0, 19][i],
+                usb,
+                (controls, &status),
+                (!fresh && !self.changed(i)).then_some((&old, &prior)),
+            );
         }
         if self.page.is_none() && self.next.is_none() {
             self.next = Some(View::message("Scanning USB", "Looking for a FAT32 drive"));
@@ -109,8 +94,8 @@ impl Screen {
     }
 }
 
-impl Canvas<'_> {
-    fn left(&mut self, x: u16, y: u16, text: &str, color: Rgb565) {
+impl<P: Stored> Canvas<'_, P> {
+    fn left(&mut self, x: u16, y: u16, text: &str, color: Ink) {
         self.small(
             x + 3 * u16::try_from(text.len()).expect("LCD cells"),
             y,
@@ -170,7 +155,17 @@ impl Canvas<'_> {
         } else {
             ICE
         };
-        if row.kind == "DIR" {
+        if row.kind == "USB" {
+            // Only the virtual drive shortcut has a plug. A directory
+            // named Files on disk keeps its ordinary folder glyph.
+            let ink = if selected { INK } else { MINT };
+            self.rect(8, y + 7, 12, 10, ink);
+            self.rect(20, y + 8, 7, 8, ink);
+            self.rect(19, y + 8, 1, 8, bg);
+            self.rect(23, y + 9, 2, 2, bg);
+            self.rect(23, y + 13, 2, 2, bg);
+            self.rect(10, y + 11, 3, 2, bg);
+        } else if row.kind == "DIR" {
             self.rect(10, y + 6, 7, 3, accent);
             self.rect(10, y + 8, 15, 9, accent);
             self.rect(11, y + 10, 13, 1, bg);
@@ -250,7 +245,6 @@ mod tests {
         assert!(c.load_usb(0));
         page.loaded[0] = Some(crate::browser::Visual {
             title: "Warehouse".try_into().expect("title"),
-            pending: true,
             ..Default::default()
         });
         screen.set_page(page.clone());
@@ -258,14 +252,14 @@ mod tests {
         assert_ne!(frame[..18 * WIDTH], demo[..18 * WIDTH]);
         assert_eq!(frame[28 * WIDTH..56 * WIDTH], demo[28 * WIDTH..56 * WIDTH]);
         let track = page.loaded[0].as_mut().expect("deck A");
-        track.pending = false;
         track.overview.push(0xff).expect("one column");
         screen.set_page(page.clone());
         screen.draw(&mut frame, &c, status);
         assert_eq!(frame[22 * WIDTH + 4], MINT);
         // The static preview belongs in the overview only. Waiting for
         // the decoder must not paint it as time-based PCM.
-        assert_eq!(frame[180 * WIDTH + 83], Rgb565::BLACK);
+        assert_eq!(frame[180 * WIDTH + 82], Rgb565::BLACK);
+        assert_eq!(frame[180 * WIDTH + 83], AXIS);
 
         // The reader can finish after the browser has returned to the
         // decks. Invalidate both the title and the rail on format failure.

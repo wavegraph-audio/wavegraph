@@ -21,6 +21,7 @@ browser = [
 hercules = ["dep:fm1-bluetooth", "dep:wavegraph-controller"]
 
 [dependencies]
+embassy-sync = { version = "0.9", optional = true }
 bytemuck = { version = "1.25.2", default-features = false, optional = true }
 embassy-futures = { version = "0.1.2", optional = true }
 fm1.workspace = true
@@ -41,7 +42,6 @@ wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
 critical-section = { version = "1", optional = true }
-embassy-sync = { version = "0.9", optional = true }
 embassy-time = { version = "0.5.2", optional = true }
 embassy-time-driver = { version = "0.2.3", features = ["tick-hz-24_000_000"], optional = true }
 embassy-time-queue-utils = { version = "0.3.2", optional = true }

@@ -12,7 +12,7 @@ mod app {
         Status,
         audio::{Block, Mixer, Storage},
         controls::Controls,
-        screen::Screen,
+        screen::{Pixels, Screen, blank, pack},
     };
     use fm1::{
         Cpu0,
@@ -21,7 +21,7 @@ mod app {
         time::{Timers, cycles},
     };
     use fm1_audio::{MasterLevel, Output, Refill};
-    use fm1_controls::{Button, Leds, TapHold};
+    use fm1_controls::{Button, Leds, TapHold, buttons::ButtonLights};
     use fm1_rticx::{
         rticx::asynchronous::{
             channel::{Receiver, Sender},
@@ -31,7 +31,6 @@ mod app {
     };
     use static_cell::ConstStaticCell;
     use wavegraph_fm1_core::{Driver, peer};
-    use wavegraph_ui::embedded_graphics::{pixelcolor::Rgb565, prelude::*};
 
     wavegraph_fm1_core::dsp_worker!(static DSP: Mixer);
 
@@ -67,27 +66,35 @@ mod app {
         // Neither cache RAM nor flash storage is in use.
         let startup = unsafe { DSP.boot_with_timers(&board.timers) };
         let (wake, polls) = make_channel!(bool, 1);
+        #[cfg(feature = "browser")]
+        let controls = Controls::boot();
+        #[cfg(not(feature = "browser"))]
         let controls = Controls::new();
         let (ready, updates) = make_channel!((), 1);
         let timers = Clock::start(board.timers.with_panel_scan_rate());
         let delay = timers.clock();
         static SLOT: ConstStaticCell<Block> = ConstStaticCell::new(Block::new());
-        static LINES: ConstStaticCell<[Storage; 2]> =
-            ConstStaticCell::new([Storage::new(), Storage::new()]);
+        static LINES: ConstStaticCell<Storage> = ConstStaticCell::new(Storage::new());
         let (driver, output) = startup
             .start_blocking(board.audio, SLOT.take(), || Mixer::new(LINES.take()))
             .expect("audio worker");
         (
             Shared {
                 input: (controls, MasterLevel::MIN),
-                status: Status::default(),
+                status: Status {
+                    // Do not let a fast mount beat the first DAC report.
+                    #[cfg(feature = "browser")]
+                    splash: Some(0),
+                    ..Status::default()
+                },
             },
             TaskInits {
                 panel: Panel {
                     wake,
                     timers,
                     panel: board.panel.into_controls().into(),
-                    leds: controls.leds(),
+                    leds: Leds::default(),
+                    lights: ButtonLights::default(),
                     recovery: TapHold::new(2 * Timers::CRYSTAL_HZ),
                 },
                 service: Service {
@@ -126,6 +133,7 @@ mod app {
         timers: Timer5,
         panel: Cpu0<panel::Controls>,
         leds: Leds,
+        lights: ButtonLights,
         recovery: TapHold,
     }
     impl RticTask for Panel {
@@ -141,12 +149,13 @@ mod app {
             if reset || cfg!(any(feature = "bench", feature = "hercules")) {
                 let _ = self.wake.try_send(reset);
             }
-            self.leds = self.shared().input.lock(|(controls, master)| {
+            let mut input = self.shared().input;
+            self.leds = input.lock(|(controls, master)| {
                 controls.scan(&scan);
                 if let Some(level) = scan.master() {
                     *master = level;
                 }
-                controls.leds()
+                controls.leds(&mut self.lights, fm1::time::ticks())
             });
         }
     }
@@ -209,9 +218,21 @@ mod app {
                     // DAC interrupt can run between adjacent MIDI packets.
                     let now = fm1::time::ticks();
                     let status = self.shared().status.lock(|s| *s);
-                    let retry = self.shared().input.lock(|(c, _)| c.retry);
+                    let (retry, standalone) = self.shared().input.lock(|(c, _)| {
+                        #[cfg(feature = "browser")]
+                        let standalone = c.startup == crate::startup::Startup::Standalone;
+                        #[cfg(not(feature = "browser"))]
+                        let standalone = false;
+                        (c.retry, standalone)
+                    });
+                    if standalone {
+                        self.radio.stop();
+                    }
                     let link = self.radio.poll(now, retry != last_retry);
                     last_retry = retry;
+                    self.shared().input.lock(|(c, _)| {
+                        c.pairing_failed = matches!(link, crate::radio::LinkState::PairFailed(_));
+                    });
                     if session.transition(link, self.radio.peer, now) {
                         self.shared()
                             .input
@@ -255,7 +276,15 @@ mod app {
     }
     impl RticTask for Audio {
         fn exec(&mut self) {
-            let (settings, master) = self.shared().input.lock(|(c, m)| (c.decks, *m));
+            #[cfg(feature = "browser")]
+            let mut intro = crate::startup::Intro::Pending;
+            let (settings, fx, master) = self.shared().input.lock(|(c, m)| {
+                #[cfg(feature = "browser")]
+                {
+                    intro = c.intro;
+                }
+                (c.decks, c.fx, *m)
+            });
             let Some(half) = self
                 .driver
                 .refill(&mut self.output, master)
@@ -268,9 +297,13 @@ mod app {
             let finished = half.completed.map(|job| job.slot.status);
             self.driver.request(|block, host| {
                 block.settings = settings;
+                block.fx = fx;
                 #[cfg(feature = "browser")]
-                for (i, window) in block.usb.iter_mut().enumerate() {
-                    crate::stream::pull(i, settings[i], window);
+                {
+                    block.intro = intro;
+                    for (i, window) in block.usb.iter_mut().enumerate() {
+                        crate::stream::pull(i, settings[i], window);
+                    }
                 }
                 host.begin_block(|()| Ok(()))
             });
@@ -278,6 +311,7 @@ mod app {
             // position and peaks for a block that actually reached the DAC.
             self.shared().status.lock(|s| {
                 if miss {
+                    s.misses = [s.misses[1], fm1::time::ticks()];
                     s.xruns = s.xruns.saturating_add(1);
                 }
                 if let Some(done) = finished {
@@ -338,8 +372,15 @@ mod app {
                 .into_inner()
                 .init_with_clock(SpiClock::Div1)
                 .expect("ST7789");
-            static SURFACE: ConstStaticCell<[Rgb565; 240 * 240]> =
-                ConstStaticCell::new([Rgb565::BLACK; 240 * 240]);
+            // The first completed window turns the panel on. Clear the
+            // entire LCD before sending the artwork in eight-row strips.
+            #[cfg(feature = "browser")]
+            lcd.as_async(&mut self.delay)
+                .expect("SPI1")
+                .fill_rect(0, 0, 240, 240, 0)
+                .await
+                .expect("ST7789 clear");
+            static SURFACE: ConstStaticCell<Pixels> = ConstStaticCell::new(blank());
             // Eight full-width rows fill one 3840-byte BSP DMA transfer.
             static STRIP: ConstStaticCell<[[u8; 2]; 1920]> = ConstStaticCell::new([[0; 2]; 1920]);
             let pixels = SURFACE.take();
@@ -355,9 +396,17 @@ mod app {
                     .recv()
                     .await
                     .expect("audio owns refresh sender");
-                let controls = self.shared().input.lock(|(controls, _)| *controls);
                 let mut status = self.shared().status.lock(|s| *s);
                 status.fps = fps;
+                status.ticks = fm1::time::ticks();
+                // Resolve USB and MIDI together at the display boundary.
+                // The checked drive, SEL binding and footer must belong
+                // to one snapshot even if USB mounted between radio polls.
+                let controls = self.shared().input.lock(|(controls, _)| {
+                    #[cfg(feature = "browser")]
+                    controls.check_startup(status.ticks, status.link, status.splash.is_some());
+                    *controls
+                });
                 #[cfg(feature = "browser")]
                 {
                     if let Some(line) = crate::browser::usb::FAILURE.try_take() {
@@ -384,11 +433,7 @@ mod app {
                             let dest = &mut strip[..width * usize::from(n)];
                             for (line, row) in dest.chunks_exact_mut(width).zip(y..y + n) {
                                 let left = usize::from(row) * 240 + usize::from(area.x);
-                                for (bytes, pixel) in
-                                    line.iter_mut().zip(&pixels[left..left + width])
-                                {
-                                    *bytes = pixel.into_storage().to_be_bytes();
-                                }
+                                pack(line, &pixels[left..left + width]);
                             }
                             bus.write_rect_buffered(area.x, y, area.w, n, dest.as_flattened())
                                 .await
@@ -397,6 +442,11 @@ mod app {
                         }
                     }
                     bus.flush().await.expect("SPI1 complete");
+                    drop(bus);
+                    #[cfg(feature = "browser")]
+                    if controls.intro == crate::startup::Intro::Pending {
+                        self.shared().input.lock(|(c, _)| c.intro.presented());
+                    }
                     count = count.saturating_add(1);
                 }
                 let now = cycles();

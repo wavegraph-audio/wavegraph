@@ -18,6 +18,12 @@ two-input send-only node.
   `Message::TimeMs` sets echo spacing and `Message::Feedback` sets the fraction
   fed back (0–95%). Zero feedback gives a single echo. Changes to the time
   crossfade the live taps over 64 frames.
+- Send `Message::Spiral(true)` to glide the delay tap through captured audio.
+  A longer interval lowers the pitch of the return while the tap is moving.
+  A shorter one raises it. Two short feedback paths spread the repeats.
+  `Message::Spiral(false)` restores Echo. Both modes share the same history.
+  For an insert, `Delay::spiral` mixes the return into a mono slice in place,
+  with a single depth control for return level and feedback.
 - `Chorus::new(period)` provides the channel insert's two moving delay taps.
   `Chorus::mks50(period)` voices the Hoover's built-in ensemble with the Alpha
   Juno rate curve and filtered bucket-brigade returns. Use `stereo_frame` for

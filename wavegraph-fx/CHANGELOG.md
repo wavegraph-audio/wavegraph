@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Add Spiral as a pitch-bending delay insert and a wet-only return.
+  `Message::Spiral` switches the return between Echo and Spiral without
+  allocating a second line.
+
 ### Changed
 
 - Use single-precision math for FM-1 master, chorus, and pattern filter
