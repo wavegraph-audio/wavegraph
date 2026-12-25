@@ -1,0 +1,6 @@
+# The service poll stays live across the session poll. The latter can
+# start a catalog walk at multiple sites. Add one catalog walk in CI.
+route = [
+    "<rticx_pi32v2::executor::Slot<wavegraph_djfm::firmware::app::__rticx_async_Service::{closure#0}, wavegraph_djfm::firmware::app::__rticx_async_Service> as rticx_pi32v2::executor::Driver<wavegraph_djfm::firmware::app::Service, ()>>::poll",
+    "wavegraph_djfm::browser::usb::poll_session::<embassy_futures::select::Select<wavegraph_djfm::browser::usb::serve::{closure#0}, wavegraph_djfm::browser::usb::session<<wavegraph_djfm::firmware::app::Service as wavegraph_djfm::firmware::app::RticAsyncTask>::exec::{closure#0}::{closure#0}>::{closure#0}>>",
+]

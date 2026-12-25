@@ -41,6 +41,7 @@ wavegraph-audio = { workspace = true, features = ["cpal"] }
 wavegraph-compiler.workspace = true
 wavegraph-controller = { workspace = true, features = ["midir"] }
 wavegraph-core.workspace = true
+wavegraph-dj-core.workspace = true
 wavegraph-dsp.workspace = true
 wavegraph-fx.workspace = true
 wavegraph-media = { workspace = true, features = ["decode", "rbox"] }

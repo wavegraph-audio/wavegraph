@@ -41,8 +41,9 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
   focused deck. REC stops it and returns to the first downbeat.
 - Pitch spans +/-8% in 0.1% steps. Gain spans 0 to 100%, starting at 70%.
   MASTER controls the final output.
-- GLO hides or restores both horizontal overviews. The white playhead
-  stays at row 118. The detail lanes keep their recorded amplitudes even
+- GLO hides or restores both horizontal overviews. The USB browser keeps
+  the playhead centered. The built-in records use a fixed white playhead
+  at row 118. The detail lanes keep their recorded amplitudes even
   at zero gain. The meters show each strip after gain and before MASTER.
   Elapsed is record time. Remaining accounts for pitch.
 - Press FX to reveal the shared Beat FX unit. Turn SELECT to route it to
@@ -98,26 +99,43 @@ Save each image separately if comparing them.
    LED writes accepted by the radio queue. Check that GAPS (reported
    disconnects or overruns) and XR stay steady during a long jog sweep.
    CPU1 PEAK measures the longest render of a 128-frame block. XR also
-   counts missed DAC deadlines on CPU0. The rightmost light is the
-   WaveGraph FM-1 overload indicator. One missed deadline turns it amber.
-   A second miss within one second turns it red. The light goes out a
-   second after the latest miss. USB starvation has its own BUF counter.
+   counts missed DAC deadlines on CPU0. The rightmost light turns amber
+   if a DAC deadline is missed or either reader runs dry. A second
+   affected output block within one second turns it red. The light
+   goes out a second after the latest miss. BUF counts each starved
+   deck separately, even when both run dry in the same output block.
 
 | Mix Ultra control | DJFM action |
 | --- | --- |
-| PLAY | Start or pause that deck. Press during a CUE preview to keep playing. |
-| CUE | When playing, return to the marker and pause. When paused elsewhere, set the marker. At the marker, hold to audition. |
+| PLAY | Start or pause that deck. Press during any cue preview to keep playing. |
+| CUE | While playing, return to the main cue or the beginning and pause. While paused, set or move the cue. At the cue, hold to audition. |
 | SHIFT + CUE | Rewind and stop. Keep markers. |
-| HOT CUE pads | Set an empty slot or jump to a stored position and play. SHIFT + pad clears it. |
+| SHIFT + PLAY | Retrigger the main cue, falling back to the start of the track. |
+| HOT CUE pads | Set an empty pad. Hold a saved pad to preview from pause, or tap it during playback to retrigger. SHIFT + pad clears it. |
 | Platter top | Touch to stop the motor, turn to scratch, and release to resume the previous transport state. |
 | Rim | Nudge up to +/-4% while playing. While paused or held, scrub at quarter speed. |
-| SHIFT + platter | Search at four times normal top speed. |
-| Tempo and channel faders | Set pitch within +/-8% and gain from 0 to 100%. The last control moved wins. |
+| SHIFT + platter | Search a USB track by about 90 seconds per revolution. Built-in records use four times the normal top speed. |
+| Tempo | +/-8%. Move the fader to or across the current tempo to pick it up after connection or a panel edit. |
+| Channel volume | Set gain from 0 to 100%. |
+| LOW, MID, HIGH | Adjust each band by +/-12 dB before the insert. The crossovers are 250 Hz and 3.2 kHz. |
+| FILTER | Turn left for low-pass or right for high-pass. Center is dry. The knob still controls the filter when the panel edits reverb. |
+| FX | Enable the shared Beat FX unit on this deck. Tap the other deck to move it there. Tap the active deck again to bypass. |
 | Crossfader | Both decks at full channel gain in the center. Either stop isolates one deck. |
 
 The controller leaves SELECT, the piano keys, and the panel FX bank live.
 Only the browser build assigns BROWSE and LOAD. Cue points live in RAM.
-The controller lamps show play, paused at cue, and occupied pad slots.
+Replacing a record clears only its own cues. From pause, hold a saved pad
+to play from its marker. Releasing it pauses back at that marker. To
+continue, press PLAY before letting go. With the deck already running,
+tap the same pad on successive downbeats to repeat a phrase by hand.
+
+PLAY blinks twice per second when paused or previewing. It stays solid
+while playing, including when your hand holds the platter still. CUE
+blinks twice as fast when paused away from the main cue or with none set.
+It stays solid at the main cue. During playback it lights only if a main
+cue exists. Occupied pads light steadily and briefly go dark on recall.
+The two FX lamps follow the single enabled deck route. Neither is lit
+when the panel routes the unit to Master or bypasses it.
 
 Power off the controller while holding a platter. The FM-1 should release
 touch, bend, and momentary cue previews, keep the faders in place, and
@@ -143,14 +161,15 @@ After the splash, **Waiting for USB+Bluetooth** shows two checkboxes.
 The drive checks in after FAT32 mounts and the initial listing succeeds.
 Its volume label replaces USB Drive when available. The advertised name
 replaces Bluetooth Controller when MIDI is ready. Once both are checked,
-**Let's go!** appears for a second and the library opens.
+**Let's go!** appears for a second, then the two empty decks appear.
+Press SEL or click BROWSE to open the library. Both title rows reserve
+the same space on the right for the status lights and crossfader.
 
 - For panel-only use, wait for **SEL** to pulse alongside the prompt.
   It starts bright, fades to 5/128 duty, and returns to full brightness
-  every 2.56 seconds. A fresh press anywhere in the fade opens the
-  library without selecting a row and stops the radio until reboot.
-  When both devices are ready, the pulse stops. SEL lights steadily
-  in the library, where the next press opens a folder or loads a track.
+  every 2.56 seconds. Press during the fade to go to the decks and
+  stop the radio until reboot. Release SEL and press it again to browse.
+  SEL lights steadily on the decks and in the library.
 - **HOME** goes straight to the decks and keeps the radio active.
   Turn SELECT to choose the panel deck, then press SEL to browse again.
 
@@ -159,6 +178,14 @@ USB transfer fails, the USB task reconnects in the background. The picker
 keeps its position, and the playheads keep moving while buffered audio
 remains. When a queue runs dry, that deck waits at the same source position
 and resumes after 3,456 samples have arrived or the reader reaches EOF.
+
+During sequential playback DJFM can read two adjacent sectors in one USB
+command. A seek invalidates unused data. A failed pair falls back to one
+sector at a time for the rest of the mount. Reconnecting always discards
+the old port's read-ahead. When either playing deck has less than 200 ms
+left, the shorter queue gets priority and the display waits at least
+30 ms between paints. Below 100 ms it waits at least 60 ms. Controls and
+audio keep their normal cadence.
 
 The first reconnect starts immediately. Further attempts wait 50, 100,
 200, then at most 400 ms each. An outstanding read has one eight-second
@@ -200,24 +227,35 @@ reason for a rejected load. Its short label stays beside the track.
 a read or decode failed. An unsupported track leaves the other deck live.
 Only a terminal USB failure or a new logical mount invalidates both assignments.
 
-At **READY**, press PLAY to start or pause. PLAY during **READING**
-leaves the deck paused. REC or controller CUE returns that deck to the
-beginning and pauses it. At the end, the track reopens paused.
+Press PLAY after the initial **READING** finishes. REC or SHIFT + CUE
+returns that deck to the beginning and pauses it. At the end, the track
+reopens paused. During **SEEK**, PLAY can latch a held preview and a
+new recall can replace an earlier request before the decoder is ready.
+
+The [cue gestures](../wavegraph-dj-core/src/lib.rs) use the source frame
+that reached the DAC. A buffered jump moves the read position within
+that deck's ring. For longer jumps, the [reader](src/stream/player/seek.rs)
+keeps packet boundaries for saved cues, restores a FAT cursor, and decodes
+up to the requested frame. It warms up MP3's bit reservoir first. The
+two decks still take turns one packet at a time. A jump into an unvisited
+part of a compressed file can take time. PCM can skip directly by byte
+offset. All bookmarks stay in RAM.
 
 Touch the platter to hold a playing record. Turn the top to scratch
 in either direction, then release to resume. A paused deck stays paused.
 Try the outer white keys for the same back-and-forth motion on the FM-1.
 Rim messages bend a playing deck and move a paused one in smaller steps.
-The black keys still nudge. SHIFT asks for a faster search. The reader
-limits motion to two source frames per DAC frame in either direction.
+The black keys still nudge. Ordinary scratch playback is limited to two
+source frames per DAC frame. SHIFT turns the wheel into a position search
+that can reach outside the decoded ring.
 
 Reverse travel stops at the oldest buffered sample, up to 6,144 frames
 behind the furthest point reached (139 ms at 44.1 kHz or 128 ms at 48 kHz).
 At the start of a track, move forward first. Each deck retains its own
 history in the existing ring. The beat effects use a clock of 128 BPM
-adjusted by pitch and bend. The rails show the recording's original BPM
-and key, elapsed source time, and pitch. Random seeking,
-hot cues, gapless trim, and cue previews are outside this streaming test.
+adjusted by pitch and bend. The rails show the adjusted BPM, the original
+key, elapsed source time, and pitch. Changing tempo also changes
+the pitch. There is no key lock or gapless trim in this image.
 
 | Action | FM-1 | Mix Ultra |
 | --- | --- | --- |
@@ -239,7 +277,7 @@ to exit, release it, and hold HOME again. A retained USB error line replaces the
 of counters until reboot or the next failed action. Photograph the
 whole line. No log file is written to the drive.
 
-The first screen depends on the drive. A catalog starts on the first
+The first library page depends on the drive. A catalog starts on the first
 artist folder, or the first song if there are no artist credits. Click
 BROWSE or press SEL to open a folder. Songs inside are sorted by title.
 The folder's first row, `..`, and SHIFT + BROWSE both return to the
@@ -297,31 +335,32 @@ continues checking for a drive on the mix screen.
 
 ### Scrolling waveforms and analysis
 
-Each waveform has a vertical centerline. The white horizontal line marks
-the current source position. Both lanes scroll up.
-Pause a deck to freeze its lane. CUE returns it to the beginning. Pitch
-and bend change how fast that deck's samples pass the line.
+Each USB waveform scrolls upward through a centered green playhead.
+Two seconds of source audio fit above it and two below, even with FX
+visible. Dark gray marks time before the start or past a known end.
+Silence and undecoded audio inside the track are black. A white triangle
+on the left marks the main cue. Eight colors distinguish hot cues on the
+right. Nearby triangles move sideways to keep their time positions exact
+to the displayed bin. Pitch and bend change how fast the audio scrolls.
 
 When a catalog track may have exported detail, the centerline and
 playhead appear first. The lane waits for the export, a confirmed miss,
 or up to half a second after **READY**. PLAY takes priority immediately.
-If live detail appears first, the lane keeps that scale until the next
-load or cue. Files mode has no wait. Audio and the overview stay live.
+Live peaks and a late export use the same scale. Files mode has no
+wait. Audio and the overview stay live.
 
 - **Exported detail** uses rekordbox PWV3. DJFM follows the catalog's analysis
   path, checking the DAT file and then its EXT companion. It validates
   each file before saving the position of the detail data. The player
   reads 512 bytes at a time when both audio queues have enough data.
-  Each pair of 150 Hz columns gives one LCD row. The 121 rows below
-  the line show about 1.61 seconds at normal speed. Each companion
-  file is limited to 4 MiB.
+  Each pair of 150 Hz columns gives one peak in a 768-bin ring. Each
+  companion file is limited to 4 MiB.
 - **Live detail** uses the actual decoded PCM when there is no usable detail
   window, even when a PWAV overview exists. Files mode always uses this
-  path. The decoder keeps one peak per 64 source frames. With full
+  path. The decoder keeps 256 peaks, one per 512 source frames. With full
   scratch history, up to 22,528 frames remain for read-ahead
   (511 ms at 44.1 kHz or 469 ms at 48 kHz). The lower edge
-  can go blank until the decoder has more audio. The scale is finer
-  than exported detail.
+  can go blank until the decoder has more audio.
 
 The horizontal strips show PWAV when available. Otherwise an overview
 fills as the track decodes. DJFM uses the declared frame count for
@@ -329,8 +368,10 @@ PCM and FLAC with a known duration. A byte-position estimate for other
 files can drift with variable bitrate and large tags. This estimate
 does not drive the vertical lane.
 
-The top of each rail shows the original BPM rounded to a whole number.
-The catalog retains the exact value. Pitch and key follow, then elapsed
+The large BPM digits follow the tempo fader. A smaller digit shows tenths.
+For example, 128.50 BPM at -1.2% gives 128.50 x 0.988 = 126.958, displayed
+as 127.0. Momentary nudges leave that target steady. The catalog retains
+the original value. Pitch and key follow, then elapsed
 source time and, with a known frame count or PWV3 length, time remaining.
 An exported BPM or key takes priority independently. A tilde on the BPM
 label or before the key marks a local estimate from the mono signal before pitch and effects.
@@ -350,7 +391,19 @@ For a hardware check, start one MP3 on A and browse for a different MP3.
 Verify that LOAD 1 protects A and LOAD 2 returns to the decks with the
 new title on B. Start B, crossfade between them, then pause and
 rewind just B. Hold HOME and check BUF (deck blocks missing decoded
-samples), XR (DAC misses), GAPS (MIDI), and CPU1 PEAK (mix time).
+samples), XR (DAC misses), GAPS (MIDI), and CPU1 (peak mix time in
+microseconds, with about 2,901 available per block).
+
+In the browser build A and B show milliseconds of decoded audio ahead
+of each playhead. IN and RUN each show A+B in milliseconds per second of
+source audio, updated independently after at least one second of packets.
+Zero appears before the first measurement. IN covers the reader from
+request to publication, including USB waits. RUN excludes the gaps
+between polls, retaining parsing, decoding, analysis, and interruptions.
+At neutral pitch a sustained IN sum above 1,000 means the two readers
+cannot keep up together. A single high reading can reflect loading or
+a retry. Compare several readings over the same passage.
+
 Watch BUF while opening large directories and loading tracks with
 analysis. CPU1 PEAK excludes decoding and analysis on CPU0. Repeat with 16-bit FLAC
 on A, then a 24-bit, 48 kHz FLAC on B. Check pitch at +8% with the rim
@@ -386,8 +439,8 @@ The host plays a 16-bar score through the same panel routing, mixer, and
 by default. Add `--features hercules` before the standalone `--` to simulate
 a MIDI connection, crossfades, and a packet gap without a radio. This
 adds a sixth still showing the connection light. Use `--features browser`
-to see `library.ppm`, `loaded.ppm`, `browser.ppm`, and `decks.ppm` from a
-FAT32 volume in memory. The extra stills show startup, MIDI history, and
+to see `empty.ppm`, `library.ppm`, `loaded.ppm`, `browser.ppm`, and `decks.ppm`
+from a FAT32 volume in memory. The extra stills show startup, MIDI history, and
 connection loss in `waiting.ppm`, `mounted.ppm`, `connected.ppm`,
 `midi.ppm`, and `lost.ppm`. With `--frames` it
 writes all 900 images at 30 fps. To make a
@@ -422,6 +475,25 @@ M-Bootloader installed, hold REC while powering on, connect USB, choose
 **Firmware** in [M-Flasher][flasher], select the package, and restart.
 Keep a known-good application handy. Use the same REC procedure if an
 experiment stops responding.
+
+### Browser stack checks
+
+CI runs the boot test and Stackgauge against the same browser build.
+The [profiles](tests/stack) cover CPU0 radio startup, decoder setup,
+catalog reads, and the CPU1 mixer handoff. See the `browser-stack` job
+summary for the budgets and the `wavegraph-djfm-stack` artifact for the
+individual call paths.
+
+The two decks initialize their decoders one after the other. The service
+poll and player setup remain live during each call, so add one decoder
+frame to their total. Similarly, add one catalog walk to the mounted
+session. Stackgauge measures these parts separately because several call
+sites reach the same callee. Verify those boundaries in the linked ELF
+when updating a profile. Each supervisor path must leave 4 KiB for
+dispatch, calls below the measured prologues, and interrupt nesting.
+This margin does not bound every interrupt interleaving.
+
+### Local emulation
 
 To test the linked application in [fm1-emu][emu], prepend the 288 bytes
 between the emulator's XIP base and the application's first instruction.

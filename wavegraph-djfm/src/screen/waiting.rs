@@ -169,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn scanning_blinks_in_place_and_ready_opens_the_retained_page() {
+    fn scanning_blinks_in_place_and_ready_shows_the_decks() {
         let mut screen = Screen::new();
         let mut buffer = [Rgb565::BLACK; WIDTH * WIDTH];
         let mut c = Controls::boot();
@@ -217,8 +217,13 @@ mod tests {
         clean.draw(&mut reference, &c, status);
         assert!(buffer == reference);
         assert_eq!(buffer[dot], rgb565(0x50ed82));
-        assert!(c.browser.open);
+        assert!(!c.browser.open);
         assert_eq!(screen.draw(&mut buffer, &c, status), [None; 6]);
+        c.apply(|b| b == Button::Sel, |_| false, |_| 0);
+        assert!(c.browser.open);
+        screen.draw(&mut buffer, &c, status);
+        clean.draw(&mut reference, &c, status);
+        assert!(buffer == reference);
     }
 
     #[test]
@@ -233,18 +238,16 @@ mod tests {
         screen.set_page(View::default());
         screen.draw(&mut buffer, &c, s);
         assert_eq!(buffer[8 * WIDTH + 222], SELECTED_PLATE);
-        s.xruns = 1;
-        s.misses = [0, 20];
         s.ticks = 20;
+        s.refill(false, None, s.ticks);
         let dirty = screen.draw(&mut buffer, &c, s);
         assert_eq!(
             dirty,
             [None, None, None, None, Some(Area::new(219, 5, 18, 7)), None]
         );
         assert_eq!(buffer[8 * WIDTH + 233], Rgb565::new(31, 40, 0));
-        s.xruns = 2;
-        s.misses = [20, 40];
         s.ticks = 40;
+        s.refill(false, None, s.ticks);
         screen.draw(&mut buffer, &c, s);
         assert_eq!(buffer[8 * WIDTH + 233], Rgb565::new(31, 14, 7));
         s.ticks = 140;

@@ -25,6 +25,11 @@ pub(super) struct Stream {
     // plus at most one read before lending the packet to the other deck.
     tail: [u8; SECTOR + 1],
     len: usize,
+    // The cursor at or just before the next sync word. A bookmark
+    // copies this cursor and the byte count to skip, never the tail.
+    anchor: File,
+    latest: File,
+    skip: usize,
 }
 
 /// The caller has consumed the fLaC marker. RFC 9639 sections 8.1 and
@@ -94,11 +99,34 @@ pub(super) async fn start<D: BlockDevice>(
         remaining: info.n_samples,
         tail: [0; SECTOR + 1],
         len: 0,
+        anchor: *file,
+        latest: *file,
+        skip: 0,
     });
     stream.next(volume, file, packet, pcm).await
 }
 
 impl Stream {
+    /// The reader may already have borrowed the next header into its
+    /// lookahead. Subtract those bytes to find the exact restart point.
+    pub(super) fn bookmark(&self, cursor: File) -> (File, u16) {
+        let start = cursor.position() - self.len as u64;
+        let skip = u16::try_from(start - self.anchor.position()).expect("FLAC sector");
+        (self.anchor, skip)
+    }
+
+    /// FLAC frames are independently decodable (RFC 9639, section 9).
+    /// Restart the packet scanner with no lookahead from the old location.
+    pub(super) fn restore(&mut self, file: File, skip: u16, total: u64, frame: u32) {
+        self.anchor = file;
+        self.latest = file;
+        self.skip = usize::from(skip);
+        self.len = 0;
+        if self.remaining.is_some() {
+            self.remaining = Some(total - u64::from(frame));
+        }
+    }
+
     fn decode(&mut self, data: &[u8], pcm: &mut Planes) -> Option<usize> {
         // Native frames carry their block size. No container trimming
         // or presentation timestamps participate in this forward stream.
@@ -131,23 +159,43 @@ impl Stream {
         packet: &mut Packet,
         pcm: &mut Planes,
     ) -> Result<Outcome, Error<D::Error>> {
+        if self.skip != 0 {
+            let skip = core::mem::take(&mut self.skip);
+            if volume.read_file(file, &mut packet[..skip]).await? != skip {
+                return Ok(Outcome::Failed);
+            }
+        }
+        // A sync word might start in one sector and end in the next.
+        // Keep both cursors until the checksum resolves that ambiguity.
         let mut filled = self.len;
         packet[..filled].copy_from_slice(&self.tail[..filled]);
         let mut scan = 6;
+        let mut first_candidate = true;
         let mut checked = 0;
         let mut crc = Crc16Ansi::new(0);
         loop {
             // RFC 9639 section 9.1 permits both blocking strategies.
-            // Sync can also occur inside compressed data. Test the CRC
-            // of the prefix including its footer (section 9.3). Only a
-            // complete decode with exact padding confirms the boundary.
+            // Symphonia checks the entire frame CRC (section 9.3) before
+            // decoding and verifies exact padding. Let it check the first
+            // candidate directly to avoid checksumming most frames twice.
             while scan + 1 < filled {
                 if packet[scan] == 0xff && packet[scan + 1] & 0xfe == 0xf8 {
-                    crc.process_buf_bytes(&packet[checked..scan]);
-                    checked = scan;
-                    if crc.crc() == 0
-                        && let Some(n) = self.decode(&packet[..scan], pcm)
-                    {
+                    // Payload bytes may imitate sync. After a false match,
+                    // filter later candidates with one incremental CRC over
+                    // the prefix, including the footer. Its residue must
+                    // be zero before we ask the decoder to try again.
+                    let plausible = if first_candidate {
+                        first_candidate = false;
+                        true
+                    } else {
+                        crc.process_buf_bytes(&packet[checked..scan]);
+                        checked = scan;
+                        crc.crc() == 0
+                    };
+                    if plausible && let Some(n) = self.decode(&packet[..scan], pcm) {
+                        if self.latest.position() <= file.position() - (filled - scan) as u64 {
+                            self.anchor = self.latest;
+                        }
                         return Ok(self.accept(n, &packet[scan..filled], false));
                     }
                 }
@@ -169,6 +217,7 @@ impl Stream {
                 if filled == 0 {
                     return Ok(Outcome::End);
                 }
+                self.anchor = *file;
                 return Ok(match self.decode(&packet[..filled], pcm) {
                     Some(n) => self.accept(n, &[], true),
                     None => Outcome::Failed,
@@ -179,6 +228,8 @@ impl Stream {
             // arrives. Each byte is scanned once, including split sync.
             let offset = usize::try_from(file.position() % 512).unwrap_or_default();
             let end = (filled + SECTOR - offset).min(self.max_bytes + 2);
+            self.anchor = self.latest;
+            self.latest = *file;
             let n = volume.read_file(file, &mut packet[filled..end]).await?;
             if n == 0 {
                 return Ok(Outcome::Failed);
@@ -191,5 +242,63 @@ impl Stream {
                 embassy_futures::yield_now().await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdmmc_async::testing::{FileSpec, RamCard, fat32_image};
+
+    #[test]
+    fn both_sync_patterns_inside_a_frame_preserve_the_next_boundary() {
+        // Two 4096-sample stereo blocks at 44.1 kHz, 16 bits per sample.
+        // The first block has constant samples -8 and -7. Their encodings
+        // imitate both legal sync words before the actual second header.
+        let mut data = b"fLaC\x80\0\0\x22".to_vec();
+        data.extend([0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
+        data.extend([0x0a, 0xc4, 0x42, 0xf0, 0, 0, 0x20, 0]);
+        data.extend([0; 16]);
+        let frame = [
+            0xff, 0xf8, 0xc9, 0x18, 0, 0xc2, 0, 0xff, 0xf8, 0, 0xff, 0xf9,
+        ];
+        let mut crc = Crc16Ansi::new(0);
+        crc.process_buf_bytes(&frame);
+        data.extend(frame);
+        data.extend(crc.crc().to_be_bytes());
+        data.extend([
+            0xff, 0xf8, 0xc9, 0x18, 1, 0xc5, 0, 0, 0, 0, 0, 0, 0x2f, 0x9b,
+        ]);
+
+        let files = [FileSpec {
+            short: "SYNC    FLA",
+            name: "",
+            long: false,
+            data: &data,
+        }];
+        embassy_futures::block_on(async {
+            let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                .await
+                .expect("mount");
+            let mut file = volume.open_file("SYNC.FLA").await.expect("fixture");
+            volume.seek(&mut file, 4).await.expect("skip fLaC");
+            let mut packet = [0; LIMIT + 2];
+            let mut pcm = [[0; BLOCK]; 2];
+            let mut stream = None;
+            assert!(matches!(
+                start(&mut volume, &mut file, &mut packet, &mut pcm, &mut stream).await,
+                Ok(Outcome::Frame(4096))
+            ));
+            assert_eq!([pcm[0][0], pcm[1][0]], [-8 << 16, -7 << 16]);
+            let mut stream = stream.expect("first frame");
+            assert!(matches!(
+                stream
+                    .next(&mut volume, &mut file, &mut packet, &mut pcm)
+                    .await,
+                Ok(Outcome::Frame(4096))
+            ));
+            assert_eq!([pcm[0][0], pcm[1][0]], [0, 0]);
+            assert_eq!(stream.remaining, Some(0));
+        });
     }
 }

@@ -228,6 +228,40 @@ mod tests {
     use crate::browser::Item;
 
     #[test]
+    fn equal_titles_align_and_crossfader_motion_stays_in_its_cell() {
+        let mut controls = Controls::boot();
+        let status = Status::default();
+        let mut frame = blank();
+        for name in ["EMPTY", "012345678901234567890123456789"] {
+            for i in 0..2 {
+                Canvas(&mut frame).header(i, [0, 19][i], Some(name), (&controls, &status), None);
+            }
+            // Focus changes the plate color. Compare just the white glyphs.
+            let mut visible = false;
+            for row in 4..14 {
+                for x in 30..196 {
+                    let a = row * WIDTH + x;
+                    let b = a + 19 * WIDTH;
+                    visible |= frame[a] == WHITE;
+                    assert_eq!(frame[a] == WHITE, frame[b] == WHITE, "{name} at {x},{row}");
+                }
+            }
+            assert!(visible);
+
+            let before = controls;
+            controls.crossfader = 127 - controls.crossfader;
+            let dirty = Canvas(&mut frame).header(
+                1,
+                19,
+                Some(name),
+                (&controls, &status),
+                Some((&before, &status)),
+            );
+            assert_eq!(dirty, Some(Area::new(199, 22, 40, 12)));
+        }
+    }
+
+    #[test]
     fn late_load_replaces_one_title_and_its_trace_after_home() {
         let mut screen = Screen::new();
         let mut c = Controls::new();

@@ -293,7 +293,7 @@ mod app {
                 return;
             };
             let accepted = half.current && half.result == Refill::Written;
-            let miss = half.dma_gap || !accepted;
+            let dma_gap = half.dma_gap;
             let finished = half.completed.map(|job| job.slot.status);
             self.driver.request(|block, host| {
                 block.settings = settings;
@@ -310,27 +310,14 @@ mod app {
             // Include late renders in the high-water mark. Only show the
             // position and peaks for a block that actually reached the DAC.
             self.shared().status.lock(|s| {
-                if miss {
-                    s.misses = [s.misses[1], fm1::time::ticks()];
-                    s.xruns = s.xruns.saturating_add(1);
-                }
-                if let Some(done) = finished {
+                if let Some(done) = &finished {
                     s.render_us = s.render_us.max(done.render_us);
-                    if accepted {
-                        s.rows = done.rows;
-                        s.levels = done.levels;
-                        #[cfg(feature = "hercules")]
-                        {
-                            s.positions = done.positions;
-                            #[cfg(feature = "browser")]
-                            {
-                                s.splash = done.splash;
-                                s.elapsed = done.elapsed;
-                                s.starvation = s.starvation.saturating_add(done.starvation);
-                            }
-                        }
-                    }
                 }
+                s.refill(
+                    dma_gap,
+                    finished.as_ref().filter(|_| accepted),
+                    fm1::time::ticks(),
+                );
             });
 
             // One 60 Hz display period spans 400,000 crystal ticks. Keep
@@ -391,6 +378,8 @@ mod app {
             let mut mark = cycles();
             let mut count = 0_u16;
             let mut fps = 0;
+            #[cfg(feature = "browser")]
+            let mut last_paint = 0_u32;
             loop {
                 self.updates
                     .recv()
@@ -409,6 +398,11 @@ mod app {
                 });
                 #[cfg(feature = "browser")]
                 {
+                    let delay = crate::stream::display_budget(&controls.decks, &mut status);
+                    if status.ticks.wrapping_sub(last_paint) < delay {
+                        continue;
+                    }
+                    last_paint = status.ticks;
                     if let Some(line) = crate::browser::usb::FAILURE.try_take() {
                         last_usb_fault = line;
                     }

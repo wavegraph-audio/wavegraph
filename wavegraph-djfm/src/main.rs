@@ -30,18 +30,20 @@ mod startup;
 mod stream;
 mod tracks;
 
-/// Display measurements published after a successful DAC refill.
+/// Display measurements published after each DAC refill attempt.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Status {
     rows: [u16; 2],
     levels: [[u8; 2]; 2],
     xruns: u32,
-    /// Last two missed DAC deadlines on the same 100 Hz clock as the LCD.
+    /// Last two output blocks with a dropout on the LCD's 100 Hz clock.
     misses: [u32; 2],
     render_us: u32,
     fps: u16,
     #[cfg(feature = "hercules")]
     positions: [u64; 2],
+    #[cfg(feature = "hercules")]
+    revisions: [u8; 2],
     #[cfg(feature = "hercules")]
     link: radio::LinkState,
     #[cfg(feature = "hercules")]
@@ -61,8 +63,64 @@ pub struct Status {
     usb_fault: [u8; 32],
     #[cfg(feature = "browser")]
     starvation: u32,
+    /// Source audio ahead of each needle at its current rate, measured by Draw.
+    #[cfg(feature = "browser")]
+    buffer_ms: [u16; 2],
+    #[cfg(feature = "browser")]
+    supply_ms: [[u16; 2]; 2],
     #[cfg(feature = "browser")]
     elapsed: [u32; 2],
+}
+
+impl Status {
+    fn has_dropout(&self) -> bool {
+        #[cfg(feature = "browser")]
+        if self.starvation != 0 {
+            return true;
+        }
+        self.xruns != 0
+    }
+
+    /// A missed deadline increments XR. Only a block that reached the DAC
+    /// can contribute to BUF, once per deck that ran out of decoded samples.
+    /// The warning lamp counts affected output blocks, even when both
+    /// decks starve together or a DMA gap accompanies the same refill.
+    #[cfg(any(target_os = "none", test))]
+    fn refill(&mut self, dma_gap: bool, accepted: Option<&Self>, now: u32) {
+        let missed = dma_gap || accepted.is_none();
+        #[cfg(feature = "browser")]
+        let starved = accepted.map_or(0, |b| b.starvation);
+        #[cfg(not(feature = "browser"))]
+        let starved = 0;
+
+        if missed || starved != 0 {
+            // A first dropout, even at tick zero, needs an earlier tick
+            // outside the red window. Keep both times modulo the clock.
+            let previous = if self.has_dropout() {
+                self.misses[1]
+            } else {
+                now.wrapping_sub(fm1::time::Timers::TICK_HZ)
+            };
+            self.misses = [previous, now];
+            self.xruns = self.xruns.saturating_add(u32::from(missed));
+        }
+
+        if let Some(done) = accepted {
+            self.rows = done.rows;
+            self.levels = done.levels;
+            #[cfg(feature = "hercules")]
+            {
+                self.positions = done.positions;
+                self.revisions = done.revisions;
+            }
+            #[cfg(feature = "browser")]
+            {
+                self.splash = done.splash;
+                self.elapsed = done.elapsed;
+                self.starvation = self.starvation.saturating_add(starved);
+            }
+        }
+    }
 }
 
 /// Consecutive detents double the gated interval from 1/8 to two beats.

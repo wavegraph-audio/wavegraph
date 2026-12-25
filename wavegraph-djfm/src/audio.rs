@@ -1,4 +1,5 @@
-//! Each strip has its own filter and room. One tempo-synced processor
+//! Each strip has its own filter and room. Hercules adds three bands of
+//! EQ ahead of the filter on each strip. One tempo-synced processor
 //! follows either strip after its fader or the combined stereo output.
 //! Built-in records track the DAC timeline.
 //! USB strips advance only when CPU0 supplied a fresh PCM window.
@@ -18,6 +19,8 @@ use wavegraph_fx::{
     Delay, DjFilter, Flanger, FlangerControls, Message, REVERB_SAMPLES, Reverb, Slicer,
     SlicerControls,
 };
+#[cfg(feature = "hercules")]
+use wavegraph_fx::{EqControls, ThreeBandEq};
 use wavegraph_lfo::PhaseControl;
 
 const RATE: u32 = 44118;
@@ -57,6 +60,8 @@ impl Block {
                 #[cfg(feature = "hercules")]
                 positions: [0; 2],
                 #[cfg(feature = "hercules")]
+                revisions: [0; 2],
+                #[cfg(feature = "hercules")]
                 link: crate::radio::LinkState::Off,
                 #[cfg(feature = "hercules")]
                 peer: None,
@@ -75,6 +80,10 @@ impl Block {
                 usb_fault: [0; 32],
                 #[cfg(feature = "browser")]
                 starvation: 0,
+                #[cfg(feature = "browser")]
+                buffer_ms: [0; 2],
+                #[cfg(feature = "browser")]
+                supply_ms: [[0; 2]; 2],
                 #[cfg(feature = "browser")]
                 elapsed: [0; 2],
             },
@@ -129,6 +138,8 @@ struct Deck {
     cue: u8,
     gain: i32,
     last: I24,
+    #[cfg(feature = "hercules")]
+    eq: ThreeBandEq,
     filter: DjFilter<RATE>,
     cutoff: i8,
     room: Reverb<'static>,
@@ -247,11 +258,7 @@ fn step(s: Settings) -> i64 {
         if s.hold {
             return 0;
         }
-        let bend = 40 * i64::from(s.nudge);
-        // Bound simultaneous panel and rim nudges by the echo history.
-        #[cfg(feature = "hercules")]
-        let bend = (bend + i64::from(s.bend)).clamp(-40, 40);
-        1000 + i64::from(s.pitch) + bend
+        i64::from(s.motor_rate())
     } else {
         return 0;
     };
@@ -317,6 +324,8 @@ impl Deck {
             cue: 0,
             gain: 0,
             last: I24::default(),
+            #[cfg(feature = "hercules")]
+            eq: ThreeBandEq::new(RATE).expect("positive rate"),
             filter: DjFilter::default(),
             cutoff: 0,
             room: Reverb::new(room),
@@ -330,11 +339,32 @@ impl Deck {
         reason = "Filter values are within -64..=64."
     )]
     fn effects(&mut self, s: Settings, samples: &mut Mono) {
-        let cutoff = if s.channel == Channel::Filter {
-            (i16::from(s.amount) * 64 / 50) as i8
-        } else {
-            0
+        // The 250 Hz and 3.2 kHz crossovers follow the source even at
+        // unity. A first knob move therefore starts from the current
+        // bass and treble content. The EQ ramps edits over 64 samples
+        // and preserves the exact Q23 input when all gains settle at 0 dB.
+        #[cfg(feature = "hercules")]
+        {
+            self.eq.set_controls(EqControls {
+                db: s.eq,
+                enabled: true,
+            });
+            for sample in &mut *samples {
+                *sample = self.eq.tick(*sample);
+            }
+        }
+
+        // Both surfaces share one filter. While the panel controls room
+        // depth the Hercules knob can still sweep the signal feeding it.
+        // Map the knob's two 50-step halves to the filter's 64-step halves.
+        let amount = match s.channel {
+            Channel::Filter => s.amount,
+            #[cfg(feature = "hercules")]
+            Channel::Reverb => s.filter,
+            #[cfg(not(feature = "hercules"))]
+            Channel::Reverb => 0,
         };
+        let cutoff = (i16::from(amount) * 64 / 50) as i8;
         if self.cutoff != cutoff {
             self.filter.set(cutoff);
             self.cutoff = cutoff;
@@ -676,6 +706,8 @@ impl BeatUnit {
 
 pub(crate) struct Mixer {
     decks: [Deck; 2],
+    #[cfg(feature = "hercules")]
+    flat_eq: ThreeBandEq,
     beat: BeatUnit,
     next: u64,
     #[cfg(feature = "browser")]
@@ -688,8 +720,13 @@ impl Mixer {
         let echo = echo
             .with_long_taps(&mut store.mid, &mut store.long)
             .expect("two beats");
+        let decks = store.rooms.each_mut().map(Deck::new);
         Self {
-            decks: store.rooms.each_mut().map(Deck::new),
+            // Cache a pristine EQ so a cue can discard both crossover
+            // histories without computing new filter poles on CPU1.
+            #[cfg(feature = "hercules")]
+            flat_eq: decks[0].eq,
+            decks,
             beat: BeatUnit::new(echo),
             next: 0,
             #[cfg(feature = "browser")]
@@ -769,6 +806,10 @@ impl Render for Mixer {
             if i != 0 {
                 samples.fill(I24::SILENCE);
             }
+            #[cfg(feature = "hercules")]
+            if d.cue != b.settings[i].cue {
+                d.eq = self.flat_eq;
+            }
             if let Some(clock) = d.render(
                 i,
                 b.settings[i],
@@ -808,6 +849,13 @@ impl Render for Mixer {
             #[cfg(feature = "hercules")]
             {
                 b.status.positions[i] = d.position & ((1 << 39) - 1);
+                b.status.revisions[i] = b.settings[i].cue;
+                #[cfg(feature = "browser")]
+                if b.settings[i].usb {
+                    // Markers follow the source, independent of pitch and
+                    // the cyclic beat clock used for effects.
+                    b.status.positions[i] = u64::from(b.usb[i].frame);
+                }
             }
         }
         if strip.is_none() && self.beat.select(b.fx, jumped) {
@@ -914,6 +962,82 @@ mod tests {
 
     fn player() -> Mixer {
         Mixer::new(Box::leak(Box::new(Storage::new())))
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn channel_eq_preserves_neutral_samples_and_finishes_each_edit_in_half_a_block() {
+        let mut mixer = player();
+        let mut s = Controls::new().decks[0];
+        let dry = core::array::from_fn(|i| {
+            [I24::MIN, I24::MAX, I24::SILENCE, I24::new_unchecked(-17)][i % 4]
+        });
+        let mut samples = dry;
+        mixer.decks[0].effects(s, &mut samples);
+        assert_eq!(samples, dry);
+
+        // Equal band cuts attenuate the whole spectrum. At -12 dB a
+        // sample retains roughly 25.12% of its amplitude after the ramp.
+        s.eq = [-12; 3];
+        mixer.decks[0].effects(s, &mut samples);
+        assert!((2_106_000..2_108_000).contains(&samples[65].inner()));
+        s.eq = [0; 3];
+        samples = dry;
+        mixer.decks[0].effects(s, &mut samples);
+        assert_ne!(samples[0], dry[0]);
+        assert_eq!(samples[63..], dry[63..]);
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn jumping_one_deck_discards_only_its_crossover_history() {
+        let mut mixer = player();
+        let mut b = Block::new();
+        for (d, s) in mixer.decks.iter_mut().zip(&mut b.settings) {
+            // Excite both bass filters with DC. On the next silent block
+            // only B should retain the decay from the previous audio.
+            s.eq = [12, 0, 0];
+            d.effects(*s, &mut [I24::new_unchecked(1 << 19); OUTPUT_FRAMES]);
+            #[cfg(feature = "browser")]
+            {
+                s.usb = true;
+                s.usb_audio = crate::stream::State::Ready;
+            }
+        }
+        b.settings[0].jump(0);
+        // Model a buffered cue. The decoder can supply the new window
+        // immediately, so a loading state cannot mask a stale tail.
+        #[cfg(feature = "browser")]
+        {
+            b.settings[0].usb_audio = crate::stream::State::Ready;
+        }
+        mixer.render(0, &mut b);
+        assert_eq!(b.status.levels[0], [0; 2]);
+        assert!(b.status.levels[1][1] > 0);
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn reverb_keeps_the_controller_filter_in_front_of_the_room() {
+        let mut mixer = player();
+        let [mut panel, mut controller] = Controls::new().decks;
+        panel.amount = 37;
+        panel.filter = -37;
+        controller.channel = Channel::Reverb;
+        controller.filter = panel.amount;
+        let dry = [I24::new_unchecked(1 << 19); OUTPUT_FRAMES];
+        let mut a = dry;
+        let mut b = dry;
+        mixer.decks[0].effects(panel, &mut a);
+        mixer.decks[1].effects(controller, &mut b);
+        assert_eq!(a, b);
+        assert!(b[127].inner().unsigned_abs() < 4);
+
+        // Raising the room send must leave the high-pass cutoff alone.
+        controller.amount = 50;
+        mixer.decks[1].effects(controller, &mut b);
+        assert_eq!(mixer.decks[1].cutoff, mixer.decks[0].cutoff);
+        assert_eq!(mixer.decks[1].room_gain, level(50));
     }
 
     fn full(beat: Beat, route: Route) -> BeatFx {

@@ -1,0 +1,5 @@
+# Stackgauge needs an unambiguous call site. Measure the initializer
+# prologue separately because Player::take calls it for both decks.
+route = [
+    "<static_cell::StaticCell<symphonia_bundle_mp3::decoder::MpaFrameDecoder>>::init_with::<wavegraph_djfm::stream::player::decoder>",
+]

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &dj-paths
       - 'wavegraph-dj/**'
+      - 'wavegraph-dj-core/**'
       - 'instruments/wavegraph-sampler/**'
       - 'wavegraph/**'
       - 'wavegraph-audio/**'

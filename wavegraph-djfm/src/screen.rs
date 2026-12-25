@@ -1,7 +1,7 @@
 //! Keep the FM-1's display in step with the most recently played DAC block.
 //!
-//! The two waveforms move underneath a fixed playhead at row 118. GLO and FX
-//! change how much of the *past* is visible, leaving the next kick in place.
+//! The USB waveforms share a centered playhead. GLO and FX change the
+//! height of the lanes while keeping two seconds on each side visible.
 //! CPU0 retains one image and sends only rectangles whose pixels changed.
 //! USB uses one palette byte per pixel and expands it on the way to SPI.
 #![allow(
@@ -288,7 +288,7 @@ impl Screen {
                 #[cfg(feature = "hercules")]
                 (s.link, s.rx, s.tx, s.gaps),
                 #[cfg(feature = "browser")]
-                (s.midi, s.usb_fault, s.starvation),
+                (s.midi, s.usb_fault, s.starvation, s.buffer_ms, s.supply_ms),
             )
         };
         if controls.diagnostics && (layout || metrics(prior) != metrics(status)) {
@@ -332,18 +332,32 @@ impl Screen {
 
             #[cfg(feature = "browser")]
             if let Some(track) = self.track(i) {
-                let mut trace = if d.usb_audio == crate::stream::State::Ready {
+                let mut trace = if d.loaded() {
                     trace_for(i)
                 } else {
                     crate::stream::Trace::EMPTY
                 };
+                if d.usb_audio == crate::stream::State::Seeking {
+                    // Show the requested position through decoder preroll.
+                    // The retained peaks themselves still carry their own
+                    // bounds, so we cannot display data from another time.
+                    let frame = u32::try_from(d.seek).unwrap_or_default();
+                    trace.head = frame / 64;
+                    trace.detail.head = frame / if trace.rate48 { 640 } else { 588 };
+                }
+                let cues = &controls.cues[i];
+                let changed_cues = *cues != old.cues[i];
                 let old = self.live[i];
                 let live = old.next(&mut trace, track, &d, status.ticks);
                 let redraw = layout || d.cue != previous.cue;
                 // PWAV is a whole-song preview. Never use its presence
                 // to suppress sample-clock motion in the detail lane.
-                if redraw || old.window != live.window {
-                    canvas.live_lane(i, top, &trace);
+                if redraw
+                    || changed_cues
+                    || old.window != live.window
+                    || old.end_frame != live.end_frame
+                {
+                    canvas.live_lane(i, top, &trace, live.end_frame, cues);
                     dirty[0] = Some(if dirty[0].is_some() {
                         Area::new(RAIL, top, 144, 240 - top)
                     } else {
@@ -369,12 +383,14 @@ impl Screen {
                         Area::new(0, y + 18, 240, 10)
                     });
                 }
-                let rail =
-                    layout || old.bpm != live.bpm || (old.key != live.key && track.key.is_empty());
+                let rail = layout
+                    || old.bpm_tenths != live.bpm_tenths
+                    || old.estimated != live.estimated
+                    || (old.key != live.key && track.key.is_empty());
                 if rail {
                     canvas.usb_info(i, top, track, live);
                 }
-                // A pitch detent only changes its own row. The title
+                // A detent can change both BPM and percentage. The title
                 // already carries the play symbol, so pausing does not
                 // force another transfer of the two stationary clocks.
                 let pitch = (rail || d.pitch != previous.pitch)
@@ -589,22 +605,50 @@ mod tests {
     #[test]
     fn audio_warning_matches_the_fm1_deadline_window_even_across_wrap() {
         let mut s = Status {
-            xruns: 1,
             ticks: u32::MAX - 10,
-            misses: [0, u32::MAX - 10],
             ..Default::default()
         };
         let amber = Some(AMBER);
+        s.refill(false, None, s.ticks);
         assert_eq!(panel::lights(&s)[1], amber);
         s.ticks = 10;
-        s.xruns = 2;
-        s.misses = [s.misses[1], s.ticks];
+        s.refill(true, None, s.ticks);
+        assert_eq!(s.xruns, 2);
         assert_eq!(panel::lights(&s)[1], Some(RED));
         s.ticks = 110;
         assert_eq!(panel::lights(&s)[1], None);
-        s.misses = [10, 110];
-        s.xruns = 3;
+        s.refill(true, Some(&Status::default()), s.ticks);
+        assert_eq!(s.xruns, 3);
         assert_eq!(panel::lights(&s)[1], amber);
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn two_starved_decks_warn_once_per_block_even_without_a_dac_miss() {
+        let mut s = Status::default();
+        let empty = Status {
+            starvation: 2,
+            ..Default::default()
+        };
+        s.refill(false, Some(&empty), 0);
+        assert_eq!((s.xruns, s.starvation), (0, 2));
+        assert_eq!(panel::lights(&s)[1], Some(AMBER));
+
+        // Several 128-frame blocks fit in the same 10 ms tick.
+        s.refill(false, Some(&Status::default()), 0);
+        assert_eq!(panel::lights(&s)[1], Some(AMBER));
+        s.refill(false, Some(&empty), 0);
+        assert_eq!((s.xruns, s.starvation), (0, 4));
+        assert_eq!(panel::lights(&s)[1], Some(RED));
+
+        s.ticks = 100;
+        assert_eq!(panel::lights(&s)[1], None);
+        s.refill(true, Some(&empty), s.ticks);
+        assert_eq!((s.xruns, s.starvation), (1, 6));
+        assert_eq!(panel::lights(&s)[1], Some(AMBER));
+        s.refill(false, None, s.ticks);
+        assert_eq!((s.xruns, s.starvation), (2, 6));
+        assert_eq!(panel::lights(&s)[1], Some(RED));
     }
 
     #[test]

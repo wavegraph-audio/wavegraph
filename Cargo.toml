@@ -12,6 +12,7 @@ members = [
     "wavegraph-core",
     "wavegraph-delay",
     "wavegraph-dj",
+    "wavegraph-dj-core",
     "wavegraph-djfm",
     "wavegraph-dsp",
     "wavegraph-envelopes",
@@ -52,6 +53,7 @@ wavegraph-arp = { version = "0.3.0-pre", path = "wavegraph-arp" }
 wavegraph-audio = { version = "0.3.0-pre", path = "wavegraph-audio" }
 wavegraph-compiler = { version = "0.3.0-pre", path = "wavegraph-compiler" }
 wavegraph-controller = { version = "0.3.0-pre", path = "wavegraph-controller" }
+wavegraph-dj-core = { version = "0.3.0-pre", path = "wavegraph-dj-core" }
 wavegraph-lfo = { version = "0.3.0-pre", path = "wavegraph-lfo" }
 wavegraph-media = { version = "0.3.0-pre", path = "wavegraph-media", default-features = false }
 wavegraph-core = { version = "0.3.0-pre", path = "wavegraph-core" }

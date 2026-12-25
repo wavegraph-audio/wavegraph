@@ -1,0 +1,12 @@
+[package]
+name = "wavegraph-dj-core"
+description = "Deck transport and cue gestures for WaveGraph DJ and DJFM"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["multimedia::audio", "no-std"]
+
+[lints]
+workspace = true

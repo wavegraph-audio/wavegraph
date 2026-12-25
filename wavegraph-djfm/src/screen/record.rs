@@ -4,8 +4,9 @@
 use super::*;
 use crate::{
     browser::Visual,
-    stream::{State, Trace},
+    stream::{LIVE_FRAMES, State, Trace},
 };
+use wavegraph_dj_core::Cues;
 
 const CLOCKS: u16 = 197;
 
@@ -17,15 +18,13 @@ pub(super) fn pitch_y(top: u16) -> u16 {
     first + (CLOCKS - first - 2 * 13) / 3
 }
 
-/// A decoded row covers 64 source frames, while a PWV3 row covers 1/75 s.
-/// At 48 kHz that is a tenfold change of scale. Choose the initial scale
-/// once per load or cue, independently of the overview and audio clocks.
+/// Give the exported detail a chance to arrive before showing a shorter
+/// decoded preview. Both sources use the same four-second viewport.
 #[derive(Clone, Copy, Debug)]
 enum Reveal {
     New,
     Waiting(u32),
-    Pcm,
-    Export,
+    Visible,
 }
 
 /// The LCD only needs the positions and labels from its last update.
@@ -37,11 +36,12 @@ pub(super) struct Stamp {
     reveal: Reveal,
     pub window: (bool, u32, u32),
     pub cursor: u8,
-    pub bpm: u32,
+    pub bpm_tenths: u32,
     pub estimated: bool,
     pub key: &'static str,
     pub remaining: Option<u32>,
     pub overview_end: u32,
+    pub end_frame: u32,
 }
 
 impl Stamp {
@@ -50,19 +50,22 @@ impl Stamp {
         reveal: Reveal::New,
         window: (false, 0, 0),
         cursor: 0,
-        bpm: 0,
+        bpm_tenths: 0,
         estimated: false,
         key: "",
         remaining: None,
         overview_end: 0,
+        end_frame: 0,
     };
-    pub fn from_trace(trace: &Trace, track: &Visual) -> Self {
-        // The catalog and detector both use hundredths. Keep their full
-        // precision upstream, and cache only the integer visible on the
-        // LCD. Rounding 999.99 must still fit the three-digit rail.
+    fn from_trace(trace: &Trace, track: &Visual, deck: &Settings) -> Self {
+        // Both sources report hundredths of the recording's BPM. Scale
+        // by the motor's persistent rate in thousandths, then divide by
+        // 10 * 1000 to display tenths. Round once, after multiplying.
+        // Temporary nudges leave the matching target stable.
         let supplied = (1..100_000).contains(&track.bpm);
-        let bpm = match if supplied { track.bpm } else { trace.bpm } {
-            n @ 1..=99_999 => ((n + 50) / 100).clamp(1, 999),
+        let rate = u32::try_from(deck.tempo_rate()).expect("positive tempo");
+        let bpm_tenths = match if supplied { track.bpm } else { trace.bpm } {
+            n @ 1..=99_999 => ((n * rate + 5000) / 10_000).clamp(10, 9999),
             _ => 0,
         };
         Self {
@@ -70,11 +73,21 @@ impl Stamp {
             reveal: Reveal::New,
             window: trace.window(),
             cursor: trace.cursor(),
-            bpm,
-            estimated: !supplied && bpm != 0,
+            bpm_tenths,
+            estimated: !supplied && bpm_tenths != 0,
             key: trace.key.unwrap_or_default(),
             remaining: trace.remaining(),
             overview_end: trace.end,
+            // The export can supply the end before its first full window
+            // arrives. A zero length means the end is still unknown.
+            end_frame: if trace.frames != 0 {
+                trace.frames
+            } else {
+                trace
+                    .detail
+                    .total
+                    .saturating_mul(if trace.rate48 { 640 } else { 588 })
+            },
         }
     }
 
@@ -87,7 +100,7 @@ impl Stamp {
         deck: &Settings,
         now: u32,
     ) -> Self {
-        let mut live = Self::from_trace(trace, track);
+        let mut live = Self::from_trace(trace, track, deck);
         live.cue = deck.cue;
         if deck.usb_audio != State::Ready {
             return live;
@@ -102,34 +115,32 @@ impl Stamp {
             Reveal::New
         };
         live.reveal = match prior {
-            Reveal::Pcm | Reveal::Export => prior,
-            _ if trace.detail.ready() => Reveal::Export,
-            _ if !track.expects_detail
+            Reveal::Visible => prior,
+            _ if trace.detail.ready()
+                || !track.expects_detail
                 || deck.playing
                 || deck.seek != 0
                 || deck.jog != 0
                 || deck.scrub != 0
                 || trace.head != 0 =>
             {
-                Reveal::Pcm
+                Reveal::Visible
             }
             // A paused decoder stops at a full ring (under 0.66 seconds).
             // Bound the wait by half a second on the 100 Hz display clock
             // even if the drive is busy and no more samples arrive.
             Reveal::Waiting(start) if now.wrapping_sub(start) >= fm1::time::Timers::TICK_HZ / 2 => {
-                Reveal::Pcm
+                Reveal::Visible
             }
             Reveal::Waiting(_) => prior,
             Reveal::New => Reveal::Waiting(now),
         };
-        match live.reveal {
-            // Empty the visible interval while retaining the axis and
-            // playhead. Once PCM wins, a late export cannot zoom the lane.
-            Reveal::Waiting(_) => trace.end = 0,
-            Reveal::Pcm => trace.detail.total = 0,
-            Reveal::Export | Reveal::New => {}
+        // Empty only the pending interval. After release, use a complete
+        // export whenever it arrives, including after a long cue jump.
+        if let Reveal::Waiting(_) = live.reveal {
+            trace.end = 0;
+            live.window = trace.window();
         }
-        live.window = trace.window();
         live
     }
 }
@@ -151,6 +162,66 @@ fn loudest(bytes: &[u8]) -> u8 {
     bytes.iter().copied().max_by_key(|b| b & 31).unwrap_or(0)
 }
 
+/// Map source frames to display rows. The same projection places the
+/// waveform, file limits, and cues, even when FX takes up extra space.
+struct Lane {
+    top: u16,
+    height: u32,
+    head: u16,
+    frame: u32,
+    span: u32,
+    bin: u32,
+}
+
+impl Lane {
+    fn new(top: u16, trace: &Trace) -> Self {
+        // The display tracks the bin under the needle. One export bin
+        // lasts 1/75 s. The live bins each contain 512 source frames.
+        let rate = if trace.rate48 { 48_000 } else { 44_100 };
+        let (bin, frame) = if trace.detail.ready() {
+            (rate / 75, trace.detail.head * (rate / 75))
+        } else {
+            (LIVE_FRAMES, trace.head / (LIVE_FRAMES / 64) * LIVE_FRAMES)
+        };
+        Self {
+            top,
+            height: u32::from(240 - top),
+            head: top.midpoint(240),
+            frame,
+            span: 4 * rate,
+            bin,
+        }
+    }
+
+    /// Round the displacement from the needle to the nearest pixel.
+    /// Clip the distance before multiplication so long tracks fit u32.
+    fn row(&self, frame: u32) -> u16 {
+        let delta = frame.abs_diff(self.frame).min(self.span / 2);
+        // The raster scan rounds exact ties down the screen, so a
+        // half-pixel in the past rounds toward the head.
+        let half = self.span / 2 - u32::from(frame < self.frame);
+        let rows = (delta * self.height + half) / self.span;
+        let rows = u16::try_from(rows).expect("half a lane");
+        if frame < self.frame {
+            self.head - rows
+        } else {
+            self.head + rows
+        }
+    }
+
+    fn marker(&self, frame: Option<u64>) -> Option<u16> {
+        let at = u32::try_from(frame?).ok()?;
+        if at.abs_diff(self.frame) > self.span / 2 {
+            return None;
+        }
+        // Keep a cue and the bin it marks on exactly the same row.
+        let y = self.row(at / self.bin * self.bin);
+        (y < 240).then_some(y)
+    }
+}
+
+const PAD: [Ink; 8] = [RED, AMBER, LEMON, LIVE, AQUA, BLUE, VIOLET, MODEL];
+
 impl<P: Stored> Canvas<'_, P> {
     pub(super) fn usb_overview(&mut self, i: usize, y: u16, overview: &[u8], cursor: u8) {
         self.rect(0, y, 240, 10, BLACK);
@@ -166,18 +237,88 @@ impl<P: Stored> Canvas<'_, P> {
         self.rect(3 + u16::from(cursor), y, 1, 10, WHITE);
     }
 
-    pub(super) fn live_lane(&mut self, i: usize, top: u16, trace: &Trace) {
-        // The LCD shows past samples above the fixed head and the
-        // decoded part of the future below. Leave the divider intact.
+    pub(super) fn live_lane(
+        &mut self,
+        i: usize,
+        top: u16,
+        trace: &Trace,
+        end_frame: u32,
+        cues: &Cues,
+    ) {
+        let lane = Lane::new(top, trace);
         let axis = [83, 156][i];
+        // The audio queue end moves on every refill. Only an actual
+        // track boundary receives the dark gray background.
+        let begin = lane.row(0);
+        let end = if end_frame == 0 {
+            240
+        } else {
+            lane.row(end_frame)
+        };
         self.rect(axis - 35, top, 71, 240 - top, BLACK);
+        self.rect(axis - 35, top, 71, begin - top, OUTSIDE);
+        self.rect(axis - 35, end, 71, 240 - end, OUTSIDE);
+
+        // A bin lies (frame - needle) * height / span pixels from the
+        // playhead. Start at the first bin within the past two seconds.
+        // Keep positions in units of 1/span pixel and add half a pixel
+        // for nearest-row rounding, avoiding division inside the scan.
+        let past = lane.span / 2;
+        let mut offset = -i32::try_from(past / lane.bin).expect("two seconds");
+        let mut pixel = (past % lane.bin) * lane.height + past;
+        let mut edge = lane.span;
         for y in top..240 {
-            if y == HEAD {
-                self.rect([RAIL, 120][i], y, 72, 1, WHITE);
-            } else {
-                let column = trace.column(i32::from(y) - i32::from(HEAD));
+            // A narrow transient can be shorter than one pixel. Retain
+            // the tallest bin and its own intensity within each row.
+            let mut column = 0;
+            while pixel < edge {
+                let value = trace.column(offset);
+                if value & 31 > column & 31 {
+                    column = value;
+                }
+                pixel += lane.bin * lane.height;
+                offset += 1;
+            }
+            edge += lane.span;
+            if (begin..end).contains(&y) {
                 self.usb_column(i, axis, y, column);
-                self.0[usize::from(y) * WIDTH + usize::from(axis)] = AXIS.into();
+            }
+            self.0[usize::from(y) * WIDTH + usize::from(axis)] = AXIS.into();
+        }
+        self.rect([RAIL, 120][i], lane.head, 72, 1, LOGO_EDGE);
+
+        // White enters from the left, colored pads from the right.
+        // Assign only overlapping pads extra horizontal space. Eight
+        // seven-pixel triangles and the master fit in a 71-pixel lane.
+        if let Some(row) = lane.marker(cues.master()) {
+            self.triangle(axis - 35, row, lane.top, true, PURE_WHITE);
+        }
+        let mut placed = [(0_u16, 0_u16); 8];
+        for (slot, ink) in PAD.into_iter().enumerate() {
+            let id = u8::try_from(slot).expect("eight pads");
+            if let Some(row) = lane.marker(cues.hot(id)) {
+                let mut occupied = 0_u8;
+                for &(y, column) in &placed[..slot] {
+                    if row.abs_diff(y) < 11 {
+                        occupied |= 1 << column;
+                    }
+                }
+                let column = u16::try_from(occupied.trailing_ones()).expect("eight pads");
+                placed[slot] = (row, column);
+                self.triangle(axis + 35 - column * 7, row, lane.top, false, ink);
+            }
+        }
+    }
+
+    fn triangle(&mut self, edge: u16, row: u16, top: u16, right: bool, ink: Ink) {
+        // A one-pixel black keyline separates the flag from loud peaks.
+        // Clip at the lane boundaries so the mixer never needs repainting.
+        for y in (row - 5).max(top)..=(row + 5).min(239) {
+            let width = 7 - y.abs_diff(row);
+            let x = if right { edge } else { edge + 1 - width };
+            self.rect(x, y, width, 1, BLACK);
+            if width > 2 {
+                self.rect(x + 1, y, width - 2, 1, ink);
             }
         }
     }
@@ -212,6 +353,8 @@ impl<P: Stored> Canvas<'_, P> {
             self.small(center, CLOCKS + 13, "NO PLAY", MUTED);
         } else if state == State::Loading {
             self.small(center, CLOCKS, "READING", MUTED);
+        } else if state == State::Seeking {
+            self.small(center, CLOCKS, "SEEK", MUTED);
         } else if state == State::Ready {
             self.usb_clock(center, CLOCKS, "", seconds);
             if let Some(left) = remaining {
@@ -237,7 +380,18 @@ impl<P: Stored> Canvas<'_, P> {
         let rail = [0, 240 - RAIL][i];
         let center = rail + RAIL / 2;
         self.rect(rail, top, RAIL, CLOCKS - top, BACK);
-        self.tempo(center, top + 4, live.bpm);
+        // The three large cells take 39 pixels. Allow two pixels for
+        // the decimal point and a six-pixel cell for the tenths digit.
+        let tempo = live.bpm_tenths;
+        if tempo == 0 {
+            self.tempo(center, top + 4, 0);
+        } else {
+            let right = self.tempo(center - 4, top + 4, tempo / 10);
+            self.rect(right, top + 24, 2, 2, WHITE);
+            let mut tenth = heapless::String::<1>::new();
+            let _ = write!(tenth, "{}", tempo % 10);
+            self.small(right + 5, top + 17, &tenth, WHITE);
+        }
         self.small(
             center,
             top + 30,
@@ -261,21 +415,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn three_digit_display_rounds_without_changing_the_catalog_or_detector() {
+    fn displayed_tempo_tracks_the_fader_without_changing_the_catalog_or_detector() {
         let mut trace = Trace::EMPTY;
         trace.bpm = 12_749;
         let mut track = Visual::default();
-        let estimate = Stamp::from_trace(&trace, &track);
-        assert_eq!((estimate.bpm, estimate.estimated), (127, true));
-        for (value, expected) in [(9_950, 100), (12_350, 124), (99_999, 999)] {
-            track.bpm = value;
-            let stamp = Stamp::from_trace(&trace, &track);
-            assert_eq!((stamp.bpm, stamp.estimated), (expected, false));
+        let mut deck = Controls::new().decks[0];
+        let estimate = Stamp::from_trace(&trace, &track, &deck);
+        assert_eq!((estimate.bpm_tenths, estimate.estimated), (1275, true));
+        deck.pitch = 10;
+        assert_eq!(Stamp::from_trace(&trace, &track, &deck).bpm_tenths, 1288);
+        track.bpm = 12_800;
+        for (pitch, expected) in [(-80, 1178), (-1, 1279), (0, 1280), (1, 1281), (80, 1382)] {
+            deck.pitch = pitch;
+            deck.playing = pitch > 0;
+            deck.bend = 37;
+            let stamp = Stamp::from_trace(&trace, &track, &deck);
+            assert_eq!((stamp.bpm_tenths, stamp.estimated), (expected, false));
         }
+        assert_eq!((trace.bpm, track.bpm), (12_749, 12_800));
+        track.bpm = 99_999;
+        assert_eq!(Stamp::from_trace(&trace, &track, &deck).bpm_tenths, 9999);
         track.bpm = 0;
         trace.bpm = 0;
-        let unknown = Stamp::from_trace(&trace, &track);
-        assert_eq!((unknown.bpm, unknown.estimated), (0, false));
+        let unknown = Stamp::from_trace(&trace, &track, &deck);
+        assert_eq!((unknown.bpm_tenths, unknown.estimated), (0, false));
     }
 
     #[test]
@@ -312,13 +475,13 @@ mod tests {
             };
             track.overview.push(255).expect("preview");
             page.loaded[i] = Some(track);
-            trace.record(8 * 64, 5, 255);
+            trace.record(18 * LIVE_FRAMES, 5, 255);
             trace.frames = 44_100;
         }
         let mut screen = Screen::new();
         screen.set_page(page);
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
-        let row = |y: usize| (usize::from(HEAD) + y) * WIDTH;
+        let row = |y: usize| (86_usize.midpoint(240) + y) * WIDTH;
         screen.content(&mut Canvas(&mut frame), &controls, Status::default(), |i| {
             traces[i]
         });
@@ -329,7 +492,7 @@ mod tests {
         assert_eq!(frame[row(8) + 157], APRICOT, "raw file is immediate");
 
         let mut rows = [0; 256];
-        rows[2] = 255;
+        rows[4] = 255;
         traces[0].detail.append(&rows, 256);
         let updates = screen.content(&mut Canvas(&mut frame), &controls, Status::default(), |i| {
             traces[i]
@@ -340,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn early_transport_missing_detail_and_timeout_keep_pcm_until_replacement() {
+    fn moving_or_timed_out_lanes_accept_late_detail_without_waiting_again() {
         let mut controls = Controls::new();
         assert!(controls.load_usb(0));
         let mut deck = controls.decks[0];
@@ -350,7 +513,7 @@ mod tests {
             ..Default::default()
         };
         let mut trace = Trace::EMPTY;
-        trace.record(64, 0, 255);
+        trace.record(LIVE_FRAMES, 0, 255);
         let start = u32::MAX - 24;
         let mut first = trace;
         let wait = Stamp::EMPTY.next(&mut first, &track, &deck, start);
@@ -377,15 +540,20 @@ mod tests {
             assert_eq!(pcm.column(1), 255);
             let mut late = trace;
             late.detail.append(&[0; 256], 256);
-            let pinned = shown.next(&mut late, &track, &deck, 26);
-            assert_eq!(pinned.window, trace.window());
-            assert_eq!(late.column(1), 255);
-            assert_eq!(pinned.remaining, Some(4), "ANLZ can still supply time");
+            let exported = shown.next(&mut late, &track, &deck, 26);
+            assert_eq!(exported.window, (true, 0, 256));
+            assert_eq!(late.column(1), 0);
+            assert_eq!(exported.remaining, Some(4), "ANLZ supplies time");
+
+            let mut behind = trace;
+            let resumed = exported.next(&mut behind, &track, &deck, 27);
+            assert_eq!(resumed.window, trace.window());
+            assert_eq!(behind.column(1), 255);
 
             let mut replacement = deck;
             replacement.cue = replacement.cue.wrapping_add(1);
             let mut next = trace;
-            let fresh = pinned.next(&mut next, &track, &replacement, 27);
+            let fresh = resumed.next(&mut next, &track, &replacement, 28);
             assert_eq!(fresh.window, (false, 0, 0));
             assert_eq!(next.column(1), 0);
         }
@@ -414,15 +582,15 @@ mod tests {
             controls.decks[i].playing = true;
         }
         let mut exported = [0; 256];
-        exported[3] = 255;
+        exported[6] = 255;
         traces[0].detail.append(&exported, 256);
-        traces[1].record(3 * 64, 0, 255);
+        traces[1].record(7 * LIVE_FRAMES, 0, 255);
         screen.set_page(page.clone());
         for step in 0..10 {
             match step {
                 1 => {
-                    traces[0].detail.head = 5;
-                    traces[1].head = 4;
+                    traces[0].detail.head = 10;
+                    traces[1].head = 9 * LIVE_FRAMES / 64;
                     traces[1].progress = 9;
                 }
                 2 => {
@@ -461,8 +629,8 @@ mod tests {
                 assert!(updates[2].is_none(), "catalog tags win over estimates");
                 assert!(updates[3].is_some(), "missing estimates now visible");
             } else if step == 6 {
-                assert_eq!(updates[2], Some(Area::new(0, pitch_y(106), RAIL, 13)));
-                assert!(updates[3].is_none(), "same rounded BPM and paused clock");
+                assert_eq!(updates[2], Some(Area::new(0, 106, RAIL, 134)));
+                assert_eq!(updates[3], Some(Area::new(192, 106, RAIL, 134)));
             } else if step == 7 || step == 9 {
                 assert_eq!(updates[3], Some(Area::new(192, CLOCKS, RAIL, 240 - CLOCKS)));
             }
@@ -479,7 +647,9 @@ mod tests {
                 traces[i]
             });
             assert!(lcd == fresh, "stale SPI rectangle in step {step}");
-            let head = usize::from(HEAD) * WIDTH;
+            let top = if controls.overview { 86_usize } else { 68 }
+                + if controls.bank == Bank::Mix { 0 } else { 20 };
+            let head = top.midpoint(240) * WIDTH;
             if step == 0 {
                 assert_eq!(lcd[head + 3 * WIDTH + 84], MINT);
                 assert_eq!(lcd[head + 3 * WIDTH + 157], APRICOT);
@@ -490,8 +660,12 @@ mod tests {
                 assert_eq!(lcd[head + 3 * WIDTH + 157], Rgb565::BLACK);
             }
             for axis in [83, 156] {
-                for y in 106..WIDTH {
-                    let ink = if y == usize::from(HEAD) { WHITE } else { AXIS };
+                for y in top..WIDTH {
+                    let ink = if y == top.midpoint(240) {
+                        LOGO_EDGE
+                    } else {
+                        AXIS
+                    };
                     assert_eq!(lcd[y * WIDTH + axis], ink);
                 }
             }
@@ -510,16 +684,16 @@ mod tests {
     #[test]
     fn live_peaks_cross_the_head_and_leave_the_neighbor_untouched() {
         let mut trace = Trace::EMPTY;
-        trace.record(64, 0, 255);
+        trace.record(2 * LIVE_FRAMES, 0, 255);
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
-        let head = usize::from(HEAD) * WIDTH;
+        let head = 68_usize.midpoint(240) * WIDTH;
         frame[head + 156] = APRICOT.into();
-        Canvas(&mut frame).live_lane(0, 68, &trace);
+        Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY);
         assert_eq!(frame[head + 84 + WIDTH], MINT);
-        trace.head = 2;
-        Canvas(&mut frame).live_lane(0, 68, &trace);
+        trace.head = 4 * LIVE_FRAMES / 64;
+        Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY);
         assert_eq!(frame[head + 84 - WIDTH], MINT);
-        assert_eq!(frame[head + 83], WHITE);
+        assert_eq!(frame[head + 83], LOGO_EDGE);
         assert_eq!(frame[head + 84 + WIDTH], Rgb565::BLACK);
         assert_eq!(frame[head + 83 + WIDTH], AXIS);
         assert_eq!(frame[head + 156], APRICOT);
@@ -531,5 +705,112 @@ mod tests {
         assert_eq!(peak(&[0xe1, 0x5f, 0x0a, 0x01], 1, 2), 0x0a);
         assert_eq!(peak(&[0x17], 233, 234), 0x17);
         assert_eq!(peak(&[], 0, 122), 0);
+    }
+
+    #[test]
+    fn both_sources_show_the_same_two_seconds_each_way_in_every_layout() {
+        use wavegraph_dj_core::Key;
+
+        for rate in [44_100_u32, 48_000] {
+            for export in [false, true] {
+                let mut trace = Trace::EMPTY;
+                trace.rate48 = rate == 48_000;
+                trace.head = 2 * rate / 64;
+                if export {
+                    trace.detail.head = 150;
+                    let mut bins = [0; 256];
+                    bins[75] = 255;
+                    bins[225] = 255;
+                    trace.detail.append(&bins, 512);
+                    trace.detail.append(&[0; 256], 512);
+                }
+
+                // One impulse and one marker each a second ahead and
+                // behind. Each pair must share its row to the pixel.
+                let mut cues = Cues::EMPTY;
+                for (slot, second) in [(0, 1), (1, 3)] {
+                    let pos = second * rate;
+                    if !export {
+                        trace.record(pos, 0, 255);
+                    }
+                    assert_eq!(cues.press(Key::Pad(slot), false, u64::from(pos)), None);
+                }
+                for top in [68_u16, 86, 88, 106] {
+                    let mut frame = blank();
+                    Canvas(&mut frame).live_lane(0, top, &trace, 0, &cues);
+                    let head = top.midpoint(240);
+                    assert_eq!(frame[usize::from(head) * WIDTH + 83], LOGO_EDGE);
+                    for (slot, ink) in [(0, RED), (1, AMBER)] {
+                        let y = Lane::new(top, &trace).marker(cues.hot(slot)).expect("cue");
+                        assert!(y.abs_diff(head).abs_diff((240 - top) / 4) <= 1);
+                        let start = usize::from(y) * WIDTH;
+                        assert_eq!(frame[start + 117], ink);
+                        assert_eq!(Rgb565::from(frame[start + 84]), MINT);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_known_track_limits_shade_the_lane() {
+        let mut frame = blank();
+        let mut trace = Trace::EMPTY;
+        trace.record(0, 0, 0);
+        let pixel = |y: usize| y * WIDTH + 90;
+        Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY);
+        assert_ne!(OUTSIDE, BACK);
+        assert_eq!(frame[pixel(153)], OUTSIDE);
+        assert_eq!(frame[pixel(155)], BLACK);
+        assert_eq!(frame[pixel(239)], BLACK, "unknown duration");
+        Canvas(&mut frame).live_lane(0, 68, &trace, 44_100, &Cues::EMPTY);
+        assert_eq!(frame[pixel(196)], BLACK, "silence inside the track");
+        assert_eq!(frame[pixel(197)], OUTSIDE, "file ends one second ahead");
+    }
+
+    #[test]
+    fn paused_marker_edits_draw_only_triangles_even_when_all_nine_coincide() {
+        use wavegraph_dj_core::Key;
+
+        let mut controls = Controls::new();
+        assert!(controls.load_usb(0));
+        controls.decks[0].usb_audio = State::Ready;
+        let mut page = crate::browser::View::default();
+        page.loaded[0] = Some(Visual::default());
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut frame = blank();
+        let draw = |frame: &mut Pixels, screen: &mut Screen, controls: &Controls| {
+            screen.content(&mut Canvas(frame), controls, Status::default(), |_| {
+                Trace::EMPTY
+            })
+        };
+        draw(&mut frame, &mut screen, &controls);
+        for key in core::iter::once(Key::Master).chain((0..8).map(Key::Pad)) {
+            assert_eq!(controls.cues[0].press(key, false, 44_100), None);
+            assert_eq!(controls.cues[0].release(key), None);
+        }
+        assert_eq!(
+            draw(&mut frame, &mut screen, &controls)[0],
+            Some(Area::new(48, 86, 72, 154))
+        );
+        let y = usize::from(
+            Lane::new(86, &Trace::EMPTY)
+                .marker(Some(44_100))
+                .expect("visible"),
+        );
+        for color in core::iter::once(PURE_WHITE).chain(PAD) {
+            for (offset, width) in [(0, 5), (3, 2), (5, 0)] {
+                let x = (y + offset) * WIDTH + 48;
+                assert_eq!(
+                    frame[x..x + 71].iter().filter(|&&p| p == color).count(),
+                    width
+                );
+            }
+        }
+        assert_eq!(draw(&mut frame, &mut screen, &controls), [None; 6]);
+        assert_eq!(controls.cues[0].clear(0), None);
+        assert!(draw(&mut frame, &mut screen, &controls)[0].is_some());
+        assert!(!frame[y * WIDTH + 48..y * WIDTH + 119].contains(&PAD[0]));
     }
 }

@@ -71,6 +71,27 @@ pub(super) struct Server {
     blocks: Option<u32>,
     medium: Medium,
     pending: Option<u32>,
+    // Leave this set across a failed or cancelled two-sector transfer.
+    // Replay just the requested sector and keep using singles on this mount.
+    single_only: bool,
+}
+
+/// Only the physical connection owns read-ahead. Losing a port drops
+/// both the data and the prediction before any reattachment probes.
+pub(super) struct ReadBuffer {
+    pub sectors: [Sector; 2],
+    next: Option<u32>,
+    cached: bool,
+}
+
+impl ReadBuffer {
+    pub const fn new() -> Self {
+        Self {
+            sectors: [[0; BLOCK_SIZE]; 2],
+            next: None,
+            cached: false,
+        }
+    }
 }
 
 impl Server {
@@ -115,19 +136,45 @@ impl Server {
         block
     }
 
-    /// Failed or cancelled DMA can leave arbitrary bytes in scratch.
-    /// The consumer sees none of them. Complete the handoff in one poll.
-    pub async fn transfer<D: BlockDevice>(
+    /// FAT still requests one sector at a time. Once audio reads become
+    /// sequential, amortize the USB command and status packets over two
+    /// sectors. Never assume that the next FAT cluster is contiguous.
+    pub async fn transfer<E>(
         &mut self,
         exchange: &Exchange,
-        drive: &mut D,
-        scratch: &mut Sector,
-    ) -> Result<(), D::Error> {
+        buffer: &mut ReadBuffer,
+        mut fetch: impl AsyncFnMut(u32, &mut [Sector]) -> Result<(), E>,
+    ) -> Result<(), E> {
         let block = self.requested(exchange).await;
-        drive.read_block(block, scratch).await?;
-        self.medium.record(block, scratch);
+        let audio = exchange.action.get() == "AUDIO";
+        let sequential = audio && buffer.next == Some(block);
+        let hit = sequential && buffer.cached;
+        buffer.cached = false;
+        buffer.next = None;
+        if !hit {
+            // Check the device boundary, including the maximum LBA.
+            // No bytes become visible until the complete READ succeeds.
+            let pair = sequential
+                && !self.single_only
+                && self.blocks.is_some_and(|n| block < n.saturating_sub(1));
+            let count = if pair { 2 } else { 1 };
+            self.single_only |= pair;
+            fetch(block, &mut buffer.sectors[..count]).await?;
+            if pair {
+                self.single_only = false;
+                buffer.cached = true;
+            }
+        }
+        if audio {
+            buffer.next = block.checked_add(1);
+        }
+
+        // Only requested sectors enter the medium fingerprint. A seek
+        // or a different physical address discards the extra sector.
+        let sector = &buffer.sectors[usize::from(hit)];
+        self.medium.record(block, sector);
         self.pending = None;
-        exchange.reply.signal(*scratch);
+        exchange.reply.signal(*sector);
         Ok(())
     }
 }
@@ -268,6 +315,91 @@ mod tests {
         }
     }
 
+    async fn read_sectors<D: BlockDevice>(
+        drive: &mut D,
+        block: u32,
+        sectors: &mut [Sector],
+    ) -> Result<(), D::Error> {
+        for (lba, sector) in (block..).zip(sectors) {
+            drive.read_block(lba, sector).await?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sequential_audio_pairs_reads_but_seeks_and_ejected_ports_discard_lookahead() {
+        let exchange = Exchange::default();
+        let mut server = Server {
+            blocks: Some(100),
+            ..Server::default()
+        };
+        let mut buffer = ReadBuffer::new();
+        let mut reads = Vec::new();
+        exchange.action.set("AUDIO");
+        // One single and eight pairs cover 17 consecutive sectors.
+        // Leave 38 cached, jump to 67, then approach the disk boundary.
+        for block in (20..37).chain([37, 67, 68, 69, 98, 99]) {
+            exchange.request.signal(block);
+            block_on(server.transfer(&exchange, &mut buffer, async |lba, dst| {
+                reads.push((lba, dst.len()));
+                for (value, sector) in (lba..).zip(dst) {
+                    sector.fill(u8::try_from(value).expect("small disk"));
+                }
+                Ok::<_, ()>(())
+            }))
+            .expect("read audio");
+            assert_eq!(
+                exchange.reply.try_take(),
+                Some([u8::try_from(block).expect("small disk"); BLOCK_SIZE])
+            );
+            if block == 36 {
+                assert_eq!(reads.len(), 9);
+            }
+            if block == 68 {
+                buffer = ReadBuffer::new();
+            }
+        }
+        assert_eq!(
+            &reads[9..],
+            &[(37, 2), (67, 1), (68, 2), (69, 1), (98, 1), (99, 1)]
+        );
+    }
+
+    #[test]
+    fn failed_pair_replays_only_the_requested_sector() {
+        let exchange = Exchange::default();
+        let mut server = Server {
+            blocks: Some(100),
+            ..Server::default()
+        };
+        exchange.action.set("AUDIO");
+        let mut buffer = ReadBuffer::new();
+        buffer.next = Some(41);
+        exchange.request.signal(41);
+        assert!(
+            block_on(server.transfer(&exchange, &mut buffer, async |lba, dst| {
+                assert_eq!((lba, dst.len()), (41, 2));
+                dst[0].fill(0xa5);
+                Err(())
+            }))
+            .is_err()
+        );
+        assert!(exchange.reply.try_take().is_none());
+        let mut fresh = ReadBuffer::new();
+        for block in [41, 42, 43] {
+            if block != 41 {
+                exchange.request.signal(block);
+            }
+            block_on(server.transfer(&exchange, &mut fresh, async |lba, dst| {
+                assert_eq!((lba, dst.len()), (block, 1));
+                dst[0].fill(17);
+                Ok::<_, ()>(())
+            }))
+            .expect("single-sector replay");
+            assert_eq!(exchange.reply.try_take(), Some([17; BLOCK_SIZE]));
+        }
+    }
+
     #[test]
     fn two_file_positions_survive_a_partial_read_and_cancelled_retry() {
         let first: Vec<u8> = (0..20_u8).flat_map(|n| [n; BLOCK_SIZE]).collect();
@@ -320,6 +452,7 @@ mod tests {
             let mut server = Server::default();
             let mut drive = RamCard::new(image.clone());
             let mut scratch = [0; BLOCK_SIZE];
+            let mut buffer = ReadBuffer::new();
             assert!(!server.attached_before());
             assert!(
                 server
@@ -339,7 +472,12 @@ mod tests {
                     assert!(server.identifiable());
                     assert!(
                         server
-                            .transfer(&exchange, &mut Interrupted(false), &mut scratch)
+                            .transfer(&exchange, &mut buffer, async |lba, dst| read_sectors(
+                                &mut Interrupted(false),
+                                lba,
+                                dst
+                            )
+                            .await)
                             .await
                             .is_err()
                     );
@@ -371,15 +509,20 @@ mod tests {
                     // drops a connection. A second reattach must still
                     // retry the one original request.
                     let mut hung = Interrupted(true);
+                    buffer = ReadBuffer::new();
                     assert!(matches!(
                         select(
-                            server.transfer(&exchange, &mut hung, &mut scratch),
+                            server.transfer(&exchange, &mut buffer, async |lba, dst| read_sectors(
+                                &mut hung, lba, dst
+                            )
+                            .await),
                             core::future::ready(())
                         )
                         .await,
                         Either::Second(())
                     ));
-                    assert_eq!(scratch, [0xa5; BLOCK_SIZE]);
+                    assert_eq!(buffer.sectors[0], [0xa5; BLOCK_SIZE]);
+                    buffer = ReadBuffer::new();
                     assert!(exchange.reply.try_take().is_none());
                     drive = RamCard::new(image.clone());
                     assert!(
@@ -392,7 +535,9 @@ mod tests {
                     restored.set(true);
                 }
                 server
-                    .transfer(&exchange, &mut drive, &mut scratch)
+                    .transfer(&exchange, &mut buffer, async |lba, dst| {
+                        read_sectors(&mut drive, lba, dst).await
+                    })
                     .await
                     .expect("read");
                 assert!(!server.has_pending(&exchange));

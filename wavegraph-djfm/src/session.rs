@@ -5,7 +5,7 @@
 use crate::{
     Status,
     controls::Controls,
-    hercules::Surface,
+    hercules::{LAMPS, Surface},
     radio::{LinkState, PeerName},
 };
 
@@ -21,7 +21,7 @@ pub(crate) struct Session {
     #[cfg(feature = "browser")]
     midi: [[u8; 3]; 3],
     last: Option<u32>,
-    sent: [[u8; 4]; 20],
+    sent: [[u8; 4]; LAMPS],
 }
 
 impl Session {
@@ -99,13 +99,19 @@ impl Session {
         now: u32,
         mut send: impl FnMut([u8; 4]) -> bool,
     ) {
-        // At 100 Hz, four deltas every two ticks repaint all 20 lamps
-        // in five bursts. Only cache packets accepted by the endpoint.
+        // At 100 Hz, four deltas every two ticks repaint all 22 lamps
+        // in six bursts. Only cache packets accepted by the endpoint.
         if self.last.is_some_and(|then| now.wrapping_sub(then) < 2) {
             return;
         }
         self.last = Some(now);
-        let desired = self.surface.leds(controls, status);
+        let desired = self.surface.leds(
+            controls,
+            Status {
+                ticks: now,
+                ..status
+            },
+        );
         let mut count = 0_u8;
         for (old, new) in self.sent.iter_mut().zip(desired) {
             if *old == new {
@@ -214,15 +220,15 @@ mod tests {
             assert_eq!(s.tx, 2 * (now + 1));
         }
         s.feedback(&c, status, 11, |_| true);
-        assert_eq!(s.tx, 20);
+        assert_eq!(s.tx, 22);
         s.receive(&mut c, status, [9, 0x92, 7, 127], 12);
         s.feedback(&c, status, 13, |_| true);
         s.publish(&mut status);
-        assert_eq!((status.rx, status.tx), (1, 22));
+        assert_eq!((status.rx, status.tx), (1, 24));
         assert!(s.transition(LinkState::Scanning, peer, 13));
         assert!(!s.transition(LinkState::Ready(false), peer, 14));
         s.feedback(&c, status, 14, |_| true);
-        assert_eq!(s.tx, 26);
+        assert_eq!(s.tx, 28);
     }
 
     #[test]

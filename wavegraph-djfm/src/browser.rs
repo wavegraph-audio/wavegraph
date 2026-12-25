@@ -702,7 +702,10 @@ mod tests {
         controls.apply(|b| b == Button::Play, |_| false, |_| 0);
         assert!(!controls.decks[1].playing);
         controls.apply(|b| b == Button::Rec, |_| false, |_| 0);
-        assert_eq!(controls.decks[1].usb_audio, crate::stream::State::Loading);
+        assert_eq!(controls.decks[1].usb_audio, crate::stream::State::Seeking);
+        assert!(controls.buttons().play().available());
+        controls.apply(|b| b == Button::Play, |_| false, |_| 0);
+        assert!(controls.decks[1].playing);
         controls.clear_usb();
         assert!(controls.decks[0].playing);
         assert!(!controls.decks[1].usb && !controls.decks[1].playing);

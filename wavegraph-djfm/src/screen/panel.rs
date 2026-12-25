@@ -7,6 +7,11 @@ use super::*;
 #[cfg(feature = "hercules")]
 use crate::radio::LinkState;
 
+// After the deck badge and play glyph, both USB titles get the same
+// 27 six-pixel cells. The final 44 pixels hold either lamps or a fader.
+#[cfg(feature = "hercules")]
+const TITLE_EDGE: u16 = 196;
+
 fn text(args: core::fmt::Arguments<'_>) -> heapless::String<40> {
     let mut out = heapless::String::new();
     out.write_fmt(args).expect("at most forty display cells");
@@ -85,15 +90,14 @@ pub(super) fn title_background(focus: bool) -> Ink {
     if focus { SELECTED_PLATE } else { PLATE }
 }
 
-/// Use the two most recent DMA timestamps, even when the LCD skipped a
-/// frame between misses. As on WaveGraph FM-1, show amber for one second
-/// after a miss and red if the two deadlines fell within the same second.
+/// Show amber for one second after a dropout. Two affected blocks less
+/// than a second apart turn it red, even if the LCD missed the first.
 pub(super) fn lights(status: &Status) -> [Option<Ink>; 2] {
     const SECOND: u32 = fm1::time::Timers::TICK_HZ;
     let [previous, last] = status.misses;
-    let audio = if status.xruns == 0 || status.ticks.wrapping_sub(last) >= SECOND {
+    let audio = if !status.has_dropout() || status.ticks.wrapping_sub(last) >= SECOND {
         None
-    } else if status.xruns > 1 && last.wrapping_sub(previous) < SECOND {
+    } else if last.wrapping_sub(previous) < SECOND {
         Some(RED)
     } else {
         Some(AMBER)
@@ -176,21 +180,25 @@ pub(super) fn link_label(link: LinkState) -> (heapless::String<40>, Ink) {
 #[cfg(feature = "hercules")]
 impl<P: Stored> Canvas<'_, P> {
     pub(super) fn crossfader(&mut self, y: u16, focus: bool, crossfader: u8, usb: bool) -> Area {
-        // Reclaim the demo FX indicators for longer library titles.
-        let left = if usb { 176 } else { 107 };
-        let cell = Area::new(left, y + 3, 60, 12);
+        let (left, width, travel) = if usb {
+            (TITLE_EDGE + 3, 40, 20)
+        } else {
+            (107, 60, 36)
+        };
+        let cell = Area::new(left, y + 3, width, 12);
         self.rect(cell.x, cell.y, cell.w, cell.h, title_background(focus));
-        {
-            // Round the MIDI range 0..127 onto a 36px throw. Both center
-            // values 63 and 64 land on the middle tick.
-            let x = left + 12 + (u16::from(crossfader.min(127)) * 36 + 63) / 127;
-            self.small(left + 4, y + 4, "A", MINT);
-            self.small(left + 56, y + 4, "B", APRICOT);
-            self.rect(left + 12, y + 8, 37, 2, EDGE);
-            self.rect(left + 30, y + 5, 1, 8, MUTED);
-            self.rect(x - 2, y + 4, 5, 10, WHITE);
-            self.rect(x, y + 5, 1, 8, INK);
-        }
+
+        // Round 0..127 onto an even travel so values 63 and 64
+        // both land on the center tick, including on the short rail.
+        let center = left + width / 2;
+        let start = center - travel / 2;
+        let x = start + (u16::from(crossfader.min(127)) * travel + 63) / 127;
+        self.small(left + 4, y + 4, "A", MINT);
+        self.small(left + width - 4, y + 4, "B", APRICOT);
+        self.rect(start, y + 8, travel + 1, 2, EDGE);
+        self.rect(center, y + 5, 1, 8, MUTED);
+        self.rect(x - 2, y + 4, 5, 10, WHITE);
+        self.rect(x, y + 5, 1, 8, INK);
         cell
     }
 
@@ -208,11 +216,34 @@ impl<P: Stored> Canvas<'_, P> {
             status.fps, status.xruns
         ));
         #[cfg(feature = "browser")]
-        let fps = text(format_args!(
-            "DJFM {} FPS XR {} BUF {}",
-            status.fps, status.xruns, status.starvation
-        ));
+        let fps = {
+            // Keep both cumulative counters even in a very long set.
+            let mut line = text(format_args!(
+                "DJFM {}F XR{} BUF{}",
+                status.fps, status.xruns, status.starvation
+            ));
+            let supply = text(format_args!(
+                " IN {}+{}",
+                status.supply_ms[0][0], status.supply_ms[1][0]
+            ));
+            let _ = line.push_str(&supply);
+            line
+        };
+        #[cfg(not(feature = "browser"))]
         let peak = text(format_args!("CPU1 PEAK {} / 2901 US", status.render_us));
+        #[cfg(feature = "browser")]
+        let peak = {
+            let mut line = text(format_args!(
+                "CPU1 {}us A{} B{}ms",
+                status.render_us, status.buffer_ms[0], status.buffer_ms[1]
+            ));
+            let run = text(format_args!(
+                " RUN {}+{}",
+                status.supply_ms[0][1], status.supply_ms[1][1]
+            ));
+            let _ = line.push_str(&run);
+            line
+        };
         let (link, color) = link_label(status.link);
         // A click and both LOAD presses fit together, newest on the left.
         // Leave pairing errors and reconnect instructions visible.
@@ -245,7 +276,7 @@ impl<P: Stored> Canvas<'_, P> {
             top,
             font,
             &fps,
-            if status.xruns > 0 { PEAK } else { MINT },
+            if status.has_dropout() { PEAK } else { MINT },
         );
         self.label(120, top + step, font, &peak, WHITE);
         self.label(120, top + 2 * step, font, &link, color);
@@ -332,15 +363,11 @@ impl<P: Stored> Canvas<'_, P> {
             }
             if let Some(reason) = d.usb_audio.issue() {
                 self.small(44, y + 4, reason, APRICOT);
-                self.small(119, y + 4, &crate::browser::label::<17>(name), WHITE);
-            } else if i == 0 {
-                self.small(122, y + 4, &crate::browser::label::<30>(name), WHITE);
+                self.small(129, y + 4, &crate::browser::label::<21>(name), WHITE);
             } else {
-                self.small(101, y + 4, &crate::browser::label::<23>(name), WHITE);
+                self.small(113, y + 4, &crate::browser::label::<27>(name), WHITE);
             }
-            if i == 1 {
-                self.rect(173, y + 5, 1, 9, EDGE);
-            }
+            self.rect(TITLE_EDGE, y + 5, 1, 9, EDGE);
             return;
         }
         #[cfg(not(feature = "browser"))]
@@ -371,7 +398,7 @@ impl<P: Stored> Canvas<'_, P> {
                 "DJFM  {} FPS  XR {}",
                 status.fps, status.xruns
             )),
-            if status.xruns > 0 { PEAK } else { MINT },
+            if status.has_dropout() { PEAK } else { MINT },
         );
         self.small(
             120,
@@ -384,11 +411,12 @@ impl<P: Stored> Canvas<'_, P> {
         }
     }
 
-    /// A rail fits three doubled 7x13 cells, with three pixels left on
-    /// each side. Center shorter values in the same space. Draw the
+    /// A rail fits three doubled 7x13 cells. Drop one of each cell's
+    /// two trailing blank columns to leave room for tenths. Draw the
     /// source at the left edge of its final box, then expand from the
     /// bottom right so no write covers a pixel we still need to read.
-    pub(super) fn tempo(&mut self, cx: u16, top: u16, bpm: u32) {
+    /// Return the exclusive right edge for a smaller fractional digit.
+    pub(super) fn tempo(&mut self, cx: u16, top: u16, bpm: u32) -> u16 {
         let mut digits = heapless::String::<3>::new();
         if (1..=999).contains(&bpm) {
             let _ = write!(digits, "{bpm}");
@@ -396,17 +424,20 @@ impl<P: Stored> Canvas<'_, P> {
             let _ = digits.push_str("--");
         }
         let w = u16::try_from(digits.len() * 7).expect("three digits");
-        let left = cx - w;
+        let width = 2 * w - w / 7;
+        let left = cx - width.div_ceil(2);
         self.bold(left + w / 2, top, &digits, WHITE);
         let base = usize::from(top) * WIDTH + usize::from(left);
         for y in (0..13).rev() {
             for k in (0..usize::from(w)).rev() {
                 let pixel = self.0[base + y * WIDTH + k];
-                let dst = base + 2 * (y * WIDTH + k);
-                self.0[dst..dst + 2].fill(pixel);
-                self.0[dst + WIDTH..dst + WIDTH + 2].fill(pixel);
+                let dst = base + 2 * (y * WIDTH + k) - k / 7;
+                let span = if k % 7 == 6 { 1 } else { 2 };
+                self.0[dst..dst + span].fill(pixel);
+                self.0[dst + WIDTH..dst + WIDTH + span].fill(pixel);
             }
         }
+        left + width
     }
 
     pub(super) fn pitch(&mut self, i: usize, top: u16, pitch: i16) -> Area {
@@ -446,7 +477,7 @@ impl<P: Stored> Canvas<'_, P> {
             );
 
             // A pitch detent is one part per thousand. Round once.
-            let speed = u32::try_from(1000 + i32::from(d.pitch)).expect("positive tempo");
+            let speed = u32::try_from(d.tempo_rate()).expect("positive tempo");
             self.tempo(cx, top + 15, (128 * speed + 500) / 1000);
             self.small(cx, top + 41, "BPM", MUTED);
             self.pitch(i, top + 52, d.pitch);

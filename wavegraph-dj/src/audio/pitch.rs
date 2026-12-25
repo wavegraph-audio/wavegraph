@@ -24,10 +24,7 @@ impl Pitch {
     }
 
     pub(crate) fn from_midi(value: u8) -> Self {
-        let offset = 64 - i32::from(value.min(127));
-        let span = if offset > 0 { 64 } else { 63 };
-        let amount = (offset.abs() * i32::from(Self::LIMIT) + span / 2) / span;
-        Self(i16::try_from(offset.signum() * amount).expect("eight-percent fader"))
+        Self(wavegraph_dj_core::tempo(value, Self::LIMIT))
     }
 
     pub(super) fn bent(self, bend: i16) -> Self {

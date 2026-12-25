@@ -1,0 +1,7 @@
+# CPU1 takes ownership of the mixer before entering the render loop.
+# The local render frame and the worker transfer are live together.
+route = [
+    "fm1_cpu1_probe_word",
+    "wavegraph_dsp_main",
+    "<wavegraph_fm1_core::runtime::Runtime<wavegraph_djfm::audio::Mixer>>::take_worker",
+]

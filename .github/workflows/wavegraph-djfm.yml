@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &wavegraph-djfm-paths
       - 'wavegraph-djfm/**'
+      - 'wavegraph-dj-core/**'
       - 'instruments/wavegraph-303/**'
       - 'instruments/wavegraph-808/**'
       - 'instruments/wavegraph-909/**'
@@ -75,6 +76,125 @@ jobs:
   browser:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
     with:
-      script: wavegraph-djfm/build-browser.sh
+      script: wavegraph-djfm/tests/build-for-ci.sh
       artifact-name: wavegraph-djfm-browser
       artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
+
+  browser-stack:
+    needs: browser
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wavegraph-djfm-browser
+          path: dist
+      - name: Resolve the Rust entry points in the linked firmware
+        id: symbols
+        shell: bash
+        run: |
+          nm --defined-only -j dist/wavegraph-djfm.elf |
+            jq -Rnr -f wavegraph-djfm/tests/stack/entries.jq >> "$GITHUB_OUTPUT"
+      - name: Measure the service poll through player setup
+        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
+        with:
+          elf: dist/wavegraph-djfm.elf
+          entry: ${{ steps.symbols.outputs.service }}
+          stack-bottom: __sstack_bottom
+          stack-top: __sstack_top
+          profile: wavegraph-djfm/tests/stack/cpu0-player.toml
+          check-route: 'true'
+          report: dist/cpu0-player.json
+      - name: Measure one MP3 decoder initializer
+        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
+        with:
+          elf: dist/wavegraph-djfm.elf
+          entry: ${{ steps.symbols.outputs.decoder }}
+          stack-bottom: __sstack_bottom
+          stack-top: __sstack_top
+          profile: wavegraph-djfm/tests/stack/cpu0-decoder.toml
+          check-route: 'true'
+          report: dist/cpu0-decoder.json
+      - name: Check the combined player setup frames and interrupt reserve
+        shell: bash
+        run: |
+          jq -esr --arg name 'player setup' -f wavegraph-djfm/tests/stack/supervisor.jq \
+            dist/cpu0-player.json dist/cpu0-decoder.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure the service poll through the USB session
+        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
+        with:
+          elf: dist/wavegraph-djfm.elf
+          entry: ${{ steps.symbols.outputs.service }}
+          stack-bottom: __sstack_bottom
+          stack-top: __sstack_top
+          profile: wavegraph-djfm/tests/stack/cpu0-session.toml
+          check-route: 'true'
+          report: dist/cpu0-session.json
+      - name: Measure one catalog walk through the source reader
+        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
+        with:
+          elf: dist/wavegraph-djfm.elf
+          entry: ${{ steps.symbols.outputs.catalog }}
+          stack-bottom: __sstack_bottom
+          stack-top: __sstack_top
+          profile: wavegraph-djfm/tests/stack/cpu0-catalog.toml
+          check-route: 'true'
+          report: dist/cpu0-catalog.json
+      - name: Check the combined catalog frames and interrupt reserve
+        shell: bash
+        run: |
+          jq -esr --arg name 'catalog' -f wavegraph-djfm/tests/stack/supervisor.jq \
+            dist/cpu0-session.json dist/cpu0-catalog.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check the CPU0 user stack during radio calibration
+        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
+        with:
+          elf: dist/wavegraph-djfm.elf
+          entry: main
+          stack-bottom: __sstack_top
+          stack-top: __stack_top
+          profile: wavegraph-djfm/tests/stack/cpu0-radio.toml
+          check-route: 'true'
+          report: dist/cpu0-radio.json
+      - name: Check the CPU1 user stack during mixer handoff
+        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
+        with:
+          elf: dist/wavegraph-djfm.elf
+          entry: fm1_cpu1_probe_word
+          stack-bottom: __cpu1_ustack_bottom
+          stack-top: __cpu1_ustack_top
+          profile: wavegraph-djfm/tests/stack/cpu1-worker.toml
+          check-route: 'true'
+          report: dist/cpu1-worker.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: wavegraph-djfm-stack
+          path: dist/cpu*.json
+          if-no-files-found: ignore
+
+  browser-boot:
+    needs: browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: joakimeriksson/fm1-emu
+          ref: 736aded65c8e2e9d652cf595fca248734483a877
+          path: fm1-emu
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wavegraph-djfm-browser
+          path: dist
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Boot the browser through USB host and decoder setup
+        run: |
+          git -C fm1-emu apply "$PWD/wavegraph-djfm/tests/boot/chip-id.patch"
+          cp wavegraph-djfm/tests/boot/check.rs fm1-emu/crates/fm1-soc/examples/djfm_boot.rs
+          cargo run --locked --release --manifest-path fm1-emu/Cargo.toml -p fm1-soc --example djfm_boot -- dist/wavegraph-djfm.bin

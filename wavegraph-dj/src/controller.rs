@@ -384,7 +384,19 @@ impl Input {
                 "received first Mix Ultra MIDI packet"
             );
         }
-        let control = mix_ultra::decode(bytes);
+        // Desktop keeps both Play layers bound to the transport toggle
+        // and triggers hot cues on press only. Keep unused pad releases
+        // and channel knob traffic out of the UI queue.
+        let control = match mix_ultra::decode(bytes) {
+            Some(Control::Stutter(deck)) => Some(Control::PlayPause(deck)),
+            Some(
+                Control::HotCueRelease { .. }
+                | Control::Filter(..)
+                | Control::Eq(..)
+                | Control::Fx(_),
+            ) => None,
+            other => other,
+        };
         if let Some(control) = control {
             match control {
                 Control::Cue(deck, down) => self.cue[deck.index()] = down,
@@ -579,6 +591,34 @@ impl Drop for Lights {
 mod tests {
     use super::*;
     use crate::audio::Pitch;
+
+    #[test]
+    fn desktop_retains_shift_play_and_press_only_hot_cues() {
+        let (events, receive) = async_channel::unbounded();
+        let mut input = Input::new(events, 3, Instant::now(), Arc::default());
+        for packet in [
+            [0x94, 7, 127],
+            [0x97, 4, 127],
+            [0x87, 12, 64],
+            [0xb1, 1, 63],
+            [0xb2, 4, 64],
+        ] {
+            input.receive(17, &packet);
+        }
+        assert_eq!(
+            receive.try_recv().map(|e| e.control),
+            Ok(Control::PlayPause(Deck::A))
+        );
+        assert_eq!(
+            receive.try_recv().map(|e| e.control),
+            Ok(Control::HotCue {
+                deck: Deck::B,
+                slot: 4,
+                clear: false
+            })
+        );
+        assert!(receive.try_recv().is_err());
+    }
 
     #[test]
     fn mix_ultra_tempo_faders_follow_the_panel_markings() {

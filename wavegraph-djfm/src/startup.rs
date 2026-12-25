@@ -1,4 +1,4 @@
-//! Open the first library page once both sources have become usable.
+//! Show the empty decks once both sources have become usable.
 //! A mount owns the drive name, the MIDI session owns the peer name,
 //! and neither can arm an automatic transition on a subsequent reconnect.
 
@@ -97,10 +97,7 @@ impl Controls {
                 prompt @ Startup::UsbOnly(_) => prompt,
                 _ => Startup::UsbOnly(now),
             },
-            Startup::Ready(since) if now.wrapping_sub(since) >= Timers::TICK_HZ => {
-                self.browser.browse(0);
-                Startup::Running
-            }
+            Startup::Ready(since) if now.wrapping_sub(since) >= Timers::TICK_HZ => Startup::Running,
             ready @ Startup::Ready(_) => ready,
             _ => Startup::Ready(now),
         };
@@ -131,7 +128,8 @@ mod tests {
         c.check_startup(0, LinkState::Scanning, false);
         press(&mut c, Button::Sel);
         let mut lights = ButtonLights::default();
-        for open in [true, false] {
+        for (edge, open) in [(Button::Sel, true), (Button::Seq, false)] {
+            press(&mut c, edge);
             assert_eq!(c.browser.open, open);
             for tick in 0..256 {
                 let leds = c.leds(&mut lights, tick);
@@ -139,7 +137,6 @@ mod tests {
                     assert!(leds.is_on(button), "{button:?} dark at tick {tick}");
                 }
             }
-            press(&mut c, Button::Seq);
         }
     }
 
@@ -218,6 +215,14 @@ mod tests {
         assert_eq!(c.buttons()[Id::Sel].animation(), Some(Animation::Steady));
         assert!(c.leds(&mut lights, 0).is_on(Button::Sel));
         assert!(!c.buttons()[Id::Env].available());
+        assert!(!c.browser.open);
+        assert_eq!(c.browser.pop(), None);
+
+        // Only a new edge on the decks may open the picker. Holding that
+        // second press must not activate the first row.
+        c.scan(&Scan::from_switches(&sel, &[]));
+        c.scan(&Scan::from_switches(&[], &sel));
+        c.scan(&Scan::from_switches(&sel, &sel));
         assert!(c.browser.open);
         assert_eq!(c.browser.pop(), None);
     }
@@ -232,7 +237,7 @@ mod tests {
         c.check_startup(100, LinkState::Scanning, false);
         press(&mut c, Button::Sel);
         assert_eq!(c.startup, Startup::Standalone);
-        assert!(c.browser.open);
+        assert!(!c.browser.open);
         assert_eq!(c.browser.pop(), None);
         assert_eq!(c.focus, 0);
         assert!(!c.fx.enabled);
@@ -266,10 +271,14 @@ mod tests {
             assert!(surface.apply(&mut c, Status::default(), packet, 1));
         }
         c.check_startup(49, ready, false);
+        assert!(c.startup.waiting());
         assert!(!c.browser.open);
         c.check_startup(50, ready, false);
         assert_eq!(c.startup, Startup::Running);
         assert_eq!(c.buttons()[Id::Sel].animation(), Some(Animation::Steady));
+        assert!(!c.browser.open);
+        assert_eq!(c.browser.pop(), None);
+        press(&mut c, Button::Sel);
         assert!(c.browser.open);
         assert_eq!(c.browser.pop(), None);
         press(&mut c, Button::Home);
