@@ -32,6 +32,7 @@ on:
       - 'wavegraph-sequencer/v*'
       - 'wavegraph-supersaw/v*'
       - 'wavegraph-ui/v*'
+      - 'wavegraph-vm/v*'
       - 'wavegraph-voices/v*'
       - 'wavegraph-wavetable/v*'
 

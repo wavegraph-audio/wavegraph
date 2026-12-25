@@ -26,7 +26,7 @@ fn live_edits_keep_oscillator_phase_and_reject_invalid_replacements() {
     let mut voice = SubtractiveVoice::new(&tuning);
     let mut parked = SubtractiveVoice::new(&tuning);
     let mut objects: [&mut (dyn Process<Message, I24> + Send); 2] = [&mut voice, &mut parked];
-    let first = Program::<1>::decode(VOICE).expect("plain voice");
+    let first = Program::<1>::load(VOICE, &[0, 0]).expect("plain voice");
     let mut edit = [0; 8];
     edit[..VOICE.len()].copy_from_slice(VOICE);
     Op::Gain {
@@ -35,7 +35,7 @@ fn live_edits_keep_oscillator_phase_and_reject_invalid_replacements() {
     }
     .encode(&mut edit[VOICE.len()..])
     .expect("host edit");
-    let gain = Program::<2>::decode(&edit).expect("half gain");
+    let gain = Program::<2>::load(&edit, &[1, 0]).expect("half gain");
     let incompatible = Program::<1>::decode(&[1, 1, 0, 0, 2]).expect("two outputs");
     let missing = Program::<1>::decode(&[1, 1, 2, 0, 1]).expect("unknown object");
     let mut patch = first.bind_nodes(&mut objects).expect("one voice");
@@ -57,9 +57,12 @@ fn live_edits_keep_oscillator_phase_and_reject_invalid_replacements() {
     assert_eq!(buses[0].map(I24::inner), [-32768, -16384]);
 
     assert_eq!(patch.replace(&gain, 1), Err(Error::Buffers));
+    assert_eq!(patch.taps(), [0, 0]);
     patch.replace(&gain, buses.len()).expect("insert gain");
+    assert_eq!(patch.taps(), [1, 0]);
     assert_eq!(patch.replace(&incompatible, 2), Err(Error::Ports));
     assert_eq!(patch.replace(&missing, 2), Err(Error::Object));
+    assert_eq!(patch.taps(), [1, 0]);
 
     assert_eq!(
         patch.render(

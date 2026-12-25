@@ -42,7 +42,7 @@ fuses kernels into a sample loop. Swapping rack bytecode cannot change
 either instrument's internal wiring. A host must explicitly expose a
 replaceable graph and the kernels available to it.
 
-## Three steps toward a reusable VM
+## How the compiler and VM divide the work
 
 1. **Share the signal schedule.** The [compiler IR](src/ir.rs) now records
    each native declaration, ordered operation, input value, output range,
@@ -55,14 +55,40 @@ replaceable graph and the kernels available to it.
    [Hoover](../instruments/wavegraph-hoover/build/graph.rs) and
    [Super Saw](../instruments/wavegraph-supersaw/build/graph.rs) builds
    share one checked schedule across the variants of each region.
-3. **Extract the bounded VM and report resource use.** Give the compiler
-   and loader a common vocabulary for object counts, operations, values,
-   and observed taps. Keep independent checks in the loader. Compare
-   the full and half-gain racks against a reference evaluator before
-   experimenting with storage reuse.
+3. **Check the program independently.** The compiler counts the scheduled
+   graph. The [VM](../wavegraph-vm/) checks the encoded operands and
+   taps and computes its own counts. The two crates share the
+   [resource report](../wavegraph-core/src/bytecode.rs) and wire format.
+   Neither needs the other's implementation to process a program.
 
 These steps keep the v1 wire format. Native code generation on the device
 is a separate research project.
+
+### What fits on the FM-1
+
+The [rack build](../wavegraph-fm1/assets/rack.rs) checks the instruction,
+port, and bus counts against the [device limits](../wavegraph-fm1/src/instrument/budget.rs).
+The device loads the bytes and taps without trusting the build's counts.
+At 128 frames per block, each mono bus stores 128 four-byte Q23 words,
+or 512 bytes. The two gain operations each append one bus.
+
+| Route | Calls | Instructions | Buses | Taps | Sample bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full | 9 | 9 | 21 | 2 | 10,752 |
+| Half | 9 | 11 | 23 | 2 | 11,776 |
+
+The two programs share one buffer pool sized for the larger route.
+Reusing the same storage for two different values *within* a block would
+require the host to declare which intermediate signals it observes.
+The scope, for example, can read a bus after its last use by the graph.
+
+Equal counts would miss a stereo swap. The [reference test](../wavegraph-fm1/tests/reference.rs)
+walks the IR directly and compares every bus, ordered output tap, emitted
+event, and final processor state with the VM across a full, half, full
+sequence. Stateful test processors make a skipped call or a different
+port order visible. Separate gain and mix calculations check clipping
+and the rounding of negative fractions. These are executable examples.
+A general equivalence proof remains open.
 
 ### Specialize a control span
 
@@ -93,10 +119,11 @@ of message delivery. Rust defines the native types. Check that a control in
 versioned port descriptions derived from those declarations. Rust's
 `TypeId` stays inside the build process.
 
-Define a reference evaluator for one block. Given the input samples, ordered
-events, frame count, and initial instance state, it returns the observable
-samples, emitted events, and next state. Preserve sender order at the same
-frame. A 303 slide can turn on, change notes, and turn off at one offset.
+Generalize the rack test's reference evaluator to arbitrary blocks. Given
+input samples, ordered events, a frame count, and initial instance state,
+it should return the observable samples, emitted events, and next state.
+Preserve sender order at the same frame. A 303 slide can turn on,
+change notes, and turn off at one offset.
 Two schedules that sound identical for one block can still leave different
 oscillator phases for the next.
 
@@ -203,13 +230,15 @@ Hardware errata can rule out a sequence that is correct in an ideal ISA
 model. Fall back to the interpreter if it meets the device's limits.
 Otherwise reject the edit.
 
-## Extract the VM and make edits transactional
+## From local replacement to remote edits
 
-Start by moving the [bounded interpreter](../wavegraph-dsp/src/bytecode.rs)
-and [commit protocol](../wavegraph-dsp/src/control.rs) into a proposed
-`no_std` crate, `wavegraph-vm`. Keep the wire instructions and `Process`
-contract in `wavegraph-core`, numerical operations in `wavegraph-dsp`,
-and instrument selection in the host.
+The [bounded interpreter](../wavegraph-vm/src/bytecode.rs) checks every
+referenced object's signal arity against the native table. At a block
+boundary, `Patch::replace` installs the instructions and taps together
+only if the objects and buffer budget match. The optional
+[commit protocol](../wavegraph-vm/src/control.rs) reports the first frame
+accepted by the output. The host still chooses the objects and the DSP
+backend, including the arithmetic supplied by `wavegraph-dsp`.
 
 An immutable **module** can serve four 303s. Each **instance** owns its
 oscillator phase, envelopes, and filter history. An **execution context**

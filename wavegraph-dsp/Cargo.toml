@@ -10,14 +10,14 @@ edition = "2024"
 rust-version.workspace = true
 
 [features]
-async = ["dep:critical-section"]
+async = ["wavegraph-vm/async"]
 ffi = []
 std = []
 
 [dependencies]
-critical-section = { version = "1.2", optional = true }
 heapless.workspace = true
 wavegraph-core.workspace = true
+wavegraph-vm.workspace = true
 
 [dev-dependencies]
 wavegraph-voices.workspace = true

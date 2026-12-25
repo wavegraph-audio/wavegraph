@@ -5,6 +5,7 @@ on:
     paths: &wavegraph-compiler-paths
       - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-vm/**'
       - 'wavegraph-dsp/**'
       - 'wavegraph-voices/**'
       - 'wavegraph-envelopes/**'

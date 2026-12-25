@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Re-export the interpreter and optional async edit queue from
+  `wavegraph-vm`. Load and replace a program together with its output
+  taps. Existing `Program::decode` callers keep their own tap selection.
+
 - Use `wavegraph_core::sample` for PCM types and conversions. Tests and
   examples bind a `SubtractiveVoice` from `wavegraph-voices` through
   `Process`. The interpreter has no concrete instrument dependencies.

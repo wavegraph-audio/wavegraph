@@ -49,9 +49,18 @@ fn declaration_order_execution_order_and_exports_are_independent() {
     assert_eq!(schedule.outputs()[1].1, schedule.outputs()[2].1);
     assert_eq!(schedule.value_count(), 5);
 
+    // Repeated exports need no new samples. The built-in mix has two
+    // inputs, but only the filter needs a native input slice.
+    let usage = schedule.resources();
+    assert_eq!((usage.objects, usage.calls, usage.operations), (2, 2, 4));
+    assert_eq!((usage.values, usage.taps), (5, 3));
+    assert_eq!((usage.max_inputs, usage.max_outputs), (1, 2));
+
     // Pin actual v1 bytes, including the argument order on the mix. A
     // matching mistake in an encoder and decoder must not hide a change.
     let program = schedule.into_compiled();
+    let taps: Vec<_> = program.outputs.iter().map(|&(_, bus)| bus).collect();
+    assert_eq!(wavegraph_vm::verify(&program.bytecode, &taps), Ok(usage));
     assert_eq!(
         program.outputs,
         [("mix".into(), 4), ("dry".into(), 1), ("tap".into(), 1)]
@@ -102,7 +111,14 @@ fn a_full_value_table_can_still_feed_a_sink_with_255_inputs() {
     assert_eq!(schedule.operations()[2].outputs, 256..256);
     assert_eq!(schedule.outputs().map(|id| id.index()), [0, 255]);
 
+    let usage = schedule.resources();
+    assert_eq!((usage.max_inputs, usage.max_outputs), (255, 255));
+    assert_eq!((usage.calls, usage.values), (3, 256));
     let program = schedule.into_compiled();
+    assert_eq!(
+        wavegraph_vm::verify(&program.bytecode, &program.outputs),
+        Ok(usage)
+    );
     let (&version, code) = program.bytecode.split_first().expect("version");
     assert_eq!(version, VERSION);
     let (_, code) = Op::decode(code).expect("source");

@@ -253,16 +253,8 @@ pub(crate) fn with_renderer_observed<R>(
         .map(|node| -> &mut Object<'_> { node.as_mut() })
         .collect();
     // The format permits up to 256 output buses. Every host node has a signal outlet.
-    let program = Program::<256, MAX_PORTS>::decode(&compiled.bytecode).map_err(dsp_error)?;
-    if compiled
-        .outputs
-        .iter()
-        .any(|&bus| usize::from(bus) >= program.buses())
-    {
-        return Err(invalid(
-            "stereo output selects a bus outside the compiled program",
-        ));
-    }
+    let program = Program::<256, MAX_PORTS>::load(&compiled.bytecode, &compiled.outputs)
+        .map_err(dsp_error)?;
     let buffers = vec![[I24::default(); FRAMES]; program.buses()];
     let patch = program.bind(&mut objects).map_err(dsp_error)?;
     // Multiple embedded engines may live in one process. Keep the process ID

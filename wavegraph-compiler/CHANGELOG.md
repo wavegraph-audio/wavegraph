@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Inspect block storage and native port requirements with
+  `Schedule::resources` before encoding. Use `build::rack` to check a
+  multi-file rack against a board's limits.
+
 - Parse a file once with `Module` and reuse it for MIDI, stereo, named
   signal, and typed control entry points. Bind state slots once for
   signal calls and typed receivers, including through subpatches.

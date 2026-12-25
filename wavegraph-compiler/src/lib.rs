@@ -16,6 +16,7 @@ mod syntax;
 pub use notes::{NoteOutlet, compile_note_patch};
 pub use subpatch::Module;
 pub use syntax::Endpoint;
+pub use wavegraph_core::bytecode::Resources;
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},

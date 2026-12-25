@@ -31,6 +31,20 @@ pub fn compile<P: AsRef<Path>>(
     inputs: impl IntoIterator<Item = P>,
     catalog: impl Fn(&str) -> Option<NodeSpec>,
 ) -> io::Result<CompiledPatch> {
+    rack(inputs, catalog).map(|schedule| schedule.into_compiled())
+}
+
+/// Schedule the same input fragments as [`compile`] before encoding.
+///
+/// Use [`crate::ir::Schedule::resources`] to size a fixed interpreter or
+/// reject a rack that exceeds the board's storage budget at build time.
+///
+/// # Errors
+/// Returns the same file and WGL errors as [`compile`].
+pub fn rack<P: AsRef<Path>>(
+    inputs: impl IntoIterator<Item = P>,
+    catalog: impl Fn(&str) -> Option<NodeSpec>,
+) -> io::Result<crate::ir::Schedule> {
     let mut source = String::new();
     let mut files = Vec::new();
     let mut lines = 0usize;
@@ -46,7 +60,7 @@ pub fn compile<P: AsRef<Path>>(
     let (first, rest) = files
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a WGL source file"))?;
-    crate::compile(&source, catalog).map_err(|mut error| {
+    crate::ir::rack(&source, catalog).map_err(|mut error| {
         let (path, start) = rest
             .iter()
             .rfind(|(_, start)| *start < error.line)

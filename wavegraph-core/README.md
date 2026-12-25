@@ -25,8 +25,8 @@ can represent bangs, numbers, symbols and lists. Signal samples default to
 
 A board adapter can implement `Dsp<S>` to provide block gain and mix kernels.
 Oscillators can share a `Tuning` with MIDI phase increments and the output sample period.
-The core crate has no dependencies. The scalar implementations and interpreter
-live in `wavegraph-dsp`.
+The core crate has no dependencies. `wavegraph-dsp` supplies the scalar
+kernels, and `wavegraph-vm` verifies and runs the signal program.
 
 An instrument can implement `PresetBank` alongside `Process`. Its associated
 preset type implements `Preset`, which supplies a panel name and a description.
@@ -73,7 +73,8 @@ demonstrate the same lookup as one deck switches clips.
 The same `Op` enum is available to host compilers and embedded interpreters.
 Instructions encode into caller-provided storage and borrow input bus lists
 when decoded. A file or USB payload carries one version byte followed by the
-encoded instructions.
+encoded instructions. The compiler and VM each compute a
+`bytecode::Resources` report locally. The report occupies no wire bytes.
 
 ```rust
 use wavegraph_core::{Op, bytecode::VERSION};

@@ -1,7 +1,7 @@
 //! Portable instructions shared by patch compilers and interpreters.
 //!
 //! [`wavegraph-compiler`] compiles WaveGraph Language (`.wg`) patches into this
-//! format for the interpreter in [`wavegraph_dsp::bytecode`]. It resolves named
+//! format for the interpreter in [`wavegraph_vm`]. It resolves named
 //! signal connections to bus indices and schedules producers before consumers.
 //!
 //! A program starts with [`VERSION`] followed by instructions. Every
@@ -19,7 +19,43 @@
 //! selected by `output left` and `output right` alongside the bytecode.
 //!
 //! [`wavegraph-compiler`]: https://docs.rs/wavegraph-compiler/
-//! [`wavegraph_dsp::bytecode`]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/bytecode/
+//! [`wavegraph_vm`]: https://docs.rs/wavegraph-vm/
+
+/// Space needed to run one v1 schedule with caller-owned buffers.
+///
+/// The compiler counts the original graph. The VM independently counts the
+/// instructions and checks their operands and taps. Matching counts alone
+/// cannot establish that a cable reached the correct instrument.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Resources {
+    /// Minimum length of the native table, including holes. Calling only
+    /// object 7 requires eight slots even though seven need no processing.
+    pub objects: usize,
+    /// Number of distinct native objects called per block.
+    pub calls: usize,
+    /// Total number of instructions, including built-in gain and mix.
+    pub operations: usize,
+    /// Logical signal results. Each occupies one mono bus in this VM.
+    pub values: usize,
+    /// Number of output selections, counting repeated buses separately.
+    pub taps: usize,
+    /// Largest signal input table passed to a native processor.
+    pub max_inputs: usize,
+    /// Largest signal output table passed to a native processor.
+    pub max_outputs: usize,
+}
+
+impl Resources {
+    /// Bytes of sample storage for one block of `frames` samples per bus.
+    ///
+    /// A tap only selects a bus. Two taps on the same bus therefore cost
+    /// one block of samples in total. Object state, events, and the
+    /// instruction table have separate storage. Return `None` on overflow.
+    #[must_use]
+    pub fn signal_bytes<S>(&self, frames: usize) -> Option<usize> {
+        self.values.checked_mul(size_of::<S>())?.checked_mul(frames)
+    }
+}
 
 /// Version byte that precedes a stream of encoded [`Op`]s.
 pub const VERSION: u8 = 1;

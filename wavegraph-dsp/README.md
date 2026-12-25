@@ -12,6 +12,11 @@ which instruments to run and how to combine their signals. Bind any voice
 that implements `wavegraph_core::Process` for the patch's message and sample
 types. Only the application needs to know which instruments it connects.
 
+The [VM](https://docs.rs/wavegraph-vm/) verifies the wiring, binds the
+processors, and runs the schedule. This crate supplies the software DSP
+backend, buffer handoff, and C API. Existing Rust callers can keep using
+`wavegraph_dsp::bytecode` and, with the `async` feature, `wavegraph_dsp::control`.
+
 ## Follow a note through two buses
 
 A **frame** is one instant across all channels. A **bus** holds one channel
@@ -152,11 +157,11 @@ license) under both licenses above, without additional terms or conditions.
 [chat-link]: https://discord.gg/bq8NYQWzm5
 [core]: https://docs.rs/wavegraph-core/
 [wire]: https://docs.rs/wavegraph-core/latest/wavegraph_core/bytecode/
-[bytecode]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/bytecode/
+[bytecode]: https://docs.rs/wavegraph-vm/latest/wavegraph_vm/bytecode/
 [dsp]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/dsp/
-[replace]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/bytecode/struct.Patch.html#method.replace
-[slices]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/bytecode/struct.Patch.html#method.render_slices
-[control]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/control/
+[replace]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/bytecode/#rerouting-a-held-note
+[slices]: https://docs.rs/wavegraph-vm/latest/wavegraph_vm/bytecode/struct.Patch.html#method.render_slices
+[control]: https://docs.rs/wavegraph-vm/latest/wavegraph_vm/control/
 [mailbox]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/mailbox/
 [ffi]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/ffi/
 [held]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/tests/control.rs

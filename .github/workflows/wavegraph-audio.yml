@@ -5,6 +5,7 @@ on:
     paths: &audio-paths
       - 'wavegraph-audio/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-vm/**'
       - 'wavegraph-dsp/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-voices/**'

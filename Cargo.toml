@@ -26,6 +26,7 @@ members = [
     "wavegraph-sequencer",
     "wavegraph-ui",
     "wavegraph-vibefm",
+    "wavegraph-vm",
     "wavegraph-voices",
     "wg338"
 ]
@@ -65,6 +66,7 @@ wavegraph-rbox = { version = "0.3.0-pre", path = "wavegraph-rbox", default-featu
 wavegraph-remote = { version = "0.3.0-pre", path = "wavegraph-remote", default-features = false }
 wavegraph-sequencer = { version = "0.3.0-pre", path = "wavegraph-sequencer" }
 wavegraph-ui = { version = "0.3.0-pre", path = "wavegraph-ui" }
+wavegraph-vm = { version = "0.3.0-pre", path = "wavegraph-vm" }
 wavegraph-voices = { version = "0.3.0-pre", path = "wavegraph-voices" }
 wavegraph-303 = { version = "0.3.0-pre", path = "instruments/wavegraph-303" }
 wavegraph-808 = { version = "0.3.0-pre", path = "instruments/wavegraph-808" }

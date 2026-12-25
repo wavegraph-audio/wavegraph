@@ -7,6 +7,7 @@ on:
       - 'wavegraph-envelopes/**'
       - 'wavegraph-audio/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-vm/**'
       - 'wavegraph-voices/**'
       - 'wavegraph-dsp/**'
       - 'Cargo.toml'

@@ -1,42 +1,34 @@
 //! Compile the FM-1's two output routings for the native processors bound by the firmware.
 
 use std::{fs, path::Path};
-use wavegraph_compiler::{NodeSpec, build};
+use wavegraph_compiler::build;
 
-fn signal_ports(kind: &str) -> Option<NodeSpec> {
-    Some(match kind {
-        "channel" => NodeSpec {
-            inputs: &[],
-            outputs: &["out", "aux"],
-        },
-        "inserts" => NodeSpec {
-            inputs: &["ch1", "aux1", "ch2", "aux2", "ch3", "aux3", "ch4", "aux4"],
-            outputs: &["strip1", "strip2", "strip3", "strip4", "side", "scope"],
-        },
-        "mixer" => NodeSpec {
-            inputs: &["ch1", "ch2", "ch3", "ch4"],
-            outputs: &["dry", "reverbSend", "delaySend"],
-        },
-        "reverb" | "delay" => NodeSpec {
-            inputs: &["in"],
-            outputs: &["out"],
-        },
-        "master" => NodeSpec {
-            inputs: &[
-                "dry", "reverb", "delay", "acid1", "acid2", "acid3", "acid4", "side",
-            ],
-            outputs: &["left", "right"],
-        },
-        _ => return None,
-    })
-}
+#[path = "../src/instrument/budget.rs"]
+mod budget;
+#[path = "rack/ports.rs"]
+mod ports;
+use ports::signal_ports;
 
 pub(super) fn compile_routes(out: &Path) {
     println!("cargo:rerun-if-changed=assets/rack.rs");
+    println!("cargo:rerun-if-changed=assets/rack/ports.rs");
+    println!("cargo:rerun-if-changed=src/instrument/budget.rs");
     let outputs = ["full", "half"].map(|mode| {
         let output = format!("assets/rack/{mode}.wg");
-        let patch = build::compile(["assets/rack/graph.wg", &output], signal_ports)
+        let rack = build::rack(["assets/rack/graph.wg", &output], signal_ports)
             .expect("compile FM-1 rack");
+
+        // Size the inline instruction table, the transient port references,
+        // and the persistent mono planes independently. A graph that exceeds
+        // any table must fail here, before it can reach a device.
+        let usage = rack.resources();
+        assert!(
+            usage.operations <= budget::OPS
+                && usage.max_inputs.max(usage.max_outputs) <= budget::PORTS
+                && usage.values <= budget::BUS_COUNT,
+            "FM-1 {mode} rack exceeds the render budget: {usage:?}"
+        );
+        let patch = rack.into_compiled();
         let bindings: Vec<_> = patch
             .nodes
             .iter()

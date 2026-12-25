@@ -6,6 +6,7 @@ on:
       - 'instruments/wavegraph-303/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
+      - 'wavegraph-vm/**'
       - 'wavegraph-delay/**'
       - 'wavegraph-dsp/**'
       - 'wavegraph-fx/**'
