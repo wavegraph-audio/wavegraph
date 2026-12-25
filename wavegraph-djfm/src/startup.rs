@@ -113,7 +113,7 @@ mod tests {
     use crate::{Status, hercules::Surface};
     use fm1_controls::{
         Button, Encoder, Scan,
-        buttons::{Animation, ButtonLights, FunctionButtonId as Id, Rate},
+        buttons::{Animation, ButtonLights, DimPwm, FunctionButtonId as Id, Rate},
     };
 
     fn press(c: &mut Controls, button: Button) {
@@ -148,16 +148,21 @@ mod tests {
         let mut c = Controls::new();
         press(&mut c, Button::Fx);
         assert_eq!(c.buttons()[Id::Sel].animation(), Some(Animation::Dim));
+
+        // Hold the display tick still. Each panel sweep should advance
+        // the driver's dim clock once, even between display updates.
         let mut lights = ButtonLights::default();
-        assert_eq!(
-            (0..12)
-                .filter(|_| c.leds(&mut lights, 0).is_on(Button::Sel))
-                .count(),
-            4
-        );
+        let mut dim = DimPwm::default();
+        for _ in 0..12 {
+            assert_eq!(c.leds(&mut lights, 0).is_on(Button::Sel), dim.sample());
+        }
+
         press(&mut c, Button::Sel);
         assert!(c.fx.enabled);
         assert_eq!(c.buttons()[Id::Sel].animation(), Some(Animation::Steady));
+        for _ in 0..12 {
+            assert!(c.leds(&mut lights, 0).is_on(Button::Sel));
+        }
     }
 
     #[test]

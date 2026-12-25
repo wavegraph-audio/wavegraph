@@ -1,6 +1,12 @@
 //! Channel selection and page navigation for the FM-1 panel.
 
-use fm1_controls::{Button, Gesture, Leds, PianoKey, TapHold};
+use fm1_controls::{
+    Button, Gesture, Leds, PianoKey, PlayColor, PlayLedState, TapHold,
+    buttons::{
+        Animation, Beat, ButtonGroup, ButtonLights, DimPwm, FunctionButtonId as Id,
+        FunctionButtons, LightTime, Rate, Recording,
+    },
+};
 use wavegraph_sequencer::track::{InstanceCounter, InstrumentId, TrackId};
 use wavegraph_voices::{Chord, VoiceMode};
 
@@ -8,10 +14,196 @@ use crate::{
     bass::{Control, Knob, PresetSelection, presets::PRESETS},
     fx::{BeatEffect, Device, FilterPick, INSERT_SLOTS, InsertKind},
     instrument::Part,
-    sequencer::pattern::Slot,
+    sequencer::{SeqPage, Sequencer, pattern::Slot, save::SaveStatus},
 };
 
 pub(super) const CHANNELS: usize = 4;
+
+/// The binding owns input and visibility. Navigation, transport, and the
+/// mixer already own the musical state, so none of these buttons toggles
+/// a second latch. Keep the PWM phase across every page transition.
+pub(super) struct Buttons {
+    pub(super) actions: FunctionButtons,
+    lights: ButtonLights,
+}
+
+/// A stalled producer may leave the scanner with the dark sweep of a
+/// PLAY pulse. Repeat the image at its bound color until updates resume.
+/// An unavailable transport stays dark on both channels.
+pub(super) struct Lamps {
+    pub(super) leds: Leds,
+    steady_play: PlayLedState,
+    dim_sel: bool,
+}
+
+impl Lamps {
+    #[inline]
+    pub(super) fn advance(&mut self, next: Option<Self>, dim: &mut DimPwm) {
+        if let Some(image) = next {
+            *self = image;
+        } else {
+            self.leds.set_play(self.steady_play);
+        }
+
+        // Only the scanner knows how many sweeps actually reached the
+        // panel. Clock dim SEL here, including repeated or skipped images.
+        // Leave steady light and both halves of the solo blink untouched.
+        if self.dim_sel {
+            self.leds.set(Button::Sel, dim.sample());
+        }
+    }
+}
+
+impl Buttons {
+    pub(super) fn new() -> Self {
+        let mut actions = FunctionButtons::new();
+        // HOME (JAM or Back) and SEQ are always available. The piano
+        // roll identifies the active sequence without modulating SEQ.
+        actions.register(Id::Home);
+        actions.register(Id::Seq);
+        Self {
+            actions,
+            // At least three requests per four sweeps. The touch scanner
+            // can reserve two of these slots for keys in PLAY's column.
+            lights: ButtonLights::with_floor(96).expect("three quarters of full duty"),
+        }
+    }
+
+    /// The direct page keys take precedence in physical order, except that
+    /// the caller resolves GLO chords before applying a single page press.
+    pub(super) fn page_press(&self) -> Option<PageButton> {
+        [
+            (Id::Fx, PageButton::Fx),
+            (Id::Env, PageButton::Env),
+            (Id::Lfo, PageButton::Lfo),
+            (Id::Arp, PageButton::Arp),
+            (Id::Seq, PageButton::Seq),
+        ]
+        .into_iter()
+        .find(|(id, _)| self.actions[*id].pressed())
+        .map(|(_, page)| page)
+    }
+
+    /// Bind only actions this page can consume. Keep the original scan
+    /// even for hidden labels so holding one across a page change cannot
+    /// synthesize a second press.
+    #[cfg_attr(target_os = "none", inline(never))]
+    pub(super) fn bind(
+        &mut self,
+        nav: &Navigation,
+        seq: &Sequencer,
+        quick_mix: bool,
+        sel_setting: Option<bool>,
+        recording: Recording,
+    ) {
+        let actions = &mut self.actions;
+        let master = matches!(nav.view, View::MasterFx(_));
+        let solo = (quick_mix || nav.view.has_solo_button()) && nav.solo == Some(nav.focus);
+        for (id, active) in [
+            (Id::Glo, quick_mix || nav.view.is_mixer() || master),
+            (Id::Fx, nav.view.is_fx_bank() || master),
+            (Id::Env, nav.view == View::Envelope),
+            (Id::Lfo, nav.view == View::Lfo),
+            (Id::Arp, nav.view == View::Arp),
+        ] {
+            *actions.register(id) = if active {
+                Animation::Blink(Rate::Slow)
+            } else {
+                Animation::Steady
+            };
+        }
+
+        // An enabled pattern is the normal startup state. Only a solo on
+        // the focused channel should ask for attention. Keep SEL bound
+        // even during the dark sweeps so a tap can re-enable the pattern.
+        *actions.register(Id::Sel) = if solo {
+            Animation::Blink(Rate::Fast)
+        } else if sel_setting == Some(false) {
+            Animation::Dim
+        } else {
+            Animation::Steady
+        };
+
+        let saving = seq.save == SaveStatus::Saving;
+        let edit = match nav.view {
+            View::Envelope | View::Lfo | View::Arp => false,
+            View::Sequencer => !saving && !matches!(seq.page, Some(SeqPage::Jam | SeqPage::Take)),
+            _ => true,
+        };
+        if edit {
+            let active = nav.instrument_swap.is_some()
+                || matches!(seq.page, Some(SeqPage::Step | SeqPage::Generate))
+                || matches!(
+                    nav.view,
+                    View::VoiceMode | View::SampleEdit | View::BeatFx(_)
+                );
+            *actions.register(Id::Edit) = if active {
+                Animation::Blink(Rate::Fast)
+            } else {
+                Animation::Steady
+            };
+        } else {
+            actions.unregister(Id::Edit);
+        }
+        // A held SAVE from another page still owns its release. In
+        // particular it may have opened the timing overlay before SEQ.
+        if seq.page == Some(SeqPage::Generate) && !actions[Id::Save].is_down() {
+            actions.unregister(Id::Save);
+        } else {
+            actions.register(Id::Save);
+        }
+        if seq.page == Some(SeqPage::Take) || (saving && nav.view == View::Sequencer) {
+            actions.unregister(Id::Rec);
+        } else {
+            actions.register(Id::Rec);
+            actions.rec_mut().set_recording(recording);
+        }
+        if saving {
+            actions.unregister(Id::Play);
+        } else if seq.transport.playing() {
+            actions.register(Id::Play).pulse_on(Beat::Quarter);
+            actions.play_mut().set_color(PlayColor::Green);
+        } else {
+            actions.register(Id::Play).steady();
+            actions.play_mut().set_color(PlayColor::Amber);
+        }
+    }
+
+    /// Project onto one complete lamp image without touching the piano.
+    pub(super) fn render(
+        &mut self,
+        leds: &mut Leds,
+        tick: u32,
+        phase: Option<u8>,
+        octave: i8,
+    ) -> Lamps {
+        // The audio clock gives 256 steps per quarter. The only synced
+        // pulse repeats every quarter, so its whole-beat count cancels.
+        let time = phase.map_or_else(
+            || LightTime::from(tick),
+            |p| LightTime::synced(tick, u32::from(p) << 8),
+        );
+        self.lights.apply(&self.actions, leds, time);
+
+        // Both OCT labels are recovery controls at every pitch. Mark the
+        // shifted side with equal halves of 64, 32, or 16 ticks at 100 Hz.
+        // A power-of-two half-period selects the clock bit that flips there.
+        let half_period = 128_u32 >> octave.unsigned_abs().min(3);
+        let lit = tick & half_period == 0;
+        leds.set(Button::OctaveDown, octave >= 0 || lit);
+        leds.set(Button::OctaveUp, octave <= 0 || lit);
+        let play = self.actions.play();
+        Lamps {
+            leds: *leds,
+            dim_sel: self.actions[Id::Sel].animation() == Some(Animation::Dim),
+            steady_play: if play.available() {
+                play.color().into()
+            } else {
+                PlayLedState::Off
+            },
+        }
+    }
+}
 
 /// Wrap a batched encoder turn around a nonempty bank of up to 256 entries.
 /// A picker may start at -1 so its first clockwise detent selects entry zero.
@@ -541,7 +733,7 @@ impl SelButton {
     pub(super) fn scope(
         &mut self,
         nav: &mut Navigation,
-        seq: &mut crate::sequencer::Sequencer,
+        seq: &mut Sequencer,
         source_chord: bool,
         pressed: bool,
         down: bool,
@@ -788,20 +980,6 @@ impl Navigation {
             && self.picker_feedback.is_none()
     }
 
-    /// Project the current page onto the panel after each transition. HOME
-    /// means Back everywhere the instrument's JAM shortcut is unavailable.
-    #[cfg_attr(target_os = "none", inline(never))]
-    pub(super) fn page_lamps(&self, leds: &mut Leds, quick_mix: bool) {
-        let master = matches!(self.view, View::MasterFx(_));
-        leds.set(Button::Home, !self.at_instrument_home());
-        leds.set(Button::Glo, quick_mix || self.view.is_mixer() || master);
-        leds.set(Button::Fx, self.view.is_fx_bank() || master);
-        leds.set(Button::Seq, self.view == View::Sequencer);
-        leds.set(Button::Env, self.view == View::Envelope);
-        leds.set(Button::Lfo, self.view == View::Lfo);
-        leds.set(Button::Arp, self.view == View::Arp);
-    }
-
     pub(super) fn preset_role(&self) -> PresetRole {
         if let Some(selected) = self.instrument_swap {
             PresetRole::Audition(selected)
@@ -976,29 +1154,146 @@ mod tests {
         assert!(!nav.at_instrument_home());
     }
 
+    fn page_buttons(nav: &Navigation) -> Buttons {
+        let mut buttons = Buttons::new();
+        buttons.bind(nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+        buttons
+    }
+
     #[test]
-    fn fx_and_home_stay_lit_across_both_banks_until_returning_to_the_303() {
+    fn sel_uses_brightness_for_the_pattern_and_the_edit_blink_for_solo() {
         let mut nav = Navigation::INITIAL;
+        let seq = Sequencer::INITIAL;
+        let mut buttons = Buttons::new();
         let mut leds = Leds::default();
-        assert_eq!(nav.part(), Part::Bass);
-        for (button, view, lit) in [
-            (PageButton::Fx, View::BeatFx(BeatEffect::Echo), true),
-            (PageButton::Fx, View::Fx, true),
-            (PageButton::Home, View::Scope, false),
-        ] {
-            nav.press(button);
-            nav.page_lamps(&mut leds, false);
-            assert_eq!(nav.view, view);
-            assert_eq!(leds.is_on(Button::Home), lit);
-            assert_eq!(leds.is_on(Button::Fx), lit);
-            assert!(!leds.is_on(Button::Glo));
+        let mut dim = DimPwm::default();
+        let mut image = buttons.render(&mut leds, 0, None, 0);
+
+        // Neither the default enabled pattern nor a modifier-only action
+        // should blink at any point in the full slow blink cycle.
+        for setting in [Some(true), None] {
+            buttons.bind(&nav, &seq, false, setting, Recording::Idle);
+            for tick in 0..128 {
+                image.advance(Some(buttons.render(&mut leds, tick, None, 0)), &mut dim);
+                assert!(image.leds.is_on(Button::Sel));
+            }
         }
+
+        // Solo takes precedence over a disabled pattern on the same strip.
+        nav.solo = Some(nav.focus);
+        nav.instrument_swap = Some(nav.part());
+        buttons.bind(&nav, &seq, false, Some(false), Recording::Idle);
+        for tick in 0..128 {
+            image.advance(Some(buttons.render(&mut leds, tick, None, 0)), &mut dim);
+            assert_eq!(image.leds.is_on(Button::Sel), tick % 64 < 32);
+            assert_eq!(image.leds.is_on(Button::Edit), tick % 64 < 32);
+        }
+        nav.focus = Channel::Two;
+        buttons.bind(&nav, &seq, false, Some(true), Recording::Idle);
+        assert_eq!(
+            buttons.actions[Id::Sel].animation(),
+            Some(Animation::Steady)
+        );
+        nav.focus = Channel::One;
+        nav.solo = None;
+        buttons.bind(&nav, &seq, false, Some(false), Recording::Idle);
+        assert_eq!(buttons.actions[Id::Sel].animation(), Some(Animation::Dim));
+    }
+
+    #[test]
+    fn dim_sel_keeps_its_duty_when_the_scanner_repeats_an_image() {
+        use fm1_controls::Scan;
+        let nav = Navigation::INITIAL;
+        let mut buttons = Buttons::new();
+        buttons.bind(
+            &nav,
+            &Sequencer::INITIAL,
+            false,
+            Some(false),
+            Recording::Idle,
+        );
+        let mut leds = Leds::default();
+        let mut image = buttons.render(&mut leds, 0, None, 0);
+        let mut dim = DimPwm::default();
+
+        // Compare the scanner with an uninterrupted BSP clock. The producer
+        // skips both lit and dark slots. A press during a dark slot must
+        // still reach the gesture code.
+        let mut reference = DimPwm::default();
+        for sweep in 0..28 {
+            let next = matches!(sweep, 0 | 1 | 7 | 9 | 17 | 23)
+                .then(|| buttons.render(&mut leds, 0, None, 0));
+            image.advance(next, &mut dim);
+            assert_eq!(image.leds.is_on(Button::Sel), reference.sample());
+            if sweep == 1 {
+                assert!(!image.leds.is_on(Button::Sel));
+                buttons
+                    .actions
+                    .update(&Scan::from_switches(&[], &[Button::Sel.into()]));
+                assert!(buttons.actions[Id::Sel].pressed());
+            }
+        }
+    }
+
+    #[test]
+    fn octave_blinks_have_equal_halves_in_both_directions() {
+        let mut buttons = page_buttons(&Navigation::INITIAL);
+        let mut leds = Leds::default();
+        for (octave, half) in [(1, 64), (2, 32), (3, 16)] {
+            for tick in 0..128 {
+                buttons.render(&mut leds, tick, None, octave);
+                assert_eq!(leds.is_on(Button::OctaveUp), tick / half % 2 == 0);
+                assert!(leds.is_on(Button::OctaveDown));
+                buttons.render(&mut leds, tick, None, -octave);
+                assert_eq!(leds.is_on(Button::OctaveDown), tick / half % 2 == 0);
+                assert!(leds.is_on(Button::OctaveUp));
+            }
+        }
+    }
+
+    #[test]
+    fn page_keys_work_in_the_dark_interval_and_home_always_has_a_destination() {
+        let mut nav = Navigation::INITIAL;
+        let mut buttons = page_buttons(&nav);
+        let mut leds = Leds::default();
+        buttons.render(&mut leds, 0, None, 0);
+        assert_eq!(nav.part(), Part::Bass);
+        assert_eq!(leds.play(), PlayLedState::Red);
+        for b in Button::ALL {
+            assert!(leds.is_on(b), "{b:?}");
+        }
+
+        for view in [View::BeatFx(BeatEffect::Echo), View::Fx] {
+            let fx = Button::Fx.into();
+            buttons
+                .actions
+                .update(&fm1_controls::Scan::from_switches(&[], &[fx]));
+            nav.press(
+                buttons
+                    .page_press()
+                    .expect("FX remains bound throughout the blink"),
+            );
+            assert_eq!(nav.view, view);
+            buttons.bind(&nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+            buttons.render(&mut leds, 125, None, 0);
+            assert!(!leds.is_on(Button::Fx));
+            assert!(leds.is_on(Button::Home));
+            assert!(leds.is_on(Button::Glo));
+            buttons
+                .actions
+                .update(&fm1_controls::Scan::from_switches(&[fx], &[]));
+        }
+        nav.press(PageButton::Home);
+        assert!(nav.at_instrument_home());
+        buttons.bind(&nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+        buttons.render(&mut leds, 125, None, 0);
+        assert!(leds.is_on(Button::Fx));
+        assert!(leds.is_on(Button::Home));
     }
 
     #[test]
     fn home_lamp_survives_deselecting_a_device_and_an_insert() {
         let mut nav = Navigation::INITIAL;
-        let mut leds = Leds::default();
         nav.press(PageButton::Fx);
         nav.press(PageButton::Fx);
         nav.turn(1, 0);
@@ -1011,37 +1306,135 @@ mod tests {
             (View::Fx, None, false),
         ] {
             nav.press(PageButton::Home);
-            nav.page_lamps(&mut leds, false);
+            let buttons = page_buttons(&nav);
             assert_eq!((nav.view, nav.insert_slot()), (view, slot));
-            assert!(leds.is_on(Button::Home));
-            assert!(leds.is_on(Button::Fx));
-            assert_eq!(leds.is_on(Button::Glo), master);
+            assert_eq!(
+                buttons.actions[Id::Home].animation(),
+                Some(Animation::Steady)
+            );
+            assert_eq!(
+                buttons.actions[Id::Fx].animation(),
+                Some(Animation::Blink(Rate::Slow))
+            );
+            assert_eq!(
+                buttons.actions[Id::Glo].animation(),
+                Some(if master {
+                    Animation::Blink(Rate::Slow)
+                } else {
+                    Animation::Steady
+                })
+            );
         }
         nav.press(PageButton::Home);
-        nav.page_lamps(&mut leds, false);
-        assert_eq!(leds, Leds::default());
+        assert!(nav.at_instrument_home());
+        assert_eq!(
+            page_buttons(&nav).actions[Id::Fx].animation(),
+            Some(Animation::Steady)
+        );
     }
 
     #[test]
-    fn changing_pages_replaces_the_page_lamp_and_keeps_home() {
+    fn changing_pages_moves_the_blink_and_rebinds_held_edit_without_an_edge() {
+        use fm1_controls::Scan;
         let mut nav = Navigation::INITIAL;
+        let mut buttons = page_buttons(&nav);
         let mut leds = Leds::default();
-        leds.set(Button::Play, true);
-        for (page, lamp) in [
-            (PageButton::Fx, Button::Fx),
-            (PageButton::Env, Button::Env),
-            (PageButton::Lfo, Button::Lfo),
-            (PageButton::Arp, Button::Arp),
-            (PageButton::Seq, Button::Seq),
-            (PageButton::Glo, Button::Glo),
+        let edit = Button::Edit.into();
+        let mut previous = &[][..];
+        let held = [edit];
+        for (page, active, can_edit) in [
+            (PageButton::Env, Some(Id::Env), false),
+            (PageButton::Lfo, Some(Id::Lfo), false),
+            (PageButton::Arp, Some(Id::Arp), false),
+            (PageButton::Seq, None, true),
+            (PageButton::Glo, Some(Id::Glo), true),
         ] {
             nav.press(page);
-            nav.page_lamps(&mut leds, false);
-            let mut expected = Leds::default();
-            for button in [Button::Play, Button::Home, lamp] {
-                expected.set(button, true);
+            buttons.bind(&nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+            buttons
+                .actions
+                .update(&Scan::from_switches(previous, &held));
+            previous = &held;
+            buttons.render(&mut leds, 125, None, 0);
+            for id in [
+                Id::Fx,
+                Id::Env,
+                Id::Lfo,
+                Id::Arp,
+                Id::Seq,
+                Id::Glo,
+                Id::Home,
+            ] {
+                assert_eq!(
+                    leds.is_on(Button::from(id)),
+                    active != Some(id),
+                    "{page:?} {id:?}"
+                );
             }
-            assert_eq!(leds, expected, "after {page:?}");
+            assert_eq!(leds.is_on(Button::Edit), can_edit);
+            assert_eq!(buttons.actions[Id::Edit].is_down(), can_edit);
+            assert!(!buttons.actions[Id::Edit].pressed());
+        }
+        let chord = [Button::Glo.into(), Button::Fx.into()];
+        buttons.actions.update(&Scan::from_switches(&held, &chord));
+        assert!(buttons.actions.chord_pressed(Id::Glo, Id::Fx));
+    }
+
+    #[test]
+    fn play_follows_the_audio_quarter_and_saving_disables_both_channels() {
+        use fm1_controls::Scan;
+        let nav = Navigation::INITIAL;
+        let mut seq = Sequencer::INITIAL;
+        let mut buttons = Buttons::new();
+        let mut leds = Leds::default();
+        seq.transport.toggle();
+        for phase in 0..=255 {
+            let mut green = 0;
+            for _ in 0..4 {
+                buttons.actions.update(&Scan::default());
+                buttons.bind(&nav, &seq, false, None, Recording::Idle);
+                let mut image = buttons.render(&mut leds, 0, Some(phase), 0);
+                image.advance(None, &mut DimPwm::default());
+                assert_eq!(image.leds.play(), PlayLedState::Green);
+                assert!(matches!(
+                    leds.play(),
+                    PlayLedState::Off | PlayLedState::Green
+                ));
+                green += u8::from(leds.play() == PlayLedState::Green);
+                assert!(leds.is_on(Button::Seq));
+            }
+            assert!((3..=4).contains(&green));
+            if phase == 0 {
+                assert_eq!(green, 4);
+            }
+            if phase == 128 {
+                assert_eq!(green, 3);
+            }
+        }
+
+        for _ in 0..2 {
+            seq.save = SaveStatus::Saving;
+            buttons.bind(&nav, &seq, false, None, Recording::Idle);
+            buttons
+                .actions
+                .update(&Scan::from_switches(&[], &[Button::Play.into()]));
+            let mut image = buttons.render(&mut leds, 0, None, 0);
+            image.advance(None, &mut DimPwm::default());
+            assert_eq!(image.leds.play(), PlayLedState::Off);
+            assert_eq!(leds.play(), PlayLedState::Off);
+            assert!(!buttons.actions[Id::Play].pressed());
+            seq.transport.toggle();
+            seq.save = SaveStatus::Clean;
+            buttons.bind(&nav, &seq, false, None, Recording::Idle);
+            buttons.render(&mut leds, 0, None, 0);
+            assert_eq!(
+                leds.play(),
+                if seq.transport.playing() {
+                    PlayLedState::Green
+                } else {
+                    PlayLedState::Red
+                }
+            );
         }
     }
 
@@ -1205,7 +1598,7 @@ mod tests {
     #[test]
     fn scope_source_chord_and_solo_leave_pattern_ownership_alone() {
         let mut nav = Navigation::INITIAL;
-        let mut seq = crate::sequencer::Sequencer::INITIAL;
+        let mut seq = Sequencer::INITIAL;
         let mut sel = SelButton::default();
         // The switches may debounce a sweep apart. HOME completes the chord
         // before the pending SEL tap can change the sequence.
@@ -1440,8 +1833,9 @@ mod tests {
 
         // SEQ and D5 share a scan column. Neither should follow slot 1's
         // blink, even when that column is lit on successive sweeps.
+        let mut buttons = page_buttons(&nav);
         for now in [0, 1 << 22, 1 << 23] {
-            nav.page_lamps(&mut leds, false);
+            buttons.render(&mut leds, 125, None, 0);
             pattern_lamps(&mut leds, Slot::FIRST, Slot::FIRST, None, now);
             assert!(leds.is_on(Button::Seq));
             assert!(leds.is_on(d5));

@@ -10,6 +10,18 @@ the first [TB-303](../instruments/wavegraph-303/). Press PLAY to start this
 four-bar acid-house arrangement at 122 BPM. Hold **HOME** for a guide to the
 current controls.
 
+Available buttons stay readable in the dark. On the scope, **SEL** shines
+steadily when the pattern is enabled and dims when you mute it. You
+can still play the instrument and tap SEL to bring the pattern back.
+In the mixer, SEL shows whether the focused strip is enabled. Hold SEL
+to solo that strip. SEL then blinks in time with EDIT, 320 ms on and
+320 ms off. Tap SEL to clear solo and see the original setting again.
+
+Selected pages blink more slowly. HOME stays lit for Back, JAM, and the
+guide. SEQ stays steady because the piano roll shows the active pattern.
+PLAY pulses green on each quarter note and STOP is steady red. You can
+press a blinking button even during the dark half of its cycle.
+
 Why does **ALGORITHM** change presets? Think of the panel from left to right.
 Start with the whole rack. **PRESETS** chooses which of the four channels you
 play. One turn shows the instruments assigned to all four. On an instrument
@@ -149,7 +161,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | SELECT in the pattern bank | Turn right through Tempo (KNOB 3, 30–300 BPM), JAM and TAKE. Turn left to go back. |
 | PRESETS encoder | Each detent focuses a channel immediately. Look for the large number in the upper left or the mint rule in the GLO mixer overview. New notes go to that channel. Held keys keep theirs. |
 | Piano keys in ordinary play | At the default octave, FM Marimba plays F5 to G7, the TB-303 plays F2 to G4, and the other chromatic sounds play F3 to G5. The first six white keys trigger drums on either kit. Each pressed key lights up. |
-| OCT− / OCT+ | Lower or raise the piano roll by one octave, up to three either way. The setting follows you across presets and pages. Held keys keep their pitch. The button for the active direction blinks slowly at one octave, blinks faster at two and stays lit at three. |
+| OCT− / OCT+ | Lower or raise the piano roll by one octave, up to three either way. The setting follows you across presets and pages. Held keys keep their pitch. Both labels stay visible. The shifted side blinks faster with each octave. |
 | ALGORITHM encoder | Change the monosynth or polysynth waveform, load a 303 sound preset with channel inserts and Beat FX settings, load the next FM, Guitar, Hoover, or Wavetable program, or choose a sampler clip. While a 303 dial or waveform switch is selected, ALGORITHM adjusts that control. |
 | SELECT encoder on the scope | Transpose the monosynth, polysynth, FM, Guitar, Hoover, Super Saw, Wavetable, or sampler by ±12 semitones, or cycle through the eight 303 knobs, Muffler, and the waveform switch. |
 | Knobs 1–4 on the monosynth or polysynth scope | K1 sets the low-pass cutoff from 10 Hz to 20 kHz at six detents per octave. K2 sets filter envelope depth (0–100%). K3 varies oscillator shape (0–100%). On SQUARE, K4 sets the [pulse-width modulation rate](#monosynth-and-polysynth) from OFF to 32 Hz. |
@@ -160,7 +172,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | ENV | Open or close the focused instrument’s envelope or drum shaping page. ENV stays lit while the page is open. |
 | Knobs 1–4 in monosynth, polysynth, FM, Super Saw, wavetable, or sampler ENV | Adjust attack, decay, sustain and release. Turn SELECT or press SEL to choose the envelope on FM (carrier, modulator, pitch), monosynth, polysynth, Super Saw or sampler (amp, filter), or wavetable (amp, position). |
 | Knobs 1–4 on the 303 | Adjust Cutoff, Resonance, Env Mod, and Decay, including while ALGORITHM edits another knob. |
-| HOME while editing a 303 control | Clear the selection and turn off the HOME lamp. ALGORITHM browses sound presets again. |
+| HOME while editing a 303 control | Clear the selection. HOME is now the JAM shortcut. ALGORITHM browses sound presets again. |
 | MASTER | Set the volume of the stereo mix (independent of the mixer faders). |
 | Tap GLO | Open or close the four-channel mixer. From either FX bank, it opens the master FX rack. |
 | Hold GLO on a scope or supported editor | Open the [momentary mixer](#momentary-mixer). Knobs 1–4 set channel levels. The first four white keys toggle the corresponding strips. Release GLO to return. |
@@ -169,7 +181,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Tap SEL on the instrument scope | Mute or resume this channel's pattern, just as in the SEQ bank. Play it from the keys or either MIDI input while the other patterns continue. If this strip is soloed, the first tap clears solo. |
 | Hold HOME and tap SEL on the instrument scope | Switch between the focused voice and the post-MASTER mix (DAC) without changing pattern playback. |
 | Tap SEL in the GLO overview or channel edit | Toggle the focused channel’s audio, including live notes, or clear its solo. |
-| Hold SEL on an instrument scope or in the mixer | Solo the focused strip after 600 ms. Its amber **S** lights in GLO and its SEL lamp blinks. Tap SEL on that strip to restore the mix. |
+| Hold SEL on an instrument scope or in the mixer | Solo the focused strip after 600 ms. Its amber **S** lights in GLO and SEL blinks while the strip has focus. Tap SEL on that strip to restore the mix. |
 | Knobs 1–4 in the GLO overview | Set channel faders 1–4 independently. |
 | SELECT in mixer | Open channel edit and move between the four strips. The selected strip is highlighted. |
 | Knobs 1–3 in channel edit | Set the fader, reverb send and delay send on the highlighted channel. |
@@ -183,7 +195,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Knobs 1–4 with FLANGER selected in a channel insert slot | Set LFO rate, sweep depth, feedback and wet/dry mix. Full feedback sends 75% of the delayed signal back into the line. At 50% mix the dry signal and moving delay tap have equal weight. |
 | GLO then FX, or FX then GLO | Open the global rack. SELECT highlights a device. HOME clears the highlight, then returns to the page that opened the rack. |
 | FX or GLO in the global rack | FX returns to the mixer, keeping the selected strip if you entered from channel edit. GLO returns to the FX bank that opened the rack, or Beat FX if you entered from the mixer. |
-| SEL in a global device or 303 insert | Toggle that device. The SEL lamp shows its enabled state. |
+| SEL in a global device or 303 insert | Toggle that device. SEL is bright when enabled and dim when bypassed. |
 | ALGORITHM on the master FX overview | Turn left for half output (−6 dB) or right for full output (0 dB). If a device is selected, tap HOME first. |
 | Both OCTAVE buttons | Press together to return the piano roll to its default octave. Hold both for two seconds to enter USB download mode. |
 
@@ -1133,7 +1145,7 @@ HOME brings back the previous pattern.
 
 ### Recording and step editing
 
-Choose a pattern, then press **REC** and play the piano roll. The REC lamp lights
+Choose a pattern, then press **REC** and play the piano roll. REC blinks quickly
 and the transport starts if stopped. Each strike uses the sixteenth currently
 sounding on that channel, including its local bar and bank slot during a queued
 change. New notes keep the panel velocity and octave or drum-pad mapping.
@@ -1987,16 +1999,34 @@ contain one copy of the factory patterns in the assets and an empty edit bank ke
 reports the app and asset sizes, the bank's physical range and the free space
 between the assets and the bank.
 
-The workspace uses `fm1` 0.3.2 from crates.io so DJFM can start CPU1
-after radio calibration. The lockfile selects the 0.3.0 releases of
-`fm1-assets`, `fm1-audio`, `fm1-controls`, `fm1-graphics`, and `fm1-rticx`.
-TIMER5 scans one panel column every 100 us at priority 6. After eleven
-columns it queues the matching key and touch snapshot for the priority 5
-panel task. The scanner can interrupt that task and the priority 4 ALNK0
-refill. The column handler runs from SRAM. The panel task runs from
-flash and sends complete lamp images back without blocking the scan.
-If the four-sweep queue fills, the next accepted sweep carries missed
-note releases and cancels unfinished button gestures.
+The panel uses `fm1-controls` 0.3.1 for binding, color, and animation.
+Host tests use `Scan::from_switches` from `fm1` 0.3.3. WaveGraph
+chooses the actions for the page and feeds the quarter-note phase from
+the audio clock into the BSP. PLAY requests at least three lit sweeps
+in four. When an update is late, the scanner holds the transport color
+so a dark PWM slot cannot stretch across several sweeps. Dim SEL uses
+the BSP's fixed dim duty, independent of PLAY's pulse floor. The scanner
+advances `DimPwm` every 1.1 ms while dimmed, even when the UI repeats
+an image. That keeps the spacing between dim pulses even.
+
+TIMER5 switches one column every 100 us at priority 6. The display
+multiplexes eleven columns. The shift register holds the current
+column until the next edge, so even steady light needs regular service.
+The scanner swaps complete lamp images after column 0 starts. One
+image drives columns 1 through 10 and then 0. Touch sensing can
+reserve lamp slots for the velocity probes.
+
+The scanner hands each 1.1 ms sweep to the panel task at priority 2,
+alongside scope capture and below ALNK0 and USB. The column handler
+and hot path through the sweep run in SRAM. One task handles gestures,
+MIDI, and settings directly. If the twelve-sweep queue fills, the next
+accepted sweep carries missed note releases and cancels pending holds.
+
+A missing audio block restarts the 303 capture. Four queued 128-frame
+buffers cover about 11.6 ms of scheduling jitter at 44.1 kHz. A fifth
+buffer can be in use by the scope. This queue is only for observation.
+Audio output never waits for the display.
+
 On the 303, press SEQ with pattern 01 selected. The first white key
 should blink. SEQ and the fourth white key from the right (D5) share
 column 1 and should both stay steadily lit.
