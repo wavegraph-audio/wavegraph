@@ -16,5 +16,3 @@ pub mod wasm_simd_radixn;
 mod wasm_simd_utils;
 
 pub mod wasm_simd_planner;
-
-pub use self::wasm_simd_butterflies::*;

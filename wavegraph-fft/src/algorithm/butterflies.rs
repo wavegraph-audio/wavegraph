@@ -15,7 +15,7 @@
 
 use num_complex::Complex;
 
-use crate::{FftDirection, common::FftNum};
+use crate::{FftDirection, FftNum};
 
 use crate::array_utils::{DoubleBuf, LoadStore};
 use crate::twiddles;

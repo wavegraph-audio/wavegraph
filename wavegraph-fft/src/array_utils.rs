@@ -1,14 +1,15 @@
-use crate::Complex;
-use crate::FftNum;
-use crate::common::RadixFactor;
-use core::ops::{Deref, DerefMut};
+//! Data layout for scalar butterflies and mixed-radix transposes.
 
-/// Given an array of size width * height, representing a flattened 2D array,
-/// transpose the rows and columns of that 2D array into the output
-/// benchmarking shows that loop tiling isn't effective for small arrays (in the range of 50x50 or smaller)
+use crate::{FftNum, common::RadixFactor};
+use core::ops::{Deref, DerefMut};
+use num_complex::Complex;
+
+/// Transpose a row-major rectangle. A sample in row `y`, column `x`
+/// moves from `y * width + x` to `x * height + y`. Visiting one column
+/// at a time makes consecutive writes contiguous.
 ///
 /// # Safety
-/// Both buffers must contain at least width x height elements.
+/// The product `width * height` must fit in `usize` and both buffers.
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "the caller supplies a complete rectangle and both coordinates are in range"
@@ -26,6 +27,11 @@ pub unsafe fn transpose_small<T: Copy>(width: usize, height: usize, input: &[T],
     }
 }
 
+/// Multiply each sample by its twiddle while transposing. Reading both
+/// tables in input order avoids a separate pass over the rectangle.
+///
+/// # Safety
+/// Each buffer must cover the full `width * height` rectangle.
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "indices are bounded by the checked rectangle and twiddles multiply complex samples"
@@ -66,25 +72,32 @@ pub unsafe fn transpose_small_twiddle<T: FftNum>(
     }
 }
 
-#[allow(unused)]
+/// Recover the concrete scalar type chosen by a SIMD planner.
+///
+/// # Safety
+/// The caller must establish that `T` and `U` are the same type. The
+/// generic kernel cannot express this equality in its type parameters.
 pub unsafe fn workaround_transmute<T, U>(slice: &[T]) -> &[U] {
-    unsafe {
-        let ptr = slice.as_ptr() as *const U;
-        let len = slice.len();
-        core::slice::from_raw_parts(ptr, len)
-    }
-}
-#[allow(unused)]
-pub unsafe fn workaround_transmute_mut<T, U>(slice: &mut [T]) -> &mut [U] {
-    unsafe {
-        let ptr = slice.as_mut_ptr() as *mut U;
-        let len = slice.len();
-        core::slice::from_raw_parts_mut(ptr, len)
-    }
+    unsafe { core::slice::from_raw_parts(slice.as_ptr().cast(), slice.len()) }
 }
 
+/// Recover the concrete scalar type for a writable SIMD buffer.
+///
+/// # Safety
+/// As in [`workaround_transmute`], `T` and `U` must be the same type.
+pub unsafe fn workaround_transmute_mut<T, U>(slice: &mut [T]) -> &mut [U] {
+    unsafe { core::slice::from_raw_parts_mut(slice.as_mut_ptr().cast(), slice.len()) }
+}
+
+/// Butterflies address their input and output by the same index, whether
+/// the transform runs in place or writes to a separate buffer.
 pub(crate) trait LoadStore<T: FftNum>: DerefMut {
+    /// # Safety
+    /// `idx` must be within the input block.
     unsafe fn load(&self, idx: usize) -> Complex<T>;
+
+    /// # Safety
+    /// `idx` must be within the output block.
     unsafe fn store(&mut self, val: Complex<T>, idx: usize);
 }
 
@@ -153,222 +166,10 @@ impl<'a, T: FftNum> LoadStore<T> for DoubleBuf<'a, T> {
     }
 }
 
-// A utility that validates the following conditions, then calls chunk_fn() on each chunk of buffer. Passes the entire scratch buffer with each call.
-// - buffer1.len() % chunk_size == 0
-// - scratch.len() >= required_scratch
-// Returns Ok(()) if the validation passed, Err(()) if there was a problem
-// Since this is duplicated into every FFT algorithm we provide, this is tuned to reduce code size as much as possible, with a secondary focus being on ease of implementation
-pub fn validate_and_iter<T>(
-    mut buffer: &mut [T],
-    scratch: &mut [T],
-    chunk_size: usize,
-    required_scratch: usize,
-    mut chunk_fn: impl FnMut(&mut [T], &mut [T]),
-) -> Result<(), ()> {
-    if scratch.len() < required_scratch {
-        return Err(());
-    }
-    let scratch = &mut scratch[..required_scratch];
-
-    // Now that we know the two slices are the same length, loop over each one, splicing off chunk_size at a time, and calling chunk_fn on each
-    while buffer.len() >= chunk_size {
-        let (head, tail) = buffer.split_at_mut(chunk_size);
-        buffer = tail;
-
-        chunk_fn(head, scratch);
-    }
-
-    // We have a remainder if there's still data in the buffers -- in which case we want to indicate to the caller that there was an unwanted remainder
-    if buffer.is_empty() { Ok(()) } else { Err(()) }
-}
-
-// A utility that validates that buffer1.len() % chunk_size == 0, then calls chunk_fn() on each chunk of buffer.
-// This version does 2x partial unrolling of the buffer, because most SIMD butterfly algorithms operate that way.
-// Returns Ok(()) if the validation passed, Err(()) if there was a problem
-pub fn validate_and_iter_unroll2x<T>(
-    mut buffer: &mut [T],
-    chunk_size: usize,
-    mut chunk2x_fn: impl FnMut(&mut [T]),
-    mut chunk_fn: impl FnMut(&mut [T]),
-) -> Result<(), ()> {
-    // Now that we know the two slices are the same length, loop over each one, splicing off chunk_size at a time, and calling chunk_fn on each
-    let pair_size = chunk_size.checked_mul(2).filter(|&n| n != 0).ok_or(())?;
-    while buffer.len() >= pair_size {
-        let (head, tail) = buffer.split_at_mut(pair_size);
-        buffer = tail;
-
-        chunk2x_fn(head);
-    }
-
-    if buffer.len() == chunk_size {
-        chunk_fn(buffer);
-        Ok(())
-    } else if buffer.is_empty() {
-        Ok(())
-    } else {
-        Err(())
-    }
-}
-
-// A utility that validates the following conditions, then calls chunk_fn() on each chunk of buffer1 and buffer 2 zipped together. Passes the entire scratch buffer with each call.
-// - buffer1.len() == buffer2.len()
-// - buffer1.len() % chunk_size == 0
-// - scratch.len() >= required_scratch
-// Returns Ok(()) if the validation passed, Err(()) if there was a problem
-// Since this is duplicated into every FFT algorithm we provide, this is tuned to reduce code size as much as possible, with a secondary focus being on ease of implementation
-pub fn validate_and_zip<T>(
-    mut buffer1: &[T],
-    mut buffer2: &mut [T],
-    scratch: &mut [T],
-    chunk_size: usize,
-    required_scratch: usize,
-    mut chunk_fn: impl FnMut(&[T], &mut [T], &mut [T]),
-) -> Result<(), ()> {
-    if scratch.len() < required_scratch {
-        return Err(());
-    }
-    let scratch = &mut scratch[..required_scratch];
-
-    if buffer1.len() != buffer2.len() {
-        return Err(());
-    }
-
-    // Now that we know the two slices are the same length, loop over each one, splicing off chunk_size at a time, and calling chunk_fn on each
-    while buffer1.len() >= chunk_size {
-        let (head1, tail1) = buffer1.split_at(chunk_size);
-        buffer1 = tail1;
-
-        let (head2, tail2) = buffer2.split_at_mut(chunk_size);
-        buffer2 = tail2;
-
-        chunk_fn(head1, head2, scratch);
-    }
-
-    // We have a remainder if the 2 chunks were uneven to start with, or if there's still data in the buffers -- in which case we want to indicate to the caller that there was an unwanted remainder
-    if buffer1.is_empty() { Ok(()) } else { Err(()) }
-}
-
-// A utility that validates the following conditions, then calls chunk_fn() on each chunk of buffer1 and buffer 2 zipped together. Passes the entire scratch buffer with each call.
-// - buffer1.len() == buffer2.len()
-// - buffer1.len() % chunk_size == 0
-// Returns Ok(()) if the validation passed, Err(()) if there was a problem
-// This version does 2x partial unrolling of the buffer, because most SIMD butterfly algorithms operate that way.
-// Since this is duplicated into every FFT algorithm we provide, this is tuned to reduce code size as much as possible, with a secondary focus being on ease of implementation
-pub fn validate_and_zip_unroll2x<T>(
-    mut buffer1: &[T],
-    mut buffer2: &mut [T],
-    chunk_size: usize,
-    mut chunk2x_fn: impl FnMut(&[T], &mut [T]),
-    mut chunk_fn: impl FnMut(&[T], &mut [T]),
-) -> Result<(), ()> {
-    if buffer1.len() != buffer2.len() {
-        return Err(());
-    }
-
-    // Now that we know the two slices are the same length, loop over each one, splicing off chunk_size at a time, and calling chunk_fn on each
-    let pair_size = chunk_size.checked_mul(2).filter(|&n| n != 0).ok_or(())?;
-    while buffer1.len() >= pair_size {
-        let (head1, tail1) = buffer1.split_at(pair_size);
-        buffer1 = tail1;
-
-        let (head2, tail2) = buffer2.split_at_mut(pair_size);
-        buffer2 = tail2;
-
-        chunk2x_fn(head1, head2);
-    }
-
-    // We have a remainder if the 2 chunks were uneven to start with, or if there's still data in the buffers -- in which case we want to indicate to the caller that there was an unwanted remainder
-    if buffer1.len() == chunk_size {
-        chunk_fn(buffer1, buffer2);
-        Ok(())
-    } else if buffer1.is_empty() {
-        Ok(())
-    } else {
-        Err(())
-    }
-}
-
-// A utility that validates the following conditions, then calls chunk_fn() on each chunk of buffer1 and buffer 2 zipped together. Passes the entire scratch buffer with each call.
-// - buffer1.len() == buffer2.len()
-// - buffer1.len() % chunk_size == 0
-// - scratch.len() >= required_scratch
-// Returns Ok(()) if the validation passed, Err(()) if there was a problem
-// Since this is duplicated into every FFT algorithm we provide, this is tuned to reduce code size as much as possible, with a secondary focus being on ease of implementation
-pub fn validate_and_zip_mut<T>(
-    mut buffer1: &mut [T],
-    mut buffer2: &mut [T],
-    scratch: &mut [T],
-    chunk_size: usize,
-    required_scratch: usize,
-    mut chunk_fn: impl FnMut(&mut [T], &mut [T], &mut [T]),
-) -> Result<(), ()> {
-    if scratch.len() < required_scratch {
-        return Err(());
-    }
-    let scratch = &mut scratch[..required_scratch];
-
-    if buffer1.len() != buffer2.len() {
-        return Err(());
-    }
-
-    // Now that we know the two slices are the same length, loop over each one, splicing off chunk_size at a time, and calling chunk_fn on each
-    while buffer1.len() >= chunk_size {
-        let (head1, tail1) = buffer1.split_at_mut(chunk_size);
-        buffer1 = tail1;
-
-        let (head2, tail2) = buffer2.split_at_mut(chunk_size);
-        buffer2 = tail2;
-
-        chunk_fn(head1, head2, scratch);
-    }
-
-    // We have a remainder if the 2 chunks were uneven to start with, or if there's still data in the buffers -- in which case we want to indicate to the caller that there was an unwanted remainder
-    if buffer1.is_empty() { Ok(()) } else { Err(()) }
-}
-
-// A utility that validates the following conditions, then calls chunk_fn() on each chunk of buffer1 and buffer 2 zipped together. Passes the entire scratch buffer with each call.
-// - buffer1.len() == buffer2.len()
-// - buffer1.len() % chunk_size == 0
-// Returns Ok(()) if the validation passed, Err(()) if there was a problem
-// This version does 2x partial unrolling of the buffer, because most SIMD butterfly algorithms operate that way.
-// Since this is duplicated into every FFT algorithm we provide, this is tuned to reduce code size as much as possible, with a secondary focus being on ease of implementation
-pub fn validate_and_zip_mut_unroll2x<T>(
-    mut buffer1: &mut [T],
-    mut buffer2: &mut [T],
-    chunk_size: usize,
-    mut chunk2x_fn: impl FnMut(&mut [T], &mut [T]),
-    mut chunk_fn: impl FnMut(&mut [T], &mut [T]),
-) -> Result<(), ()> {
-    if buffer1.len() != buffer2.len() {
-        return Err(());
-    }
-
-    // Now that we know the two slices are the same length, loop over each one, splicing off chunk_size at a time, and calling chunk_fn on each
-    let pair_size = chunk_size.checked_mul(2).filter(|&n| n != 0).ok_or(())?;
-    while buffer1.len() >= pair_size {
-        let (head1, tail1) = buffer1.split_at_mut(pair_size);
-        buffer1 = tail1;
-
-        let (head2, tail2) = buffer2.split_at_mut(pair_size);
-        buffer2 = tail2;
-
-        chunk2x_fn(head1, head2);
-    }
-
-    // We have a remainder if the 2 chunks were uneven to start with, or if there's still data in the buffers -- in which case we want to indicate to the caller that there was an unwanted remainder
-    if buffer1.len() == chunk_size {
-        chunk_fn(buffer1, buffer2);
-        Ok(())
-    } else if buffer1.is_empty() {
-        Ok(())
-    } else {
-        Err(())
-    }
-}
-
-// Repeatedly divide `value` by divisor `D`, `iters` times, and apply the remainders to a new value
-// When D is a power of 2, this is exactly equal (implementation and assembly)-wise to a bit reversal
-// When D is not a power of 2, think of this function as a logical equivalent to a bit reversal
+/// Reverse the low `rev_digits` digits of `value` in radix `D`. Each
+/// remainder gives the next least significant digit. Appending it to the
+/// result reverses the order. For radix 4 each digit spans two bits and
+/// the order of the bits inside a digit stays fixed.
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "the radix exceeds one and the reversed digits span the same representable transform"

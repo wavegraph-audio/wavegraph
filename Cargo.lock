@@ -8168,6 +8168,7 @@ version = "0.3.0-pre"
 name = "wavegraph-fft"
 version = "0.3.0-pre"
 dependencies = [
+ "autocfg",
  "criterion",
  "num-complex",
  "num-integer",

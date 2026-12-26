@@ -18,7 +18,7 @@ avx = []
 sse = []
 neon = []
 # AArch64 complex multiply-accumulate intrinsics require Rust 1.102 or later.
-fcma = []
+fcma = ["dep:autocfg"]
 wasm_simd = []
 
 [dependencies]
@@ -28,6 +28,9 @@ num-traits = { version = "0.2", default-features = false }
 primal-check = { version = "0.3.3", optional = true }
 strength_reduce = "0.2.4"
 transpose = "0.2.3"
+
+[build-dependencies]
+autocfg = { version = "1.5", optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false }

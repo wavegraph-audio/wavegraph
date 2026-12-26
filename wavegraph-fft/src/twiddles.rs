@@ -1,4 +1,4 @@
-use crate::{FftDirection, common::FftNum};
+use crate::{FftDirection, FftNum};
 use num_complex::Complex;
 
 use strength_reduce::{StrengthReducedU64, StrengthReducedU128};
