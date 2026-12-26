@@ -213,17 +213,10 @@ impl Deck {
 }
 
 /// Linear stereo interpolation shared by forward playback and bidirectional scrubbing.
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "The fraction is in 0..10000 and PCM16 endpoints fit Q23."
-)]
 pub(super) fn interpolate(a: &[u8; 4], b: &[u8; 4], fraction: i64) -> [I24; 2] {
-    let sample = |a: i16, b: i16| {
-        let delta = i64::from(b) - i64::from(a);
-        let value = (i64::from(a) << 8)
-            + delta * fraction * 256 / i64::try_from(SUBFRAMES).expect("fixed subframe scale");
-        I24::new_unchecked(i32::try_from(value).expect("interpolated PCM16 in Q23"))
-    };
+    let steps = core::num::NonZeroU16::new(u16::try_from(SUBFRAMES).expect("subframe count"))
+        .expect("positive subframe scale");
+    let sample = |a: i16, b: i16| I24::interpolate_pcm16(a, b, fraction, steps);
     [
         sample(
             i16::from_le_bytes([a[0], a[1]]),

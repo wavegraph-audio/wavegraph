@@ -102,6 +102,15 @@ impl Dsp<f32> for Software {
 
 impl Dsp<I24> for Software {
     fn gain(&mut self, input: &[I24], level: u8, output: &mut [I24]) {
+        // The gain is constant across the block. At or below unity the
+        // result always fits, so only amplification needs a sample clip.
+        if level <= 128 {
+            for (out, &sample) in output.iter_mut().zip(input) {
+                *out = sample.attenuate(i32::from(level));
+            }
+            return;
+        }
+
         // For valid PCM, |word * level| <= 2^23 * 255 < 2^31. Keep
         // the full product so the seven fractional bits survive until
         // the division. Clipping to 24 bits here would lose headroom
@@ -114,12 +123,16 @@ impl Dsp<I24> for Software {
         }
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Adding two I24 counts needs at most 25 signed bits."
+    )]
     fn mix(&mut self, left: &[I24], right: &[I24], output: &mut [I24]) {
         // Both words already count the same units. Their sum needs one
         // extra bit, so the i32 accumulator holds it without rescaling.
         // from_pcm_i32 clips to the asymmetric rails of signed PCM.
         for ((out, &a), &b) in output.iter_mut().zip(left).zip(right) {
-            *out = I24::from_pcm_i32(a.inner().saturating_add(b.inner()));
+            *out = I24::from_pcm_i32(a.inner() + b.inner());
         }
     }
 }

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Apply Q23 gains up to unity without a redundant output clip. Higher
+  gains still clip after the signed shift.
+- Use the exact 25-bit sum of two signed PCM counts and clip once to
+  the original Q23 rails at each MIX.
+
 - Re-export the interpreter and optional async edit queue from
   `wavegraph-vm`. Load and replace a program together with its output
   taps. Existing `Program::decode` callers keep their own tap selection.

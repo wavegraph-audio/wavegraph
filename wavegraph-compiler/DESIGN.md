@@ -272,10 +272,12 @@ total processors that fill their declared outputs, each accepted schedule
 can render a block. The Rust VM and Lean model run the same conformance
 cases. A proof connecting the two implementations remains open.
 
-Next, specify the typed graph in Lean. Allow the Rust compiler to propose
-a translation and supply evidence mapping each node and cable to its
-calls and buses. A valid schedule can still send the wrong drum through
-the drive.
+The [translation proof](../wavegraph-lean/WaveGraph/Translation.lean)
+starts with the resolved signal graph. Each cable names an outlet by
+declaration and port. A successful translation preserves the resulting
+blocks, ordered events, and processor state. CI checks both compiled FM-1
+images, including tap order, against those graphs. Extending the check
+back through WGL expansion and catalog resolution remains open.
 
 | Check | Claim for every accepted result |
 | --- | --- |
@@ -284,11 +286,11 @@ the drive.
 | Plan to native code | Execution terminates, stays within its permitted memory and control flow, and implements the plan, including its observable state transitions. |
 
 The [Q23 proof](../wavegraph-lean/WaveGraph/Q23.lean) establishes the gain
-rule above. For the full and half-gain racks, model native processors as
-state transitions with explicit contracts. Prove that switching routes
-preserves the processor calls, emitted events, and next state. Test both
-accepted plans and deliberately broken ones, including an overwritten
-clean tap and a stale instance binding.
+rule above and shows why a compiler cannot freely regroup saturating
+mixes or move a gain through one. The [rack proof](../wavegraph-lean/WaveGraph/FM1.lean)
+preserves the processor calls, emitted events, and next state when switching
+between full and half gain. A swapped tap or stale effect binding can pass
+the verifier and still fail the graph check.
 
 **JIT soundness is a prerequisite for native deployment.** Model the
 required pi32v2 subset separately, starting from the [instruction table

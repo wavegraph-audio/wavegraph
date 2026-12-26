@@ -61,6 +61,20 @@ fn requirements(bytes: &[u8], taps: &[u8]) -> Option<Resources> {
     Some(report)
 }
 
+/// Give code and taps separate lengths so even a truncated instruction
+/// has an unambiguous end. Only accepted programs carry a report.
+fn write_image(out: &mut impl Write, bytes: &[u8], taps: &[u8]) -> io::Result<()> {
+    write!(out, "{}", bytes.len())?;
+    for byte in bytes {
+        write!(out, " {byte}")?;
+    }
+    write!(out, " {}", taps.len())?;
+    for tap in taps {
+        write!(out, " {tap}")?;
+    }
+    Ok(())
+}
+
 /// Compare both VM entry points with the grammar. Lean checks the portable
 /// verifier's result before the FM-1's smaller instruction and port limits.
 fn check(bytes: &[u8], taps: &[u8], cases: &mut Option<BufWriter<File>>) -> io::Result<()> {
@@ -80,17 +94,8 @@ fn check(bytes: &[u8], taps: &[u8], cases: &mut Option<BufWriter<File>>) -> io::
         "{bytes:?} {taps:?}"
     );
 
-    // Prefix each byte sequence with its length so even truncated code
-    // has an unambiguous end. Only accepted programs carry a report.
     if let Some(out) = cases {
-        write!(out, "{}", bytes.len())?;
-        for byte in bytes {
-            write!(out, " {byte}")?;
-        }
-        write!(out, " {}", taps.len())?;
-        for tap in taps {
-            write!(out, " {tap}")?;
-        }
+        write_image(out, bytes, taps)?;
         if let Some(r) = verified {
             write!(
                 out,
@@ -103,6 +108,63 @@ fn check(bytes: &[u8], taps: &[u8], cases: &mut Option<BufWriter<File>>) -> io::
     Ok(())
 }
 
+/// Compare the software mixer with the clipped sum and record both orders
+/// of a half gain and a mix. Counts are signed PCM words throughout.
+fn check_mixes(cases: &mut Option<BufWriter<File>>) -> io::Result<()> {
+    // Adding 0 and ±1 to each rail hits the boundary and both neighbors.
+    // Two positive half-scale counts sum to 2^23. Replacing them with
+    // the two adjacent odd counts keeps that sum but changes rounding
+    // when gain comes first. At 3/4 scale even inputs isolate clipping.
+    let lo = I24::MIN.inner();
+    let hi = I24::MAX.inner();
+    let inputs = [
+        lo, -4_194_304, -3, -1, 0, 1, 3, 4_194_303, 4_194_304, 4_194_305, 6_291_456, hi,
+    ]
+    .map(I24::from_pcm_i32);
+    for x in inputs {
+        for y in inputs {
+            // Equal operands can come from two cables reading the same bus.
+            // Feed that bus to both ports and write to a distinct result.
+            let left = [x];
+            let right = [y];
+            let mut mixed = [I24::SILENCE];
+            Software.mix(&left, if x == y { &left } else { &right }, &mut mixed);
+
+            // Halving the clipped sum loses headroom when the sum exceeds
+            // a rail. Halving the inputs first can instead round twice.
+            let mut after = [I24::SILENCE];
+            let mut halves = [I24::SILENCE; 2];
+            let mut before = [I24::SILENCE];
+            Software.gain(&mixed, 64, &mut after);
+            Software.gain(&[x, y], 64, &mut halves);
+            Software.mix(&[halves[0]], &[halves[1]], &mut before);
+
+            // In 32 bits each sum is exact. Euclidean division by two gives
+            // the floor even for negative odd counts. Two halved samples
+            // sum to at most 2^23 - 2 and at least -2^23, so they always fit.
+            let (a, b) = (x.inner(), y.inner());
+            let sum = a.saturating_add(b).clamp(lo, hi);
+            assert_eq!(mixed[0].inner(), sum);
+            assert_eq!(after[0].inner(), sum.div_euclid(2));
+            assert_eq!(
+                before[0].inner(),
+                a.div_euclid(2).saturating_add(b.div_euclid(2))
+            );
+
+            if let Some(out) = cases {
+                writeln!(
+                    out,
+                    "mix {a} {b} {} {} {}",
+                    mixed[0].inner(),
+                    after[0].inner(),
+                    before[0].inner()
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn every_truncation_and_single_byte_edit_of_both_racks() -> io::Result<()> {
     // Ordinary host tests need no files. CI replays the same cases in Lean.
@@ -111,7 +173,15 @@ fn every_truncation_and_single_byte_edit_of_both_racks() -> io::Result<()> {
         .transpose()?
         .map(BufWriter::new);
 
-    for (code, taps) in CODE.into_iter().zip(TAPS) {
+    for (route, (code, taps)) in ["full", "half"].into_iter().zip(CODE.into_iter().zip(TAPS)) {
+        // Check these two images against their source graphs in Lean.
+        // A channel swap could preserve every count checked below.
+        if let Some(out) = &mut cases {
+            write!(out, "rack {route} ")?;
+            write_image(out, code, &taps)?;
+            writeln!(out)?;
+        }
+
         for end in 0..=code.len() {
             check(&code[..end], &taps, &mut cases)?;
         }
@@ -145,9 +215,39 @@ fn every_truncation_and_single_byte_edit_of_both_racks() -> io::Result<()> {
         check(&[&full[..], extra].concat(), &[255], &mut cases)?;
     }
 
-    // Odd counts expose rounding at half gain. Both Q23 rails expose
-    // clipping above unity. Replay the software backend's signed counts.
+    check_mixes(&mut cases)?;
+
     if let Some(mut out) = cases {
+        // Exercise the public compatibility constructor before any DSP.
+        // A word one count above MAX used to change sign on conversion.
+        for word in [
+            i32::MIN,
+            -8_388_609,
+            -8_388_608,
+            -1,
+            0,
+            1,
+            8_388_607,
+            8_388_608,
+            i32::MAX,
+        ] {
+            writeln!(out, "pcm {word} {}", I24::new_unchecked(word).inner())?;
+        }
+
+        // A signed ramp rounds its displacement toward zero. Exercise
+        // both directions, the largest step count, and clamped positions.
+        for (a, b) in [(i16::MIN, i16::MAX), (i16::MAX, i16::MIN), (-1, 0), (0, -1)] {
+            for n in [3, 10_000, u16::MAX] {
+                let steps = core::num::NonZeroU16::new(n).expect("positive step count");
+                for t in [i64::MIN, 0, 1, i64::from(n) / 2, i64::from(n), i64::MAX] {
+                    let y = I24::interpolate_pcm16(a, b, t, steps).inner();
+                    writeln!(out, "ramp {a} {b} {t} {n} {y}")?;
+                }
+            }
+        }
+
+        // Odd counts expose rounding at half gain. Both Q23 rails expose
+        // clipping above unity. Replay the software backend's signed counts.
         let inputs = [I24::MIN.inner(), -3, -1, 0, 1, 3, I24::MAX.inner()].map(I24::from_pcm_i32);
         let mut outputs = inputs.map(|_| I24::SILENCE);
         for level in [0, 1, 64, 127, 128, 129, 255] {
