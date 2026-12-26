@@ -49,6 +49,7 @@ fm1-bluetooth = "0.3.0"
 fm1-controls = "0.3.1"
 fm1-graphics = { version = "0.3.0", features = ["embedded-graphics"] }
 fm1-rticx = "0.3.0"
+pi32v2 = { version = "0.3.0", default-features = false }
 gpui = { version = "0.3.0", default-features = false }
 heapless = { version = "0.9.4", default-features = false }
 wavegraph = { version = "0.3.0-pre", path = "wavegraph", default-features = false }
@@ -70,6 +71,7 @@ wavegraph-core = { version = "0.3.0-pre", path = "wavegraph-core" }
 wavegraph-delay = { version = "0.3.0-pre", path = "wavegraph-delay" }
 wavegraph-dsp = { version = "0.3.0-pre", path = "wavegraph-dsp" }
 wavegraph-envelopes = { version = "0.3.0-pre", path = "wavegraph-envelopes" }
+wavegraph-fft = { version = "0.3.0-pre", path = "wavegraph-fft", default-features = false }
 wavegraph-fm1-core = { version = "0.3.0-pre", path = "wavegraph-fm1-core" }
 wavegraph-fx = { version = "0.3.0-pre", path = "wavegraph-fx" }
 wavegraph-instrument = { version = "0.3.0-pre", path = "wavegraph-instrument" }
@@ -112,6 +114,7 @@ unwrap_in_result = "warn"
 unwrap_used = "warn"
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("pi32v2"))', 'cfg(pi32v2_dsp)'] }
 missing_copy_implementations = "warn"
 missing_debug_implementations = "warn"
 missing_docs = "warn"

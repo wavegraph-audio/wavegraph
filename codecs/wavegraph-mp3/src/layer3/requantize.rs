@@ -13,6 +13,67 @@ use super::{GranuleChannel, codebooks, common::*};
 
 use core::cmp::min;
 
+/// Recover |q|^(4/3) before applying the band gain (ISO/IEC 11172-3, 2.4.3.4).
+#[cfg(not(feature = "compact-pow43"))]
+#[inline]
+fn magnitude(q: usize) -> f32 {
+    POW43[q]
+}
+
+/// Keep the common magnitudes exact and interpolate only large Huffman escapes.
+#[cfg(feature = "compact-pow43")]
+#[inline]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_precision_loss,
+    reason = "An escape fits in 14 bits. Its reduced index is in 32..=255."
+)]
+fn magnitude(q: usize) -> f32 {
+    // Copy just the prefix at compile time. AAC and the default MP3 decoder
+    // can still use the full table, but this path has no runtime reference to it.
+    static SMALL: [f32; 257] = *POW43.first_chunk().expect("257 magnitudes");
+    if q <= 256 {
+        return SMALL[q];
+    }
+
+    // For f(x) = x^(4/3), f(8x) = 16f(x) and f(64x) = 256f(x).
+    // Reduce q to x in [32, 256) before interpolating. The largest
+    // escape is 15 + (2^13 - 1) = 8206, so two ranges suffice.
+    // The high bits select i = floor(x). The remaining bits give the
+    // fraction t = x - i exactly, since each divisor is a power of two.
+    let (i, t, scale) = if q < 2048 {
+        (q >> 3, (q & 7) as f32 * 0.125, 16.0)
+    } else {
+        (q >> 6, (q & 63) as f32 * 0.015625, 256.0)
+    };
+
+    // At x = i + t the chord from b = f(i) to c = f(i+1) lies above
+    // the convex curve. Match a = f(i-1) as well by adding K*t*(t-1),
+    // which vanishes at both endpoints. At t = -1 we need
+    // 2b - c + 2K = a, hence 2K = (c-b) - (b-a).
+    let [a, b, c] = *SMALL[i - 1..].first_chunk::<3>().expect("three knots");
+    let slope = c - b;
+    let curvature = 0.5 * (slope - (b - a));
+    (b + t * (slope + (t - 1.0) * curvature)) * scale
+}
+
+#[test]
+fn every_huffman_magnitude() {
+    for q in 0_u16..=8206 {
+        let i = usize::from(q);
+        let value = magnitude(i);
+        if i <= 256 || !cfg!(feature = "compact-pow43") {
+            assert_eq!(value.to_bits(), POW43[i].to_bits());
+        } else {
+            // Check the actual binary32 result against a double-precision
+            // power, including rounding of the knots and the interpolation.
+            let reference = libm::pow(f64::from(q), 4.0 / 3.0);
+            let error = (f64::from(value) / reference - 1.0).abs();
+            assert!(error < 1.0e-6, "q = {q}, relative error = {error}");
+        }
+    }
+}
+
 /// Both partitions supply a separate sign bit for each nonzero magnitude.
 /// The positive binary32 representation has bit 31 clear, so setting it
 /// directly preserves every exponent and mantissa bit of the lookup value.
@@ -111,7 +172,7 @@ pub(super) fn read_huffman_samples(
 
                 // The next bit is the sign bit. If the sign bit is 1, then the sample should be
                 // negative. The value of the sample is raised to the (4/3) power.
-                buf[i] = signed(POW43[x], bs.read_bit()?);
+                buf[i] = signed(magnitude(x), bs.read_bit()?);
                 bits_read += 1;
             } else {
                 buf[i] = 0.0;
@@ -126,7 +187,7 @@ pub(super) fn read_huffman_samples(
                     bits_read += linbits;
                 }
 
-                buf[i] = signed(POW43[y], bs.read_bit()?);
+                buf[i] = signed(magnitude(y), bs.read_bit()?);
                 bits_read += 1;
             } else {
                 buf[i] = 0.0;

@@ -16,7 +16,7 @@
 /// Synthesis window D[i], defined in Table B.3 of ISO/IEC 11172-3.
 #[allow(clippy::unreadable_literal)]
 #[rustfmt::skip]
-static SYNTHESIS_D: [f32; 512] = [
+const SYNTHESIS_D: [f32; 512] = [
      0.000000000, -0.000015259, -0.000015259, -0.000015259,
     -0.000015259, -0.000015259, -0.000015259, -0.000030518,
     -0.000030518, -0.000030518, -0.000030518, -0.000045776,
@@ -147,203 +147,105 @@ static SYNTHESIS_D: [f32; 512] = [
      0.000015259,  0.000015259,  0.000015259,  0.000015259,
 ];
 
-/// `SynthesisState` maintains the persistent state of sub-band synthesis.
+/// Pair PCM positions i and 32-i for i in 1..16 by reversing positions
+/// 17..32 of each 32-coefficient row. This puts the second coefficient
+/// at 16+i, exactly 16 places after its partner. The linked decoder needs
+/// only this permutation of D, with the same 512 coefficients.
+static WINDOW: [f32; 512] = {
+    let mut table = SYNTHESIS_D;
+    let mut row = 0;
+    while row < 512 {
+        let mut i = 1;
+        while i < 16 {
+            table[row + 16 + i] = SYNTHESIS_D[row + 32 - i];
+            i += 1;
+        }
+        row += 32;
+    }
+    table
+};
+
+/// The last 16 DCTs for one channel, newest first from the current write slot.
+/// A row holds the 32 independent values of a 64-sample synthesis vector.
 pub struct SynthesisState {
-    v_vec: [[f32; 64]; 16],
-    v_front: usize,
+    history: [[f32; 32]; 16],
+    front: usize,
 }
 
 impl SynthesisState {
     pub const fn new() -> Self {
-        SynthesisState {
-            v_vec: [[0f32; 64]; 16],
-            v_front: 0,
+        Self {
+            history: [[0.0; 32]; 16],
+            front: 0,
         }
     }
 
     pub fn reset(&mut self) {
-        self.v_vec.fill([0.0; 64]);
-        self.v_front = 0;
+        self.history.fill([0.0; 32]);
+        self.front = 0;
     }
 }
 
-/// Sub-band synthesis transforms 32 sub-band blocks containing 18 time-domain samples each into
-/// 18 blocks of 32 PCM audio samples.
+/// Convert 18 time slots of 32 subbands into 18 blocks of 32 PCM samples.
+///
+/// ISO/IEC 11172-3, Figures A.2-A.4, forms a 64-element vector V from
+/// each slot. Following K. Konstantinides, [Fast subband filtering in MPEG
+/// audio coding](https://ieeexplore.ieee.org/document/300309), compute
+/// it from a 32-point DCT of the subband samples `x[s]`.
+///
+/// Define `C[k]` as the sum of `x[s] * cos(k * (2s + 1) * pi / 64)`
+/// over all subbands. The standard needs `V[i] = C[16+i]`. At `k = 32`
+/// every angle is an odd multiple of pi/2, so `C[32] = 0`. At `64 +/- k`,
+/// adding an odd multiple of pi flips the sign and cosine is even, so
+/// `C[64 +/- k] = -C[k]`. Thus `C[0..32]` suffices even for `V[63]`.
 pub fn synthesis(state: &mut SynthesisState, in_samples: &[f32; 576], out: &mut [f32]) {
-    let mut s_vec = [0f32; 32];
-    let mut d_vec = [0f32; 32];
+    let mut subbands = [0.0; 32];
 
-    // There are 18 synthesized PCM sample blocks.
     for b in 0..18 {
-        // First, select the b-th sample from each of the 32 sub-bands, and place them in the s
-        // vector, s_vec.
+        // Each subband spans 18 consecutive samples. Transform one time
+        // slice directly into the slot that held the oldest DCT.
         for i in 0..32 {
-            s_vec[i] = in_samples[18 * i + b];
+            subbands[i] = in_samples[18 * i + b];
         }
+        dct32(&subbands, &mut state.history[state.front]);
 
-        // Get the front slot of the v_vec FIFO.
-        let v_vec = &mut state.v_vec[state.v_front];
-
-        // Matrixing is performed next. As per the standard, matrixing would require 2048
-        // multiplications per sub-band! However, following the method by Konstantinides
-        // published in [1], it is possible to achieve the same result through the use of a 32-point
-        // DCT followed by some reconstruction.
-        //
-        // It should be noted that this is a deceptively simple solution. It is instructive to
-        // derive the algorithm before getting to the implementation to better understand what is
-        // happening, and where the edge-cases are.
-        //
-        // First, there are a few key observations to this approach:
-        //
-        //     1) The "matrixing" operation as per the standard is simply a 32-point MDCT. Note that
-        //        an N-point MDCT produces a 2N-point output.
-        //
-        //     2) The output of the MDCT contains repeated blocks of samples. If the result of a
-        //        MDCT defined as is X[0..64), then:
-        //
-        //          1) X(16.. 0] =  X(48..32]
-        //          2) X[48..64) = -X[16..32)
-        //
-        //        Corollary: Only points [16..48) of the MDCT are actually required! All other
-        //                   points are redundant.
-        //
-        //      3) Points [16..48) of the MDCT can be mapped from a 32-point DCT of the input
-        //         vector thus allowing the use of an efficient DCT algorithm.
-        //
-        // The mappings above can be found graphically by plotting each row of the cosine
-        // coefficient matrices of both the DCT and MDCT side-by side. The mapping becomes readily
-        // apparent, and so too do the exceptions.
-        //
-        // Using the observations above, if we apply a 32-point DCT transform to the input vector,
-        // s_vec, and place the output in the DCT output vector, d_vec, we obtain the plot labelled
-        // d_vec below.
-        //
-        // Next, assuming the 32-point MDCT output vector is denoted v_vec. Map the samples from the
-        // 32-point DCT, d_vec[0..32], to points v_vec[0..16], v_vec[16..32], v_vec[32..48], and
-        // v_vec[48..64] of the 32-point MDCT. The result is depicted graphically in the plot
-        // labelled v_vec below.
-        //
-        // d_vec        0              16             32
-        //              .               .              .
-        //              .     +---------+   +----------+
-        //              +-----+    A    | /     B      |
-        //              +---------------+--------------+
-        //
-        // v_vec        0              16             32             48              64
-        //              .               .              .              .               .
-        //              .   +-----------+              .              .               .
-        //              . /      B      |              .              .               .
-        //              +---------------+--------------+--------------+---------------+
-        //              .               |     -B     / |   -A   +-----+-----+   -A    |
-        //              .               +----------+   +--------+     .     +---------+
-        //
-        // Note however that the mappings in the previous step have exceptions for boundary samples.
-        // These exceptions can be seen when plotting the coefficient matrices as mentioned above.
-        // The mapping for boundary samples are as follows:
-        //
-        //     1) v_vec[ 0] =  d_vec[16]
-        //     2) v_vec[32] = -d_vec[16]
-        //     3) v_vec[48] = -d_vec[ 0]
-        //     4) v_vec[16] =  0.0
-        //
-        // The final algorithm written below performs the copy and flip operations of each 16 sample
-        // quadrant in separate loops to assist auto-vectorization. The boundary samples are
-        // excluded from these loops and handled manually afterwards.
-        //
-        // [1] K. Konstantinides, "Fast subband filtering in MPEG audio coding", Signal Processing
-        // Letters IEEE, vol. 1, no. 2, pp. 26-28, 1994.
-        //
-        // https://ieeexplore.ieee.org/abstract/document/300309
-        dct32(&s_vec, &mut d_vec);
-
-        for (d, s) in v_vec[48 - 15..48 + 0].iter_mut().rev().zip(&d_vec[1..16]) {
-            *d = -s;
-        }
-        for (d, s) in v_vec[48 + 1..48 + 16].iter_mut().zip(&d_vec[1..16]) {
-            *d = -s;
-        }
-        for (d, s) in v_vec[16 + 1..16 + 16].iter_mut().rev().zip(&d_vec[17..32]) {
-            *d = -s;
-        }
-        for (d, s) in v_vec[1..16].iter_mut().zip(&d_vec[17..32]) {
-            *d = *s;
-        }
-
-        v_vec[0] = d_vec[16];
-        v_vec[32] = -d_vec[16];
-        v_vec[48] = -d_vec[0];
-        v_vec[16] = 0.0;
-
-        // Next, as per the specification, build a vector, u_vec, by iterating over the 16 slots in
-        // v_vec, and copying the first 32 samples of EVEN numbered v_vec slots, and the last 32
-        // samples of ODD numbered v_vec slots sequentially into u_vec.
-        //
-        // For example, given:
-        //
-        //        0   32   64   96  128  160  192  224  256           896  928   960  992 1024
-        //        +----+----+----+----+----+----+----+----+ . . . . . . +----+-----+----+----+
-        // v_vec  | a  : b  | c  : d  | e  : f  | g  | h  | . . . . . . | w  : x   | y  : z  |
-        //        +----+----+----+----+----+----+----+----+ . . . . . . +----+-----+----+----+
-        //        [ Slot 0 ][ Slot 1 ][ Slot 2 ][ Slot 3 ]  . . . . . . [ Slot 14 ][ Slot 15 ]
-        //
-        // Assuming v_front, the front of the FIFO, is slot 0, then u_vec is filled as follows:
-        //
-        //        0   32   64   96  128       448  480  512
-        //        +----+----+----+----+ . . . . +----+----+
-        // u_vec  | a  | d  | e  | h  | . . . . | w  | z  |
-        //        +----+----+----+----+ . . . . +----+----+
-        //
-        // Finally, generate the 32 sample PCM blocks. Assuming s[i] is sample i of a PCM sample
-        // block, the following equation governs sample generation:
-        //
-        //         16
-        // s[i] = SUM { u_vec[32*j + i] * D[32*j + i] }    for i=0..32
-        //        j=0
-        //
-        // where:
-        //     D[0..512] is the synthesis window provided in table B.3 of ISO/IEC 11172-3.
-        //
-        // In words, u_vec is logically partitioned into 16 slots of 32 samples each (i.e.,
-        // slot 0 spans u_vec[0..32], slot 1 spans u_vec[32..64], and so on). Then, the i-th
-        // sample in the PCM block is the summation of the i-th sample in each of the 16 u_vec
-        // slots after being multiplied by the synthesis window.
-        //
-        // But wait! This is VERY inefficient!
-        //
-        // If PCM sample generation is reframed such that instead of iterating j for every i, i is
-        // iterated through for every j, then it is possible to iterate straight-through
-        // v_vec[j][0..32] and D[32*j..(32*j) + 32] while multiplying and accumulating the
-        // intermediary calculations in a zeroed output vector, o_vec. After iterating over every j,
-        // o_vec can be copied to the output sample buffer, out, in one block.
-        //
-        // Using this method, there is no reason to build u_vec and cache locality is greatly
-        // improved.
-        let mut o_vec = [0f32; 32];
-
+        // For each pair of ages 2j and 2j+1, apply the next 64 window
+        // coefficients to the first half of the even V and the second
+        // half of the odd V. Accumulate in age order to keep f32 rounding.
+        let pcm = &mut out[b * 32..b * 32 + 32];
+        pcm.fill(0.0);
+        let mut center = 0.0;
         for j in 0..8 {
-            let v_start = state.v_front + (j << 1);
+            let age = state.front + 2 * j;
+            let even = &state.history[age & 15];
+            let odd = &state.history[(age + 1) & 15];
+            let k = 64 * j;
 
-            let v0 = &state.v_vec[(v_start + 0) & 0xf][0..32];
-            let v1 = &state.v_vec[(v_start + 1) & 0xf][32..64];
+            // Position 16 uses C[32] = 0 and C[64] = -C[0].
+            // Keep it separate so the loop can cover 16 contiguous
+            // lanes even though position 0 has no mirror in the block.
+            center -= odd[0] * WINDOW[k + 48];
 
-            let k = j << 6;
-
-            for i in 0..32 {
-                o_vec[i] += v0[i] * SYNTHESIS_D[k + i + 0];
-                o_vec[i] += v1[i] * SYNTHESIS_D[k + i + 32];
+            // Positions i and 32-i share two DCT values. The even row
+            // uses C[16+i] and C[48-i] = -C[16+i]. Both odd positions
+            // use C[64 +/- (16-i)] = -C[16-i].
+            for i in 0..16 {
+                let a = even[16 + i];
+                let b = odd[16 - i];
+                pcm[i] += a * WINDOW[k + i];
+                pcm[i] -= b * WINDOW[k + 32 + i];
+                pcm[16 + i] -= a * WINDOW[k + 16 + i];
+                pcm[16 + i] -= b * WINDOW[k + 48 + i];
             }
         }
 
-        // Copy the PCM samples from o_vec to the output buffer.
-        let offset = b << 5;
-        out[offset..offset + 32].copy_from_slice(&o_vec);
+        // Replace the unused mirror of position 0 and undo the window
+        // permutation once after all 16 rows have contributed.
+        pcm[16] = center;
+        pcm[17..].reverse();
 
-        // Shift the v_vec FIFO. The value v_front is the index of the 64 sample slot in v_vec
-        // that will be overwritten next iteration. Conversely, that makes it the front of the
-        // FIFO for the purpose of building u_vec. We would like to overwrite the oldest slot,
-        // so we subtract 1 via a wrapping addition to move the front backwards by 1 slot,
-        // effectively overwriting the oldest slot with the soon-to-be newest.
-        state.v_front = (state.v_front + 15) & 0xf;
+        // Moving back one slot makes this row age one on the next pass.
+        state.front = (state.front + 15) & 15;
     }
 }
 
@@ -358,11 +260,11 @@ pub fn synthesis(state: &mut SynthesisState, in_samples: &[f32; 576], out: &mut 
 ///
 /// https://ieeexplore.ieee.org/document/1164443
 fn dct32(x: &[f32; 32], y: &mut [f32; 32]) {
-    // The following tables are pre-computed values of the the following equation:
+    // Lee's decomposition of an N-point DCT uses N/2 scale factors.
     //
-    // c[i] = 1.0 / [2.0 * cos((PI / N) * (2*i + 1))]    for i = 0..N/2
+    // c[i] = 1.0 / [2.0 * cos((PI / (2*N)) * (2*i + 1))]    for i = 0..N/2
     //
-    // where N = [32, 16, 8, 4, 2], for COS_16, COS8, COS_4, and COS_2, respectively.
+    // The table suffix is N/2, ranging from COS_16 to COS_1.
     const COS_16: [f32; 16] = [
         0.500_602_998_235_196_3,  // i= 0
         0.505_470_959_897_543_6,  // i= 1
@@ -862,8 +764,52 @@ fn dct32(x: &[f32; 32], y: &mut [f32; 32]) {
     reason = "DCT indices fit five bits and reference coefficients are rounded to binary32."
 )]
 mod tests {
-    use super::dct32;
+    use super::{SYNTHESIS_D, SynthesisState, dct32, synthesis};
     use core::f64;
+
+    #[test]
+    fn folded_history_matches_expanded_vectors() {
+        // Feed consecutive granules across multiple wraps. Keep all 64
+        // entries of V in the reference and shift them in physical order.
+        let mut state = SynthesisState::new();
+        let mut vectors = [[0.0; 64]; 16];
+        for granule in 0..3 {
+            let input = core::array::from_fn(|i| {
+                let n = granule * 576 + i;
+                ((n * 137 % 509) as f32 - 254.0) / 256.0
+            });
+            let mut pcm = [f32::NAN; 576];
+            synthesis(&mut state, &input, &mut pcm);
+
+            for slot in 0..18 {
+                let x = core::array::from_fn(|s| input[18 * s + slot]);
+                let mut c = [0.0; 32];
+                dct32(&x, &mut c);
+                vectors.rotate_right(1);
+                vectors[0] = core::array::from_fn(|i| match i {
+                    0..16 => c[16 + i],
+                    16 => 0.0,
+                    17..48 => -c[48 - i],
+                    _ => -c[i - 48],
+                });
+
+                // Use the first half of V at even ages and the second
+                // half at odd ages, adding one term at a time per sample.
+                for i in 0..32 {
+                    let mut expected = 0.0_f32;
+                    for (age, v) in vectors.iter().enumerate() {
+                        expected += v[(age % 2) * 32 + i] * SYNTHESIS_D[age * 32 + i];
+                    }
+                    assert_eq!(pcm[slot * 32 + i].to_bits(), expected.to_bits());
+                }
+            }
+        }
+
+        state.reset();
+        let mut pcm = [f32::NAN; 576];
+        synthesis(&mut state, &[0.0; 576], &mut pcm);
+        assert_eq!(pcm, [0.0; 576]);
+    }
 
     fn dct32_analytical(x: &[f32; 32]) -> [f32; 32] {
         const PI_32: f64 = f64::consts::PI / 32.0;

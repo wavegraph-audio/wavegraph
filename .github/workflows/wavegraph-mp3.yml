@@ -6,6 +6,7 @@ on:
       - 'codecs/wavegraph-mp3/**'
       - '.github/workflows/wavegraph-mp3.yml'
       - 'wavegraph-codec/**'
+      - 'wavegraph-fft/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/wavegraph-codec.yml'

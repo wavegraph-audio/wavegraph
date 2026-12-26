@@ -12,5 +12,8 @@ keywords = ["flac", "audio", "decoder"]
 [dependencies]
 wavegraph-codec.workspace = true
 
+[target.'cfg(target_arch = "pi32v2")'.dependencies]
+pi32v2.workspace = true
+
 [lints]
 workspace = true

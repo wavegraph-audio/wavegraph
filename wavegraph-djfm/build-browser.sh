@@ -3,7 +3,8 @@
 set -eu
 # Keep the browser app-only. Reduce the embedded core and panic locations.
 export WAVEGRAPH_BUILD_STD_FEATURES="${WAVEGRAPH_BUILD_STD_FEATURES:-compiler-builtins-mem,optimize_for_size}"
-export WAVEGRAPH_TARGET_RUSTFLAGS="${WAVEGRAPH_TARGET_RUSTFLAGS:--Zlocation-detail=file}"
+# The FM-1's AC791N supports the wide multiply-accumulates used by FLAC.
+export WAVEGRAPH_TARGET_RUSTFLAGS="${WAVEGRAPH_TARGET_RUSTFLAGS:--Zlocation-detail=file} --cfg pi32v2_dsp"
 # Limit inlining on the final browser link to fit the app partition.
 export WAVEGRAPH_LTO_INLINEHINT_THRESHOLD="${WAVEGRAPH_LTO_INLINEHINT_THRESHOLD:-75}"
 exec "$(dirname "$0")/build-hercules.sh" --features browser "$@"

@@ -5,7 +5,7 @@ Set CODEC_LABEL to identify the build in a photograph. Keep it to 13 ASCII
 characters or fewer.
 
 ```sh
-CODEC_LABEL="A BASE" wavegraph-djfm/build-codec-bench.sh
+CODEC_LABEL="B OPT" wavegraph-djfm/build-codec-bench.sh
 ```
 
 Flash `target/pi32v2-none/firmware/examples/codec-bench.fwsc`. The benchmark
@@ -13,6 +13,24 @@ replaces the application and starts automatically. It needs no USB drive,
 controller, or audio connection. After the run, photograph the LCD and press
 PLAY to return to download mode. Repeat with the same toolchain, board, and
 fixtures for each candidate. Flash the regular browser firmware to resume DJFM.
+
+## Compare the long-block transforms
+
+Save the B image before building C. The following command overwrites the
+same file. The label identifies the photo. The feature selects the kernel.
+
+```sh
+CODEC_LABEL="C DCT" wavegraph-djfm/build-codec-bench.sh --features fft-dct
+```
+
+Both builds should show **PCM PASS** and **MP3 SMALL**. B uses the scaled
+cosine transforms from Lee's algorithm. C computes the same 18-point
+DCT-IV with a nine-point complex FFT. Each kernel has its own full-width
+MP3 references because the operations round in a different order. The
+three short windows, synthesis DCT-II, filters, and FLAC cases are unchanged.
+
+Compare each MP3 row with B. Use the FLAC rows as controls. For small
+differences, run B, C, C, B under the same conditions to check repeatability.
 
 ## Read the display
 

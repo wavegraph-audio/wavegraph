@@ -10,7 +10,7 @@ use super::{
     Dct4, DctNum, Dst4, RequiredScratch, TransformType4, array_utils::into_complex_mut,
     checked_scratch, twiddles::single_twiddle,
 };
-use crate::{Fft, FftDirection, Length};
+use crate::{Fft, FftDirection, Length, algorithm::butterflies::Butterfly9};
 
 /// A length-`N` DCT-IV or DST-IV built from a borrowed forward FFT of
 /// length `M = N/2`. Supply `M` complex rotations once, then reserve `N`
@@ -41,12 +41,72 @@ pub struct Dct4ViaFft<'a, T, F: ?Sized> {
     scratch_len: usize,
 }
 
+impl Dct4ViaFft<'static, f32, Butterfly9<f32>> {
+    /// A precomputed 18-point type-IV plan for long MPEG Layer III blocks.
+    /// The FFT and rotations can stay in read-only memory. The in-place
+    /// method takes 18 real scratch samples. [`Self::process_dct4_immutable`]
+    /// keeps the same workspace on the stack.
+    pub const F32_18: Self = Self {
+        fft: &Butterfly9::FORWARD,
+        // As in new(), M = 9 gives exp(-2 pi i (8j+1) / 288) on both
+        // sides of the FFT. Round each component from binary64 to binary32.
+        rotations: &[
+            Complex::new(0.999_762, -0.021_814_885),
+            Complex::new(0.980_785_25, -0.195_090_32),
+            Complex::new(0.932_007_85, -0.362_438_05),
+            Complex::new(0.854_911_86, -0.518_773_26),
+            Complex::new(0.751_839_8, -0.659_345_8),
+            Complex::new(0.625_923_45, -0.779_884_46),
+            Complex::new(0.480_988_77, -0.876_726_75),
+            Complex::new(0.321_439_47, -0.946_930_1),
+            Complex::new(0.152_123_39, -0.988_361_54),
+        ],
+        // Nine complex pairs fill the buffer. Butterfly9 needs no extra work.
+        scratch_len: 18,
+    };
+}
+
 impl<T, F: ?Sized> fmt::Debug for Dct4ViaFft<'_, T, F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Dct4ViaFft")
             .field("len", &self.len())
             .field("scratch_len", &self.scratch_len)
             .finish_non_exhaustive()
+    }
+}
+
+impl<T: DctNum> Dct4ViaFft<'_, T, Butterfly9<T>> {
+    /// Compute an 18-point DCT-IV directly from a separate input block.
+    /// The nine complex temporaries are initialized by the input rotations.
+    /// This saves copying the input and clearing scratch on each subband.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The nine indices give positions 0 through 17. The remaining operations are floating-point rotations."
+    )]
+    pub fn process_dct4_immutable(&self, input: &[T; 18], output: &mut [T; 18]) {
+        // In the factorization below, sample 2j supplies the cosine term
+        // and its reflection 17-2j supplies the sine term. The first
+        // rotation accounts for the half-sample offset before the FFT.
+        let pack = |j: usize| Complex::new(input[j * 2], input[17 - j * 2]) * self.rotations[j];
+
+        // Rotate bin k a second time. Its real part gives bin 2k and
+        // its negative imaginary part gives the reflected odd bin.
+        let mut unpack = |k: usize, z: Complex<T>| {
+            let bin = z * self.rotations[k];
+            output[k * 2] = bin.re;
+            output[17 - k * 2] = -bin.im;
+        };
+
+        // Keep the indices constant even under size optimization. Both
+        // passes visit the same nine pairs and the FFT needs no scratch.
+        macro_rules! pairs {
+            ($($i:literal),+) => {{
+                let mut packed = [$(pack($i)),+];
+                self.fft.process_with_scratch(&mut packed, &mut []);
+                $(unpack($i, packed[$i]);)+
+            }};
+        }
+        pairs!(0, 1, 2, 3, 4, 5, 6, 7, 8);
     }
 }
 

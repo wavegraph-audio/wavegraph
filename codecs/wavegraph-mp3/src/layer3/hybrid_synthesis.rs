@@ -608,8 +608,9 @@ mod imdct36 {
     /// Performs an Inverse Modified Discrete Cosine Transform (IMDCT) transforming 18
     /// frequency-domain input samples, into 36 time-domain output samples.
     ///
-    /// This is a straight-forward implementation of the IMDCT using Szu-Wei Lee's algorithm
-    /// published in article [1].
+    /// Both kernels use Szu-Wei Lee's mapping from the DCT-IV to the IMDCT
+    /// [1]. The default also uses Lee's scaled cosine transforms. The
+    /// `fft-dct` feature changes only the 18-point DCT-IV.
     ///
     /// [1] Szu-Wei Lee, "Improved algorithm for efficient computation of the forward and backward
     /// MDCT in MPEG audio coder", IEEE Transactions on Circuits and Systems II: Analog and Digital
@@ -650,9 +651,22 @@ mod imdct36 {
         }
     }
 
+    /// Evaluate the unnormalized DCT-IV for a long subband with one complex FFT.
+    #[cfg(feature = "fft-dct")]
+    fn dct_iv(x: &[f32; 18], y: &mut [f32; 18]) {
+        use wavegraph_fft::dct::Dct4ViaFft;
+
+        // For bin k, both kernels sum x[j] * cos(pi (j+1/2)(k+1/2) / 18).
+        // Pairing x[2j] with x[17-2j] packs all 18 inputs into nine
+        // complex samples. The plan supplies the rotations and returns
+        // the bins in natural order, with no gain correction before windowing.
+        Dct4ViaFft::F32_18.process_dct4_immutable(x, y);
+    }
+
     /// Continuation of `imdct36`.
     ///
     /// Step 2: Mapping N/2-point DCT-IV to N/2-point SDCT-II.
+    #[cfg(not(feature = "fft-dct"))]
     fn dct_iv(x: &[f32; 18], y: &mut [f32; 18]) {
         // Scale factors for input samples. Computed from (16).
         // 2 * cos(PI * (2*m + 1) / (2*36)
@@ -710,6 +724,7 @@ mod imdct36 {
     /// Continuation of `imdct36`.
     ///
     /// Step 3: Decompose N/2-point SDCT-II into two N/4-point SDCT-IIs.
+    #[cfg(not(feature = "fft-dct"))]
     fn sdct_ii_18(x: &[f32; 18], y: &mut [f32; 18]) {
         // Scale factors for odd input samples. Computed from (23).
         // 2 * cos(PI * (2*m + 1) / 36)
@@ -766,6 +781,7 @@ mod imdct36 {
     /// Continuation of `imdct36`.
     ///
     /// Step 4: Computation of 9-point (N/4) SDCT-II.
+    #[cfg(not(feature = "fft-dct"))]
     fn sdct_ii_9(x: &[f32; 9], y: &mut [f32]) {
         const D: [f32; 7] = [
             -1.732_050_807_568_877_2, // -sqrt(3.0)
@@ -845,6 +861,36 @@ mod imdct36 {
                 result[i] = sum as f32;
             }
             result
+        }
+
+        #[test]
+        fn long_windows_preserve_overlap() {
+            use super::super::IMDCT_WINDOWS;
+
+            // Each impulse gives one column of the 36 x 18 IMDCT matrix.
+            // Compare the windowed sum with a direct cosine evaluation,
+            // carrying the second half to the next call independently.
+            for window in [&IMDCT_WINDOWS[0], &IMDCT_WINDOWS[1], &IMDCT_WINDOWS[3]] {
+                let mut overlap = [0.0; 18];
+                let mut expected_tail = [0.0; 18];
+                for impulse in 0..=18 {
+                    // A final silent block emits the last tail and clears it.
+                    let mut block = [0.0; 18];
+                    if impulse < 18 {
+                        block[impulse] = 1.0;
+                    }
+                    let reference = imdct36_analytical(&block);
+                    imdct36(&mut block, window, &mut overlap);
+
+                    for i in 0..18 {
+                        let expected = expected_tail[i] + reference[i] * window[i];
+                        expected_tail[i] = reference[i + 18] * window[i + 18];
+                        assert!((block[i] - expected).abs() < 1e-5);
+                        assert!((overlap[i] - expected_tail[i]).abs() < 1e-5);
+                    }
+                }
+                assert_eq!(overlap, [0.0; 18]);
+            }
         }
 
         #[test]

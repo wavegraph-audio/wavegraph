@@ -578,7 +578,10 @@ CPU0 alternates between decks using the in-tree [MP3](../codecs/wavegraph-mp3)
 and [FLAC](../codecs/wavegraph-flac) decoders. They share a 28,674-byte
 packet buffer and two 4,608-sample, 32-bit planes. MP3 uses 1,152 samples
 per plane and borrows the next 2,304 words of the left plane for both
-channels' spectral coefficients. Each strip feeds the
+channels' spectral coefficients. The browser firmware selects MP3's
+`compact-pow43` table and FLAC's AC791N dot product for the 32-tap LPC
+kernel. The shorter predictors keep the coefficients in registers where
+possible. Each strip feeds the
 28,672-sample mono PCM16 queue, including for 24-bit FLAC input.
 The queue refills in whole packets and can be partly full during normal
 playback. A full reconnect takes longer than the buffered audio lasts.

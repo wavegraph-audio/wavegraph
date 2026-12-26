@@ -60,6 +60,31 @@ fn mp3_block_lengths_match_direct_sums() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn fixed_type4_matches_the_generated_plan() {
+    let fft = Butterfly9::new(FftDirection::Forward);
+    let mut rotations = [Complex32::default(); 9];
+    let generated = Dct4ViaFft::new(&fft, &mut rotations);
+    let fixed = Dct4ViaFft::F32_18;
+    assert_eq!(fixed.len(), generated.len());
+    assert_eq!(fixed.get_scratch_len(), generated.get_scratch_len());
+
+    // An impulse at j exposes column j of the transform. Together these
+    // exercise every rotation and every butterfly path in the static plan.
+    for j in 0..18 {
+        let mut expected = [0.0; 18];
+        expected[j] = 1.0;
+        let mut actual = expected;
+        let mut separate = [f32::NAN; 18];
+        fixed.process_dct4_immutable(&actual, &mut separate);
+        generated.process_dct4_with_scratch(&mut expected, &mut [f32::NAN; 18]);
+        fixed.process_dct4_with_scratch(&mut actual, &mut [f32::NAN; 18]);
+        assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+        assert_eq!(separate.map(f32::to_bits), expected.map(f32::to_bits));
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn borrowed_radix2_scales_a_round_trip_by_half_the_length() {
     let mut roots = [Complex32::default(); 256];
     let fft = Radix2::new(512, FftDirection::Forward, &mut roots).expect("power of two");
