@@ -1,112 +1,6 @@
-use core::fmt::Debug;
-use num_traits::{FromPrimitive, Signed};
+//! Shared implementations for algorithms assembled by a planner.
 
-/// Generic floating point number, implemented for f32 and f64
-pub trait FftNum: Copy + FromPrimitive + Signed + Sync + Send + Debug + 'static {}
-
-impl<T> FftNum for T where T: Copy + FromPrimitive + Signed + Sync + Send + Debug + 'static {}
-
-// Prints an error raised by an in-place FFT algorithm's `process_inplace` method
-// Marked cold and inline never to keep all formatting code out of the many monomorphized process_inplace methods
-#[cold]
-#[inline(never)]
-pub fn fft_error_inplace(
-    expected_len: usize,
-    actual_len: usize,
-    expected_scratch: usize,
-    actual_scratch: usize,
-) {
-    assert!(
-        actual_len >= expected_len,
-        "Provided FFT buffer was too small. Expected len = {}, got len = {}",
-        expected_len,
-        actual_len
-    );
-    assert!(
-        actual_len.is_multiple_of(expected_len),
-        "Input FFT buffer must be a multiple of FFT length. Expected multiple of {}, got len = {}",
-        expected_len,
-        actual_len
-    );
-    assert!(
-        actual_scratch >= expected_scratch,
-        "Not enough scratch space was provided. Expected scratch len >= {}, got scratch len = {}",
-        expected_scratch,
-        actual_scratch
-    );
-}
-
-// Prints an error raised by an in-place FFT algorithm's `process_inplace` method
-// Marked cold and inline never to keep all formatting code out of the many monomorphized process_inplace methods
-#[cold]
-#[inline(never)]
-pub fn fft_error_outofplace(
-    expected_len: usize,
-    actual_input: usize,
-    actual_output: usize,
-    expected_scratch: usize,
-    actual_scratch: usize,
-) {
-    assert_eq!(
-        actual_input, actual_output,
-        "Provided FFT input buffer and output buffer must have the same length. Got input.len() = {}, output.len() = {}",
-        actual_input, actual_output
-    );
-    assert!(
-        actual_input >= expected_len,
-        "Provided FFT buffer was too small. Expected len = {}, got len = {}",
-        expected_len,
-        actual_input
-    );
-    assert!(
-        actual_input.is_multiple_of(expected_len),
-        "Input FFT buffer must be a multiple of FFT length. Expected multiple of {}, got len = {}",
-        expected_len,
-        actual_input
-    );
-    assert!(
-        actual_scratch >= expected_scratch,
-        "Not enough scratch space was provided. Expected scratch len >= {}, got scratch len = {}",
-        expected_scratch,
-        actual_scratch
-    );
-}
-
-// Prints an error raised by an in-place FFT algorithm's `process_inplace` method
-// Marked cold and inline never to keep all formatting code out of the many monomorphized process_inplace methods
-#[cold]
-#[inline(never)]
-pub fn fft_error_immut(
-    expected_len: usize,
-    actual_input: usize,
-    actual_output: usize,
-    expected_scratch: usize,
-    actual_scratch: usize,
-) {
-    assert_eq!(
-        actual_input, actual_output,
-        "Provided FFT input buffer and output buffer must have the same length. Got input.len() = {}, output.len() = {}",
-        actual_input, actual_output
-    );
-    assert!(
-        actual_input >= expected_len,
-        "Provided FFT buffer was too small. Expected len = {}, got len = {}",
-        expected_len,
-        actual_input
-    );
-    assert!(
-        actual_input.is_multiple_of(expected_len),
-        "Input FFT buffer must be a multiple of FFT length. Expected multiple of {}, got len = {}",
-        expected_len,
-        actual_input
-    );
-    assert!(
-        actual_scratch >= expected_scratch,
-        "Not enough scratch space was provided. Expected scratch len >= {}, got scratch len = {}",
-        expected_scratch,
-        actual_scratch
-    );
-}
+pub(crate) use crate::FftNum;
 
 macro_rules! boilerplate_fft_oop {
     ($struct_name:ident, $len_fn:expr) => {
@@ -369,7 +263,7 @@ macro_rules! boilerplate_scalar_fft {
 // Forwards basic calls to the inner type, and forwards main FFT calls to target feature functions
 #[cfg(any(
     all(target_arch = "x86_64", feature = "sse"),
-    all(target_arch = "aarch64", any(feature = "neon", feature = "fcma")),
+    all(target_arch = "aarch64", any(feature = "neon", wavegraph_fcma)),
     all(target_arch = "wasm32", feature = "wasm_simd")
 ))]
 macro_rules! boilerplate_simd_fft {

@@ -59,6 +59,8 @@ The default build uses `std` and enables AVX with FMA and SSE4.1 on
 x86-64, and Neon on AArch64. The planner checks the CPU at runtime and
 can fall back to scalar code. See the [feature guide][features] for
 optional AArch64 and WebAssembly instructions.
+The optional `fcma` backend requires Rust 1.102 and a compatible CPU.
+Earlier compilers skip it, including in `--all-features` builds.
 
 ## Embedded builds
 

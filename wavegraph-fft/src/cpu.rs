@@ -42,7 +42,7 @@ pub(crate) fn neon() -> bool {
     detect!("neon")
 }
 
-#[cfg(all(target_arch = "aarch64", feature = "fcma"))]
+#[cfg(wavegraph_fcma)]
 #[inline]
 pub(crate) fn fcma() -> bool {
     neon() && detect!("fcma")

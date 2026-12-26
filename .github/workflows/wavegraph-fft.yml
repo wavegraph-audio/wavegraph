@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        rust: [1.88.0, stable, beta, nightly]
+        rust: [1.88.0, stable, beta]
     steps:
       - &checkout
         uses: actions/checkout@v7
@@ -60,7 +60,7 @@ jobs:
         if: matrix.rust == '1.88.0'
         run: |
           rustup target add aarch64-unknown-linux-gnu wasm32-unknown-unknown
-          cargo check -p wavegraph-fft --locked --lib --target aarch64-unknown-linux-gnu --features neon
+          cargo check -p wavegraph-fft --locked --lib --target aarch64-unknown-linux-gnu --all-features
           cargo check -p wavegraph-fft --locked --tests --target wasm32-unknown-unknown --features wasm_simd
           cargo check -p wavegraph-fft --locked --lib --no-default-features --target wasm32-unknown-unknown --features wasm_simd
       - name: Check generated prime butterflies
@@ -76,20 +76,23 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - *checkout
-      - run: rustup toolchain install stable nightly --profile minimal --no-self-update
-      - name: Test NEON on native Arm
-        run: cargo +stable test -p wavegraph-fft --locked --release --features neon
-      # Use nightly until Rust 1.102 reaches stable. The tests compare FCMA
-      # against NEON and require runtime detection on the Linux runner.
-      - name: Test FCMA against NEON
-        run: cargo +nightly test -p wavegraph-fft --locked --release --features fcma
-      # Apple Silicon enables FCMA at compile time. Check that code path
-      # here and leave native stable tests to the scheduled macOS job.
-      - name: Check Apple Silicon FCMA
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Test native Arm and the stable compiler fallback
         run: |
-          rustup target add --toolchain nightly aarch64-apple-darwin
-          cargo +nightly check -p wavegraph-fft --locked --lib --target aarch64-apple-darwin --features fcma
-          cargo +nightly check -p wavegraph-fft --locked --lib --no-default-features --target aarch64-apple-darwin --features fcma,neon
+          cargo test -p wavegraph-fft --locked --release --features fcma,neon
+          cargo check -p wavegraph-fft --locked --lib --no-default-features --target aarch64-apple-darwin --features fcma,neon
+      # Rust 1.102 provides the FCMA intrinsics. Exercise those kernels
+      # on beta while stable still uses the Neon fallback.
+      - name: Compare FCMA with Neon
+        run: |
+          rustup toolchain install beta --profile minimal --no-self-update
+          rustup target add --toolchain beta aarch64-apple-darwin
+          cargo +beta test -p wavegraph-fft --locked --release --features fcma,neon
+          cargo +beta test -p wavegraph-fft --locked --release --features fcma,neon --test fcma_matches_neon -- --list | grep -Fx "fcma_matches_neon_f32: test"
+          cargo +beta check -p wavegraph-fft --locked --lib --target aarch64-apple-darwin --features fcma
+          cargo +beta check -p wavegraph-fft --locked --lib --no-default-features --target aarch64-apple-darwin --features fcma,neon
 
   x86:
     runs-on: ubuntu-latest

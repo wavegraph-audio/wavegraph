@@ -9,3 +9,11 @@ pub mod simd_radixn;
 pub mod simd_vector;
 pub mod parallel_fft;
 pub mod simd_transpose;
+
+#[cfg(any(
+    all(target_arch = "x86_64", feature = "sse"),
+    all(target_arch = "aarch64", feature = "neon"),
+    wavegraph_fcma,
+    all(target_arch = "wasm32", feature = "wasm_simd"),
+))]
+pub(crate) mod planner;

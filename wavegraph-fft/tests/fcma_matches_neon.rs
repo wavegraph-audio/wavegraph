@@ -5,7 +5,7 @@
 //! The comparison requires AArch64 with both the "fcma" and "neon" features
 //! and a CPU that implements the corresponding instructions.
 
-#![cfg(all(target_arch = "aarch64", feature = "fcma", feature = "neon"))]
+#![cfg(all(wavegraph_fcma, feature = "neon"))]
 
 use num_traits::Float;
 use rand::distr::{Distribution, Uniform, uniform::SampleUniform};

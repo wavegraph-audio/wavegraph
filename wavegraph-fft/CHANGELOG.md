@@ -6,6 +6,8 @@
   by Allen Welkie, Elliott Mahler, and the RustFFT contributors. Use
   `wavegraph_fft` in Rust imports.
 - Add `Length::is_empty` to check for a zero-length transform.
+- Share the SSE, Neon, FCMA, and WebAssembly SIMD planners. Enable FCMA
+  on Rust 1.102 and later when the processor supports it.
 
 ## RustFFT history
 

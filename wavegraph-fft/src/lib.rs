@@ -109,8 +109,9 @@
 //!
 //! - On x86-64, the planner tries AVX with FMA (`avx`), then SSE4.1 (`sse`).
 //! - On AArch64, it tries complex multiply-accumulate instructions (`fcma`)
-//!   before Neon (`neon`). On AArch64, the optional `fcma` feature requires
-//!   Rust 1.102 or later.
+//!   before Neon (`neon`). Compilers older than Rust 1.102 skip FCMA even
+//!   when its Cargo feature is enabled. A direct request for that planner
+//!   then returns `Err(())`.
 //! - On `wasm32`, enable `wasm_simd` only if the runtime supports fixed-width
 //!   SIMD. This choice is made at compile time.
 //!
@@ -126,8 +127,6 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
-use core::fmt::{self, Display};
-
 pub use num_complex;
 pub use num_traits;
 
@@ -139,9 +138,10 @@ pub mod algorithm;
 mod array_utils;
 #[cfg(any(
     all(target_arch = "x86_64", any(feature = "avx", feature = "sse")),
-    all(target_arch = "aarch64", any(feature = "neon", feature = "fcma"))
+    all(target_arch = "aarch64", any(feature = "neon", wavegraph_fcma))
 ))]
 mod cpu;
+mod fft;
 mod fft_cache;
 mod fft_helper;
 mod math_utils;
@@ -153,169 +153,8 @@ mod twiddles;
 #[macro_use]
 mod simd;
 
-use num_complex::Complex;
-use num_traits::Zero;
-
-pub use crate::common::FftNum;
+pub use crate::fft::{Direction, Fft, FftDirection, FftNum, Length};
 pub use crate::plan::{FftPlanner, FftPlannerScalar};
-
-/// Number of complex values in a single transform.
-pub trait Length {
-    /// Returns the number of input samples or, equivalently, output bins.
-    fn len(&self) -> usize;
-
-    /// Returns `true` for a zero-length transform.
-    ///
-    /// ```
-    /// use wavegraph_fft::{FftDirection, Length, algorithm::Dft};
-    ///
-    /// assert!(Dft::<f32>::new(0, FftDirection::Forward).is_empty());
-    /// assert!(!Dft::<f32>::new(1, FftDirection::Forward).is_empty());
-    /// ```
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-}
-
-/// Sign of the complex exponential in a Fourier transform.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum FftDirection {
-    /// Analyze time samples with a negative exponent.
-    Forward,
-    /// Synthesize time samples with a positive exponent, without dividing by the length.
-    Inverse,
-}
-impl FftDirection {
-    /// Returns the opposite direction of `self`.
-    ///
-    ///  - If `self` is `FftDirection::Forward`, returns `FftDirection::Inverse`
-    ///  - If `self` is `FftDirection::Inverse`, returns `FftDirection::Forward`
-    #[inline]
-    #[must_use]
-    pub fn opposite_direction(&self) -> FftDirection {
-        match self {
-            Self::Forward => Self::Inverse,
-            Self::Inverse => Self::Forward,
-        }
-    }
-}
-impl Display for FftDirection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Forward => f.write_str("Forward"),
-            Self::Inverse => f.write_str("Inverse"),
-        }
-    }
-}
-
-/// Direction of a planned transform.
-pub trait Direction {
-    /// Returns the direction selected when building this plan.
-    fn fft_direction(&self) -> FftDirection;
-}
-
-/// Trait for algorithms that compute FFTs.
-///
-/// [`Fft::process`] transforms a slice of complex samples in place. To reuse
-/// the same temporary storage between calls, use [`Fft::process_with_scratch`].
-pub trait Fft<T: FftNum>: Length + Direction + Sync + Send {
-    /// Computes an FFT in-place.
-    ///
-    /// Convenience method that allocates a `Vec` with the required scratch space and calls `self.process_with_scratch`.
-    /// If you want to re-use that allocation across multiple FFT computations, consider calling `process_with_scratch` instead.
-    ///
-    /// # Panics
-    ///
-    /// The following conditions cause a panic.
-    ///
-    /// - `buffer.len() % self.len() > 0`
-    /// - `buffer.len() < self.len()`
-    fn process(&self, buffer: &mut [Complex<T>]) {
-        let mut scratch = vec![Complex::zero(); self.get_inplace_scratch_len()];
-        self.process_with_scratch(buffer, &mut scratch);
-    }
-
-    /// Divides `buffer` into chunks of size `self.len()`, and computes an FFT on each chunk.
-    ///
-    /// Uses the `scratch` buffer as scratch space, so the contents of `scratch` should be considered garbage
-    /// after calling.
-    ///
-    /// # Panics
-    ///
-    /// The following conditions cause a panic.
-    ///
-    /// - `buffer.len() % self.len() > 0`
-    /// - `buffer.len() < self.len()`
-    /// - `scratch.len() < self.get_inplace_scratch_len()`
-    fn process_with_scratch(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]);
-
-    /// Divides `input` and `output` into chunks of size `self.len()`, and computes an FFT on each chunk.
-    ///
-    /// This method uses both the `input` buffer and `scratch` buffer as scratch space, so the contents of both should be
-    /// considered garbage after calling.
-    ///
-    /// For a separate output buffer, this can save a copy when the
-    /// caller can give up the original contents of `input`.
-    ///
-    /// For many FFT sizes, `self.get_outofplace_scratch_len()` returns 0
-    ///
-    /// # Panics
-    ///
-    /// The following conditions cause a panic.
-    ///
-    /// - `output.len() != input.len()`
-    /// - `input.len() % self.len() > 0`
-    /// - `input.len() < self.len()`
-    /// - `scratch.len() < self.get_outofplace_scratch_len()`
-    fn process_outofplace_with_scratch(
-        &self,
-        input: &mut [Complex<T>],
-        output: &mut [Complex<T>],
-        scratch: &mut [Complex<T>],
-    );
-
-    /// Divides `input` and `output` into chunks of `self.len()`, and computes an FFT on each chunk while
-    /// keeping `input` untouched.
-    ///
-    /// This method uses the `scratch` buffer as scratch space, so the contents should be considered garbage after calling.
-    ///
-    /// # Panics
-    ///
-    /// The following conditions cause a panic.
-    ///
-    /// - `output.len() != input.len()`
-    /// - `input.len() % self.len() > 0`
-    /// - `input.len() < self.len()`
-    /// - `scratch.len() < get_immutable_scratch_len()`
-    fn process_immutable_with_scratch(
-        &self,
-        input: &[Complex<T>],
-        output: &mut [Complex<T>],
-        scratch: &mut [Complex<T>],
-    );
-
-    /// Returns the size of the scratch buffer required by `process_with_scratch`
-    ///
-    /// For most FFT sizes, this method will return `self.len()`. For a few small sizes it will return 0, and for some special FFT sizes
-    /// (Sizes that require the use of Bluestein's Algorithm), this may return a scratch size larger than `self.len()`.
-    /// The required length may change between crate versions.
-    fn get_inplace_scratch_len(&self) -> usize;
-
-    /// Returns the size of the scratch buffer required by `process_outofplace_with_scratch`
-    ///
-    /// For most FFT sizes, this method will return 0. For some special FFT sizes
-    /// (Sizes that require the use of Bluestein's Algorithm), this may return a scratch size larger than `self.len()`.
-    /// The required length may change between crate versions.
-    fn get_outofplace_scratch_len(&self) -> usize;
-
-    /// Returns the size of the scratch buffer required by `process_immutable_with_scratch`
-    ///
-    /// For most FFT sizes, this method will return something between self.len() and self.len() * 2.
-    /// For a few small sizes it will return 0, and for some special FFT sizes
-    /// (Sizes that require the use of Bluestein's Algorithm), this may return a scratch size larger than `self.len()`.
-    /// The required length may change between crate versions.
-    fn get_immutable_scratch_len(&self) -> usize;
-}
 
 // Keep the same planner API on every target. When a backend is absent,
 // the constructor reports it to the caller and no plan can be requested.
@@ -410,9 +249,9 @@ unavailable_planner!(
 );
 pub use self::neon::neon_planner::FftPlannerNeon;
 
-#[cfg(all(target_arch = "aarch64", feature = "fcma"))]
+#[cfg(wavegraph_fcma)]
 mod fcma;
-#[cfg(not(all(target_arch = "aarch64", feature = "fcma")))]
+#[cfg(not(wavegraph_fcma))]
 unavailable_planner!(
     fcma,
     fcma_planner,
