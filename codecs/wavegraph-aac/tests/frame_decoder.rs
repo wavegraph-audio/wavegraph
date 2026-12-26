@@ -84,6 +84,31 @@ fn stereo_and_audio_specific_config() -> Result<()> {
 }
 
 #[test]
+fn stereo_noise_correlation() -> Result<()> {
+    // A common long window with one noise band, equal gains, and no
+    // other tools. The two explicit masks differ only in ms_used[0].
+    let mut packet = [
+        0x21, 0x00, 0x4a, 0xab, 0x43, 0x00, 0x15, 0x5a, 0x18, 0x00, 0xe0,
+    ];
+    let mut decoder = AacFrameDecoder::from_adts(44_100, 2)?;
+    let mut left = [0.0; 1024];
+    let mut right = [0.0; 1024];
+    decoder.decode_into(&packet, &mut [&mut left, &mut right])?;
+    assert_ne!(left, right);
+
+    // Start with the same noise seed and no overlap. The mask should
+    // change only the right channel, making both planes identical.
+    let reference = left;
+    assert!(reference.iter().any(|&x| x != 0.0));
+    packet[2] |= 0x04;
+    decoder.reset();
+    decoder.decode_into(&packet, &mut [&mut left, &mut right])?;
+    assert_eq!(left, reference);
+    assert_eq!(right, reference);
+    Ok(())
+}
+
+#[test]
 fn mono_from_adts_metadata_and_truncation() -> Result<()> {
     let mut decoder = AacFrameDecoder::try_new(&[], 48_000, 1)?;
     let mut pcm = [0.0; 1024];
