@@ -1,6 +1,7 @@
 use crate::{FftDirection, FftNum};
 use num_complex::Complex;
 
+#[cfg(feature = "alloc")]
 use strength_reduce::{StrengthReducedU64, StrengthReducedU128};
 
 /// Evaluate exp(-2 pi i k/N) in f64 and conjugate for the inverse.
@@ -30,6 +31,7 @@ pub fn compute_twiddle<T: FftNum>(
     }
 }
 
+#[cfg(feature = "alloc")]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "the square is widened and the checked chirp period is positive"

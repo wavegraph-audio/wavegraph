@@ -64,19 +64,117 @@ Earlier compilers skip it, including in `--all-features` builds.
 
 ## Embedded builds
 
-Disable the default features for a scalar `no_std` build.
+Disable default features for a scalar `no_std` build with no allocator
+or pointer-width atomics. This profile exposes the fixed butterflies,
+`Radix2`, and `RealFft` for power-of-two lengths.
 
 ```toml
 wavegraph-fft = { version = "0.3.0-pre", default-features = false }
 ```
 
-Planning uses `alloc` and `Arc`. The application must provide a global
-allocator, and the target must support pointer-width atomics. Prepare
-plans and scratch buffers during setup and call `process_with_scratch`
-on each audio block. The convenience method `process` allocates scratch.
+Prepare the table once and share it between directions. A forward and
+inverse pair multiplies the input by the transform length. Divide by
+that length once to recover the original samples.
 
-To use native SIMD without `std`, enable the corresponding Cargo feature
-and compile for a target that guarantees the required instructions.
+```rust
+use wavegraph_fft::{FftDirection, algorithm::Radix2, num_complex::Complex32};
+
+const N: usize = 1024;
+let mut roots = [Complex32::default(); N / 2];
+let forward = Radix2::new(N, FftDirection::Forward, &mut roots).expect("valid FFT");
+let inverse = forward.with_direction(FftDirection::Inverse);
+
+let mut block = [Complex32::default(); N];
+block[1].re = 1.0;
+forward.process(&mut block);
+inverse.process(&mut block);
+assert!((block[1].re / N as f32 - 1.0).abs() < 1e-5);
+```
+
+For `Complex32`, the block occupies `8 * N` bytes and the table occupies
+`4 * N` bytes for `N >= 2`. No additional scratch buffer is needed. On a
+small stack, put both arrays in application-owned static storage. The
+plan borrows the initialized table for its lifetime.
+
+To keep `FftPlanner` and arbitrary transform lengths without `std`, use
+the `alloc` feature. This requires pointer-width atomics and a global
+allocator. The SIMD features also enable `alloc`. Without `std`, compile
+for a target that guarantees the required instructions.
+
+```toml
+wavegraph-fft = { version = "0.3.0-pre", default-features = false, features = ["alloc"] }
+```
+
+## Real FFTs and shared tables
+
+For `N` real samples, the negative frequencies are determined by the
+positive ones. `RealFft` packs adjacent samples into `N / 2` complex
+values, runs one complex FFT, and recovers the `N / 2 + 1` bins from
+DC through Nyquist. The inverse reverses those steps. A round trip
+multiplies each sample by `N`, just like the full complex transform.
+
+Use `forward` and `inverse` to preserve the input. To reuse one buffer,
+pack even samples in the real parts and odd samples in the imaginary
+parts. Leave one extra complex slot for Nyquist.
+
+```rust
+use wavegraph_fft::{RealFft, TwiddleTable, num_complex::Complex32};
+
+static ROOTS: TwiddleTable<f32, 1024> = TwiddleTable::<f32, 1024>::new();
+let plan = RealFft::from_table(2048, &ROOTS).expect("valid length");
+let mut block = [Complex32::default(); 1025];
+block[0] = Complex32::new(1.0, -1.0);
+
+// The two samples cancel at DC and add at Nyquist.
+plan.forward_packed(&mut block, &mut []);
+assert_eq!(block[0].re, 0.0);
+assert_eq!(block[1024].re, 2.0);
+plan.inverse_packed(&mut block, &mut []);
+assert!((block[0].im / 2048.0 + 1.0).abs() < 1e-5);
+```
+
+The packed block uses 8,200 writable bytes with no additional scratch.
+The 8 KiB table is computed at compile time. Its placement in flash or
+RAM depends on the linker script. Share it across channels, directions,
+and smaller powers of two with `RealFft::from_table` or `Radix2::from_table`.
+Use `RealFft::new` to initialize a caller-owned table at runtime.
+
+With `alloc`, `FftPlanner::plan_fft_real` supports any positive even length.
+It selects the complex FFT backend, including SIMD where available.
+Reserve `plan.get_scratch_len()` complex values once for both directions.
+
+The real FFT adapts the paired-bin calculation from
+[resonant-fft 0.4.0][resonant]. The compile-time roots adapt the table
+generation technique from [ac791n-fft][ac791n].
+
+## Cosine, sine, and lapped transforms
+
+Enable `dct` for discrete cosine and sine transforms. Enable `mdct` to
+include both plus the modified discrete cosine transform and its inverse.
+Both features are optional and independent of `alloc`.
+
+With `alloc`, `dct::DctPlanner` selects DCT and DST types I through VIII.
+It uses the same FFT implementations as `FftPlanner`. The type-II and
+type-III kernels share a plan, as do both type-IV kernels. For MDCT,
+plans of the same length can share a DCT-IV and use different windows.
+Prepare the plans and their scratch before starting the audio stream.
+
+Without an allocator, the type-II and type-III butterflies cover 2, 3,
+4, 8, and 16 samples. For an even length `N`, `dct::Dct4ViaFft` borrows
+an `N / 2`-point FFT and `N / 2` complex rotations. This also gives
+`mdct::MdctViaDct4` a way to process overlapping frames without a heap.
+
+For a long MP3 block, a 9-point FFT gives an 18-point DCT-IV. The
+corresponding MDCT consumes two 18-sample blocks and emits 18 bins.
+With `f32`, the rotations take 72 bytes, the window takes 144 bytes,
+and a 144-byte scratch buffer serves both analysis and synthesis.
+The inverse adds into the output blocks so adjacent frames can overlap.
+See the [MDCT example][mdct] for the window and boundary handling.
+
+The cosine, sine, and lapped transforms adapt [RustDCT 0.7.1][rustdct]
+by Elliott Mahler and contributors. WaveGraph uses its own FFT plans,
+supports borrowed storage, and shares the sine and cosine tables for
+direct sums through reflection symmetry.
 
 ## License
 
@@ -102,7 +200,11 @@ license) under both licenses above, without additional terms or conditions.
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
 [upstream]: https://github.com/ejmahler/RustFFT/tree/02ef21d4cd6333e77b4e17957ac1695ffa80d119
-[scratch]: https://docs.rs/wavegraph-fft/latest/wavegraph_fft/#reuse-scratch-space
+[rustdct]: https://github.com/ejmahler/rust_dct/tree/f13431b2adefe172f38f9dbbde51f2e86a0b6f2c
+[resonant]: https://github.com/TheKoren/resonant/blob/c7bfb35316f2ad0b2aaf8c7fd2378beb877f27f1/resonant-fft/src/rfft.rs
+[ac791n]: https://github.com/micrubdev/ac791n-fft/blob/49eda7b30c0d2197e81a6a859333d5fb7d309ee9/src/fft256.rs
+[mdct]: https://docs.rs/wavegraph-fft/latest/wavegraph_fft/mdct/
+[scratch]: https://docs.rs/wavegraph-fft/latest/wavegraph_fft/struct.FftPlanner.html#reuse-scratch-space
 [features]: https://docs.rs/wavegraph-fft/latest/wavegraph_fft/#cpu-features
 [apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fft/LICENSE-APACHE
 [mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fft/LICENSE-MIT

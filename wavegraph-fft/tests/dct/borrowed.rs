@@ -1,0 +1,88 @@
+//! Check the direct use of FFT kernels without a planner or a heap.
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test;
+use wavegraph_fft::{
+    Fft, FftDirection, Length,
+    algorithm::{
+        Radix2,
+        butterflies::{Butterfly3, Butterfly9},
+    },
+    dct::{Dct4, Dct4ViaFft, Dst4, RequiredScratch},
+    num_complex::{Complex32, Complex64},
+};
+
+fn check_type4(fft: &impl Fft<f64>) {
+    let mut rotations = [Complex64::default(); 9];
+    let plan = Dct4ViaFft::new(fft, &mut rotations);
+    let n = u16::try_from(plan.len()).expect("short transform");
+    assert_eq!(plan.get_scratch_len(), plan.len());
+
+    // Nonzero, asymmetric values expose errors in the odd sample reversal.
+    let mut input = [0.0; 18];
+    let input = &mut input[..plan.len()];
+    for (j, x) in (0..n).zip(input.iter_mut()) {
+        *x = (0.7 * f64::from(j)).cos();
+    }
+    for sine in [false, true] {
+        let mut scratch = [f64::NAN; 19];
+        let mut actual = [0.0; 18];
+        let actual = &mut actual[..plan.len()];
+        actual.copy_from_slice(input);
+        if sine {
+            plan.process_dst4_with_scratch(actual, &mut scratch);
+        } else {
+            plan.process_dct4_with_scratch(actual, &mut scratch);
+        }
+        assert!(scratch[plan.len()].is_nan());
+
+        // Check each bin independently using the two half-sample offsets.
+        for (k, &bin) in (0..n).zip(actual.iter()) {
+            let step = core::f64::consts::PI * (f64::from(k) + 0.5) / f64::from(n);
+            let expected = (0..n)
+                .zip(input.iter())
+                .map(|(j, x)| {
+                    let angle = step * (f64::from(j) + 0.5);
+                    x * if sine { angle.sin() } else { angle.cos() }
+                })
+                .sum::<f64>();
+            assert!((expected - bin).abs() < 1e-11);
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn mp3_block_lengths_match_direct_sums() {
+    check_type4(&Butterfly3::new(FftDirection::Forward));
+    check_type4(&Butterfly9::new(FftDirection::Forward));
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn borrowed_radix2_scales_a_round_trip_by_half_the_length() {
+    let mut roots = [Complex32::default(); 256];
+    let fft = Radix2::new(512, FftDirection::Forward, &mut roots).expect("power of two");
+    let mut rotations = [Complex32::default(); 512];
+    let plan = Dct4ViaFft::new(&fft, &mut rotations);
+
+    // A single nonzero sample makes any leakage to another index visible.
+    let mut samples = [0.0; 1024];
+    samples[37] = 1.0;
+    let mut work = [f32::NAN; 1024];
+    plan.process_dct4_with_scratch(&mut samples, &mut work);
+    plan.process_dct4_with_scratch(&mut samples, &mut work);
+    for (j, x) in samples.iter().enumerate() {
+        let expected = if j == 37 { 1.0 } else { 0.0 };
+        assert!((x / 512.0 - expected).abs() < 1e-5);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[should_panic(expected = "insufficient transform scratch")]
+fn rejects_short_scratch() {
+    let fft = Butterfly3::<f32>::new(FftDirection::Forward);
+    let mut rotations = [Complex32::default(); 3];
+    Dct4ViaFft::new(&fft, &mut rotations).process_dct4_with_scratch(&mut [0.0; 6], &mut [0.0; 5]);
+}

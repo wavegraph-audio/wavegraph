@@ -50,24 +50,53 @@ enum ChosenFftPlanner<T: FftNum> {
 
 /// Selects and initializes an FFT algorithm for the requested length and direction.
 ///
-/// ~~~
-/// // Perform a forward FFT of size 1234
-/// use std::sync::Arc;
+/// # Reuse scratch space
+///
+/// Use one planner to build the transforms before audio starts. A
+/// plan owns its tables and can outlive the planner. [`Fft::process`] makes
+/// its own scratch buffer. For repeated transforms, ask each plan how many
+/// complex values it needs and call [`Fft::process_with_scratch`] instead.
+///
+/// ```
 /// use wavegraph_fft::{FftPlanner, num_complex::Complex};
 ///
-/// let mut planner = FftPlanner::new();
-/// let fft = planner.plan_fft_forward(1234);
+/// const N: usize = 1024;
+/// let mut planner = FftPlanner::<f32>::new();
+/// let forward = planner.plan_fft_forward(N);
+/// let inverse = planner.plan_fft_inverse(N);
 ///
-/// let mut buffer = vec![Complex{ re: 0.0f32, im: 0.0f32 }; 1234];
-/// fft.process(&mut buffer);
+/// // The plans run one at a time, so a single scratch buffer can serve
+/// // both. The lengths count complex values, even for a real input signal.
+/// let len = forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len());
+/// let mut scratch = vec![Complex::default(); len];
 ///
-/// // The FFT instance returned by the planner has the type `Arc<dyn Fft<T>>`,
-/// // where T is the numeric type, ie f32 or f64, so it's cheap to clone
-/// let fft_clone = Arc::clone(&fft);
-/// ~~~
+/// // One sine cycle takes four samples, or 12 kHz at a 48 kHz sample rate.
+/// // The block contains N / 4 cycles, so the tone falls in bin N / 4.
+/// let cycle = [0.0, 1.0, 0.0, -1.0];
+/// let mut block: [_; N] = core::array::from_fn(|i| Complex::new(cycle[i % 4], 0.0));
+/// forward.process_with_scratch(&mut block, &mut scratch);
 ///
-/// Reuse the same planner to share cached data across transforms. Each plan
-/// owns its data through an [`Arc`], so it remains valid after you drop the planner.
+/// // A sine is the difference of two complex exponentials divided by 2i.
+/// // Each matching exponential sums to N, giving -iN/2 and +iN/2.
+/// let k = N / 4;
+/// let peak = N as f32 / 2.0;
+/// assert!((block[k].im + peak).abs() < 1e-3);
+/// assert!((block[N - k].im - peak).abs() < 1e-3);
+///
+/// // Neither direction applies a scale factor. Divide by N once after
+/// // the inverse to get back the original samples.
+/// inverse.process_with_scratch(&mut block, &mut scratch);
+/// for (i, sample) in block.iter_mut().enumerate() {
+///     *sample /= N as f32;
+///     assert!((sample.re - cycle[i % 4]).abs() < 1e-5);
+///     assert!(sample.im.abs() < 1e-5);
+/// }
+/// ```
+///
+/// To write the result to a separate buffer, use
+/// [`Fft::process_outofplace_with_scratch`] if the plan may overwrite the
+/// input, or [`Fft::process_immutable_with_scratch`] to preserve it. Each
+/// operation has its own scratch length query.
 ///
 /// The constructor tries each enabled SIMD planner in order and uses the first
 /// one that supports the current CPU. If none is available, it uses scalar FFTs.

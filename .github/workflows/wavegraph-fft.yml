@@ -41,19 +41,39 @@ jobs:
         with:
           toolchain: ${{ matrix.rust }}
       - run: cargo test -p wavegraph-fft --locked
+      - run: cargo test -p wavegraph-fft --locked --no-default-features --features alloc
       - run: cargo test -p wavegraph-fft --locked --no-default-features
+      - name: Check real transforms with and without a planner
+        run: |
+          cargo test -p wavegraph-fft --locked --features mdct --test dct
+          cargo test -p wavegraph-fft --locked --no-default-features --features mdct --test dct
+          cargo test -p wavegraph-fft --locked --no-default-features --features alloc,dct --test dct
+          cargo test -p wavegraph-fft --locked --doc --features mdct
       - name: Test scalar std and compile-time SIMD selection
         if: matrix.rust == 'stable'
         run: |
           cargo test -p wavegraph-fft --locked --no-default-features --features std
           cargo test -p wavegraph-fft --locked --no-default-features --features avx,sse --test scratch
+      # Link a real consumer on a target without pointer-width atomics.
+      # A library build alone would miss an accidental allocator dependency.
+      - name: Link without alloc at the MSRV
+        if: matrix.rust == '1.88.0'
+        run: |
+          rustup target add thumbv6m-none-eabi
+          cargo check -p wavegraph-fft --locked --lib --no-default-features --target thumbv6m-none-eabi
+          cargo build -p wavegraph-fft --locked --lib --no-default-features --features mdct --target thumbv6m-none-eabi
+          out=target/thumbv6m-none-eabi/debug
+          rustc --edition 2024 -Dwarnings --target thumbv6m-none-eabi \
+            -C panic=abort -C link-arg=--entry=fft_probe -L "dependency=$out/deps" \
+            --extern "wavegraph_fft=$out/libwavegraph_fft.rlib" \
+            wavegraph-fft/tests/no_alloc/link.rs -o "$out/fft_probe"
       # Host tests link std and can unify dependency features with dev-dependencies.
       # Build the library alone on targets where std is unavailable.
       - name: Build without std at the MSRV
         if: matrix.rust == '1.88.0'
         run: |
           rustup target add thumbv7em-none-eabihf aarch64-unknown-none x86_64-unknown-none
-          cargo build -p wavegraph-fft --locked --lib --no-default-features --target thumbv7em-none-eabihf
+          cargo build -p wavegraph-fft --locked --lib --no-default-features --features alloc --target thumbv7em-none-eabihf
           cargo check -p wavegraph-fft --locked --lib --no-default-features --target aarch64-unknown-none --features neon
           RUSTFLAGS="$RUSTFLAGS -Ctarget-feature=+avx2,+fma" cargo check -p wavegraph-fft --locked --lib --no-default-features --target x86_64-unknown-none --features avx,sse
       - name: Check NEON and WebAssembly SIMD at the MSRV
@@ -61,7 +81,7 @@ jobs:
         run: |
           rustup target add aarch64-unknown-linux-gnu wasm32-unknown-unknown
           cargo check -p wavegraph-fft --locked --lib --target aarch64-unknown-linux-gnu --all-features
-          cargo check -p wavegraph-fft --locked --tests --target wasm32-unknown-unknown --features wasm_simd
+          cargo check -p wavegraph-fft --locked --tests --target wasm32-unknown-unknown --features wasm_simd,mdct
           cargo check -p wavegraph-fft --locked --lib --no-default-features --target wasm32-unknown-unknown --features wasm_simd
       - name: Check generated prime butterflies
         if: matrix.rust == 'stable'
@@ -116,4 +136,4 @@ jobs:
       - uses: taiki-e/install-action@wasm-pack
       - name: Test WebAssembly SIMD in Node
         working-directory: wavegraph-fft
-        run: wasm-pack test --node -- --locked --features wasm_simd
+        run: wasm-pack test --node -- --locked --features wasm_simd,mdct

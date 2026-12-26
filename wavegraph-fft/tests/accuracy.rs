@@ -1,6 +1,8 @@
 //! Compare the planner's three processing modes against Bluestein's algorithm
 //! with a radix-4 inner FFT on the same seeded input.
 
+#![cfg(feature = "alloc")]
+
 extern crate alloc;
 
 use alloc::sync::Arc;

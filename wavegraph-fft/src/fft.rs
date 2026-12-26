@@ -2,7 +2,9 @@
 
 use core::fmt::{self, Debug, Display};
 use num_complex::Complex;
-use num_traits::{FromPrimitive, Signed, Zero};
+#[cfg(feature = "alloc")]
+use num_traits::Zero;
+use num_traits::{FromPrimitive, Signed};
 
 /// Arithmetic required by the kernels. Use `f32` or `f64` for transforms
 /// whose twiddle factors need fractional values.
@@ -10,9 +12,9 @@ pub trait FftNum: Copy + FromPrimitive + Signed + Sync + Send + Debug + 'static 
 
 impl<T> FftNum for T where T: Copy + FromPrimitive + Signed + Sync + Send + Debug + 'static {}
 
-/// Number of complex samples in a single transform.
+/// Number of samples in a single transform.
 pub trait Length {
-    /// Returns the number of input samples or, equivalently, output bins.
+    /// Returns the block length. For real FFTs this counts time samples.
     fn len(&self) -> usize;
 
     /// Returns `true` for a zero-length transform.
@@ -78,6 +80,7 @@ pub trait Direction {
 ///
 /// A zero-length transform does no work.
 pub trait Fft<T: FftNum>: Length + Direction + Sync + Send {
+    #[cfg(feature = "alloc")]
     /// Transforms a batch in place, allocating temporary storage as needed.
     /// Use [`Self::process_with_scratch`] to reuse that storage.
     ///

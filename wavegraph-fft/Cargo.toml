@@ -13,21 +13,24 @@ autobenches = false
 
 [features]
 default = ["std", "avx", "sse", "neon"]
-std = ["num-complex/std", "num-integer/std", "num-traits/std", "dep:primal-check"]
-avx = []
-sse = []
-neon = []
+dct = []
+mdct = ["dct"]
+alloc = ["dep:num-integer", "dep:strength_reduce", "dep:transpose"]
+std = ["alloc", "num-complex/std", "num-integer/std", "num-traits/std", "dep:primal-check"]
+avx = ["alloc"]
+sse = ["alloc"]
+neon = ["alloc"]
 # AArch64 complex multiply-accumulate intrinsics require Rust 1.102 or later.
-fcma = ["dep:autocfg"]
-wasm_simd = []
+fcma = ["alloc", "dep:autocfg"]
+wasm_simd = ["alloc"]
 
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }
-num-integer = { version = "0.1.40", default-features = false }
+num-integer = { version = "0.1.40", optional = true, default-features = false }
 num-traits = { version = "0.2", default-features = false }
 primal-check = { version = "0.3.3", optional = true }
-strength_reduce = "0.2.4"
-transpose = "0.2.3"
+strength_reduce = { version = "0.2.4", optional = true }
+transpose = { version = "0.2.3", optional = true }
 
 [build-dependencies]
 autocfg = { version = "1.5", optional = true }
@@ -42,55 +45,80 @@ wasm-bindgen-test = "0.3.36"
 [package.metadata.docs.rs]
 all-features = true
 
+[[test]]
+name = "dct"
+path = "tests/dct/main.rs"
+required-features = ["dct"]
+
 [lints]
 workspace = true
 
+[[example]]
+name = "asmtest"
+required-features = ["alloc"]
+
+[[example]]
+name = "concurrency"
+required-features = ["alloc"]
+
 [[bench]]
 name = "bench_check_neon"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_check_scalar"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_check_sse"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_compare_scalar_neon"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_compare_scalar_sse_avx"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_compare_scalar_wasm_simd"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_wavegraph_fft"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_wavegraph_fft_fcma"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_wavegraph_fft_neon"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_wavegraph_fft_scalar"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_wavegraph_fft_sse"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
 name = "bench_wavegraph_fft_wasm_simd"
+required-features = ["alloc"]
 harness = false
 
 [[bench]]
