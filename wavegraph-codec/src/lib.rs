@@ -12,8 +12,8 @@ pub use bits::BitReader;
 #[cfg(feature = "dsp")]
 /// Transform kernels for AAC and Vorbis.
 pub mod dsp {
-    pub use num_complex as complex;
     pub mod mdct;
+    pub use wavegraph_fft::num_complex as complex;
 }
 
 #[cfg(feature = "mpeg")]

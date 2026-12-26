@@ -6,6 +6,7 @@
 #![no_main]
 
 use core::{hint::black_box, panic::PanicInfo};
+use wavegraph_fft::dct::fixed::{dct2_32, dct4_6, dct4_18};
 use wavegraph_fft::{
     Fft, FftDirection, RealFft, TwiddleTable,
     algorithm::{
@@ -13,7 +14,7 @@ use wavegraph_fft::{
         butterflies::{Butterfly8, Butterfly9},
     },
     dct::{Dct2, Dct4ViaFft, algorithm::type2and3_butterflies::Type2And3Butterfly16},
-    mdct::{Mdct, MdctViaDct4, window_fn::Window},
+    mdct::{Mdct, MdctViaDct4, fill_imdct_rotations, imdct_with_scratch, window_fn::Window},
     num_complex::Complex32,
 };
 
@@ -42,7 +43,24 @@ pub extern "C" fn fft_probe() -> ! {
     let mut samples = [0.0; 36];
     let mut scratch = [0.0; 36];
 
+    let mut phases = [Complex32::default(); 16];
+    fill_imdct_rotations(&mut phases, 1.0);
+    let mut spectrum = [0.0; 32];
+    let mut raw = [0.0; 64];
+
     loop {
+        dct4_6(black_box(&[0.0; 6]), black_box(&mut [0.0; 6]));
+        dct4_18(black_box(&bins), black_box(&mut [0.0; 18]));
+        dct2_32(black_box(&[0.0; 32]), &mut spectrum);
+        imdct_with_scratch(
+            &spectrum,
+            &mut raw,
+            &mut block[..16],
+            &phases,
+            ROOTS.as_slice(),
+        );
+        black_box(&raw);
+
         forward.process(black_box(&mut block[..1024]));
         inverse.process(&mut block[..1024]);
         short.process_with_scratch(&mut block[..1024], &mut []);

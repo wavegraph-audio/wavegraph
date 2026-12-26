@@ -164,7 +164,19 @@ Without an allocator, the type-II and type-III butterflies cover 2, 3,
 an `N / 2`-point FFT and `N / 2` complex rotations. This also gives
 `mdct::MdctViaDct4` a way to process overlapping frames without a heap.
 
-For a long MP3 block, a 9-point FFT gives an 18-point DCT-IV. The
+For fixed blocks, `dct::fixed` offers 6- and 18-point DCT-IVs and
+a 32-point DCT-II. Each function writes a separate output array and
+needs no planner. These are the default MP3 kernels.
+
+For AAC and Vorbis, `mdct::imdct_with_scratch` writes all 2N samples
+without a window. The decoder supplies N/2 complex scratch values and
+keeps its own window transitions and overlap. Prepare rotations with
+`mdct::fill_imdct_rotations`, using gain 1/(2N) for AAC and 1 for
+Vorbis. A table of N/4 FFT roots also serves shorter power-of-two
+blocks. The fallible `mdct::try_imdct_with_fft` accepts a forward FFT
+callback and leaves the output untouched if that transform fails.
+
+For a long MP3 block, a 9-point FFT gives an alternate 18-point DCT-IV. The
 corresponding MDCT consumes two 18-sample blocks and emits 18 bins.
 With `f32`, the rotations take 72 bytes, the window takes 144 bytes,
 and a 144-byte scratch buffer serves both analysis and synthesis.

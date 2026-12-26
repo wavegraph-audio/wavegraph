@@ -65,7 +65,10 @@ use crate::{
     dct::{Dct4, DctNum, RequiredScratch},
 };
 
+mod inverse;
 pub mod window_fn;
+
+pub use inverse::{fill_fft_roots, fill_imdct_rotations, imdct_with_scratch, try_imdct_with_fft};
 
 /// Analysis and synthesis of half-overlapping blocks. The length counts
 /// coefficients, which is also the number of samples in one block.

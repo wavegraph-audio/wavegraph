@@ -8,10 +8,11 @@
 //! The `synthesis` module implements the polyphase synthesis filterbank of the MPEG audio standard.
 #![allow(
     clippy::arithmetic_side_effects,
-    clippy::identity_op,
     clippy::excessive_precision,
-    reason = "The unrolled transform and its reference coefficients use explicit zero offsets. All indices are bounded by 18 time slots, 32 subbands, and a 16-slot history."
+    reason = "Window indices are bounded by 18 time slots, 32 subbands, and a 16-slot history."
 )]
+
+use wavegraph_fft::dct::fixed::dct2_32;
 
 /// Synthesis window D[i], defined in Table B.3 of ISO/IEC 11172-3.
 #[allow(clippy::unreadable_literal)]
@@ -207,7 +208,7 @@ pub fn synthesis(state: &mut SynthesisState, in_samples: &[f32; 576], out: &mut 
         for i in 0..32 {
             subbands[i] = in_samples[18 * i + b];
         }
-        dct32(&subbands, &mut state.history[state.front]);
+        dct2_32(&subbands, &mut state.history[state.front]);
 
         // For each pair of ages 2j and 2j+1, apply the next 64 window
         // coefficients to the first half of the even V and the second
@@ -249,514 +250,6 @@ pub fn synthesis(state: &mut SynthesisState, in_samples: &[f32; 576], out: &mut 
     }
 }
 
-/// Performs a 32-point Discrete Cosine Transform (DCT) using Byeong Gi Lee's fast algorithm
-/// published in article [1] without inverse square-root 2 scaling.
-///
-/// This is a straight-forward implementation of the recursive algorithm, flattened into a single
-/// function body to avoid the overhead of function calls and the stack.
-///
-/// [1] B.G. Lee, "A new algorithm to compute the discrete cosine transform", IEEE Transactions
-/// on Acoustics, Speech, and Signal Processing, vol. 32, no. 6, pp. 1243-1245, 1984.
-///
-/// https://ieeexplore.ieee.org/document/1164443
-fn dct32(x: &[f32; 32], y: &mut [f32; 32]) {
-    // Lee's decomposition of an N-point DCT uses N/2 scale factors.
-    //
-    // c[i] = 1.0 / [2.0 * cos((PI / (2*N)) * (2*i + 1))]    for i = 0..N/2
-    //
-    // The table suffix is N/2, ranging from COS_16 to COS_1.
-    const COS_16: [f32; 16] = [
-        0.500_602_998_235_196_3,  // i= 0
-        0.505_470_959_897_543_6,  // i= 1
-        0.515_447_309_922_624_6,  // i= 2
-        0.531_042_591_089_784_1,  // i= 3
-        0.553_103_896_034_444_5,  // i= 4
-        0.582_934_968_206_133_9,  // i= 5
-        0.622_504_123_035_664_8,  // i= 6
-        0.674_808_341_455_005_7,  // i= 7
-        0.744_536_271_002_298_6,  // i= 8
-        0.839_349_645_415_526_8,  // i= 9
-        0.972_568_237_861_960_8,  // i=10
-        1.169_439_933_432_884_7,  // i=11
-        1.484_164_616_314_166_2,  // i=12
-        2.057_781_009_953_410_8,  // i=13
-        3.407_608_418_468_719_0,  // i=14
-        10.190_008_123_548_032_9, // i=15
-    ];
-
-    const COS_8: [f32; 8] = [
-        0.502_419_286_188_155_7, // i=0
-        0.522_498_614_939_688_9, // i=1
-        0.566_944_034_816_357_7, // i=2
-        0.646_821_783_359_990_1, // i=3
-        0.788_154_623_451_250_2, // i=4
-        1.060_677_685_990_347_1, // i=5
-        1.722_447_098_238_334_2, // i=6
-        5.101_148_618_689_155_3, // i=7
-    ];
-
-    const COS_4: [f32; 4] = [
-        0.509_795_579_104_159_2, // i=0
-        0.601_344_886_935_045_3, // i=1
-        0.899_976_223_136_415_6, // i=2
-        2.562_915_447_741_505_5, // i=3
-    ];
-
-    const COS_2: [f32; 2] = [
-        0.541_196_100_146_197_0, // i=0
-        1.306_562_964_876_376_4, // i=1
-    ];
-
-    const COS_1: f32 = 0.707_106_781_186_547_5;
-
-    // 16-point DCT decomposition
-    let mut t0 = [
-        (x[0] + x[32 - 1]),
-        (x[1] + x[32 - 2]),
-        (x[2] + x[32 - 3]),
-        (x[3] + x[32 - 4]),
-        (x[4] + x[32 - 5]),
-        (x[5] + x[32 - 6]),
-        (x[6] + x[32 - 7]),
-        (x[7] + x[32 - 8]),
-        (x[8] + x[32 - 9]),
-        (x[9] + x[32 - 10]),
-        (x[10] + x[32 - 11]),
-        (x[11] + x[32 - 12]),
-        (x[12] + x[32 - 13]),
-        (x[13] + x[32 - 14]),
-        (x[14] + x[32 - 15]),
-        (x[15] + x[32 - 16]),
-        (x[0] - x[32 - 1]) * COS_16[0],
-        (x[1] - x[32 - 2]) * COS_16[1],
-        (x[2] - x[32 - 3]) * COS_16[2],
-        (x[3] - x[32 - 4]) * COS_16[3],
-        (x[4] - x[32 - 5]) * COS_16[4],
-        (x[5] - x[32 - 6]) * COS_16[5],
-        (x[6] - x[32 - 7]) * COS_16[6],
-        (x[7] - x[32 - 8]) * COS_16[7],
-        (x[8] - x[32 - 9]) * COS_16[8],
-        (x[9] - x[32 - 10]) * COS_16[9],
-        (x[10] - x[32 - 11]) * COS_16[10],
-        (x[11] - x[32 - 12]) * COS_16[11],
-        (x[12] - x[32 - 13]) * COS_16[12],
-        (x[13] - x[32 - 14]) * COS_16[13],
-        (x[14] - x[32 - 15]) * COS_16[14],
-        (x[15] - x[32 - 16]) * COS_16[15],
-    ];
-
-    // 16-point DCT decomposition of t0[0..16]
-    {
-        let mut t1 = [
-            (t0[0] + t0[16 - 1]),
-            (t0[1] + t0[16 - 2]),
-            (t0[2] + t0[16 - 3]),
-            (t0[3] + t0[16 - 4]),
-            (t0[4] + t0[16 - 5]),
-            (t0[5] + t0[16 - 6]),
-            (t0[6] + t0[16 - 7]),
-            (t0[7] + t0[16 - 8]),
-            (t0[0] - t0[16 - 1]) * COS_8[0],
-            (t0[1] - t0[16 - 2]) * COS_8[1],
-            (t0[2] - t0[16 - 3]) * COS_8[2],
-            (t0[3] - t0[16 - 4]) * COS_8[3],
-            (t0[4] - t0[16 - 5]) * COS_8[4],
-            (t0[5] - t0[16 - 6]) * COS_8[5],
-            (t0[6] - t0[16 - 7]) * COS_8[6],
-            (t0[7] - t0[16 - 8]) * COS_8[7],
-        ];
-
-        // 8-point DCT decomposition of t1[0..8]
-        {
-            let mut t2 = [
-                (t1[0] + t1[8 - 1]),
-                (t1[1] + t1[8 - 2]),
-                (t1[2] + t1[8 - 3]),
-                (t1[3] + t1[8 - 4]),
-                (t1[0] - t1[8 - 1]) * COS_4[0],
-                (t1[1] - t1[8 - 2]) * COS_4[1],
-                (t1[2] - t1[8 - 3]) * COS_4[2],
-                (t1[3] - t1[8 - 4]) * COS_4[3],
-            ];
-
-            // 4-point DCT decomposition of t2[0..4]
-            {
-                let mut t3 = [
-                    (t2[0] + t2[4 - 1]),
-                    (t2[1] + t2[4 - 2]),
-                    (t2[0] - t2[4 - 1]) * COS_2[0],
-                    (t2[1] - t2[4 - 2]) * COS_2[1],
-                ];
-
-                // 2-point DCT decomposition of t3[0..2]
-                {
-                    let t4 = [(t3[0] + t3[2 - 1]), (t3[0] - t3[2 - 1]) * COS_1];
-
-                    t3[0] = t4[0];
-                    t3[1] = t4[1];
-                }
-
-                // 2-point DCT decomposition of t3[2..4]
-                {
-                    let t4 = [(t3[2] + t3[4 - 1]), (t3[2] - t3[4 - 1]) * COS_1];
-
-                    t3[2 + 0] = t4[0];
-                    t3[2 + 1] = t4[1];
-                }
-
-                t2[0 + 0] = t3[0];
-                t2[0 + 1] = t3[2] + t3[3];
-                t2[0 + 2] = t3[1];
-                t2[0 + 3] = t3[3];
-            }
-
-            // 4-point DCT decomposition of t2[4..8]
-            {
-                let mut t3 = [
-                    (t2[4] + t2[8 - 1]),
-                    (t2[5] + t2[8 - 2]),
-                    (t2[4] - t2[8 - 1]) * COS_2[0],
-                    (t2[5] - t2[8 - 2]) * COS_2[1],
-                ];
-
-                // 2-point DCT decomposition of t3[0..2]
-                {
-                    let t4 = [(t3[0] + t3[2 - 1]), (t3[0] - t3[2 - 1]) * COS_1];
-
-                    t3[0] = t4[0];
-                    t3[1] = t4[1];
-                }
-
-                // 2-point DCT decomposition of t3[2..4]
-                {
-                    let t4 = [(t3[2] + t3[4 - 1]), (t3[2] - t3[4 - 1]) * COS_1];
-
-                    t3[2 + 0] = t4[0];
-                    t3[2 + 1] = t4[1];
-                }
-
-                t2[4 + 0] = t3[0];
-                t2[4 + 1] = t3[2] + t3[3];
-                t2[4 + 2] = t3[1];
-                t2[4 + 3] = t3[3];
-            }
-
-            // Recombine t2[0..4] and t2[4..8], overwriting t1[0..8].
-            for i in 0..3 {
-                t1[(i << 1) + 0] = t2[i];
-                t1[(i << 1) + 1] = t2[4 + i] + t2[4 + i + 1];
-            }
-
-            t1[8 - 2] = t2[4 - 1];
-            t1[8 - 1] = t2[8 - 1];
-        }
-
-        // 8-point DCT decomposition of t1[8..16]
-        {
-            let mut t2 = [
-                (t1[8] + t1[16 - 1]),
-                (t1[9] + t1[16 - 2]),
-                (t1[10] + t1[16 - 3]),
-                (t1[11] + t1[16 - 4]),
-                (t1[8] - t1[16 - 1]) * COS_4[0],
-                (t1[9] - t1[16 - 2]) * COS_4[1],
-                (t1[10] - t1[16 - 3]) * COS_4[2],
-                (t1[11] - t1[16 - 4]) * COS_4[3],
-            ];
-
-            // 4-point DCT decomposition of t2[0..4]
-            {
-                let mut t3 = [
-                    (t2[0] + t2[4 - 1]),
-                    (t2[1] + t2[4 - 2]),
-                    (t2[0] - t2[4 - 1]) * COS_2[0],
-                    (t2[1] - t2[4 - 2]) * COS_2[1],
-                ];
-
-                // 2-point DCT decomposition of t3[0..2]
-                {
-                    let t4 = [(t3[0] + t3[2 - 1]), (t3[0] - t3[2 - 1]) * COS_1];
-
-                    t3[0] = t4[0];
-                    t3[1] = t4[1];
-                }
-
-                // 2-point DCT decomposition of t3[2..4]
-                {
-                    let t4 = [(t3[2] + t3[4 - 1]), (t3[2] - t3[4 - 1]) * COS_1];
-
-                    t3[2 + 0] = t4[0];
-                    t3[2 + 1] = t4[1];
-                }
-
-                t2[0 + 0] = t3[0];
-                t2[0 + 1] = t3[2] + t3[3];
-                t2[0 + 2] = t3[1];
-                t2[0 + 3] = t3[3];
-            }
-
-            // 4-point DCT decomposition of t2[4..8]
-            {
-                let mut t3 = [
-                    (t2[4] + t2[8 - 1]),
-                    (t2[5] + t2[8 - 2]),
-                    (t2[4] - t2[8 - 1]) * COS_2[0],
-                    (t2[5] - t2[8 - 2]) * COS_2[1],
-                ];
-
-                // 2-point DCT decomposition of t3[0..2]
-                {
-                    let t4 = [(t3[0] + t3[2 - 1]), (t3[0] - t3[2 - 1]) * COS_1];
-
-                    t3[0] = t4[0];
-                    t3[1] = t4[1];
-                }
-
-                // 2-point DCT decomposition of t3[2..4]
-                {
-                    let t4 = [(t3[2] + t3[4 - 1]), (t3[2] - t3[4 - 1]) * COS_1];
-
-                    t3[2 + 0] = t4[0];
-                    t3[2 + 1] = t4[1];
-                }
-
-                t2[4 + 0] = t3[0];
-                t2[4 + 1] = t3[2] + t3[3];
-                t2[4 + 2] = t3[1];
-                t2[4 + 3] = t3[3];
-            }
-
-            // Recombine t2[0..4] and t2[4..8], overwriting t1[8..16].
-            for i in 0..3 {
-                t1[8 + (i << 1) + 0] = t2[i];
-                t1[8 + (i << 1) + 1] = t2[4 + i] + t2[4 + i + 1];
-            }
-
-            t1[16 - 2] = t2[4 - 1];
-            t1[16 - 1] = t2[8 - 1];
-        }
-
-        // Recombine t1[0..8] and t1[8..16], overwriting t0[0..16].
-        for i in 0..7 {
-            t0[(i << 1) + 0] = t1[i];
-            t0[(i << 1) + 1] = t1[8 + i] + t1[8 + i + 1];
-        }
-
-        t0[16 - 2] = t1[8 - 1];
-        t0[16 - 1] = t1[16 - 1];
-    }
-
-    // 16-point DCT decomposition of t0[16..32]
-    {
-        let mut t1 = [
-            (t0[16] + t0[32 - 1]),
-            (t0[17] + t0[32 - 2]),
-            (t0[18] + t0[32 - 3]),
-            (t0[19] + t0[32 - 4]),
-            (t0[20] + t0[32 - 5]),
-            (t0[21] + t0[32 - 6]),
-            (t0[22] + t0[32 - 7]),
-            (t0[23] + t0[32 - 8]),
-            (t0[16] - t0[32 - 1]) * COS_8[0],
-            (t0[17] - t0[32 - 2]) * COS_8[1],
-            (t0[18] - t0[32 - 3]) * COS_8[2],
-            (t0[19] - t0[32 - 4]) * COS_8[3],
-            (t0[20] - t0[32 - 5]) * COS_8[4],
-            (t0[21] - t0[32 - 6]) * COS_8[5],
-            (t0[22] - t0[32 - 7]) * COS_8[6],
-            (t0[23] - t0[32 - 8]) * COS_8[7],
-        ];
-
-        // 8-point DCT decomposition of t1[0..8]
-        {
-            let mut t2 = [
-                (t1[0] + t1[8 - 1]),
-                (t1[1] + t1[8 - 2]),
-                (t1[2] + t1[8 - 3]),
-                (t1[3] + t1[8 - 4]),
-                (t1[0] - t1[8 - 1]) * COS_4[0],
-                (t1[1] - t1[8 - 2]) * COS_4[1],
-                (t1[2] - t1[8 - 3]) * COS_4[2],
-                (t1[3] - t1[8 - 4]) * COS_4[3],
-            ];
-
-            // 4-point DCT decomposition of t2[0..4]
-            {
-                let mut t3 = [
-                    (t2[0] + t2[4 - 1]),
-                    (t2[1] + t2[4 - 2]),
-                    (t2[0] - t2[4 - 1]) * COS_2[0],
-                    (t2[1] - t2[4 - 2]) * COS_2[1],
-                ];
-
-                // 2-point DCT decomposition of t3[0..2]
-                {
-                    let t4 = [(t3[0] + t3[2 - 1]), (t3[0] - t3[2 - 1]) * COS_1];
-
-                    t3[0] = t4[0];
-                    t3[1] = t4[1];
-                }
-
-                // 2-point DCT decomposition of t3[2..4]
-                {
-                    let t4 = [(t3[2] + t3[4 - 1]), (t3[2] - t3[4 - 1]) * COS_1];
-
-                    t3[2 + 0] = t4[0];
-                    t3[2 + 1] = t4[1];
-                }
-
-                t2[0 + 0] = t3[0];
-                t2[0 + 1] = t3[2] + t3[3];
-                t2[0 + 2] = t3[1];
-                t2[0 + 3] = t3[3];
-            }
-
-            // 4-point DCT decomposition of t2[4..8]
-            {
-                let mut t3 = [
-                    (t2[4] + t2[8 - 1]),
-                    (t2[5] + t2[8 - 2]),
-                    (t2[4] - t2[8 - 1]) * COS_2[0],
-                    (t2[5] - t2[8 - 2]) * COS_2[1],
-                ];
-
-                // 2-point DCT decomposition of t3[0..2]
-                {
-                    let t4 = [(t3[0] + t3[2 - 1]), (t3[0] - t3[2 - 1]) * COS_1];
-
-                    t3[0] = t4[0];
-                    t3[1] = t4[1];
-                }
-
-                // 2-point DCT decomposition of t3[2..4]
-                {
-                    let t4 = [(t3[2] + t3[4 - 1]), (t3[2] - t3[4 - 1]) * COS_1];
-
-                    t3[2 + 0] = t4[0];
-                    t3[2 + 1] = t4[1];
-                }
-
-                t2[4 + 0] = t3[0];
-                t2[4 + 1] = t3[2] + t3[3];
-                t2[4 + 2] = t3[1];
-                t2[4 + 3] = t3[3];
-            }
-
-            // Recombine t2[0..4] and t2[4..8], overwriting t1[0..8].
-            for i in 0..3 {
-                t1[(i << 1) + 0] = t2[i];
-                t1[(i << 1) + 1] = t2[4 + i] + t2[4 + i + 1];
-            }
-
-            t1[8 - 2] = t2[4 - 1];
-            t1[8 - 1] = t2[8 - 1];
-        }
-
-        // 8-point DCT decomposition of t1[8..16]
-        {
-            let mut t2 = [
-                (t1[8] + t1[16 - 1]),
-                (t1[9] + t1[16 - 2]),
-                (t1[10] + t1[16 - 3]),
-                (t1[11] + t1[16 - 4]),
-                (t1[8] - t1[16 - 1]) * COS_4[0],
-                (t1[9] - t1[16 - 2]) * COS_4[1],
-                (t1[10] - t1[16 - 3]) * COS_4[2],
-                (t1[11] - t1[16 - 4]) * COS_4[3],
-            ];
-
-            // 4-point DCT decomposition of t2[0..4]
-            {
-                let mut t3 = [
-                    (t2[0] + t2[4 - 1]),
-                    (t2[1] + t2[4 - 2]),
-                    (t2[0] - t2[4 - 1]) * COS_2[0],
-                    (t2[1] - t2[4 - 2]) * COS_2[1],
-                ];
-
-                // 2-point DCT decomposition of t3[0..2]
-                {
-                    let t4 = [(t3[0] + t3[2 - 1]), (t3[0] - t3[2 - 1]) * COS_1];
-
-                    t3[0] = t4[0];
-                    t3[1] = t4[1];
-                }
-
-                // 2-point DCT decomposition of t3[2..4]
-                {
-                    let t4 = [(t3[2] + t3[4 - 1]), (t3[2] - t3[4 - 1]) * COS_1];
-
-                    t3[2 + 0] = t4[0];
-                    t3[2 + 1] = t4[1];
-                }
-
-                t2[0 + 0] = t3[0];
-                t2[0 + 1] = t3[2] + t3[3];
-                t2[0 + 2] = t3[1];
-                t2[0 + 3] = t3[3];
-            }
-
-            // 4-point DCT decomposition of t2[4..8]
-            {
-                let mut t3 = [
-                    (t2[4] + t2[8 - 1]),
-                    (t2[5] + t2[8 - 2]),
-                    (t2[4] - t2[8 - 1]) * COS_2[0],
-                    (t2[5] - t2[8 - 2]) * COS_2[1],
-                ];
-
-                // 2-point DCT decomposition of t3[0..2]
-                {
-                    let t4 = [(t3[0] + t3[2 - 1]), (t3[0] - t3[2 - 1]) * COS_1];
-
-                    t3[0] = t4[0];
-                    t3[1] = t4[1];
-                }
-
-                // 2-point DCT decomposition of t3[2..4]
-                {
-                    let t4 = [(t3[2] + t3[4 - 1]), (t3[2] - t3[4 - 1]) * COS_1];
-
-                    t3[2 + 0] = t4[0];
-                    t3[2 + 1] = t4[1];
-                }
-
-                t2[4 + 0] = t3[0];
-                t2[4 + 1] = t3[2] + t3[3];
-                t2[4 + 2] = t3[1];
-                t2[4 + 3] = t3[3];
-            }
-
-            // Recombine t2[0..4] and t2[4..8], overwriting t1[8..16].
-            for i in 0..3 {
-                t1[8 + (i << 1) + 0] = t2[i];
-                t1[8 + (i << 1) + 1] = t2[4 + i] + t2[4 + i + 1];
-            }
-
-            t1[16 - 2] = t2[4 - 1];
-            t1[16 - 1] = t2[8 - 1];
-        }
-
-        // Recombine t1[0..8] and t1[8..16], overwriting t0[0..16].
-        for i in 0..7 {
-            t0[16 + (i << 1) + 0] = t1[i];
-            t0[16 + (i << 1) + 1] = t1[8 + i] + t1[8 + i + 1];
-        }
-
-        t0[32 - 2] = t1[8 - 1];
-        t0[32 - 1] = t1[16 - 1];
-    }
-
-    // Recombine t1[0..16] and t1[16..32] into y.
-    for i in 0..15 {
-        y[(i << 1) + 0] = t0[i];
-        y[(i << 1) + 1] = t0[16 + i] + t0[16 + i + 1];
-    }
-
-    y[32 - 2] = t0[16 - 1];
-    y[32 - 1] = t0[32 - 1];
-}
-
 #[cfg(test)]
 #[allow(
     clippy::cast_possible_truncation,
@@ -764,7 +257,7 @@ fn dct32(x: &[f32; 32], y: &mut [f32; 32]) {
     reason = "DCT indices fit five bits and reference coefficients are rounded to binary32."
 )]
 mod tests {
-    use super::{SYNTHESIS_D, SynthesisState, dct32, synthesis};
+    use super::{SYNTHESIS_D, SynthesisState, dct2_32, synthesis};
     use core::f64;
 
     #[test]
@@ -784,7 +277,7 @@ mod tests {
             for slot in 0..18 {
                 let x = core::array::from_fn(|s| input[18 * s + slot]);
                 let mut c = [0.0; 32];
-                dct32(&x, &mut c);
+                dct2_32(&x, &mut c);
                 vectors.rotate_right(1);
                 vectors[0] = core::array::from_fn(|i| match i {
                     0..16 => c[16 + i],
@@ -811,7 +304,7 @@ mod tests {
         assert_eq!(pcm, [0.0; 576]);
     }
 
-    fn dct32_analytical(x: &[f32; 32]) -> [f32; 32] {
+    fn dct2_32_analytical(x: &[f32; 32]) -> [f32; 32] {
         const PI_32: f64 = f64::consts::PI / 32.0;
 
         let mut result = [0f32; 32];
@@ -827,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn verify_dct32() {
+    fn verify_dct2_32() {
         const TEST_VECTOR: [f32; 32] = [
             0.1710, 0.1705, 0.3476, 0.1866, 0.4784, 0.6525, 0.2690, 0.9996, //
             0.1864, 0.7277, 0.1163, 0.6620, 0.0911, 0.3225, 0.1126, 0.5344, //
@@ -836,9 +329,9 @@ mod tests {
         ];
 
         let mut test_result = [0f32; 32];
-        dct32(&TEST_VECTOR, &mut test_result);
+        dct2_32(&TEST_VECTOR, &mut test_result);
 
-        let actual_result = dct32_analytical(&TEST_VECTOR);
+        let actual_result = dct2_32_analytical(&TEST_VECTOR);
         for i in 0..32 {
             assert!((actual_result[i] - test_result[i]).abs() < 0.00001);
         }

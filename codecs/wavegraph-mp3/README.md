@@ -53,10 +53,14 @@ applies to the magnitude before synthesis. PCM can differ from the
 default decoder. A binary that also decodes AAC can still link the full
 table.
 
-## Long-block transform experiment
+## Cosine transforms
 
-The optional `fft-dct` feature uses the allocation-free 18-point DCT-IV
-in [wavegraph-fft](../../wavegraph-fft) for 36-sample IMDCT windows.
+[wavegraph-fft](../../wavegraph-fft) supplies the six- and 18-point
+DCT-IV kernels and the 32-point synthesis DCT-II. The decoder keeps
+the MPEG windows, overlap history, and polyphase synthesis filter.
+
+The optional `fft-dct` feature replaces the default scaled 18-point
+transform with a nine-point complex FFT for 36-sample IMDCT windows.
 It packs nine complex pairs on the stack and shares a read-only plan.
 The transform normalization and overlap rule are unchanged. Floating-point
 rounding can change the low bits of the PCM. The feature is independent

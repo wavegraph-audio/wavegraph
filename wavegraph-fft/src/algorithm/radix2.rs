@@ -120,15 +120,25 @@ impl<'a, T: FftNum + Float> Radix2<'a, T> {
         direction: FftDirection,
         table: &'a TwiddleTable<T, HALF>,
     ) -> Result<Self, Radix2Error> {
-        if !len.is_power_of_two() {
+        Self::from_roots(len, direction, table.as_slice())
+    }
+
+    // Codec plans also borrow roots built from stream metadata or
+    // generated in build.rs. The largest transform fixes the grid.
+    pub(crate) fn from_roots(
+        len: usize,
+        direction: FftDirection,
+        roots: &'a [Complex<T>],
+    ) -> Result<Self, Radix2Error> {
+        if !len.is_power_of_two() || !roots.len().is_power_of_two() {
             return Err(Radix2Error::InvalidLength);
         }
-        if len / 2 > HALF {
+        if len / 2 > roots.len() {
             return Err(Radix2Error::TableTooShort);
         }
         Ok(Self {
             len,
-            roots: table.as_slice(),
+            roots,
             direction,
         })
     }

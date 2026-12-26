@@ -8202,8 +8202,7 @@ name = "wavegraph-codec"
 version = "0.3.0-pre"
 dependencies = [
  "libm",
- "num-complex",
- "num-traits",
+ "wavegraph-fft",
 ]
 
 [[package]]

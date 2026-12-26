@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &media-paths
       - 'wavegraph-codec/**'
+      - 'wavegraph-fft/**'
       - 'codecs/**'
       - 'wavegraph-media/**'
       - 'wavegraph-rbox/**'

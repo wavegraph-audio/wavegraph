@@ -32,11 +32,6 @@ pub fn write_tables(mut out: impl Write) -> Result<()> {
     )?;
     writeln!(
         out,
-        "pub(super) static IMDCT_HALF_COS_12: [[f32; 6]; 6] = {:?};",
-        init_imdct_half_cos_12()
-    )?;
-    writeln!(
-        out,
         "pub(super) static ANTIALIAS_CS_CA: ([f32; 8], [f32; 8]) = {:?};",
         init_antialias_cs_ca()
     )?;
@@ -104,22 +99,6 @@ fn init_imdct_windows() -> [[f32; 36]; 4] {
     windows[3][18..].copy_from_slice(&long[18..]);
 
     windows
-}
-
-fn init_imdct_half_cos_12() -> [[f32; 6]; 6] {
-    const PI_24: f64 = f64::consts::PI / 24.0;
-
-    let mut cos = [[0f32; 6]; 6];
-
-    for (i, cos_i) in cos.iter_mut().enumerate() {
-        for (k, cos_ik) in cos_i.iter_mut().enumerate() {
-            // Only compute the middle half of the cosine lookup table (i offset by 3).
-            let n = (2 * (i + 3) + (12 / 2) + 1) * (2 * k + 1);
-            *cos_ik = libm::cos(PI_24 * n as f64) as f32;
-        }
-    }
-
-    cos
 }
 
 /// Pair of lookup tables, CS and CA, for alias reduction.
