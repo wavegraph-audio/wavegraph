@@ -58,6 +58,28 @@ processors and available bus count. Success switches the instructions
 and taps together. Failure preserves both. The optional `async` feature
 lets an editor wait for the first block accepted by the output.
 
+### When a voice leaves the schedule
+
+Suppose an edit disconnects a held voice just before its note-off arrives.
+`render` rejects a nonempty batch for that slot before writing audio.
+Silently dropping the release can leave the voice sounding on its return.
+Use the two operations independently according to the lifetime of the voice.
+
+* **Park and resume.** `replace` preserves the disconnected voice's state.
+  Before rendering, `route_events` takes a mutable table of borrowed
+  slices. It returns each nonempty inactive batch to a host callback in
+  slot order and clears that entry. Reconcile pending releases before
+  resuming. The active events still undergo the usual render checks.
+* **Retire.** `replace_with` visits each newly disconnected processor once
+  in the previous call order. A host can reset voices or clear delay
+  history there. The callback runs only after a successful edit. A move
+  within the schedule never triggers it. Use `route_events` to account
+  for stale batches that arrive after retirement.
+
+Both operations use a temporary 256-bit set of called slots. No extra
+storage is retained between blocks. Replacement still switches at a block
+boundary. It does not smooth the change in level or topology.
+
 ## Boundaries
 
 The VM is `no_std` and forbids unsafe code. The resource report counts

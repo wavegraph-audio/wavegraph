@@ -6,3 +6,7 @@
   `wavegraph-dsp`. The original import paths remain available.
 - Inspect a program with `verify`, load it with ordered output taps,
   and switch the taps and instructions together between blocks.
+- Add `Patch::route_events` to return inactive batches to the host and
+  `Patch::replace_with` to handle newly disconnected processors once.
+  Plain `render` still rejects stale events, and `replace` still parks
+  disconnected processors with their state intact.

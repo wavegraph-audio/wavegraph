@@ -48,6 +48,9 @@ pub fn pcm16_from_f32(sample: f32) -> i16 {
 
 /// Signed 24-bit PCM stored right-aligned in a native-endian `i32`.
 ///
+/// Every sample lies in `-8_388_608..=8_388_607`. This keeps the sign
+/// intact when converting to narrower PCM by dropping low bits.
+///
 /// Use [`Self::from_pcm_i32`] for a mixer accumulator in 24-bit units and
 /// [`super::FromSample`] to rescale a full-width 32-bit signal.
 #[repr(transparent)]
@@ -72,20 +75,66 @@ impl I24 {
         }
     }
 
-    /// Store a word verbatim, without checking or clipping its range.
-    /// Out-of-range words do not represent valid samples. Clip accumulators
-    /// with [`Self::from_pcm_i32`] before converting to another format.
+    /// Compatibility alias for [`Self::from_pcm_i32`].
+    ///
+    /// Earlier versions stored out-of-range words verbatim. This constructor
+    /// now clips them to the nearest rail. In-range words are unchanged.
     #[must_use]
     #[inline]
     pub const fn new_unchecked(word: i32) -> Self {
-        Self(word)
+        Self::from_pcm_i32(word)
     }
 
     /// Clip an integer in 24-bit PCM units without rescaling it.
     #[must_use]
     #[inline]
-    pub fn from_pcm_i32(word: i32) -> Self {
-        Self(word.clamp(Self::MIN.0, Self::MAX.0))
+    pub const fn from_pcm_i32(word: i32) -> Self {
+        if word < Self::MIN.0 {
+            Self::MIN
+        } else if word > Self::MAX.0 {
+            Self::MAX
+        } else {
+            Self(word)
+        }
+    }
+
+    /// Apply a fader in units of 1/128, limited to silence through unity.
+    /// The signed shift rounds negative fractions toward minus infinity.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The product of a Q23 count and a level in 0..=128 fits in i32."
+    )]
+    #[inline]
+    #[must_use]
+    pub fn attenuate(self, level: i32) -> Self {
+        // The scaled value lies between the original count and zero.
+        // Both endpoints are integers, so flooring stays in that interval.
+        // The Q23 attenuation proof lets us omit a second sample clamp.
+        Self((self.0 * level.clamp(0, 128)) >> 7)
+    }
+
+    /// Interpolate two signed PCM16 samples in Q23 units. A fraction of
+    /// zero selects `a` and `steps` selects `b`. Clamp the position to
+    /// this closed interval before computing the displacement.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        reason = "The numerator fits in 40 magnitude bits and the result lies between Q23 endpoints."
+    )]
+    #[inline]
+    #[must_use]
+    pub fn interpolate_pcm16(a: i16, b: i16, fraction: i64, steps: core::num::NonZeroU16) -> Self {
+        // One PCM16 count spans 256 Q23 counts. The endpoint difference
+        // and the position each have magnitude at most 65535, so the
+        // numerator below has magnitude less than 2^40.
+        let steps = i64::from(steps.get());
+        let t = fraction.clamp(0, steps);
+        let delta = i64::from(b) - i64::from(a);
+
+        // Round only the displacement toward zero. Even on a descending
+        // ramp this keeps the result between a * 256 and b * 256.
+        let value = (i64::from(a) << 8) + delta * t * 256 / steps;
+        Self(value as i32)
     }
 
     /// Truncate a float in 24-bit PCM units toward zero, clipping overloads

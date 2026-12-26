@@ -189,6 +189,41 @@ impl<'code, const OPS: usize, const PORTS: usize> Program<'code, OPS, PORTS> {
     }
 }
 
+// One bit per object covers the whole byte address space. Reuse the
+// verifier's representation when routing pending events across an edit.
+// Keep the 32 bytes temporary so resident patches need no extra storage.
+#[derive(Default)]
+struct Calls([u32; 8]);
+
+impl Calls {
+    // The high three bits select a word, the low five its bit.
+    fn position(id: u8) -> (usize, u32) {
+        (usize::from(id >> 5), 1_u32 << (id & 31))
+    }
+
+    fn insert(&mut self, id: u8) -> bool {
+        let (word, bit) = Self::position(id);
+        let fresh = self.0[word] & bit == 0;
+        self.0[word] |= bit;
+        fresh
+    }
+
+    fn contains(&self, id: u8) -> bool {
+        let (word, bit) = Self::position(id);
+        self.0[word] & bit != 0
+    }
+
+    fn of(ops: &[Op<'_>]) -> Self {
+        let mut calls = Self::default();
+        for op in ops {
+            if let Op::Call { object, .. } = op {
+                calls.insert(*object);
+            }
+        }
+        calls
+    }
+}
+
 // Both inspection and loading check the same prefix before accepting an
 // instruction. The private sink can fill an inline table or count the
 // operation. A partial table can never escape a failed load.
@@ -202,10 +237,9 @@ fn scan<'code>(
         return Err(Error::Version);
     };
 
-    // Before the first instruction no bus is readable. A byte addresses
-    // 256 possible objects, so eight 32-bit words hold the entire set.
+    // Before the first instruction no bus is readable and no object has run.
     let mut buses = 0_usize;
-    let mut called = [0_u32; 8];
+    let mut called = Calls::default();
 
     while !code.is_empty() {
         let (op, next) = Op::decode(code).map_err(Error::Instruction)?;
@@ -219,15 +253,11 @@ fn scan<'code>(
                 inputs,
                 outputs,
             } => {
-                // The high three bits select the word, the low five the
-                // bit within it. Two consumers may share a bus, but a
-                // second call would advance the voice's state twice.
-                let word = &mut called[usize::from(object >> 5)];
-                let bit = 1_u32 << (object & 31);
-                if *word & bit != 0 {
+                // Two consumers may share a bus, but a second call would
+                // advance the voice's state twice.
+                if !called.insert(object) {
                     return Err(Error::Object);
                 }
-                *word |= bit;
 
                 // The renderer gathers one slice per signal port into
                 // two fixed-size tables. Check each side separately.
@@ -386,6 +416,8 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
     /// Object indices still refer to the same instances. An omitted voice
     /// receives no processing calls while disconnected. Bus numbers, however,
     /// belong to the new schedule. [`Self::taps`] changes with it.
+    /// Use [`Self::replace_with`] to reset a voice on removal instead of
+    /// resuming its old note when the voice returns.
     ///
     /// # Errors
     /// If the program needs more than `available_buses` or the object layouts
@@ -405,6 +437,71 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
         self.ops = &program.ops;
         self.buses = program.buses();
         self.taps = program.taps;
+        Ok(())
+    }
+
+    /// Switch schedules, then visit each processor that just stopped running.
+    ///
+    /// The host can release held notes or clear delay history in `retire`.
+    /// Moving a call to another position preserves its state. An object
+    /// already disconnected stays untouched. On the audio thread the
+    /// callback must be bounded, nonblocking, and allocation-free.
+    ///
+    /// # Errors
+    /// [`Self::replace`] rejects an incompatible edit before the first
+    /// callback, leaving the old schedule and all its processors intact.
+    pub fn replace_with<const OPS: usize>(
+        &mut self,
+        program: &'run Program<'_, OPS, PORTS>,
+        available_buses: usize,
+        mut retire: impl FnMut(u8, &mut P),
+    ) -> Result<(), Error> {
+        let old = self.ops;
+        self.replace(program, available_buses)?;
+
+        // The difference of the two call sets is exactly the set of
+        // removed processors. Scanning the old instructions preserves
+        // call order, and verification rules out a second visit.
+        let active = Calls::of(self.ops);
+        for op in old {
+            if let Op::Call { object, .. } = *op
+                && !active.contains(object)
+            {
+                retire(object, self.objects[usize::from(object)]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Route a pending batch table to the current schedule before rendering.
+    ///
+    /// A note-off may still target a disconnected voice. Return each
+    /// nonempty inactive batch to the host in slot order and replace that
+    /// slice with an empty one. Retain or reconcile releases for parked
+    /// voices, or reset the voice on removal with [`Self::replace_with`].
+    /// A batch for an active processor keeps its exact order and offsets.
+    /// [`Self::render`] still checks those events before running any node.
+    ///
+    /// # Errors
+    /// If the table exceeds the bound objects or the 256 addressable slots,
+    /// return [`Error::Event`] without changing any slice or calling `inactive`.
+    pub fn route_events<'events>(
+        &self,
+        events: &mut [&'events [Event<M>]],
+        mut inactive: impl FnMut(u8, &'events [Event<M>]),
+    ) -> Result<(), Error> {
+        if events.len() > self.objects.len() || events.len() > 256 {
+            return Err(Error::Event);
+        }
+
+        // Only CALL reads events. Keep empty slots in place so later
+        // batches still index the same processors after a sparse edit.
+        let active = Calls::of(self.ops);
+        for (id, batch) in (0..=u8::MAX).zip(events) {
+            if !batch.is_empty() && !active.contains(id) {
+                inactive(id, core::mem::take(batch));
+            }
+        }
         Ok(())
     }
 

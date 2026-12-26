@@ -8,6 +8,8 @@ on:
       - 'wavegraph-vm/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-dsp/**'
+      - 'wavegraph-dj/src/audio/level.rs'
+      - 'wavegraph-dj/src/audio/pitch.rs'
       - 'wavegraph-fm1/assets/**'
       - 'wavegraph-fm1/src/instrument/budget.rs'
       - 'wavegraph-fm1/tests/reference.rs'
@@ -55,11 +57,22 @@ jobs:
         working-directory: wavegraph-lean
         run: |
           lake env leanexport WaveGraph -- \
-            WaveGraph.verify_sound WaveGraph.render_total WaveGraph.Q23.gain64 \
+            WaveGraph.verify_sound WaveGraph.render_total \
+            WaveGraph.encode_iff WaveGraph.decode_encode WaveGraph.encode_decode \
+            WaveGraph.Graph.ready_order WaveGraph.Graph.translation_correct \
+            WaveGraph.Q23.pcm_valid WaveGraph.Q23.pcm_of_valid WaveGraph.Q23.gain64 \
+            WaveGraph.Q23.attenuate_valid WaveGraph.Q23.attenuate_eq_gain \
+            WaveGraph.Q23.interpolate_numerator WaveGraph.Q23.interpolate_valid \
+            WaveGraph.Q23.sum_eq_saturating WaveGraph.Q23.mix_low WaveGraph.Q23.mix_in_range WaveGraph.Q23.mix_high \
+            WaveGraph.Q23.mix_not_associative WaveGraph.Q23.gain64_mix_iff \
+            WaveGraph.Rack.run_mix WaveGraph.Rack.run_routed \
+            WaveGraph.Rack.routeEvents_active WaveGraph.Rack.routeEvents_inactive \
+            WaveGraph.Rack.mem_retired WaveGraph.Rack.retired_nodup \
+            WaveGraph.FM1.routes \
             > .lake/proofs.ndjson
           lake env nanoda_bin nanoda.json < .lake/proofs.ndjson
       - uses: dtolnay/rust-toolchain@stable
-      - name: Collect verifier reports and gain results from Rust
+      - name: Collect compiled racks, verifier reports, and PCM results from Rust
         env:
           WAVEGRAPH_LEAN_CASES: ${{ runner.temp }}/cases.txt
         run: cargo test --locked -p wavegraph-fm1 --test reference

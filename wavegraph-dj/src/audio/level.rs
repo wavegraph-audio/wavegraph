@@ -53,8 +53,8 @@ impl Channel {
         if !self.gain.unity() {
             for (l, r) in left.iter_mut().zip(&mut **right) {
                 let gain = self.gain.next();
-                *l = I24::new_unchecked((l.inner() * gain) >> 7);
-                *r = I24::new_unchecked((r.inner() * gain) >> 7);
+                *l = l.attenuate(gain);
+                *r = r.attenuate(gain);
             }
         }
         for (samples, envelope) in [left, right].into_iter().zip(&mut self.envelope) {
@@ -66,7 +66,7 @@ impl Channel {
             *envelope = (23 * *envelope + mean) / 24;
             if fade != i32::from(UNITY) {
                 for sample in signal {
-                    *sample = I24::new_unchecked((sample.inner() * fade) >> 7);
+                    *sample = sample.attenuate(fade);
                 }
             }
         }
