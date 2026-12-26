@@ -5,6 +5,18 @@ use crate::FftDirection;
 use core::num::NonZeroU32;
 use fm1::fft::{Error as DriverError, Fft, Plan};
 
+impl super::Configuration for Plan {
+    fn points(&self) -> usize {
+        self.len()
+    }
+    fn is_real(&self) -> bool {
+        Plan::is_real(self)
+    }
+    fn is_inverse(&self) -> bool {
+        Plan::is_inverse(self)
+    }
+}
+
 /// Why a hardware plan could not be prepared.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlanError {

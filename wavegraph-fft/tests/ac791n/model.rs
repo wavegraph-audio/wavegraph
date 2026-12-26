@@ -7,30 +7,36 @@ use wavegraph_fft::{ac791n::Engine, num_complex::Complex64};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Config {
-    n: usize,
-    real: bool,
-    inverse: bool,
+    pub(super) n: usize,
+    pub(super) real: bool,
+    pub(super) inverse: bool,
+}
+
+impl wavegraph_fft::ac791n::Configuration for Config {
+    fn points(&self) -> usize {
+        self.n
+    }
+    fn is_real(&self) -> bool {
+        self.real
+    }
+    fn is_inverse(&self) -> bool {
+        self.inverse
+    }
 }
 
 impl Config {
+    pub(super) const SHARED: &[usize] = &[
+        20, 30, 40, 60, 64, 80, 120, 128, 160, 240, 256, 320, 480, 512, 960, 1024, 2048,
+    ];
+
     // The complex table includes three sizes absent from the real table.
     pub(super) fn complex(n: usize, inverse: bool) -> Option<Self> {
-        (matches!(n, 10 | 15 | 32) || Self::real(n, inverse).is_some()).then_some(Self {
-            n,
-            real: false,
-            inverse,
-        })
-    }
-
-    pub(super) fn real(n: usize, inverse: bool) -> Option<Self> {
-        let lengths = [
-            20, 30, 40, 60, 64, 80, 120, 128, 160, 240, 256, 320, 480, 512, 960, 1024, 2048,
-        ];
-        lengths.contains(&n).then_some(Self {
-            n,
-            real: true,
-            inverse,
-        })
+        (!(n == 10 && inverse) && (matches!(n, 10 | 15 | 32) || Self::SHARED.contains(&n)))
+            .then_some(Self {
+                n,
+                real: false,
+                inverse,
+            })
     }
 }
 
