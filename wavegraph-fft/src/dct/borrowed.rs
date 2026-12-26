@@ -128,15 +128,7 @@ impl<'a, T: DctNum, F: Fft<T> + ?Sized> Dct4ViaFft<'a, T, F> {
             .expect("scratch length fits usize");
         let rotations = &mut rotations[..m];
 
-        // For even sample 2j and even bin 2k, expand the DCT-IV angle
-        // pi (2j + 1/2)(2k + 1/2) / N
-        // = 2 pi jk / M + pi (j + k + 1/4) / N.
-        // The FFT supplies the first term. Split 1/4 equally between
-        // the j and k rotations. In turns, (j + 1/8)/(2N) = (8j+1)/(32M).
-        let period = m.checked_mul(32).expect("rotation period fits usize");
-        for (j, w) in rotations.iter_mut().enumerate() {
-            *w = single_twiddle((j << 3) | 1, period);
-        }
+        fill_rotations(rotations);
         Self {
             fft,
             rotations,
@@ -144,32 +136,57 @@ impl<'a, T: DctNum, F: Fft<T> + ?Sized> Dct4ViaFft<'a, T, F> {
         }
     }
 
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "k < N/2 bounds both bin indices. The remaining operations are complex products and a sign change."
-    )]
     fn transform(&self, buffer: &mut [T], scratch: &mut [T]) {
         let (packed, work) = into_complex_mut(scratch).split_at_mut(self.rotations.len());
-
-        // Reflection across the block maps 2j to N-1-2j. At even bin
-        // 2k its cosine becomes sin(theta), where theta is the angle
-        // above. Thus Re((a + i b) exp(-i theta)) adds both contributions.
-        for ((z, &w), (&a, &b)) in packed
-            .iter_mut()
-            .zip(self.rotations)
-            .zip(buffer.iter().step_by(2).zip(buffer.iter().rev().step_by(2)))
-        {
-            *z = Complex::new(a, b) * w;
-        }
+        pack(self.rotations, buffer, packed);
         self.fft.process_with_scratch(packed, work);
+        unpack(self.rotations, packed, buffer);
+    }
+}
 
-        // At the reflected bin N-1-2k the weights become sin(theta)
-        // and -cos(theta). The negative imaginary part gives that bin.
-        for (k, (&z, &w)) in packed.iter().zip(self.rotations).enumerate() {
-            let bin = z * w;
-            buffer[k * 2] = bin.re;
-            buffer[self.len() - 1 - k * 2] = -bin.im;
-        }
+pub(crate) fn fill_rotations<T: DctNum>(rotations: &mut [Complex<T>]) {
+    // For even sample 2j and even bin 2k, expand the DCT-IV angle
+    // pi (2j + 1/2)(2k + 1/2) / N
+    // = 2 pi jk / M + pi (j + k + 1/4) / N.
+    // The FFT supplies the first term. Split 1/4 equally between
+    // the j and k rotations. In turns, (j + 1/8)/(2N) = (8j+1)/(32M).
+    let period = rotations
+        .len()
+        .checked_mul(32)
+        .expect("rotation period fits usize");
+    for (j, w) in rotations.iter_mut().enumerate() {
+        *w = single_twiddle((j << 3) | 1, period);
+    }
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "phase rotations multiply complex floating-point values"
+)]
+pub(crate) fn pack<T: DctNum>(rotations: &[Complex<T>], buffer: &[T], packed: &mut [Complex<T>]) {
+    // Reflection across the block maps 2j to N-1-2j. At even bin
+    // 2k its cosine becomes sin(theta), where theta is the angle
+    // above. Thus Re((a + i b) exp(-i theta)) adds both contributions.
+    for ((z, &w), (&a, &b)) in packed
+        .iter_mut()
+        .zip(rotations)
+        .zip(buffer.iter().step_by(2).zip(buffer.iter().rev().step_by(2)))
+    {
+        *z = Complex::new(a, b) * w;
+    }
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "k < N/2 bounds both bin indices. The remaining operations are complex products and a sign change."
+)]
+pub(crate) fn unpack<T: DctNum>(rotations: &[Complex<T>], packed: &[Complex<T>], buffer: &mut [T]) {
+    // At the reflected bin N-1-2k the weights become sin(theta)
+    // and -cos(theta). The negative imaginary part gives that bin.
+    for (k, (&z, &w)) in packed.iter().zip(rotations).enumerate() {
+        let bin = z * w;
+        buffer[k * 2] = bin.re;
+        buffer[buffer.len() - 1 - k * 2] = -bin.im;
     }
 }
 

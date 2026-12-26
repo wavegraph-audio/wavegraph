@@ -13,6 +13,7 @@ autobenches = false
 
 [features]
 default = ["std", "avx", "sse", "neon"]
+ac791n = []
 dct = []
 mdct = ["dct"]
 alloc = ["dep:num-integer", "dep:strength_reduce", "dep:transpose"]
@@ -44,6 +45,11 @@ wasm-bindgen-test = "0.3.36"
 
 [package.metadata.docs.rs]
 all-features = true
+
+[[test]]
+name = "ac791n"
+path = "tests/ac791n/main.rs"
+required-features = ["ac791n"]
 
 [[test]]
 name = "dct"

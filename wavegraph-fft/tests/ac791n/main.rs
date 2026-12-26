@@ -1,0 +1,250 @@
+//! Exercise the hardware planning and conversion code with integer I/O.
+
+#[cfg(feature = "dct")]
+mod cosine;
+mod model;
+
+use model::{Config, Mock};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test;
+use wavegraph_fft::{
+    FftDirection::{Forward, Inverse},
+    ac791n::{ComplexFft, Error, RealFft},
+    num_complex::Complex32,
+};
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn raw_mixed_radix_gains_are_removed_once() {
+    let mut engine = Mock::default();
+    for n in [10_u16, 15, 32, 128, 160, 240] {
+        let len = usize::from(n);
+        let f = ComplexFft::new(len, Forward, Config::complex).expect("complex FFT");
+        let i = ComplexFft::new(len, Inverse, Config::complex).expect("complex inverse");
+        for amplitude in [1.0_f32 / 65536.0, 0.75, 262144.0] {
+            // A delayed imaginary impulse produces a clockwise rotation
+            // starting at +i. Its inverse has peak N regardless of radix.
+            let mut data = vec![Complex32::default(); len];
+            data[1].im = amplitude;
+            f.process(&mut engine, &mut data).expect("analysis");
+            for (k, z) in (0..n).zip(&data) {
+                let phase = core::f32::consts::TAU * f32::from(k) / f32::from(n);
+                let (s, c) = phase.sin_cos();
+                assert!((z.re / amplitude - s).hypot(z.im / amplitude - c) < 5e-6);
+            }
+            i.process(&mut engine, &mut data).expect("synthesis");
+            for (j, z) in data.iter().enumerate() {
+                let gain = amplitude * f32::from(n);
+                let expected = if j == 1 { 1.0 } else { 0.0 };
+                assert!((z.re / gain).hypot(z.im / gain - expected) < 5e-6);
+            }
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn native_real_layout_and_endpoints() {
+    let mut engine = Mock::default();
+    for n in [20_u16, 128, 160, 240, 2048] {
+        let plan = RealFft::new(usize::from(n), Config::real).expect("real FFT");
+        let m = usize::from(n) / 2;
+        let mut data = vec![Complex32::new(0.75, -0.25); plan.bins_len()];
+        data[m] = Complex32::new(f32::NAN, f32::NAN);
+        plan.forward_packed(&mut engine, &mut data)
+            .expect("real analysis");
+
+        // Adjacent samples contain DC = 1/4 and Nyquist = 1/2.
+        // The latter must participate in the inverse scale selection.
+        let n = f32::from(n);
+        assert_eq!(data[0], Complex32::from(n * 0.25));
+        assert_eq!(data[m], Complex32::from(n * 0.5));
+        data[0].im = f32::NAN;
+        data[m].im = f32::INFINITY;
+        plan.inverse_packed(&mut engine, &mut data)
+            .expect("real synthesis");
+        assert_eq!(data[m], Complex32::default());
+        for z in &data[..m] {
+            assert!((z.re / n - 0.75).hypot(z.im / n + 0.25) < 1e-5);
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn dense_frames_leave_headroom_when_rounding_up() {
+    let mut engine = Mock::default();
+    let fft = ComplexFft::new(128, Forward, Config::complex).expect("complex FFT");
+    // Just below 2, rounding after scaling can reach the next power
+    // of two. Coherent addition puts every sample into the DC bin.
+    let peak = f32::from_bits(0x3fff_ffff);
+    let mut block = [Complex32::new(peak, -peak); 128];
+    fft.process(&mut engine, &mut block).expect("full scale");
+    assert!((block[0].re - 256.0).abs() < 1e-4);
+    assert!((block[0].im + 256.0).abs() < 1e-4);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn sparse_frames_keep_quiet_components() {
+    let mut engine = Mock::default();
+    let fft = ComplexFft::new(512, Forward, Config::complex).expect("complex FFT");
+    let mut block = [Complex32::default(); 512];
+    block[0].re = 1.0;
+    // Peak-only scaling for a dense frame would round this lane to zero.
+    let quiet = 1.0 / 1048576.0;
+    block[1].im = quiet;
+    fft.process(&mut engine, &mut block).expect("sparse frame");
+    assert_eq!(block[0].im, quiet);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn rounding_cannot_push_real_dc_to_the_960_point_limit() {
+    let mut engine = Mock::default();
+    let plan = RealFft::new(960, Config::real).expect("real FFT");
+    let mut block = vec![Complex32::default(); plan.bins_len()];
+
+    // With a scale of 2^18 the first 32 lanes land halfway between
+    // integers. The sum before rounding is 2^27 - 16. Rounding those
+    // ties up to the even integer 262144 would put DC exactly at 2^27.
+    let tie = 1.0 - 1.0 / 524288.0;
+    block[..16].fill(Complex32::new(tie, tie));
+    block[16..256].fill(Complex32::new(1.0, 1.0));
+    plan.forward_packed(&mut engine, &mut block).expect("DC");
+    assert!((block[0].re - 512.0).abs() < 0.001);
+    assert_eq!(block[0].im, 0.0);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn rounding_cannot_exhaust_headroom_at_power_of_two_lengths() {
+    let mut engine = Mock::default();
+    let plan = RealFft::new(1024, Config::real).expect("real FFT");
+    // Just below unity, the peak bound alone could round every lane
+    // up to 2^17. Alternating signs concentrate that sum at Nyquist.
+    let peak = f32::from_bits(0x3f7f_ffff);
+    let mut block = vec![Complex32::new(peak, -peak); plan.bins_len()];
+    plan.forward_packed(&mut engine, &mut block)
+        .expect("Nyquist");
+    assert!((block[512].re - 1024.0).abs() < 0.001);
+    assert_eq!(block[512].im, 0.0);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn rejected_jobs_and_silence() {
+    // The 9-point MP3 kernel stays in software. Even 96 has no SDK
+    // schedule despite factoring into powers of two and three.
+    for n in [0, 9, 96, 4096] {
+        assert!(ComplexFft::new(n, Forward, Config::complex).is_none());
+        assert!(RealFft::new(n, Config::real).is_none());
+    }
+    let fft = RealFft::new(128, Config::real).expect("supported");
+    let mut engine = Mock::default();
+    let mut data = [Complex32::default(); 65];
+    data[64].im = f32::NAN;
+    fft.forward_packed(&mut engine, &mut data).expect("silence");
+    assert_eq!(data, [Complex32::default(); 65]);
+    assert_eq!(
+        fft.forward_packed(&mut engine, &mut data[..64]),
+        Err(Error::Length)
+    );
+    data[1].im = f32::INFINITY;
+    assert_eq!(
+        fft.forward_packed(&mut engine, &mut data),
+        Err(Error::NonFinite)
+    );
+    data[1].im = f32::MIN_POSITIVE;
+    assert_eq!(
+        fft.forward_packed(&mut engine, &mut data),
+        Err(Error::Underflow)
+    );
+    data[1].im = 1.0;
+    let original = data;
+    engine.words.truncate(129);
+    assert_eq!(
+        fft.forward_packed(&mut engine, &mut data),
+        Err(Error::Storage)
+    );
+    assert_eq!(engine.calls, 0);
+    engine.words.push(0);
+    engine.fail = true;
+    assert_eq!(
+        fft.forward_packed(&mut engine, &mut data),
+        Err(Error::Engine(()))
+    );
+    assert_eq!(data, original);
+    assert_eq!(engine.calls, 1);
+}
+
+#[cfg(feature = "dct")]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn type_four_uses_a_half_length_forward_fft() {
+    use wavegraph_fft::ac791n::Dct4;
+    let mut engine = Mock::default();
+    for n in [30_u16, 64, 256, 320, 480] {
+        let m = usize::from(n) / 2;
+        let mut roots = vec![Complex32::default(); m];
+        let inverse = ComplexFft::new(m, Inverse, Config::complex).expect("inverse");
+        assert!(Dct4::new(inverse, &mut roots).is_none());
+        let fft = ComplexFft::new(m, Forward, Config::complex).expect("forward");
+        let plan = Dct4::new(fft, &mut roots).expect("DCT-IV");
+        let mut work = vec![Complex32::default(); plan.get_scratch_len()];
+        let mut data = vec![0.0; usize::from(n)];
+        data[3] = 1.0;
+        plan.dct4(&mut engine, &mut data, &mut work)
+            .expect("analysis");
+        for (k, &x) in (0..n).zip(&data) {
+            let phase = core::f32::consts::PI * 3.5 * (f32::from(k) + 0.5) / f32::from(n);
+            assert!((x - phase.cos()).abs() < 1e-5);
+        }
+        plan.dct4(&mut engine, &mut data, &mut work)
+            .expect("synthesis");
+        for (j, &x) in data.iter().enumerate() {
+            let expected = if j == 3 { 1.0 } else { 0.0 };
+            assert!((x * 2.0 / f32::from(n) - expected).abs() < 1e-5);
+        }
+    }
+    assert_eq!(engine.calls, 10);
+}
+
+#[cfg(feature = "mdct")]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn overlap_reconstructs_the_middle_block() {
+    use wavegraph_fft::{ac791n::Dct4, mdct::window_fn::Window};
+    let fft = ComplexFft::new(80, Forward, Config::complex).expect("forward");
+    let mut roots = [Complex32::default(); 80];
+    let plan = Dct4::new(fft, &mut roots).expect("DCT-IV");
+    let mut window = [0.0; 320];
+    Window::Sine.fill_invertible(&mut window);
+    let mut work = [Complex32::default(); 80];
+    let mut bins = [0.0; 160];
+    let input: Vec<_> = (0..480_u16).map(|j| (f32::from(j) * 0.13).sin()).collect();
+    let mut output = [0.0; 480];
+    let mut engine = Mock::default();
+    for range in [0..320, 160..480] {
+        plan.mdct(
+            &mut engine,
+            &window,
+            &input[range.clone()],
+            &mut bins,
+            &mut work,
+        )
+        .expect("MDCT");
+        plan.imdct(
+            &mut engine,
+            &window,
+            &mut bins,
+            &mut output[range],
+            &mut work,
+        )
+        .expect("IMDCT");
+    }
+    for (x, y) in input[160..320].iter().zip(&output[160..320]) {
+        assert!((x - y).abs() < 1e-4);
+    }
+    assert_eq!(engine.calls, 4);
+}

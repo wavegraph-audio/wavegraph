@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add an opt-in `ac791n` backend for real and complex `f32` FFTs. Pair
+  it with `dct` for types II, III, and IV, or `mdct` for windowed
+  transforms. Use the FM-1 BSP to own the engine and its DMA storage.
 - Add forward and inverse real FFTs with packed and separate buffers.
   Use the existing planner for even lengths, or share a compile-time
   `TwiddleTable` across power-of-two real and complex FFTs without a heap.
