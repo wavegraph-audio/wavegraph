@@ -470,7 +470,9 @@ pub trait AvxVector256: AvxVector {
         indexes: __m256i,
     ) -> Self;
 
-    // loads/stores of partial vectors of complex numbers. When loading, empty elements are zeroed
+    // Partial loads and stores require only the stated number of readable or
+    // writable complex elements, with their native scalar alignment. Do not
+    // access another element. Unused lanes must be zero after a load.
     // unimplemented!() if Self::COMPLEX_PER_VECTOR is not greater than the partial count
     unsafe fn load_partial1_complex(ptr: *const Complex<Self::ScalarType>) -> Self::HalfVector;
     unsafe fn load_partial2_complex(ptr: *const Complex<Self::ScalarType>) -> Self::HalfVector;
@@ -1158,10 +1160,9 @@ impl AvxVector256 for __m256 {
 
     #[inline(always)]
     unsafe fn load_partial1_complex(ptr: *const Complex<Self::ScalarType>) -> Self::HalfVector {
-        unsafe {
-            let data = _mm_load_sd(ptr as *const f64);
-            _mm_castpd_ps(data)
-        }
+        // SAFETY: One Complex32 is eight readable bytes, only four-byte aligned.
+        // The unaligned load zeroes the high pair.
+        unsafe { _mm_castsi128_ps(_mm_loadu_si64(ptr.cast())) }
     }
     #[inline(always)]
     unsafe fn load_partial2_complex(ptr: *const Complex<Self::ScalarType>) -> Self::HalfVector {
@@ -1177,9 +1178,8 @@ impl AvxVector256 for __m256 {
     }
     #[inline(always)]
     unsafe fn store_partial1_complex(ptr: *mut Complex<Self::ScalarType>, data: Self::HalfVector) {
-        unsafe {
-            _mm_store_sd(ptr as *mut f64, _mm_castps_pd(data));
-        }
+        // SAFETY: The caller provides one writable Complex32, with no extra alignment.
+        unsafe { _mm_storeu_si64(ptr.cast(), _mm_castps_si128(data)) }
     }
     #[inline(always)]
     unsafe fn store_partial2_complex(ptr: *mut Complex<Self::ScalarType>, data: Self::HalfVector) {

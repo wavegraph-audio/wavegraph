@@ -308,12 +308,18 @@ impl SimdVector for __m128 {
 
     #[inline(always)]
     unsafe fn load1_lo_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        unsafe { _mm_castpd_ps(_mm_load_sd(ptr as *const f64)) }
+        // SAFETY: One Complex32 is eight readable bytes, only four-byte aligned.
+        // The unaligned load zeroes the high pair.
+        unsafe { _mm_castsi128_ps(_mm_loadu_si64(ptr.cast())) }
     }
 
     #[inline(always)]
     unsafe fn load1_dup_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        unsafe { _mm_castpd_ps(_mm_load1_pd(ptr as *const f64)) }
+        // SAFETY: The caller provides one readable pair. Duplicate it in registers.
+        unsafe {
+            let pair = Self::load1_lo_complex(ptr);
+            _mm_movelh_ps(pair, pair)
+        }
     }
 
     #[inline(always)]
@@ -325,15 +331,16 @@ impl SimdVector for __m128 {
 
     #[inline(always)]
     unsafe fn store1_lo_complex(ptr: *mut Complex<Self::ScalarType>, data: Self) {
-        unsafe {
-            _mm_storel_pd(ptr as *mut f64, _mm_castps_pd(data));
-        }
+        // SAFETY: The caller provides one writable Complex32, with no extra alignment.
+        unsafe { _mm_storeu_si64(ptr.cast(), _mm_castps_si128(data)) }
     }
 
     #[inline(always)]
     unsafe fn store1_hi_complex(ptr: *mut Complex<Self::ScalarType>, data: Self) {
+        // SAFETY: Move the high pair down and write just one unaligned pair.
         unsafe {
-            _mm_storeh_pd(ptr as *mut f64, _mm_castps_pd(data));
+            let high = _mm_srli_si128::<8>(_mm_castps_si128(data));
+            _mm_storeu_si64(ptr.cast(), high);
         }
     }
 

@@ -305,18 +305,21 @@ impl SimdVector for float32x4_t {
 
     #[inline(always)]
     unsafe fn load1_lo_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
+        // SAFETY: One readable Complex32 supplies two f32 lanes. A u64
+        // lane load would require stronger alignment on older compilers.
         unsafe {
-            let temp = vmovq_n_f32(0.0);
-            vreinterpretq_f32_u64(vld1q_lane_u64::<0>(
-                ptr as *const u64,
-                vreinterpretq_u64_f32(temp),
-            ))
+            let pair = vld1_f32(ptr.cast());
+            vcombine_f32(pair, vdup_n_f32(0.0))
         }
     }
 
     #[inline(always)]
     unsafe fn load1_dup_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        unsafe { vreinterpretq_f32_u64(vld1q_dup_u64(ptr as *const u64)) }
+        // SAFETY: Only one pair is readable. Duplicate it in registers.
+        unsafe {
+            let pair = vld1_f32(ptr.cast());
+            vcombine_f32(pair, pair)
+        }
     }
 
     #[inline(always)]

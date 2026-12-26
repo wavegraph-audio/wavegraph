@@ -12,6 +12,19 @@ use super::avx_vector::{self, AvxArray};
 use super::avx_vector::{AvxArrayMut, AvxVector, AvxVector128, AvxVector256, Rotation90};
 use super::avx32_utils;
 
+/// Load one complex value and duplicate it without reading the next value.
+///
+/// # Safety
+/// The buffer must contain at least one input and AVX must be available.
+#[inline(always)]
+unsafe fn duplicate_first(buffer: &impl AvxArray<f32>) -> __m128 {
+    // SAFETY: The first complex value is readable with its native f32 alignment.
+    unsafe {
+        let pair = buffer.load_partial1_complex(0);
+        _mm_movelh_ps(pair, pair)
+    }
+}
+
 // Safety: This macro will call `self::perform_fft_f32()` which probably has a #[target_feature(enable = "...")] annotation on it.
 // Calling functions with that annotation is unsafe, because it doesn't actually check if the CPU has the required features.
 // Callers of this macro must guarantee that users can't even obtain an instance of $struct_name if their CPU doesn't have the required CPU features.
@@ -305,7 +318,7 @@ impl<T> Butterfly5Avx<T> {
     #[target_feature(enable = "avx", enable = "fma")]
     unsafe fn perform_fft_f32(&self, mut buffer: impl AvxArrayMut<f32>) {
         unsafe {
-            let input0 = _mm_castpd_ps(_mm_load1_pd(buffer.input_ptr() as *const f64)); // load the first element of the input, and duplicate it into both complex number slots of input0
+            let input0 = duplicate_first(&buffer);
             let input12 = buffer.load_partial2_complex(1);
             let input34 = buffer.load_partial2_complex(3);
 
@@ -375,8 +388,7 @@ impl<T> Butterfly7Avx<T> {
     #[target_feature(enable = "avx", enable = "fma")]
     unsafe fn perform_fft_f32(&self, mut buffer: impl AvxArrayMut<f32>) {
         unsafe {
-            // load the first element of the input, and duplicate it into both complex number slots of input0
-            let input0 = _mm_castpd_ps(_mm_load1_pd(buffer.input_ptr() as *const f64));
+            let input0 = duplicate_first(&buffer);
 
             // we want to load 3 elements into 123 and 3 elements into 456, but we can only load 4, so we're going to do slightly overlapping reads here
             // we have to reverse 456 immediately after loading, and that'll be easiest if we load the 456 into the latter 3 slots of the register, rather than the front 3 slots
@@ -503,7 +515,7 @@ impl<T> Butterfly11Avx<T> {
     #[target_feature(enable = "avx", enable = "fma")]
     unsafe fn perform_fft_f32(&self, mut buffer: impl AvxArrayMut<f32>) {
         unsafe {
-            let input0 = _mm_castpd_ps(_mm_load1_pd(buffer.input_ptr() as *const f64)); // load the first element of the input, and duplicate it into both complex number slots of input0
+            let input0 = duplicate_first(&buffer);
             let input1234 = buffer.load_complex(1);
             let input56 = buffer.load_partial2_complex(5);
             let input78910 = buffer.load_complex(7);
@@ -697,7 +709,7 @@ impl<T> Butterfly9Avx<T> {
             // we're going to load these elements in a peculiar way. instead of loading a row into the first 3 element of each register and leaving the last element empty
             // we're leaving the first element empty and putting the data in the last 3 elements. this will let us do 3 total complex multiplies instead of 4.
 
-            let input0_lo = _mm_castpd_ps(_mm_load1_pd(buffer.input_ptr() as *const f64));
+            let input0_lo = duplicate_first(&buffer);
             let input0_hi = buffer.load_partial2_complex(1);
             let input0 = AvxVector256::merge(input0_lo, input0_hi);
             let input1 = buffer.load_complex(2);
@@ -791,7 +803,7 @@ impl<T> Butterfly12Avx<T> {
             // we're leaving the first element empty and putting the data in the last 3 elements. this will save us a complex multiply.
 
             // for everything but the first element, we can do overlapping reads. for the first element, an "overlapping read" would have us reading from index -1, so instead we have to shuffle some data around
-            let input0_lo = _mm_castpd_ps(_mm_load1_pd(buffer.input_ptr() as *const f64));
+            let input0_lo = duplicate_first(&buffer);
             let input0_hi = buffer.load_partial2_complex(1);
             let input_rows = [
                 AvxVector256::merge(input0_lo, input0_hi),
