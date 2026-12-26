@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add fixed f32 DCT-II and DCT-IV kernels for MP3 and an unwindowed
+  inverse MDCT for AAC and Vorbis. All accept caller-owned storage.
 - Add an opt-in `ac791n` backend for real and complex `f32` FFTs. Pair
   it with `dct` for types II, III, and IV, or `mdct` for windowed
   transforms. Use the FM-1 BSP to own the engine and its DMA storage.

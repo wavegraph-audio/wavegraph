@@ -18,6 +18,7 @@ on:
       - 'wavegraph-fx/**'
       - 'wavegraph-lfo/**'
       - 'wavegraph-codec/**'
+      - 'wavegraph-fft/**'
       - 'codecs/**'
       - 'wavegraph-media/**'
       - 'wavegraph-rbox/**'

@@ -2,7 +2,10 @@
 //! tests share the same monomorphized FFT kernels.
 
 mod borrowed;
+mod fixed;
 #[cfg(feature = "mdct")]
 mod mdct;
 #[cfg(feature = "alloc")]
 mod planned;
+#[cfg(feature = "mdct")]
+mod unwindowed;

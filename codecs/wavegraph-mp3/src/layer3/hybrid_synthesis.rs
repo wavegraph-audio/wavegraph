@@ -20,11 +20,11 @@
     )
 )]
 
-use crate::common::FrameHeader;
+use wavegraph_fft::dct::fixed::dct4_6;
 
+use super::tables::{ANTIALIAS_CS_CA, IMDCT_WINDOWS};
 use super::{GranuleChannel, common::*};
-
-use super::tables::{ANTIALIAS_CS_CA, IMDCT_HALF_COS_12, IMDCT_WINDOWS};
+use crate::common::FrameHeader;
 
 /// Reorder samples that are part of short blocks into sub-band order.
 pub(super) fn reorder(
@@ -203,89 +203,28 @@ pub(super) fn hybrid_synthesis(
 /// Performs the 12-point IMDCT, and windowing for each of the 3 short windows of a short block, and
 /// then overlap-adds the result.
 fn imdct12_win(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
-    let cos12: &[[f32; 6]; 6] = &IMDCT_HALF_COS_12;
-
     let mut tmp = [0.0; 36];
 
+    // Three spectra share a subband. The six bins for window w
+    // occupy every third line starting at w (ISO/IEC 11172-3,
+    // section 2.4.3.4). Each window advances by six samples.
     for w in 0..3 {
+        let spectrum = core::array::from_fn(|k| x[3 * k + w]);
+        let mut bins = [0.0; 6];
+        dct4_6(&spectrum, &mut bins);
+
+        // The IMDCT shifts the DCT-IV by three samples. Reflect
+        // the upper three bins around sample 3 with a sign change
+        // and the lower three around sample 9 with the same sign.
+        // The first and last six positions receive no contribution.
+        let start = 6 + 6 * w;
         for i in 0..3 {
-            // Compute the 12-point IMDCT for each of the 3 short windows using a half-size IMDCT
-            // followed by post-processing.
-            //
-            // In general, the IMDCT is defined as:
-            //
-            //        (N/2)-1
-            // y[i] =   SUM   { x[k] * cos(PI/2N * (2i + 1 + N/2) * (2k + 1)) }
-            //          k=0
-            //
-            // For N=12, the IMDCT becomes:
-            //
-            //         5
-            // y[i] = SUM { x[k] * cos(PI/24 * (2i + 7) * (2k + 1)) }
-            //        k=0
-            //
-            // The cosine twiddle factors are easily indexable by i and k, and are therefore
-            // pre-computed and placed into a look-up table.
-            //
-            // Further, y[3..0] = -y[3..6], and y[12..9] = y[6..9] which reduces the amount of work
-            // by half.
-            //
-            // Therefore, it is possible to split the half-size IMDCT computation into two halves.
-            // In the calculations below, yl is the left-half output of the half-size IMDCT, and yr
-            // is the right-half.
-
-            let yl = (x[w] * cos12[i][0])
-                + (x[3 * 1 + w] * cos12[i][1])
-                + (x[3 * 2 + w] * cos12[i][2])
-                + (x[3 * 3 + w] * cos12[i][3])
-                + (x[3 * 4 + w] * cos12[i][4])
-                + (x[3 * 5 + w] * cos12[i][5]);
-
-            let yr = (x[w] * cos12[i + 3][0])
-                + (x[3 * 1 + w] * cos12[i + 3][1])
-                + (x[3 * 2 + w] * cos12[i + 3][2])
-                + (x[3 * 3 + w] * cos12[i + 3][3])
-                + (x[3 * 4 + w] * cos12[i + 3][4])
-                + (x[3 * 5 + w] * cos12[i + 3][5]);
-
-            // Each adjacent 12-point IMDCT windows are overlapped and added in the output, with the
-            // first and last 6 samples of the output always being 0.
-            //
-            // Each sample from the 12-point IMDCT is multiplied by the appropriate window function
-            // as specified in ISO/IEC 11172-3. The values of the window function are pre-computed
-            // and given by window[0..12].
-            //
-            // Since there are 3 IMDCT windows (indexed by w), y[0..12] is computed 3 times.
-            // For the purpose of the diagram below, we label these IMDCT windows as: y0[0..12],
-            // y1[0..12], and y2[0..12], for IMDCT windows 0..3 respectively.
-            //
-            // Therefore, the overlap-and-add operation can be visualized as below:
-            //
-            // 0             6           12           18           24           30            36
-            // +-------------+------------+------------+------------+------------+-------------+
-            // |      0      |  y0[..6]   |  y0[..6]   |  y1[6..]   |  y2[6..]   |      0      |
-            // |     (6)     |            |  + y1[6..] |  + y2[..6] |            |     (6)     |
-            // +-------------+------------+------------+------------+------------+-------------+
-            // .             .            .            .            .            .             .
-            // .             +-------------------------+            .            .             .
-            // .             |      IMDCT #1 (y0)      |            .            .             .
-            // .             +-------------------------+            .            .             .
-            // .             .            +-------------------------+            .             .
-            // .             .            |      IMDCT #2 (y1)      |            .             .
-            // .             .            +-------------------------+            .             .
-            // .             .            .            +-------------------------+             .
-            // .             .            .            |      IMDCT #3 (y2)      |             .
-            // .             .            .            +-------------------------+             .
-            // .             .            .            .            .            .             .
-            //
-            // Since the 12-point IMDCT was decomposed into a half-size IMDCT and post-processing
-            // operations, and further split into left and right halves, each iteration of this loop
-            // produces 4 output samples.
-
-            tmp[6 + 6 * w + 3 - i - 1] += -yl * window[3 - i - 1];
-            tmp[6 + 6 * w + i + 3] += yl * window[i + 3];
-            tmp[6 + 6 * w + i + 6] += yr * window[i + 6];
-            tmp[6 + 6 * w + 12 - i - 1] += yr * window[12 - i - 1];
+            let head = bins[3 + i];
+            let tail = -bins[2 - i];
+            tmp[start + i] += head * window[i];
+            tmp[start + 5 - i] -= head * window[5 - i];
+            tmp[start + 6 + i] += tail * window[6 + i];
+            tmp[start + 11 - i] += tail * window[11 - i];
         }
     }
 
@@ -630,184 +569,8 @@ mod imdct36 {
         Dct4ViaFft::F32_18.process_dct4_immutable(x, y);
     }
 
-    /// Continuation of `imdct36`.
-    ///
-    /// Step 2: Mapping N/2-point DCT-IV to N/2-point SDCT-II.
     #[cfg(not(feature = "fft-dct"))]
-    fn dct_iv(x: &[f32; 18], y: &mut [f32; 18]) {
-        // Scale factors for input samples. Computed from (16).
-        // 2 * cos(PI * (2*m + 1) / (2*36)
-        const SCALE: [f32; 18] = [
-            1.998_096_443_163_715_6, // m=0
-            1.982_889_722_747_620_8, // m=1
-            1.952_592_014_239_866_7, // m=2
-            1.907_433_901_496_453_9, // m=3
-            1.847_759_065_022_573_5, // m=4
-            1.774_021_666_356_443_4, // m=5
-            1.686_782_891_625_771_4, // m=6
-            1.586_706_680_582_470_6, // m=7
-            1.474_554_673_620_247_9, // m=8
-            1.351_180_415_231_320_7, // m=9
-            1.217_522_858_017_441_3, // m=10
-            1.074_599_216_693_647_8, // m=11
-            0.923_497_226_470_067_7, // m=12
-            0.765_366_864_730_179_7, // m=13
-            0.601_411_599_008_546_1, // m=14
-            0.432_879_227_876_205_8, // m=15
-            0.261_052_384_440_103_0, // m=16
-            0.087_238_774_730_672_0, // m=17
-        ];
-
-        let samples = [
-            SCALE[0] * x[0],
-            SCALE[1] * x[1],
-            SCALE[2] * x[2],
-            SCALE[3] * x[3],
-            SCALE[4] * x[4],
-            SCALE[5] * x[5],
-            SCALE[6] * x[6],
-            SCALE[7] * x[7],
-            SCALE[8] * x[8],
-            SCALE[9] * x[9],
-            SCALE[10] * x[10],
-            SCALE[11] * x[11],
-            SCALE[12] * x[12],
-            SCALE[13] * x[13],
-            SCALE[14] * x[14],
-            SCALE[15] * x[15],
-            SCALE[16] * x[16],
-            SCALE[17] * x[17],
-        ];
-
-        sdct_ii_18(&samples, y);
-
-        y[0] /= 2.0;
-        for i in 1..17 {
-            y[i] = (y[i] / 2.0) - y[i - 1];
-        }
-        y[17] = (y[17] / 2.0) - y[16];
-    }
-
-    /// Continuation of `imdct36`.
-    ///
-    /// Step 3: Decompose N/2-point SDCT-II into two N/4-point SDCT-IIs.
-    #[cfg(not(feature = "fft-dct"))]
-    fn sdct_ii_18(x: &[f32; 18], y: &mut [f32; 18]) {
-        // Scale factors for odd input samples. Computed from (23).
-        // 2 * cos(PI * (2*m + 1) / 36)
-        const SCALE: [f32; 9] = [
-            1.992_389_396_183_491_1,   // m=0
-            1.931_851_652_578_136_6,   // m=1
-            1.812_615_574_073_299_9,   // m=2
-            1.638_304_088_577_983_6,   // m=3
-            core::f32::consts::SQRT_2, // m=4
-            1.147_152_872_702_092_3,   // m=5
-            0.845_236_523_481_398_9,   // m=6
-            0.517_638_090_205_041_9,   // m=7
-            0.174_311_485_495_316_3,   // m=8
-        ];
-
-        let even = [
-            x[0] + x[18 - 1],
-            x[1] + x[18 - 2],
-            x[2] + x[18 - 3],
-            x[3] + x[18 - 4],
-            x[4] + x[18 - 5],
-            x[5] + x[18 - 6],
-            x[6] + x[18 - 7],
-            x[7] + x[18 - 8],
-            x[8] + x[18 - 9],
-        ];
-
-        sdct_ii_9(&even, y);
-
-        let odd = [
-            SCALE[0] * (x[0] - x[18 - 1]),
-            SCALE[1] * (x[1] - x[18 - 2]),
-            SCALE[2] * (x[2] - x[18 - 3]),
-            SCALE[3] * (x[3] - x[18 - 4]),
-            SCALE[4] * (x[4] - x[18 - 5]),
-            SCALE[5] * (x[5] - x[18 - 6]),
-            SCALE[6] * (x[6] - x[18 - 7]),
-            SCALE[7] * (x[7] - x[18 - 8]),
-            SCALE[8] * (x[8] - x[18 - 9]),
-        ];
-
-        sdct_ii_9(&odd, &mut y[1..]);
-
-        y[3] -= y[3 - 2];
-        y[5] -= y[5 - 2];
-        y[7] -= y[7 - 2];
-        y[9] -= y[9 - 2];
-        y[11] -= y[11 - 2];
-        y[13] -= y[13 - 2];
-        y[15] -= y[15 - 2];
-        y[17] -= y[17 - 2];
-    }
-
-    /// Continuation of `imdct36`.
-    ///
-    /// Step 4: Computation of 9-point (N/4) SDCT-II.
-    #[cfg(not(feature = "fft-dct"))]
-    fn sdct_ii_9(x: &[f32; 9], y: &mut [f32]) {
-        const D: [f32; 7] = [
-            -1.732_050_807_568_877_2, // -sqrt(3.0)
-            1.879_385_241_571_816_6,  // -2.0 * cos(8.0 * PI / 9.0)
-            -0.347_296_355_333_860_8, // -2.0 * cos(4.0 * PI / 9.0)
-            -1.532_088_886_237_956_0, // -2.0 * cos(2.0 * PI / 9.0)
-            -0.684_040_286_651_337_8, // -2.0 * sin(8.0 * PI / 9.0)
-            -1.969_615_506_024_416_0, // -2.0 * sin(4.0 * PI / 9.0)
-            -1.285_575_219_373_078_5, // -2.0 * sin(2.0 * PI / 9.0)
-        ];
-
-        let a01 = x[3] + x[5];
-        let a02 = x[3] - x[5];
-        let a03 = x[6] + x[2];
-        let a04 = x[6] - x[2];
-        let a05 = x[1] + x[7];
-        let a06 = x[1] - x[7];
-        let a07 = x[8] + x[0];
-        let a08 = x[8] - x[0];
-
-        let a09 = x[4] + a05;
-        let a10 = a01 + a03;
-        let a11 = a10 + a07;
-        let a12 = a03 - a07;
-        let a13 = a01 - a07;
-        let a14 = a01 - a03;
-        let a15 = a02 - a04;
-        let a16 = a15 + a08;
-        let a17 = a04 + a08;
-        let a18 = a02 - a08;
-        let a19 = a02 + a04;
-        let a20 = 2.0 * x[4] - a05;
-
-        let m1 = D[0] * a06;
-        let m2 = D[1] * a12;
-        let m3 = D[2] * a13;
-        let m4 = D[3] * a14;
-        let m5 = D[0] * a16;
-        let m6 = D[4] * a17;
-        let m7 = D[5] * a18; // Note: the cited paper has an error, a1 should be a18.
-        let m8 = D[6] * a19;
-
-        let a21 = a20 + m2;
-        let a22 = a20 - m2;
-        let a23 = a20 + m3;
-        let a24 = m1 + m6;
-        let a25 = m1 - m6;
-        let a26 = m1 + m7;
-
-        y[0] = a09 + a11;
-        y[2] = m8 - a26;
-        y[4] = m4 - a21;
-        y[6] = m5;
-        y[8] = a22 - m3;
-        y[10] = a25 - m7;
-        y[12] = a11 - 2.0 * a09;
-        y[14] = a24 + m8;
-        y[16] = a23 + m4;
-    }
+    use wavegraph_fft::dct::fixed::dct4_18 as dct_iv;
 
     #[cfg(test)]
     mod tests {

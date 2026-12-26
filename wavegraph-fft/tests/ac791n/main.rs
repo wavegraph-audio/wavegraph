@@ -248,3 +248,49 @@ fn overlap_reconstructs_the_middle_block() {
     }
     assert_eq!(engine.calls, 4);
 }
+
+#[cfg(feature = "mdct")]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn unwindowed_inverse_can_retry_after_engine_failure() {
+    use wavegraph_fft::mdct::{
+        fill_fft_roots, fill_imdct_rotations, imdct_with_scratch, try_imdct_with_fft,
+    };
+
+    // An AAC short window has 128 spectral coefficients. Compare the
+    // integer engine model against the same rotations in software.
+    let plan = ComplexFft::new(64, Forward, Config::complex).expect("short FFT");
+    let mut engine = Mock::default();
+    let mut bins = [0.0; 128];
+    bins[1] = 0.75;
+    bins[116] = -0.25;
+    let mut phases = [Complex32::default(); 64];
+    let mut work = [Complex32::default(); 64];
+    fill_imdct_rotations(&mut phases, 1.0 / 256.0);
+    let mut out = [3.0; 256];
+
+    // A failed submission must leave the whole output untouched.
+    engine.fail = true;
+    let result = try_imdct_with_fft(&bins, &mut out, &mut work, &phases, |z| {
+        plan.process(&mut engine, z)
+    });
+    assert_eq!(result, Err(Error::Engine(())));
+    assert_eq!(out, [3.0; 256]);
+
+    let mut roots = [Complex32::default(); 32];
+    fill_fft_roots(&mut roots);
+    let mut reference = [0.0; 256];
+    imdct_with_scratch(&bins, &mut reference, &mut work, &phases, &roots);
+
+    // A fresh engine can run the exact same job. Allow for integer
+    // input and output quantization relative to the AAC gain.
+    let mut fresh = Mock::default();
+    try_imdct_with_fft(&bins, &mut out, &mut work, &phases, |z| {
+        plan.process(&mut fresh, z)
+    })
+    .expect("AAC short window");
+    assert_eq!(fresh.calls, 1);
+    for (actual, expected) in out.into_iter().zip(reference) {
+        assert!((actual - expected).abs() < 2e-7);
+    }
+}

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &paths
       - 'wavegraph-codec/**'
+      - 'wavegraph-fft/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/wavegraph-codec.yml'
@@ -45,5 +46,12 @@ jobs:
           toolchain: ${{ matrix.rust }}
           targets: thumbv7em-none-eabihf
       - run: cargo test --locked -p "$PACKAGE" --all-features
+      # --all-features selects the alternate nine-point FFT kernel.
+      - name: Check the other MP3 transform and table combinations
+        if: env.PACKAGE == 'wavegraph-mp3'
+        run: |
+          cargo test --locked -p wavegraph-mp3
+          cargo test --locked -p wavegraph-mp3 --features compact-pow43
+          cargo test --locked -p wavegraph-mp3 --features fft-dct
       - run: cargo build --locked -p "$PACKAGE" --lib --no-default-features --target thumbv7em-none-eabihf
       - run: cargo doc --locked -p "$PACKAGE" --all-features --no-deps

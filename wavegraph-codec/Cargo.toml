@@ -10,12 +10,11 @@ categories = ["multimedia::audio", "embedded", "no-std"]
 
 [features]
 default = []
-dsp = ["dep:num-complex", "dep:num-traits"]
+dsp = ["dep:wavegraph-fft"]
 mpeg = ["dep:libm"]
 
 [dependencies]
-num-complex = { version = "0.4", default-features = false, optional = true }
-num-traits = { version = "0.2.19", default-features = false, features = ["libm"], optional = true }
+wavegraph-fft = { workspace = true, optional = true, features = ["mdct"] }
 
 [build-dependencies]
 libm = { version = "0.2", optional = true }

@@ -11,12 +11,12 @@ keywords = ["mp3", "mpeg", "audio", "decoder"]
 
 [features]
 compact-pow43 = []
-fft-dct = ["dep:wavegraph-fft"]
+fft-dct = []
 
 [dependencies]
 bytemuck.workspace = true
 wavegraph-codec = { workspace = true, features = ["mpeg"] }
-wavegraph-fft = { workspace = true, optional = true, features = ["dct"] }
+wavegraph-fft = { workspace = true, features = ["dct"] }
 
 [build-dependencies]
 libm = "0.2"
