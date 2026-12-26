@@ -42,12 +42,27 @@ jobs:
           toolchain: ${{ matrix.rust }}
       - run: cargo test -p wavegraph-fft --locked
       - run: cargo test -p wavegraph-fft --locked --no-default-features
+      - name: Test scalar std and compile-time SIMD selection
+        if: matrix.rust == 'stable'
+        run: |
+          cargo test -p wavegraph-fft --locked --no-default-features --features std
+          cargo test -p wavegraph-fft --locked --no-default-features --features avx,sse --test scratch
+      # Host tests link std and can unify dependency features with dev-dependencies.
+      # Build the library alone on targets where std is unavailable.
+      - name: Build without std at the MSRV
+        if: matrix.rust == '1.88.0'
+        run: |
+          rustup target add thumbv7em-none-eabihf aarch64-unknown-none x86_64-unknown-none
+          cargo build -p wavegraph-fft --locked --lib --no-default-features --target thumbv7em-none-eabihf
+          cargo check -p wavegraph-fft --locked --lib --no-default-features --target aarch64-unknown-none --features neon
+          RUSTFLAGS="$RUSTFLAGS -Ctarget-feature=+avx2,+fma" cargo check -p wavegraph-fft --locked --lib --no-default-features --target x86_64-unknown-none --features avx,sse
       - name: Check NEON and WebAssembly SIMD at the MSRV
         if: matrix.rust == '1.88.0'
         run: |
           rustup target add aarch64-unknown-linux-gnu wasm32-unknown-unknown
           cargo check -p wavegraph-fft --locked --lib --target aarch64-unknown-linux-gnu --features neon
           cargo check -p wavegraph-fft --locked --tests --target wasm32-unknown-unknown --features wasm_simd
+          cargo check -p wavegraph-fft --locked --lib --no-default-features --target wasm32-unknown-unknown --features wasm_simd
       - name: Check generated prime butterflies
         if: matrix.rust == 'stable'
         working-directory: wavegraph-fft
@@ -74,6 +89,7 @@ jobs:
         run: |
           rustup target add --toolchain nightly aarch64-apple-darwin
           cargo +nightly check -p wavegraph-fft --locked --lib --target aarch64-apple-darwin --features fcma
+          cargo +nightly check -p wavegraph-fft --locked --lib --no-default-features --target aarch64-apple-darwin --features fcma,neon
 
   x86:
     runs-on: ubuntu-latest

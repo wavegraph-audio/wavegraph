@@ -1,3 +1,4 @@
+use alloc::boxed::Box;
 use num_complex::Complex;
 
 use crate::common::RadixFactor;

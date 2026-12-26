@@ -1,4 +1,5 @@
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::any::TypeId;
 
 use num_complex::Complex;
@@ -24,9 +25,7 @@ macro_rules! boilerplate_mixedradix {
             let id_t = TypeId::of::<T>();
             assert_eq!(id_a, id_t);
 
-            let has_avx = is_x86_feature_detected!("avx");
-            let has_fma = is_x86_feature_detected!("fma");
-            if has_avx && has_fma {
+            if crate::cpu::avx_fma() {
                 // Safety: new_with_avx requires the "avx" feature set. Since we know it's present, we're safe
                 Ok(unsafe { Self::new_with_avx(inner_fft) })
             } else {

@@ -1,12 +1,12 @@
+use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::{any::TypeId, cmp::min};
-
-use primal_check::miller_rabin;
 
 use crate::Fft;
 use crate::algorithm::*;
 use crate::common::FftNum;
-use crate::math_utils::PartialFactors;
+use crate::math_utils::{PartialFactors, is_prime};
 use crate::{algorithm::butterflies::*, fft_cache::FftCache};
 
 use super::*;
@@ -97,7 +97,7 @@ impl MixedRadixPlan {
 /// use std::sync::Arc;
 /// use wavegraph_fft::{FftPlannerAvx, num_complex::Complex};
 ///
-/// // Construction checks both the crate feature and the CPU.
+/// // Construction checks whether AVX and FMA are available.
 /// if let Ok(mut planner) = FftPlannerAvx::new() {
 ///     let fft = planner.plan_fft_forward(1234);
 ///
@@ -120,16 +120,14 @@ impl<T: FftNum> FftPlannerAvx<T> {
     ///
     /// # Errors
     ///
-    /// Returns `Err(())` if the `avx` feature is disabled, the CPU lacks AVX
-    /// or FMA, or `T` is neither `f32` nor `f64`.
+    /// Returns `Err(())` if the `avx` feature is disabled, AVX
+    /// or FMA is unavailable, or `T` is neither `f32` nor `f64`.
     #[allow(
         clippy::result_unit_err,
         reason = "The public SIMD planner API reports a single unavailable case."
     )]
     pub fn new() -> Result<Self, ()> {
-        let has_avx = is_x86_feature_detected!("avx");
-        let has_fma = is_x86_feature_detected!("fma");
-        if has_avx && has_fma {
+        if crate::cpu::avx_fma() {
             // The public FFT buffers use T: FftNum. The internal planner also
             // needs A: AvxNum to select vector types and lane counts.
             // Match T to f32 or f64 before choosing A so that the kernels can
@@ -254,7 +252,7 @@ impl<T: FftNum> AvxPlannerInternal<f32, T> {
             }
 
             // We can only use rader's if `other_factors` is prime
-            if miller_rabin(other_factors as u64) {
+            if is_prime(other_factors) {
                 // len is prime, so we can use Rader's Algorithm as a base. Whether or not that's a good idea is a different story
                 // Rader's Algorithm is only faster in a few narrow cases.
                 // as a heuristic, only use rader's algorithm if its inner FFT can be computed entirely without bluestein's or rader's
@@ -267,7 +265,7 @@ impl<T: FftNum> AvxPlannerInternal<f32, T> {
                 );
                 if self.is_butterfly(inner_factors.get_other_factors()) {
                     // We only have factors of 2,3,5,7, and 11. If we don't have AVX2, we also have to exclude factors of 5 and 7 and 11, because avx2 gives us enough headroom for the overhead of those to not be a problem
-                    if is_x86_feature_detected!("avx2")
+                    if crate::cpu::avx2()
                         || (inner_factors.product_power2power3()
                             == len
                                 .checked_sub(1)
@@ -465,7 +463,7 @@ impl<T: FftNum> AvxPlannerInternal<f64, T> {
             }
 
             // We can only use rader's if `other_factors` is prime
-            if miller_rabin(other_factors as u64) {
+            if is_prime(other_factors) {
                 // len is prime, so we can use Rader's Algorithm as a base. Whether or not that's a good idea is a different story
                 // Rader's Algorithm is only faster in a few narrow cases.
                 // as a heuristic, only use rader's algorithm if its inner FFT can be computed entirely without bluestein's or rader's
@@ -478,7 +476,7 @@ impl<T: FftNum> AvxPlannerInternal<f64, T> {
                 );
                 if self.is_butterfly(inner_factors.get_other_factors()) {
                     // We only have factors of 2,3,5,7, and 11. If we don't have AVX2, we also have to exclude factors of 5 and 7 and 11, because avx2 gives us enough headroom for the overhead of those to not be a problem
-                    if is_x86_feature_detected!("avx2")
+                    if crate::cpu::avx2()
                         || (inner_factors.product_power2power3()
                             == len
                                 .checked_sub(1)

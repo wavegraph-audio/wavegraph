@@ -1,4 +1,20 @@
 use crate::common::RadixFactor;
+use alloc::{boxed::Box, vec::Vec};
+
+/// Rader's permutation requires a prime transform length. During planning,
+/// use the host's fast primality test or reuse the scalar factorization.
+pub(crate) fn is_prime(len: usize) -> bool {
+    #[cfg(feature = "std")]
+    {
+        primal_check::miller_rabin(len as u64)
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        // A prime has exactly one prime factor counted with multiplicity.
+        // Exclude 0 and 1 before factoring, since 0 has no finite factorization.
+        len >= 2 && PrimeFactors::compute(len).is_prime()
+    }
+}
 
 pub fn primitive_root(prime: u64) -> Option<u64> {
     // A generator of the nonzero residues modulo p has order p - 1.
@@ -565,6 +581,18 @@ pub fn split_cross_len(mut cross_len: usize) -> Option<Box<[RadixFactor]>> {
 )]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn rader_lengths_must_be_prime() {
+        // Include squares of primes. A single distinct factor does not
+        // suffice if that factor occurs more than once.
+        for len in [0, 1, 4, 9, 25, 49, 77, 1024, 2048] {
+            assert!(!is_prime(len), "length {len}");
+        }
+        for len in [2, 3, 5, 7, 17, 1031] {
+            assert!(is_prime(len), "length {len}");
+        }
+    }
 
     #[test]
     fn test_modular_exponent() {

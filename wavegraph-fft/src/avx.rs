@@ -1,5 +1,6 @@
 use crate::fft_helper::{fft_helper_immut, fft_helper_inplace, fft_helper_outofplace};
 use crate::{Fft, FftDirection, FftNum};
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::arch::x86_64::{__m256, __m256d};
 

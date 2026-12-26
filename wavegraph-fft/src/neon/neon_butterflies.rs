@@ -294,7 +294,7 @@ pub struct NeonF32ParallelButterfly2 {}
 impl NeonF32ParallelButterfly2 {
     #[inline(always)]
     pub fn new(_direction: FftDirection) -> Self {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        assert!(crate::cpu::neon());
         Self {}
     }
 }
@@ -419,7 +419,7 @@ pub struct NeonF64ParallelButterfly2 {}
 impl NeonF64ParallelButterfly2 {
     #[inline(always)]
     pub fn new(_direction: FftDirection) -> Self {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        assert!(crate::cpu::neon());
         Self {}
     }
 }
@@ -498,7 +498,7 @@ pub struct NeonF32ParallelButterfly3 {
 impl NeonF32ParallelButterfly3 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        assert!(crate::cpu::neon());
 
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 3, direction);
         Self {
@@ -663,7 +663,7 @@ pub struct NeonF64ParallelButterfly3 {
 impl NeonF64ParallelButterfly3 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        assert!(crate::cpu::neon());
 
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 3, direction);
         Self {
@@ -781,7 +781,7 @@ pub struct NeonF32ParallelButterfly4 {
 impl NeonF32ParallelButterfly4 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        assert!(crate::cpu::neon());
 
         Self {
             rotate: Rotate90F32::new(direction),
@@ -955,7 +955,7 @@ pub struct NeonF64ParallelButterfly4 {
 impl NeonF64ParallelButterfly4 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        assert!(crate::cpu::neon());
 
         Self {
             rotate: Rotate90F64::new(direction),
@@ -1077,7 +1077,7 @@ pub struct NeonF32ParallelButterfly5 {
 impl NeonF32ParallelButterfly5 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        assert!(crate::cpu::neon());
 
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 5, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 5, direction);
@@ -1304,7 +1304,7 @@ pub struct NeonF64ParallelButterfly5 {
 impl NeonF64ParallelButterfly5 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        assert!(crate::cpu::neon());
 
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 5, direction);
         let tw2: Complex<f64> = twiddles::compute_twiddle(2, 5, direction);
@@ -1451,7 +1451,7 @@ pub struct NeonF32ParallelButterfly6 {
 impl NeonF32ParallelButterfly6 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        assert!(crate::cpu::neon());
 
         Self {
             bf2: NeonF32ParallelButterfly2::new(direction),
@@ -1615,7 +1615,7 @@ pub struct NeonF64ParallelButterfly6 {
 impl NeonF64ParallelButterfly6 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        assert!(crate::cpu::neon());
 
         Self {
             bf2: NeonF64ParallelButterfly2::new(direction),
@@ -1733,9 +1733,20 @@ impl<T: FftNum> NeonF32Butterfly8<T> {
     pub fn new(direction: FftDirection) -> Self {
         assert_f32::<T>();
         let bf4 = NeonF32Butterfly4::new(direction);
-        let root2 =
-            unsafe { vld1q_f32([1.0, 1.0, 0.5f32.sqrt(), 0.5f32.sqrt(), 1.0, 1.0].as_ptr()) };
-        let root2_dual = unsafe { vmovq_n_f32(0.5f32.sqrt()) };
+        let root2 = unsafe {
+            vld1q_f32(
+                [
+                    1.0,
+                    1.0,
+                    core::f32::consts::FRAC_1_SQRT_2,
+                    core::f32::consts::FRAC_1_SQRT_2,
+                    1.0,
+                    1.0,
+                ]
+                .as_ptr(),
+            )
+        };
+        let root2_dual = unsafe { vmovq_n_f32(core::f32::consts::FRAC_1_SQRT_2) };
         Self {
             root2,
             root2_dual,
@@ -1868,7 +1879,7 @@ impl<T: FftNum> NeonF64Butterfly8<T> {
     pub fn new(direction: FftDirection) -> Self {
         assert_f64::<T>();
         let bf4 = NeonF64Butterfly4::new(direction);
-        let root2 = unsafe { vmovq_n_f64(0.5f64.sqrt()) };
+        let root2 = unsafe { vmovq_n_f64(core::f64::consts::FRAC_1_SQRT_2) };
         Self {
             root2,
             bf4,

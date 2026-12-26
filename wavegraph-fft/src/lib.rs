@@ -1,9 +1,11 @@
+#![cfg_attr(not(feature = "std"), no_std)]
+
 //! Fast Fourier transforms for audio analysis and synthesis.
 //!
 //! A forward transform takes `N` complex samples in time order and returns
 //! `N` complex frequency bins. An inverse transform takes the bins back to
-//! samples. This fork of [RustFFT](https://github.com/ejmahler/RustFFT) uses
-//! `std` and supports both `f32` and `f64`.
+//! samples. This fork of [RustFFT](https://github.com/ejmahler/RustFFT)
+//! supports both `f32` and `f64`, with or without `std`.
 //!
 //! # Reuse scratch space
 //!
@@ -28,7 +30,7 @@
 //! // One sine cycle takes four samples, or 12 kHz at a 48 kHz sample rate.
 //! // The block contains N / 4 cycles, so the tone falls in bin N / 4.
 //! let cycle = [0.0, 1.0, 0.0, -1.0];
-//! let mut block: [_; N] = std::array::from_fn(|i| Complex::new(cycle[i % 4], 0.0));
+//! let mut block: [_; N] = core::array::from_fn(|i| Complex::new(cycle[i % 4], 0.0));
 //! forward.process_with_scratch(&mut block, &mut scratch);
 //!
 //! // A sine is the difference of two complex exponentials divided by 2i.
@@ -92,11 +94,18 @@
 //! assert!(block.iter().all(|x| (x.re - 1.0).abs() < 1e-5 && x.im.abs() < 1e-5));
 //! ```
 //!
+//! # Embedded builds
+//!
+//! Set `default-features = false` for a scalar `no_std` build. Plans own
+//! tables in `alloc` and share inner transforms through [`Arc`](alloc::sync::Arc).
+//! The target needs pointer-width atomics, and the application must supply a
+//! global allocator. Create the plans and scratch buffers before the audio
+//! callback. The planner can then be dropped to release its caches.
+//!
 //! # CPU features
 //!
-//! The default features are `avx`, `sse`, and `neon`. Each applies only to its
-//! target architecture. Disabling default features selects a scalar build
-//! unless you explicitly enable another backend. The crate still uses `std`.
+//! The default features are `std`, `avx`, `sse`, and `neon`. To use only
+//! scalar algorithms on the host, disable the defaults and enable `std`.
 //!
 //! - On x86-64, the planner tries AVX with FMA (`avx`), then SSE4.1 (`sse`).
 //! - On AArch64, it tries complex multiply-accumulate instructions (`fcma`)
@@ -105,10 +114,17 @@
 //! - On `wasm32`, enable `wasm_simd` only if the runtime supports fixed-width
 //!   SIMD. This choice is made at compile time.
 //!
-//! On native targets the planner checks the CPU at runtime and falls back to
-//! scalar algorithms when no enabled SIMD backend is available.
+//! With `std`, the planner checks native CPU features at runtime. Without
+//! `std`, an enabled native backend also needs the corresponding target
+//! features at compile time. For example, the `avx` backend needs both
+//! `+avx` and `+fma`. If no enabled backend is available, [`FftPlanner`]
+//! falls back to scalar algorithms.
 
+#[macro_use]
 extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 use core::fmt::{self, Display};
 
@@ -121,6 +137,11 @@ mod common;
 /// Individual FFT algorithms
 pub mod algorithm;
 mod array_utils;
+#[cfg(any(
+    all(target_arch = "x86_64", any(feature = "avx", feature = "sse")),
+    all(target_arch = "aarch64", any(feature = "neon", feature = "fcma"))
+))]
+mod cpu;
 mod fft_cache;
 mod fft_helper;
 mod math_utils;

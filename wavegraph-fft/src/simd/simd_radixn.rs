@@ -12,7 +12,7 @@
 //! Its low half holds the last column. The lanes operate independently,
 //! so we can ignore the high half and store only the low result.
 
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::any::TypeId;
 
 use num_complex::Complex;

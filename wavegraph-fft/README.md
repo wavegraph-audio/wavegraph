@@ -55,10 +55,26 @@ for as many blocks as you need. The `process` calls above allocate scratch
 space as needed. For an audio callback, [prepare scratch buffers][scratch]
 before playback and reuse them with `process_with_scratch`.
 
-The crate uses `std`. The default build enables AVX with FMA and SSE4.1 on
+The default build uses `std` and enables AVX with FMA and SSE4.1 on
 x86-64, and Neon on AArch64. The planner checks the CPU at runtime and
 can fall back to scalar code. See the [feature guide][features] for
 optional AArch64 and WebAssembly instructions.
+
+## Embedded builds
+
+Disable the default features for a scalar `no_std` build.
+
+```toml
+wavegraph-fft = { version = "0.3.0-pre", default-features = false }
+```
+
+Planning uses `alloc` and `Arc`. The application must provide a global
+allocator, and the target must support pointer-width atomics. Prepare
+plans and scratch buffers during setup and call `process_with_scratch`
+on each audio block. The convenience method `process` allocates scratch.
+
+To use native SIMD without `std`, enable the corresponding Cargo feature
+and compile for a target that guarantees the required instructions.
 
 ## License
 

@@ -1,10 +1,10 @@
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc};
 use num_integer::gcd;
-use std::collections::HashMap;
 
 use crate::FftPlannerWasmSimd;
 use crate::common::RadixFactor;
-use crate::{FftDirection, common::FftNum, fft_cache::FftCache};
+use crate::fft_cache::{FftCache, PlanMap};
+use crate::{FftDirection, common::FftNum};
 
 use crate::Fft;
 use crate::algorithm::butterflies::*;
@@ -320,7 +320,7 @@ impl Recipe {
 /// owns its data through an [`Arc`], so it remains valid after you drop the planner.
 pub struct FftPlannerScalar<T: FftNum> {
     algorithm_cache: FftCache<T>,
-    recipe_cache: HashMap<usize, Arc<Recipe>>,
+    recipe_cache: PlanMap<usize, Arc<Recipe>>,
 }
 
 impl<T: FftNum> Default for FftPlannerScalar<T> {
@@ -335,7 +335,7 @@ impl<T: FftNum> FftPlannerScalar<T> {
     pub fn new() -> Self {
         Self {
             algorithm_cache: FftCache::new(),
-            recipe_cache: HashMap::new(),
+            recipe_cache: PlanMap::new(),
         }
     }
 

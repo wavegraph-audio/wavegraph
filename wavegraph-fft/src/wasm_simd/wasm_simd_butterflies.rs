@@ -1740,8 +1740,13 @@ impl<T: FftNum> WasmSimdF32Butterfly8<T> {
     pub fn new(direction: FftDirection) -> Self {
         assert_f32::<T>();
         let bf4 = WasmSimdF32Butterfly4::new(direction);
-        let root2 = WasmVector32(f32x4(1.0, 1.0, 0.5f32.sqrt(), 0.5f32.sqrt()));
-        let root2_dual = WasmVector32(f32x4_splat(0.5f32.sqrt()));
+        let root2 = WasmVector32(f32x4(
+            1.0,
+            1.0,
+            core::f32::consts::FRAC_1_SQRT_2,
+            core::f32::consts::FRAC_1_SQRT_2,
+        ));
+        let root2_dual = WasmVector32(f32x4_splat(core::f32::consts::FRAC_1_SQRT_2));
         Self {
             root2,
             root2_dual,
@@ -1876,7 +1881,7 @@ impl<T: FftNum> WasmSimdF64Butterfly8<T> {
     pub fn new(direction: FftDirection) -> Self {
         assert_f64::<T>();
         let bf4 = WasmSimdF64Butterfly4::new(direction);
-        let root2 = WasmVector64(f64x2_splat(0.5f64.sqrt()));
+        let root2 = WasmVector64(f64x2_splat(core::f64::consts::FRAC_1_SQRT_2));
         Self {
             root2,
             bf4,

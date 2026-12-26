@@ -1,13 +1,17 @@
 use core::any::TypeId;
 use core::arch::x86_64::{__m128, __m128d};
 use num_integer::gcd;
-use std::collections::HashMap;
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 
 use crate::sse::sse_radix4::SseRadix4;
 use crate::sse::sse_radixn::SseRadixN;
-use crate::{FftDirection, common::FftNum, fft_cache::FftCache};
+use crate::{
+    FftDirection,
+    common::FftNum,
+    fft_cache::{FftCache, PlanMap},
+};
 
 use crate::Fft;
 use crate::algorithm::*;
@@ -153,7 +157,7 @@ impl Recipe {
 /// owns its data through an [`Arc`], so it remains valid after you drop the planner.
 pub struct FftPlannerSse<T: FftNum> {
     algorithm_cache: FftCache<T>,
-    recipe_cache: HashMap<usize, Arc<Recipe>>,
+    recipe_cache: PlanMap<usize, Arc<Recipe>>,
     all_butterflies: Box<[usize]>,
 }
 
@@ -173,7 +177,7 @@ impl<T: FftNum> FftPlannerSse<T> {
         reason = "The public SIMD planner API reports a single unavailable case."
     )]
     pub fn new() -> Result<Self, ()> {
-        if is_x86_feature_detected!("sse4.1") {
+        if crate::cpu::sse41() {
             // The kernels reinterpret Complex<T> as a vector of f32 or f64.
             // Check the element type before handing out a planner that can
             // construct those kernels.
@@ -199,7 +203,7 @@ impl<T: FftNum> FftPlannerSse<T> {
 
                 return Ok(Self {
                     algorithm_cache: FftCache::new(),
-                    recipe_cache: HashMap::new(),
+                    recipe_cache: PlanMap::new(),
                     all_butterflies,
                 });
             }

@@ -7,14 +7,13 @@
 //! input and output reorderings stay scalar: both are permuted copies, and without a gather
 //! instruction there is nothing for a vector to do.
 
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc};
 use core::any::TypeId;
 use core::marker::PhantomData;
 
 use num_complex::Complex;
 use num_integer::Integer;
 use num_traits::Zero;
-use primal_check::miller_rabin;
 use strength_reduce::StrengthReducedU64;
 
 use crate::array_utils::{DoubleBuf, workaround_transmute, workaround_transmute_mut};
@@ -156,7 +155,7 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
             .checked_add(1)
             .expect("Rader length fits usize");
         assert!(
-            miller_rabin(len as u64),
+            math_utils::is_prime(len),
             "For raders algorithm, inner_fft.len() + 1 must be prime. Expected prime number, got {} + 1 = {}",
             inner_fft_len,
             len
@@ -561,7 +560,7 @@ pub mod test_bodies {
         V::ScalarType: Float + SampleUniform,
     {
         for len in 3..100 {
-            if miller_rabin(len as u64) {
+            if math_utils::is_prime(len) {
                 for direction in [FftDirection::Forward, FftDirection::Inverse] {
                     let inner_fft = Arc::new(Dft::new(len - 1, direction));
                     let fft = new_fn(inner_fft);

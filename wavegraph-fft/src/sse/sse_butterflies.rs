@@ -381,7 +381,7 @@ pub struct SseF32ParallelButterfly2 {}
 impl SseF32ParallelButterfly2 {
     #[inline(always)]
     pub fn new(_direction: FftDirection) -> Self {
-        assert!(is_x86_feature_detected!("sse4.1"));
+        assert!(crate::cpu::sse41());
         Self {}
     }
 }
@@ -502,7 +502,7 @@ pub struct SseF64ParallelButterfly2 {}
 impl SseF64ParallelButterfly2 {
     #[inline(always)]
     pub fn new(_direction: FftDirection) -> Self {
-        assert!(is_x86_feature_detected!("sse4.1"));
+        assert!(crate::cpu::sse41());
         Self {}
     }
 }
@@ -581,7 +581,7 @@ pub struct SseF32ParallelButterfly3 {
 impl SseF32ParallelButterfly3 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(is_x86_feature_detected!("sse4.1"));
+        assert!(crate::cpu::sse41());
 
         let tw1 = twiddles::compute_twiddle(1, 3, direction);
         Self {
@@ -750,7 +750,7 @@ pub struct SseF64ParallelButterfly3 {
 impl SseF64ParallelButterfly3 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(is_x86_feature_detected!("sse4.1"));
+        assert!(crate::cpu::sse41());
 
         let tw1 = twiddles::compute_twiddle(1, 3, direction);
         Self {
@@ -872,7 +872,7 @@ pub struct SseF32ParallelButterfly4 {
 impl SseF32ParallelButterfly4 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(is_x86_feature_detected!("sse4.1"));
+        assert!(crate::cpu::sse41());
 
         Self {
             rotate: Rotate90F32::new(direction),
@@ -1035,7 +1035,7 @@ pub struct SseF64ParallelButterfly4 {
 impl SseF64ParallelButterfly4 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(is_x86_feature_detected!("sse4.1"));
+        assert!(crate::cpu::sse41());
 
         Self {
             rotate: Rotate90F64::new(direction),
@@ -1150,7 +1150,7 @@ pub struct SseF32ParallelButterfly5 {
 impl SseF32ParallelButterfly5 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(is_x86_feature_detected!("sse4.1"));
+        assert!(crate::cpu::sse41());
 
         let tw1 = twiddles::compute_twiddle(1, 5, direction);
         let tw2 = twiddles::compute_twiddle(2, 5, direction);
@@ -1394,7 +1394,7 @@ pub struct SseF64ParallelButterfly5 {
 impl SseF64ParallelButterfly5 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(is_x86_feature_detected!("sse4.1"));
+        assert!(crate::cpu::sse41());
 
         let tw1 = twiddles::compute_twiddle(1, 5, direction);
         let tw2 = twiddles::compute_twiddle(2, 5, direction);
@@ -1562,7 +1562,7 @@ pub struct SseF32ParallelButterfly6 {
 impl SseF32ParallelButterfly6 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(is_x86_feature_detected!("sse4.1"));
+        assert!(crate::cpu::sse41());
 
         Self {
             bf2: SseF32ParallelButterfly2::new(direction),
@@ -1727,7 +1727,7 @@ pub struct SseF64ParallelButterfly6 {
 impl SseF64ParallelButterfly6 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(is_x86_feature_detected!("sse4.1"));
+        assert!(crate::cpu::sse41());
 
         Self {
             bf2: SseF64ParallelButterfly2::new(direction),
@@ -1845,8 +1845,15 @@ impl<T: FftNum> SseF32Butterfly8<T> {
     pub fn new(direction: FftDirection) -> Self {
         assert_f32::<T>();
         let bf4 = SseF32Butterfly4::new(direction);
-        let root2 = unsafe { _mm_set_ps(0.5f32.sqrt(), 0.5f32.sqrt(), 1.0, 1.0) };
-        let root2_dual = unsafe { _mm_load1_ps(&0.5f32.sqrt()) };
+        let root2 = unsafe {
+            _mm_set_ps(
+                core::f32::consts::FRAC_1_SQRT_2,
+                core::f32::consts::FRAC_1_SQRT_2,
+                1.0,
+                1.0,
+            )
+        };
+        let root2_dual = unsafe { _mm_load1_ps(&core::f32::consts::FRAC_1_SQRT_2) };
         Self {
             root2,
             root2_dual,

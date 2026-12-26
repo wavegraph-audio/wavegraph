@@ -21,9 +21,7 @@ macro_rules! boilerplate_fft_simd_butterfly {
         impl $struct_name<f64> {
             #[inline]
             pub fn new(direction: FftDirection) -> Result<Self, ()> {
-                let has_avx = is_x86_feature_detected!("avx");
-                let has_fma = is_x86_feature_detected!("fma");
-                if has_avx && has_fma {
+                if crate::cpu::avx_fma() {
                     // Safety: new_internal requires the "avx" feature set. Since we know it's present, we're safe
                     Ok(unsafe { Self::new_with_avx(direction) })
                 } else {
@@ -118,7 +116,7 @@ macro_rules! boilerplate_fft_simd_butterfly_with_scratch {
         impl $struct_name<f64> {
             #[inline]
             pub fn is_supported_by_cpu() -> bool {
-                is_x86_feature_detected!("avx") && is_x86_feature_detected!("fma")
+                crate::cpu::avx_fma()
             }
             #[inline]
             pub fn new(direction: FftDirection) -> Result<Self, ()> {
