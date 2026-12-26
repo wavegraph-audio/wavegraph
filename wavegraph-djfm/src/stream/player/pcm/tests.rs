@@ -55,7 +55,7 @@ fn aiff(bits: u16, compression: Option<&[u8; 4]>, samples: &[u8]) -> Vec<u8> {
 }
 
 // Use the normal signature dispatch on FAT. Collect both planes before
-// the mono mix, which would hide an accidental left/right swap.
+// PCM16 conversion so all 24 source bits participate in the check.
 fn read(data: &[u8]) -> (Vec<[i32; 2]>, Outcome) {
     let files = [FileSpec {
         short: "TEST    BIN",
@@ -158,16 +158,69 @@ fn final_partial_turn_stops_before_trailing_metadata() {
 }
 
 #[test]
+fn high_rate_headers_select_the_same_two_queue_clocks() {
+    for (rate, exponent) in [(88_200_u32, 15), (176_400, 16)] {
+        let mut wav = wave(16, &[0; 4]);
+        wav[24..28].copy_from_slice(&rate.to_le_bytes());
+        wav[28..32].copy_from_slice(&(4 * rate).to_le_bytes());
+        assert_eq!(read(&wav).0.len(), 1);
+
+        // 48 kHz times two or four, preserving the significand.
+        let mut aif = aiff(16, None, &[0; 4]);
+        let comm = aif.windows(4).position(|w| w == b"COMM").expect("COMM");
+        aif[comm + 8 + 9] = exponent;
+        assert_eq!(read(&aif).0.len(), 1);
+    }
+}
+
+#[test]
+fn stereo_96_khz_aiff_comm_preserves_duration() {
+    // A real 18-byte COMM payload. SSND contains eight bytes of offset
+    // and block size followed by two 16-bit samples per native frame.
+    let comm = [
+        0x00, 0x02, 0x02, 0x4c, 0x25, 0x72, 0x00, 0x10, 0x40, 0x0f, 0xbb, 0x80, 0, 0, 0, 0, 0, 0,
+    ];
+    let stream = super::Stream::aiff(&comm, false);
+    assert!(stream.is_ok_and(|s| {
+        s.big
+            && s.width == 2
+            && s.rate48
+            && s.factor == 2
+            && s.remaining == 38_544_754
+            && s.remaining * 4 + 8 == 0x0930_95d0
+            && s.remaining.div_ceil(s.factor) == 19_272_377
+    }));
+}
+
+#[test]
+fn aiff_rate_rounding_distinguishes_noise_from_a_different_clock() {
+    let mut data = aiff(16, None, &[0; 4]);
+    let comm = data.windows(4).position(|w| w == b"COMM").expect("COMM");
+    let start = comm + 8 + 10;
+    for fraction in [0xbb7f_ffff_u32, 0xbb80_0001] {
+        data[start..start + 4].copy_from_slice(&fraction.to_be_bytes());
+        assert_eq!(read(&data).0.len(), 1);
+    }
+    for bad in [0xbb80_8000_u32, 0xbb81_0000, 0x5dc0_0000] {
+        data[start..start + 4].copy_from_slice(&bad.to_be_bytes());
+        assert!(matches!(
+            read(&data).1,
+            Outcome::Unsupported(Format::PcmRate)
+        ));
+    }
+}
+
+#[test]
 fn short_extents_and_unsupported_formats_fail_before_any_samples() {
     let mut truncated = wave(16, &[0; 4]);
     truncated.truncate(truncated.len() - 13);
     for data in [truncated, wave(16, &[0; 3]), aiff(24, None, &[0; 5])] {
         assert!(matches!(read(&data), (frames, Outcome::Failed) if frames.is_empty()));
     }
-    let mut high_rate = wave(16, &[0; 4]);
-    high_rate[24..28].copy_from_slice(&96000_u32.to_le_bytes());
+    let mut low_rate = wave(16, &[0; 4]);
+    low_rate[24..28].copy_from_slice(&32000_u32.to_le_bytes());
     assert!(matches!(
-        read(&high_rate).1,
+        read(&low_rate).1,
         Outcome::Unsupported(Format::PcmRate)
     ));
     assert!(matches!(

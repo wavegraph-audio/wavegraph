@@ -63,6 +63,8 @@ jobs:
         run: cargo clippy --locked -p wavegraph-djfm --all-features --all-targets -- -D warnings
       - name: Host tests
         run: cargo test --locked -p wavegraph-djfm --all-features
+      - name: Check linear browser playback
+        run: cargo test --locked -p wavegraph-djfm --features browser
       - name: Check the codec benchmark streams and output samples
         run: cargo test --locked -p wavegraph-djfm --features browser --example codec-bench
       - name: Compare AAC against the integer FFT model
@@ -170,6 +172,13 @@ jobs:
           profile: wavegraph-djfm/tests/stack/cpu0-radio.toml
           check-route: 'true'
           report: dist/cpu0-radio.json
+      - name: Reserve 4 KiB above the CPU0 radio startup route
+        run: |
+          jq -e '
+            .status == "within-route" and .stack_bottom == "__sstack_top" and
+            .stack_top == "__stack_top" and (.peak_bytes | type) == "number" and
+            (.budget_bytes | type) == "number" and .peak_bytes + 4096 <= .budget_bytes
+          ' dist/cpu0-radio.json
       - name: Check the CPU1 user stack during mixer handoff
         uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
         with:

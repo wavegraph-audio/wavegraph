@@ -1,28 +1,8 @@
 //! Spectral colors shared by the overview, scrolling strips, and mesh.
 
 use core::ops::Range;
+pub(crate) use wavegraph_dj_core::band_color;
 use wavegraph_media::waveform::PeakWindow;
-
-/// Bass is warm red, mids are green, and treble is ice blue on both decks.
-/// Relative band strength determines hue. The amplitude envelope supplies height.
-#[allow(
-    clippy::arithmetic_side_effects,
-    clippy::cast_possible_truncation,
-    reason = "A convex combination of three byte values fits in a byte; its numerator fits in u32."
-)]
-pub(crate) fn band_color(bands: [u16; 3]) -> [u8; 3] {
-    let [low, mid, high] = bands.map(u32::from);
-    let sum = low + mid + high;
-    if sum == 0 {
-        return [144, 144, 144];
-    }
-    let blend = |a, b, c| ((low * a + mid * b + high * c + sum / 2) / sum) as u8;
-    [
-        blend(206, 69, 149),
-        blend(65, 207, 218),
-        blend(75, 113, 255),
-    ]
-}
 
 /// Interpolate the bin colors at the center of each image pixel. The neighboring
 /// bins outside a strip participate, so its edge agrees with the adjacent image.

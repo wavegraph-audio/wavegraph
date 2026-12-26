@@ -11,6 +11,8 @@ use fm1_fat32::{BlockDevice, Error, File, Volume};
 
 pub(super) struct Stream {
     pub(super) rate48: bool,
+    pub(super) factor: u32,
+    pub(super) origin: Option<File>,
     big: bool,
     width: usize,
     pub(super) remaining: u32,
@@ -31,14 +33,16 @@ impl Stream {
         if channels != 2 {
             return Err(Outcome::Unsupported(Format::Channels));
         }
-        if !matches!(rate, 44100 | 48000) {
+        let Some((rate48, factor)) = super::clock(rate) else {
             return Err(Outcome::Unsupported(Format::PcmRate));
-        }
+        };
         if !matches!(bits, 16 | 24) {
             return Err(Outcome::Unsupported(Format::Depth));
         }
         Ok(Self {
-            rate48: rate == 48000,
+            rate48,
+            factor,
+            origin: None,
             big,
             width: usize::from(bits / 8),
             remaining: 0,
@@ -76,11 +80,11 @@ impl Stream {
         if comm.len() < 18 {
             return Err(Outcome::Failed);
         }
-        // Both rates have binary exponent 15. In the 80-bit extended
-        // format the exponent is biased by 16383, and the leading
-        // significand bit is explicit. Thus the exact rate occupies
-        // the top 16 significand bits followed by 48 zero bits.
-        if comm[8..10] != [0x40, 0x0e] || comm[12..18] != [0; 6] {
+        // AIFF's extended sample rate has a sign, a 15-bit exponent
+        // biased by 16383, and a 64-bit significand with an explicit
+        // integer bit. Accept only positive, normalized numbers in the
+        // three exponent ranges containing the supported clocks.
+        if comm[8] != 0x40 || !(14..=16).contains(&comm[9]) || comm[10] & 0x80 == 0 {
             return Err(Outcome::Unsupported(Format::PcmRate));
         }
         let big = if aifc {
@@ -93,13 +97,22 @@ impl Stream {
             true
         };
         let field = |i: usize| u16::from_be_bytes([comm[i], comm[i + 1]]);
-        let mut stream = Self::new(u32::from(field(10)), field(0), field(6), big)?;
+        // Round the rate to the nearest Hz before matching a clock.
+        // The exponent e = 0x4000 + comm[9] - 16383 = comm[9] + 1.
+        // For the top 32 significand bits S, the rate in half-Hz units
+        // is floor(S * 2^(e - 30)). The unused bits lie entirely below
+        // this cutoff. Rounding the result upward after division by two
+        // accepts tiny representation errors on either side of a clock.
+        let exponent = comm[9] + 1;
+        let twice = word(&comm[10..], true) >> (30 - exponent);
+        let rate = twice.div_ceil(2);
+        let mut stream = Self::new(rate, field(0), field(6), big)?;
         stream.remaining = word(&comm[2..], true);
         Ok(stream)
     }
 
     // Place the sign bit at bit 31 as in the FLAC decoder. Preserve
-    // the low eight bits of 24-bit audio until after stereo averaging.
+    // the low eight bits of 24-bit audio until conversion to PCM16.
     fn sample(&self, s: &[u8]) -> i32 {
         match (self.big, self.width) {
             (true, 2) => i32::from_be_bytes([s[0], s[1], 0, 0]),
@@ -230,6 +243,7 @@ pub(super) async fn start<D: BlockDevice>(
             if file.position() != start {
                 volume.seek(file, start).await?;
             }
+            stream.origin = Some(*file);
             *slot = layout;
             break;
         }

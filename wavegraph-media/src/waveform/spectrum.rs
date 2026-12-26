@@ -1,6 +1,6 @@
 //! Three-band amplitude analysis of the loader's 44.1 kHz stereo PCM.
 
-use super::{DETAIL_FRAMES, PeakWindow};
+use super::{Crossover, DETAIL_FRAMES, PeakWindow};
 
 /// Absolute bass, midrange, and treble levels, in PCM16 amplitude units.
 pub(super) type Levels = [u16; 3];
@@ -8,7 +8,7 @@ pub(super) type Levels = [u16; 3];
 #[derive(Debug, Default)]
 pub(super) struct BandAnalyzer {
     // Q16 one-pole low-pass states for both crossover frequencies per channel.
-    state: [[i64; 2]; 2],
+    state: [Crossover; 2],
     sum: [u64; 3],
     pending: usize,
 }
@@ -36,12 +36,9 @@ impl BandAnalyzer {
                 .into_iter()
                 .zip(&mut self.state)
             {
-                let x = i64::from(sample) << 16;
-                state[0] += (2_022 * (x - state[0])) >> 16;
-                state[1] += (19_639 * (x - state[1])) >> 16;
-                self.sum[0] += state[0].unsigned_abs();
-                self.sum[1] += state[1].abs_diff(state[0]);
-                self.sum[2] += x.abs_diff(state[1]);
+                for (sum, level) in self.sum.iter_mut().zip(state.rectify(sample, false)) {
+                    *sum += u64::from(level);
+                }
             }
             self.pending += 1;
             if self.pending == DETAIL_FRAMES {

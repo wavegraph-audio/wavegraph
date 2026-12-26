@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [features]
+# The browser firmware selects this by default. Bare browser keeps linear playback.
+phase-fir = ["browser", "fm1-audio/resample", "fm1-audio/dsp"]
 # Opt into the long-block experiment separately from normal browser builds.
 fft-dct = ["wavegraph-mp3?/fft-dct"]
 # Only for an isolated test unit. USB MIDI can interrupt the performance.
@@ -20,7 +22,12 @@ browser = [
     "dep:critical-section", "dep:embassy-time", "dep:embassy-time-driver",
     "dep:embassy-time-queue-utils", "dep:sdmmc-async",
 ]
-hercules = ["dep:fm1-bluetooth", "dep:wavegraph-controller", "dep:wavegraph-dj-core"]
+hercules = [
+    "dep:fm1-bluetooth",
+    "fm1-bluetooth/hardware-aes",
+    "dep:wavegraph-controller",
+    "dep:wavegraph-dj-core",
+]
 
 [dependencies]
 embassy-sync = { version = "0.9", optional = true }

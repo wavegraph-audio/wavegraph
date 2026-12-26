@@ -6,6 +6,8 @@
     reason = "Bounded frame counts, Q16 phase, and byte offsets checked against the file."
 )]
 
+#[cfg(feature = "phase-fir")]
+use fm1_audio::resample::FractionalDelay;
 use wavegraph_core::sample::I24;
 use wavegraph_fm1_core::OUTPUT_FRAMES;
 
@@ -72,8 +74,8 @@ impl DetailWindow {
 }
 
 /// Combine eight 64-frame producer runs into one peak. At 48 kHz the
-/// oldest visible peak is 188 columns back. A full 28,672-frame PCM
-/// ring adds at most 57, fitting alongside the export in 1 KiB per deck.
+/// oldest visible peak is 188 columns back. A full 18,176-frame PCM
+/// ring spans at most 37 columns, including a partial first column.
 pub(crate) const LIVE_FRAMES: u32 = 512;
 const LIVE_COLUMNS: usize = 256;
 
@@ -125,14 +127,17 @@ impl Trace {
             self.first_bin = bin;
         }
         let index = usize::try_from(bin).expect("32-bit column") % LIVE_COLUMNS;
-        self.columns[index] = if pos.is_multiple_of(LIVE_FRAMES) {
-            column
-        } else {
-            self.columns[index].max(column)
-        };
+        // The high bits identify the spectrum, never the amplitude.
+        // Keep the winning run's height and hue together.
+        let louder = |old: u8| column & 31 > old & 31;
+        if pos.is_multiple_of(LIVE_FRAMES) || louder(self.columns[index]) {
+            self.columns[index] = column;
+        }
         // The transport clock retains its finer 64-frame resolution.
         self.end = pos / 64 + 1;
-        self.overview[x] = self.overview[x].max(column);
+        if louder(self.overview[x]) {
+            self.overview[x] = column;
+        }
         self.progress = u8::try_from(x).expect("overview column");
     }
 
@@ -184,6 +189,30 @@ impl Trace {
         }
     }
 
+    /// Read only the decoded column at this absolute source position.
+    /// PWV3 reports intensity in its upper bits, not frequency content.
+    fn decoded(&self, index: u32) -> Option<u8> {
+        let end = self.end.div_ceil(LIVE_FRAMES / 64);
+        if (self.first_bin..end).contains(&index)
+            && end - index <= u32::try_from(LIVE_COLUMNS).expect("ring length")
+        {
+            Some(self.columns[usize::try_from(index).expect("32-bit column") % LIVE_COLUMNS])
+        } else {
+            None
+        }
+    }
+
+    /// Convert either time base to the one-byte preview format. Keep
+    /// export heights and borrow color only from matching decoded PCM.
+    pub fn display_peak(&self, frame: u32, offset: i32) -> Option<u8> {
+        let level = self.peak(offset)? & 31;
+        let hue = self
+            .decoded(frame / LIVE_FRAMES)
+            .filter(|&v| v & 31 != 0)
+            .map_or(7, |v| v >> 5);
+        Some(level | (hue << 5))
+    }
+
     /// A zero peak is silence. Only missing data may use the cue preview.
     /// Keep a partial export visible beyond the decoded lead by mapping
     /// the live bin's first sample back to its absolute 75 Hz row.
@@ -194,14 +223,9 @@ impl Trace {
                 .peak(self.detail.head.checked_add_signed(offset)?);
         }
         let runs = LIVE_FRAMES / 64;
-        let end = self.end.div_ceil(runs);
         let index = (self.head / runs).checked_add_signed(offset)?;
-        if (self.first_bin..end).contains(&index)
-            && end - index <= u32::try_from(LIVE_COLUMNS).expect("ring length")
-        {
-            return Some(
-                self.columns[usize::try_from(index).expect("32-bit column") % LIVE_COLUMNS],
-            );
+        if let Some(column) = self.decoded(index) {
+            return Some(column);
         }
         if self.detail.total == 0 {
             return None;
@@ -279,12 +303,12 @@ impl State {
                 Format::PcmRate => (
                     "RATE",
                     "WAV / AIFF sample rate",
-                    "Use 44.1 or 48 kHz stereo",
+                    "44.1/48/88.2/96/176.4/192 kHz",
                 ),
                 Format::Depth => ("BITS", "PCM bit depth", "Use 16 or 24 bits per sample"),
                 Format::Ogg => ("OGG", "Ogg unsupported", "Use FLAC, MP3, WAV or AIFF"),
-                Format::Mp3Rate => ("RATE", "MP3 sample rate", "Use 44.1 kHz stereo"),
-                Format::FlacRate => ("RATE", "FLAC sample rate", "Use 44.1 or 48 kHz stereo"),
+                Format::Mp3Rate => ("RATE", "MP3 sample rate", "Use 44.1 or 48 kHz stereo"),
+                Format::FlacRate => ("RATE", "FLAC sample rate", "44.1/48/88.2/96/176.4/192 kHz"),
                 Format::Other => ("FORMAT", "Unknown format", "Use FLAC, MP3, WAV or AIFF"),
             }),
             #[cfg(any(target_os = "none", test))]
@@ -298,12 +322,30 @@ impl State {
     }
 }
 
+// In the FIR build each two-tap pair gets 31 extra samples on either
+// side. A missing guard must never add latency or read stale ring data.
+#[cfg(feature = "phase-fir")]
+const GUARD: usize = FractionalDelay::CENTER;
+#[cfg(not(feature = "phase-fir"))]
+const GUARD: usize = 0;
+const WINDOW_SAMPLES: usize = 2 * OUTPUT_FRAMES + 2 + 2 * GUARD;
+#[cfg(feature = "phase-fir")]
+const _: () = assert!(2 * GUARD + 2 == FractionalDelay::TAPS);
+
 /// Both ends of a wheel velocity ramp are limited to two source frames
 /// per output. Even a reversal spans at most 2 * 128 source frames.
 /// Include the starting frame and one more tap for linear interpolation.
 #[derive(Clone, Copy)]
+#[repr(C, align(4))]
 pub(crate) struct Window {
-    pcm: [i16; 2 * OUTPUT_FRAMES + 2],
+    // First field at offset zero, four bytes per frame. Even an odd
+    // source index gives the paired MAC kernel a word-aligned window.
+    pcm: [[i16; 2]; WINDOW_SAMPLES],
+    #[cfg(feature = "phase-fir")]
+    bank: FractionalDelay,
+    /// Half-open range of real samples copied from this deck's ring.
+    #[cfg(feature = "phase-fir")]
+    valid: [usize; 2],
     phase: i32,
     step: i32,
     change: i32,
@@ -317,7 +359,11 @@ pub(crate) struct Window {
 
 impl Window {
     pub const SILENT: Self = Self {
-        pcm: [0; 2 * OUTPUT_FRAMES + 2],
+        pcm: [[0; 2]; WINDOW_SAMPLES],
+        #[cfg(feature = "phase-fir")]
+        bank: FractionalDelay::Hz44100,
+        #[cfg(feature = "phase-fir")]
+        valid: [0; 2],
         phase: 0,
         step: 0,
         change: 0,
@@ -337,7 +383,35 @@ impl Window {
         self.travel
     }
 
-    pub fn render(&self, samples: &mut [I24; OUTPUT_FRAMES]) {
+    // The integer index is relative to the original trajectory. Its
+    // center lies GUARD samples into the copy, so the FIR starts at
+    // exactly that unshifted index. Reverse motion changes only the
+    // position sequence. The input always runs oldest to newest.
+    #[inline]
+    fn interpolate(&self, position: i32) -> [I24; 2] {
+        let at = usize::try_from(position >> 16).expect("window index");
+        #[cfg(feature = "phase-fir")]
+        if self.valid[0] <= at && at + FractionalDelay::TAPS <= self.valid[1] {
+            let window = self.pcm[at..].first_chunk().expect("complete FIR window");
+            let phase = u16::try_from(position & 0xffff).expect("fraction");
+            return self
+                .bank
+                .interpolate_stereo(window, phase)
+                .map(I24::from_pcm_i32);
+        }
+
+        // At a track edge, during starvation, or in the baseline build,
+        // keep the old two-tap result. Q15 times Q10 fits in i32 and
+        // dropping two fractional bits produces the DAC's Q23 sample.
+        let f = (position >> 6) & 1023;
+        core::array::from_fn(|ch| {
+            let a = i32::from(self.pcm[GUARD + at][ch]);
+            let b = i32::from(self.pcm[GUARD + at + 1][ch]);
+            I24::new_unchecked((a * (1024 - f) + b * f) >> 2)
+        })
+    }
+
+    pub fn render(&self, samples: &mut [[I24; 2]; OUTPUT_FRAMES]) {
         if !self.active() {
             return;
         }
@@ -349,16 +423,9 @@ impl Window {
         let mut velocity = (self.step << 8) + self.change;
         let mut residue = 0;
         for sample in samples {
-            // Keep all 16 phase bits in the accumulator. Using ten bits for
-            // the weight keeps the Q15 weighted sum inside signed i32.
-            // The sum has 25 fractional bits, so drop two to get DAC Q23.
-            // At the oldest retained sample, hold until the wheel returns.
-            let position = phase.max(0);
-            let at = usize::try_from(position >> 16).expect("window index");
-            let f = (position >> 6) & 1023;
-            let a = i32::from(self.pcm[at]);
-            let b = i32::from(self.pcm[at + 1]);
-            *sample = I24::new_unchecked((a * (1024 - f) + b * f) >> 2);
+            // Clamp only the lookup. Integrate the complete Q16 ramp
+            // so a turn at the history boundary retains its timing.
+            *sample = self.interpolate(phase.max(0));
             let total = velocity + residue;
             phase += total >> 8;
             residue = total & 255;

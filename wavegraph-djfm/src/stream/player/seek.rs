@@ -42,6 +42,7 @@ impl Queue {
             return false;
         }
         self.advance_to(target);
+        self.reverse = super::Reverse::Idle;
         self.phase = 0;
         self.platter = Platter::new();
         self.wheel = 0;
@@ -50,12 +51,12 @@ impl Queue {
     }
 }
 
-/// The shortest supported Layer III frame carries at least 66 main-data
-/// bytes (104 bytes at 32 kb/s less header, CRC, and stereo side info).
-/// MPEG-1 can refer back 511 bytes, so eight frames cover the reservoir.
-/// A ninth restores the overlap and polyphase filter before the earliest
+/// At 32 kb/s and 48 kHz, 144 * 32000 / 48000 = 96 bytes per frame.
+/// After the header, CRC, and stereo side information, 58 bytes remain.
+/// MPEG-1 can refer back 511 bytes, so nine frames cover the reservoir.
+/// A tenth restores the overlap and polyphase filter before the earliest
 /// retained sample. See ISO/IEC 11172-3, Layer III main_data_begin.
-const WARM: usize = 9 * FRAME + HISTORY;
+const WARM: usize = 10 * FRAME + HISTORY;
 
 /// Index one packet boundary every 8192 frames. Even with the entire
 /// PCM ring ahead of the head, eight buckets still span the MP3 warmup.
@@ -63,6 +64,10 @@ const STRIDE: u32 = 8192;
 const NEAR: usize = 8;
 const _: () = assert!((NEAR - 1) * STRIDE as usize > CAPACITY + WARM);
 const FAR: usize = 4;
+// At 48 kHz the oldest of eight anchors spaced by 32 buckets is
+// at least 7 * 32 * 8192 / 48000 = 38.2 seconds behind the producer
+// once filled by continuous forward playback.
+const LONG: usize = 8;
 const MARKS: usize = 9;
 
 #[derive(Clone, Copy)]
@@ -70,17 +75,18 @@ struct Bookmark {
     cursor: File,
     frame: u32,
     skip: u16,
+    phase: u8,
 }
 
 /// Pin the packet preceding each saved cue before the rolling cache
 /// evicts it. A second, coarser ring covers short backward searches.
 pub(super) struct Bookmarks {
-    entries: [Option<Bookmark>; NEAR + FAR + MARKS],
+    entries: [Option<Bookmark>; NEAR + FAR + LONG + MARKS],
 }
 
 impl Bookmarks {
     pub(super) const EMPTY: Self = Self {
-        entries: [None; NEAR + FAR + MARKS],
+        entries: [None; NEAR + FAR + LONG + MARKS],
     };
 
     fn before(&self, frame: u32) -> Option<Bookmark> {
@@ -100,7 +106,10 @@ impl Reader<'_> {
         if self.flac.is_none() && self.raw.is_none() {
             frame.saturating_sub(u32::try_from(WARM).expect("MP3 preroll"))
         } else {
-            frame
+            // Keep a full reverse stroke, plus 32 frames of filter
+            // warmup. Two 31-tap filters span 30 + 2*30 native
+            // intervals, fewer than 23 output periods at 4:1.
+            frame.saturating_sub(u32::try_from(HISTORY + 32).expect("history"))
         }
     }
 
@@ -122,7 +131,7 @@ impl Reader<'_> {
         input(&mut |c| markers = c.cues[i].markers());
         for (slot, marker) in markers.into_iter().enumerate() {
             if let Some(frame) = marker.and_then(|m| u32::try_from(m).ok()) {
-                self.bookmarks.entries[NEAR + FAR + slot] =
+                self.bookmarks.entries[NEAR + FAR + LONG + slot] =
                     self.bookmarks.before(self.restart_limit(frame));
             }
         }
@@ -136,12 +145,16 @@ impl Reader<'_> {
             cursor,
             frame: end,
             skip,
+            phase: self.down.phase(),
         });
         let bucket = usize::try_from(end / STRIDE).expect("32-bit frame");
         self.bookmarks.entries[bucket % NEAR] = entry;
         // Every eighth bucket starts about 1.5 seconds after the prior one.
         if bucket.is_multiple_of(8) {
             self.bookmarks.entries[NEAR + (bucket / 8) % FAR] = entry;
+        }
+        if bucket.is_multiple_of(32) {
+            self.bookmarks.entries[NEAR + FAR + (bucket / 32) % LONG] = entry;
         }
     }
 
@@ -162,7 +175,19 @@ impl Reader<'_> {
         // A target ahead of the decoder can often reuse the warm
         // decoder. A farther saved cursor wins if already available.
         let end = access(self.pipe, |q| q.producer());
-        let saved = self.bookmarks.before(self.restart_limit(target));
+        // A WAV or AIFF payload starts at a known FAT cursor. A distant
+        // rewind can skip directly from there without decoding the prefix.
+        let saved = self
+            .bookmarks
+            .before(self.restart_limit(target))
+            .or_else(|| {
+                self.raw.as_ref()?.origin.map(|cursor| Bookmark {
+                    cursor,
+                    frame: 0,
+                    skip: 0,
+                    phase: 0,
+                })
+            });
         let mut frame = end;
         // Reversing a search during MP3 preroll can move its destination
         // into the reservoir warmup. Recompute the safe restart point
@@ -175,16 +200,23 @@ impl Reader<'_> {
             };
             self.cursor = Some(b.cursor);
             frame = b.frame;
-            // The original producer frame plus the unread frames is the
-            // declared total, invariant across every successful jump.
+            // The codec counts native frames, while all cue points count
+            // queue frames. For factor M, emitting n frames consumes
+            // n*M - phase input frames. This holds for odd FLAC blocks too.
             if let Some(raw) = &mut self.raw {
-                raw.remaining = end + raw.remaining - frame;
+                let total = end * raw.factor - u32::from(self.down.phase()) + raw.remaining;
+                raw.remaining = total - (frame * raw.factor - u32::from(b.phase));
+                raw.skip = 0;
             } else if let Some(flac) = &mut self.flac {
-                let total = u64::from(end) + flac.remaining.unwrap_or_default();
-                flac.restore(b.cursor, b.skip, total, frame);
+                let factor = u64::from(flac.factor);
+                let used = u64::from(end) * factor - u64::from(self.down.phase());
+                let total = used + flac.remaining.unwrap_or_default();
+                let native = u64::from(frame) * factor - u64::from(b.phase);
+                flac.restore(b.cursor, b.skip, total, native);
             } else {
                 self.codec.reset();
             }
+            self.down = super::Decimator::new(b.phase);
         }
 
         // On a fresh search, keep any short suffix for reverse strokes.
@@ -193,15 +225,22 @@ impl Reader<'_> {
         if let Some(raw) = &mut self.raw
             && target.saturating_sub(frame) > STRIDE
         {
-            raw.skip = target
+            // Skip whole decimation periods. Keep enough lead-in for
+            // the filter to settle before the earliest audible frame.
+            let jump = target
                 .saturating_sub(frame)
-                .saturating_sub(u32::try_from(HISTORY).expect("history"))
-                .min(raw.remaining);
-            frame += raw.skip;
+                .saturating_sub(u32::try_from(HISTORY + 32).expect("history"))
+                .min(raw.remaining / raw.factor);
+            raw.skip = jump * raw.factor;
+            frame += jump;
+            if jump != 0 {
+                self.down = super::Decimator::new(0);
+            }
         }
         self.primed = false;
         self.detail_file = self.detail.map(|d| d.anchor);
         *self.estimate = Estimate::EMPTY;
+        self.crossover = wavegraph_media::waveform::Crossover::ZERO;
         access(self.pipe, |q| {
             q.rewind();
             q.position(frame);

@@ -94,6 +94,13 @@ impl Mp3FrameDecoder {
         self.spec
     }
 
+    /// Start a different recording on the same decoder. Discard the
+    /// previous format as well as its reservoir and synthesis history.
+    pub fn reset_stream(&mut self) {
+        self.reset();
+        self.spec = None;
+    }
+
     /// Clear compressed and synthesis history after a seek. The format is retained.
     pub fn reset(&mut self) {
         self.layer.reset();

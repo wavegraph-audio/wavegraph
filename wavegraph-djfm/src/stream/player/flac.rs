@@ -12,6 +12,7 @@ pub(super) struct Stream {
     decoder: FlacFrameDecoder,
     pub(super) block: usize,
     pub(super) rate48: bool,
+    pub(super) factor: u32,
     max_bytes: usize,
     pub(super) remaining: Option<u64>,
     // A sync word can straddle two reads. Preserve the preceding byte
@@ -47,9 +48,9 @@ pub(super) async fn start<D: BlockDevice>(
     if info.channels != 2 {
         return Ok(Outcome::Unsupported(Format::Channels));
     }
-    if !matches!(info.sample_rate, 44100 | 48000) {
+    let Some((rate48, factor)) = super::clock(info.sample_rate) else {
         return Ok(Outcome::Unsupported(Format::FlacRate));
-    }
+    };
     let block = usize::from(info.block_len_max);
     if block > BLOCK {
         return Ok(Outcome::Unsupported(Format::Block));
@@ -86,7 +87,8 @@ pub(super) async fn start<D: BlockDevice>(
     let stream = slot.insert(Stream {
         decoder,
         block,
-        rate48: info.sample_rate == 48000,
+        rate48,
+        factor,
         max_bytes,
         remaining: info.n_samples,
         tail: [0; SECTOR + 1],
@@ -109,13 +111,13 @@ impl Stream {
 
     /// FLAC frames are independently decodable (RFC 9639, section 9).
     /// Restart the packet scanner with no lookahead from the old location.
-    pub(super) fn restore(&mut self, file: File, skip: u16, total: u64, frame: u32) {
+    pub(super) fn restore(&mut self, file: File, skip: u16, total: u64, frame: u64) {
         self.anchor = file;
         self.latest = file;
         self.skip = usize::from(skip);
         self.len = 0;
         if self.remaining.is_some() {
-            self.remaining = Some(total - u64::from(frame));
+            self.remaining = Some(total - frame);
         }
     }
 

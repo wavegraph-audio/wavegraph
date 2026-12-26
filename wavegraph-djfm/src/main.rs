@@ -58,6 +58,8 @@ pub struct Status {
     #[cfg(feature = "browser")]
     midi: [[u8; 3]; 3],
     #[cfg(feature = "browser")]
+    packet_aes: radio::PacketAes,
+    #[cfg(feature = "browser")]
     splash: Option<u16>,
     #[cfg(feature = "browser")]
     usb_fault: [u8; 32],
@@ -68,6 +70,9 @@ pub struct Status {
     buffer_ms: [u16; 2],
     #[cfg(feature = "browser")]
     supply_ms: [[u16; 2]; 2],
+    /// Decoder and exported waveform coverage for each deck on HOME.
+    #[cfg(feature = "browser")]
+    sources: [[u8; 2]; 2],
     #[cfg(feature = "browser")]
     elapsed: [u32; 2],
 }

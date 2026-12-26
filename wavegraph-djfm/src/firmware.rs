@@ -58,7 +58,7 @@ mod app {
         #[cfg(feature = "browser")]
         let stick = Some(board.take_usb().expect("one storage host").into());
         #[cfg(feature = "hercules")]
-        let radio = crate::radio::Radio::new(board.bluetooth);
+        let radio = crate::radio::Radio::new(board.radio.bluetooth());
         #[cfg(feature = "hercules")]
         // SAFETY: The reset hook and stacks are the same as for DSP.boot().
         // RTICX still masks CPU0 interrupts. Radio setup has returned.
@@ -238,6 +238,8 @@ mod app {
                             .input
                             .lock(|(c, _)| session.surface.release(c));
                     }
+                    #[cfg(feature = "browser")]
+                    let mut aes = crate::radio::PacketAes::Unknown;
                     if matches!(link, crate::radio::LinkState::Ready(_)) {
                         for _ in 0..16 {
                             match self.radio.receive() {
@@ -257,11 +259,21 @@ mod app {
                             session.surface.tick(c, now);
                             *c
                         });
+                        #[cfg(feature = "browser")]
+                        if controls.diagnostics && link == crate::radio::LinkState::Ready(true) {
+                            aes = self.radio.packet_aes();
+                        }
                         session.feedback(&controls, status, now, |packet| {
                             self.radio.send(packet, now)
                         });
                     }
-                    self.shared().status.lock(|s| session.publish(s));
+                    self.shared().status.lock(|s| {
+                        session.publish(s);
+                        #[cfg(feature = "browser")]
+                        {
+                            s.packet_aes = aes;
+                        }
+                    });
                 }
             }
         }

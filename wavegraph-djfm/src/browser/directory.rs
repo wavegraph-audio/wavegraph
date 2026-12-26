@@ -1,4 +1,4 @@
-//! Keep one globally sorted screen of FAT32 names. A page boundary is
+//! Retain sorted FAT32 names and prefetch one screen. A page boundary is
 //! the cursor of a real entry, so even a long UTF-8 name costs one cursor
 //! per parent. Never store the whole directory or sort just one disk page.
 //! Cursors belong to a single mount. Drop the list with the volume on a read
@@ -35,14 +35,28 @@ fn visible(entry: &DirEntry) -> bool {
         })
 }
 
-pub(crate) struct Row {
-    name: Name,
+// FAT's inline name holds the complete UTF-8 key. Use that bound for
+// visible entries and a smaller, fallible copy for speculative entries.
+const FULL: usize = size_of::<Name>();
+const SHORT: usize = 96;
+
+pub(crate) struct Row<const N: usize = FULL> {
+    name: String<N>,
     before: Directory,
     pub folder: bool,
     pub size: u64,
 }
 
-impl Row {
+impl<const N: usize> Row<N> {
+    fn resized<const M: usize>(&self) -> Option<Row<M>> {
+        Some(Row {
+            name: self.name.as_str().try_into().ok()?,
+            before: self.before,
+            folder: self.folder,
+            size: self.size,
+        })
+    }
+
     fn order(&self, other: &Self) -> core::cmp::Ordering {
         // Compare full names, not LCD labels. Fold ASCII without a
         // Unicode table and use the original bytes to break ties.
@@ -106,11 +120,22 @@ enum Direction {
     Backward,
 }
 
+// Speculative keys reuse the next-page cache. Keep the candidate
+// directory off the active path until SELECT commits that navigation.
+struct Child {
+    start: Directory,
+    next: Directory,
+    done: bool,
+}
+
 pub(crate) struct List {
     /// At the root, '..' returns to the virtual library if there is one.
     pub library: bool,
     pub path: Path,
     pub rows: Vec<Row, ROWS>,
+    child: Option<Child>,
+    ahead: Vec<Row<SHORT>, ROWS>,
+    overflow: bool,
     position: Position,
     more: bool,
     parents: Vec<Position, 24>,
@@ -121,6 +146,9 @@ impl List {
         Self {
             path: Path::new(),
             rows: Vec::new(),
+            child: None,
+            ahead: Vec::new(),
+            overflow: false,
             position: Position::start(start),
             more: false,
             library: false,
@@ -148,6 +176,109 @@ impl List {
         Some(path)
     }
 
+    // A key discarded from the front six can only move farther down
+    // during this scan. Keep the nearest six of those in the same order.
+    // A name that cannot fit cancels speculation, never truncates a key.
+    fn prefetch(&mut self, row: &Row) {
+        if self.overflow && self.ahead.is_empty() {
+            return;
+        }
+        let Some(candidate) = row.resized::<SHORT>() else {
+            self.ahead.clear();
+            self.overflow = true;
+            return;
+        };
+        self.keep(candidate);
+    }
+
+    fn keep(&mut self, candidate: Row<SHORT>) {
+        let at = self.ahead.partition_point(|r| r.order(&candidate).is_lt());
+        if self.ahead.is_full() {
+            self.overflow = true;
+            if at == ROWS {
+                return;
+            }
+            self.ahead.pop();
+        }
+        let _ = self.ahead.insert(at, candidate);
+    }
+
+    pub(super) fn cancel_child(&mut self) {
+        if self.child.take().is_some() {
+            self.ahead.clear();
+            self.overflow = false;
+        }
+    }
+
+    // Resolve the path or advance one entry per turn. Never substitute a
+    // shortened name in a sort key, or expose an incomplete directory.
+    #[cfg(any(target_os = "none", test))]
+    pub(super) async fn warm<D: BlockDevice>(
+        &mut self,
+        volume: &mut Volume<D>,
+        root: bool,
+    ) -> bool {
+        let Some(child) = &mut self.child else {
+            let start = if root {
+                if !self.path.is_empty() || self.position.page != 0 || !self.library {
+                    return false;
+                }
+                self.position.start
+            } else {
+                let Some(row) = self.rows.get(self.position.row).filter(|row| row.folder) else {
+                    return false;
+                };
+                let end = self.path.len();
+                if self.parents.is_full() || row.append(&mut self.path).is_none() {
+                    return false;
+                }
+                let result = volume.open_dir(&self.path).await;
+                self.path.truncate(end);
+                let Ok(start) = result else {
+                    return false;
+                };
+                start
+            };
+            self.ahead.clear();
+            self.overflow = false;
+            self.child = Some(Child {
+                start,
+                next: start,
+                done: false,
+            });
+            return true;
+        };
+        if child.done {
+            return false;
+        }
+        let before = child.next;
+        match volume.next_entry(&mut child.next).await {
+            Ok(Some(entry)) => {
+                if visible(&entry) {
+                    let Ok(name) = entry.name.as_str().try_into() else {
+                        self.cancel_child();
+                        return false;
+                    };
+                    self.keep(Row {
+                        name,
+                        before,
+                        folder: entry.is_directory,
+                        size: entry.size,
+                    });
+                }
+                true
+            }
+            Ok(None) => {
+                child.done = true;
+                false
+            }
+            Err(_) => {
+                self.cancel_child();
+                false
+            }
+        }
+    }
+
     /// Select the nearest six names on the requested side of the
     /// boundary. A full forward page discards its greatest candidate.
     /// A backward page discards its least. The retained rows therefore
@@ -165,6 +296,18 @@ impl List {
             Direction::Reload => self.position.first,
         };
         self.rows.clear();
+        // A real child or virtual Files has a parent row. Resume after
+        // the sorted prefix. If a sixth entry was omitted, force a fresh
+        // scan for the next page so its first key is never skipped.
+        let child = self.child.take();
+        let extra = child.is_some() && (self.overflow || self.ahead.is_full());
+        if child.is_some() {
+            for row in self.ahead.iter().take(ROWS.saturating_sub(1)) {
+                let _ = self.rows.push(row.resized::<FULL>().expect("cached name"));
+            }
+        }
+        self.ahead.clear();
+        self.overflow = extra;
         let boundary = if let Some(mut before) = edge {
             Some(
                 volume
@@ -175,19 +318,22 @@ impl List {
         } else {
             None
         };
-        let boundary = boundary.map(|entry| Row {
+        let boundary: Option<Row> = boundary.map(|entry| Row {
             before: self.position.start,
-            name: entry.name,
+            name: entry.name.as_str().try_into().expect("inline FAT name"),
             folder: entry.is_directory,
             size: entry.size,
         });
 
         let parent = self.position.page == 0 && (self.library || !self.parents.is_empty());
         let limit = ROWS.saturating_sub(usize::from(parent));
-        self.more = reverse;
-        let mut dir = self.position.start;
+        self.more = reverse || extra;
+        let mut dir = child.as_ref().map_or(self.position.start, |c| c.next);
         let mut count = 0_u8;
         loop {
+            if child.as_ref().is_some_and(|c| c.done) {
+                break;
+            }
             let before = dir;
             let Some(entry) = volume.next_entry(&mut dir).await? else {
                 break;
@@ -203,9 +349,9 @@ impl List {
             if !visible(&entry) {
                 continue;
             }
-            let row = Row {
+            let row: Row = Row {
                 before,
-                name: entry.name,
+                name: entry.name.as_str().try_into().expect("inline FAT name"),
                 folder: entry.is_directory,
                 size: entry.size,
             };
@@ -231,9 +377,12 @@ impl List {
                     at = at.saturating_sub(1);
                 } else {
                     if at == limit {
+                        self.prefetch(&row);
                         continue;
                     }
-                    self.rows.pop();
+                    if let Some(displaced) = self.rows.pop() {
+                        self.prefetch(&displaced);
+                    }
                 }
             }
             let _ = self.rows.insert(at, row);
@@ -251,7 +400,7 @@ impl List {
                 0,
                 Row {
                     before: self.position.start,
-                    name: Name::empty(),
+                    name: String::new(),
                     size: 0,
                     folder: true,
                 },
@@ -275,6 +424,7 @@ impl List {
         delta: i8,
         service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<(), Error<D::Error>> {
+        self.cancel_child();
         let target = self
             .offset()
             .saturating_add(self.selected())
@@ -285,7 +435,17 @@ impl List {
         }
         while self.more && target >= self.offset().saturating_add(ROWS) {
             self.position.page = self.position.page.saturating_add(1);
-            self.scan(volume, Direction::Forward, service).await?;
+            if self.ahead.is_empty() {
+                self.scan(volume, Direction::Forward, service).await?;
+            } else {
+                self.rows.clear();
+                for row in &self.ahead {
+                    let _ = self.rows.push(row.resized::<FULL>().expect("cached name"));
+                }
+                self.ahead.clear();
+                self.position.first = self.rows.first().map(|row| row.before);
+                self.more = self.overflow;
+            }
         }
         self.position.row = target
             .saturating_sub(self.offset())
@@ -310,7 +470,11 @@ impl List {
         // Commit the new position only after FAT resolves the whole path.
         let end = self.path.len();
         row.append(&mut self.path).ok_or(Error::NameTooLong)?;
-        let start = match volume.open_dir(&self.path).await {
+        let resolved = match &self.child {
+            Some(child) => Ok(child.start),
+            None => volume.open_dir(&self.path).await,
+        };
+        let start = match resolved {
             Ok(start) => start,
             Err(err) => {
                 self.path.truncate(end);
@@ -327,6 +491,7 @@ impl List {
         volume: &mut Volume<D>,
         service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<(), Error<D::Error>> {
+        self.cancel_child();
         if let Some(parent) = self.parents.pop() {
             self.path.truncate(self.path.rfind('/').unwrap_or(0));
             self.position = parent;
@@ -436,6 +601,7 @@ mod tests {
             let (mut volume, mut list) = browse(RamCard::new(fat32_image(false, &entries))).await;
             assert_eq!(list.rows[0].label(), "A.MP3");
             assert_eq!(list.rows[1].label(), "after.flac");
+            assert_eq!(list.ahead.len(), 1);
             list.turn(&mut volume, 6, &mut async |_| Ok(()))
                 .await
                 .expect("last");
@@ -516,7 +682,24 @@ mod tests {
             folder[28..].fill(0);
             let (mut volume, mut list) = browse(RamCard::new(image)).await;
             assert_eq!(list.rows[0].label(), "MUSIC");
-            list.enter(&mut volume, &mut async |_| Ok(()))
+            assert!(list.warm(&mut volume, false).await);
+            assert!(list.warm(&mut volume, false).await);
+            list.turn(&mut volume, 1, &mut async |_| Ok(()))
+                .await
+                .expect("cancel");
+            assert!(list.child.is_none());
+            list.turn(&mut volume, -1, &mut async |_| Ok(()))
+                .await
+                .expect("return");
+            for _ in 0..128 {
+                if !list.warm(&mut volume, false).await {
+                    break;
+                }
+            }
+            assert!(list.child.as_ref().is_some_and(|c| c.done));
+            assert_eq!(list.rows[0].label(), "MUSIC");
+            assert!(list.path.is_empty());
+            list.enter(&mut volume, &mut async |_| Err(Error::InvalidName))
                 .await
                 .expect("open folder");
             assert_eq!(list.path, "/MUSIC");
