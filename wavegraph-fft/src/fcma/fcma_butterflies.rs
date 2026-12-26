@@ -296,10 +296,7 @@ pub struct FcmaF32ParallelButterfly2 {}
 impl FcmaF32ParallelButterfly2 {
     #[inline(always)]
     pub fn new(_direction: FftDirection) -> Self {
-        assert!(
-            std::arch::is_aarch64_feature_detected!("neon")
-                && std::arch::is_aarch64_feature_detected!("fcma")
-        );
+        assert!(crate::cpu::fcma());
         Self {}
     }
 }
@@ -432,10 +429,7 @@ pub struct FcmaF64ParallelButterfly2 {}
 impl FcmaF64ParallelButterfly2 {
     #[inline(always)]
     pub fn new(_direction: FftDirection) -> Self {
-        assert!(
-            std::arch::is_aarch64_feature_detected!("neon")
-                && std::arch::is_aarch64_feature_detected!("fcma")
-        );
+        assert!(crate::cpu::fcma());
         Self {}
     }
 }
@@ -518,10 +512,7 @@ pub struct FcmaF32ParallelButterfly3 {
 impl FcmaF32ParallelButterfly3 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(
-            std::arch::is_aarch64_feature_detected!("neon")
-                && std::arch::is_aarch64_feature_detected!("fcma")
-        );
+        assert!(crate::cpu::fcma());
 
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 3, direction);
         Self {
@@ -682,10 +673,7 @@ pub struct FcmaF64ParallelButterfly3 {
 impl FcmaF64ParallelButterfly3 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(
-            std::arch::is_aarch64_feature_detected!("neon")
-                && std::arch::is_aarch64_feature_detected!("fcma")
-        );
+        assert!(crate::cpu::fcma());
 
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 3, direction);
         Self {
@@ -798,10 +786,7 @@ pub struct FcmaF32ParallelButterfly4 {
 impl FcmaF32ParallelButterfly4 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(
-            std::arch::is_aarch64_feature_detected!("neon")
-                && std::arch::is_aarch64_feature_detected!("fcma")
-        );
+        assert!(crate::cpu::fcma());
 
         Self {
             rotate: Rotate90F32::new(direction),
@@ -977,10 +962,7 @@ pub struct FcmaF64ParallelButterfly4 {
 impl FcmaF64ParallelButterfly4 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(
-            std::arch::is_aarch64_feature_detected!("neon")
-                && std::arch::is_aarch64_feature_detected!("fcma")
-        );
+        assert!(crate::cpu::fcma());
 
         Self {
             rotate: Rotate90F64::new(direction),
@@ -1104,10 +1086,7 @@ pub struct FcmaF32ParallelButterfly5 {
 impl FcmaF32ParallelButterfly5 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(
-            std::arch::is_aarch64_feature_detected!("neon")
-                && std::arch::is_aarch64_feature_detected!("fcma")
-        );
+        assert!(crate::cpu::fcma());
 
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 5, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 5, direction);
@@ -1328,10 +1307,7 @@ pub struct FcmaF64ParallelButterfly5 {
 impl FcmaF64ParallelButterfly5 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(
-            std::arch::is_aarch64_feature_detected!("neon")
-                && std::arch::is_aarch64_feature_detected!("fcma")
-        );
+        assert!(crate::cpu::fcma());
 
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 5, direction);
         let tw2: Complex<f64> = twiddles::compute_twiddle(2, 5, direction);
@@ -1470,10 +1446,7 @@ pub struct FcmaF32ParallelButterfly6 {
 impl FcmaF32ParallelButterfly6 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(
-            std::arch::is_aarch64_feature_detected!("neon")
-                && std::arch::is_aarch64_feature_detected!("fcma")
-        );
+        assert!(crate::cpu::fcma());
 
         Self {
             bf2: FcmaF32ParallelButterfly2::new(direction),
@@ -1637,10 +1610,7 @@ pub struct FcmaF64ParallelButterfly6 {
 impl FcmaF64ParallelButterfly6 {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert!(
-            std::arch::is_aarch64_feature_detected!("neon")
-                && std::arch::is_aarch64_feature_detected!("fcma")
-        );
+        assert!(crate::cpu::fcma());
 
         Self {
             bf2: FcmaF64ParallelButterfly2::new(direction),
@@ -1758,7 +1728,17 @@ impl<T: FftNum> FcmaF32Butterfly8<T> {
         assert_f32::<T>();
         let bf4 = FcmaF32Butterfly4::new(direction);
         let root2 = FcmaVector32(unsafe {
-            vld1q_f32([1.0, 1.0, 0.5f32.sqrt(), 0.5f32.sqrt(), 1.0, 1.0].as_ptr())
+            vld1q_f32(
+                [
+                    1.0,
+                    1.0,
+                    core::f32::consts::FRAC_1_SQRT_2,
+                    core::f32::consts::FRAC_1_SQRT_2,
+                    1.0,
+                    1.0,
+                ]
+                .as_ptr(),
+            )
         });
         Self {
             root2,

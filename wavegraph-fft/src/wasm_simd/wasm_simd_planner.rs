@@ -5,10 +5,14 @@ use crate::algorithm::{
 };
 use crate::math_utils::PrimeFactor;
 use crate::wasm_simd::*;
-use crate::{Fft, FftDirection, FftNum, fft_cache::FftCache, math_utils::PrimeFactors};
+use crate::{
+    Fft, FftDirection, FftNum,
+    fft_cache::{FftCache, PlanMap},
+    math_utils::PrimeFactors,
+};
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::any::TypeId;
-use std::collections::HashMap;
 
 use super::wasm_simd_bluesteins::WasmSimdBluesteins;
 use super::wasm_simd_raders::WasmSimdRaders;
@@ -153,7 +157,7 @@ impl Recipe {
 /// owns its data through an [`Arc`], so it remains valid after you drop the planner.
 pub struct FftPlannerWasmSimd<T: FftNum> {
     algorithm_cache: FftCache<T>,
-    recipe_cache: HashMap<usize, Arc<Recipe>>,
+    recipe_cache: PlanMap<usize, Arc<Recipe>>,
     all_butterflies: Box<[usize]>,
 }
 impl<T: FftNum> FftPlannerWasmSimd<T> {
@@ -197,7 +201,7 @@ impl<T: FftNum> FftPlannerWasmSimd<T> {
 
         Ok(Self {
             algorithm_cache: FftCache::new(),
-            recipe_cache: HashMap::new(),
+            recipe_cache: PlanMap::new(),
             all_butterflies,
         })
     }

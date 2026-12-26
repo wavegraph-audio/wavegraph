@@ -46,7 +46,7 @@ impl Rotate90F32 {
     pub unsafe fn rotate_45(&self, values: float32x4_t) -> float32x4_t {
         unsafe {
             let sum = self.rotate_and_add(values, values);
-            vmulq_f32(sum, vmovq_n_f32(0.5f32.sqrt()))
+            vmulq_f32(sum, vmovq_n_f32(core::f32::consts::FRAC_1_SQRT_2))
         }
     }
 
@@ -54,7 +54,7 @@ impl Rotate90F32 {
     pub unsafe fn rotate_135(&self, values: float32x4_t) -> float32x4_t {
         unsafe {
             let diff = self.rotate_and_sub(values, values);
-            vmulq_f32(diff, vmovq_n_f32(-(0.5f32.sqrt())))
+            vmulq_f32(diff, vmovq_n_f32(-core::f32::consts::FRAC_1_SQRT_2))
         }
     }
 
@@ -62,7 +62,7 @@ impl Rotate90F32 {
     pub unsafe fn rotate_225(&self, values: float32x4_t) -> float32x4_t {
         unsafe {
             let sum = self.rotate_and_add(values, values);
-            vmulq_f32(sum, vmovq_n_f32(-(0.5f32.sqrt())))
+            vmulq_f32(sum, vmovq_n_f32(-core::f32::consts::FRAC_1_SQRT_2))
         }
     }
 }
@@ -265,7 +265,7 @@ impl Rotate90F64 {
     pub unsafe fn rotate_45(&self, values: float64x2_t) -> float64x2_t {
         unsafe {
             let sum = self.rotate_and_add(values, values);
-            vmulq_f64(sum, vmovq_n_f64(0.5f64.sqrt()))
+            vmulq_f64(sum, vmovq_n_f64(core::f64::consts::FRAC_1_SQRT_2))
         }
     }
 
@@ -273,7 +273,7 @@ impl Rotate90F64 {
     pub unsafe fn rotate_135(&self, values: float64x2_t) -> float64x2_t {
         unsafe {
             let diff = self.rotate_and_sub(values, values);
-            vmulq_f64(diff, vmovq_n_f64(-(0.5f64.sqrt())))
+            vmulq_f64(diff, vmovq_n_f64(-core::f64::consts::FRAC_1_SQRT_2))
         }
     }
 
@@ -281,7 +281,7 @@ impl Rotate90F64 {
     pub unsafe fn rotate_225(&self, values: float64x2_t) -> float64x2_t {
         unsafe {
             let sum = self.rotate_and_add(values, values);
-            vmulq_f64(sum, vmovq_n_f64(-(0.5f64.sqrt())))
+            vmulq_f64(sum, vmovq_n_f64(-core::f64::consts::FRAC_1_SQRT_2))
         }
     }
 }
@@ -480,6 +480,7 @@ pub unsafe fn transpose_small_twiddle<T: FftNum>(
 mod unit_tests {
     use super::*;
     use crate::simd::simd_vector::SimdVector;
+    use alloc::vec::Vec;
     use num_complex::Complex;
 
     #[test]

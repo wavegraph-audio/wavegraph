@@ -1,4 +1,4 @@
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc};
 
 use num_complex::Complex;
 use num_traits::Zero;
@@ -441,6 +441,7 @@ mod unit_tests {
     use crate::test_utils::check_fft_algorithm;
     use crate::{algorithm::Dft, test_utils::BigScratchAlgorithm};
     use alloc::sync::Arc;
+    use alloc::vec::Vec;
     use num_traits::Zero;
 
     #[test]

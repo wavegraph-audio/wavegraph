@@ -472,6 +472,7 @@ pub(crate) fn reverse_remainders(value: usize, factors: &[TransposeFactor]) -> u
 mod unit_tests {
     use super::*;
     use crate::test_utils::random_signal;
+    use alloc::vec::Vec;
     use num_complex::Complex;
     use num_traits::Zero;
 

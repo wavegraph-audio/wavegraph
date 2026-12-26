@@ -16,9 +16,12 @@ pub fn compute_twiddle<T: FftNum>(
     let constant = -2f64 * core::f64::consts::PI / fft_len as f64;
     let angle = constant * index as f64;
 
+    // Euler's formula gives the real and imaginary lanes as cos(angle)
+    // and sin(angle). The Float implementation uses libm without std.
+    let (sin, cos) = num_traits::Float::sin_cos(angle);
     let result = Complex {
-        re: T::from_f64(angle.cos()).expect("cosine is representable by an FFT scalar"),
-        im: T::from_f64(angle.sin()).expect("sine is representable by an FFT scalar"),
+        re: T::from_f64(cos).expect("cosine is representable by an FFT scalar"),
+        im: T::from_f64(sin).expect("sine is representable by an FFT scalar"),
     };
 
     match direction {

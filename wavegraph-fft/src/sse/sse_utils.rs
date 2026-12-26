@@ -37,7 +37,7 @@ impl Rotate90F32 {
         unsafe {
             let rotated = self.rotate(values);
             let sum = _mm_add_ps(rotated, values);
-            _mm_mul_ps(sum, _mm_set1_ps(0.5f32.sqrt()))
+            _mm_mul_ps(sum, _mm_set1_ps(core::f32::consts::FRAC_1_SQRT_2))
         }
     }
 
@@ -46,7 +46,7 @@ impl Rotate90F32 {
         unsafe {
             let rotated = self.rotate(values);
             let diff = _mm_sub_ps(rotated, values);
-            _mm_mul_ps(diff, _mm_set1_ps(0.5f32.sqrt()))
+            _mm_mul_ps(diff, _mm_set1_ps(core::f32::consts::FRAC_1_SQRT_2))
         }
     }
 
@@ -55,7 +55,7 @@ impl Rotate90F32 {
         unsafe {
             let rotated = self.rotate(values);
             let diff = _mm_add_ps(rotated, values);
-            _mm_mul_ps(diff, _mm_set1_ps(-(0.5f32.sqrt())))
+            _mm_mul_ps(diff, _mm_set1_ps(-core::f32::consts::FRAC_1_SQRT_2))
         }
     }
 }
@@ -218,7 +218,7 @@ impl Rotate90F64 {
         unsafe {
             let rotated = self.rotate(values);
             let sum = _mm_add_pd(rotated, values);
-            _mm_mul_pd(sum, _mm_set1_pd(0.5f64.sqrt()))
+            _mm_mul_pd(sum, _mm_set1_pd(core::f64::consts::FRAC_1_SQRT_2))
         }
     }
 
@@ -227,7 +227,7 @@ impl Rotate90F64 {
         unsafe {
             let rotated = self.rotate(values);
             let diff = _mm_sub_pd(rotated, values);
-            _mm_mul_pd(diff, _mm_set1_pd(0.5f64.sqrt()))
+            _mm_mul_pd(diff, _mm_set1_pd(core::f64::consts::FRAC_1_SQRT_2))
         }
     }
 
@@ -236,7 +236,7 @@ impl Rotate90F64 {
         unsafe {
             let rotated = self.rotate(values);
             let diff = _mm_add_pd(rotated, values);
-            _mm_mul_pd(diff, _mm_set1_pd(-(0.5f64.sqrt())))
+            _mm_mul_pd(diff, _mm_set1_pd(-core::f64::consts::FRAC_1_SQRT_2))
         }
     }
 }

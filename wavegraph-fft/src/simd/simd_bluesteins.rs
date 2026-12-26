@@ -11,7 +11,7 @@
 //! since no backend holds more than two complex numbers in a vector, an odd length leaves exactly
 //! one element over, and the multiply loops handle it with a partial load and store.
 
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc};
 use core::any::TypeId;
 use core::marker::PhantomData;
 

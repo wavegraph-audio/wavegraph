@@ -42,7 +42,10 @@ impl Rotate90F32 {
         unsafe {
             let rotated = self.rotate(values);
             let sum = SimdVector::add(rotated, values);
-            SimdVector::mul(sum, SimdVector::broadcast_scalar(0.5f32.sqrt()))
+            SimdVector::mul(
+                sum,
+                SimdVector::broadcast_scalar(core::f32::consts::FRAC_1_SQRT_2),
+            )
         }
     }
 
@@ -51,7 +54,10 @@ impl Rotate90F32 {
         unsafe {
             let rotated = self.rotate(values);
             let diff = SimdVector::sub(rotated, values);
-            SimdVector::mul(diff, SimdVector::broadcast_scalar(0.5f32.sqrt()))
+            SimdVector::mul(
+                diff,
+                SimdVector::broadcast_scalar(core::f32::consts::FRAC_1_SQRT_2),
+            )
         }
     }
 
@@ -60,7 +66,10 @@ impl Rotate90F32 {
         unsafe {
             let rotated = self.rotate(values);
             let diff = SimdVector::add(rotated, values);
-            SimdVector::mul(diff, SimdVector::broadcast_scalar(-(0.5f32.sqrt())))
+            SimdVector::mul(
+                diff,
+                SimdVector::broadcast_scalar(-core::f32::consts::FRAC_1_SQRT_2),
+            )
         }
     }
 }
@@ -219,7 +228,10 @@ impl Rotate90F64 {
         unsafe {
             let rotated = self.rotate(values);
             let sum = SimdVector::add(rotated, values);
-            SimdVector::mul(sum, SimdVector::broadcast_scalar(0.5f64.sqrt()))
+            SimdVector::mul(
+                sum,
+                SimdVector::broadcast_scalar(core::f64::consts::FRAC_1_SQRT_2),
+            )
         }
     }
 
@@ -228,7 +240,10 @@ impl Rotate90F64 {
         unsafe {
             let rotated = self.rotate(values);
             let diff = SimdVector::sub(rotated, values);
-            SimdVector::mul(diff, SimdVector::broadcast_scalar(0.5f64.sqrt()))
+            SimdVector::mul(
+                diff,
+                SimdVector::broadcast_scalar(core::f64::consts::FRAC_1_SQRT_2),
+            )
         }
     }
 
@@ -237,7 +252,10 @@ impl Rotate90F64 {
         unsafe {
             let rotated = self.rotate(values);
             let diff = SimdVector::add(rotated, values);
-            SimdVector::mul(diff, SimdVector::broadcast_scalar(-(0.5f64.sqrt())))
+            SimdVector::mul(
+                diff,
+                SimdVector::broadcast_scalar(-core::f64::consts::FRAC_1_SQRT_2),
+            )
         }
     }
 }

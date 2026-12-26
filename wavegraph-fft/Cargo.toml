@@ -6,13 +6,14 @@ edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-categories = ["algorithms", "multimedia::audio", "science"]
+categories = ["algorithms", "multimedia::audio", "science", "no-std"]
 keywords = ["audio", "dsp", "fft", "fourier", "simd"]
 exclude = ["tools/"]
 autobenches = false
 
 [features]
-default = ["avx", "sse", "neon"]
+default = ["std", "avx", "sse", "neon"]
+std = ["num-complex/std", "num-integer/std", "num-traits/std", "dep:primal-check"]
 avx = []
 sse = []
 neon = []
@@ -21,12 +22,12 @@ fcma = []
 wasm_simd = []
 
 [dependencies]
-num-complex = "0.4"
-num-integer = "0.1.40"
-num-traits = "0.2"
-primal-check = "0.3.3"
+num-complex = { version = "0.4", default-features = false, features = ["libm"] }
+num-integer = { version = "0.1.40", default-features = false }
+num-traits = { version = "0.2", default-features = false }
+primal-check = { version = "0.3.3", optional = true }
 strength_reduce = "0.2.4"
-transpose = "0.2"
+transpose = "0.2.3"
 
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false }
@@ -91,6 +92,7 @@ harness = false
 
 [[bench]]
 name = "compare_3n2m_strategies"
+required-features = ["std"]
 harness = false
 
 [[bench]]

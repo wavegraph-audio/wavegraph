@@ -54,7 +54,10 @@ impl Rotate90F32 {
         unsafe {
             // rotate(values) + values
             let sum = self.rotate_and_add(values, values);
-            FcmaVector32(vmulq_f32(sum.0, vmovq_n_f32(0.5f32.sqrt())))
+            FcmaVector32(vmulq_f32(
+                sum.0,
+                vmovq_n_f32(core::f32::consts::FRAC_1_SQRT_2),
+            ))
         }
     }
 
@@ -63,7 +66,10 @@ impl Rotate90F32 {
         unsafe {
             // values - rotate(values), which is the negated difference we are after
             let diff = self.rotate_and_sub(values, values);
-            FcmaVector32(vmulq_f32(diff.0, vmovq_n_f32(-(0.5f32.sqrt()))))
+            FcmaVector32(vmulq_f32(
+                diff.0,
+                vmovq_n_f32(-core::f32::consts::FRAC_1_SQRT_2),
+            ))
         }
     }
 
@@ -72,7 +78,10 @@ impl Rotate90F32 {
         unsafe {
             // rotate(values) + values
             let sum = self.rotate_and_add(values, values);
-            FcmaVector32(vmulq_f32(sum.0, vmovq_n_f32(-(0.5f32.sqrt()))))
+            FcmaVector32(vmulq_f32(
+                sum.0,
+                vmovq_n_f32(-core::f32::consts::FRAC_1_SQRT_2),
+            ))
         }
     }
 }
@@ -278,7 +287,10 @@ impl Rotate90F64 {
         unsafe {
             // rotate(values) + values
             let sum = self.rotate_and_add(values, values);
-            FcmaVector64(vmulq_f64(sum.0, vmovq_n_f64(0.5f64.sqrt())))
+            FcmaVector64(vmulq_f64(
+                sum.0,
+                vmovq_n_f64(core::f64::consts::FRAC_1_SQRT_2),
+            ))
         }
     }
 
@@ -287,7 +299,10 @@ impl Rotate90F64 {
         unsafe {
             // values - rotate(values), which is the negated difference we are after
             let diff = self.rotate_and_sub(values, values);
-            FcmaVector64(vmulq_f64(diff.0, vmovq_n_f64(-(0.5f64.sqrt()))))
+            FcmaVector64(vmulq_f64(
+                diff.0,
+                vmovq_n_f64(-core::f64::consts::FRAC_1_SQRT_2),
+            ))
         }
     }
 
@@ -296,7 +311,10 @@ impl Rotate90F64 {
         unsafe {
             // rotate(values) + values
             let sum = self.rotate_and_add(values, values);
-            FcmaVector64(vmulq_f64(sum.0, vmovq_n_f64(-(0.5f64.sqrt()))))
+            FcmaVector64(vmulq_f64(
+                sum.0,
+                vmovq_n_f64(-core::f64::consts::FRAC_1_SQRT_2),
+            ))
         }
     }
 }

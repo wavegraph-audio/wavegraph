@@ -35,7 +35,7 @@ pub trait AvxVector: Copy + Debug + Send + Sync {
 
     // useful constants
     unsafe fn zero() -> Self;
-    unsafe fn half_root2() -> Self; // an entire vector filled with 0.5.sqrt()
+    unsafe fn half_root2() -> Self; // an entire vector filled with 1 / sqrt(2)
 
     // Basic operations that map directly to 1-2 AVX intrinsics
     unsafe fn add(left: Self, right: Self) -> Self;
@@ -789,7 +789,7 @@ impl AvxVector for __m256 {
     unsafe fn half_root2() -> Self {
         unsafe {
             // note: we're computing a square root here, but checking the assembly says the compiler is smart enough to turn this into a constant
-            _mm256_broadcast_ss(&0.5f32.sqrt())
+            _mm256_broadcast_ss(&core::f32::consts::FRAC_1_SQRT_2)
         }
     }
 
@@ -1207,7 +1207,7 @@ impl AvxVector for __m128 {
     unsafe fn half_root2() -> Self {
         unsafe {
             // note: we're computing a square root here, but checking the assembly says the compiler is smart enough to turn this into a constant
-            _mm_broadcast_ss(&0.5f32.sqrt())
+            _mm_broadcast_ss(&core::f32::consts::FRAC_1_SQRT_2)
         }
     }
 
@@ -1511,7 +1511,7 @@ impl AvxVector for __m256d {
     unsafe fn half_root2() -> Self {
         unsafe {
             // note: we're computing a square root here, but checking the assembly says the compiler is smart enough to turn this into a constant
-            _mm256_broadcast_sd(&0.5f64.sqrt())
+            _mm256_broadcast_sd(&core::f64::consts::FRAC_1_SQRT_2)
         }
     }
 
@@ -1851,7 +1851,7 @@ impl AvxVector for __m128d {
     unsafe fn half_root2() -> Self {
         unsafe {
             // note: we're computing a square root here, but checking the assembly says the compiler is smart enough to turn this into a constant
-            _mm_load1_pd(&0.5f64.sqrt())
+            _mm_load1_pd(&core::f64::consts::FRAC_1_SQRT_2)
         }
     }
 

@@ -3,7 +3,7 @@
     reason = "reference FFT tests use small buffers and floating point differences"
 )]
 
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
 
 use num_complex::Complex;
 use num_traits::{Float, One, ToPrimitive, Zero};

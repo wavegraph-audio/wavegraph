@@ -1,10 +1,11 @@
+use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::{any::TypeId, arch::x86_64::*};
 
 use num_complex::Complex;
 use num_integer::Integer;
 use num_traits::Zero;
-use primal_check::miller_rabin;
 use strength_reduce::StrengthReducedUsize;
 
 use crate::{Direction, Fft, FftNum, Length};
@@ -132,9 +133,6 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
         let id_t = TypeId::of::<T>();
         assert_eq!(id_a, id_t);
 
-        let has_avx = is_x86_feature_detected!("avx");
-        let has_avx2 = is_x86_feature_detected!("avx2");
-        let has_fma = is_x86_feature_detected!("fma");
         // The largest complex index is the inner FFT length. An f32
         // gather reads a complex pair at that index in one 8-byte load.
         // For f64 it reads lanes 2*i and 2*i + 1, leaving 30 bits for i.
@@ -144,7 +142,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
         } else {
             1_usize << 30
         };
-        if has_avx && has_avx2 && has_fma && inner_fft_len < index_limit {
+        if crate::cpu::avx_fma() && crate::cpu::avx2() && inner_fft_len < index_limit {
             // SAFETY: AVX is available and all output gather indices fit i32.
             Ok(unsafe { Self::new_with_avx(inner_fft, inner_fft_len) })
         } else {
@@ -165,7 +163,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
                 .expect("Rader's length must fit usize");
             let modulus = u32::try_from(len).expect("Rader's length must fit u32");
             assert!(
-                modulus > 2 && miller_rabin(u64::from(modulus)),
+                len > 2 && math_utils::is_prime(len),
                 "Rader's AVX2 algorithm requires an odd prime length, got {len}"
             );
 
@@ -650,7 +648,7 @@ mod unit_tests {
     #[test]
     fn test_raders_avx_f32() {
         for len in 3..100 {
-            if miller_rabin(len as u64) {
+            if math_utils::is_prime(len) {
                 test_raders_with_length::<f32>(len, FftDirection::Forward);
                 test_raders_with_length::<f32>(len, FftDirection::Inverse);
             }
@@ -660,7 +658,7 @@ mod unit_tests {
     #[test]
     fn test_raders_avx_f64() {
         for len in 3..100 {
-            if miller_rabin(len as u64) {
+            if math_utils::is_prime(len) {
                 test_raders_with_length::<f64>(len, FftDirection::Forward);
                 test_raders_with_length::<f64>(len, FftDirection::Inverse);
             }

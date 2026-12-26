@@ -1,17 +1,23 @@
 use alloc::sync::Arc;
-use std::collections::HashMap;
 
 use crate::{Fft, FftDirection};
 
+// Only planning needs a map. Keep the host's hash table and use ordered
+// length keys on targets without a system source of hash seeds.
+#[cfg(not(feature = "std"))]
+pub(crate) use alloc::collections::BTreeMap as PlanMap;
+#[cfg(feature = "std")]
+pub(crate) use std::collections::HashMap as PlanMap;
+
 pub(crate) struct FftCache<T> {
-    forward_cache: HashMap<usize, Arc<dyn Fft<T>>>,
-    inverse_cache: HashMap<usize, Arc<dyn Fft<T>>>,
+    forward_cache: PlanMap<usize, Arc<dyn Fft<T>>>,
+    inverse_cache: PlanMap<usize, Arc<dyn Fft<T>>>,
 }
 impl<T> FftCache<T> {
     pub fn new() -> Self {
         Self {
-            forward_cache: HashMap::new(),
-            inverse_cache: HashMap::new(),
+            forward_cache: PlanMap::new(),
+            inverse_cache: PlanMap::new(),
         }
     }
     #[allow(unused)]
