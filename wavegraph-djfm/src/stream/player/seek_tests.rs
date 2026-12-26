@@ -11,7 +11,7 @@ fn repeatedly_cue_across_the_ring_boundary_without_moving_the_decoder() {
     q.first = CAPACITY - 103;
     q.position(70_000);
     for i in 0..4800 {
-        q.append(&[i]);
+        q.append(&[[i, -i]]);
     }
     let mut d = Controls::new().decks[0];
     d.usb = true;
@@ -22,7 +22,10 @@ fn repeatedly_cue_across_the_ring_boundary_without_moving_the_decoder() {
         assert!(q.recall(70_101));
         assert_eq!(q.phase, 0);
         q.pull(d, &mut out);
-        assert_eq!(&out.pcm[..4], &[101, 102, 103, 104]);
+        assert_eq!(
+            &out.pcm[GUARD..GUARD + 4],
+            &[[101, -101], [102, -102], [103, -103], [104, -104]]
+        );
         assert_eq!(q.producer(), 74_800);
         assert_eq!(out.frame, q.consumed);
         assert!(q.recall(70_000));
@@ -33,8 +36,9 @@ fn repeatedly_cue_across_the_ring_boundary_without_moving_the_decoder() {
 }
 
 fn ramp() -> Vec<u8> {
-    // Stereo 16-bit PCM. Both channels carry the same signed sample
-    // index modulo 65536. A one-frame error appears in the first tap.
+    // The left sample counts frames modulo 65536. The right one
+    // counts down. A channel swap or an early fold to mono now
+    // breaks the same fixture that detects one-frame seek errors.
     let mut data = b"RIFF".to_vec();
     data.extend((36 + 4 * 40_000_u32).to_le_bytes());
     data.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
@@ -44,7 +48,7 @@ fn ramp() -> Vec<u8> {
     data.extend((4 * 40_000_u32).to_le_bytes());
     for i in 0..40_000_u16 {
         data.extend(i.to_le_bytes());
-        data.extend(i.to_le_bytes());
+        data.extend(i.wrapping_neg().to_le_bytes());
     }
     data
 }
@@ -93,6 +97,81 @@ async fn prime(
 }
 
 #[test]
+fn high_rate_pcm_seeks_preserve_antiphase_through_the_mixer() {
+    use crate::audio::{Block, Mixer, Storage};
+    use wavegraph_fm1_core::{AudioBlock, Render};
+
+    embassy_futures::block_on(async {
+        for (hz, ratio, delay) in [(96_000_u32, 2, 15), (192_000, 4, 45)] {
+            let mut data = ramp();
+            data[24..28].copy_from_slice(&hz.to_le_bytes());
+            data[28..32].copy_from_slice(&(4 * hz).to_le_bytes());
+            let files = [FileSpec {
+                short: "RAMP    WAV",
+                name: "",
+                long: false,
+                data: &data,
+            }];
+            let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                .await
+                .expect("mount");
+            let mut a = decoder();
+            let mut b = decoder();
+            let pipes = [const { Mutex::new(RefCell::new(Queue::new())) }; 2];
+            let [mut first, mut second] = [const { Estimate::EMPTY }; 2];
+            let mut player = Player {
+                readers: [
+                    Reader::new(&mut a, &pipes[0], &mut first),
+                    Reader::new(&mut b, &pipes[1], &mut second),
+                ],
+                pcm: &mut [[0; BLOCK]; 2],
+                packet: &mut [0; LIMIT + 2],
+                next: 0,
+            };
+            let mut c = Controls::new();
+            assert!(c.load_usb(0));
+            let file = volume.open_file("RAMP.WAV").await.expect("open");
+            player.install(0, file, c.decks[0].cue, [false; 2]);
+            prime(&mut player, &mut volume, &mut c, 0).await;
+
+            // A symmetric unity-gain stage delays a ramp by 15 input
+            // frames. In a cascade the second delay costs another 2*15.
+            for target in [9400_u32, 321, 6200] {
+                c.decks[0].jump(u64::from(target));
+                prime(&mut player, &mut volume, &mut c, 0).await;
+                access(&pipes[0], |q| {
+                    assert_eq!(q.trace.frames, 40_000 / ratio);
+                    assert!(q.trace.rate48);
+                    assert_eq!(q.consumed, target);
+                    let expected = u16::try_from(target * ratio - delay).expect("ramp");
+                    let left = expected.cast_signed();
+                    assert_eq!(q.pcm[q.first], [left, left.wrapping_neg()]);
+                });
+            }
+
+            // The last seek points into a positive left ramp, away
+            // from either rail. Test the actual DAC handoff after the
+            // gain ramp, across many fractional phases. Rounding in
+            // the half-band filters and mixer can move the last bits.
+            let mut mixer = Mixer::new(Box::leak(Box::new(Storage::new())));
+            let mut block = Block::new();
+            block.settings[0] = c.decks[0];
+            block.settings[0].playing = true;
+            let mut output = [[0; 2]; OUTPUT_FRAMES];
+            for turn in 0..3 {
+                access(&pipes[0], |q| q.pull(block.settings[0], &mut block.usb[0]));
+                mixer.render(128 * turn, &mut block);
+                block.write(&mut output);
+                for [left, right] in &output[64..] {
+                    assert!(*left > 0 && *right < 0);
+                    assert!((left + right).abs() <= 4, "{left}, {right}");
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn seek_both_formats_reprime_only_the_requested_strip_and_pin_cues() {
     let a = ramp();
     let b = mp3();
@@ -123,7 +202,7 @@ fn seek_both_formats_reprime_only_the_requested_strip_and_pin_cues() {
         for (i, name) in ["RAMP.WAV", "VBR.MP3"].into_iter().enumerate() {
             assert!(controls.load_usb(i));
             let file = volume.open_file(name).await.expect("track");
-            player.install(i, file, controls.decks[i].cue, false);
+            player.install(i, file, controls.decks[i].cue, [false; 2]);
             prime(&mut player, &mut volume, &mut controls, i).await;
         }
 
@@ -136,7 +215,8 @@ fn seek_both_formats_reprime_only_the_requested_strip_and_pin_cues() {
             prime(&mut player, &mut volume, &mut controls, 0).await;
             access(&pipes[0], |q| {
                 q.pull(controls.decks[0], &mut out);
-                assert_eq!(out.pcm[0], target.cast_signed());
+                let left = target.cast_signed();
+                assert_eq!(out.pcm[GUARD], [left, left.wrapping_neg()]);
                 assert_eq!(q.trace.frames, 40_000);
             });
             controls.decks[0].playing = false;
@@ -177,6 +257,88 @@ fn seek_both_formats_reprime_only_the_requested_strip_and_pin_cues() {
         prime(&mut player, &mut volume, &mut controls, 0).await;
         assert_eq!(controls.decks[0].usb_audio, State::Ready);
         assert_eq!(access(&pipes[1], |q| q.consumed), MARK);
+
+        // Hold the reverse key past the oldest retained sample. The
+        // decoder must supply earlier history without touching deck B.
+        controls.decks[0].scrub = -1;
+        let before = access(&pipes[0], |q| {
+            let oldest = q.consumed - u32::try_from(q.history).expect("history");
+            for _ in 0..48 {
+                q.pull(controls.decks[0], &mut out);
+            }
+            assert_eq!(q.consumed, oldest);
+            oldest
+        });
+        for _ in 0..4 {
+            player
+                .pump(&mut volume, &mut |f| f(&mut controls))
+                .await
+                .expect("reverse");
+            if controls.decks[0].usb_audio == State::Seeking {
+                break;
+            }
+        }
+        prime(&mut player, &mut volume, &mut controls, 0).await;
+        access(&pipes[0], |q| {
+            assert!(q.consumed < before);
+            assert_eq!(q.history, HISTORY);
+            q.pull(controls.decks[0], &mut out);
+            assert!(out.active() && out.step < 0);
+        });
+        assert_eq!(access(&pipes[1], |q| q.consumed), MARK);
+        controls.decks[0].scrub = 0;
+
+        // Play A and grab its platter with the Mix Ultra. A top tick
+        // moves about 320 frames, so 20 ticks cross a full history.
+        // A packet after the blocked stroke belongs to the next window.
+        let mut session = crate::session::Session::default();
+        let mut send = |c: &mut Controls, packet| {
+            session.receive(c, crate::Status::default(), packet, 10);
+        };
+        controls.decks[0].playing = true;
+        send(&mut controls, [9, 0x91, 8, 127]);
+        assert!(controls.decks[0].hold);
+        let edge = access(&pipes[0], |q| {
+            q.consumed - u32::try_from(q.history).expect("history")
+        });
+        for _ in 0..20 {
+            send(&mut controls, [11, 0xb1, 10, 127]);
+            access(&pipes[0], |q| {
+                for _ in 0..3 {
+                    q.pull(controls.decks[0], &mut out);
+                }
+            });
+        }
+        assert_eq!(access(&pipes[0], |q| q.consumed), edge);
+        send(&mut controls, [11, 0xb1, 10, 127]);
+        for _ in 0..4 {
+            player
+                .pump(&mut volume, &mut |f| f(&mut controls))
+                .await
+                .expect("backspin");
+            if controls.decks[0].usb_audio == State::Seeking {
+                break;
+            }
+        }
+        prime(&mut player, &mut volume, &mut controls, 0).await;
+        assert!(controls.decks[0].hold && controls.decks[0].playing);
+        access(&pipes[0], |q| {
+            assert!(q.consumed < edge);
+            let at = q.consumed;
+            for _ in 0..3 {
+                q.pull(controls.decks[0], &mut out);
+            }
+            assert!(q.consumed < at);
+        });
+        send(&mut controls, [8, 0x81, 8, 0]);
+        assert!(controls.decks[0].playing && !controls.decks[0].hold);
+        access(&pipes[0], |q| {
+            let at = q.consumed;
+            q.pull(controls.decks[0], &mut out);
+            assert!(q.consumed > at);
+        });
+        assert_eq!(access(&pipes[1], |q| q.consumed), MARK);
+        controls.decks[0].playing = false;
 
         // MP3 duration is unknown on first traversal. Searching beyond
         // the last frame discovers the length and returns paused at zero.

@@ -88,6 +88,12 @@ Save each image separately if comparing them.
 2. Turn on the controller. The FM-1 looks for the Mix Ultra name, tries
    pairing, and discovers the MIDI service. The light turns steady green
    when MIDI is ready. Hold HOME to check encryption and pairing details.
+   The Hercules build requests the BSP's hardware AES for encrypted
+   packets. Pairing stays in software. After a controller gesture, the
+   browser build shows **BLE HW** once the engine has completed work,
+   **BLE SW** if it is absent, or **BLE SW!** after a hardware fault.
+   **BLE ENC** means encrypted with no confirmed hardware activity yet.
+   **BLE OPEN** means the link is unencrypted.
    A lost connection lasting a second brings up **Connection lost**.
    The blue light blinks again during reconnection.
    Name matching alone cannot verify the controller's identity. The
@@ -155,6 +161,19 @@ partition. Hubs, GPT, and exFAT are outside this experiment. USB0 is the
 host, so this image cannot also run the USB MIDI bench. The firmware checks
 for chip ID `0x6f01` and relies on the [BSP's USB host DMA requirements][usb].
 
+The browser firmware uses `phase-fir` by default. Each deck keeps
+one Q16 playhead for both channels.
+CPU1 reconstructs each stereo frame with a 64-tap fractional-delay FIR
+at the queue rate. The filter reads 31 extra frames on either side of
+the central pair. At incomplete edges, both channels use linear
+interpolation at the same position.
+The cutoff is fixed per rate. Fast forward and reverse strokes can alias.
+
+For a stereo linear comparison, run `./wavegraph-djfm/build-browser.sh --linear`.
+Pass `--linear` first. Both builds use the same reader and mixer.
+Compare CPU1 PEAK, XR, and BUF on both builds with the same two tracks,
+including a sustained backspin and +8% pitch with a forward rim bend.
+
 The scratch and its 1.02-second animation start when the first full
 splash frame reaches the LCD, even with a drive already attached.
 After the splash, **Waiting for USB+Bluetooth** shows two checkboxes.
@@ -169,7 +188,8 @@ the same space on the right for the status lights and crossfader.
   It starts bright, fades to 5/128 duty, and returns to full brightness
   every 2.56 seconds. Press during the fade to go to the decks and
   stop the radio until reboot. Release SEL and press it again to browse.
-  SEL lights steadily on the decks and in the library.
+  SEL also pulses on the mix screen when both decks are empty. It stays
+  lit in the library and once a track is loaded.
 - **HOME** goes straight to the decks and keeps the radio active.
   Turn SELECT to choose the panel deck, then press SEL to browse again.
 
@@ -179,17 +199,27 @@ keeps its position, and the playheads keep moving while buffered audio
 remains. When a queue runs dry, that deck waits at the same source position
 and resumes after 3,456 samples have arrived or the reader reaches EOF.
 
-During sequential playback DJFM can read two adjacent sectors in one USB
-command. A seek invalidates unused data. A failed pair falls back to one
-sector at a time for the rest of the mount. Reconnecting always discards
-the old port's read-ahead. When either playing deck has less than 200 ms
-left, the shorter queue gets priority and the display waits at least
-30 ms between paints. Below 100 ms it waits at least 60 ms. Controls and
-audio keep their normal cadence.
+The audio reader tracks two contiguous sector ranges. It first reads a
+single sector. If the next sector follows, it reads through the next
+four-sector boundary, clipping the request at the end of the device.
+The second range lets the decks alternate without discarding each
+other's data. A separate sector handles isolated reads such as FAT
+lookups. Only an exact sector match can satisfy a request. This also
+applies to audio turns during directory and ANLZ scans.
 
-During an audio read the FM-1 polls the same USB command up to 32 times
+All nine sectors (4,608 bytes) belong to the current USB connection.
+Non-audio requests clear the tags. A disconnect drops the entire cache.
+If a burst fails or times out, the server retains only the outstanding
+sector request and uses single-sector reads for the rest of that mount.
+
+When either playing deck has less than 200 ms left, the shorter queue
+gets priority and the display waits at least 30 ms between paints.
+Below 100 ms it waits at least 60 ms. Controls and audio keep their
+normal cadence.
+
+During an audio read the FM-1 polls the same USB command up to 64 times
 per service turn. It checks the timer after each pending poll and yields
-after 125 microseconds. The panel and DAC can still interrupt the turn.
+after 250 microseconds. The panel and DAC can still interrupt the turn.
 This reduces the number of trips through the scheduler while the drive
 transfers 64-byte packets. It leaves the USB recovery deadlines intact.
 
@@ -216,13 +246,20 @@ You can mix any two of these stereo formats. ANLZ is optional.
 
 | File | Sample rate | Encoding |
 | --- | --- | --- |
-| MP3 | 44.1 kHz | MPEG-1 Layer III |
-| FLAC | 44.1 or 48 kHz | Native FLAC, up to 4608 samples per channel and 28 KiB per frame |
-| WAV | 44.1 or 48 kHz | Packed 16-bit or 24-bit integer PCM, including extensible PCM |
-| AIFF | 44.1 or 48 kHz | 16-bit or 24-bit integer PCM, including AIFF-C `NONE`, `twos`, and `sowt` |
+| MP3 | 44.1 or 48 kHz | MPEG-1 Layer III |
+| FLAC | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | Native FLAC, up to 4608 samples per channel and 28 KiB per frame |
+| WAV | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | Packed 16-bit or 24-bit integer PCM, including extensible PCM |
+| AIFF | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | 16-bit or 24-bit integer PCM, including AIFF-C `NONE`, `twos`, and `sowt` |
 
-DJFM averages each stereo pair into the strip's mono PCM16 queue before
-the mixer effects. Float WAV, RF64, and compressed AIFF-C are unsupported.
+DJFM keeps left and right in a stereo PCM16 queue for each deck.
+A [half-band FIR](../wavegraph-dj-core/src/decimate.rs) reduces double
+and quadruple rates to 44.1 or 48 kHz. Its two channel histories
+advance together across packet boundaries and seeks.
+Cues, scratch motion, and analysis share that clock. High-rate files
+still require more USB bandwidth and decoder work. Test the pair of
+recordings you intend to mix. Float WAV, RF64, and compressed AIFF-C
+are unsupported. AIFF rates are rounded to the nearest integer Hz before
+matching a supported clock.
 
 The browser shows the filename extension. The decoder checks the bytes
 when you load the track. A two-second dialog names the deck and the
@@ -255,10 +292,12 @@ The black keys still nudge. Ordinary scratch playback is limited to two
 source frames per DAC frame. SHIFT turns the wheel into a position search
 that can reach outside the decoded ring.
 
-Reverse travel stops at the oldest buffered sample, up to 6,144 frames
-behind the furthest point reached (139 ms at 44.1 kHz or 128 ms at 48 kHz).
-At the start of a track, move forward first. Each deck retains its own
-history in the existing ring. The beat effects use a clock of 128 BPM
+Each deck retains up to 6,144 frames of scratch history (139 ms at
+44.1 kHz or 128 ms at 48 kHz). Keep scrubbing backward to request an
+earlier window. Playback can pause while the decoder refills it. Reverse
+travel stops at the start of the track.
+
+The beat effects use a clock of 128 BPM
 adjusted by pitch and bend. The rails show the adjusted BPM, the original
 key, elapsed source time, and pitch. Changing tempo also changes
 the pitch. There is no key lock or gapless trim in this image.
@@ -320,18 +359,27 @@ After a successful export, copy the resulting file to the root of that
 same stick. The snapshot contains readable metadata. Refresh it after
 each rekordbox export. The firmware groups and sorts before shortening
 names for the LCD. ASCII case is ignored. The sort key holds up to 255
-UTF-8 bytes. Longer artist names stay ungrouped. Turning within a page
-needs no reads. Entering an artist or crossing a page rescans the catalog,
-keeping six entries and their file positions in RAM. Large catalogs can
-take longer to browse. Audio gets turns during the scan.
+UTF-8 bytes. Longer artist names stay ungrouped. The picker scrolls one row at a time. A catalog scan
+keeps six entries and their file positions plus the next six when
+available. Moving beyond that cache requires another scan.
+
+Rest on an artist, folder, or the virtual Files entry for 400 ms to
+start reading ahead. DJFM checks for audio and input work between
+entries. It spends at most 128 idle turns per selection and only starts
+a read when each loaded deck has at least 217 ms in reserve at +12% or is at EOF.
+Opening early resumes the scan. Moving away drops the preview. Long
+names can end speculation early. The visible list always uses full sort
+keys. Large folders and artists can still take time to open.
+
 The reader skips playlists. The compact v1 snapshot reader supports
 files up to 64 MiB and requires each track
 row and the preceding partial sector to fit in 4 KiB.
 
 Files keeps `..` first, then folders, then music files. Each group
 sorts by full name, ignoring ASCII case.
-Page turns rescan the directory to keep only six rows in memory. Large
-directories can take longer. The player gets a turn every eight entries.
+The scan also keeps up to six entries ahead. If a sort key would
+overflow the smaller lookahead buffer, DJFM rescans at the boundary
+to preserve ordering. The player gets a turn every eight entries.
 Hidden entries and macOS sidecars stay out of the list.
 Long labels keep both ends of the name. The
 LCD substitutes `?` for unsupported characters. Paths can be up to 1,024
@@ -349,6 +397,13 @@ on the left marks the main cue. Eight colors distinguish hot cues on the
 right. Nearby triangles move sideways to keep their time positions exact
 to the displayed bin. Pitch and bend change how fast the audio scrolls.
 
+DJFM and the desktop app share a three-band crossover and palette.
+Bass is red, midrange green, and treble ice blue. DJFM compresses the
+mid signal to seven hues. The five-bit height comes from the louder
+channel so opposite polarities cannot erase the peak. Color appears as
+PCM is decoded. Exported detail outside the live cache keeps the deck
+tint. No analysis files are written to the drive.
+
 When a catalog track may have exported detail, the centerline and
 playhead appear first. The lane waits for the export, a confirmed miss,
 or up to half a second after **READY**. PLAY takes priority immediately.
@@ -362,16 +417,19 @@ speed up audio seeking or replace missing samples.
 - **Exported detail** uses rekordbox PWV3. DJFM follows the catalog's analysis
   path, checking the DAT file and then its EXT companion. It validates
   each file before saving the position of the detail data. The player
-  can fetch one 512-byte sector once both playing decks have at least
-  200 ms of audio or no audio reader can progress. When the full window
-  is missing, available export rows can still extend the live peaks.
+  normally reads one 512-byte sector with four seconds of detail left.
+  Below 200 ms of audio on either playing deck, it waits until three
+  seconds of detail remain. This leaves one second to refill before
+  the gap reaches the bottom of the screen. Below 64 ms, audio always
+  goes first. Each sector gives the audio scheduler another turn.
+  Partial exports can still extend the live peaks.
   Each pair of 150 Hz columns gives one peak in a 768-bin ring. Each
   companion file is limited to 4 MiB.
 - **Live detail** uses the actual decoded PCM when there is no usable detail
   window, even when a PWAV overview exists. Files mode always uses this
   path. The decoder keeps 256 peaks, one per 512 source frames. With full
-  scratch history, up to 22,528 frames remain for read-ahead
-  (511 ms at 44.1 kHz or 469 ms at 48 kHz). The lower edge
+  scratch history, up to 12,032 frames remain for read-ahead
+  (273 ms at 44.1 kHz or 251 ms at 48 kHz at normal speed). The lower edge
   can go blank until the decoder has more audio.
 
 The horizontal strips show PWAV when available. Otherwise an overview
@@ -386,7 +444,8 @@ as 127.0. Momentary nudges leave that target steady. The catalog retains
 the original value. Pitch and key follow, then elapsed
 source time and, with a known frame count or PWV3 length, time remaining.
 An exported BPM or key takes priority independently. A tilde on the BPM
-label or before the key marks a local estimate from the mono signal before pitch and effects.
+label or before the key marks a local estimate from the average of
+the left and right channels before pitch and effects.
 Press PLAY to collect evidence. The tempo detector looks for a pulse
 between 60 and 200 BPM after six seconds of signal and checks again
 every two seconds. Key detection needs at least eight tonal windows
@@ -405,6 +464,13 @@ new title on B. Start B, crossfade between them, then pause and
 rewind just B. Hold HOME and check BUF (deck blocks missing decoded
 samples), XR (DAC misses), GAPS (MIDI), and CPU1 (peak mix time in
 microseconds, with about 2,901 available per block).
+
+On HOME the bottom row identifies the active decoder on each deck.
+For example, **A:F+ B:M-** means FLAC with full exported detail on A
+and MP3 with live peaks on B. **P** covers WAV and AIFF. The suffix
+**+** means the visible PWV3 window is complete, **~** means partial
+or outside that window, and **-** means no rows have arrived. A saved
+USB fault takes precedence over these labels.
 
 In the browser build A and B show milliseconds of decoded audio ahead
 of each playhead. IN and RUN each show A+B in milliseconds per second of
@@ -499,6 +565,12 @@ catalog reads, and the CPU1 mixer handoff. See the `browser-stack` job
 summary for the budgets and the `wavegraph-djfm-stack` artifact for the
 individual call paths.
 
+During radio startup, CPU0 holds the USB service future on its user
+stack. Initialize the listing in place and borrow the selected track
+path across reads so the future never needs a second copy of either.
+CI reserves 4 KiB above the measured startup route to catch regressions
+in the size of the future or the calibration call chain.
+
 The two decks initialize their decoders one after the other. The service
 poll and player setup remain live during each call, so add one decoder
 frame to their total. Similarly, add one catalog walk to the mounted
@@ -581,19 +653,25 @@ per plane and borrows the next 2,304 words of the left plane for both
 channels' spectral coefficients. The browser firmware selects MP3's
 `compact-pow43` table and FLAC's AC791N dot product for the 32-tap LPC
 kernel. The shorter predictors keep the coefficients in registers where
-possible. Each strip feeds the
-28,672-sample mono PCM16 queue, including for 24-bit FLAC input.
+possible. Each deck queues 18,176 stereo PCM16 frames, including for
+24-bit FLAC input. Both queues together occupy 142 KiB of SRAM.
+The two reverb tanks use three bytes per signed Q23 sample, saving
+8,524 bytes.
 The queue refills in whole packets and can be partly full during normal
 playback. A full reconnect takes longer than the buffered audio lasts.
-The DAC task copies at most 258 input samples per strip into the next
-CPU1 block. It never waits on USB. The first quarter beat of echo stays
-at full rate. Longer delays use lower-bandwidth history up to two beats.
+The DAC task copies at most 320 stereo frames per strip into the next
+CPU1 block, or 258 with `--linear`. It never waits on USB.
+The first quarter beat of echo stays at full rate. Longer delays use
+lower-bandwidth history up to two beats.
 Host previews retain the demo bank for regression tests.
 
-[The mixer](src/audio.rs) interpolates those samples at the DAC's fractional
-frame clock, routes one Beat FX processor, and mixes the
-two mono sources with slight stereo separation. [CPU0](src/firmware.rs)
-scans the panel, submits completed audio, and sends changed rectangles
+[The mixer](src/audio.rs) keeps separate EQ and filter state for left
+and right. A single gain ramp controls both channels. Reverb, Echo,
+Spiral, and Flanger process the center signal and preserve the difference
+between channels. Slicer gates both sides together. Only the built-in
+mono demos use fixed panning.
+
+[CPU0](src/firmware.rs) scans the panel, submits completed audio, and sends changed rectangles
 over SPI. The USB image retains 57,600 palette indices. Each changed
 rectangle expands to its original RGB565 words in the DMA strip.
 A busy display coalesces refresh requests. Only accepted audio

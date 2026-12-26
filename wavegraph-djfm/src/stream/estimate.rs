@@ -1,4 +1,4 @@
-//! Analyze the same mono PCM16 frames that enter one deck's queue. The source
+//! Analyze the mid signal of the stereo PCM16 queue. The source
 //! clock determines both tempo and key, so pitch changes and USB jitter cannot
 //! change the estimates. Start a fresh instance on each new source.
 //!
@@ -80,7 +80,7 @@ const HANN: [f32; WINDOW] = {
 /// The only persistent state for one deck's analysis. Keep the sampling
 /// clock and partly filled spectral window across decoder packet boundaries.
 pub(super) struct Estimate {
-    pulse: PulseDetector,
+    pulse: PulseDetector<1>,
     rate48: bool,
     started: bool,
     sum: i32,
@@ -104,7 +104,7 @@ impl Estimate {
 
     const fn new(rate48: bool) -> Self {
         Self {
-            pulse: PulseDetector::new(if rate48 { 48_000 } else { 44_100 })
+            pulse: PulseDetector::mono(if rate48 { 48_000 } else { 44_100 })
                 .expect("USB sample rate"),
             rate48,
             started: false,
@@ -135,10 +135,12 @@ impl Estimate {
         self.key.map_or("", Key::traditional)
     }
 
-    /// Feed consecutive source samples without retaining a packet. The
-    /// filter bank requires 36 updates every 32 frames and the profile
-    /// scorer runs at most once per eight complete windows.
-    pub(super) fn push(&mut self, samples: &[i16], rate48: bool) {
+    /// Feed consecutive source samples without retaining a packet. Request
+    /// only the fields missing from the catalog, fixed for the source.
+    pub(super) fn push(&mut self, samples: &[i16], rate48: bool, [tempo, key]: [bool; 2]) {
+        if !tempo && !key {
+            return;
+        }
         if rate48 != self.rate48 {
             *self = Self::new(rate48);
         }
@@ -156,10 +158,21 @@ impl Estimate {
             self.started = true;
             &samples[first..]
         };
+        // Decide once per packet. The tempo and key filters have independent
+        // histories, so neither pass needs to branch on the other per sample.
+        if tempo {
+            for &sample in samples {
+                self.pulse.push_frame([sample]);
+            }
+        }
+        if !key {
+            return;
+        }
+
+        // The filter bank requires 36 updates every 32 frames and the profile
+        // scorer runs at most once per eight complete windows.
         let coefficients = if rate48 { &AT_48 } else { &AT_44 };
         for &sample in samples {
-            self.pulse.push_frame([sample; 2]);
-
             // Adapt the two-stage decimator in wavegraph_media::key to
             // mono. Integrating twice and differencing twice every 32
             // samples gives two cascaded 32-point sums. This triangular
@@ -247,6 +260,8 @@ mod tests {
     fn pulse_period_uses_source_time_across_short_packets() {
         for (rate48, frames) in [(false, 441), (true, 480)] {
             let mut track = Estimate::EMPTY;
+            let mut tempo_only = Estimate::EMPTY;
+            let mut key_only = Estimate::EMPTY;
             // Rectangular diagnostic impulses every 50 ten-millisecond
             // ticks imply 60 / 0.5 = 120 BPM at either sample rate.
             for tick in 0..600 {
@@ -256,11 +271,21 @@ mod tests {
                     packet[..32].fill(17_000);
                 }
                 for fragment in packet[..frames].chunks(63) {
-                    track.push(fragment, rate48);
+                    track.push(fragment, rate48, [true; 2]);
+                    tempo_only.push(fragment, rate48, [true, false]);
+                    key_only.push(fragment, rate48, [false, true]);
                 }
             }
             assert_eq!(track.bpm(), 12_000);
             assert_eq!(track.key(), "");
+            // A catalog entry may supply just one field. The other pass
+            // must produce the same result while the idle one stays fresh.
+            assert_eq!(tempo_only.bpm(), track.bpm());
+            assert_eq!(tempo_only.index, 0);
+            assert_eq!(key_only.bpm(), 0);
+            assert_eq!(key_only.index, track.index);
+            assert_ne!(track.index, 0);
+            assert_eq!(key_only.filters, track.filters);
         }
     }
 
@@ -277,7 +302,7 @@ mod tests {
                 if matches!(i, 0 | 100 | 103) {
                     block[0] = 16_384;
                 }
-                track.push(&block, rate48);
+                track.push(&block, rate48, [true; 2]);
             }
 
             // The two nonzero samples are three steps apart. Their
@@ -318,7 +343,7 @@ mod tests {
             let mut packet = [0; 512];
             let mut seed = 0_u32;
             for _ in 0..600 {
-                track.push(&packet, rate48);
+                track.push(&packet, rate48, [true; 2]);
             }
             assert_eq!((track.bpm(), track.key()), (0, ""));
             for _ in 0..1000 {
@@ -327,7 +352,7 @@ mod tests {
                     let [_, _, a, b] = seed.to_le_bytes();
                     *sample = i16::from_le_bytes([a, b]);
                 }
-                track.push(&packet, rate48);
+                track.push(&packet, rate48, [true; 2]);
                 assert_eq!((track.bpm(), track.key()), (0, ""));
             }
         }

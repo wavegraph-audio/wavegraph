@@ -1,6 +1,7 @@
-//! Each strip has its own filter and room. Hercules adds three bands of
-//! EQ ahead of the filter on each strip. One tempo-synced processor
-//! follows either strip after its fader or the combined stereo output.
+//! Each stereo strip has independent left and right filter histories.
+//! Hercules adds three bands of EQ ahead of each filter. Both sides share
+//! a fader and send their center signal to one room per strip. One Beat FX
+//! unit follows either strip after its fader or the combined stereo output.
 //! Built-in records track the DAC timeline.
 //! USB strips advance only when CPU0 supplied a fresh PCM window.
 #![allow(
@@ -16,8 +17,7 @@ use crate::{
 use wavegraph_core::{Event, Process, ProcessContext, sample::I24};
 use wavegraph_fm1_core::{AudioBlock, OUTPUT_FRAMES, OutputBlock, Render};
 use wavegraph_fx::{
-    Delay, DjFilter, Flanger, FlangerControls, Message, REVERB_SAMPLES, Reverb, Slicer,
-    SlicerControls,
+    Delay, DjFilter, Flanger, FlangerControls, Message, REVERB_SAMPLES, Slicer, SlicerControls,
 };
 #[cfg(feature = "hercules")]
 use wavegraph_fx::{EqControls, ThreeBandEq};
@@ -25,6 +25,20 @@ use wavegraph_lfo::PhaseControl;
 
 const RATE: u32 = 44118;
 type Mono = [I24; OUTPUT_FRAMES];
+type Stereo = [[I24; 2]; OUTPUT_FRAMES];
+
+#[cfg(feature = "browser")]
+type Room = wavegraph_fx::PackedReverb<'static>;
+#[cfg(not(feature = "browser"))]
+type Room = wavegraph_fx::Reverb<'static>;
+#[cfg(feature = "browser")]
+type RoomSample = [u8; 3];
+#[cfg(not(feature = "browser"))]
+type RoomSample = i32;
+#[cfg(feature = "browser")]
+const EMPTY_ROOM: RoomSample = [0; 3];
+#[cfg(not(feature = "browser"))]
+const EMPTY_ROOM: RoomSample = 0;
 
 /// CPU0 writes settings before handing the block to CPU1. The matching
 /// position, VU peaks, and audio travel back in the same owned block.
@@ -75,6 +89,8 @@ impl Block {
                 #[cfg(feature = "browser")]
                 midi: [[0; 3]; 3],
                 #[cfg(feature = "browser")]
+                packet_aes: crate::radio::PacketAes::Unknown,
+                #[cfg(feature = "browser")]
                 splash: None,
                 #[cfg(feature = "browser")]
                 usb_fault: [0; 32],
@@ -84,6 +100,8 @@ impl Block {
                 buffer_ms: [0; 2],
                 #[cfg(feature = "browser")]
                 supply_ms: [[0; 2]; 2],
+                #[cfg(feature = "browser")]
+                sources: [[0; 2]; 2],
                 #[cfg(feature = "browser")]
                 elapsed: [0; 2],
             },
@@ -115,7 +133,7 @@ pub(crate) struct Storage {
     mid: [u8; 6001],
     #[cfg(feature = "browser")]
     long: [u8; 3002],
-    rooms: [[i32; REVERB_SAMPLES]; 2],
+    rooms: [[RoomSample; REVERB_SAMPLES]; 2],
 }
 impl Storage {
     pub const fn new() -> Self {
@@ -125,7 +143,7 @@ impl Storage {
             mid: [0; 6001],
             #[cfg(feature = "browser")]
             long: [0; 3002],
-            rooms: [[0; REVERB_SAMPLES]; 2],
+            rooms: [[EMPTY_ROOM; REVERB_SAMPLES]; 2],
         }
     }
 }
@@ -137,12 +155,12 @@ struct Deck {
     last_step: i64,
     cue: u8,
     gain: i32,
-    last: I24,
+    last: [I24; 2],
     #[cfg(feature = "hercules")]
-    eq: ThreeBandEq,
-    filter: DjFilter<RATE>,
+    eq: [ThreeBandEq; 2],
+    filter: [DjFilter<RATE>; 2],
     cutoff: i8,
-    room: Reverb<'static>,
+    room: Room,
     room_gain: i32,
     peaks: [u8; 2],
 }
@@ -272,6 +290,27 @@ fn level(percent: u8) -> i32 {
     (i32::from(percent) * 128 + 50) / 100
 }
 
+/// One room, delay, or flanger can change the center of a stereo pair
+/// while preserving its left-minus-right signal. Only the send is mono.
+fn process_center(frames: &mut Stereo, effect: impl FnOnce(&mut Mono)) {
+    // Q23 samples fit a signed 25-bit sum. Use the same rounding before
+    // and after the effect so even a one-bit side difference survives.
+    let mid = |[l, r]: [I24; 2]| (l.inner() + r.inner()) >> 1;
+    let mut center = core::array::from_fn(|i| I24::new_unchecked(mid(frames[i])));
+    effect(&mut center);
+
+    // Adding the change M' - M to both channels preserves L - R exactly.
+    // Intersect the two channels' available Q23 headroom so neither clips.
+    for (frame, wet) in frames.iter_mut().zip(&center) {
+        let [l, r] = *frame;
+        let change = (wet.inner() - mid(*frame)).clamp(
+            I24::MIN.inner() - l.min(r).inner(),
+            I24::MAX.inner() - l.max(r).inner(),
+        );
+        *frame = frame.map(|x| I24::new_unchecked(x.inner() + change));
+    }
+}
+
 /// The effect nodes return only wet audio. Ramp by 2/128 per frame,
 /// so even a full-depth punch out is dry within half a block.
 fn send(
@@ -308,14 +347,14 @@ fn send(
 }
 
 impl Deck {
-    fn play_motor(&mut self, index: usize, motor: i64, samples: &mut Mono) {
+    fn play_motor(&mut self, index: usize, motor: i64, samples: &mut Stereo) {
         for sample in samples {
-            *sample = tracks::sample(index, self.position);
+            *sample = [tracks::sample(index, self.position); 2];
             self.position = self.position.wrapping_add_signed(motor);
         }
     }
 
-    fn new(room: &'static mut [i32; REVERB_SAMPLES]) -> Self {
+    fn new(room: &'static mut [RoomSample; REVERB_SAMPLES]) -> Self {
         Self {
             position: 0,
             #[cfg(feature = "hercules")]
@@ -323,12 +362,12 @@ impl Deck {
             last_step: 0,
             cue: 0,
             gain: 0,
-            last: I24::default(),
+            last: [I24::SILENCE; 2],
             #[cfg(feature = "hercules")]
-            eq: ThreeBandEq::new(RATE).expect("positive rate"),
-            filter: DjFilter::default(),
+            eq: [ThreeBandEq::new(RATE).expect("positive rate"); 2],
+            filter: [DjFilter::default(); 2],
             cutoff: 0,
-            room: Reverb::new(room),
+            room: Room::new(room),
             room_gain: 0,
             peaks: [0; 2],
         }
@@ -338,23 +377,23 @@ impl Deck {
         clippy::cast_possible_truncation,
         reason = "Filter values are within -64..=64."
     )]
-    fn effects(&mut self, s: Settings, samples: &mut Mono) {
+    fn effects(&mut self, s: Settings, samples: &mut Stereo) {
         // The 250 Hz and 3.2 kHz crossovers follow the source even at
         // unity. A first knob move therefore starts from the current
         // bass and treble content. The EQ ramps edits over 64 samples
         // and preserves the exact Q23 input when all gains settle at 0 dB.
         #[cfg(feature = "hercules")]
-        {
-            self.eq.set_controls(EqControls {
+        for (side, eq) in self.eq.iter_mut().enumerate() {
+            eq.set_controls(EqControls {
                 db: s.eq,
                 enabled: true,
             });
-            for sample in &mut *samples {
-                *sample = self.eq.tick(*sample);
+            for frame in &mut *samples {
+                frame[side] = eq.tick(frame[side]);
             }
         }
 
-        // Both surfaces share one filter. While the panel controls room
+        // Both surfaces share one cutoff. While the panel controls room
         // depth the Hercules knob can still sweep the signal feeding it.
         // Map the knob's two 50-step halves to the filter's 64-step halves.
         let amount = match s.channel {
@@ -366,10 +405,23 @@ impl Deck {
         };
         let cutoff = (i16::from(amount) * 64 / 50) as i8;
         if self.cutoff != cutoff {
-            self.filter.set(cutoff);
+            for filter in &mut self.filter {
+                filter.set(cutoff);
+            }
             self.cutoff = cutoff;
         }
-        self.filter.process(samples);
+
+        // The mono processors need contiguous inputs. Skip both copies
+        // at settled bypass, but always complete a ramp back to dry.
+        for (side, filter) in self.filter.iter_mut().enumerate() {
+            if cutoff != 0 || filter.transition_frames() != 0 {
+                let mut plane: Mono = core::array::from_fn(|i| samples[i][side]);
+                filter.process(&mut plane);
+                for (frame, x) in samples.iter_mut().zip(&plane) {
+                    frame[side] = *x;
+                }
+            }
+        }
 
         let room = if s.channel == Channel::Reverb {
             level(s.amount.unsigned_abs())
@@ -377,7 +429,9 @@ impl Deck {
             0
         };
         if room != 0 || self.room_gain != 0 {
-            send(&mut self.room, samples, &mut self.room_gain, room, true);
+            process_center(samples, |center| {
+                send(&mut self.room, center, &mut self.room_gain, room, true);
+            });
             if room == 0 {
                 self.room.clear();
             }
@@ -390,7 +444,7 @@ impl Deck {
         s: Settings,
         gap: u64,
         #[cfg(feature = "browser")] window: &crate::stream::Window,
-        samples: &mut Mono,
+        samples: &mut Stereo,
     ) -> Option<Clock> {
         #[cfg(feature = "browser")]
         if cfg!(target_os = "none") || s.usb {
@@ -398,7 +452,7 @@ impl Deck {
             // could unfreeze a delay from before the load.
             if self.cue != s.cue {
                 self.cue = s.cue;
-                self.filter = DjFilter::default();
+                self.filter = [DjFilter::default(); 2];
                 self.cutoff = 0;
                 if self.room_gain != 0 {
                     self.room.clear();
@@ -488,7 +542,7 @@ impl Deck {
                 let mut numerator = previous.wrapping_mul(128);
                 let slope = current.wrapping_sub(previous);
                 for sample in &mut *samples {
-                    *sample = tracks::sample(index, self.position);
+                    *sample = [tracks::sample(index, self.position); 2];
                     numerator = numerator.wrapping_add(slope);
                     let total = numerator.wrapping_add(self.platter.residue);
                     self.platter.residue = total & 16383;
@@ -503,21 +557,21 @@ impl Deck {
         Some(self.finish(s, start, moving, samples))
     }
 
-    fn finish(&mut self, s: Settings, start: u64, moving: bool, samples: &mut Mono) -> Clock {
+    fn finish(&mut self, s: Settings, start: u64, moving: bool, samples: &mut Stereo) -> Clock {
         if moving {
             self.last = samples[OUTPUT_FRAMES - 1];
             // Resume can land at a crest. Bring in the source across
             // 64 frames, leaving any active effect tails uninterrupted.
             if self.last_step == 0 {
-                for (i, x) in (0..64).zip(samples.iter_mut()) {
-                    *x = I24::new_unchecked((x.inner() * i) >> 6);
+                for (i, frame) in (0..64).zip(samples.iter_mut()) {
+                    *frame = frame.map(|x| I24::new_unchecked((x.inner() * i) >> 6));
                 }
             }
         } else if self.last_step != 0 {
             // Fade the last sample to silence without moving the stopped
             // platter. No signal enters the effects after this short ramp.
-            for (i, x) in (0..64).rev().zip(samples.iter_mut()) {
-                *x = I24::new_unchecked((self.last.inner() * i) >> 6);
+            for (i, frame) in (0..64).rev().zip(samples.iter_mut()) {
+                *frame = self.last.map(|x| I24::new_unchecked((x.inner() * i) >> 6));
             }
         }
         // Beat effects follow the signed mean velocity of this block.
@@ -527,13 +581,13 @@ impl Deck {
 
         // The fader sets the signal entering the beat processor. Cutting
         // it silences the source but leaves feedback already in the line.
-        // The final half-scale pan below completes the old Q8 gain shift.
+        // Advance the ramp once per frame so the two gains stay equal.
         let target = level(s.gain);
         #[cfg(feature = "hercules")]
         let target = (target * i32::from(s.cross) + 64) >> 7;
-        for x in samples {
+        for frame in samples {
             self.gain += (target - self.gain).clamp(-2, 2);
-            *x = I24::new_unchecked((x.inner() * self.gain) >> 7);
+            *frame = frame.map(|x| I24::new_unchecked((x.inner() * self.gain) >> 7));
         }
 
         Clock {
@@ -550,21 +604,21 @@ impl Deck {
         clippy::cast_possible_truncation,
         reason = "The peak meter is clamped to one byte."
     )]
-    fn pan(&mut self, index: usize, samples: &Mono, out: &mut OutputBlock) {
-        // Each strip can reach half scale. Give the opposite channel
-        // 7/8 of the signal for slight separation, keeping the kick near
-        // center. Even two full-scale returns sum below the DAC rails.
-        let mut peak = 0;
-        for (x, frame) in samples.iter().zip(out) {
-            let direct = x.inner() >> 1;
-            frame[index] += direct;
-            frame[1 - index] += (direct * 7) >> 3;
-            peak = peak.max(direct.unsigned_abs());
+    fn mix(&mut self, samples: &Stereo, out: &mut OutputBlock) {
+        // Reserve half the available range for each deck. Two full-scale
+        // returns then sum to a value in [-2^23, 2^23 - 2] on either side.
+        let mut peaks = [0; 2];
+        for (frame, sum) in samples.iter().zip(out) {
+            for side in 0..2 {
+                let direct = frame[side].inner() >> 1;
+                sum[side] += direct;
+                peaks[side] = peaks[side].max(direct.unsigned_abs());
+            }
         }
-        // Map the strip's 2^22 maximum to 255 and decay over about 1/4 s.
-        let direct = (peak >> 14).min(255) as u8;
-        self.peaks[index] = direct.max(self.peaks[index].saturating_sub(3));
-        self.peaks[1 - index] = (direct / 8 * 7).max(self.peaks[1 - index].saturating_sub(3));
+        // Map each side's 2^22 maximum to 255 and decay over about 1/4 s.
+        for (meter, peak) in self.peaks.iter_mut().zip(peaks) {
+            *meter = ((peak >> 14).min(255) as u8).max(meter.saturating_sub(3));
+        }
     }
 }
 
@@ -609,20 +663,9 @@ impl BeatUnit {
         clippy::cast_possible_truncation,
         reason = "The LFO wraps at one Q32 turn. Mix levels are limited to 128."
     )]
-    fn process(&mut self, clock: Clock, samples: &mut Mono, mut master: Option<&mut OutputBlock>) {
+    fn process(&mut self, clock: Clock, frames: &mut Stereo) {
         let fx = self.previous;
         let depth = if fx.enabled { fx.depth } else { 0 };
-
-        // For a stereo master, send the center M = floor((L + R)/2)
-        // through the one delay or flanger. The gate below instead
-        // applies its gain to both channels so a closed step is silent.
-        if fx.beat != Beat::Slicer
-            && let Some(frames) = master.as_deref()
-        {
-            for (x, [l, r]) in samples.iter_mut().zip(frames) {
-                *x = I24::new_unchecked((l + r) >> 1);
-            }
-        }
 
         // A cycle is 2^division / 8 beats. The phase follows signed
         // platter travel, but delay spacing follows the motor. Keep the
@@ -638,17 +681,19 @@ impl BeatUnit {
                     let speed = clock.motor.unsigned_abs();
                     self.echo.set_time((period + speed / 2) / speed);
                 }
-                if fx.beat == Beat::Spiral {
-                    self.echo.spiral(samples, depth);
-                } else {
-                    send(
-                        &mut self.echo,
-                        samples,
-                        &mut self.echo_gain,
-                        level(depth),
-                        false,
-                    );
-                }
+                process_center(frames, |center| {
+                    if fx.beat == Beat::Spiral {
+                        self.echo.spiral(center, depth);
+                    } else {
+                        send(
+                            &mut self.echo,
+                            center,
+                            &mut self.echo_gain,
+                            level(depth),
+                            false,
+                        );
+                    }
+                });
             }
             Beat::Flanger => {
                 if depth != 0 {
@@ -660,9 +705,11 @@ impl BeatUnit {
                 } else {
                     self.flange.bypass();
                 }
-                for x in &mut *samples {
-                    *x = self.flange.tick(*x);
-                }
+                process_center(frames, |center| {
+                    for x in center {
+                        *x = self.flange.tick(*x);
+                    }
+                });
             }
             Beat::Slicer => {
                 self.gate.set_controls(SlicerControls {
@@ -670,32 +717,13 @@ impl BeatUnit {
                     depth: level(depth).unsigned_abs() as u8,
                 });
                 self.gate.set_phase(phase);
-                if let Some(frames) = master.take() {
-                    // Clone only the gate's phase and gain for the right
-                    // channel. Both advance once per stereo frame.
-                    let mut right = self.gate;
-                    for [l, r] in frames {
-                        *l = self.gate.tick(I24::new_unchecked(*l)).inner();
-                        *r = right.tick(I24::new_unchecked(*r)).inner();
-                    }
-                } else {
-                    self.gate.process_in_place(samples);
+                // Gate both channels with the same envelope. Gating only
+                // the center would leak the side signal in closed steps.
+                let mut right = self.gate;
+                for [l, r] in frames {
+                    *l = self.gate.tick(*l);
+                    *r = right.tick(*r);
                 }
-            }
-        }
-
-        // Adding the same change M' - M to each channel preserves L - R
-        // exactly. Constrain it to the intersection of their Q23 headroom
-        // intervals, so even a loud feedback peak cannot clip either side.
-        if let Some(frames) = master {
-            for (x, [l, r]) in samples.iter().zip(frames) {
-                let change = x.inner() - ((*l + *r) >> 1);
-                let shared = change.clamp(
-                    I24::MIN.inner() - (*l).min(*r),
-                    I24::MAX.inner() - (*l).max(*r),
-                );
-                *l += shared;
-                *r += shared;
             }
         }
         if depth == 0 {
@@ -725,7 +753,7 @@ impl Mixer {
             // Cache a pristine EQ so a cue can discard both crossover
             // histories without computing new filter poles on CPU1.
             #[cfg(feature = "hercules")]
-            flat_eq: decks[0].eq,
+            flat_eq: decks[0].eq[0],
             decks,
             beat: BeatUnit::new(echo),
             next: 0,
@@ -796,7 +824,7 @@ impl Render for Mixer {
             .enumerate()
             .any(|(i, d)| strip.is_none_or(|target| target == i) && d.cue != b.settings[i].cue);
         let mut master_clock = Clock::default();
-        let mut samples = [I24::SILENCE; OUTPUT_FRAMES];
+        let mut samples = [[I24::SILENCE; 2]; OUTPUT_FRAMES];
         for (i, d) in self.decks.iter_mut().enumerate() {
             #[cfg(feature = "browser")]
             {
@@ -804,11 +832,11 @@ impl Render for Mixer {
                 b.status.starvation += u32::from(b.usb[i].starved);
             }
             if i != 0 {
-                samples.fill(I24::SILENCE);
+                samples.fill([I24::SILENCE; 2]);
             }
             #[cfg(feature = "hercules")]
             if d.cue != b.settings[i].cue {
-                d.eq = self.flat_eq;
+                d.eq = [self.flat_eq; 2];
             }
             if let Some(clock) = d.render(
                 i,
@@ -827,9 +855,18 @@ impl Render for Mixer {
                     master_clock = clock;
                 }
                 if strip == Some(i) && self.beat.select(b.fx, jumped) {
-                    self.beat.process(clock, &mut samples, None);
+                    self.beat.process(clock, &mut samples);
                 }
-                d.pan(i, &samples, &mut b.pcm);
+                // The built-in records are mono. Only the standalone
+                // demos place A slightly left and B slightly right. For
+                // a half-scale direct sample d the far side is 7*d/8.
+                // The final factor of two comes from mix below.
+                #[cfg(not(feature = "browser"))]
+                for frame in &mut samples {
+                    let direct = frame[i].inner() >> 1;
+                    frame[1 - i] = I24::new_unchecked((direct * 7) >> 2);
+                }
+                d.mix(&samples, &mut b.pcm);
             } else if strip == Some(i) {
                 // A rejected USB stream has no release block. Retire this
                 // assignment once, even when the decoder failed without a
@@ -859,8 +896,15 @@ impl Render for Mixer {
             }
         }
         if strip.is_none() && self.beat.select(b.fx, jumped) {
-            self.beat
-                .process(master_clock, &mut samples, Some(&mut b.pcm));
+            // Both deck contributions fit Q23 by construction. Reuse
+            // the idle strip buffer to process the master in the same units.
+            for (frame, sum) in samples.iter_mut().zip(&b.pcm) {
+                *frame = sum.map(I24::new_unchecked);
+            }
+            self.beat.process(master_clock, &mut samples);
+            for (sum, frame) in b.pcm.iter_mut().zip(&samples) {
+                *sum = frame.map(I24::inner);
+            }
         }
         b.status.render_us = fm1::time::cycles().wrapping_sub(before).div_ceil(24);
     }
@@ -964,14 +1008,120 @@ mod tests {
         Mixer::new(Box::leak(Box::new(Storage::new())))
     }
 
+    #[cfg(not(feature = "browser"))]
+    #[test]
+    fn built_in_mono_records_keep_their_opposite_pans() {
+        for deck in 0..2 {
+            let mut mixer = player();
+            let mut b = Block::new();
+            b.settings[deck].playing = true;
+            let mut audible = false;
+            for half in 0..8 {
+                mixer.render(half * N, &mut b);
+                for frame in b.pcm {
+                    audible |= frame[deck] != 0;
+                    assert_eq!(frame[1 - deck], (frame[deck] * 7) >> 3);
+                }
+            }
+            assert!(audible);
+        }
+    }
+
+    #[test]
+    fn transport_ramps_and_fader_preserve_an_antiphase_pair() {
+        let mut mixer = player();
+        let deck = &mut mixer.decks[0];
+        let mut s = Controls::new().decks[0];
+        s.gain = 100;
+
+        // Use a multiple of both ramp denominators so any residual sum
+        // means that the two channels saw different gain or timing.
+        let x = 1 << 20;
+        let dry = [[x, -x].map(I24::new_unchecked); OUTPUT_FRAMES];
+        let mut samples = dry;
+        deck.finish(s, 0, true, &mut samples);
+        assert_eq!(samples[0], [I24::SILENCE; 2]);
+        assert_eq!(samples[64..], dry[64..]);
+        assert!(samples.iter().all(|[l, r]| l.inner() == -r.inner()));
+
+        s.gain = 50;
+        samples = dry;
+        deck.finish(s, 0, true, &mut samples);
+        let mut out = [[0; 2]; OUTPUT_FRAMES];
+        deck.mix(&samples, &mut out);
+        assert!(out.iter().all(|[l, r]| *l == -*r));
+        assert_eq!(out[127], [x / 4, -x / 4]);
+
+        // Each side fades from its own last sample when motion stops.
+        samples.fill([I24::SILENCE; 2]);
+        deck.finish(s, 0, false, &mut samples);
+        assert_eq!(samples[0].map(I24::inner), [63 * x / 128, -63 * x / 128]);
+        assert!(samples[64..].iter().all(|f| *f == [I24::SILENCE; 2]));
+    }
+
+    #[test]
+    fn independent_insert_histories_and_meters_keep_a_silent_channel_silent() {
+        for (side, s) in Controls::new().decks.into_iter().enumerate() {
+            let mut mixer = player();
+            let deck = &mut mixer.decks[side];
+            let mut s = s;
+            s.amount = -20;
+            #[cfg(feature = "hercules")]
+            {
+                s.eq = [6, -3, 9];
+            }
+            // Follow the source through a control change, a silent tail,
+            // and bypass. A shared crossover or pole would leak across.
+            for block in 0..4 {
+                let mut frames = [[I24::SILENCE; 2]; OUTPUT_FRAMES];
+                if block != 2 {
+                    frames.iter_mut().for_each(|frame| {
+                        frame[side] = I24::new_unchecked(1 << 20);
+                    });
+                }
+                if block == 1 {
+                    s.amount = 25;
+                } else if block == 3 {
+                    s.amount = 0;
+                }
+                deck.finish(s, 0, true, &mut frames);
+                let mut out = [[0; 2]; OUTPUT_FRAMES];
+                deck.mix(&frames, &mut out);
+                assert!(out.iter().all(|frame| frame[1 - side] == 0));
+                assert_eq!(deck.peaks[1 - side], 0);
+                assert!(deck.peaks[side] > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn room_preserves_the_side_signal_even_while_the_tail_rings() {
+        let mut mixer = player();
+        let deck = &mut mixer.decks[0];
+        let mut s = Controls::new().decks[0];
+        s.channel = Channel::Reverb;
+        s.amount = 100;
+        let x = 1 << 18;
+        let mut heard_tail = false;
+        for block in 0..64 {
+            let input = if block == 0 { [x, x] } else { [x, -x] };
+            let mut samples = [input.map(I24::new_unchecked); OUTPUT_FRAMES];
+            deck.effects(s, &mut samples);
+            for [l, r] in samples {
+                assert_eq!(l.inner() - r.inner(), input[0] - input[1]);
+                heard_tail |= block != 0 && l.inner() != x;
+            }
+        }
+        assert!(heard_tail);
+    }
+
     #[cfg(feature = "hercules")]
     #[test]
     fn channel_eq_preserves_neutral_samples_and_finishes_each_edit_in_half_a_block() {
         let mut mixer = player();
         let mut s = Controls::new().decks[0];
-        let dry = core::array::from_fn(|i| {
-            [I24::MIN, I24::MAX, I24::SILENCE, I24::new_unchecked(-17)][i % 4]
-        });
+        let rail = [I24::MIN, I24::MAX, I24::SILENCE, I24::new_unchecked(-17)];
+        let dry = core::array::from_fn(|i| [rail[i % 4], rail[(i + 1) % 4]]);
         let mut samples = dry;
         mixer.decks[0].effects(s, &mut samples);
         assert_eq!(samples, dry);
@@ -980,7 +1130,8 @@ mod tests {
         // sample retains roughly 25.12% of its amplitude after the ramp.
         s.eq = [-12; 3];
         mixer.decks[0].effects(s, &mut samples);
-        assert!((2_106_000..2_108_000).contains(&samples[65].inner()));
+        assert!((2_106_000..2_108_000).contains(&samples[65][0].inner()));
+        assert!((2_106_000..2_108_000).contains(&samples[64][1].inner()));
         s.eq = [0; 3];
         samples = dry;
         mixer.decks[0].effects(s, &mut samples);
@@ -997,7 +1148,7 @@ mod tests {
             // Excite both bass filters with DC. On the next silent block
             // only B should retain the decay from the previous audio.
             s.eq = [12, 0, 0];
-            d.effects(*s, &mut [I24::new_unchecked(1 << 19); OUTPUT_FRAMES]);
+            d.effects(*s, &mut [[I24::new_unchecked(1 << 19); 2]; OUTPUT_FRAMES]);
             #[cfg(feature = "browser")]
             {
                 s.usb = true;
@@ -1025,13 +1176,13 @@ mod tests {
         panel.filter = -37;
         controller.channel = Channel::Reverb;
         controller.filter = panel.amount;
-        let dry = [I24::new_unchecked(1 << 19); OUTPUT_FRAMES];
+        let dry = [[I24::new_unchecked(1 << 19); 2]; OUTPUT_FRAMES];
         let mut a = dry;
         let mut b = dry;
         mixer.decks[0].effects(panel, &mut a);
         mixer.decks[1].effects(controller, &mut b);
         assert_eq!(a, b);
-        assert!(b[127].inner().unsigned_abs() < 4);
+        assert!(b[127].iter().all(|x| x.inner().unsigned_abs() < 4));
 
         // Raising the room send must leave the high-pass cutoff alone.
         controller.amount = 50;
@@ -1048,6 +1199,23 @@ mod tests {
             depth: 100,
             division: 0,
         }
+    }
+
+    #[test]
+    fn slicer_closes_the_side_signal_in_lockstep_with_the_center() {
+        let mut mixer = player();
+        assert!(mixer.beat.select(full(Beat::Slicer, Route::B), false));
+        let mut samples = [[1 << 20, -(1 << 20)].map(I24::new_unchecked); OUTPUT_FRAMES];
+        // At division zero, 1/16 beat is halfway through a 1/8-beat cycle.
+        // Freeze the clock there so the gate has time to reach silence.
+        let closed = Clock {
+            start: 1 << 28,
+            ..Clock::default()
+        };
+        mixer.beat.process(closed, &mut samples);
+        assert!(samples[0][0].inner() > 0);
+        assert!(samples.iter().all(|[l, r]| l.inner() == -r.inner()));
+        assert_eq!(samples[64..], [[I24::SILENCE; 2]; 64]);
     }
 
     #[test]
@@ -1177,7 +1345,6 @@ mod tests {
     #[test]
     fn master_preserves_stereo_difference_and_signed_limits_at_full_depth() {
         let mut mixer = player();
-        let mut mono = [I24::SILENCE; OUTPUT_FRAMES];
         let mut source = Controls::new().decks[0];
         source.playing = true;
         let motor = step(source);
@@ -1198,10 +1365,11 @@ mod tests {
                     2 => [1_000_000, -500_000],
                     _ => [-600_000, 2_000_000],
                 };
-                let mut out = [input; OUTPUT_FRAMES];
-                mixer.beat.process(clock, &mut mono, Some(&mut out));
+                let mut out = [input.map(I24::new_unchecked); OUTPUT_FRAMES];
+                mixer.beat.process(clock, &mut out);
                 clock.start += motor.cast_unsigned() * N;
-                for [l, r] in out {
+                for frame in out {
+                    let [l, r] = frame.map(I24::inner);
                     assert!(I24::new(l).is_some() && I24::new(r).is_some());
                     assert_eq!(l - r, input[0] - input[1]);
                     changed |= [l, r] != input;

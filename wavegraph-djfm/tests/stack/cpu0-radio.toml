@@ -4,7 +4,7 @@ route = [
     "main",
     "<wavegraph_djfm::firmware::app::main::__RTICX_START::{closure#0} as core::ops::function::FnOnce<()>>::call_once",
     "wavegraph_djfm::firmware::app::main::__RTICX_START::{closure#0}",
-    "fm1::bluetooth::rf::program::execute",
-    "fm1::bluetooth::rf::burst::run",
-    "<fm1::bluetooth::rf::fields::Fields>::apply",
+    "fm1::radio::rf::program::execute",
+    "fm1::radio::rf::burst::run",
+    "<fm1::radio::rf::fields::Fields>::apply",
 ]

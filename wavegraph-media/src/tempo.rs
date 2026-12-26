@@ -41,14 +41,15 @@ pub struct TempoDetector {
 
 /// The tempo estimator alone, for embedded hosts that do not need the
 /// first attack's sample position. Its history is measured in 10 ms
-/// bins, so storage stays constant at every supported sample rate.
+/// bins, so storage stays constant at every supported sample rate. Use
+/// [`Self::new`] for stereo or [`Self::mono`] for a single input channel.
 #[derive(Debug)]
-pub struct PulseDetector {
+pub struct PulseDetector<const CHANNELS: usize = 2> {
     rate: u32,
     phase: u32,
     filter_shift: u32,
-    bass: [i32; 2],
-    mid: [i32; 2],
+    bass: [i32; CHANNELS],
+    mid: [i32; CHANNELS],
     level: [u32; 2],
     previous: [u32; 2],
     history: [u8; LAGS],
@@ -104,14 +105,28 @@ impl TempoDetector {
     }
 }
 
+impl PulseDetector {
+    /// Start a stereo detector at the decoded sample rate in Hz, from 8 to 192 kHz.
+    #[must_use]
+    pub const fn new(rate: u32) -> Option<Self> {
+        Self::at_rate(rate)
+    }
+
+    /// Start a mono detector at 8 to 192 kHz. The per-band maximum of
+    /// two identical channels equals the level of either channel, so a
+    /// mono source only needs one pair of filters per frame.
+    #[must_use]
+    pub const fn mono(rate: u32) -> Option<PulseDetector<1>> {
+        PulseDetector::at_rate(rate)
+    }
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Both filters stay inside the PCM16 range. Phase is bounded by the PCM rate plus 100, and accumulated 8-bit products are halved at 32768 ticks."
 )]
-impl PulseDetector {
-    /// Start at the decoded sample rate in Hz, from 8 to 192 kHz.
-    #[must_use]
-    pub const fn new(rate: u32) -> Option<Self> {
+impl<const CHANNELS: usize> PulseDetector<CHANNELS> {
+    const fn at_rate(rate: u32) -> Option<Self> {
         if rate < 8_000 || rate > 192_000 {
             return None;
         }
@@ -119,8 +134,8 @@ impl PulseDetector {
             rate,
             phase: 0,
             filter_shift: (rate / 600).ilog2(),
-            bass: [0; 2],
-            mid: [0; 2],
+            bass: [0; CHANNELS],
+            mid: [0; CHANNELS],
             level: [0; 2],
             previous: [0; 2],
             history: [0; LAGS],
@@ -139,8 +154,9 @@ impl PulseDetector {
         self.estimate
     }
 
-    /// Consume one PCM16 frame. Duplicate a mono sample in both channels.
-    pub fn push_frame(&mut self, samples: [i16; 2]) {
+    /// Consume one PCM16 frame. The channels have independent filters,
+    /// then each band retains its largest magnitude across all channels.
+    pub fn push_frame(&mut self, samples: [i16; CHANNELS]) {
         for ((bass, mid), sample) in self.bass.iter_mut().zip(&mut self.mid).zip(samples) {
             let x = i32::from(sample);
             *bass += (x - *bass) >> self.filter_shift;
@@ -287,5 +303,35 @@ impl Analyzer for TempoDetector {
         self.transient.finish();
         // The final partial 10 ms bin is too short for a comparable onset.
         self.pulse.estimate = self.pulse.score();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PulseDetector;
+
+    #[test]
+    fn one_filter_pair_matches_duplicating_the_signal_into_stereo() {
+        for (rate, frames) in [(44_100, 441), (48_000, 480)] {
+            let mut mono = PulseDetector::mono(rate).expect("supported rate");
+            let mut stereo = PulseDetector::new(rate).expect("supported rate");
+            // Alternating full-scale impulses every 500 ms exercise both
+            // polarities across six seconds, the first scoring interval.
+            for tick in 0..600 {
+                for frame in 0..frames {
+                    let x = match (tick % 100, frame) {
+                        (0, 0..32) => i16::MIN,
+                        (50, 0..32) => i16::MAX,
+                        _ => 0,
+                    };
+                    mono.push_frame([x]);
+                    stereo.push_frame([x; 2]);
+                }
+                assert_eq!(mono.history, stereo.history);
+            }
+            assert_eq!(mono.correlation, stereo.correlation);
+            assert_eq!(mono.estimate(), stereo.estimate());
+            assert!(mono.estimate().is_some());
+        }
     }
 }

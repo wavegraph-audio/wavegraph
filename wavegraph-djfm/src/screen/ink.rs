@@ -81,6 +81,11 @@ pub(super) const DECK: [Ink; 2] = [MINT, APRICOT];
 // required for PWV3's three intensity bits, another eight for the dim
 // side of the overview cursor, and one for the demo's played section.
 const RAMP: u8 = u8::MAX - (2 * 17 - 1);
+#[cfg(feature = "browser")]
+const SPECTRUM: u8 = RAMP - 14;
+#[cfg(feature = "browser")]
+const _: () = assert!(SOLID.len() <= SPECTRUM as usize);
+#[cfg(not(feature = "browser"))]
 const _: () = assert!(SOLID.len() <= RAMP as usize);
 
 const fn colors() -> [Rgb565; 256] {
@@ -89,6 +94,22 @@ const fn colors() -> [Rgb565; 256] {
     while n < SOLID.len() {
         table[n] = SOLID[n];
         n += 1;
+    }
+
+    // A nonempty subset of three bands has a mask of 1..=7. Use
+    // equal weights for its active bands in the desktop color rule.
+    // Precompute bright and played colors, avoiding divisions at draw time.
+    #[cfg(feature = "browser")]
+    {
+        let mut mask = 1_u16;
+        while mask <= 7 {
+            let weights = [mask & 1, (mask >> 1) & 1, (mask >> 2) & 1];
+            let [r, g, b] = wavegraph_dj_core::band_color(weights);
+            let index = SPECTRUM as usize + mask as usize - 1;
+            table[index] = Rgb565::new(r >> 3, g >> 2, b >> 3);
+            table[index + 7] = Rgb565::new(r >> 4, g >> 3, b >> 4);
+            mask += 1;
+        }
     }
 
     // Quantize first, then attenuate the individual 5/6/5 channels.
@@ -126,6 +147,16 @@ impl Ink {
         Self([RAMP, RAMP + 17][deck] + (column >> 5) + 8 * u8::from(dim))
     }
 
+    #[cfg(feature = "browser")]
+    pub(super) fn analyzed(deck: usize, column: u8, dim: bool) -> Self {
+        let hue = column >> 5;
+        if hue == 7 {
+            Self::tint(deck, column, dim)
+        } else {
+            Self(SPECTRUM + hue + 7 * u8::from(dim))
+        }
+    }
+
     pub(super) fn played(deck: usize) -> Self {
         Self([RAMP + 16, RAMP + 33][deck])
     }
@@ -138,8 +169,8 @@ impl From<Ink> for Rgb565 {
     }
 }
 
-/// Only the built-in demo has arbitrary spectral colors. USB detail uses
-/// the two fixed intensity ramps, and empty USB decks have no demo peaks.
+/// Only the demo needs arbitrary RGB565 values. USB uses the spectral
+/// palette and two deck ramps, including for unanalyzed export peaks.
 pub(crate) trait Stored: Copy + From<Ink> {
     fn peak(deck: usize, row: u16) -> (u8, u8, Self);
 }

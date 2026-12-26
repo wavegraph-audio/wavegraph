@@ -226,7 +226,7 @@ impl Lane {
 const PAD: [Ink; 8] = [RED, AMBER, LEMON, LIVE, AQUA, BLUE, VIOLET, MODEL];
 
 // Two seconds on either side of the cue at the higher supported sample
-// rate, plus the column containing the cue. Keep only amplitudes here.
+// rate, plus the column containing the cue. Each byte holds height and hue.
 // Recalling a picture must never make a PCM sample available to the DAC.
 const SIDE: u32 = 96_000_u32.div_ceil(LIVE_FRAMES);
 
@@ -259,30 +259,57 @@ impl CuePreview {
 
     /// Pin peaks as they pass through the visible lane. A fresh decoder
     /// window may be empty for several frames after a long CUE jump.
-    /// Only fill holes inside this track's saved interval. PWV3 bins
-    /// span 588 or 640 frames, so project them onto the finer 512-frame
-    /// grid for the preview only. Native detail always wins on screen.
-    fn column(&mut self, frame: u32, value: Option<u8>) -> u8 {
-        let index = (frame / LIVE_FRAMES).wrapping_sub(self.first);
-        let Some(saved) = self.peaks.get_mut(index as usize) else {
-            return value.unwrap_or_default();
-        };
-        if let Some(value) = value {
-            *saved = value;
+    /// Only fill holes inside this track's saved interval.
+    fn column(&mut self, frame: u32, span: u32, value: Option<u8>) -> u8 {
+        // A 588- or 640-frame PWV3 row covers one or two 512-frame bin
+        // starts. Match Trace::peak by solving frame <= 512*i < frame+span
+        // for i. Rounding both limits up avoids holes or a shifted attack
+        // when a cue jump switches the display back to the live grid.
+        let start = frame.div_ceil(LIVE_FRAMES);
+        let end = frame.saturating_add(span).div_ceil(LIVE_FRAMES);
+        let mut shown = value.unwrap_or_default();
+        for i in start..end {
+            let Some(saved) = self.peaks.get_mut(i.wrapping_sub(self.first) as usize) else {
+                continue;
+            };
+            if let Some(value) = value {
+                // A freshly read PWV3 window may lead the decoder on CUE.
+                // A known height can update without erasing a saved hue.
+                *saved = if value >> 5 == 7 && value & 31 != 0 && *saved & 31 != 0 {
+                    (value & 31) | (*saved & 0xe0)
+                } else {
+                    value
+                };
+            }
+            if i == start {
+                shown = *saved;
+            }
         }
-        *saved
+        shown
     }
 }
 
 impl<P: Stored> Canvas<'_, P> {
-    pub(super) fn usb_overview(&mut self, i: usize, y: u16, overview: &[u8], cursor: u8) {
+    pub(super) fn usb_overview(
+        &mut self,
+        i: usize,
+        y: u16,
+        overview: &[u8],
+        cursor: u8,
+        decoded: bool,
+    ) {
         self.rect(0, y, 240, 10, BLACK);
         for x in 0_u16..234 {
             let column = peak(overview, usize::from(x), 234);
             let level = u16::from(column & 31);
             if level != 0 {
                 let half = (4 * level + 15) / 31;
-                let ink = Ink::tint(i, column, x < u16::from(cursor));
+                let dim = x < u16::from(cursor);
+                let ink = if decoded {
+                    Ink::analyzed(i, column, dim)
+                } else {
+                    Ink::tint(i, column, dim)
+                };
                 self.rect(3 + x, y + 4 - half, 1, 1 + 2 * half, ink);
             }
         }
@@ -329,7 +356,7 @@ impl<P: Stored> Canvas<'_, P> {
             // the tallest bin and its own intensity within each row.
             let mut column = 0;
             while pixel < edge {
-                let value = preview.column(frame, trace.peak(offset));
+                let value = preview.column(frame, lane.bin, trace.display_peak(frame, offset));
                 frame = frame.wrapping_add(lane.bin);
                 if value & 31 > column & 31 {
                     column = value;
@@ -391,7 +418,7 @@ impl<P: Stored> Canvas<'_, P> {
                 y,
                 1 + 2 * radius,
                 1,
-                Ink::tint(i, column, false),
+                Ink::analyzed(i, column, false),
             );
         }
     }
@@ -797,6 +824,80 @@ mod tests {
                 ),
                 [None; 6]
             );
+        }
+    }
+
+    #[test]
+    fn short_queues_draw_only_available_future_rows_and_repaint_on_refill() {
+        let mut page = crate::browser::View::default();
+        let mut controls = Controls::new();
+        let mut traces = [Trace::EMPTY; 2];
+        for (i, trace) in traces.iter_mut().enumerate() {
+            page.loaded[i] = Some(Visual {
+                expects_detail: true,
+                ..Default::default()
+            });
+            assert!(controls.load_usb(i));
+            controls.decks[i].usb_audio = State::Ready;
+            controls.decks[i].playing = true;
+
+            // One short run at the needle. Both rates have 56 rows of
+            // export left, enough for 0.75 s of the 2 s below the head.
+            trace.rate48 = i == 1;
+            let frame = 200 * if trace.rate48 { 640 } else { 588 };
+            trace.head = frame / 64;
+            trace.record(frame, 0, 0);
+            trace.detail.head = 200;
+            trace.detail.append(&[31; 256], 800);
+        }
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        let head = 86_usize.midpoint(240);
+        for refilled in 0..=2 {
+            let dirty =
+                screen.content(&mut Canvas(&mut frame), &controls, Status::default(), |i| {
+                    traces[i]
+                });
+            if refilled != 0 {
+                let left = [RAIL, 120][refilled - 1];
+                assert_eq!(dirty[0], Some(Area::new(left, 86, 72, 154)));
+            }
+            for (i, (x, ink)) in [(84, MINT), (157, APRICOT)].into_iter().enumerate() {
+                assert_eq!(frame[(head + 20) * WIDTH + x], ink);
+                assert_eq!(
+                    frame[239 * WIDTH + x],
+                    if i < refilled { ink } else { BLACK }
+                );
+            }
+            // The transport can stand still as each detail sector arrives.
+            if let Some(trace) = traces.get_mut(refilled) {
+                trace.detail.append(&[31; 256], 800);
+            }
+        }
+    }
+
+    #[test]
+    fn exported_cue_uses_the_same_rows_when_the_decoder_and_export_rewind() {
+        for (rate48, stride) in [(false, 588), (true, 640)] {
+            let rows =
+                core::array::from_fn::<_, 256, _>(|i| u8::try_from(i % 31 + 1).expect("height"));
+            let mut trace = Trace::EMPTY;
+            trace.rate48 = rate48;
+            trace.detail.append(&rows, 800);
+            let mut frame = blank();
+            let mut preview = CuePreview::EMPTY;
+            Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY, &mut preview);
+            // A long CUE reset drops both queues. Each 512-frame bin
+            // should still recall the PWV3 row containing its start.
+            for i in 0..(149 * stride / LIVE_FRAMES) {
+                let row = (i * LIVE_FRAMES / stride) as usize;
+                assert_eq!(
+                    preview.column(i * LIVE_FRAMES, LIVE_FRAMES, None) & 31,
+                    rows[row],
+                    "{stride} frames per row, bin {i}"
+                );
+            }
         }
     }
 

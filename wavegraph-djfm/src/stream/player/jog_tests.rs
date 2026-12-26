@@ -12,7 +12,7 @@ fn ready() -> Settings {
 
 fn ramp(queue: &mut Queue, count: usize) {
     for i in 0..count {
-        queue.append(&[i16::try_from(i).expect("sample")]);
+        queue.append(&[[i16::try_from(i).expect("sample"); 2]]);
     }
 }
 
@@ -29,7 +29,7 @@ fn timed_controller_packets_reach_usb_audio_independently_of_panel_focus() {
     let mut q = Queue::new();
     ramp(&mut q, PREROLL);
     let mut out = Window::SILENT;
-    let mut pcm = [I24::SILENCE; OUTPUT_FRAMES];
+    let mut pcm = [[I24::SILENCE; 2]; OUTPUT_FRAMES];
     let packet = |s: &mut crate::session::Session, c: &mut Controls, packet, timestamp_ms| {
         let event = fm1_bluetooth::Received {
             packet,
@@ -53,12 +53,12 @@ fn timed_controller_packets_reach_usb_audio_independently_of_panel_focus() {
     for _ in 0..3 {
         q.pull(c.decks[0], &mut out);
         out.render(&mut pcm);
-        assert!(pcm[127].inner() > pcm[0].inner());
+        assert!(pcm[127][0].inner() > pcm[0][0].inner());
     }
     packet(&mut session, &mut c, [11, 0xb1, 10, 127], 4);
     q.pull(c.decks[0], &mut out);
     out.render(&mut pcm);
-    assert!(pcm[127].inner() < pcm[0].inner());
+    assert!(pcm[127][0].inner() < pcm[0][0].inner());
 
     // Release restores the motor. A free rim tick bends an already
     // playing deck, and a lost link cancels all momentary controls.
@@ -90,7 +90,7 @@ fn moving_b_tempo_preserves_both_playing_decks_and_fractional_positions() {
     let revisions = c.decks.map(|d| d.cue);
     let mut position = [0_i32; 2];
     let mut out = Window::SILENT;
-    let mut pcm = [I24::SILENCE; OUTPUT_FRAMES];
+    let mut pcm = [[I24::SILENCE; 2]; OUTPUT_FRAMES];
 
     // Pick up B at center, set +2.0%, then replay the three CCs from
     // HOME in arrival order. Three DAC blocks take about 8.7 ms.
@@ -131,8 +131,16 @@ fn moving_b_tempo_preserves_both_playing_decks_and_fractional_positions() {
                     1000 + i32::from(pitch)
                 };
                 let step = (65510 * speed + 500) / 1000;
-                for sample in pcm {
-                    assert_eq!(sample.inner(), position[i] >> 8);
+                for [sample, right] in pcm {
+                    assert_eq!(sample, right);
+                    let expected = position[i] >> 8;
+                    #[cfg(not(feature = "phase-fir"))]
+                    assert_eq!(sample.inner(), expected);
+                    // The quantized tap row has unity DC gain, but its
+                    // first moment can move this unit ramp by a few
+                    // Q23 units. Check the cursor exactly below.
+                    #[cfg(feature = "phase-fir")]
+                    assert!(sample.inner().abs_diff(expected) <= 4);
                     position[i] += step;
                 }
                 let frame = u32::try_from(position[i] >> 16).expect("forward");
@@ -163,7 +171,7 @@ fn a_held_platter_stops_the_motor_and_scratches_both_rates_across_wrap() {
 
         // One top tick is 1/248 of a 1.8-second revolution. With no
         // sender timestamp it takes two blocks plus the final ramp.
-        let mut samples = [I24::SILENCE; OUTPUT_FRAMES];
+        let mut samples = [[I24::SILENCE; 2]; OUTPUT_FRAMES];
         for jog in [4, 0] {
             deck.jog = jog;
             for _ in 0..3 {
@@ -172,7 +180,7 @@ fn a_held_platter_stops_the_motor_and_scratches_both_rates_across_wrap() {
                 let (distance, fast) = out.travel().expect("scratch");
                 assert_eq!(fast, rate48);
                 assert_eq!(distance > 0, jog == 4);
-                assert_eq!(samples[127].inner() > samples[0].inner(), jog == 4);
+                assert_eq!(samples[127][0].inner() > samples[0][0].inner(), jog == 4);
                 assert_eq!(
                     usize::try_from(q.consumed).expect("position") + q.len,
                     PREROLL
@@ -231,18 +239,18 @@ fn paused_scrub_clamps_at_the_oldest_sample_and_preserves_a_pending_read() {
     assert!(!out.active() && !out.starved);
     assert_eq!((q.phase, q.history), (0, 0));
     assert_eq!(usize::try_from(q.consumed).expect("position"), oldest);
-    q.append(&[i16::MIN; BLOCK]);
+    q.append(&[[i16::MIN; 2]; BLOCK]);
     assert_eq!(q.free(), free - BLOCK);
     assert_eq!(
         q.pcm[q.first],
-        i16::try_from(oldest).expect("first retained sample")
+        [i16::try_from(oldest).expect("first retained sample"); 2]
     );
     d.scrub = 1;
     q.pull(d, &mut out);
-    let mut samples = [I24::SILENCE; OUTPUT_FRAMES];
+    let mut samples = [[I24::SILENCE; 2]; OUTPUT_FRAMES];
     out.render(&mut samples);
     assert_eq!(
-        samples[0].inner(),
+        samples[0][0].inner(),
         i32::try_from(oldest).expect("oldest") << 8
     );
 }
@@ -263,18 +271,78 @@ fn backward_audio_survives_starvation_without_bypassing_motor_preroll() {
     d.scrub = -1;
     q.pull(d, &mut out);
     assert!(out.active() && !out.starved);
-    let mut samples = [I24::SILENCE; OUTPUT_FRAMES];
+    let mut samples = [[I24::SILENCE; 2]; OUTPUT_FRAMES];
     out.render(&mut samples);
-    assert!(samples[0].inner() > samples[127].inner());
+    assert!(samples[0][0].inner() > samples[127][0].inner());
     let marker = (q.consumed, q.phase);
     d.scrub = 0;
     q.pull(d, &mut out);
     assert!(out.starved && !out.active());
     assert_eq!((q.consumed, q.phase), marker);
-    q.append(&[7; PREROLL]);
+    q.append(&[[7; 2]; PREROLL]);
     q.pull(d, &mut out);
     assert!(!out.starved && out.active());
     assert_eq!(out.phase, marker.1);
+}
+
+#[cfg(feature = "phase-fir")]
+#[test]
+fn fir_tracks_a_wrapped_ring_in_both_directions_without_reading_stale_guards() {
+    use fm1_audio::resample::FractionalDelay;
+
+    for (rate48, bank) in [
+        (false, FractionalDelay::Hz44100),
+        (true, FractionalDelay::Hz48000),
+    ] {
+        let mut q = Queue::new();
+        q.trace.rate48 = rate48;
+        q.first = CAPACITY - 521;
+        let signal = core::array::from_fn::<_, 1024, _>(|i| {
+            let p = i16::try_from(i).expect("source");
+            [p.wrapping_mul(19391), p.wrapping_mul(-7117)]
+        });
+        q.append(&signal);
+        let mut d = ready();
+        let mut out = Window::SILENT;
+        let mut samples = [[I24::SILENCE; 2]; OUTPUT_FRAMES];
+
+        // Tap 31 straddles the ring wrap. The same Q16 index must
+        // produce the same sample however we arrive there.
+        for direction in [-1, 1] {
+            assert!(q.recall(512));
+            q.phase = 65535;
+            d.scrub = direction;
+            q.pull(d, &mut out);
+            out.render(&mut samples);
+            assert!(!out.starved);
+            assert_eq!(out.change, 0);
+            let mut position = (512 << 16) + 65535;
+            for sample in samples {
+                let center = usize::try_from(position >> 16).expect("source frame");
+                let window = &signal[center - GUARD..];
+                let phase = u16::try_from(position & 0xffff).expect("phase");
+                let expected = core::array::from_fn(|ch| {
+                    let lane = core::array::from_fn(|i| window[i][ch]);
+                    I24::from_pcm_i32(bank.interpolate(&lane, phase))
+                });
+                assert_eq!(sample, expected);
+                position += out.step;
+            }
+            assert_eq!(q.phase, position & 0xffff);
+            assert_eq!(q.consumed, u32::try_from(position >> 16).expect("head"));
+        }
+
+        // Reuse the same window for a very short file. No tap from
+        // the preceding ring may leak through either side of the tail.
+        q.rewind();
+        q.append(&[[0; 2]; 9]);
+        q.eof = true;
+        d.scrub = 1;
+        q.pull(d, &mut out);
+        assert!(out.active() && !out.starved);
+        out.render(&mut samples);
+        assert_eq!(samples, [[I24::SILENCE; 2]; OUTPUT_FRAMES]);
+    }
 }
 
 #[test]
@@ -285,7 +353,7 @@ fn extreme_reversals_are_bounded_and_cue_drops_residual_motion() {
     ramp(&mut q, PREROLL);
     let mut d = ready();
     let mut out = Window::SILENT;
-    let mut samples = [I24::SILENCE; OUTPUT_FRAMES];
+    let mut samples = [[I24::SILENCE; 2]; OUTPUT_FRAMES];
     d.jog = i32::MAX;
     for _ in 0..2 {
         q.pull(d, &mut out);
@@ -297,13 +365,13 @@ fn extreme_reversals_are_bounded_and_cue_drops_residual_motion() {
     out.render(&mut samples);
     assert!(out.active());
     assert_eq!(out.travel(), Some((0, true)));
-    assert!(samples[64].inner() > samples[0].inner());
-    assert!(samples[64].inner() > samples[127].inner());
+    assert!(samples[64][0].inner() > samples[0][0].inner());
+    assert!(samples[64][0].inner() > samples[127][0].inner());
     q.pull(d, &mut out);
     out.render(&mut samples);
     assert_eq!(out.travel(), Some((-(256 << 16), true)));
     q.rewind();
-    q.append(&[1; PREROLL]);
+    q.append(&[[1; 2]; PREROLL]);
     q.pull(d, &mut out);
     assert!(!out.active() && !out.starved);
     assert_eq!((q.consumed, q.history, q.phase), (0, 0, 0));

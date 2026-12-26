@@ -11,7 +11,7 @@
 
 use super::medium::Medium;
 use core::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     convert::Infallible,
     pin::Pin,
     task::{Context, Poll, Waker},
@@ -22,15 +22,14 @@ use fm1_fat32::{BLOCK_SIZE, BlockDevice};
 type Sector = [u8; BLOCK_SIZE];
 type Slot<T> = Signal<NoopRawMutex, T>;
 
-// Allow one eighth of a millisecond between checks by the enclosing
-// service task. At 24 MHz this is 3,000 timer ticks, about 1/23 of a
+// At 24 MHz, 6,000 timer ticks are 250 us, under a tenth of a
 // 128-frame audio block. A single poll can run past this soft limit.
-const READ_TICKS: u32 = fm1::time::Timers::CRYSTAL_HZ / 8_000;
-const POLL_LIMIT: usize = 32;
+const READ_TICKS: u32 = fm1::time::Timers::CRYSTAL_HZ / 4_000;
+const POLL_LIMIT: usize = 64;
 
 /// Poll one physical READ without unwinding the entire storage task for
 /// every USB packet. The FM-1 bulk driver checks the controller and wakes
-/// itself while waiting. A two-sector read has 16 data packets of 64 bytes.
+/// itself while waiting. A four-sector read has 32 data packets of 64 bytes.
 ///
 /// Coalesce those wakes only inside the audio transfer. On either limit
 /// we schedule the real task unconditionally, so even a stalled clock or
@@ -62,6 +61,41 @@ pub(super) fn poll_read<F: Future>(
     Poll::Pending
 }
 
+/// Keep the sector in a fixed slot. Moving an entire sector in and out
+/// of Signal's state costs extra copies and a 512-byte poll temporary
+/// on pi32v2. The client can only request another sector after copying
+/// this one, and neither borrow crosses a wake or an await.
+struct Reply {
+    ready: Slot<()>,
+    data: RefCell<Sector>,
+}
+
+impl Default for Reply {
+    fn default() -> Self {
+        Self {
+            ready: Slot::new(),
+            data: RefCell::new([0; BLOCK_SIZE]),
+        }
+    }
+}
+
+impl Reply {
+    fn publish(&self, sector: &Sector) {
+        self.data.borrow_mut().copy_from_slice(sector);
+        self.ready.signal(());
+    }
+
+    async fn receive(&self, dst: &mut Sector) {
+        self.ready.wait().await;
+        dst.copy_from_slice(&*self.data.borrow());
+    }
+
+    #[cfg(test)]
+    fn try_take(&self) -> Option<Sector> {
+        self.ready.try_take().map(|()| *self.data.borrow())
+    }
+}
+
 /// A new exchange for each logical mount prevents a late completion or
 /// stale LOAD from crossing over to a replacement drive.
 #[derive(Default)]
@@ -71,10 +105,20 @@ pub(super) struct Exchange {
     pub awaiting_root: Cell<bool>,
     capacity: Slot<u32>,
     request: Slot<u32>,
-    reply: Slot<Sector>,
+    reply: Reply,
 }
 
 impl Exchange {
+    /// A decoder turn inside a directory or ANLZ scan still gets
+    /// audio batching. Restore the caller's label on either result.
+    /// Cancelling the enclosing session always retires the exchange.
+    pub async fn audio<T>(&self, turn: impl Future<Output = T>) -> T {
+        let outer = self.action.replace("AUDIO");
+        let value = turn.await;
+        self.action.set(outer);
+        value
+    }
+
     pub async fn open(&self) -> impl BlockDevice<Error = Infallible> + '_ {
         Disk {
             exchange: self,
@@ -100,7 +144,7 @@ impl BlockDevice for Disk<'_> {
 
     async fn read_block(&mut self, block: u32, dst: &mut Sector) -> Result<(), Self::Error> {
         self.exchange.request.signal(block);
-        *dst = self.exchange.reply.wait().await;
+        self.exchange.reply.receive(dst).await;
         // Catalog lookup begins with the root. End the mount timeout
         // on its first successful read. Scanning a large, healthy
         // catalog may legitimately outlast the entire retry window.
@@ -116,26 +160,65 @@ pub(super) struct Server {
     blocks: Option<u32>,
     medium: Medium,
     pending: Option<u32>,
-    // Leave this set across a failed or cancelled two-sector transfer.
+    // Leave this set across a failed or cancelled multi-sector transfer.
     // Replay just the requested sector and keep using singles on this mount.
     single_only: bool,
 }
 
-/// Only the physical connection owns read-ahead. Losing a port drops
-/// both the data and the prediction before any reattachment probes.
+// Two physical runs survive the alternation between decks. Keep an
+// isolated LBA (often a FAT lookup) out of both runs. Only promote a
+// stream after its next consecutive request. No file layout is assumed.
+const RUN: usize = 4;
+const SLOTS: usize = 1 + 2 * RUN;
+
+/// This belongs to one physical connection. Reattachment always starts
+/// with empty tags, including when reusing the same logical mount.
 pub(super) struct ReadBuffer {
-    pub sectors: [Sector; 2],
-    next: Option<u32>,
-    cached: bool,
+    pub sectors: [Sector; SLOTS],
+    probe: Option<u32>,
+    runs: [core::ops::Range<u32>; 2],
+    victim: usize,
 }
 
 impl ReadBuffer {
     pub const fn new() -> Self {
         Self {
-            sectors: [[0; BLOCK_SIZE]; 2],
-            next: None,
-            cached: false,
+            sectors: [[0; BLOCK_SIZE]; SLOTS],
+            probe: None,
+            runs: [0..0, 0..0],
+            victim: 0,
         }
+    }
+
+    fn forget(&mut self) {
+        self.probe = None;
+        self.runs = [0..0, 0..0];
+        self.victim = 0;
+    }
+
+    fn hit(&mut self, block: u32) -> Option<usize> {
+        if self.probe == Some(block) {
+            return Some(0);
+        }
+        let i = self.runs.iter().position(|r| r.contains(&block))?;
+        self.victim = i ^ 1;
+        let offset =
+            usize::try_from(block.wrapping_sub(self.runs[i].start)).expect("sector offset");
+        Some(Self::base(i).saturating_add(offset))
+    }
+
+    fn continuation(&self, block: u32) -> Option<usize> {
+        // Extend a known run in place. Only a new stream needs a victim.
+        self.runs
+            .iter()
+            .position(|r| !r.is_empty() && r.end == block)
+            .or_else(|| {
+                (self.probe.and_then(|p| p.checked_add(1)) == Some(block)).then_some(self.victim)
+            })
+    }
+
+    fn base(i: usize) -> usize {
+        if i == 0 { 1 } else { 1 + RUN }
     }
 }
 
@@ -182,8 +265,8 @@ impl Server {
     }
 
     /// FAT still requests one sector at a time. Once audio reads become
-    /// sequential, amortize the USB command and status packets over two
-    /// sectors. Never assume that the next FAT cluster is contiguous.
+    /// sequential, share command and status overhead across up to
+    /// four sectors. Never assume the next FAT cluster is contiguous.
     pub async fn transfer<E>(
         &mut self,
         exchange: &Exchange,
@@ -192,34 +275,46 @@ impl Server {
     ) -> Result<(), E> {
         let block = self.requested(exchange).await;
         let audio = exchange.action.get() == "AUDIO";
-        let sequential = audio && buffer.next == Some(block);
-        let hit = sequential && buffer.cached;
-        buffer.cached = false;
-        buffer.next = None;
-        if !hit {
-            // Check the device boundary, including the maximum LBA.
-            // No bytes become visible until the complete READ succeeds.
-            let pair = sequential
-                && !self.single_only
-                && self.blocks.is_some_and(|n| block < n.saturating_sub(1));
-            let count = if pair { 2 } else { 1 };
-            self.single_only |= pair;
-            fetch(block, &mut buffer.sectors[..count]).await?;
-            if pair {
-                self.single_only = false;
-                buffer.cached = true;
+        if !audio || self.single_only {
+            buffer.forget();
+        }
+        let slot = if let Some(hit) = buffer.hit(block) {
+            hit
+        } else if let Some(i) = buffer.continuation(block)
+            && let Some(blocks) = self.blocks
+            && block < blocks
+        {
+            // Stop at the next four-sector boundary to limit speculation
+            // on fragmented disks. Also clip the last group to the device.
+            let width = u32::try_from(RUN).expect("small run");
+            let offset = block.checked_rem(width).expect("nonzero run");
+            let count = width
+                .saturating_sub(offset)
+                .min(blocks.saturating_sub(block));
+            let start = ReadBuffer::base(i);
+            let len = usize::try_from(count).expect("small run");
+            buffer.runs[i] = 0..0;
+            // A cancelled or failed multi-sector READ forces singles
+            // through the existing replay path. Publish only on success.
+            self.single_only = count > 1;
+            fetch(block, &mut buffer.sectors[start..][..len]).await?;
+            self.single_only = false;
+            buffer.runs[i] = block..block.saturating_add(count);
+            buffer.victim = i ^ 1;
+            start
+        } else {
+            buffer.probe = None;
+            fetch(block, &mut buffer.sectors[..1]).await?;
+            if audio && !self.single_only {
+                buffer.probe = Some(block);
             }
-        }
-        if audio {
-            buffer.next = block.checked_add(1);
-        }
-
-        // Only requested sectors enter the medium fingerprint. A seek
-        // or a different physical address discards the extra sector.
-        let sector = &buffer.sectors[usize::from(hit)];
+            0
+        };
+        // Fingerprint exactly the requested bytes, even for a cache hit.
+        let sector = &buffer.sectors[slot];
         self.medium.record(block, sector);
         self.pending = None;
-        exchange.reply.signal(*sector);
+        exchange.reply.publish(sector);
         Ok(())
     }
 }
@@ -426,7 +521,20 @@ mod tests {
     }
 
     #[test]
-    fn sequential_audio_pairs_reads_but_seeks_and_ejected_ports_discard_lookahead() {
+    fn nested_decoder_turn_restores_the_browser_even_on_error() {
+        let exchange = Exchange::default();
+        exchange.action.set("ANLZ");
+        let result = block_on(exchange.audio(async {
+            embassy_futures::yield_now().await;
+            assert_eq!(exchange.action.get(), "AUDIO");
+            Err::<(), _>(42)
+        }));
+        assert_eq!(result, Err(42));
+        assert_eq!(exchange.action.get(), "ANLZ");
+    }
+
+    #[test]
+    fn two_runs_survive_interleaving_and_an_isolated_lookup() {
         let exchange = Exchange::default();
         let mut server = Server {
             blocks: Some(100),
@@ -435,9 +543,11 @@ mod tests {
         let mut buffer = ReadBuffer::new();
         let mut reads = Vec::new();
         exchange.action.set("AUDIO");
-        // One single and eight pairs cover 17 consecutive sectors.
-        // Leave 38 cached, jump to 67, then approach the disk boundary.
-        for block in (20..37).chain([37, 67, 68, 69, 98, 99]) {
+        // Read two streams with overlapping packet tails. The repeated
+        // metadata lookup at 5 should leave both audio runs intact.
+        for block in [
+            19, 20, 21, 67, 68, 5, 21, 22, 68, 69, 5, 23, 24, 25, 70, 71, 72, 26,
+        ] {
             exchange.request.signal(block);
             block_on(server.transfer(&exchange, &mut buffer, async |lba, dst| {
                 reads.push((lba, dst.len()));
@@ -451,21 +561,102 @@ mod tests {
                 exchange.reply.try_take(),
                 Some([u8::try_from(block).expect("small disk"); BLOCK_SIZE])
             );
-            if block == 36 {
-                assert_eq!(reads.len(), 9);
-            }
-            if block == 68 {
-                buffer = ReadBuffer::new();
-            }
         }
         assert_eq!(
-            &reads[9..],
-            &[(37, 2), (67, 1), (68, 2), (69, 1), (98, 1), (99, 1)]
+            reads,
+            [(19, 1), (20, 4), (67, 1), (68, 4), (5, 1), (24, 4), (72, 4)]
         );
     }
 
     #[test]
-    fn failed_pair_replays_only_the_requested_sector() {
+    fn read_ahead_stops_at_capacity_and_does_not_cross_sessions() {
+        let exchange = Exchange::default();
+        let mut server = Server {
+            blocks: Some(u32::MAX),
+            ..Server::default()
+        };
+        let mut buffer = ReadBuffer::new();
+        let mut reads = Vec::new();
+        let end = u32::MAX;
+        for (action, block) in [
+            ("AUDIO", end - 4),
+            ("AUDIO", end - 3),
+            ("AUDIO", end - 1),
+            ("LIST", end - 2),
+            ("AUDIO", end - 1),
+            ("AUDIO", 7),
+            ("AUDIO", 8),
+            ("AUDIO", 9),
+        ] {
+            exchange.action.set(action);
+            exchange.request.signal(block);
+            block_on(server.transfer(&exchange, &mut buffer, async |lba, dst| {
+                reads.push((lba, dst.len()));
+                dst.fill([42; BLOCK_SIZE]);
+                Ok::<_, ()>(())
+            }))
+            .expect("read");
+            assert_eq!(exchange.reply.try_take(), Some([42; BLOCK_SIZE]));
+            if block == 8 {
+                buffer.forget();
+            }
+        }
+        assert_eq!(
+            reads,
+            [
+                (end - 4, 1),
+                (end - 3, 3),
+                (end - 2, 1),
+                (end - 1, 1),
+                (7, 1),
+                (8, 4),
+                (9, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn cancelled_burst_replays_the_pending_sector_before_any_cache_hit() {
+        let exchange = Exchange::default();
+        let mut server = Server {
+            blocks: Some(100),
+            ..Server::default()
+        };
+        let mut buffer = ReadBuffer::new();
+        exchange.action.set("AUDIO");
+        buffer.runs = [36..40, 80..84];
+        exchange.request.signal(40);
+
+        // Drop a burst after the device has touched the buffer. Neither
+        // the partial response nor the other deck's old run is reusable.
+        let result = block_on(select(
+            server.transfer(&exchange, &mut buffer, async |block, dst| {
+                assert_eq!((block, dst.len()), (40, 4));
+                dst[0].fill(0xa5);
+                core::future::pending::<Result<(), ()>>().await
+            }),
+            core::future::ready(()),
+        ));
+        assert!(matches!(result, Either::Second(())));
+        assert_eq!(server.pending, Some(40));
+        assert!(exchange.reply.try_take().is_none());
+
+        for sector in [40, 81] {
+            if sector != 40 {
+                exchange.request.signal(sector);
+            }
+            block_on(server.transfer(&exchange, &mut buffer, async |block, dst| {
+                assert_eq!((block, dst.len()), (sector, 1));
+                dst[0].fill(42);
+                Ok::<_, ()>(())
+            }))
+            .expect("replay");
+            assert_eq!(exchange.reply.try_take(), Some([42; BLOCK_SIZE]));
+        }
+    }
+
+    #[test]
+    fn failed_run_replays_only_the_requested_sector() {
         let exchange = Exchange::default();
         let mut server = Server {
             blocks: Some(100),
@@ -473,11 +664,11 @@ mod tests {
         };
         exchange.action.set("AUDIO");
         let mut buffer = ReadBuffer::new();
-        buffer.next = Some(41);
-        exchange.request.signal(41);
+        buffer.probe = Some(39);
+        exchange.request.signal(40);
         assert!(
             block_on(server.transfer(&exchange, &mut buffer, async |lba, dst| {
-                assert_eq!((lba, dst.len()), (41, 2));
+                assert_eq!((lba, dst.len()), (40, 4));
                 dst[0].fill(0xa5);
                 Err(())
             }))
@@ -485,8 +676,8 @@ mod tests {
         );
         assert!(exchange.reply.try_take().is_none());
         let mut fresh = ReadBuffer::new();
-        for block in [41, 42, 43] {
-            if block != 41 {
+        for block in [40, 41, 42] {
+            if block != 40 {
                 exchange.request.signal(block);
             }
             block_on(server.transfer(&exchange, &mut fresh, async |lba, dst| {

@@ -252,7 +252,13 @@ impl<P: Stored> Canvas<'_, P> {
             let mut line = text(format_args!(
                 "BLE {} MIDI",
                 if status.link == LinkState::Ready(true) {
-                    "ENC"
+                    use crate::radio::PacketAes;
+                    match status.packet_aes {
+                        PacketAes::Hardware => "HW",
+                        PacketAes::Software => "SW",
+                        PacketAes::Fallback => "SW!",
+                        PacketAes::Unknown => "ENC",
+                    }
                 } else {
                     "OPEN"
                 }
@@ -286,6 +292,17 @@ impl<P: Stored> Canvas<'_, P> {
             self.label(120, top + 3 * step, font, fault.trim_end(), APRICOT);
             return;
         }
+        #[cfg(feature = "browser")]
+        let midi = {
+            let mut line = midi;
+            for (deck, [codec, detail]) in ['A', 'B'].into_iter().zip(status.sources) {
+                // Preserve all three counters when a long set fills the row.
+                if codec != 0 && line.capacity().saturating_sub(line.len()) >= 5 {
+                    let _ = write!(line, " {deck}:{}{}", char::from(codec), char::from(detail));
+                }
+            }
+            line
+        };
         self.label(120, top + 3 * step, font, &midi, WHITE);
     }
 }

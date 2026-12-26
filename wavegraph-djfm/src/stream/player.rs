@@ -3,7 +3,7 @@
 //! The packet and stereo output planes are shared by alternating turns.
 
 use super::{
-    Format, HALF_WINDOW, LIVE_COLUMNS, LIVE_FRAMES, OUTPUT_FRAMES, State, Trace, Window,
+    Format, GUARD, HALF_WINDOW, LIVE_COLUMNS, LIVE_FRAMES, OUTPUT_FRAMES, State, Trace, Window,
     estimate::Estimate,
 };
 use crate::audio::Platter;
@@ -12,6 +12,7 @@ use crate::controls::{Controls, Settings};
 use core::cell::RefCell;
 use critical_section::Mutex;
 use fm1_fat32::{BlockDevice, Error, File, Volume};
+use wavegraph_dj_core::decimate::Decimator;
 use wavegraph_mp3::{Mp3FrameDecoder, Mp3FrameInfo};
 
 mod flac;
@@ -24,11 +25,13 @@ mod seek_tests;
 
 const FRAME: usize = 1152;
 const BLOCK: usize = 4608;
-// The indexed LCD and one shared Beat FX delay free room for two PCM16 rings.
-// Each queued sample represents one source frame before pitch adjustment.
-const CAPACITY: usize = 28_672;
-// Keep 139 ms at 44.1 kHz or 128 ms at 48 kHz behind the needle. The
-// remaining 22,528 frames are still available for USB read-ahead.
+// Stereo PCM16 at four bytes per frame uses 142 KiB for both decks.
+// This adds 24 KiB to the previous 118 KiB ring allocation.
+// Signed Q16 must cover the entire occupied arc without overflowing.
+const CAPACITY: usize = 18_176;
+const _: () = assert!(CAPACITY < 1 << 15);
+// Retain 139 ms at 44.1 kHz or 128 ms at 48 kHz behind the needle.
+// This leaves 12,032 frames for USB read-ahead at full history.
 const HISTORY: usize = 6144;
 // Three MPEG frames give 72 ms at 48 kHz, or about 78 ms at 44.1 kHz.
 // Use the same lead after starvation as when first enabling PLAY.
@@ -37,7 +40,7 @@ const _: () = assert!(PREROLL + BLOCK + HISTORY <= CAPACITY);
 const _: () = assert!(OUTPUT_FRAMES == 128);
 const _: () = assert!((CAPACITY + 2 * 48_000).div_ceil(LIVE_FRAMES as usize) < LIVE_COLUMNS);
 // FLAC, WAV, and AIFF output left-aligned integers. MP3 borrows the same 32-bit
-// storage as floats only for the duration of one decode and downmix.
+// storage as floats only for the duration of one decode and conversion.
 type Planes = [[i32; BLOCK]; 2];
 type Pipe = Mutex<RefCell<Queue>>;
 
@@ -79,11 +82,40 @@ impl Supply {
     }
 }
 
+// The whole PCM ring shares this initializer. An Option around a bool
+// can encode None as 2, forcing both empty rings into the flash image.
+// Give the idle request an explicit zero tag so PIPES stays in BSS.
+#[derive(Default)]
+#[repr(u8)]
+enum Reverse {
+    #[default]
+    Idle = 0,
+    Pending {
+        frame: u32,
+        jog: i32,
+        key: bool,
+    },
+}
+
+/// Report the actual decoder after its first successful packet. A
+/// filename or its library entry can disagree with the file contents.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Decoder {
+    Idle = 0,
+    Flac = b'F',
+    Pcm = b'P',
+    Mp3 = b'M',
+}
+
 struct Queue {
-    pcm: [i16; CAPACITY],
+    decoder: Decoder,
+    pcm: [[i16; 2]; CAPACITY],
     first: usize,
     len: usize,
     history: usize,
+    // First missing reverse target, wheel position, and gesture source.
+    reverse: Reverse,
     phase: i32,
     platter: Platter,
     wheel: i32,
@@ -97,10 +129,12 @@ struct Queue {
 impl Queue {
     const fn new() -> Self {
         Self {
-            pcm: [0; CAPACITY],
+            decoder: Decoder::Idle,
+            pcm: [[0; 2]; CAPACITY],
             first: 0,
             len: 0,
             history: 0,
+            reverse: Reverse::Idle,
             phase: 0,
             platter: Platter::new(),
             wheel: 0,
@@ -130,11 +164,13 @@ impl Queue {
         self.first = 0;
         self.len = 0;
         self.history = 0;
+        self.reverse = Reverse::Idle;
         self.phase = 0;
         self.platter = Platter::new();
         self.wheel = 0;
         self.consumed = 0;
         self.supply = Supply::EMPTY;
+        self.decoder = Decoder::Idle;
         self.trace.head = 0;
         self.trace.end = 0;
         self.trace.progress = 0;
@@ -147,11 +183,23 @@ impl Queue {
         self.eof = false;
     }
 
+    fn source_tag(&self) -> [u8; 2] {
+        let detail = &self.trace.detail;
+        let coverage = if detail.ready() {
+            b'+'
+        } else if detail.total == 0 {
+            b'-'
+        } else {
+            b'~'
+        };
+        [self.decoder as u8, coverage]
+    }
+
     fn free(&self) -> usize {
         CAPACITY - self.history - self.len
     }
 
-    fn append(&mut self, chunk: &[i16]) {
+    fn append(&mut self, chunk: &[[i16; 2]]) {
         debug_assert!(chunk.len() <= self.free());
         let at = (self.first + self.len) % CAPACITY;
         let n = chunk.len().min(CAPACITY - at);
@@ -228,6 +276,23 @@ impl Queue {
             .min(self.history);
         let ahead = usize::try_from(right >> 16).expect("forward taps") + 2;
         let base = i32::try_from(back).expect("one block") << 16;
+        // Finish the available suffix in the ISR. Crossing the retained
+        // boundary posts one request to the foreground decoder. Repeating
+        // the same blocked stroke must not advance the target once per poll.
+        if end + base < 0
+            && self.consumed > u32::try_from(back).expect("history")
+            && matches!(self.reverse, Reverse::Idle)
+        {
+            let distance = u32::try_from(-(end >> 16)).expect("reverse frames");
+            let target = self.consumed.saturating_sub(distance);
+            self.reverse = Reverse::Pending {
+                frame: target,
+                jog: deck.jog,
+                key: deck.scrub < 0,
+            };
+        } else if end > self.phase {
+            self.reverse = Reverse::Idle;
+        }
         if right == self.phase && base + self.phase == 0 {
             return;
         }
@@ -250,20 +315,45 @@ impl Queue {
             }
         }
 
-        // Copy the complete trajectory in ascending ring order. A reverse
-        // stroke can still play retained audio during a USB stall. Zero
-        // any missing right tap at the producer boundary or end of file.
+        // Keep transport coordinates independent of the optional FIR.
+        // Extend the copy by up to GUARD frames on each side, using
+        // only the occupied arc of this ring. A guard is never a reason
+        // to wait for a read or change the position of the playhead.
         let first = (self.first + CAPACITY - back) % CAPACITY;
-        let count = back + ahead.min(self.len);
-        let n = count.min(CAPACITY - first);
-        out.pcm[..n].copy_from_slice(&self.pcm[first..first + n]);
-        out.pcm[n..count].copy_from_slice(&self.pcm[..count - n]);
-        out.pcm[count..back + ahead].fill(0);
+        #[cfg(feature = "phase-fir")]
+        let (src, extra) = {
+            let extra = (self.history - back).min(GUARD);
+            ((first + CAPACITY - extra) % CAPACITY, extra)
+        };
+        #[cfg(not(feature = "phase-fir"))]
+        let (src, extra) = (first, 0);
+        let count = extra + back + (ahead + GUARD).min(self.len);
+        let begin = GUARD - extra;
+        let stop = begin + count;
+        let n = count.min(CAPACITY - src);
+        out.pcm[begin..begin + n].copy_from_slice(&self.pcm[src..src + n]);
+        out.pcm[begin + n..stop].copy_from_slice(&self.pcm[..count - n]);
+
+        // Only the two central taps participate at an incomplete edge.
+        // Preserve the old zero extension for their missing right tail.
+        let end_of_pairs = GUARD + back + ahead;
+        if stop < end_of_pairs {
+            out.pcm[stop..end_of_pairs].fill([0; 2]);
+        }
+        #[cfg(feature = "phase-fir")]
+        {
+            out.valid = [begin, stop];
+            out.bank = if self.trace.rate48 {
+                super::FractionalDelay::Hz48000
+            } else {
+                super::FractionalDelay::Hz44100
+            };
+        }
         out.phase = self.phase + base;
         out.step = start;
         out.change = finish - start;
 
-        // Measure both ends from the oldest copied tap. A backward
+        // Measure from the oldest trajectory tap, excluding guards. A backward
         // stroke can exchange history for queued frames but never move
         // the producer's absolute offset (consumed + len).
         let end = (end + base).clamp(0, i32::try_from(back + self.len).expect("ring") << 16);
@@ -321,10 +411,13 @@ struct Reader<'a> {
     target: u32,
     primed: bool,
     deferred: u8,
-    detect: bool,
+    // Missing catalog fields in [tempo, key] order. Keep across seeks.
+    detect: [bool; 2],
     detail: Option<Detail>,
     detail_file: Option<File>,
     estimate: &'a mut Estimate,
+    crossover: wavegraph_media::waveform::Crossover,
+    down: Decimator<2>,
     bookmarks: seek::Bookmarks,
 }
 
@@ -341,10 +434,12 @@ impl<'a> Reader<'a> {
             target: 0,
             primed: false,
             deferred: 0,
-            detect: true,
+            detect: [true; 2],
             detail: None,
             detail_file: None,
             estimate,
+            crossover: wavegraph_media::waveform::Crossover::ZERO,
+            down: Decimator::new(0),
             bookmarks: seek::Bookmarks::EMPTY,
         }
     }
@@ -355,21 +450,33 @@ impl<'a> Reader<'a> {
         self.cursor = self.start;
         self.detail_file = self.detail.map(|d| d.anchor);
         *self.estimate = Estimate::EMPTY;
+        self.crossover = wavegraph_media::waveform::Crossover::ZERO;
         access(self.pipe, Queue::rewind);
         self.flac = None;
         self.raw = None;
-        self.codec.reset();
+        self.down = Decimator::new(0);
+        self.codec.reset_stream();
     }
 
-    /// Resume at the next sector, or the oldest visible one after a jump.
-    fn next_detail(&self) -> Option<(u32, u32)> {
+    /// Refill when fewer than `ahead` rows remain after the head. On
+    /// a seek, start at the sector covering the oldest visible row.
+    fn next_detail(&self, ahead: u32) -> Option<(u32, u32)> {
         let detail = self.detail?;
-        let (head, end) = access(self.pipe, |q| (q.trace.detail.head, q.trace.detail.end));
-        // Ask for another sector with two seconds of margin beyond the
-        // 150 visible bins. After adding 256 pairs, the 768-bin ring
-        // still holds at least 768 - 300 - 256 = 212 bins of history.
-        let first = end.max(head.saturating_sub(HALF_WINDOW) / 256 * 256);
-        (first * 2 < detail.columns && end <= head + 2 * HALF_WINDOW).then_some((first, end))
+        let (head, start, end) = access(self.pipe, |q| {
+            let d = &q.trace.detail;
+            (d.head, d.first, d.end)
+        });
+        // A buffered reverse stroke can expose rows older than the
+        // cached interval without resetting the FAT cursor. In this
+        // case the previous end is no longer a useful continuation.
+        let oldest = head.saturating_sub(HALF_WINDOW);
+        let sector = oldest / 256 * 256;
+        let first = if start > oldest {
+            sector
+        } else {
+            end.max(sector)
+        };
+        (first * 2 < detail.columns && first <= head + ahead).then_some((first, end))
     }
 
     /// Advance the validated detail cursor by at most one sector.
@@ -378,7 +485,7 @@ impl<'a> Reader<'a> {
         volume: &mut Volume<D>,
         packet: &mut Packet,
     ) -> Result<bool, Error<D::Error>> {
-        let Some((first, end)) = self.next_detail() else {
+        let Some((first, end)) = self.next_detail(2 * HALF_WINDOW) else {
             return Ok(false);
         };
         let (Some(detail), Some(file)) = (self.detail, self.detail_file.as_mut()) else {
@@ -491,9 +598,8 @@ async fn read_frame<D: BlockDevice>(
         return pcm::start(volume, file, packet, pcm, raw).await;
     }
 
-    // The MP3 decoder retains its audio specification across reset. Restrict
-    // every stream to the same stereo layout and sample rate. Parse each
-    // header afresh so bitrate and padding may vary between packets.
+    // Each recording establishes one stereo layout and sample rate.
+    // Bitrate and padding may still vary from packet to packet.
     // The first 15 bits must encode sync, MPEG-1, and Layer III. Either
     // value of the final protection bit is valid.
     if packet[0] != 0xff || packet[1] & 0xfe != 0xfa {
@@ -507,7 +613,7 @@ async fn read_frame<D: BlockDevice>(
     let Ok(info) = Mp3FrameInfo::parse([packet[0], packet[1], packet[2], packet[3]]) else {
         return Ok(Outcome::Unsupported(Format::Other));
     };
-    if info.spec.rate != 44100 {
+    if !matches!(info.spec.rate, 44100 | 48000) {
         return Ok(Outcome::Unsupported(Format::Mp3Rate));
     }
     if info.spec.channels != 2 {
@@ -536,11 +642,60 @@ async fn read_frame<D: BlockDevice>(
     )
 }
 
-/// DJFM has a mono effects chain per strip. Average L and R before
-/// quantizing to PCM16, so correlated full-scale channels do not wrap.
+// The short render window still consumes either 44.1 or 48 kHz PCM.
+// Reduce the high-rate families before queueing to preserve cue times,
+// display speed, analysis frequency, and the amount of buffered music.
+fn clock(hz: u32) -> Option<(bool, u32)> {
+    match hz {
+        44_100 | 88_200 | 176_400 => Some((false, hz / 44_100)),
+        48_000 | 96_000 | 192_000 => Some((true, hz / 48_000)),
+        _ => None,
+    }
+}
+
+// Double and quadruple rates occur only in integer files. Each channel
+// has its own half-band history. One shared phase keeps the outputs
+// paired even if a packet ends between two decimation instants.
+fn reduce(pcm: &mut Planes, frames: usize, factor: u32, down: &mut Decimator<2>) -> usize {
+    if factor == 1 {
+        return frames;
+    }
+    let mut out = 0;
+    for i in 0..frames {
+        // The decoder puts the sign at bit 31. Each PCM16 output
+        // replaces an already consumed frame in those same planes.
+        let frame = pcm
+            .each_ref()
+            .map(|plane| i16::try_from(plane[i] >> 16).expect("PCM16"));
+        if let Some(pair) = down.push(frame, factor == 4) {
+            for (plane, sample) in pcm.iter_mut().zip(pair) {
+                plane[out] = i32::from(sample) << 16;
+            }
+            out += 1;
+        }
+    }
+    out
+}
+
+/// Quantize a producer run to the shared seven-hue DJ palette.
+fn hue(crossover: &mut wavegraph_media::waveform::Crossover, samples: &[i16], rate48: bool) -> u8 {
+    // Analyze the mid channel before tempo and effects. Dropping
+    // 16 fractional bits leaves at most 65535 units per band per frame.
+    // At most 64 frames contribute to a single producer run.
+    let mut sum = [0_u32; 3];
+    for &sample in samples {
+        for (total, level) in sum.iter_mut().zip(crossover.rectify(sample, rate48)) {
+            *total += level >> 16;
+        }
+    }
+    wavegraph_dj_core::compact_hue(sum)
+}
+
+/// Keep left and right independent from decoder to ring. Only the
+/// analysis side chain receives the mid signal (L + R) / 2.
 #[allow(
     clippy::cast_possible_truncation,
-    reason = "The integer mean fits PCM16 and Rust saturates float casts at both rails."
+    reason = "The top 16 bits and widened mean fit PCM16. Float casts saturate at both rails."
 )]
 fn publish(
     pcm: &Planes,
@@ -548,7 +703,7 @@ fn publish(
     integer: bool,
     pipe: &Pipe,
     x: usize,
-    mut analyze: impl FnMut(&[i16]),
+    mut analyze: impl FnMut(&[i16]) -> u8,
 ) {
     // A pull transfers samples from len to consumed. Their sum is
     // the producer's absolute sample number even if the DAC interrupts.
@@ -560,32 +715,31 @@ fn publish(
         let next = (at + 64 - offset).min(frames);
         let left = &pcm[0][at..next];
         let right = &pcm[1][at..next];
-        let mut chunk = [0; 64];
+        let mut chunk = [[0_i16; 2]; 64];
+        let mut mid = [0_i16; 64];
         let mut peak = 0;
-        for ((sample, &a), &b) in chunk.iter_mut().zip(left).zip(right) {
-            *sample = if integer {
-                // Add with a guard bit, then shift once for the mean
-                // and 16 more times to retain the top 16 PCM bits.
-                ((i64::from(a) + i64::from(b)) >> 17) as i16
+        for (i, (&a, &b)) in left.iter().zip(right).enumerate() {
+            // FLAC and PCM are left justified. MP3 uses normalized
+            // floats, so -1 maps to -32768 and +1 saturates at 32767.
+            let [l, r] = if integer {
+                [a, b].map(|s| (s >> 16) as i16)
             } else {
-                let a = f32::from_bits(a.cast_unsigned());
-                let b = f32::from_bits(b.cast_unsigned());
-                ((a + b) * 16384.0) as i16
+                [a, b].map(|s| (f32::from_bits(s.cast_unsigned()) * 32768.0) as i16)
             };
-            peak = peak.max(sample.unsigned_abs());
+            chunk[i] = [l, r];
+
+            // Antiphase material can cancel in the mid channel. Measure
+            // height on both originals and widen before averaging.
+            peak = peak.max(l.unsigned_abs()).max(r.unsigned_abs());
+            mid[i] = ((i32::from(l) + i32::from(r)) >> 1) as i16;
         }
-        // Round up so quiet attacks survive five-bit quantization.
-        // The brightest level uses all three intensity bits, matching
-        // the LCD's existing ANLZ column format. Do this outside the mask.
+        let color = analyze(&mid[..left.len()]);
         let level = u8::try_from(peak.div_ceil(1024).min(31)).expect("five bits");
-        let column = level | ((level >> 2) << 5);
+        let column = if level == 0 { 0 } else { level | (color << 5) };
         access(pipe, |queue| {
             queue.trace.record(pos, x, column);
             queue.append(&chunk[..left.len()]);
         });
-        // CPU0 can service a DAC interrupt at any point during analysis.
-        // The estimator sees exactly the pre-pitch PCM heard by the strip.
-        analyze(&chunk[..left.len()]);
         pos = pos.saturating_add(u32::try_from(left.len()).expect("one column"));
         at = next;
     }
@@ -602,6 +756,13 @@ pub(crate) struct Player<'a> {
 // playback time, not packet counts. Once both decks have 200 ms in hand
 // they tie, restoring round robin even if one is still loading or seeking.
 const LEAD_MS: u32 = 200;
+
+// A full stereo ring retains 12,032 frames ahead of the head. Reserving
+// one 4,608-frame FLAC packet leaves at most 138 ms at 48 kHz and +12%.
+// Another deck's read can consume much of that. Allow urgent waveform
+// reads down to one preroll at that speed, 3456 / (48 * 1.12) = 64 ms.
+const DETAIL_LEAD_MS: u32 = 64;
+const _: () = assert!(DETAIL_LEAD_MS as usize == PREROLL * 1_000 / (48 * 1120));
 
 fn queued_ms(pipe: &Pipe, tempo: u16) -> (u32, bool) {
     let (len, rate48, eof) = access(pipe, |q| (q.len, q.trace.rate48, q.eof));
@@ -651,7 +812,8 @@ pub(crate) fn display_budget(decks: &[Settings; 2], status: &mut crate::Status) 
             delay = delay.max(display_delay(lead));
         }
         status.buffer_ms[i] = u16::try_from(lead).expect("less than a second buffered");
-        status.supply_ms[i] = access(&PIPES[i], |q| q.supply.ms);
+        (status.supply_ms[i], status.sources[i]) =
+            access(&PIPES[i], |q| (q.supply.ms, q.source_tag()));
     }
     delay
 }
@@ -682,7 +844,7 @@ impl Player<'static> {
 }
 
 impl Player<'_> {
-    pub fn install(&mut self, index: usize, file: File, revision: u8, detect: bool) {
+    pub fn install(&mut self, index: usize, file: File, revision: u8, detect: [bool; 2]) {
         let reader = &mut self.readers[index];
         access(reader.pipe, Queue::reset);
         reader.detail = None;
@@ -716,17 +878,34 @@ impl Player<'_> {
         }
     }
 
+    // Even at +8% and a +4% bend, a full 48 kHz queue with all
+    // history retained has 12032 / (48000 * 1.12) = 224 ms of lead.
+    // Reserve 200 ms of audio plus one 60 Hz display interval before
+    // speculating. An unreachable threshold would disable prefetch.
+    pub(crate) fn can_prefetch(&self) -> bool {
+        self.readers.iter().all(|r| {
+            if r.start.is_none() {
+                return true;
+            }
+            let (ms, eof) = queued_ms(r.pipe, 1120);
+            r.primed && (eof || ms >= LEAD_MS + 17)
+        })
+    }
+
     /// A short playing queue may borrow three consecutive turns. The
     /// fourth always goes to the waiting reader so even an unbuffered
     /// seek can make progress. No pending cue or cursor changes here.
-    /// Return whether a pending waveform sector can precede the next
-    /// audio packet. Waiting for two completely full rings can starve
-    /// the display indefinitely even with a comfortable playing lead.
-    fn prioritize(&mut self, input: &mut impl FnMut(&mut dyn FnMut(&mut Controls))) -> bool {
+    /// Return the index of a waveform that can precede the next
+    /// audio packet. A speculative refill must never displace an
+    /// urgent one on the other deck.
+    fn prioritize(
+        &mut self,
+        input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
+    ) -> Option<usize> {
         let next = self.next;
         let other = next ^ 1;
         if self.readers[next].deferred >= 3 {
-            return false;
+            return None;
         }
         let mut rates = [0; 2];
         let mut seeking = false;
@@ -740,15 +919,33 @@ impl Player<'_> {
         });
         let lead = lead_ms(self.readers[other].pipe, rates[other]);
         let next_lead = lead_ms(self.readers[next].pipe, rates[next]);
+        let available = lead.min(next_lead);
+        if !seeking
+            && available >= DETAIL_LEAD_MS
+            && self.readers.iter().all(|r| r.start.is_none() || r.primed)
+        {
+            // The visible half spans two seconds. Request a refill
+            // with one second to spare, or two when audio is healthy.
+            // At most 300 + 256 new rows leave 212 of 768 for history.
+            let urgent = HALF_WINDOW + 75;
+            for ahead in [urgent, 2 * HALF_WINDOW] {
+                if ahead > urgent && available < LEAD_MS {
+                    break;
+                }
+                if let Some(i) = self
+                    .readers
+                    .iter()
+                    .position(|r| r.next_detail(ahead).is_some())
+                {
+                    return Some(i);
+                }
+            }
+        }
         if lead < next_lead && self.readers[next].start.is_some() {
             self.readers[next].deferred += 1;
             self.next = other;
         }
-        !seeking
-            && lead == LEAD_MS
-            && next_lead == LEAD_MS
-            && self.readers.iter().all(|r| r.start.is_none() || r.primed)
-            && self.readers.iter().any(|r| r.next_detail().is_some())
+        None
     }
 
     /// Pick a deck at each packet boundary. A full queue must not
@@ -760,7 +957,7 @@ impl Player<'_> {
         input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
     ) -> Result<bool, Error<D::Error>> {
         let detail_first = self.prioritize(input);
-        let audio_turns = if detail_first { 0 } else { 2 };
+        let audio_turns = if detail_first.is_some() { 0 } else { 2 };
         for _ in 0..audio_turns {
             let i = self.next;
             self.next ^= 1;
@@ -772,8 +969,22 @@ impl Player<'_> {
             let mut cue = 0;
             let mut target = 0;
             let mut seeking = false;
+            let reverse = access(reader.pipe, |q| core::mem::take(&mut q.reverse));
             input(&mut |controls| {
-                let d = &controls.decks[i];
+                let d = &mut controls.decks[i];
+                // Explicit transport changes and reversals take priority.
+                // Carry only wheel events received after the blocked stroke.
+                if let Reverse::Pending { frame, jog, key } = reverse
+                    && d.usb_audio == State::Ready
+                    && d.cue == reader.revision
+                    && d.seek == u64::from(reader.target)
+                    && ((key && d.scrub < 0) || (!key && d.scrub == 0 && (d.hold || !d.playing)))
+                    && d.jog.wrapping_sub(jog) <= 0
+                {
+                    let extra = d.jog.wrapping_sub(jog);
+                    d.jump(u64::from(frame));
+                    d.jog = extra;
+                }
                 cue = d.cue;
                 target = u32::try_from(d.seek).unwrap_or_default();
                 seeking = d.usb_audio == State::Seeking;
@@ -813,7 +1024,9 @@ impl Player<'_> {
             }
             // The first packet always starts with an empty ring. Once
             // identified, reserve the largest legal block for this file.
-            let reserve = reader.flac.as_ref().map_or(FRAME, |s| s.block);
+            let reserve = reader.flac.as_ref().map_or(FRAME, |s| {
+                s.block.div_ceil(usize::try_from(s.factor).expect("ratio"))
+            });
             // A pull during the read can move the needle either way.
             // The sum of retained history and queued audio can only
             // shrink, keeping this reservation valid across the await.
@@ -860,9 +1073,19 @@ impl Player<'_> {
             };
             let state = match outcome {
                 Outcome::Frame(frames) => {
-                    let integer = reader.flac.is_some() || reader.raw.is_some();
-                    let rate48 = reader.flac.as_ref().is_some_and(|s| s.rate48)
-                        || reader.raw.as_ref().is_some_and(|s| s.rate48);
+                    let (decoder, rate48, factor) = if let Some(s) = &reader.flac {
+                        (Decoder::Flac, s.rate48, s.factor)
+                    } else if let Some(s) = &reader.raw {
+                        (Decoder::Pcm, s.rate48, s.factor)
+                    } else {
+                        (
+                            Decoder::Mp3,
+                            reader.codec.spec().is_some_and(|s| s.rate == 48_000),
+                            1,
+                        )
+                    };
+                    let integer = !matches!(decoder, Decoder::Mp3);
+                    let frames = reduce(self.pcm, frames, factor, &mut reader.down);
                     // PCM and most FLAC files declare a frame count.
                     // After the first packet, total = emitted + remaining.
                     // Map the last emitted frame to a column, excluding
@@ -871,7 +1094,13 @@ impl Player<'_> {
                         .raw
                         .as_ref()
                         .map(|s| u64::from(s.remaining))
-                        .or_else(|| reader.flac.as_ref().and_then(|s| s.remaining));
+                        .or_else(|| reader.flac.as_ref().and_then(|s| s.remaining))
+                        .map(|left| {
+                            // An odd packet may already have supplied the
+                            // first sample of the next decimation period.
+                            left.saturating_sub(u64::from(reader.down.phase()))
+                                .div_ceil(u64::from(factor))
+                        });
                     let (at, size) = if let Some(left) = remaining {
                         let emitted = access(reader.pipe, |q| {
                             u64::from(q.consumed)
@@ -883,6 +1112,7 @@ impl Player<'_> {
                     };
                     if !reader.primed {
                         access(reader.pipe, |q| {
+                            q.decoder = decoder;
                             q.trace.rate48 = rate48;
                             if remaining.is_some() {
                                 q.trace.frames = u32::try_from(size).unwrap_or_default();
@@ -892,9 +1122,8 @@ impl Player<'_> {
                     let x = (at.saturating_sub(1) * 234) / size;
                     let x = usize::try_from(x).unwrap_or_default();
                     publish(self.pcm, frames, integer, reader.pipe, x, |samples| {
-                        if reader.detect {
-                            reader.estimate.push(samples, rate48);
-                        }
+                        reader.estimate.push(samples, rate48, reader.detect);
+                        hue(&mut reader.crossover, samples, rate48)
                     });
                     // Each discontinuity starts a fresh analysis segment.
                     // Retain previous answers until fresh evidence arrives.
@@ -976,7 +1205,9 @@ impl Player<'_> {
         }
         // Both playing decks have a safe lead or neither reader could
         // supply audio. Check both again after just one detail sector.
-        for reader in &mut self.readers {
+        let first = detail_first.unwrap_or(0);
+        for i in [first, first ^ 1] {
+            let reader = &mut self.readers[i];
             match reader.refill_detail(volume, self.packet).await {
                 Ok(true) => return Ok(true),
                 Ok(false) => {}
@@ -990,7 +1221,7 @@ impl Player<'_> {
         }
         // A moving head can invalidate the prefetch decision. In that
         // case check audio again immediately instead of sleeping 8 ms.
-        Ok(detail_first)
+        Ok(detail_first.is_some())
     }
 }
 
@@ -1068,7 +1299,7 @@ mod tests {
             let mut controls = Controls::new();
             for i in [1, 0] {
                 assert!(controls.load_usb(i));
-                player.install(i, file, controls.decks[i].cue, false);
+                player.install(i, file, controls.decks[i].cue, [false; 2]);
             }
             let mut pump = async |c: &mut Controls| {
                 assert!(
@@ -1167,7 +1398,7 @@ mod tests {
                 next: 0,
             };
             let file = volume.open_file("ANLZ0000.DAT").await.expect("anchor");
-            player.install(0, file, 0, false);
+            player.install(0, file, 0, [false; 2]);
             player.attach(0, detail);
             let mut d = Controls::new().decks[0];
             d.usb = true;
@@ -1239,41 +1470,98 @@ mod tests {
                         let row = 576_u32.checked_add_signed(offset).expect("in range");
                         assert_eq!(q.trace.column(offset), (row % 31).to_le_bytes()[0] + 1);
                     }
+                    q.trace.detail.head = 250;
+                });
+                assert!(
+                    reader
+                        .refill_detail(&mut volume, player.packet)
+                        .await
+                        .expect("reverse")
+                );
+                assert!(
+                    reader
+                        .refill_detail(&mut volume, player.packet)
+                        .await
+                        .expect("continue")
+                );
+                access(&pipes[0], |q| {
+                    assert_eq!(q.source_tag()[1], b'+');
+                    assert_eq!(q.trace.column(0), (250_u32 % 31 + 1).to_le_bytes()[0]);
                 });
             }
-            player.install(0, file, 2, true);
+            player.install(0, file, 2, [true; 2]);
             assert!(player.readers[0].detail_file.is_none());
             assert_eq!(access(&pipes[1], |q| q.trace.detail.end), 0);
 
-            // A real FAT detail read can get a turn before either queue
-            // is full. At +2.3%, 9,000 frames last just under 200 ms.
+            // Give urgent detail reads a turn below the old 200 ms
+            // threshold, even with both decks playing from short queues.
             let mut controls = Controls::new();
             for (i, pipe) in pipes.iter().enumerate() {
                 assert!(controls.load_usb(i));
                 controls.decks[i].usb_audio = State::Ready;
                 controls.decks[i].playing = true;
-                player.install(i, file, controls.decks[i].cue, false);
+                player.install(i, file, controls.decks[i].cue, [false; 2]);
                 player.readers[i].primed = true;
                 access(pipe, |q| q.len = 9_000);
             }
+            assert!(!player.can_prefetch());
+            for pipe in &pipes {
+                access(pipe, |q| {
+                    q.history = HISTORY;
+                    q.len = CAPACITY - HISTORY;
+                    q.trace.rate48 = true;
+                });
+            }
+            assert!(player.can_prefetch());
+            for pipe in &pipes {
+                access(pipe, |q| {
+                    q.trace.rate48 = false;
+                    q.history = 0;
+                    q.len = 9_000;
+                });
+            }
             player.attach(0, detail);
+            player.attach(1, detail);
             controls.decks[1].pitch = 23;
-            assert!(!player.prioritize(&mut |f| f(&mut controls)));
+            access(&pipes[0], |q| q.len = 3_700);
+            access(&pipes[1], |q| q.len = 64);
+            assert_eq!(player.prioritize(&mut |f| f(&mut controls)), None);
+            assert_eq!(player.next, 1, "the deck with 1 ms left wins");
+            access(&pipes[1], |q| q.len = 4_096);
+            for i in 0..2 {
+                assert_eq!(player.prioritize(&mut |f| f(&mut controls)), Some(i));
+                assert!(
+                    player
+                        .pump(&mut volume, &mut |f| f(&mut controls))
+                        .await
+                        .expect("visible sector")
+                );
+            }
+            for pipe in &pipes {
+                access(pipe, |q| assert!(q.trace.detail.ready()));
+            }
+            assert_eq!(access(&pipes[0], |q| q.len), 3_700);
+            assert_eq!(access(&pipes[1], |q| q.len), 4_096);
+            // The other deck's visible shortage wins over a speculative
+            // refill on A.
+            access(&pipes[1], |q| {
+                q.trace.detail.head = 150;
+                assert_eq!(q.source_tag()[1], b'~');
+            });
+            assert_eq!(player.prioritize(&mut |f| f(&mut controls)), Some(1));
+            access(&pipes[1], |q| q.trace.detail.head = 0);
+
+            // Both windows now have over three seconds ahead. A second
+            // speculative read can wait for both decks to reach 200 ms.
+            for pipe in &pipes {
+                access(pipe, |q| q.len = 9_000);
+            }
+            assert_eq!(player.prioritize(&mut |f| f(&mut controls)), None);
             access(&pipes[1], |q| q.len = 9_100);
-            assert!(
-                player
-                    .pump(&mut volume, &mut |f| f(&mut controls))
-                    .await
-                    .expect("prefetch")
-            );
-            assert_eq!(
-                access(&pipes[0], |q| (q.len, q.trace.detail.end)),
-                (9_000, 256)
-            );
-            assert_eq!(access(&pipes[1], |q| q.len), 9_100);
+            assert_eq!(player.prioritize(&mut |f| f(&mut controls)), Some(0));
             controls.decks[1].jump(0);
             assert!(
-                !player.prioritize(&mut |f| f(&mut controls)),
+                player.prioritize(&mut |f| f(&mut controls)).is_none(),
                 "CUE takes priority"
             );
         });
@@ -1289,8 +1577,8 @@ mod tests {
         }
         // Split a column at a packet boundary. The quiet tail cannot
         // erase an attack from the previous packet.
-        publish(&impulse, 43, true, &pipe, 7, |_| {});
-        publish(&quiet, 981, true, &pipe, 8, |_| {});
+        publish(&impulse, 43, true, &pipe, 7, |_| 7);
+        publish(&quiet, 981, true, &pipe, 8, |_| 7);
         let mut deck = Controls::new().decks[0];
         deck.usb = true;
         deck.usb_audio = State::Ready;
@@ -1319,14 +1607,40 @@ mod tests {
             assert_eq!(q.trace.overview[7], 0);
         });
         // At wraparound, a quiet column must replace the old peak.
-        publish(&impulse, 64, true, &pipe, 0, |_| {});
+        publish(&impulse, 64, true, &pipe, 0, |_| 7);
         access(&pipe, |q| {
             q.trace.head = u32::try_from(LIVE_COLUMNS).expect("ring length") * LIVE_FRAMES / 64;
             q.consumed = q.trace.head * 64;
             q.len = 0;
         });
-        publish(&quiet, 64, true, &pipe, 9, |_| {});
+        publish(&quiet, 64, true, &pipe, 9, |_| 7);
         access(&pipe, |q| assert_eq!(q.trace.column(0), 0));
+    }
+
+    #[test]
+    fn spectrum_separates_bands_and_never_confuses_height_with_hue() {
+        for rate48 in [false, true] {
+            let mut bass = wavegraph_media::waveform::Crossover::ZERO;
+            let mut treble = bass;
+            let alternating =
+                core::array::from_fn::<_, 64, _>(|i| if i % 2 == 0 { i16::MAX } else { i16::MIN });
+            for _ in 0..8 {
+                hue(&mut bass, &[16_384; 64], rate48);
+                hue(&mut treble, &alternating, rate48);
+            }
+            assert_eq!(hue(&mut bass, &[16_384; 64], rate48), 0);
+            assert_eq!(hue(&mut treble, &alternating, rate48), 3);
+
+            let mut trace = Trace::EMPTY;
+            trace.rate48 = rate48;
+            trace.record(0, 0, 31);
+            trace.record(64, 0, (3 << 5) | 1);
+            assert_eq!(trace.overview[0], 31);
+            assert_eq!(trace.display_peak(0, 0), Some(31));
+            trace.detail.append(&[0x4a; 256], 256);
+            assert_eq!(trace.display_peak(0, 0), Some(10), "export height, PCM hue");
+            assert_eq!(trace.display_peak(640, 1), Some(0xea), "unknown color");
+        }
     }
 
     #[test]
@@ -1374,6 +1688,17 @@ mod tests {
         trace.head = tail.div_ceil(LIVE_FRAMES) * LIVE_FRAMES / 64;
         assert_eq!(trace.column(0), 0);
         assert_eq!(trace.column(-i32::try_from(ring).expect("ring") - 1), 0);
+    }
+
+    fn set_flac_rate(data: &mut [u8], hz: u32) {
+        // STREAMINFO starts at byte 8. Its 20-bit rate begins ten bytes
+        // later and shares the last byte with channel and precision bits
+        // (RFC 9639, section 8.2). Preserve only that low nibble.
+        let [_, hi, mid, lo] = (hz << 4).to_be_bytes();
+        let flags = data[20] & 0x0f;
+        data[18..21].copy_from_slice(&[hi, mid, lo | flags]);
+        let info = wavegraph_flac::FlacStreamInfo::parse(&data[8..42]).expect("STREAMINFO");
+        assert_eq!(info.sample_rate, hz);
     }
 
     // Two silent 4096-sample frames. Padding puts the first byte of
@@ -1486,7 +1811,7 @@ mod tests {
         let mut pcm = [[i32::MAX; BLOCK]; 2];
         pcm[0][0] = i32::MIN;
         pcm[1][0] = i32::MIN;
-        publish(&pcm, 157, true, &pipe, 0, |_| {});
+        publish(&pcm, 157, true, &pipe, 0, |_| 7);
         let mut d = Controls::new().decks[0];
         d.usb = true;
         d.usb_audio = State::Ready;
@@ -1496,8 +1821,8 @@ mod tests {
         let mut out = Window::SILENT;
         access(&pipe, |q| {
             assert_eq!(q.len, 157);
-            assert_eq!(q.pcm[0], i16::MIN);
-            assert_eq!(q.pcm[156], i16::MAX);
+            assert_eq!(q.pcm[0], [i16::MIN; 2]);
+            assert_eq!(q.pcm[156], [i16::MAX; 2]);
             q.trace.rate48 = true;
             q.phase = 65535;
             q.consumed = 47999;
@@ -1505,9 +1830,9 @@ mod tests {
         });
         assert_eq!(out.step, 79859);
         assert_eq!(out.seconds, 1);
-        let mut samples = [wavegraph_core::sample::I24::default(); OUTPUT_FRAMES];
+        let mut samples = [[wavegraph_core::sample::I24::default(); 2]; OUTPUT_FRAMES];
         out.render(&mut samples);
-        assert!(samples[127].inner() > 0);
+        assert!(samples[127][0].inner() > 0);
     }
 
     #[test]
@@ -1521,7 +1846,7 @@ mod tests {
         let mut out = Window::SILENT;
         queue.first = CAPACITY - 17;
         queue.phase = 65535;
-        queue.append(&[i16::MIN; 144]);
+        queue.append(&[[i16::MIN; 2]; 144]);
         queue.pull(d, &mut out);
         assert!(!out.active() && !out.starved);
         d.playing = true;
@@ -1531,22 +1856,22 @@ mod tests {
 
         // The 145th sample completes one interpolation window. Wait
         // for a full lead until EOF confirms this is the final window.
-        queue.append(&[i16::MIN]);
+        queue.append(&[[i16::MIN; 2]]);
         queue.pull(d, &mut out);
         assert!(out.starved && !out.active());
         queue.eof = true;
         queue.pull(d, &mut out);
         assert!(!out.starved && out.active());
-        let mut samples = [wavegraph_core::sample::I24::default(); OUTPUT_FRAMES];
+        let mut samples = [[wavegraph_core::sample::I24::default(); 2]; OUTPUT_FRAMES];
         out.render(&mut samples);
-        assert!(samples.iter().all(|s| s.inner() == -8388608));
+        assert!(samples.as_flattened().iter().all(|s| s.inner() == -8388608));
         assert_eq!(queue.consumed, 144);
         assert_eq!(queue.len, 1);
 
         queue.pull(d, &mut out);
         out.render(&mut samples);
-        assert!(samples[0].inner() < 0);
-        assert!(samples[1..].iter().all(|s| s.inner() == 0));
+        assert!(samples[0][0].inner() < 0);
+        assert!(samples[1..].as_flattened().iter().all(|s| s.inner() == 0));
         assert_eq!(queue.len, 0);
         assert!(!out.starved);
     }
@@ -1557,7 +1882,8 @@ mod tests {
         deck.usb = true;
         deck.usb_audio = State::Ready;
         deck.playing = true;
-        let source: [i16; 3 * PREROLL] = core::array::from_fn(|i| i16::try_from(i).expect("ramp"));
+        let source: [[i16; 2]; 3 * PREROLL] =
+            core::array::from_fn(|i| [i16::try_from(i).expect("ramp"); 2]);
         let mut a = Queue::new();
         let mut b = Queue::new();
         a.first = CAPACITY - 17;
@@ -1574,7 +1900,12 @@ mod tests {
             if left.starved {
                 break;
             }
-            assert_eq!(left.pcm, right.pcm);
+            // At the last available block only B has a full right
+            // guard. Compare all central tap pairs up to the actual
+            // last audible position for this constant speed.
+            let last = (left.phase + 127 * left.step) >> 16;
+            let body = GUARD..GUARD + usize::try_from(last).expect("last index") + 2;
+            assert_eq!(left.pcm[body.clone()], right.pcm[body]);
         }
         assert!(left.starved && !left.active());
         let next = right;
@@ -1606,10 +1937,14 @@ mod tests {
         a.append(&source[last..=last]);
         a.pull(deck, &mut left);
         assert!(left.active() && !left.starved);
-        assert_eq!(
-            (left.phase, left.step, left.pcm),
-            (next.phase, next.step, next.pcm)
-        );
+        // Unused guard cells may still hold older ring data. Check
+        // exactly what CPU1 hears when A resumes at the saved phase.
+        assert_eq!((left.phase, left.step), (next.phase, next.step));
+        let mut resumed = [[wavegraph_core::sample::I24::default(); 2]; OUTPUT_FRAMES];
+        let mut reference = resumed;
+        left.render(&mut resumed);
+        next.render(&mut reference);
+        assert_eq!(resumed, reference);
         assert_eq!(a.consumed, after);
 
         // Requiring the threshold for every pull would immediately
@@ -1619,16 +1954,59 @@ mod tests {
     }
 
     #[test]
+    fn hard_panned_mp3_planes_survive_both_decks_and_meter_independently() {
+        use crate::audio::{Block, Mixer, Storage};
+        use wavegraph_fm1_core::{AudioBlock, Render};
+
+        // Each MP3 output plane contains normalized float bit patterns.
+        // Drive one side beyond full scale. Quantization must saturate
+        // that channel without feeding its partner or swapping B's sides.
+        let pipe = Mutex::new(RefCell::new(Queue::new()));
+        let mut mixer = Mixer::new(Box::leak(Box::new(Storage::new())));
+        for (deck, side) in [(0, 0), (1, 1), (0, 1), (1, 0)] {
+            let mut pcm = [[0; BLOCK]; 2];
+            pcm[side].fill(1.5_f32.to_bits().cast_signed());
+            access(&pipe, Queue::reset);
+            publish(&pcm, FRAME, false, &pipe, 0, |_| 7);
+            let mut block = Block::new();
+            // The other strip is an empty USB deck. Host builds can also
+            // play the demo bank, whose release ramp belongs to another test.
+            for setting in &mut block.settings {
+                setting.usb = true;
+            }
+            block.settings[deck].usb_audio = State::Ready;
+            block.settings[deck].playing = true;
+            block.settings[deck].cue = u8::try_from(side + 1).expect("side");
+            access(&pipe, |q| {
+                assert_eq!(q.pcm[0][side], i16::MAX);
+                assert_eq!(q.pcm[0][side ^ 1], 0);
+                q.pull(block.settings[deck], &mut block.usb[deck]);
+            });
+            mixer.render(0, &mut block);
+            let mut output = [[0; 2]; OUTPUT_FRAMES];
+            block.write(&mut output);
+            assert!(
+                output.iter().all(|frame| frame[side ^ 1] == 0),
+                "deck {deck}, side {side}: {:?}",
+                output.iter().find(|frame| frame[side ^ 1] != 0)
+            );
+            assert!(output[127][side] > 0);
+            assert!(block.status.levels[deck][side] > 0);
+            assert_eq!(block.status.levels[deck][side ^ 1], 0);
+        }
+    }
+
+    #[test]
     fn decoded_strip_reaches_mixer_and_stalls_count_separately() {
         use crate::audio::{Block, Mixer, Storage};
         use wavegraph_fm1_core::{AudioBlock, Render};
 
         // A constant full-scale test vector exposes wrap on conversion.
-        // Clamp after folding to mono, then pass the result through the
+        // Clamp each channel, then pass both through the
         // same gain ramp and output block used by the hardware.
         let pipe = Mutex::new(RefCell::new(Queue::new()));
         let pcm = [[1.0_f32.to_bits().cast_signed(); BLOCK]; 2];
-        publish(&pcm, FRAME, false, &pipe, 0, |_| {});
+        publish(&pcm, FRAME, false, &pipe, 0, |_| 7);
         let mut mixer = Mixer::new(Box::leak(Box::new(Storage::new())));
         let mut block = Block::new();
         block.settings[0].usb = true;
@@ -1639,7 +2017,8 @@ mod tests {
         let mut output = [[0; 2]; OUTPUT_FRAMES];
         block.write(&mut output);
         let [left, right] = output[OUTPUT_FRAMES - 1];
-        assert!(left > right && right > 0);
+        assert_eq!(left, right);
+        assert!(right > 0);
         assert_eq!(block.status.starvation, 0);
 
         access(&pipe, Queue::reset);
@@ -1664,8 +2043,22 @@ mod tests {
         bad_crc[509] ^= 1;
         let mut too_big = good.clone();
         too_big[10] = 0x20;
-        let mut too_fast = good.clone();
-        too_fast[18..20].copy_from_slice(&[0x17, 0x70]);
+        let mut too_slow = good.clone();
+        set_flac_rate(&mut too_slow, 32_000);
+        let mut fast = vec![0; 384 * 3];
+        for packet in fast.as_chunks_mut::<384>().0 {
+            packet[..4].copy_from_slice(&[0xff, 0xfb, 0x94, 0]);
+        }
+
+        // Same 8192 silent samples at 96 kHz. Update STREAMINFO, the
+        // frame rate codes, and the corresponding CRC8 and CRC16 pairs.
+        let mut high = good.clone();
+        set_flac_rate(&mut high, 96_000);
+        for (at, header, crc) in [(497, 0x14, 0xa3a6_u16), (511, 0x13, 0x34d3)] {
+            high[at + 2] = 0xcb;
+            high[at + 5] = header;
+            high[at + 12..at + 14].copy_from_slice(&crc.to_be_bytes());
+        }
         let files = [
             FileSpec {
                 short: "VALID   FLA",
@@ -1689,7 +2082,19 @@ mod tests {
                 short: "RATE    FLA",
                 name: "",
                 long: false,
-                data: &too_fast,
+                data: &too_slow,
+            },
+            FileSpec {
+                short: "FAST    MP3",
+                name: "",
+                long: false,
+                data: &fast,
+            },
+            FileSpec {
+                short: "HIGH    FLA",
+                name: "",
+                long: false,
+                data: &high,
             },
             FileSpec {
                 short: "TRACK   MP3",
@@ -1713,7 +2118,7 @@ mod tests {
                 short: "RATE    MP3",
                 name: "",
                 long: false,
-                data: &[0xff, 0xfb, 0x94, 0],
+                data: &[0xff, 0xfb, 0x98, 0],
             },
             FileSpec {
                 short: "MONO    MP3",
@@ -1749,7 +2154,7 @@ mod tests {
             let mut controls = Controls::new();
             for i in 0..2 {
                 assert!(controls.load_usb(i));
-                player.install(i, file, controls.decks[i].cue, true);
+                player.install(i, file, controls.decks[i].cue, [true; 2]);
             }
             for _ in 0..8 {
                 player
@@ -1762,7 +2167,7 @@ mod tests {
                 access(pipe, |q| {
                     assert!(q.eof);
                     assert_eq!(q.len, 3 * FRAME);
-                    assert!(q.pcm[..q.len].iter().all(|s| *s == 0));
+                    assert!(q.pcm[..q.len].iter().all(|s| *s == [0; 2]));
                 });
             }
 
@@ -1791,7 +2196,7 @@ mod tests {
             let flac = volume.open_file("VALID.FLA").await.expect("FLAC");
             assert!(controls.load_usb(0));
             access(&pipes[0], |q| q.trace.overview[12] = 255);
-            player.install(0, flac, controls.decks[0].cue, true);
+            player.install(0, flac, controls.decks[0].cue, [true; 2]);
             assert_eq!(access(&pipes[0], |q| q.trace.overview[12]), 0);
             for _ in 0..2 {
                 player
@@ -1820,13 +2225,37 @@ mod tests {
             ] {
                 let bad = volume.open_file(name).await.expect("fixture");
                 assert!(controls.load_usb(0));
-                player.install(0, bad, controls.decks[0].cue, true);
+                player.install(0, bad, controls.decks[0].cue, [true; 2]);
                 player
                     .pump(&mut volume, &mut |f| f(&mut controls))
                     .await
                     .expect("handle bad stream");
                 assert_eq!(controls.decks[0].usb_audio, state);
                 assert!(controls.decks[1].playing);
+            }
+            for (name, rate48, frames) in [
+                ("FAST.MP3", true, 3456),
+                ("TRACK.MP3", false, 3456),
+                ("FAST.MP3", true, 3456),
+                ("HIGH.FLA", true, 4096),
+            ] {
+                assert!(controls.load_usb(0));
+                let file = volume.open_file(name).await.expect("clock");
+                player.install(0, file, controls.decks[0].cue, [false; 2]);
+                for _ in 0..8 {
+                    player
+                        .pump(&mut volume, &mut |f| f(&mut controls))
+                        .await
+                        .expect("decode");
+                }
+                assert_eq!(controls.decks[0].usb_audio, State::Ready);
+                access(&pipes[0], |q| {
+                    let tag = if name.ends_with(".FLA") { b"F-" } else { b"M-" };
+                    assert_eq!(&q.source_tag(), tag);
+                    assert_eq!(q.trace.rate48, rate48);
+                    assert_eq!(q.len, frames);
+                    assert_eq!(q.producer(), q.trace.frames);
+                });
             }
             controls.clear_usb();
             player.clear();

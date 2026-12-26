@@ -122,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_library_and_returning_to_mix_leave_labels_steady() {
+    fn empty_decks_invite_selection_until_the_first_assignment() {
         let mut c = Controls::boot();
         c.startup.mount(true);
         c.check_startup(0, LinkState::Scanning, false);
@@ -131,12 +131,23 @@ mod tests {
         for (edge, open) in [(Button::Sel, true), (Button::Seq, false)] {
             press(&mut c, edge);
             assert_eq!(c.browser.open, open);
+            let animation = if open {
+                Animation::Steady
+            } else {
+                Animation::Pulse(Rate::Slow)
+            };
+            assert_eq!(c.buttons()[Id::Sel].animation(), Some(animation));
             for tick in 0..256 {
                 let leds = c.leds(&mut lights, tick);
-                for button in [Button::Glo, Button::Seq, Button::Sel, Button::Fx] {
+                for button in [Button::Glo, Button::Seq, Button::Fx] {
                     assert!(leds.is_on(button), "{button:?} dark at tick {tick}");
                 }
             }
+        }
+        for deck in 0..2 {
+            assert!(c.load_usb(deck));
+            assert_eq!(c.buttons()[Id::Sel].animation(), Some(Animation::Steady));
+            c.clear_usb();
         }
     }
 
@@ -163,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_visible_standalone_prompt_pulses_sel() {
+    fn setup_pulses_sel_only_while_offering_standalone_mode() {
         let mut c = Controls::boot();
         let mut lights = ButtonLights::default();
         let duty = |c: &Controls, lights: &mut ButtonLights, tick| {
@@ -212,8 +223,11 @@ mod tests {
         c.scan(&Scan::from_switches(&[], &sel));
         c.scan(&Scan::from_switches(&sel, &sel));
         assert_eq!(c.startup, Startup::Standalone);
-        assert_eq!(c.buttons()[Id::Sel].animation(), Some(Animation::Steady));
-        assert!(c.leds(&mut lights, 0).is_on(Button::Sel));
+        assert_eq!(
+            c.buttons()[Id::Sel].animation(),
+            Some(Animation::Pulse(Rate::Slow))
+        );
+        assert!(c.buttons()[Id::Sel].available());
         assert!(!c.buttons()[Id::Env].available());
         assert!(!c.browser.open);
         assert_eq!(c.browser.pop(), None);
@@ -275,7 +289,10 @@ mod tests {
         assert!(!c.browser.open);
         c.check_startup(50, ready, false);
         assert_eq!(c.startup, Startup::Running);
-        assert_eq!(c.buttons()[Id::Sel].animation(), Some(Animation::Steady));
+        assert_eq!(
+            c.buttons()[Id::Sel].animation(),
+            Some(Animation::Pulse(Rate::Slow))
+        );
         assert!(!c.browser.open);
         assert_eq!(c.browser.pop(), None);
         press(&mut c, Button::Sel);

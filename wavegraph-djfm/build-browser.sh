@@ -7,4 +7,10 @@ export WAVEGRAPH_BUILD_STD_FEATURES="${WAVEGRAPH_BUILD_STD_FEATURES:-compiler-bu
 export WAVEGRAPH_TARGET_RUSTFLAGS="${WAVEGRAPH_TARGET_RUSTFLAGS:--Zlocation-detail=file} --cfg pi32v2_dsp"
 # Limit inlining on the final browser link to fit the app partition.
 export WAVEGRAPH_LTO_INLINEHINT_THRESHOLD="${WAVEGRAPH_LTO_INLINEHINT_THRESHOLD:-75}"
-exec "$(dirname "$0")/build-hercules.sh" --features browser "$@"
+# Compare the same player and USB scheduler with linear interpolation.
+feature=phase-fir
+if [ "${1:-}" = --linear ]; then
+    feature=browser
+    shift
+fi
+exec "$(dirname "$0")/build-hercules.sh" --features "$feature" "$@"
