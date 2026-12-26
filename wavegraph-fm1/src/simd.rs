@@ -1,6 +1,6 @@
 //! Block kernels shared by the graph bytecode, sidechain mixer and stereo returns.
 
-use wavegraph_core::sample::I24;
+use wavegraph_core::{BusFormat, sample::I24};
 use wavegraph_dsp::dsp::{Dsp, Software};
 use wavegraph_supersaw::{Supersaw, Tuning};
 
@@ -59,6 +59,10 @@ impl Kernels {
 }
 
 impl Dsp<I24> for Kernels {
+    fn bus_format() -> BusFormat<I24> {
+        BusFormat::I24
+    }
+
     fn mix(&mut self, a: &[I24], b: &[I24], out: &mut [I24]) {
         (self.0.mix)(a, b, out);
     }
@@ -89,9 +93,52 @@ fn add_side(wet: &mut [[i32; 2]], side: &[I24], headroom: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wavegraph_dsp::{
+        Port, Process, ProcessContext,
+        bytecode::{Error, Program, VERSION},
+    };
+
+    struct Rails;
+
+    impl Process<(), I24> for Rails {
+        fn inlets(&self) -> &[Port] {
+            &[]
+        }
+
+        fn outlets(&self) -> &[Port] {
+            &[Port::Signal]
+        }
+
+        fn process(&mut self, cx: &mut ProcessContext<'_, '_, (), I24>) {
+            cx.outputs[0].copy_from_slice(&[I24::MIN, I24::MAX]);
+        }
+    }
 
     #[test]
-    fn block_mix_and_gain_match_bytecode_at_rails_and_on_short_inputs() {
+    fn rack_kernels_preserve_headroom_between_instructions() -> Result<(), Error> {
+        // Doubling a rail exceeds the range of the standalone mixer.
+        // The bytecode trim must recover both original counts exactly.
+        let program = Program::<3>::load(
+            &[
+                VERSION, 1, 0, 0, 1, // bus 0 = alternating rails
+                3, 0, 0, // bus 1 = twice the input
+                2, 1, 64, // bus 2 = half the sum
+            ],
+            &[2],
+        )?;
+        let mut buses = [[I24::SILENCE; 2]; 3];
+        program.bind_nodes(&mut [&mut Rails])?.render(
+            &mut Kernels::detect(),
+            &mut buses,
+            &[],
+            |_, e| Err(e),
+        )?;
+        assert_eq!(buses[2], [I24::MIN, I24::MAX]);
+        Ok(())
+    }
+
+    #[test]
+    fn block_mix_and_gain_match_software_at_rails_and_on_short_inputs() {
         let src = [-8_388_608, -1, 0, 1, 8_388_607].map(I24::new_unchecked);
         let mut kernels = Kernels::detect();
         for &a in &src {

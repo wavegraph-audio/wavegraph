@@ -1,5 +1,5 @@
 import WaveGraph.Render
-import WaveGraph.Q23
+import WaveGraph.Headroom
 
 /-!
 # Changing the master gain without retriggering a voice
@@ -12,15 +12,28 @@ comparing this block's samples alone would be insufficient.
 
 The host supplies a fixed binding of total native processors and the same
 validated input event batches to both schedules. Their state can include
-the entire device's processor bank and any state of the event sink. Every
-signal sample, including each native output, must fit signed 24-bit PCM.
+the entire device's processor bank and any state of the event sink.
+Native ports carry signed 24-bit PCM. Arithmetic instructions exchange
+32-bit Q23 counts so a later gain can recover a hot mix.
 -/
 
 namespace WaveGraph.Rack
 
-/-- A mono block has a sample at every frame. The same definition works
-for a zero-frame control tick and a 128-frame audio callback. -/
-abbrev Block (frames : Nat) := Fin frames → {x : Int32 // Q23.Valid x}
+/-- A mono bus stores one wide count per frame. The same definition
+works for a zero-frame control tick and a 128-frame audio callback. -/
+abbrev Block (frames : Nat) := Fin frames → Int32
+
+/-- Processor ports and host outputs have the narrower PCM range. -/
+abbrev PcmBlock (frames : Nat) := Fin frames → {x : Int32 // Q23.Valid x}
+
+/-- An observer gets a clipped copy. Sharing this signal with a processor
+or a host tap leaves the original bus available to arithmetic readers. -/
+def project {frames : Nat} (x : Block frames) : PcmBlock frames :=
+  fun t => ⟨Q23.pcm (x t), Q23.pcm_valid _⟩
+
+/-- Widen a native output without changing its Q23 scale. -/
+def widen {frames : Nat} (x : PcmBlock frames) : Block frames :=
+  fun t => (x t).val
 
 /-- Each native invocation retains its object number and both ordered
 event batches. Concatenating calls preserves the VM's emission order,
@@ -40,32 +53,32 @@ structure Runtime (State Event : Type) where
 complete block per declared signal outlet. Its state transition and
 emissions can depend on all supplied inputs, events, and prior state. -/
 abbrev Native (frames : Nat) (State Event : Type) :=
-  UInt8 → (outputs : UInt8) → List (Block frames) → List Event → State →
-    State × Vector (Block frames) outputs.toNat × List Event
+  UInt8 → (outputs : UInt8) → List (PcmBlock frames) → List Event → State →
+    State × Vector (PcmBlock frames) outputs.toNat × List Event
 
 variable {frames : Nat} {State Event : Type}
 
-/-- Apply one byte of gain pointwise, with clipping at this operation. -/
+/-- Scale a wide input before limiting the result to the bus range. -/
 def gain (x : Block frames) (level : UInt8) : Block frames :=
-  fun t => ⟨Q23.gain (x t).val level, Q23.gain_valid _ _⟩
+  fun t => Q23.wideGain (x t) level
 
-/-- Mixing clips the sum before any later gain can read it. -/
+/-- Keep the eight extra bits of headroom available to later readers. -/
 def mix (x y : Block frames) : Block frames :=
-  fun t => ⟨Q23.mix (x t).val (y t).val, Q23.mix_valid _ _⟩
+  fun t => Q23.wideMix (x t) (y t)
 
 /-- The generic Step interface accepts any input list. The silence
 fallback makes it total on malformed lists. A successful gather supplies
 one block per read, so the VM never takes that branch. -/
 def signal (inputs : List (Block frames)) (i : Nat) : Block frames :=
-  inputs.getD i (fun _ => ⟨0, by unfold Q23.Valid; decide⟩)
+  inputs.getD i (fun _ => 0)
 
 /-- Only CALL enters a processor. Neither arithmetic operation reads the
 event table, changes processor state, or appends to the trace. -/
 def step (native : Native frames State Event) (events : UInt8 → List Event) :
     Step (Block frames) (Runtime State Event)
   | .call id _ count, inputs, start =>
-    let (next, outputs, emitted) := native id count inputs (events id) start.state
-    (⟨next, start.trace ++ [⟨id, events id, emitted⟩]⟩, outputs)
+    let (next, outputs, emitted) := native id count (inputs.map project) (events id) start.state
+    (⟨next, start.trace ++ [⟨id, events id, emitted⟩]⟩, outputs.map widen)
   | .gain _ level, inputs, start =>
     (start, Vector.singleton (gain (signal inputs 0) level))
   | .mix .., inputs, start =>
@@ -126,7 +139,7 @@ theorem call_order (start : Runtime State Event) (buses : List (Block frames))
   simpa [deliveries, List.map_map, Function.comp_def, Call.input] using h
 
 /-- The singleton inlet supplies every frame multiplied by the gain byte.
-The suffix sees the clipped block and the unmodified processor state. -/
+The suffix sees the wide block and the unmodified processor state. -/
 theorem run_gain (start : Runtime State Event) (buses : List (Block frames))
     (i level : UInt8) (x : Block frames) (rest : List Op) (read : buses[i.toNat]? = some x) :
     run (step native events) start buses (.gain i level :: rest) =
@@ -136,7 +149,7 @@ theorem run_gain (start : Runtime State Event) (buses : List (Block frames))
   rfl
 
 /-- Both mix inlets read the original table. Even when they name the same
-bus, the suffix reads a fresh block with the sum clipped at each frame. -/
+bus, the suffix reads a fresh block containing the wide sum. -/
 theorem run_mix (start : Runtime State Event) (buses : List (Block frames))
     (i j : UInt8) (x y : Block frames) (rest : List Op)
     (left : buses[i.toNat]? = some x) (right : buses[j.toNat]? = some y) :
@@ -149,8 +162,9 @@ theorem run_mix (start : Runtime State Event) (buses : List (Block frames))
 
 /-- Both schedules reach one and the same runtime, including the exact
 ordered input and output messages. The longer schedule retains all old
-buses and appends only the two shifted signals. Its taps must return
-those signals in left-to-right order. -/
+buses and appends only the two shifted signals in left-to-right order.
+This law applies before projection. In general, a clipped full-level
+output lacks the headroom needed to reconstruct the half-level one. -/
 def Equivalent (backend : Step (Block frames) (Runtime State Event))
     (start : Runtime State Event) (full half : List Op) (fullTaps halfTaps : List UInt8) : Prop :=
   ∃ final buses left right,
@@ -161,8 +175,7 @@ def Equivalent (backend : Step (Block frames) (Runtime State Event))
     run backend start [] half = some (final, buses ++ trimmed) ∧
     gather (buses ++ trimmed) fullTaps = some [left, right] ∧
     gather (buses ++ trimmed) halfTaps = some trimmed ∧
-    ∀ t, (gain left 64 t).val = (left t).val >>> 1 ∧
-         (gain right 64 t).val = (right t).val >>> 1
+    ∀ t, gain left 64 t = left t >>> 1 ∧ gain right 64 t = right t >>> 1
 
 /-- An accepted stereo prefix with two spare bus numbers can append the
 two master trims without advancing any processor again. If B is the
@@ -213,6 +226,6 @@ theorem full_half (start : Runtime State Event)
   · simp [gather, List.mapM_cons, List.getElem?_append, first, second, count,
           Nat.not_lt_of_ge (Nat.le_succ r.values)]
   · intro t
-    exact ⟨Q23.gain64 _ (x t).property, Q23.gain64 _ (y t).property⟩
+    exact ⟨Q23.wideGain64 (x t), Q23.wideGain64 (y t)⟩
 
 end WaveGraph.Rack

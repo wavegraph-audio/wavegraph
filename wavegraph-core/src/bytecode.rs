@@ -78,14 +78,14 @@ pub enum Op<'a> {
         /// Number of consecutive buses produced, in signal outlet order.
         outputs: u8,
     },
-    /// Scale one input bus and append the saturated result.
+    /// Scale one input bus in the backend's internal signal format.
     Gain {
         /// Source bus.
         input: u8,
         /// Gain in units of 1/128. A value of 128 is unity.
         level: u8,
     },
-    /// Append the saturating sum of two input buses.
+    /// Sum two inputs in the backend's internal signal format.
     Mix {
         /// First source bus.
         left: u8,

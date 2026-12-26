@@ -71,29 +71,30 @@ impl Process<i32, I24> for Probe {
     }
 }
 
-/// Give each result its own block and keep every intermediate observable.
-/// Evaluate gain and mix in PCM counts, clipping at each operation.
+/// Keep every IR result in signed 32-bit Q23 counts. A native input and
+/// the host each see a PCM copy, so neither can clip a later arithmetic input.
 fn reference(
     graph: &Schedule,
     nodes: &mut [Probe],
     events: &[&[Event<i32>]],
     trace: &mut Trace,
 ) -> Vec<Block> {
-    let mut values: Vec<Block> = Vec::new();
+    let mut values: Vec<[i32; FRAMES]> = Vec::new();
+    let pcm = |words: [i32; FRAMES]| words.map(I24::from_pcm_i32);
     for op in graph.operations() {
         assert_eq!(values.len(), op.outputs.start);
-        let mut results = vec![[I24::SILENCE; FRAMES]; op.outputs.len()];
-        let inputs: Vec<_> = op
-            .inputs
-            .iter()
-            .map(|id| values[id.index()].as_slice())
-            .collect();
         match op.kind {
             Kind::Call(id) => {
+                // Only native ports require I24. Project each inlet in
+                // port order and leave the original bus available for fanout.
+                let ports: Vec<_> = op.inputs.iter().map(|id| pcm(values[id.index()])).collect();
+                let inputs: Vec<_> = ports.iter().map(Block::as_slice).collect();
+                let mut results = vec![[I24::SILENCE; FRAMES]; op.outputs.len()];
+                let mut outputs: Vec<_> = results.iter_mut().map(Block::as_mut_slice).collect();
+
                 // Index state and events by declaration, even if a producer
                 // declared later has to run before its consumer.
                 let index = id.index();
-                let mut outputs: Vec<_> = results.iter_mut().map(Block::as_mut_slice).collect();
                 nodes[index].process(&mut ProcessContext {
                     frames: FRAMES,
                     inputs: &inputs,
@@ -104,27 +105,39 @@ fn reference(
                         Ok(())
                     },
                 });
+
+                // The output counts already have the same Q23 scale.
+                values.extend(results.into_iter().map(|bus| bus.map(I24::inner)));
             }
             Kind::Gain(level) => {
-                // Level 128 is unity. Euclidean division rounds negative
-                // fractions toward minus infinity, like Q23 gain on device.
-                results[0] = core::array::from_fn(|t| {
-                    let product = inputs[0][t].inner().saturating_mul(i32::from(level));
-                    I24::from_pcm_i32(product.div_euclid(128))
-                });
+                // A 32-bit count times an 8-bit level needs up to 40 bits.
+                // Divide by 128 with floor rounding before limiting the
+                // result to the internal accumulator range.
+                let input = values[op.inputs[0].index()];
+                values.push(input.map(|word| {
+                    let product = i64::from(word)
+                        .checked_mul(i64::from(level))
+                        .expect("40-bit product");
+                    let scaled = product.div_euclid(128);
+                    i32::try_from(scaled.clamp(i64::from(i32::MIN), i64::from(i32::MAX)))
+                        .expect("clamped to i32")
+                }));
             }
             Kind::Mix => {
-                results[0] = core::array::from_fn(|t| {
-                    I24::from_pcm_i32(inputs[0][t].inner().saturating_add(inputs[1][t].inner()))
-                });
+                // Equal scales add directly. Only the i32 rails limit the sum.
+                let left = values[op.inputs[0].index()];
+                let right = values[op.inputs[1].index()];
+                values.push(core::array::from_fn(|t| left[t].saturating_add(right[t])));
             }
         }
-        values.extend(results);
     }
-    values
+
+    // Compare every visible PCM bus, including intermediate stems.
+    values.into_iter().map(pcm).collect()
 }
 
-fn compare<const N: usize>(routes: [&Schedule; N], resets: &[&[Event<i32>]]) {
+/// Compare every block and return the final stereo pair for sample checks.
+fn compare<const N: usize>(routes: [&Schedule; N], resets: &[&[Event<i32>]]) -> [Block; 2] {
     let encoded = routes.map(|route| route.clone().into_compiled());
     let plans = encoded.each_ref().map(|image| {
         Program::<{ budget::OPS }, { budget::PORTS }>::load(&image.bytecode, &image.outputs)
@@ -186,6 +199,8 @@ fn compare<const N: usize>(routes: [&Schedule; N], resets: &[&[Event<i32>]]) {
         }
     }
     assert_eq!(actual, expected);
+    let last = routes.last().expect("at least one route");
+    last.outputs().map(|id| buses[id.index()])
 }
 
 fn reset(frame: usize, message: i32) -> Event<i32> {
@@ -235,7 +250,7 @@ fn changing_the_fm1_master_gain_preserves_every_stem_and_counter() {
 }
 
 #[test]
-fn a_shared_source_clips_before_the_half_gain_rounds() {
+fn half_gain_recovers_a_shared_source_after_an_overloaded_mix() {
     let graph = ir::rack(
         "node a channel
          mix twice a.out a.out
@@ -246,7 +261,18 @@ fn a_shared_source_clips_before_the_half_gain_rounds() {
         ports::signal_ports,
     )
     .expect("fan out");
-    // Both doubled samples exceed their respective rails. The dry branch
-    // keeps the odd negative count that distinguishes floor from truncation.
-    compare([&graph], &[&[reset(0, 5_000_000), reset(2, -5_000_001)]]);
+    // The counter advances once per frame. Both signs exceed the PCM
+    // rails when doubled, but floor(2x / 2) must recover every count.
+    let [trim, dry] = compare([&graph], &[&[reset(0, 5_000_000), reset(2, -5_000_001)]]);
+    assert_eq!(
+        trim.map(I24::inner),
+        [5_000_000, 5_000_001, -5_000_001, -5_000_000]
+    );
+
+    // The dry branch halves x directly. Its negative odd sample
+    // distinguishes floor rounding from truncation toward zero.
+    assert_eq!(
+        dry.map(I24::inner),
+        [2_500_000, 2_500_000, -2_500_001, -2_500_000]
+    );
 }

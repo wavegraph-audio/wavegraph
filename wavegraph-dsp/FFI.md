@@ -116,10 +116,12 @@ layouts against the graph before calling any processor. Callbacks see a
 signal outlet. Message ports do not consume planes. A callback must completely
 overwrite every output plane and leave its inputs unchanged.
 
-The interpreter uses the same [gain and mix operations][kernels] as Rust
-callers. Both clip their results to `[-1, 1]`. A processor callback controls
-its own output range. The application chooses output buses and performs any
-required device-format conversion or stereo interleaving.
+During rendering, [gain and mix][kernels] preserve float headroom.
+For example, doubling 0.75 sends 1.5 to a callback or a later gain.
+After the last reader, the interpreter clips gain and mix planes to
+`[-1, 1]`. Native planes retain the values their callbacks wrote.
+The application chooses output buses and performs any required device
+conversion or stereo interleaving.
 
 ### Events
 

@@ -1,7 +1,7 @@
 //! How gain and mixing change the samples on a bus.
 //!
-//! A [patch](crate::bytecode::Patch) gives each [`Dsp`] operation one block
-//! of equally long mono slices. Each output frame depends only on the input
+//! Each standalone [`Dsp`] kernel works on equally long mono slices.
+//! Each output frame depends only on the input
 //! samples at that frame. The same two equations therefore work at any block
 //! size, even if the host changes it between calls.
 //!
@@ -12,7 +12,9 @@
 //! `x * level / 128`. Thus 64 halves the amplitude, 128 passes it through,
 //! and 255 gives just under double. In decibels, half amplitude is
 //! `20 * log10(64 / 128)`, about -6.02 dB. A mixer adds two amplitudes.
-//! Both operations clip finite results to the limits of the output format.
+//! Standalone kernels clip finite results to the output limits below.
+//! In a [patch](crate::bytecode::Patch), arithmetic readers keep the
+//! full float amplitude or a 32-bit Q23 count until the output boundary.
 //!
 //! A signed 24-bit word has 23 bits below the sign bit. Dividing by
 //! `2^23` puts negative full scale at -1 and positive full scale one
@@ -41,12 +43,12 @@
 //! assert_eq!(output.map(I24::inner), [-2, -1, 0, 1]);
 //! ```
 //!
-//! # Why the order of a mix matters
+//! # Why chaining output kernels sounds different
 //!
-//! Gain and mix each clip their result before the next operation reads
-//! it. Mix two copies of a signal at 0.75 and the sum clips from 1.5 to
-//! 1.0. Halving that bus gives 0.5. Halve each input first and the sum
-//! fits, preserving 0.75.
+//! In bytecode, mixing two copies at 0.75 gives 1.5. A tap on that sum
+//! returns 1.0 while a following half gain still recovers 0.75. Calling
+//! the output kernels directly clips 1.5 to 1.0 before halving, so the
+//! next kernel sees a smaller signal.
 //!
 //! ```rust
 //! use wavegraph_dsp::dsp::{Dsp, Software};
@@ -68,7 +70,7 @@
 //! With `I24`, each gain rounds separately. Two inputs of one count each
 //! become two zeros, even though their exact average is one count.
 
-use wavegraph_core::sample::I24;
+use wavegraph_core::{BusFormat, sample::I24};
 
 pub use wavegraph_core::Dsp;
 
@@ -81,6 +83,10 @@ pub use wavegraph_core::Dsp;
 pub struct Software;
 
 impl Dsp<f32> for Software {
+    fn bus_format() -> BusFormat<f32> {
+        BusFormat::F32
+    }
+
     fn gain(&mut self, input: &[f32], level: u8, output: &mut [f32]) {
         // One level applies to the whole block. Every byte and its
         // power-of-two scaling are exactly representable in binary32.
@@ -101,6 +107,10 @@ impl Dsp<f32> for Software {
 }
 
 impl Dsp<I24> for Software {
+    fn bus_format() -> BusFormat<I24> {
+        BusFormat::I24
+    }
+
     fn gain(&mut self, input: &[I24], level: u8, output: &mut [I24]) {
         // The gain is constant across the block. At or below unity the
         // result always fits, so only amplification needs a sample clip.

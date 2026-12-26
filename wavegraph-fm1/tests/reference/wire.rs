@@ -2,7 +2,7 @@
 //! A changed byte can describe a different valid graph. The expected
 //! result is agreement with the grammar, not blanket rejection.
 
-use super::{CODE, I24, Software, TAPS, budget};
+use super::{CODE, I24, Port, Probe, Software, TAPS, budget};
 use std::{
     fs::File,
     io::{self, BufWriter, Write},
@@ -108,6 +108,53 @@ fn check(bytes: &[u8], taps: &[u8], cases: &mut Option<BufWriter<File>>) -> io::
     Ok(())
 }
 
+/// Render two one-frame sources through a shared sum. The native relay
+/// receives a PCM copy. A second reader halves the original wide sum and
+/// a third amplifies it before trimming it back into the PCM range.
+fn check_chain(x: I24, y: I24, cases: &mut Option<BufWriter<File>>) -> io::Result<()> {
+    let code = [
+        1, 1, 0, 0, 1, // x
+        1, 1, 0, 1, // y
+        3, 0, 1, // shared sum
+        1, 2, 1, 1, 2, // PCM relay
+        2, 3, 64, // half of the relay
+        2, 2, 64, // half of the original sum
+        2, 2, 255, // the product can exceed i32
+        2, 6, 32, // quarter of the amplified signal
+    ];
+    let taps = [2, 4, 5, 7];
+    let vm_error = |e| io::Error::other(format!("headroom case failed with {e:?}"));
+    let program = Program::<8>::load(&code, &taps).map_err(vm_error)?;
+    let mut nodes = [x, y, I24::SILENCE].map(|word| Probe {
+        count: word.inner(),
+        inputs: vec![],
+        outputs: vec![Port::Signal],
+    });
+    nodes[2].inputs.push(Port::Signal);
+    let mut objects = nodes.each_mut();
+    let mut patch = program.bind_nodes(&mut objects).map_err(vm_error)?;
+    let mut buses = [[I24::SILENCE; 1]; 8];
+    patch
+        .render(&mut Software, &mut buses, &[], |_, e| Err(e))
+        .map_err(vm_error)?;
+
+    // Independent integer formulas distinguish the two paths even when
+    // the shared tap itself clips. Both positive divisors round down.
+    let [sum, relay, half, trimmed] = taps.map(|id| buses[usize::from(id)][0].inner());
+    let total = x.inner().saturating_add(y.inner());
+    assert_eq!(sum, I24::from_pcm_i32(total).inner());
+    assert_eq!(relay, sum.div_euclid(2));
+    assert_eq!(half, total.div_euclid(2));
+    let product = i64::from(total).saturating_mul(255);
+    assert_eq!(i64::from(trimmed), product.div_euclid(128).div_euclid(4));
+    if let Some(out) = cases {
+        write!(out, "chain {} {} ", x.inner(), y.inner())?;
+        write_image(out, &code, &taps)?;
+        writeln!(out, " {sum} {relay} {half} {trimmed}")?;
+    }
+    Ok(())
+}
+
 /// Compare the software mixer with the clipped sum and record both orders
 /// of a half gain and a mix. Counts are signed PCM words throughout.
 fn check_mixes(cases: &mut Option<BufWriter<File>>) -> io::Result<()> {
@@ -123,6 +170,8 @@ fn check_mixes(cases: &mut Option<BufWriter<File>>) -> io::Result<()> {
     .map(I24::from_pcm_i32);
     for x in inputs {
         for y in inputs {
+            check_chain(x, y, cases)?;
+
             // Equal operands can come from two cables reading the same bus.
             // Feed that bus to both ports and write to a distinct result.
             let left = [x];

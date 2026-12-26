@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Preserve intermediate sums and amplified signals in the standard
+  floating-point and Q23 backends. Clip at host taps and PCM ports.
+  The v1 wire format and caller-owned buffer sizes stay the same.
+
 - Extract the bounded v1 interpreter and async edit queue from
   `wavegraph-dsp`. The original import paths remain available.
 - Inspect a program with `verify`, load it with ordered output taps,

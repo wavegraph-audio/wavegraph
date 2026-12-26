@@ -27,6 +27,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  kani:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo +stable install --locked --version 0.69.0 kani-verifier
+      - run: cargo kani setup
+      - name: Verify Q23 gain and wide plane reuse
+        run: cargo kani -p wavegraph-vm --lib --no-default-features --output-format terse
+
   test:
     runs-on: ubuntu-latest
     steps:

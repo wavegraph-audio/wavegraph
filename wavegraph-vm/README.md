@@ -82,6 +82,82 @@ Both operations use a temporary 256-bit set of called slots. No extra
 storage is retained between blocks. Replacement still switches at a block
 boundary. It does not smooth the change in level or topology.
 
+## Headroom
+
+Mix two copies of a signal at 0.8, then add a third at -0.8. The sum
+reaches 1.6 before returning to 0.8. Clipping the first sum to 1 would
+leave only 0.2. With the standard backends, an output tap can observe
+the clipped sum while the next MIX still reads 1.6. Existing v1 graphs
+that relied on early clipping can sound different.
+
+* **Float.** GAIN and MIX carry the floating-point amplitude through
+  later instructions and native processors. Only machine overflow is
+  limited to the largest finite magnitude. After all readers finish,
+  the VM clips the selected taps to `[-1, 1]`. With no taps, including
+  `Program::decode` and the C API, it clips every arithmetic result for
+  the host and leaves native planes as written. Float rounding can still
+  make different groupings disagree.
+* **Q23.** The VM counts units of 2^-23 in a signed 32-bit accumulator.
+  This gives eight extra bits, about 48 dB of headroom. GAIN multiplies
+  in 64 bits and rounds down after dividing by 128. Both operations
+  saturate at the 32-bit limits. An `I24` inlet or caller-owned plane
+  always contains valid 24-bit PCM. Other arithmetic readers still get
+  the full count. An explicit PCM processor can therefore impose a
+  clipping boundary in a graph.
+
+### When Q23 arithmetic runs
+
+Suppose each channel declares a voice, an insert, a fader, and an
+addition to a running sum. The next voice has no use for the sum.
+The VM reserves its bus number immediately but waits to compute the
+samples until a native inlet reads them or the block ends. It follows
+dependencies backwards to the oldest required instruction and evaluates
+them in forward order. The unmetered mixer computes each sum once.
+Each native processor still runs once, in bytecode order, and the host
+can still inspect every plane. Independent trims and deck sums use the
+existing block kernels.
+
+A meter after every strip needs each partial sum immediately. It gets
+24-bit PCM, but the next addition needs all 32 bits. A wide count is
+live while a pending GAIN or MIX reads it. A native processor's own
+output always starts a new PCM signal.
+
+For blocks of up to 128 frames on hosted targets, the VM keeps up to
+four live planes across calls. That covers the two dry signals of a
+stereo insert alongside the two running sums. Each plane stays with
+its bus until the last arithmetic reader runs. A short-lived trim can
+then miss the cache without displacing a long running sum. The reverse
+walk finds replacements in descending bus order as it visits their
+producers. While the live counts fit, each instruction runs once.
+
+The cache has room for 512 counts. A block of 129 to 170 frames gets
+three planes, up to 256 frames two, up to 512 frames one, and longer
+blocks none. It costs 2 KiB of stack on hosted targets, plus 256 bytes
+of reader counts. To skip unrelated instructions in the sample loop,
+hosted builds also reserve up to 2 KiB for compact operands during wide
+arithmetic. Bare-metal builds (`target_os = "none"`) omit all three and
+walk the original instructions. Both paths use one 1 KiB scratch frame
+outside native calls, plus small sets of bus indices.
+
+When a required count is not cached, the VM reconstructs it from the
+original native outputs. Repeated reads of growing chains can cost
+quadratic work when more counts are live than there are planes, or on
+targets without the cache. Sparse dependencies can also require
+repeated scans over intervening instructions. A long-lived bus with a
+distant reader can hold a slot even if other buses need it more often.
+
+Run `cargo kani -p wavegraph-vm --lib --no-default-features` to check
+Q23 gain, plane capacity, and the bounded reader and slot transitions.
+A one-frame proof runs the wide MIX loop on arbitrary signed counts.
+It checks both the clipped meter value and the wide result when either
+input slot becomes the output. The DSP tests compare the deferred
+evaluator with an eager integer model across all cache sizes, including
+a graph with six competing sums.
+
+Custom backends choose `Dsp::bus_format`. The default retains their
+existing gain and mix operations. A standalone call to a saturating
+kernel still writes a clipped output.
+
 ## Boundaries
 
 The VM is `no_std` and forbids unsafe code. The resource report counts

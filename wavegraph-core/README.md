@@ -24,6 +24,10 @@ can represent bangs, numbers, symbols and lists. Signal samples default to
 `f32` and signed 24-bit PCM and stores messages in a fixed-capacity `heapless::Vec`.
 
 A board adapter can implement `Dsp<S>` to provide block gain and mix kernels.
+Its `bus_format` selects the arithmetic between bytecode instructions.
+Use `BusFormat::I24` for signed Q23 headroom or `BusFormat::F32` for
+floating-point headroom. The default keeps custom kernels in control
+of every step.
 Oscillators can share a `Tuning` with MIDI phase increments and the output sample period.
 The core crate has no dependencies. `wavegraph-dsp` supplies the scalar
 kernels, and `wavegraph-vm` verifies and runs the signal program.

@@ -26,7 +26,8 @@ example : compile ⟨[.gain (1, 0) 64, .call 3 [] 1, .call 4 [] 1], [(0, 0)]⟩ 
     some ([1, 1, 3, 0, 1, 2, 0, 64, 1, 4, 0, 1], [1]) := by decide +kernel
 
 -- The shared-source example from wavegraph-fm1/tests/reference.rs.
--- Double the first outlet, clip, and halve. Also halve the dry branch.
+-- Double the first outlet on a wide bus, then halve it to recover the
+-- original count. The dry branch halves the outlet directly.
 example : validates ⟨[.call 0 [] 2, .mix (0, 0) (0, 0), .gain (1, 0) 64,
                         .gain (0, 0) 64], [(2, 0), (3, 0)]⟩
     [1, 1, 0, 0, 2, 3, 0, 0, 2, 2, 64, 2, 0, 64] [3, 4] = true := by decide +kernel

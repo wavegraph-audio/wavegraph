@@ -207,12 +207,12 @@ gain leftTrim master.left 64
 gain rightTrim master.right 64
 ```
 
-For a signed Q23 sample count `x`, [gain](../wavegraph-dsp/src/dsp.rs)
-rounds down and clips to the sample range. Halving cannot exceed that range,
+For a signed Q23 count `x`, [gain](../wavegraph-vm/src/bytecode/arithmetic.rs)
+rounds down and limits the result to the 32-bit bus. Halving cannot exceed that range,
 so the result is `floor(x * 64 / 128) = floor(x / 2)`. An arithmetic right
 shift by one gives exactly that result. In particular, `-1` stays `-1`
 while `1` becomes `0`. The rule requires that sample format and rounding
-mode. Moving the gain through a mix can change where clipping occurs.
+mode. Moving the gain through a mix can change where rounding occurs.
 
 ### Split the work with LLVM
 
@@ -285,9 +285,10 @@ back through WGL expansion and catalog resolution remains open.
 | Program to plan | The plan preserves those results within the storage bounds. Each required stateful operation runs exactly once per prescribed tick. |
 | Plan to native code | Execution terminates, stays within its permitted memory and control flow, and implements the plan, including its observable state transitions. |
 
-The [Q23 proof](../wavegraph-lean/WaveGraph/Q23.lean) establishes the gain
-rule above and shows why a compiler cannot freely regroup saturating
-mixes or move a gain through one. The [rack proof](../wavegraph-lean/WaveGraph/FM1.lean)
+The [headroom proof](../wavegraph-lean/WaveGraph/Headroom.lean) establishes
+the gain rule and permits either grouping of three PCM inputs. Wider
+operands can reach the bus rails, and distributing a gain can round twice.
+The [rack proof](../wavegraph-lean/WaveGraph/FM1.lean)
 preserves the processor calls, emitted events, and next state when switching
 between full and half gain. A swapped tap or stale effect binding can pass
 the verifier and still fail the graph check.
