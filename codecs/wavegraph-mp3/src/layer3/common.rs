@@ -5,8 +5,33 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+// All band boundaries lie in 0..=576. Store them as halfwords in
+// flash and widen them only when indexing a spectrum.
+
+/// Consecutive boundaries delimit one long band or one short window.
+pub fn band_ranges(
+    bands: &[u16],
+) -> impl DoubleEndedIterator<Item = (usize, usize)> + ExactSizeIterator {
+    bands
+        .windows(2)
+        .map(|w| (usize::from(w[0]), usize::from(w[1])))
+}
+
+/// Three short windows share a band. Its end is the next band's start,
+/// so advance three boundaries after reading four.
+pub fn short_windows(bands: &[u16]) -> impl DoubleEndedIterator<Item = [usize; 4]> {
+    bands.windows(4).step_by(3).map(|w| {
+        [
+            usize::from(w[0]),
+            usize::from(w[1]),
+            usize::from(w[2]),
+            usize::from(w[3]),
+        ]
+    })
+}
+
 /// Starting indices of each scale factor band at various sampling rates for long blocks.
-pub static SFB_LONG_BANDS: [[usize; 23]; 9] = [
+pub static SFB_LONG_BANDS: [[u16; 23]; 9] = [
     // 44.1 kHz, MPEG version 1, derived from ISO/IEC 11172-3 Table B.8
     [
         0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62, 74, 90, 110, 134, 162, 196, 238, 288, 342,
@@ -54,10 +79,8 @@ pub static SFB_LONG_BANDS: [[usize; 23]; 9] = [
     ],
 ];
 
-/// Starting indices of each scale factor band at various sampling rates for short blocks. Each
-/// value must be multiplied by 3 since there are three equal length windows per short scale factor
-/// band.
-pub static SFB_SHORT_BANDS: [[usize; 40]; 9] = [
+/// Window boundaries for short blocks, including all three windows per band.
+pub static SFB_SHORT_BANDS: [[u16; 40]; 9] = [
     // 44.1 kHz, MPEG version 1, derived from ISO/IEC 11172-3 Table B.8
     [
         0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 74, 82, 90, 100, 110, 120,
@@ -106,7 +129,7 @@ pub static SFB_SHORT_BANDS: [[usize; 40]; 9] = [
     ],
 ];
 
-pub const SFB_MIXED_BANDS: [&[usize]; 9] = [
+pub const SFB_MIXED_BANDS: [&[u16]; 9] = [
     // 44.1 kHz, MPEG version 1, derived from ISO/IEC 11172-3 Table B.8
     &[
         0, 4, 8, 12, 16, 20, 24, 30, // Split-point

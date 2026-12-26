@@ -136,7 +136,7 @@ pub(super) fn read_huffman_samples(
             _ => unreachable!(),
         };
 
-        let linbits = codebooks::CODEBOOK_LINBITS[table_select];
+        let linbits = u32::from(codebooks::CODEBOOK_LINBITS[table_select]);
 
         // If the table for a region is empty, fill the region with zeros and move on to the next
         // region.
@@ -297,7 +297,7 @@ fn all_quarter_gains_match_reference() {
 }
 
 /// Requantize long block samples in `buf`.
-fn requantize_long(channel: &GranuleChannel, bands: &[usize], buf: &mut [f32; 576]) {
+fn requantize_long(channel: &GranuleChannel, bands: &[u16], buf: &mut [f32; 576]) {
     // For long blocks dequantization and scaling is governed by the following equation:
     //
     //                     xr(i) = s(i)^(4/3) * 2^(0.25*A) * 2^(-B)
@@ -322,10 +322,10 @@ fn requantize_long(channel: &GranuleChannel, bands: &[usize], buf: &mut [f32; 57
     let scalefac_shift = if channel.scalefac_scale { 2 } else { 1 };
 
     // Requantize each scale-factor band in buf.
-    for (i, (start, end)) in bands.iter().zip(&bands[1..]).enumerate() {
+    for (i, (start, end)) in band_ranges(bands).enumerate() {
         // Do not requantize bands starting after the rzero sample since all samples from there on
         // are 0.
-        if *start >= channel.rzero {
+        if start >= channel.rzero {
             break;
         }
 
@@ -340,22 +340,17 @@ fn requantize_long(channel: &GranuleChannel, bands: &[usize], buf: &mut [f32; 57
 
         // Calculate the ending sample index for the scale-factor band, clamping it to the length of
         // the sample buffer.
-        let band_end = min(*end, channel.rzero);
+        let band_end = min(end, channel.rzero);
 
         // The sample buffer contains s(i)^(4/3), now multiply in 2^(0.25*A) * 2^(-B) to get xr(i).
-        for sample in &mut buf[*start..band_end] {
+        for sample in &mut buf[start..band_end] {
             *sample *= pow2ab;
         }
     }
 }
 
 /// Requantize short block samples in `buf` starting at scale-factor band `sfb_init`.
-fn requantize_short(
-    channel: &GranuleChannel,
-    bands: &[usize],
-    switch: usize,
-    buf: &mut [f32; 576],
-) {
+fn requantize_short(channel: &GranuleChannel, bands: &[u16], switch: usize, buf: &mut [f32; 576]) {
     // For short blocks dequantization and scaling is governed by the following equation:
     //
     //                     xr(i) = s(i)^(4/3) * 2^(0.25*A) * 2^(-B)
@@ -386,10 +381,10 @@ fn requantize_short(
     // scalefac_shift in this case.
     let scalefac_shift = if channel.scalefac_scale { 2 } else { 1 };
 
-    for (i, (start, end)) in bands.iter().zip(&bands[1..]).enumerate() {
+    for (i, (start, end)) in band_ranges(bands).enumerate() {
         // Do not requantize bands starting after the rzero sample since all samples from there on
         // are 0.
-        if *start >= channel.rzero {
+        if start >= channel.rzero {
             break;
         }
 
@@ -401,11 +396,11 @@ fn requantize_short(
 
         // Clamp the ending sample index to the rzero sample index. Since samples starting from
         // rzero are 0, there is no point in requantizing them.
-        let win_end = min(*end, channel.rzero);
+        let win_end = min(end, channel.rzero);
 
         // The sample buffer contains s(i)^(4/3), now multiply in 2^(0.25*A) * 2^(-B) to get
         // xr(i).
-        for sample in &mut buf[*start..win_end] {
+        for sample in &mut buf[start..win_end] {
             *sample *= pow2ab;
         }
     }

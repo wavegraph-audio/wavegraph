@@ -71,7 +71,6 @@ impl<'a> BitReader<'a> {
         Ok(())
     }
 
-    #[inline]
     fn refill(&mut self) {
         // A whole word is the common case. With a partial prefix, mask out the
         // last incomplete byte so it remains available for the next refill.

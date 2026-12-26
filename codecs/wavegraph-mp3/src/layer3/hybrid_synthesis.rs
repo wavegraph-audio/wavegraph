@@ -24,12 +24,15 @@ use crate::common::FrameHeader;
 
 use super::{GranuleChannel, common::*};
 
-use core::convert::TryInto;
-
 use super::tables::{ANTIALIAS_CS_CA, IMDCT_HALF_COS_12, IMDCT_WINDOWS};
 
 /// Reorder samples that are part of short blocks into sub-band order.
-pub(super) fn reorder(header: &FrameHeader, channel: &mut GranuleChannel, buf: &mut [f32; 576]) {
+pub(super) fn reorder(
+    header: &FrameHeader,
+    channel: &mut GranuleChannel,
+    buf: &mut [f32; 576],
+    reorder_buf: &mut [f32],
+) {
     // Only short blocks are reordered.
     if let BlockType::Short { is_mixed } = channel.block_type {
         // Every short block is split into 3 equally sized windows as illustrated below (e.g. for
@@ -56,28 +59,20 @@ pub(super) fn reorder(header: &FrameHeader, channel: &mut GranuleChannel, buf: &
             &SFB_SHORT_BANDS[header.sample_rate_idx]
         };
 
-        let mut reorder_buf = [0f32; 576];
-
-        let start = bands[0];
+        let start = usize::from(bands[0]);
         let mut i = start;
 
-        for (((s0, s1), s2), s3) in bands
-            .iter()
-            .zip(&bands[1..])
-            .zip(&bands[2..])
-            .zip(&bands[3..])
-            .step_by(3)
-        {
+        for [s0, s1, s2, s3] in short_windows(bands) {
             // Do not reorder short blocks that begin after the rzero partition boundary since
             // they're zeroed.
-            if *s0 >= channel.rzero {
+            if s0 >= channel.rzero {
                 break;
             }
 
             // The three short sample windows.
-            let win0 = &buf[*s0..*s1];
-            let win1 = &buf[*s1..*s2];
-            let win2 = &buf[*s2..*s3];
+            let win0 = &buf[s0..s1];
+            let win1 = &buf[s1..s2];
+            let win2 = &buf[s2..s3];
 
             // Interleave the three short sample windows.
             for ((w0, w1), w2) in win0.iter().zip(win1).zip(win2) {
@@ -88,7 +83,8 @@ pub(super) fn reorder(header: &FrameHeader, channel: &mut GranuleChannel, buf: &
             }
         }
 
-        // Copy reordered samples from the reorder buffer to the actual sample buffer.
+        // Only this interval was written. The long prefix of a mixed
+        // block and the all-zero suffix stay in the original spectrum.
         buf[start..i].copy_from_slice(&reorder_buf[start..i]);
 
         // After reordering, the start of the rzero partition may no longer be valid. Update it.
@@ -171,80 +167,36 @@ pub(super) fn hybrid_synthesis(
     overlap: &mut [[f32; 18]; 32],
     samples: &mut [f32; 576],
 ) {
-    // The first sub-band after the rzero partition boundary is the sub-band limit. All sub-bands
-    // past this are zeroed.
-    let sb_limit = channel.rzero.div_ceil(18);
+    // Each subband has 18 frequency lines and 18 saved time samples.
+    // A partially populated band still needs a complete transform.
+    let (bands, _) = samples.as_chunks_mut::<18>();
+    let mut pairs = bands.iter_mut().zip(overlap);
+    let active = channel.rzero.div_ceil(18);
 
-    // Determine the split point of long and short blocks in terms of a sub-band index.
-    //
-    // Short blocks process 0 sub-bands as long blocks, mixed blocks process the first 2 sub-bands
-    // as long blocks, and all other block types (long, start, end) process all 32 sub-bands as long
-    // blocks.
-    let sb_split = match channel.block_type {
+    // Mixed blocks use long windows only in the first two subbands.
+    // Start and end blocks use the long transform with a transition window.
+    let long = match channel.block_type {
         BlockType::Short { is_mixed: false } => 0,
-        BlockType::Short { is_mixed: true } => 2,
-        _ => 32,
+        BlockType::Short { is_mixed: true } => active.min(2),
+        _ => active,
     };
-
-    // If the split point is not 0, then some sub-bands need to be processed as long blocks using
-    // the 36-point IMDCT.
-    if sb_split > 0 {
-        // Select the appropriate window given the block type.
-        let window: &[f32; 36] = match channel.block_type {
-            BlockType::Start => &IMDCT_WINDOWS[1],
-            BlockType::End => &IMDCT_WINDOWS[3],
-            _ => &IMDCT_WINDOWS[0],
-        };
-
-        let sb_long_end = sb_split.min(sb_limit);
-
-        // For each of the sub-bands (18 samples each) in the long block...
-        for sb in 0..sb_long_end {
-            let start = 18 * sb;
-
-            // Casting to a slice of a known-size lets the compiler elide bounds checks.
-            let sub_band: &mut [f32; 18] = (&mut samples[start..(start + 18)])
-                .try_into()
-                .expect("slice is exactly 18 elements");
-
-            // Perform the 36-point on the entire sub-band.
-            imdct36::imdct36(sub_band, window, &mut overlap[sb]);
-        }
+    let window = match channel.block_type {
+        BlockType::Start => &IMDCT_WINDOWS[1],
+        BlockType::End => &IMDCT_WINDOWS[3],
+        _ => &IMDCT_WINDOWS[0],
+    };
+    for (band, history) in pairs.by_ref().take(long) {
+        imdct36::imdct36(band, window, history);
     }
 
-    // If the split point is less-than 32, then some sub-bands need to be processed as short blocks
-    // using the 12-point IMDCT on each of the three windows.
-    if sb_split < 32 {
-        // Select the short block window.
-        let window: &[f32; 36] = &IMDCT_WINDOWS[2];
-
-        let sb_short_begin = sb_split.min(sb_limit);
-
-        // For each of the sub-bands (18 samples each) in the short block...
-        for sb in sb_short_begin..sb_limit {
-            let start = 18 * sb;
-
-            // Casting to a slice of a known-size lets the compiler elide bounds checks.
-            let sub_band: &mut [f32; 18] = (&mut samples[start..(start + 18)])
-                .try_into()
-                .expect("slice is exactly 18 elements");
-
-            // Perform the 12-point IMDCT on each of the 3 short windows within the sub-band (6
-            // samples each).
-            imdct12_win(sub_band, window, &mut overlap[sb]);
-        }
+    // Each remaining active band contains three six-line short windows.
+    for (band, history) in pairs.by_ref().take(active - long) {
+        imdct12_win(band, &IMDCT_WINDOWS[2], history);
     }
 
-    // Every sub-band after the the sub-band limit are zeroed, however, the overlap for that
-    // sub-band may be non-zero. Therefore, copy it over.
-    for sb in sb_limit..32 {
-        let start = 18 * sb;
-        let sub_band: &mut [f32; 18] = (&mut samples[start..(start + 18)])
-            .try_into()
-            .expect("slice is exactly 18 elements");
-
-        sub_band.copy_from_slice(&overlap[sb]);
-        overlap[sb].fill(0.0);
+    // Silent bands contribute only the previous granule's saved tail.
+    for (band, history) in pairs {
+        *band = core::mem::take(history);
     }
 }
 
@@ -396,6 +348,34 @@ mod tests {
             ("impulse", impulse),
             ("zero", [0.0; 576]),
         ]
+    }
+
+    #[test]
+    fn reorder_uses_only_the_windows_written_to_pcm() {
+        let header = super::FrameHeader::parse([0xff, 0xfb, 0x90, 0]).expect("44.1 kHz");
+        for (is_mixed, start) in [(false, 0), (true, 36)] {
+            // At 44.1 kHz the first short band in either layout has
+            // four lines per window. Its last line is already zero.
+            let mut channel = GranuleChannel {
+                block_type: BlockType::Short { is_mixed },
+                rzero: start + 11,
+                ..GranuleChannel::default()
+            };
+            let mut samples = [0.0; 576];
+            samples[..start].fill(-1.0);
+            for (i, sample) in samples[start..channel.rzero].iter_mut().enumerate() {
+                *sample = (i + 1) as f32;
+            }
+            let mut pcm = [f32::NAN; 576];
+            super::reorder(&header, &mut channel, &mut samples, &mut pcm);
+            assert_eq!(channel.rzero, start + 12);
+            assert_eq!(
+                &samples[start..start + 12],
+                &[1., 5., 9., 2., 6., 10., 3., 7., 11., 4., 8., 0.]
+            );
+            assert!(samples[..start].iter().all(|&x| x == -1.0));
+            assert!(samples[start + 12..].iter().all(|&x| x == 0.0));
+        }
     }
 
     #[test]
@@ -622,32 +602,19 @@ mod imdct36 {
 
         dct_iv(x, &mut dct);
 
-        // Mapping of DCT-IV to IMDCT
-        //
-        //  0            9                       27           36
-        //  +------------+------------------------+------------+
-        //  | dct[9..18] | -dct[0..18].rev()      | -dct[0..9] |
-        //  +------------+------------------------+------------+
-        //
-        // where dct[] is the DCT-IV of x.
-
-        // First 9 IMDCT values are values 9..18 in the DCT-IV.
+        // Lee's mapping reflects each DCT bin into two IMDCT positions.
+        // For i = 0..=8, bin 9+i appears at i and, negated, at 17-i.
+        // Bin 8-i appears negated at both 18+i and 35-i. Pair these
+        // positions to load each bin once and finish reading both old
+        // overlap samples before saving the next granule's tail.
         for i in 0..9 {
-            x[i] = overlap[i] + dct[9 + i] * window[i];
-        }
-
-        // Next 18 IMDCT values are negated and /reversed/ values 0..18 in the DCT-IV.
-        for i in 9..18 {
-            x[i] = overlap[i] - dct[27 - i - 1] * window[i];
-        }
-
-        for i in 18..27 {
-            overlap[i - 18] = -dct[27 - i - 1] * window[i];
-        }
-
-        // Last 9 IMDCT values are negated values 0..9 in the DCT-IV.
-        for i in 27..36 {
-            overlap[i - 18] = -dct[i - 27] * window[i];
+            let j = 17 - i;
+            let head = dct[9 + i];
+            let tail = -dct[8 - i];
+            x[i] = overlap[i] + head * window[i];
+            x[j] = overlap[j] - head * window[j];
+            overlap[i] = tail * window[18 + i];
+            overlap[j] = tail * window[18 + j];
         }
     }
 

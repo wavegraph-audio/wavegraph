@@ -7,15 +7,15 @@
 
 use crate::{BitReader, Error, Result};
 
-// Seven bits cover common MPEG and AAC codewords with 384 bytes per codebook.
+// Seven bits cover common MPEG and AAC codewords with 256 bytes per codebook.
 const PREFIX_BITS: u32 = 7;
 const PREFIX_SIZE: usize = 1 << PREFIX_BITS;
 
-#[derive(Debug)]
-struct Prefix {
-    edges: [i16; PREFIX_SIZE],
-    lengths: [u8; PREFIX_SIZE],
-}
+// Store the number of bits consumed (0..=7) below the signed tree edge.
+// Zero bits and edge zero mean "start at the root".
+const LEN_BITS: u32 = PREFIX_BITS.ilog2() + 1;
+const LEN_MASK: i16 = (1 << LEN_BITS) - 1;
+type Prefix = [i16; PREFIX_SIZE];
 
 /// A complete, MSB-first Huffman prefix tree suitable for static storage.
 /// A tree with N internal nodes encodes N + 1 symbols in four bytes per internal node
@@ -79,10 +79,7 @@ impl<const N: usize> HuffmanTree<N> {
 
         // Walk all seven-bit prefixes once at compile time. Short codes stop
         // at a leaf before consuming any bits from the following symbol.
-        let mut prefix = Prefix {
-            edges: [0; PREFIX_SIZE],
-            lengths: [0; PREFIX_SIZE],
-        };
+        let mut prefix = [0; PREFIX_SIZE];
         let mut index = 0;
         while index < PREFIX_SIZE {
             let mut edge = 0i16;
@@ -92,8 +89,13 @@ impl<const N: usize> HuffmanTree<N> {
                 let bit = (index >> (PREFIX_BITS as u8 - length)) & 1;
                 edge = nodes[edge as usize][bit];
             }
-            prefix.edges[index] = edge;
-            prefix.lengths[index] = length;
+            // An arithmetic shift recovers a complemented leaf or a node
+            // index if it fits in the remaining 13 bits. For larger public
+            // codebooks leave the entry at zero and use the full tree.
+            let packed = (edge << LEN_BITS) | length as i16;
+            if packed >> LEN_BITS == edge {
+                prefix[index] = packed;
+            }
             index += 1;
         }
         Self { nodes, prefix }
@@ -149,30 +151,24 @@ impl HuffmanCodebook<'_> {
         // copy of the cache. A symbol is valid only if all of its bits were actually available.
         let mut word = (bits.get_bits() >> u32::BITS) as u32;
         let index = (word >> (u32::BITS - PREFIX_BITS)) as usize;
-        let mut len = u32::from(prefix.lengths[index]);
-        let mut edge = prefix.edges[index];
-        word <<= PREFIX_BITS;
+        let entry = prefix[index];
+        let mut len = (entry & LEN_MASK) as u32;
+        let mut edge = entry >> LEN_BITS;
+        word <<= len;
         while edge >= 0 {
             edge = self.nodes[edge as usize][(word >> (u32::BITS - 1)) as usize];
             word <<= 1;
             len += 1;
         }
-        if len <= bits.num_bits_left() {
-            bits.consume_bits(len)?;
-            return Ok((!edge as u16, len));
+        if len > bits.num_bits_left() {
+            // Prefetch exhausted the packet before reaching 32 bits.
+            // The walk reached a leaf only after reading zero padding,
+            // so the entire real prefix belongs to this truncated code.
+            bits.consume_bits(bits.num_bits_left())?;
+            return Err(Error::UnexpectedEof);
         }
-        // At a partial tail, walk the checked reader one bit at a time.
-        // This consumes the valid prefix and reports the first missing bit.
-        let mut node = 0;
-        let mut len = 0;
-        loop {
-            let edge = self.nodes[node][bits.read_bit()? as usize];
-            len += 1;
-            if edge < 0 {
-                return Ok((!edge as u16, len));
-            }
-            node = edge as usize;
-        }
+        bits.consume_bits(len)?;
+        Ok((!edge as u16, len))
     }
 }
 
@@ -199,6 +195,19 @@ mod tests {
         codes[32] = 0;
         HuffmanTree::new(&codes, &lengths, &values)
     };
+
+    #[test]
+    fn wide_leaves_keep_the_full_symbol_and_consume_only_their_code() {
+        const WIDE: HuffmanTree<2> = HuffmanTree::new(&[0, 2, 3], &[1, 2, 2], &[4095, 4096, 32767]);
+        let book = WIDE.as_codebook();
+        // The last compact leaf, the first wide leaf, the largest
+        // public symbol, then three bits from the next field.
+        let mut bits = BitReader::new(&[0b0101_1101]);
+        assert_eq!(book.read(&mut bits).expect("0"), (4095, 1));
+        assert_eq!(book.read(&mut bits).expect("10"), (4096, 2));
+        assert_eq!(book.read(&mut bits).expect("11"), (32767, 2));
+        assert_eq!(bits.read_bits_leq32(3).expect("sentinel"), 5);
+    }
 
     #[test]
     fn reads_all_lengths_on_both_sides_of_byte_boundaries() {

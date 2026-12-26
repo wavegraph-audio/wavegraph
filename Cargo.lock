@@ -8349,6 +8349,7 @@ dependencies = [
 name = "wavegraph-flac"
 version = "0.3.0-pre"
 dependencies = [
+ "bytemuck",
  "pi32v2",
  "wavegraph-codec",
 ]
@@ -8513,6 +8514,7 @@ dependencies = [
 name = "wavegraph-mp3"
 version = "0.3.0-pre"
 dependencies = [
+ "bytemuck",
  "libm",
  "wavegraph-codec",
  "wavegraph-fft",

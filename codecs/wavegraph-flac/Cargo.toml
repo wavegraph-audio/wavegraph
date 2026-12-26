@@ -10,6 +10,7 @@ categories = ["multimedia::audio", "multimedia::encoding", "embedded", "no-std"]
 keywords = ["flac", "audio", "decoder"]
 
 [dependencies]
+bytemuck.workspace = true
 wavegraph-codec.workspace = true
 
 [target.'cfg(target_arch = "pi32v2")'.dependencies]

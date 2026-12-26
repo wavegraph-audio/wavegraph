@@ -9,7 +9,7 @@
 //! the hybrid and polyphase synthesis filters in chronological order.
 #![allow(
     clippy::arithmetic_side_effects,
-    reason = "A packet has at most four 12-bit part lengths, a 2 KiB reservoir, and 576 spectral lines per channel and granule."
+    reason = "A packet has at most four 12-bit part lengths, 511 bytes of history, and 576 spectral lines per channel and granule."
 )]
 
 use wavegraph_codec::{BitReader, Result, decode_error};
@@ -28,87 +28,53 @@ use crate::{common::*, synthesis};
 
 use common::BlockType;
 
-/// `BitReservoir` implements the bit reservoir mechanism for main_data. Since frames have a
-/// deterministic length based on the bit-rate, low-complexity portions of the audio may not need
-/// every byte allocated to the frame. The bit reservoir mechanism allows these unused portions of
-/// frames to be used by future frames.
+/// MPEG-1 side information has a nine-bit `main_data_begin` offset
+/// (ISO/IEC 11172-3, section 2.4.1.7). MPEG-2 and 2.5 use eight bits.
+/// Only the last 511 unread bytes can be referenced by a later frame.
+const LOOKBACK: usize = (1 << 9) - 1;
+
 struct BitReservoir {
-    buf: [u8; 2048],
-    len: usize,
-    consumed: usize,
+    buf: [u8; LOOKBACK],
+    len: u16,
 }
 
 impl BitReservoir {
-    pub const fn new() -> Self {
-        BitReservoir {
-            buf: [0; 2048],
+    const fn new() -> Self {
+        Self {
+            buf: [0; LOOKBACK],
             len: 0,
-            consumed: 0,
         }
     }
 
-    pub fn fill(&mut self, pkt_main_data: &[u8], main_data_begin: usize) -> Result<u32> {
-        let main_data_len = pkt_main_data.len();
-
-        // The value `main_data_begin` indicates the number of bytes from the previous frame(s) to
-        // reuse. It must always be less than or equal to maximum amount of bytes the reservoir can
-        // hold taking into account the additional data being added to the reservoir.
-        let main_data_end = main_data_begin + main_data_len;
-
-        if main_data_end > self.buf.len() {
-            return decode_error("mp3: invalid main_data length, will exceed reservoir buffer");
-        }
-
-        let unread = self.len - self.consumed;
-
-        // If the offset is less-than or equal to the amount of unread data in the reservoir, shift
-        // the re-used bytes to the beginning of the reservoir, then copy the main data of the
-        // current packet into the reservoir.
-        let underflow = if main_data_begin <= unread {
-            // Shift all the re-used bytes as indicated by main_data_begin to the front of the
-            // reservoir.
-            self.buf
-                .copy_within(self.len - main_data_begin..self.len, 0);
-
-            // Copy the new main data from the packet buffer after the re-used bytes.
-            self.buf[main_data_begin..main_data_end].copy_from_slice(pkt_main_data);
-            self.len = main_data_end;
-
-            0
-        } else {
-            // Shift all the unread bytes to the front of the reservoir. Since this is an underflow
-            // condition, all unread bytes will be unconditionally reused.
-            self.buf.copy_within(self.len - unread..self.len, 0);
-
-            // If the offset is greater than the amount of data in the reservoir, then the stream is
-            // malformed. This can occur if the decoder is starting in the middle of a stream. This
-            // is particularly common with online radio streams. In this case, copy the main data
-            // of the current packet into the reservoir, then return the number of bytes that are
-            // missing.
-            self.buf[unread..unread + main_data_len].copy_from_slice(pkt_main_data);
-            self.len = unread + main_data_len;
-
-            // The number of bytes that will be missing.
-            u32::try_from(main_data_begin - unread)
-                .map_err(|_| wavegraph_codec::Error::DecodeError("mp3: invalid reservoir offset"))?
-        };
-
-        self.consumed = 0;
-
-        Ok(underflow)
-    }
-
-    pub fn consume(&mut self, len: usize) {
-        self.consumed = self.len.min(self.consumed + len);
-    }
-
-    pub fn bytes_ref(&self) -> &[u8] {
-        &self.buf[self.consumed..self.len]
-    }
-
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         self.len = 0;
-        self.consumed = 0;
+    }
+
+    /// Join the requested history and current packet while the first
+    /// granule's PCM plane is unused. Report missing history in bits so
+    /// a decoder starting midstream can skip the affected granules.
+    fn main_data<'a>(&self, offset: u16, packet: &'a [u8], pcm: &'a mut [f32]) -> (&'a [u8], u32) {
+        let keep = offset.min(self.len);
+        let missing = 8 * u32::from(offset - keep);
+        if keep == 0 {
+            return (packet, missing);
+        }
+
+        // Even a mono, single-granule output has 2,304 writable bytes.
+        // The complete packet plus the maximum lookback fits there.
+        const { assert!(crate::Mp3FrameInfo::MAX_FRAME_LEN + LOOKBACK <= 576 * size_of::<f32>()) };
+        let work = bytemuck::cast_slice_mut::<f32, u8>(&mut pcm[..576]);
+        let (prefix, rest) = work.split_at_mut(usize::from(keep));
+        prefix.copy_from_slice(&self.buf[usize::from(self.len - keep)..usize::from(self.len)]);
+        rest[..packet.len()].copy_from_slice(packet);
+        (&work[..usize::from(keep) + packet.len()], missing)
+    }
+
+    /// Retain the suffix both unread by this frame and reachable by the next.
+    fn retain(&mut self, data: &[u8], consumed: usize) {
+        let keep = data.len().saturating_sub(consumed).min(LOOKBACK);
+        self.buf[..keep].copy_from_slice(&data[data.len() - keep..]);
+        self.len = u16::try_from(keep).expect("at most 511 bytes of history");
     }
 }
 
@@ -283,10 +249,10 @@ impl Frame<'_> {
     fn read_main_data(
         &mut self,
         header: &FrameHeader,
+        main_data: &[u8],
         underflow_bits: u32,
         frame_data: &mut FrameData,
     ) -> Result<usize> {
-        let main_data = self.state.reservoir.bytes_ref();
         let mut part2_3_begin = 0u32;
         let mut part2_3_skipped = 0;
 
@@ -366,52 +332,32 @@ impl Frame<'_> {
 
         Ok(part2_3_begin.div_ceil(8) as usize)
     }
-}
 
-impl Frame<'_> {
+    // Inlining this entire frame into the packet wrapper increased
+    // instruction counts on all three pi32v2 FFT benchmark streams.
+    #[cfg_attr(target_arch = "pi32v2", inline(never))]
     pub fn decode(
         &mut self,
         buf: &[u8],
         header: &FrameHeader,
         out: &mut [&mut [f32]],
     ) -> Result<()> {
-        // Initialize an empty FrameData to store the side_info and main_data portions of the
-        // frame.
-        let mut frame_data: FrameData = Default::default();
-
+        let mut frame_data = FrameData::default();
         let mut bs = BitReader::new(buf);
 
-        // Read side_info into the frame data.
-        let side_info_len = match bitstream::read_side_info(&mut bs, header, &mut frame_data) {
-            Ok(len) => len,
-            Err(e) => {
-                // A failure in reading this packet will cause a discontinuity in the codec
-                // bitstream. Therefore, clear the bit reservoir since it will not be valid for the
-                // next packet.
-                self.state.reservoir.clear();
-                return Err(e);
-            }
-        };
-
-        // Buffer main data into the bit reservoir.
-        let underflow = self
-            .state
-            .reservoir
-            .fill(&buf[side_info_len..], frame_data.main_data_begin as usize)?;
-
-        // Read the main data (scale factors and spectral samples).
-        match self.read_main_data(header, 8 * underflow, &mut frame_data) {
-            Ok(len) => {
-                // Consume the bytes of main data read from the reservoir.
-                self.state.reservoir.consume(len);
-            }
-            Err(e) => {
-                // The bit reservoir was likely filled with invalid data. Clear it for the next
-                // packet.
-                self.state.reservoir.clear();
-                return Err(e);
-            }
-        }
+        // A bad packet breaks the chain of back-references. Keep
+        // history only after both side and main data decode cleanly.
+        let side_info_len = bitstream::read_side_info(&mut bs, header, &mut frame_data)
+            .inspect_err(|_| self.state.reservoir.clear())?;
+        let (data, missing) = self.state.reservoir.main_data(
+            frame_data.main_data_begin,
+            &buf[side_info_len..],
+            out[0],
+        );
+        let consumed = self
+            .read_main_data(header, data, missing, &mut frame_data)
+            .inspect_err(|_| self.state.reservoir.clear())?;
+        self.state.reservoir.retain(data, consumed);
 
         for gr in 0..header.n_granules() {
             let granule = &mut frame_data.granules[gr];
@@ -429,9 +375,12 @@ impl Frame<'_> {
             }
 
             for (ch, plane) in out.iter_mut().enumerate() {
-                // Reorder the spectral samples in short blocks into sub-band order.
+                // Synthesis initializes all 576 PCM samples later. Until
+                // then this granule's output can hold the interleaved
+                // short windows without touching earlier PCM or overlap.
+                let pcm = &mut plane[gr * 576..(gr + 1) * 576];
                 let samples = &mut *self.samples[gr][ch];
-                hybrid_synthesis::reorder(header, &mut granule.channels[ch], samples);
+                hybrid_synthesis::reorder(header, &mut granule.channels[ch], samples, pcm);
 
                 // Apply the anti-aliasing filter to all block types other than short.
                 hybrid_synthesis::antialias(&mut granule.channels[ch], samples);
@@ -449,11 +398,7 @@ impl Frame<'_> {
                 hybrid_synthesis::frequency_inversion(samples);
 
                 // Perform polyphase synthesis and generate PCM samples.
-                synthesis::synthesis(
-                    &mut self.state.synthesis[ch],
-                    samples,
-                    &mut plane[(gr * 576)..((gr + 1) * 576)],
-                );
+                synthesis::synthesis(&mut self.state.synthesis[ch], samples, pcm);
             }
         }
 

@@ -14,6 +14,7 @@ compact-pow43 = []
 fft-dct = ["dep:wavegraph-fft"]
 
 [dependencies]
+bytemuck.workspace = true
 wavegraph-codec = { workspace = true, features = ["mpeg"] }
 wavegraph-fft = { workspace = true, optional = true, features = ["dct"] }
 
