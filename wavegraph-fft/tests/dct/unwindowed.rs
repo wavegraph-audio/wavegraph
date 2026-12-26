@@ -48,3 +48,37 @@ fn short_and_long_blocks_share_a_root_grid() {
         }
     }
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn failed_fft_can_overwrite_scratch_before_retry() {
+    use wavegraph_fft::mdct::try_imdct_with_fft;
+
+    let bins = [1.0, 0.5, 0.0, 0.0, -0.125, 0.0, 0.0, -0.25];
+    let mut rotations = [Complex32::default(); 4];
+    let mut roots = [Complex32::default(); 2];
+    fill_imdct_rotations(&mut rotations, 0.0625);
+    fill_fft_roots(&mut roots);
+
+    let mut work = [Complex32::default(); 4];
+    let mut clean = [0.0; 16];
+    imdct_with_scratch(&bins, &mut clean, &mut work, &rotations, &roots);
+
+    // An unchanged NaN compares unequal, while signed zeros compare equal.
+    let mut out = [f32::from_bits(0x7fc0_1234); 16];
+    out[0] = -0.0;
+    out[15] = 3.0;
+    let saved = out.map(f32::to_bits);
+    let result = try_imdct_with_fft(&bins, &mut out, &mut work, &rotations, |block| {
+        assert_eq!(block.len(), 4);
+        block.fill(Complex32::new(f32::NAN, f32::INFINITY));
+        Err(17_u8)
+    });
+    assert_eq!(result, Err(17));
+    assert_eq!(out.map(f32::to_bits), saved);
+
+    // Retry on the same storage, without reinitializing either buffer.
+    imdct_with_scratch(&bins, &mut out, &mut work, &rotations, &roots);
+    assert!(out.iter().all(|x| x.is_finite()));
+    assert_eq!(out.map(f32::to_bits), clean.map(f32::to_bits));
+}

@@ -294,3 +294,61 @@ fn unwindowed_inverse_can_retry_after_engine_failure() {
         assert!((actual - expected).abs() < 2e-7);
     }
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn timeout_blocks_even_a_silent_retry() {
+    use wavegraph_fft::ac791n::Engine;
+
+    struct Driver {
+        words: [i32; 22],
+        reads: usize,
+        poisoned: bool,
+    }
+
+    impl Engine<Config> for Driver {
+        type Error = &'static str;
+
+        fn words(&mut self) -> Result<&mut [i32], Self::Error> {
+            self.reads += 1;
+            if self.poisoned {
+                return Err("poisoned");
+            }
+            Ok(&mut self.words)
+        }
+
+        fn run(&mut self, _: Config) -> Result<(), Self::Error> {
+            assert!(!self.poisoned);
+            self.poisoned = true;
+            Err("timeout")
+        }
+    }
+
+    let plan = RealFft::new(20, Config::real).expect("supported");
+    let mut driver = Driver {
+        words: [0; 22],
+        reads: 0,
+        poisoned: false,
+    };
+    let mut frame = [Complex32::new(1.0, -1.0); 11];
+    let before = frame;
+    assert_eq!(
+        plan.forward_packed(&mut driver, &mut frame),
+        Err(Error::Engine("timeout"))
+    );
+    assert_eq!(frame, before);
+    assert_eq!(driver.reads, 1); // No attempt to read back after timeout.
+
+    // Simulate a late DMA write. A silent job still needs permission
+    // to clear the buffer, even though it never starts the peripheral.
+    driver.words.fill(42);
+    frame.fill(Complex32::default());
+    frame[10].re = 9.0; // Output-only slot must also survive the error.
+    assert_eq!(
+        plan.forward_packed(&mut driver, &mut frame),
+        Err(Error::Engine("poisoned"))
+    );
+    assert_eq!(driver.reads, 2);
+    assert_eq!(driver.words, [42; 22]);
+    assert_eq!(frame[10].re, 9.0);
+}

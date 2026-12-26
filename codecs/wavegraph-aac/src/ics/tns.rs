@@ -221,11 +221,11 @@ mod tests {
         let tns = Tns::read(&mut bits, &info)?.ok_or(wavegraph_codec::Error::UnexpectedEof)?;
         assert_eq!(bits.bits_left(), 7);
         let mut bins = [0.0; 1024];
-        for block in bins.chunks_exact_mut(128) {
+        for block in bins.as_chunks_mut::<128>().0 {
             block[0] = 1.0;
         }
         tns.synth(&info, &SWB_OFFSET_24K_SHORT, 6, &mut bins);
-        for block in bins.chunks_exact(128) {
+        for block in bins.as_chunks::<128>().0 {
             assert!((block[1] + 0.433_883_7).abs() < 1e-6);
         }
         assert!(Tns::read(&mut BitReader::new(&data[..14]), &info).is_err());

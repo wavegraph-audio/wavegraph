@@ -175,6 +175,9 @@ keeps its own window transitions and overlap. Prepare rotations with
 Vorbis. A table of N/4 FFT roots also serves shorter power-of-two
 blocks. The fallible `mdct::try_imdct_with_fft` accepts a forward FFT
 callback and leaves the output untouched if that transform fails.
+For power-of-two lengths, retry with `imdct_with_scratch` on the same
+buffers. For other positive multiples of four, call `try_imdct_with_fft`
+again with a compatible software FFT.
 
 For a long MP3 block, a 9-point FFT gives an alternate 18-point DCT-IV. The
 corresponding MDCT consumes two 18-sample blocks and emits 18 bins.
@@ -194,6 +197,11 @@ On pi32v2, enable `fm1` with default features disabled. This includes
 `ac791n` and enables the BSP's `fft` feature. The software planner
 remains available with `alloc`. Claim the engine once at startup.
 Plans share its DMA buffer and borrow the engine only during execution.
+
+Outside the WaveGraph workspace, Cargo ignores this repository's
+`[patch.crates-io]`. Until the published `fm1` provides `fft`, copy
+the BSP patch from the WaveGraph root into the application's workspace
+manifest. Use the same BSP instance to claim and operate the device.
 
 ```rust,ignore
 use core::num::NonZeroU32;
@@ -243,6 +251,45 @@ real FFT showed a large error for a pulse at that amplitude, even
 though the expected output fit in 29 signed bits. This is an empirical
 precaution. Intermediate stages can still round or overflow. Check
 levels and worst-case latency on the board before use.
+
+## Checking kernel preconditions
+
+Run these commands at the workspace root. CI uses the same tool versions.
+
+```sh
+rustup toolchain install nightly-2026-11-21 --profile minimal --component miri --component rust-src
+cargo +stable install --locked --version 0.4.10 cargo-careful
+cargo +stable install --locked --version 0.69.0 kani-verifier
+cargo kani setup
+```
+
+On x86-64, make Miri execute both SIMD planners even if native dispatch
+would prefer AVX. An ordinary native FFT can complete a misaligned access.
+
+```sh
+RUSTFLAGS="-Ctarget-feature=+avx,+fma,+avx2,+sse4.1" MIRIFLAGS="-Zmiri-strict-provenance" \
+  cargo +nightly-2026-11-21 miri test --locked -p wavegraph-fft --features avx,sse --test alignment
+```
+
+For native CPU selection, checked standard-library code, and the
+allocation-free retry path, use the following commands without x86 flags.
+
+```sh
+cargo +nightly-2026-11-21 careful test --locked -p wavegraph-fft --features ac791n,mdct --lib --tests
+cargo +nightly-2026-11-21 miri test --locked -p wavegraph-fft --no-default-features --features ac791n,mdct \
+  --test dct --test ac791n -- --exact unwindowed::failed_fft_can_overwrite_scratch_before_retry \
+  timeout_blocks_even_a_silent_retry
+cargo kani -p wavegraph-fft --lib --no-default-features --features ac791n,mdct --output-format terse
+```
+
+The Kani harnesses in `src/proofs.rs` call the production helpers.
+They bound whole batches to eight elements and scratch to four, check
+two real pairs by bit pattern, and check an eight-bin inverse with
+finite bins and identity rotations. The empty-batch proof also covers
+plan widths whose double would overflow. Miri checks actual intrinsics.
+The harness in `src/ac791n.rs` checks both plan constructors over all
+`usize` lengths, with independent availability in each direction.
+These checks do not establish numerical accuracy or DMA completion.
 
 ## License
 
