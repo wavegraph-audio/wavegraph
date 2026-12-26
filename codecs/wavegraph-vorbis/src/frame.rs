@@ -35,8 +35,9 @@ impl FloorConfig {
 
 #[derive(Default, Clone, Copy)]
 struct Submap {
-    floor: usize,
-    residue: usize,
+    // Both setup indices are eight-bit fields in mapping type 0.
+    floor: u8,
+    residue: u8,
 }
 
 struct StereoMapping {
@@ -94,9 +95,9 @@ impl StereoMapping {
         let mut submaps = [Submap::default(); 16];
         for map in &mut submaps[..num_submaps] {
             bs.ignore_bits(8)?;
-            map.floor = bs.read_bits_leq32(8)? as usize;
-            map.residue = bs.read_bits_leq32(8)? as usize;
-            if map.floor >= floors || map.residue >= residues {
+            map.floor = bs.read_bits_leq32(8)? as u8;
+            map.residue = bs.read_bits_leq32(8)? as u8;
+            if usize::from(map.floor) >= floors || usize::from(map.residue) >= residues {
                 return decode_error("vorbis: invalid submap indices");
             }
         }
@@ -536,7 +537,7 @@ impl<'w, const C: usize> VorbisFrameDecoder<'w, C> {
         let channels = &mut channels[..nchan];
         for (ch, &mux) in channels.iter_mut().zip(&mapping.mux) {
             let submap = &mapping.submaps[usize::from(mux)];
-            let config = work.setup.floors[submap.floor]
+            let config = work.setup.floors[usize::from(submap.floor)]
                 .as_mut()
                 .ok_or(Error::DecodeError("vorbis: missing floor"))?;
             let floor = config.floor();
@@ -559,7 +560,7 @@ impl<'w, const C: usize> VorbisFrameDecoder<'w, C> {
                     selected.set(ch);
                 }
             }
-            let residue = work.setup.residues[sub.residue]
+            let residue = work.setup.residues[usize::from(sub.residue)]
                 .as_ref()
                 .ok_or(Error::DecodeError("vorbis: missing residue"))?;
             residue.decode(
@@ -637,5 +638,24 @@ impl<const C: usize> core::fmt::Debug for VorbisFrameDecoder<'_, C> {
             .field("spec", &self.spec())
             .field("modes", &self.num_modes)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submap_indices_use_the_setup_counts() -> Result<()> {
+        // Mapping type 0, one submap, no coupling. Skip the time
+        // selector, then read floor 63 and residue 62 across bytes.
+        let data = [0, 0, 0, 0xf0, 0xe3, 3];
+        let parse = |nf, nr| StereoMapping::parse(&mut BitReaderRtl::new(&data), 2, nf, nr);
+        let mapping = parse(64, 63)?;
+        let sub = mapping.submaps[0];
+        assert_eq!((sub.floor, sub.residue), (63, 62));
+        assert!(parse(63, 63).is_err());
+        assert!(parse(64, 62).is_err());
+        Ok(())
     }
 }

@@ -39,6 +39,20 @@ fn main() -> Result<()> {
         libm::powf(0.5, 0.25 * (i as f32 - 155.0))
     })?;
 
+    // Temporal noise shaping (ISO/IEC 14496-3, 4.6.9.2). For b bits
+    // let h = 2^(b-1). Store the signed codes c = -h through h-1 in
+    // order. Their sine arguments are c*pi/(2h+1) for negative codes
+    // and c*pi/(2h-1) otherwise. Keep both f32 divisions in the same
+    // order as the decoder so rounding stays identical.
+    for (name, half) in [("TNS_3", 4), ("TNS_4", 8)] {
+        write_table(&mut out, name, 2 * half, |i| {
+            let h = half as f32;
+            let c = i as f32 - h;
+            let divisor = if c < 0.0 { h + 0.5 } else { h - 0.5 };
+            libm::sinf(c / (divisor / core::f32::consts::FRAC_PI_2))
+        })?;
+    }
+
     for (suffix, n, alpha) in [("LONG", 1024, 4.0), ("SHORT", 128, 6.0)] {
         for (name, kind) in [
             ("SINE", window::WindowType::Sine),

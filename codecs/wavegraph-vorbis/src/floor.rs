@@ -265,20 +265,28 @@ impl<B: Books + ?Sized> Floor<B> for Floor0 {
 
         let omega_step = core::f32::consts::PI / f32::from(self.setup.floor0_bark_map_size);
 
-        let mut i = 0;
+        let order = usize::from(self.setup.floor0_order);
+        let (pairs, last_coeff) = self.coeffs[..order].as_chunks::<2>();
 
-        loop {
-            let iter_cond = map.at(i);
+        // Vorbis I, section 6.2.3. A run of bins in one Bark band
+        // shares a single envelope value. Map each bin once, keeping
+        // the last band and gain instead of probing the boundary again.
+        let mut cached = None;
+        for (i, bin) in floor[..n].iter_mut().enumerate() {
+            let band = map.at(i);
+            if let Some((previous, value)) = cached
+                && previous == band
+            {
+                *bin = value;
+                continue;
+            }
 
-            let omega = omega_step * iter_cond as f32;
+            let omega = omega_step * band as f32;
             let cos_omega = Float::cos(omega);
             let two_cos_omega = 2.0 * cos_omega;
 
             let mut p = 1.0;
             let mut q = 1.0;
-
-            let (pairs, last_coeff) =
-                self.coeffs[..usize::from(self.setup.floor0_order)].as_chunks::<2>();
 
             // Calculate p using coefficients with odd indices, and q using coefficients with even
             // indices.
@@ -287,10 +295,9 @@ impl<B: Books + ?Sized> Floor<B> for Floor0 {
                 q *= coeffs[0] - two_cos_omega;
             }
 
-            // If order is an odd number, then there should be exactly one extra coefficient.
-
-            if !last_coeff.is_empty() {
-                q *= last_coeff[0] - two_cos_omega;
+            // An odd order leaves one unpaired even-indexed coefficient.
+            if let &[last] = last_coeff {
+                q *= last - two_cos_omega;
 
                 p = p * p * (1.0 - (cos_omega * cos_omega));
                 q = q * q * 0.25;
@@ -303,7 +310,7 @@ impl<B: Books + ?Sized> Floor<B> for Floor0 {
                 return decode_error("vorbis: invalid floor0 coefficients");
             }
 
-            let linear_floor_value = linear_floor0_value(
+            let value = linear_floor0_value(
                 p,
                 q,
                 self.amplitude,
@@ -311,19 +318,8 @@ impl<B: Books + ?Sized> Floor<B> for Floor0 {
                 self.setup.floor0_amplitude_offset,
             );
 
-            // Fill in the floor values where the map value is the same.
-            for floor in &mut floor[i..n] {
-                if map.at(i) != iter_cond {
-                    break;
-                }
-
-                *floor = linear_floor_value;
-                i += 1;
-            }
-
-            if i >= n {
-                break;
-            }
+            *bin = value;
+            cached = Some((band, value));
         }
 
         Ok(())
@@ -337,14 +333,16 @@ fn bark(x: f64) -> f64 {
 }
 
 #[derive(Debug)]
-enum BarkMap {
-    Curve { step: f64, scale: f64, max: i32 },
+struct BarkMap {
+    step: f64,
+    scale: f64,
+    max: i32,
 }
 
 impl BarkMap {
     fn new(n: u32, rate: u16, size: u16) -> Self {
         let rate = f64::from(rate);
-        Self::Curve {
+        Self {
             step: rate / (2.0 * f64::from(n)),
             scale: f64::from(size) / bark(0.5 * rate),
             max: i32::from(size) - 1,
@@ -352,11 +350,11 @@ impl BarkMap {
     }
 
     fn at(&self, i: usize) -> i32 {
-        match self {
-            Self::Curve { step, scale, max } => {
-                ((bark(*step * i as f64) * *scale).floor() as i32).min(*max)
-            }
-        }
+        // Positive rate and map size put every scaled band in
+        // [0, 65535]. Truncation therefore gives the required floor.
+        // Keep f64 through the multiply to preserve bin boundaries.
+        let band = bark(self.step * i as f64) * self.scale;
+        (band as i32).min(self.max)
     }
 }
 
@@ -416,8 +414,9 @@ struct Floor1Setup {
 pub struct Floor1 {
     setup: Floor1Setup,
     is_unused: bool,
-    floor_y: [u32; 65],
-    floor_final_y: [i32; 65],
+    // The two endpoints are absolute. Later entries start as coded
+    // residuals and become signed heights in prediction order.
+    floor_y: [i32; 65],
     floor_step2_flag: [bool; 65],
 }
 
@@ -428,7 +427,6 @@ impl Floor1 {
             setup,
             is_unused: false,
             floor_y: [0; 65],
-            floor_final_y: [0; 65],
             floor_step2_flag: [false; 65],
         })
     }
@@ -543,15 +541,14 @@ impl Floor1 {
         Ok(floor_type1)
     }
 
-    fn synthesis_step1(&mut self) {
-        // Step 1.
+    // Vorbis I, section 7.3.2. Both neighbours of point i come from
+    // the prefix 0..i. After reading residual i we can overwrite it
+    // with the reconstructed height needed by later predictions.
+    fn reconstruct(&mut self) {
         let range = get_range(self.setup.floor1_multiplier);
 
         self.floor_step2_flag[0] = true;
         self.floor_step2_flag[1] = true;
-
-        self.floor_final_y[0] = self.floor_y[0] as i32;
-        self.floor_final_y[1] = self.floor_y[1] as i32;
 
         for i in 2..self.setup.x_count {
             // Find the neighbours.
@@ -560,13 +557,13 @@ impl Floor1 {
 
             let predicted = render_point(
                 self.setup.floor1_x_list[low_neighbor_offset],
-                self.floor_final_y[low_neighbor_offset],
+                self.floor_y[low_neighbor_offset],
                 self.setup.floor1_x_list[high_neighbor_offset],
-                self.floor_final_y[high_neighbor_offset],
+                self.floor_y[high_neighbor_offset],
                 self.setup.floor1_x_list[i],
             );
 
-            let val = self.floor_y[i] as i32;
+            let val = self.floor_y[i];
             let highroom = range as i32 - predicted;
             let lowroom = predicted;
 
@@ -581,7 +578,7 @@ impl Floor1 {
                 self.floor_step2_flag[high_neighbor_offset] = true;
                 self.floor_step2_flag[i] = true;
 
-                self.floor_final_y[i] = if val >= room {
+                self.floor_y[i] = if val >= room {
                     if highroom > lowroom {
                         val - lowroom + predicted
                     } else {
@@ -598,20 +595,20 @@ impl Floor1 {
                 }
             } else {
                 self.floor_step2_flag[i] = false;
-                self.floor_final_y[i] = predicted;
+                self.floor_y[i] = predicted;
             }
         }
     }
 
-    fn synthesis_step2(&mut self, n: u32, floor: &mut [f32]) {
+    fn render(&self, n: u32, floor: &mut [f32]) {
         let multiplier = i32::from(self.setup.floor1_multiplier);
 
-        let floor_final_y0 = self.floor_final_y[self.setup.floor1_x_list_sort_order[0] as usize];
+        let first_y = self.floor_y[self.setup.floor1_x_list_sort_order[0] as usize];
 
         let mut hx = 0;
         let mut hy = 0;
         let mut lx = 0;
-        let mut ly = (floor_final_y0 * multiplier).clamp(0, 255);
+        let mut ly = (first_y * multiplier).clamp(0, 255);
 
         // Iterate in sort-order.
         for i in self.setup.floor1_x_list_sort_order[1..self.setup.x_count]
@@ -619,7 +616,7 @@ impl Floor1 {
             .map(|i| *i as usize)
         {
             if self.floor_step2_flag[i] {
-                hy = (self.floor_final_y[i] * multiplier).clamp(0, 255);
+                hy = (self.floor_y[i] * multiplier).clamp(0, 255);
                 hx = self.setup.floor1_x_list[i];
 
                 render_line(lx, ly, hx, hy, n as usize, floor);
@@ -630,7 +627,8 @@ impl Floor1 {
         }
 
         if hx < n {
-            render_line(hx, hy, n, hy, n as usize, floor);
+            // Past the final active point the envelope stays flat.
+            floor[hx as usize..n as usize].fill(FLOOR1_INVERSE_DB_TABLE[hy as usize]);
         }
     }
 }
@@ -653,8 +651,8 @@ impl<B: Books + ?Sized> Floor<B> for Floor1 {
         // The number of bits required to represent range.
         let range_bits = ilog(range - 1);
 
-        self.floor_y[0] = try_or_ret!(bs.read_bits_leq32(range_bits));
-        self.floor_y[1] = try_or_ret!(bs.read_bits_leq32(range_bits));
+        self.floor_y[0] = try_or_ret!(bs.read_bits_leq32(range_bits)) as i32;
+        self.floor_y[1] = try_or_ret!(bs.read_bits_leq32(range_bits)) as i32;
 
         let mut offset = 2;
 
@@ -683,7 +681,7 @@ impl<B: Books + ?Sized> Floor<B> for Floor1 {
 
                 *floor_y = if is_subbook_used {
                     let subbook_idx = class.subbooks[subclass_idx as usize] as usize;
-                    try_or_ret!(codebooks.book(subbook_idx).scalar(bs))
+                    try_or_ret!(codebooks.book(subbook_idx).scalar(bs)) as i32
                 } else {
                     0
                 };
@@ -692,7 +690,9 @@ impl<B: Books + ?Sized> Floor<B> for Floor1 {
             offset += cdim;
         }
 
-        // If this point is reached then the floor is used.
+        // Only a complete channel may consume its residuals. Rendering
+        // can then read the heights without applying prediction again.
+        self.reconstruct();
         self.is_unused = false;
 
         Ok(())
@@ -704,8 +704,7 @@ impl<B: Books + ?Sized> Floor<B> for Floor1 {
 
     fn synthesis(&mut self, bs_exp: u8, floor: &mut [f32]) -> Result<()> {
         debug_assert!(!self.is_unused);
-        self.synthesis_step1();
-        self.synthesis_step2((1 << bs_exp) >> 1, floor);
+        self.render((1 << bs_exp) >> 1, floor);
         Ok(())
     }
 }
@@ -801,5 +800,86 @@ fn render_line(x0: u32, y0: i32, x1: u32, y1: i32, n: usize, v: &mut [f32]) {
         };
 
         *v = FLOOR1_INVERSE_DB_TABLE[y as usize];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compact::{CompactBooks, VorbisBook};
+
+    #[test]
+    fn floor0_matches_independent_bins_and_leaves_the_tail_alone() -> Result<()> {
+        // One coefficient, 44100 Hz, 16 Bark bands, six amplitude
+        // bits, offset 40, and one book. Both blocks repeat and skip bands.
+        let header = [1, 0x44, 0xac, 16, 0, 6, 10, 0, 0];
+        let mut f = Floor0::read(&mut BitReaderRtl::new(&header), 6, 7, 1)?;
+        f.amplitude = 15;
+        f.coeffs[0] = 1.0;
+        for exp in [6, 7] {
+            let mut out = [-1.0; 65];
+            <Floor0 as Floor<CompactBooks<'_>>>::synthesis(&mut f, exp, &mut out)?;
+            let n = 1_usize << (exp - 1);
+            let step = 44100.0 / (2.0 * n as f64);
+            let scale = 16.0 / bark(22050.0);
+            for (i, &sample) in out[..n].iter().enumerate() {
+                // Evaluate the original floor operation for every bin.
+                // For order one, the odd product is empty and the
+                // remaining even coefficient contributes 1 - 2 cos(w).
+                let band = (Float::floor(bark(step * i as f64) * scale) as i32).min(15);
+                let c = Float::cos(core::f32::consts::PI / 16.0 * band as f32);
+                let q = 1.0 - 2.0 * c;
+                let value = linear_floor0_value(1.0 - c * c, q * q * 0.25, 15, 6, 40);
+                assert_eq!(sample.to_bits(), value.to_bits());
+            }
+            assert!(out[n..].iter().all(|&x| x == -1.0));
+        }
+
+        // At DC, a coefficient of two makes both products zero.
+        f.coeffs[0] = 2.0;
+        let mut out = [-1.0; 32];
+        let result = <Floor0 as Floor<CompactBooks<'_>>>::synthesis(&mut f, 6, &mut out);
+        assert!(matches!(result, Err(Error::DecodeError(_))));
+        assert_eq!(out, [-1.0; 32]);
+        Ok(())
+    }
+
+    #[test]
+    fn floor1_reuses_heights_across_channels() -> Result<()> {
+        // A scalar codebook with two one-bit symbols and no lookup.
+        let data = [0x42, 0x43, 0x56, 1, 0, 2, 0, 0, 0, 0];
+        let mut nodes = [[0; 2]; 1];
+        let mut next = 0;
+        let mut bits = BitReaderRtl::new(&data);
+        let book = VorbisBook::read(&mut bits, &data, &mut nodes, &mut next)?;
+        let books = CompactBooks {
+            #[cfg(feature = "alloc")]
+            cache: &[],
+            descriptors: &[book],
+            nodes: &nodes,
+            data: &data,
+        };
+
+        // One partition, three residuals and multiplier 1. The points
+        // at x = 2 and 6 both depend on the reconstructed point at 4.
+        let header = [1, 68, 0, 67, 25];
+        let mut f = Floor1::read(&mut BitReaderRtl::new(&header), 1)?;
+        assert_eq!(&f.setup.floor1_x_list[..5], &[0, 8, 4, 2, 6]);
+
+        // The endpoints stay at 10 and 18. Residuals [0, 1, 1]
+        // activate the midpoint through its neighbours. For [1, 0, 0]
+        // the midpoint moves down one and both neighbours are inactive.
+        for (last, heights, active) in [(12, [14, 11, 15], true), (2, [13, 11, 15], false)] {
+            let packet = [21, 36, last];
+            f.read_channel(&mut BitReaderRtl::new(&packet), &books)?;
+            assert_eq!(&f.floor_y[2..5], &heights);
+            assert_eq!(&f.floor_step2_flag[2..5], &[true, active, active]);
+            let mut out = [-1.0; 33];
+            <Floor1 as Floor<CompactBooks<'_>>>::synthesis(&mut f, 6, &mut out)?;
+            assert_eq!(out[4], FLOOR1_INVERSE_DB_TABLE[heights[0] as usize]);
+            assert!(out[8..32].iter().all(|&x| x == FLOOR1_INVERSE_DB_TABLE[18]));
+            assert_eq!(out[32], -1.0);
+        }
+        Ok(())
     }
 }
