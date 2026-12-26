@@ -21,6 +21,16 @@ pub enum Channel {
     Reverb,
 }
 
+/// Each FILTER knob follows its own insert or one of the two shared
+/// Beat FX controls. The selected insert already lives on the deck.
+#[cfg(feature = "hercules")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FxKnob {
+    Insert,
+    Depth,
+    Interval,
+}
+
 /// ALGORITHM selects the tempo-synchronized effect while FX is visible.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Beat {
@@ -103,9 +113,10 @@ pub struct Settings {
     /// Strip gains in whole dB, low to high, before the insert.
     #[cfg(feature = "hercules")]
     pub eq: [i8; 3],
-    /// Dedicated filter position while the panel controls reverb.
+    /// Value of the other insert. Switching the knob between filter
+    /// and room must leave both processors at their current settings.
     #[cfg(feature = "hercules")]
-    pub filter: i8,
+    pub other_amount: i8,
     /// Browser firmware always uses USB. Host previews can also use the demo.
     #[cfg(feature = "browser")]
     pub usb: bool,
@@ -152,6 +163,28 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn insert_amount(&self, channel: Channel) -> i8 {
+        if self.channel == channel {
+            return self.amount;
+        }
+        #[cfg(feature = "hercules")]
+        {
+            self.other_amount
+        }
+        #[cfg(not(feature = "hercules"))]
+        {
+            0
+        }
+    }
+
+    #[cfg(feature = "hercules")]
+    pub(crate) fn select_insert(&mut self, channel: Channel) {
+        if self.channel != channel {
+            core::mem::swap(&mut self.amount, &mut self.other_amount);
+            self.channel = channel;
+        }
+    }
+
     /// Persistent tempo in parts per thousand. One pitch detent is 0.1%.
     /// Show the setting even with the motor stopped or a hand on the rim.
     pub(crate) fn tempo_rate(&self) -> i16 {
@@ -201,7 +234,7 @@ impl Settings {
             #[cfg(feature = "hercules")]
             eq: [0; 3],
             #[cfg(feature = "hercules")]
-            filter: 0,
+            other_amount: 0,
             #[cfg(feature = "browser")]
             usb: cfg!(target_os = "none"),
             #[cfg(feature = "browser")]
@@ -322,6 +355,8 @@ pub struct Controls {
     pub overview: bool,
     pub bank: Bank,
     pub fx: BeatFx,
+    #[cfg(feature = "hercules")]
+    pub(crate) fx_knob: [FxKnob; 2],
     /// EDIT stages the common insert type, never the amounts or transport.
     pub pending: Channel,
     pub diagnostics: bool,
@@ -358,6 +393,8 @@ impl Controls {
             overview: true,
             bank: Bank::Mix,
             fx: BeatFx::new(),
+            #[cfg(feature = "hercules")]
+            fx_knob: [FxKnob::Insert; 2],
             pending: Channel::Filter,
             diagnostics: false,
             #[cfg(feature = "key-lock")]
@@ -555,7 +592,7 @@ impl Controls {
             Bank::Mix if fx => self.bank = Bank::Fx,
             Bank::Fx if fx => self.bank = Bank::Mix,
             Bank::Fx if edit => {
-                self.pending = self.decks[0].channel;
+                self.pending = self.decks[self.focus].channel;
                 self.bank = Bank::Edit;
             }
             _ => {}
@@ -691,7 +728,7 @@ impl Controls {
                     if deck.channel != self.pending {
                         #[cfg(feature = "hercules")]
                         {
-                            deck.filter = 0;
+                            deck.other_amount = 0;
                         }
                         deck.channel = self.pending;
                         deck.amount = 0;

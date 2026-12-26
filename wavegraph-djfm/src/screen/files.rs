@@ -1,13 +1,39 @@
 //! Keep the two live deck headers above a six-row USB directory. A turn
 //! repaints just the old and new selections and the details strip.
 use super::*;
-use crate::browser::View;
+use crate::browser::{Icon, View};
 
 const LIST: u16 = 58;
 const ROW: u16 = 24;
 const DETAILS: u16 = LIST + 6 * ROW;
+const CELL: u16 = 6;
+
+fn inset(icon: Icon) -> u16 {
+    if icon == Icon::Track { 0 } else { 18 }
+}
 
 impl View {
+    /// The wall clock runs at 100 Hz, even when audio refills delay a paint.
+    /// Hold the opening for a second, move 40 pixels per second, then hold
+    /// the final bracket for 1.25 seconds before returning to the title.
+    fn scroll(&self, elapsed: u32) -> u16 {
+        let Some(row) = self.items.get(self.selected) else {
+            return 0;
+        };
+        let width = u16::try_from(self.line.len()).expect("bounded LCD line") * CELL;
+        let travel = width.saturating_sub(240 - inset(row.icon));
+        if travel == 0 {
+            return 0;
+        }
+        // Each cell and inset is an even number of pixels. At 2.5 ticks
+        // per pixel this gives an integral number of ticks for the trip.
+        let period = 100 + u32::from(travel) * 5 / 2 + 125;
+        let ticks = (elapsed % period).saturating_sub(100);
+        u16::try_from(ticks * 2 / 5)
+            .expect("one bounded trip")
+            .min(travel)
+    }
+
     /// Move by the smallest displacement that keeps the cursor on screen.
     /// Retain only display labels. All loads, size and metadata still
     /// belong to the absolute selection in the new USB snapshot.
@@ -108,10 +134,27 @@ impl Screen {
         if !fresh && let (Some(old), Some(next)) = (&self.page, &mut self.next) {
             next.follow(old);
         }
+        let before = self.page.as_ref();
+        let page = self.next.as_ref().or(before).expect("initial view");
+        // Repeated USB snapshots, PRESETS turns, and background updates
+        // for other rows must not rewind a title being read.
+        let reset = fresh
+            || self.next.is_some()
+                && before.is_none_or(|p| {
+                    p.location != page.location
+                        || p.folder != page.folder
+                        || p.volume != page.volume
+                        || p.offset.saturating_add(p.selected)
+                            != page.offset.saturating_add(page.selected)
+                        || p.line != page.line
+                });
+        let last = before.map_or(0, |p| p.scroll(prior.ticks.wrapping_sub(self.scroll_start)));
+        if reset {
+            self.scroll_start = status.ticks;
+        }
+        let shift = page.scroll(status.ticks.wrapping_sub(self.scroll_start));
         let mut destination_changed = controls.focus != old.focus;
         if fresh || self.next.is_some() {
-            let before = self.page.as_ref();
-            let page = self.next.as_ref().or(before).expect("initial view");
             if fresh
                 || before.is_none_or(|p| {
                     p.offline != page.offline
@@ -121,7 +164,7 @@ impl Screen {
                         || p.more != page.more
                 })
             {
-                canvas.directory(page, controls.focus);
+                canvas.directory(page, controls.focus, shift);
                 dirty[0] = Some(Area::new(0, 38, 240, 202));
                 destination_changed = false;
             } else if let Some(old) = before
@@ -129,15 +172,18 @@ impl Screen {
             {
                 if old.selected != page.selected {
                     for (slot, index) in [old.selected, page.selected].into_iter().enumerate() {
-                        dirty[slot] = Some(canvas.row(page, index));
+                        dirty[slot] = Some(canvas.row(page, index, shift));
                     }
                 }
                 canvas.details(page);
                 dirty[2] = Some(Area::new(0, DETAILS, 240, 18));
             }
-            if let Some(page) = self.next.take() {
-                self.page = Some(page);
-            }
+        }
+        if dirty[0].is_none() && shift != last && page.items.get(page.selected).is_some() {
+            dirty[0] = Some(canvas.row_text(page, page.selected, shift));
+        }
+        if let Some(page) = self.next.take() {
+            self.page = Some(page);
         }
         // PRESETS is local. Redraw the destination even if the USB task
         // is still reading and has not published a new directory.
@@ -162,7 +208,7 @@ impl<P: Stored> Canvas<'_, P> {
         );
     }
 
-    fn directory(&mut self, page: &View, focus: usize) {
+    fn directory(&mut self, page: &View, focus: usize, shift: u16) {
         self.rect(0, 38, 240, 202, BACK);
         self.rect(0, 38, 240, 20, INK);
         self.rect(4, 41, 28, 14, ICE);
@@ -181,14 +227,14 @@ impl<P: Stored> Canvas<'_, P> {
         if number > 9999 {
             let _ = count.push_str("9999+");
         } else {
-            let _ = write!(count, "{number:02}{}", if page.more { " >" } else { "" });
+            let _ = write!(count, "{number:02}");
         }
         self.small(218, 43, &count, ICE);
         if page.items.is_empty() {
             self.small(120, 110, "No music files or folders", MUTED);
         }
         for i in 0..page.items.len() {
-            self.row(page, i);
+            self.row(page, i, shift);
         }
         self.details(page);
         self.left(4, 225, "PRESETS", WHITE);
@@ -204,7 +250,7 @@ impl<P: Stored> Canvas<'_, P> {
         Area::new(49, 223, 36, 14)
     }
 
-    fn row(&mut self, page: &View, index: usize) -> Area {
+    fn row(&mut self, page: &View, index: usize, shift: u16) -> Area {
         let row = &page.items[index];
         let y = LIST + ROW * u16::try_from(index).expect("six rows");
         let selected = index == page.selected;
@@ -216,37 +262,50 @@ impl<P: Stored> Canvas<'_, P> {
             PLATE
         };
         self.rect(0, y, 240, ROW, bg);
-        let accent = if selected {
-            INK
-        } else if row.folder {
-            APRICOT
-        } else {
-            ICE
-        };
-        if row.folder && row.kind == "USB" {
+        if row.icon == Icon::Drive {
             // Only the virtual drive shortcut has a plug. A directory
             // named Files on disk keeps its ordinary folder glyph.
             let ink = if selected { INK } else { MINT };
-            self.rect(8, y + 7, 12, 10, ink);
-            self.rect(20, y + 8, 7, 8, ink);
-            self.rect(19, y + 8, 1, 8, bg);
-            self.rect(23, y + 9, 2, 2, bg);
-            self.rect(23, y + 13, 2, 2, bg);
-            self.rect(10, y + 11, 3, 2, bg);
-        } else if row.folder {
-            self.rect(10, y + 6, 7, 3, accent);
-            self.rect(10, y + 8, 15, 9, accent);
-            self.rect(11, y + 10, 13, 1, bg);
-        } else {
-            self.small(18, y + 7, &row.kind, accent);
+            self.rect(1, y + 8, 9, 8, ink);
+            self.rect(10, y + 9, 5, 6, ink);
+            self.rect(9, y + 9, 1, 6, bg);
+            self.rect(12, y + 10, 1, 1, bg);
+            self.rect(12, y + 13, 1, 1, bg);
+            self.rect(3, y + 11, 2, 2, bg);
+        } else if row.icon == Icon::Folder {
+            let accent = if selected { INK } else { APRICOT };
+            self.rect(1, y + 6, 6, 3, accent);
+            self.rect(1, y + 8, 12, 9, accent);
+            self.rect(2, y + 10, 10, 1, bg);
         }
-        let ink = if selected { INK } else { WHITE };
-        // 31 six-pixel cells end at x=222, short of the selection arrow.
-        self.left(37, y + 7, &row.title, ink);
-        if selected {
-            self.small(232, y + 7, ">", INK);
-        }
+        self.row_text(page, index, shift);
         Area::new(0, y, 240, ROW)
+    }
+
+    fn row_text(&mut self, page: &View, index: usize, shift: u16) -> Area {
+        let row = &page.items[index];
+        let x = inset(row.icon);
+        let y = LIST + ROW * u16::try_from(index).expect("six rows") + 7;
+        if index != page.selected {
+            self.left(x, y, &row.title, WHITE);
+        } else {
+            self.rect(x, y, 240 - x, 10, ICE);
+            // Drop whole cells before rasterizing and let the canvas clip
+            // both partial glyphs. One extra cell covers the right edge.
+            let line = if shift == 0 {
+                row.title.as_str()
+            } else {
+                page.line.as_str()
+            };
+            let start = usize::from(shift / CELL);
+            let visible = &line[start..line.len().min(start + 41)];
+            let half = u16::try_from(visible.len()).expect("visible cells") * (CELL / 2);
+            self.small(x + half - shift % CELL, y, visible, INK);
+            if x != 0 && !shift.is_multiple_of(CELL) {
+                self.rect(x - 5, y, 5, 10, ICE);
+            }
+        }
+        Area::new(x, y, 240 - x, 10)
     }
 
     fn details(&mut self, page: &View) {
@@ -281,6 +340,78 @@ mod tests {
     use super::*;
     use crate::browser::Item;
     use fm1_controls::Encoder;
+
+    #[test]
+    fn long_selection_scrolls_all_forty_cells_and_only_the_text_strip() {
+        let page = |selected| {
+            let mut p = View {
+                selected,
+                ..View::default()
+            };
+            p.push_track(
+                "Feeling of the Raindrop (Original Mix)",
+                12_700,
+                "Fm",
+                "FLAC",
+            );
+            p.push_track("Short", 0, "", "MP3");
+            p
+        };
+        let mut controls = Controls::new();
+        controls.browser.select();
+        let mut screen = Screen::new();
+        let mut image = blank();
+        let start = u32::MAX - 90;
+        let tick = |n| Status {
+            ticks: start.wrapping_add(n),
+            ..Status::default()
+        };
+        let line = page(0).line;
+        let strip = 65 * WIDTH..75 * WIDTH;
+        let mut expected = blank();
+        let mut check = |image: &Pixels, text: &str| {
+            let mut canvas = Canvas(&mut expected);
+            canvas.rect(0, 65, 240, 10, ICE);
+            canvas.left(0, 65, text, INK);
+            assert_eq!(image[strip.clone()], expected[strip.clone()]);
+        };
+        screen.set_page(page(0));
+        screen.draw(&mut image, &controls, tick(0));
+        check(&image, &line[..40]);
+        let before = image;
+        for (elapsed, x) in [(100, 0), (103, 1), (115, 6), (130, 12)] {
+            // Incoming snapshots while audio is decoding must not restart the line.
+            screen.set_page(page(0));
+            let dirty = screen.draw(&mut image, &controls, tick(elapsed));
+            assert_eq!(dirty[0], (x != 0).then_some(Area::new(0, 65, 240, 10)));
+            assert!(dirty[1..].iter().all(Option::is_none));
+            assert_eq!(before[..strip.start], image[..strip.start]);
+            assert_eq!(before[strip.end..], image[strip.end..]);
+            for y in 65..75 {
+                let at = y * WIDTH;
+                assert_eq!(image[at..at + WIDTH - x], before[at + x..at + WIDTH]);
+            }
+        }
+        let end = 100 + 15 * u32::try_from(line.len() - 40).expect("short line");
+        screen.draw(&mut image, &controls, tick(end));
+        check(&image, &line[line.len() - 40..]);
+        assert_eq!(
+            screen.draw(&mut image, &controls, tick(end + 124)),
+            [None; 6]
+        );
+        screen.draw(&mut image, &controls, tick(end + 125));
+        assert_eq!(image, before);
+        screen.draw(&mut image, &controls, tick(end + 260));
+        screen.set_page(page(1));
+        screen.draw(&mut image, &controls, tick(end + 261));
+        assert_eq!(
+            screen.draw(&mut image, &controls, tick(end + 700)),
+            [None; 6]
+        );
+        screen.set_page(page(0));
+        screen.draw(&mut image, &controls, tick(end + 701));
+        assert_eq!(image, before);
+    }
 
     #[test]
     fn presets_updates_the_destination_over_metadata_without_a_usb_refresh() {
@@ -445,8 +576,7 @@ mod tests {
             page.items
                 .push(Item {
                     title: name.try_into().expect("title"),
-                    kind: "MP3".try_into().expect("format"),
-                    folder: false,
+                    icon: Icon::Track,
                 })
                 .expect("row");
         }

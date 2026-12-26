@@ -207,6 +207,55 @@ fn a_held_platter_stops_the_motor_and_scratches_both_rates_across_wrap() {
 }
 
 #[test]
+fn a_late_reverse_fill_cannot_replay_a_cancelled_stroke() {
+    let blocked = || {
+        let mut q = Queue::new();
+        q.position(30_000);
+        ramp(&mut q, PREROLL);
+        let mut d = ready();
+        d.hold = true;
+        d.playing = true;
+        d.jog = -4;
+        let mut out = Window::SILENT;
+        for _ in 0..3 {
+            q.pull(d, &mut out);
+            assert!(!out.active() && !out.starved);
+        }
+        assert!(q.backspin.missing > 0);
+        assert_eq!(travel_rate(&d, q.backspin), -2000);
+        (q, d, out)
+    };
+
+    let (mut q, mut d, mut out) = blocked();
+    d.hold = false;
+    assert_eq!(travel_rate(&d, q.backspin), 1000);
+    q.history = HISTORY;
+    q.pull(d, &mut out);
+    assert!(out.step > 0 && out.frame > 30_000);
+    assert_eq!(q.backspin.missing, 0);
+
+    let (mut q, mut d, mut out) = blocked();
+    d.jog = 0;
+    q.history = HISTORY;
+    for _ in 0..3 {
+        let head = q.consumed;
+        q.pull(d, &mut out);
+        assert!(q.consumed > head);
+        assert_eq!(q.backspin.missing, 0);
+    }
+
+    let (mut q, d, mut out) = blocked();
+    for _ in 0..14 {
+        q.pull(d, &mut out);
+    }
+    q.history = HISTORY;
+    q.pull(d, &mut out);
+    assert_eq!(travel_rate(&d, q.backspin), 0);
+    assert!(!out.active());
+    assert_eq!(q.consumed, 30_000);
+}
+
+#[test]
 fn paused_scrub_clamps_at_the_oldest_sample_and_preserves_a_pending_read() {
     let mut q = Queue::new();
     q.first = CAPACITY - 1;

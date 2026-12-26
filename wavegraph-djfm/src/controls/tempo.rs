@@ -97,7 +97,7 @@ impl Controls {
     /// Eligibility is checked on every panel sweep. Use cross products
     /// so the LED can be derived without a divide. The shared FIR and
     /// key-lock window allow +/-8% plus a separate +/-4% momentary bend.
-    pub(super) fn match_target(&self, follower: usize) -> Option<u32> {
+    pub(crate) fn match_target(&self, follower: usize) -> Option<u32> {
         if !self.decks.iter().all(Settings::loaded) {
             return None;
         }

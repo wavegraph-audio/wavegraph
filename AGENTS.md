@@ -93,6 +93,32 @@ readable at the bottom and the change in brightness should be clear.
 Record the selected setting and any visible flicker with the test
 results. Keep the calibrated default in the BSP so both apps inherit it.
 
+### Bind external buttons and lamps together
+
+For DJFM, derive one `wavegraph_controller::mix_ultra::Buttons` layout
+from the live decks. Use it to decode presses and drive the lamps.
+Register a control for steady light or a blink. Use `indicate` when
+the lamp represents state, such as an occupied hot cue. Preserve
+releases across layout changes. Leave hardware mode lamps to the device.
+Keep one `ButtonLights` per connection and invalidate it on reconnect
+or a dropped packet. Test both accepted inputs and emitted MIDI.
+
+### Keep DJFM waveforms visible
+
+**Never flash a loaded track's waveform blank during normal operation.**
+Keep the last usable lane visible until the next one can replace it
+in a single display update. Only complete starvation of the waveform
+pipeline can justify losing the image for the same track. A silent
+passage is valid waveform data. Invalidate old data on unload or track
+replacement so another recording can never inherit it.
+
+Preserve overlapping samples and analysis across scrubs, backspins,
+cue jumps, and USB retries. Refill behind a reversing playhead in place.
+Do not turn each jog message into a transport reset. Test the piano
+keys and Hercules jogs across multiple buffer boundaries, both playing
+and paused. Check intermediate display frames during delayed refills
+as well as the final playhead and audio.
+
 ### Preserve two-handed performance
 
 **Dedicated controls should never steal focus from the selected control.**

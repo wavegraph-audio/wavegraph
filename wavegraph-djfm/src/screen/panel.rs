@@ -58,10 +58,17 @@ pub(super) fn motion(d: Settings) -> &'static str {
 fn indicators(ctl: &Controls) -> [(&'static str, &'static str); 2] {
     [0, 1].map(|i| {
         let d = ctl.decks[i];
-        let ch = match (d.channel, d.amount) {
-            (_, 0) => "",
-            (Channel::Reverb, _) => "RV",
-            (_, a) if a < 0 => "LP",
+        // A pad can leave the other insert wet while it controls this
+        // one. Keep both audible effects visible after closing FX.
+        let ch = match (
+            d.insert_amount(Channel::Filter),
+            d.insert_amount(Channel::Reverb) != 0,
+        ) {
+            (0, false) => "",
+            (0, true) => "RV",
+            (a, true) if a < 0 => "L+R",
+            (_, true) => "H+R",
+            (a, _) if a < 0 => "LP",
             _ => "HP",
         };
         let beat = match (ctl.fx.enabled, ctl.fx.route, i) {
@@ -608,21 +615,29 @@ impl<P: Stored> Canvas<'_, P> {
             return Some(Area::new(0, y, 240, 30));
         }
 
+        // An assignment change must erase the old marker as well as
+        // drawing the new one. Leave the meters below the knobs alone.
+        #[cfg(feature = "hercules")]
+        let remapped = old.is_some_and(|p| p.fx_knob != ctl.fx_knob);
+        #[cfg(not(feature = "hercules"))]
+        let remapped = false;
         let mut dirty = None;
         if old.is_none() {
             self.rect(0, y, 240, 50, BLACK);
             dirty = Some(Area::new(0, y, 240, 50));
         }
         for (i, x) in [0, 185].into_iter().enumerate() {
-            if old.is_none_or(|p| {
-                p.bank != ctl.bank
-                    || p.decks[i].channel != ctl.decks[i].channel
-                    || if ctl.bank == Bank::Edit {
-                        p.pending != ctl.pending
-                    } else {
-                        p.decks[i].amount != ctl.decks[i].amount
-                    }
-            }) {
+            if remapped
+                || old.is_none_or(|p| {
+                    p.bank != ctl.bank
+                        || p.decks[i].channel != ctl.decks[i].channel
+                        || if ctl.bank == Bank::Edit {
+                            p.pending != ctl.pending
+                        } else {
+                            p.decks[i].amount != ctl.decks[i].amount
+                        }
+                })
+            {
                 self.insert(x, y, i, ctl);
                 Area::new(x, y, 55, 43).include(&mut dirty);
             }
@@ -633,17 +648,35 @@ impl<P: Stored> Canvas<'_, P> {
             self.assignment(y, fx);
             Area::new(56, y, 128, 13).include(&mut dirty);
         }
-        if old.is_none_or(|p| p.fx.division != fx.division) {
+        if remapped || old.is_none_or(|p| p.fx.division != fx.division) {
             // The five beat intervals are equally spaced knob detents.
             let value = fx.division.min(4) * 25;
             let label = crate::division(fx.division).label();
             self.beat_control(56, y + 13, value, "BEAT", label);
             Area::new(56, y + 13, 64, 30).include(&mut dirty);
         }
-        if old.is_none_or(|p| p.fx.depth != fx.depth) {
+        if remapped || old.is_none_or(|p| p.fx.depth != fx.depth) {
             let label = text(format_args!("{}%", fx.depth));
             self.beat_control(120, y + 13, fx.depth, "DEPTH", &label);
             Area::new(120, y + 13, 64, 30).include(&mut dirty);
+        }
+        #[cfg(feature = "hercules")]
+        if dirty.is_some() {
+            use crate::controls::FxKnob;
+            // Give each deck its own half of each shared knob's accent.
+            // Both FILTER knobs can point to the same parameter.
+            for (i, target) in ctl.fx_knob.into_iter().enumerate() {
+                match target {
+                    FxKnob::Insert if ctl.bank == Bank::Fx => {
+                        self.rect([2, 235][i], y + 14, 3, 15, DECK[i]);
+                    }
+                    FxKnob::Insert => {}
+                    FxKnob::Interval | FxKnob::Depth => {
+                        let left = if target == FxKnob::Interval { 56 } else { 120 };
+                        self.rect(left + [2, 33][i], y + 13, 29, 2, DECK[i]);
+                    }
+                }
+            }
         }
         dirty
     }
@@ -771,6 +804,42 @@ mod tests {
         assert_eq!(indicators(&ctl), [("LP", "M SPIRAL"), ("HP", "M SPIRAL")]);
         ctl.fx.enabled = false;
         assert_eq!(indicators(&ctl), [("LP", ""), ("HP", "")]);
+        #[cfg(feature = "hercules")]
+        {
+            ctl.decks[0].select_insert(Channel::Reverb);
+            assert_eq!(indicators(&ctl)[0].0, "LP");
+            ctl.decks[0].amount = 30;
+            assert_eq!(indicators(&ctl)[0].0, "L+R");
+        }
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn fx_markers_move_independently_and_leave_no_stale_accents() {
+        use crate::controls::FxKnob::{Depth, Insert, Interval};
+        let mut ctl = Controls::new();
+        ctl.bank = Bank::Fx;
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        Canvas(&mut frame).strip(56, &ctl, None);
+        assert_eq!(frame[70 * WIDTH + 2], Rgb565::from(DECK[0]));
+        for (targets, columns) in [
+            ([Depth, Interval], [122, 89]),
+            ([Depth, Depth], [122, 153]),
+            ([Interval, Insert], [58, 235]),
+        ] {
+            let old = ctl;
+            ctl.fx_knob = targets;
+            assert_eq!(
+                Canvas(&mut frame).strip(56, &ctl, Some(&old)),
+                Some(Area::new(0, 56, 240, 43))
+            );
+            for (x, ink) in columns.into_iter().zip(DECK) {
+                assert_eq!(frame[70 * WIDTH + x], Rgb565::from(ink));
+            }
+            let mut fresh = [Rgb565::BLACK; WIDTH * WIDTH];
+            Canvas(&mut fresh).strip(56, &ctl, None);
+            assert!(frame == fresh);
+        }
     }
 
     #[test]

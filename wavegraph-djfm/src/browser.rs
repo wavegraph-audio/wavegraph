@@ -275,14 +275,8 @@ impl Input {
 /// Shorten the middle to keep track numbers and mix suffixes visible.
 /// Fold each unsupported glyph to one cell, leaving the disk name intact.
 pub(crate) fn label<const N: usize>(name: &str) -> String<N> {
-    label_with_suffix(name, "")
-}
-
-/// Shorten only the name. The suffix contains printable LCD cells and
-/// leaves at least three cells for an ellipsis.
-fn label_with_suffix<const N: usize>(name: &str, suffix: &str) -> String<N> {
     let mut out = String::new();
-    let width = N.saturating_sub(suffix.len());
+    let width = N;
     let len = name.chars().count();
     let left = width.saturating_sub(3).div_ceil(2);
     let right = len.saturating_sub(width.saturating_sub(3) / 2);
@@ -292,25 +286,43 @@ fn label_with_suffix<const N: usize>(name: &str, suffix: &str) -> String<N> {
                 out.push_str("...").expect("space reserved");
             }
         } else {
-            let cell = if ch.is_ascii_graphic() || ch == ' ' {
-                ch
-            } else {
-                '?'
-            };
-            out.push(cell).expect("bounded by label width");
+            out.push(cell(ch)).expect("bounded by label width");
         }
     }
-    out.push_str(suffix).expect("reserved suffix");
     out
 }
 
+fn cell(ch: char) -> char {
+    if ch.is_ascii_graphic() || ch == ' ' {
+        ch
+    } else {
+        '?'
+    }
+}
+
+fn camelot(raw: &str) -> &'static str {
+    use wavegraph_media::key::Key;
+    Key::from_label(raw).map_or("", Key::camelot)
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Icon {
+    #[default]
+    Track,
+    Folder,
+    Drive,
+}
+
+// The six visible rows only need their first screen of text. Keep one
+// complete line for the cursor, including the longest possible suffix.
+const NAME_CELLS: usize = 255;
+const TAG_CELLS: usize = " [1000BPM, 12A, FLAC]".len();
+type Line = String<{ NAME_CELLS + TAG_CELLS }, u16>;
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Item {
-    pub title: String<31>,
-    /// Folders and the virtual USB root have distinct glyphs. Files use
-    /// the same four-cell format column in both library and drive views.
-    pub kind: String<4>,
-    pub folder: bool,
+    pub title: String<40, u8>,
+    pub icon: Icon,
 }
 
 /// A snapshot contains no handles into a mount. It can outlive one redraw.
@@ -324,6 +336,7 @@ pub(crate) struct View {
     pub usb_error: bool,
     pub folder: String<26>,
     pub items: heapless::Vec<Item, ROWS>,
+    pub line: Line,
     pub selected: usize,
     pub offset: usize,
     pub more: bool,
@@ -335,6 +348,40 @@ pub(crate) struct View {
 }
 
 impl View {
+    fn push(&mut self, name: &str, icon: Icon, suffix: &str) {
+        let mut line: Line = name.chars().take(NAME_CELLS).map(cell).collect();
+        line.push_str(suffix).expect("reserved metadata cells");
+        let title = line[..line.len().min(40)].try_into().expect("ASCII prefix");
+        if self.items.len() == self.selected {
+            self.line = line;
+        }
+        self.items.push(Item { title, icon }).expect("six rows");
+    }
+
+    /// Both directory sources supply the same logical track line. Keep
+    /// the exact centi-BPM in the transport and round only the label.
+    pub(crate) fn push_track(&mut self, name: &str, bpm: u32, key: &str, format: &str) {
+        use core::fmt::Write as _;
+        let mut suffix = String::<TAG_CELLS>::new();
+        if (1..100_000).contains(&bpm) {
+            let rounded = bpm.saturating_add(50) / 100;
+            write!(suffix, " [{rounded}BPM").expect("four digits and unit");
+        }
+        let mut extension: String<4> = format.chars().take(4).map(cell).collect();
+        extension.make_ascii_uppercase();
+        for field in [camelot(key), extension.as_str()] {
+            if !field.is_empty() {
+                let sep = if suffix.is_empty() { " [" } else { ", " };
+                suffix.push_str(sep).expect("separator");
+                suffix.push_str(field).expect("bounded tag");
+            }
+        }
+        if !suffix.is_empty() {
+            suffix.push(']').expect("closing bracket");
+        }
+        self.push(name, Icon::Track, &suffix);
+    }
+
     pub fn message(title: &'static str, hint: &'static str) -> Self {
         Self {
             offline: Some((title, hint)),
@@ -656,22 +703,15 @@ impl<'a> Browser<'a> {
         view.more = list.has_more();
         for row in &list.rows {
             let name = row.label();
-            let (title, ext) = if row.folder {
-                (label(name), "DIR")
+            if row.folder {
+                view.push(name, Icon::Folder, "");
             } else {
                 let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
                 let cache = &self.catalog.cache;
                 let id = cache::Cache::row_id(&list.path, name);
                 let (bpm, key) = cache.lookup(id, Some(row.size));
-                (catalog::track_label(stem, bpm, key), ext)
-            };
-            let mut kind: String<4> = label(ext);
-            kind.make_ascii_uppercase();
-            let _ = view.items.push(Item {
-                title,
-                kind,
-                folder: row.folder,
-            });
+                view.push_track(stem, bpm, key, ext);
+            }
         }
         if let Some(row) = list.rows.get(list.selected()).filter(|row| !row.folder) {
             view.bytes = Some(row.size);
@@ -816,13 +856,25 @@ mod tests {
         controls.decks[0].playing = true;
         assert!(!controls.load_usb(0));
         assert!(controls.load_usb(1));
-        assert!(surface.apply(&mut controls, Status::default(), [9, 0x92, 7, 127], 1));
+        // Loading a USB file unbinds PLAY. The hidden demo transport
+        // must never receive a press while the controller lamp is dark.
+        assert!(
+            !surface.buttons(&controls, &Status::default())[Deck::B]
+                .play
+                .available()
+        );
+        assert!(!surface.apply(&mut controls, Status::default(), [9, 0x92, 7, 127], 1));
         assert!(!controls.decks[1].playing);
         controls.focus = 1;
         controls.apply(|b| b == Button::Play, |_| false, |_| 0);
         assert!(!controls.decks[1].playing);
         assert_eq!(controls.decks[1].usb_audio, crate::stream::State::Loading);
         controls.decks[1].usb_audio = crate::stream::State::Ready;
+        assert!(
+            surface.buttons(&controls, &Status::default())[Deck::B]
+                .play
+                .available()
+        );
         assert!(surface.apply(&mut controls, Status::default(), [9, 0x92, 7, 127], 2));
         assert!(controls.decks[1].playing);
         assert!(!controls.load_usb(1));
@@ -891,10 +943,8 @@ mod tests {
                 .await
                 .expect("mount");
             let page = browser.view();
-            assert_eq!(page.items[0].kind, "MP3");
-            assert_eq!(page.items[0].title, "MIX");
-            assert_eq!(page.items[1].kind, "WAV");
-            assert_eq!(page.items[1].title, "MIX (128BPM, Cm)");
+            assert_eq!(page.items[0].title, "MIX [MP3]");
+            assert_eq!(page.items[1].title, "MIX [128BPM, 5A, WAV]");
         });
     }
 

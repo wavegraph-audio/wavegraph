@@ -1,0 +1,278 @@
+//! Bind Mix Ultra inputs and derive feedback from the same snapshot.
+
+use super::{FIRST_FX_PAD, cue_led, decode, fx_pad_press, pad_led, play_led, sync_led, sync_press};
+use crate::{Control, Deck, buttons::Button};
+use core::ops::{Index, IndexMut};
+
+/// A physical pad in the top row of FX mode, from left to right.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FxPad {
+    /// First pad.
+    One,
+    /// Second pad.
+    Two,
+    /// Third pad.
+    Three,
+    /// Fourth pad.
+    Four,
+}
+
+impl FxPad {
+    /// Physical order on either deck.
+    pub const ALL: [Self; 4] = [Self::One, Self::Two, Self::Three, Self::Four];
+}
+
+/// An input accepted by a Mix Ultra button layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Input {
+    /// A player gesture from the ordinary controller mapping.
+    Control(Control),
+    /// An unshifted SYNC press.
+    Sync(Deck),
+    /// A press in the FX pad bank. The host owns the parameter mapping.
+    FxPad(Deck, FxPad),
+}
+
+/// Software-controlled buttons on one deck. The hardware owns the FX
+/// mode selector lamp, so it has no writable entry here.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DeckButtons {
+    /// PLAY and Shift+PLAY.
+    pub play: Button,
+    /// CUE and Shift+CUE.
+    pub cue: Button,
+    /// SYNC.
+    pub sync: Button,
+    /// HOT CUE A through H, including the shifted layer.
+    pub hot_cues: [Button; 8],
+    /// Select one pad and enable all four choices. `None` unbinds the row.
+    pub fx: Option<FxPad>,
+}
+
+/// The current bindings. Index by [`Deck`] to configure one strip.
+/// Build from the same player state on input and on each feedback tick.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Buttons([DeckButtons; 2]);
+
+impl Index<Deck> for Buttons {
+    type Output = DeckButtons;
+
+    fn index(&self, deck: Deck) -> &Self::Output {
+        &self.0[deck.index()]
+    }
+}
+
+impl IndexMut<Deck> for Buttons {
+    fn index_mut(&mut self, deck: Deck) -> &mut Self::Output {
+        &mut self.0[deck.index()]
+    }
+}
+
+const STRIP: usize = 2 + 8 + FxPad::ALL.len();
+
+impl Buttons {
+    /// Number of addressable lamps across both strips, including SYNC.
+    pub const LAMPS: usize = 2 * STRIP + 2;
+
+    /// Filter presses using the binding that supplies each lamp.
+    /// Always forward releases in case a preview outlived its binding.
+    /// Knobs, wheels, and hardware mode selectors pass through unchanged.
+    #[must_use]
+    pub fn decode(&self, message: [u8; 3]) -> Option<Input> {
+        if let Some(deck) = sync_press(message) {
+            return self[deck].sync.available().then_some(Input::Sync(deck));
+        }
+        if let Some((deck, slot)) = fx_pad_press(message) {
+            self[deck].fx?;
+            return Some(Input::FxPad(deck, FxPad::ALL[usize::from(slot)]));
+        }
+        let control = decode(&message)?;
+        let available = match control {
+            Control::PlayPause(d) | Control::Stutter(d) => self[d].play.available(),
+            Control::Cue(d, true) | Control::Rewind(d) => self[d].cue.available(),
+            Control::HotCue { deck, slot, .. } => {
+                self[deck].hot_cues[usize::from(slot)].available()
+            }
+            _ => true,
+        };
+        available.then_some(Input::Control(control))
+    }
+
+    /// Complete MIDI feedback at the given 100 Hz tick. For a slow link,
+    /// keep [`ButtonLights`] across ticks to send only changed values.
+    #[must_use]
+    pub fn messages(&self, ticks: u32) -> [[u8; 3]; Self::LAMPS] {
+        let mut messages = [[0; 3]; Self::LAMPS];
+        let (rows, sync) = messages.as_chunks_mut::<STRIP>();
+        for (deck, row) in [Deck::A, Deck::B].into_iter().zip(rows) {
+            let d = &self[deck];
+            sync[deck.index()] = sync_led(deck, d.sync.lit(ticks));
+            row[0] = play_led(deck, d.play.lit(ticks));
+            row[1] = cue_led(deck, d.cue.lit(ticks));
+            let (hot, fx) = row[2..].split_at_mut(d.hot_cues.len());
+            for ((led, button), slot) in hot.iter_mut().zip(d.hot_cues).zip(0..) {
+                *led = pad_led(deck, slot, button.lit(ticks));
+            }
+            for ((led, pad), note) in fx.iter_mut().zip(FxPad::ALL).zip(FIRST_FX_PAD..) {
+                *led = pad_led(deck, note, d.fx == Some(pad));
+            }
+        }
+        messages
+    }
+}
+
+/// Feedback state for one MIDI connection. A bit per lamp records each
+/// accepted value. A second bit distinguishes dark from never sent.
+#[derive(Debug, Default)]
+#[allow(
+    missing_copy_implementations,
+    reason = "accepted writes belong to one live connection"
+)]
+pub struct ButtonLights {
+    known: u32,
+    lit: u32,
+}
+
+const _: () = assert!(Buttons::LAMPS <= u32::BITS as usize);
+
+impl ButtonLights {
+    /// Refresh every lamp after connection loss, including dark pads.
+    pub fn invalidate(&mut self) {
+        self.known = 0;
+    }
+
+    /// Send up to `budget` changed messages and return the accepted count.
+    /// Sample at a shared 100 Hz tick. When `send` declines a message,
+    /// stop immediately. The next call considers the latest bindings,
+    /// so an obsolete edge never queues behind a busy transmitter.
+    pub fn apply(
+        &mut self,
+        buttons: &Buttons,
+        ticks: u32,
+        budget: u32,
+        mut send: impl FnMut([u8; 3]) -> bool,
+    ) -> u32 {
+        let mut count = 0_u32;
+        for (i, message) in buttons.messages(ticks).into_iter().enumerate() {
+            if count == budget {
+                break;
+            }
+            let bit = 1_u32 << i;
+            let value = if message[2] == 0 { 0 } else { bit };
+            if self.known & bit != 0 && self.lit & bit == value {
+                continue;
+            }
+            if !send(message) {
+                break;
+            }
+            self.known |= bit;
+            self.lit = (self.lit & !bit) | value;
+            count = count.saturating_add(1);
+        }
+        count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buttons::{Animation, Rate};
+
+    #[test]
+    fn registration_gates_both_layers_but_a_release_can_finish_an_audition() {
+        let mut buttons = Buttons::default();
+        let deck = Deck::A;
+        let press = [0x91, 6, 127];
+        let shift = [0x94, 6, 127];
+        assert_eq!(buttons.decode(press), None);
+        assert_eq!(buttons.decode(shift), None);
+        buttons[deck].cue.register();
+        assert_eq!(buttons[deck].cue.animation(), Some(Animation::Steady));
+        assert!(buttons.messages(15).contains(&press));
+        buttons[deck].cue.register().blink(Rate::Fast);
+        assert!(!buttons[deck].cue.lit(15));
+        assert_eq!(
+            buttons.decode(press),
+            Some(Input::Control(Control::Cue(deck, true)))
+        );
+        assert_eq!(
+            buttons.decode(shift),
+            Some(Input::Control(Control::Rewind(deck)))
+        );
+        assert_eq!(buttons.decode([0x92, 6, 127]), None);
+        buttons[deck].cue.unregister();
+        assert!(!buttons[deck].cue.available());
+        assert!(!buttons[deck].cue.lit(0));
+        assert_eq!(buttons.decode(press), None);
+        for release in [[0x81, 6, 42], [0x94, 6, 0]] {
+            assert_eq!(
+                buttons.decode(release),
+                Some(Input::Control(Control::Cue(deck, false)))
+            );
+        }
+    }
+
+    #[test]
+    fn an_unlit_slot_can_accept_a_cue_and_fx_selection_is_exclusive() {
+        let mut buttons = Buttons::default();
+        let deck = Deck::B;
+        assert_eq!(buttons.decode([0x97, 0x22, 127]), None);
+        assert_eq!(buttons.decode([0x97, 7, 127]), None);
+        buttons[deck].hot_cues[7].indicate(false);
+        assert!(buttons.messages(0).contains(&[0x97, 7, 0]));
+        for (note, clear) in [(7, false), (15, true)] {
+            assert_eq!(
+                buttons.decode([0x97, note, 127]),
+                Some(Input::Control(Control::HotCue {
+                    deck,
+                    slot: 7,
+                    clear
+                }))
+            );
+        }
+        buttons[deck].hot_cues[7].unregister();
+        assert_eq!(
+            buttons.decode([0x87, 15, 64]),
+            Some(Input::Control(Control::HotCueRelease { deck, slot: 7 }))
+        );
+        for selected in FxPad::ALL {
+            buttons[deck].fx = Some(selected);
+            let messages = buttons.messages(0);
+            for (note, pad) in (0x20..).zip(FxPad::ALL) {
+                assert_eq!(
+                    buttons.decode([0x97, note, 127]),
+                    Some(Input::FxPad(deck, pad))
+                );
+                assert!(messages.contains(&[0x97, note, if pad == selected { 127 } else { 0 }]));
+            }
+            assert!(!messages.iter().any(|m| m[1] == super::super::FX));
+        }
+    }
+
+    #[test]
+    fn feedback_coalesces_unsent_changes_and_replays_dark_lamps_on_reconnect() {
+        let mut buttons = Buttons::default();
+        let mut lights = ButtonLights::default();
+        let all = u32::try_from(Buttons::LAMPS).expect("small panel");
+        let messages = buttons.messages(0);
+        for (i, m) in messages.iter().enumerate() {
+            assert!(!messages[..i].contains(m));
+            assert_eq!(m[2], 0);
+        }
+        assert_eq!(lights.apply(&buttons, 0, 0, |_| true), 0);
+        assert_eq!(lights.apply(&buttons, 0, 3, |_| true), 3);
+        assert_eq!(
+            lights.apply(&buttons, 0, all, |_| true),
+            all.saturating_sub(3)
+        );
+        buttons[Deck::A].play.register();
+        assert_eq!(lights.apply(&buttons, 0, all, |_| false), 0);
+        buttons[Deck::A].play.unregister();
+        assert_eq!(lights.apply(&buttons, 0, all, |_| true), 0);
+        buttons[Deck::B].sync.indicate(true);
+        assert_eq!(lights.apply(&buttons, 0, all, |_| false), 0);
+        assert_eq!(lights.apply(&buttons, 0, all, |m| m == [0x92, 5, 127]), 1);
+        lights.invalidate();
+        assert_eq!(lights.apply(&buttons, 0, all, |_| true), all);
+    }
+}

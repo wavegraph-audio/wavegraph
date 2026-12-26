@@ -40,13 +40,53 @@ The filter, three EQ knobs per deck, and all five faders report absolute
 seven-bit positions. The mapping ignores the fine adjustments in paired
 CCs and keeps Shift+High separate from the EQ. Crossfader 0 selects
 deck A and 127 selects deck B. Each deck has independent Play and Cue LEDs.
-The FX selector reports a press on deck note 0x11. The experimental
-`mix_ultra::fx_led` uses the same address for feedback.
+The FX selector reports a press on deck note 0x11. Its lamp indicates
+the hardware pad mode. Use the FX pads for software feedback.
 In HOT CUE mode, the eight pad presses select slots A–H and Shift+pad clears
 the corresponding slot. Both layers report `Control::HotCueRelease` for the
 same slot, so an audition can end even if Shift changed while the pad was
 held. `mix_ultra::hot_cue_led` lights an occupied pad on
 its deck’s performance-pad channel. The other pad modes have separate addresses.
+
+### Bind buttons and drive their lamps
+
+Build a fresh `mix_ultra::Buttons` from the player state on input and on
+each feedback tick. Registration lights a button and accepts its presses.
+Use `indicate` to show a value on a button that still works when dark.
+The four FX pads share one selection per side. A held cue can release
+even after its binding disappears.
+
+```rust
+use wavegraph_controller::{
+    Control, Deck, buttons::Rate,
+    mix_ultra::{ButtonLights, Buttons, FxPad, Input},
+};
+
+let mut buttons = Buttons::default();
+let left = &mut buttons[Deck::A];
+left.play.register().blink(Rate::Slow);
+left.cue.register();
+left.hot_cues[0].indicate(false);
+left.fx = Some(FxPad::One);
+
+assert_eq!(buttons.decode([0x91, 7, 127]),
+           Some(Input::Control(Control::PlayPause(Deck::A))));
+assert_eq!(buttons.decode([0x92, 7, 127]), None);
+assert_eq!(buttons.decode([0x96, 0x22, 127]),
+           Some(Input::FxPad(Deck::A, FxPad::Three)));
+
+// Keep one sender for the connection. Here the link accepts four messages.
+let mut lights = ButtonLights::default();
+let ticks = 25; // 250 ms on the shared 100 Hz clock
+assert_eq!(lights.apply(&buttons, ticks, 4, |_message| true), 4);
+```
+
+Return `false` from the callback if the MIDI output is full. Only accepted
+messages enter the cache. Call `invalidate` after reconnecting to restore
+all lamps, including dark pads. Each host chooses its own sending budget
+and framing. The two- and four-hertz blink rates need only on/off messages.
+
+### Route individual MIDI messages
 
 A desktop or mobile MIDI callback can pass its message directly to
 `mix_ultra::decode`. A USB-MIDI 1.0 host first unwraps the four-byte event

@@ -138,7 +138,7 @@ impl Queue {
             return false;
         }
         self.advance_to(target);
-        self.reverse = super::Reverse::Idle;
+        self.backspin = super::Backspin::IDLE;
         self.phase = 0;
         self.platter = Platter::new();
         self.wheel = 0;
@@ -155,7 +155,8 @@ impl Queue {
 const WARM: usize = 10 * FRAME + HISTORY;
 
 /// Index a boundary every 8192 frames, or every native FLAC packet.
-/// A 4096-frame FLAC file gets about one second of close bookmarks.
+/// A 4096-frame FLAC file gets about one second of close bookmarks,
+/// plus up to nine more packets in the unused cue slots.
 /// MP3 needs the whole PCM ring and its reservoir warmup covered.
 const STRIDE: u32 = 8192;
 const NEAR: usize = 12;
@@ -261,7 +262,20 @@ impl Reader<'_> {
             skip,
             phase: self.down.phase(),
         });
-        self.bookmarks.entries[usize::try_from(near).expect("32-bit frame") % NEAR] = entry;
+        let near = usize::try_from(near).expect("32-bit frame");
+        let entries = &mut self.bookmarks.entries;
+        // Reaching a coarse anchor can mean decoding 15 intervening
+        // FLAC packets. Save a second lap of displaced packet cursors
+        // in unpinned cue slots. A cue always owns its slot first, and
+        // rereading a recent packet must not evict the older cursor.
+        if self.flac.is_some()
+            && let Some(old) = entries[near % NEAR]
+            && old.frame < end
+            && markers[near % MARKS].is_none()
+        {
+            entries[NEAR + FAR + LONG + near % MARKS] = Some(old);
+        }
+        entries[near % NEAR] = entry;
         if !coarse {
             return;
         }
@@ -329,7 +343,7 @@ impl Reader<'_> {
         // The next interval then ends exactly where this decode starts.
         let native = self.flac.as_ref().is_some_and(|s| s.factor == 1);
         let span = if native { BACK.max(BLOCK) } else { BACK };
-        if edge == 0 || history > span {
+        if edge == 0 {
             return false;
         }
         let mut first = edge.saturating_sub(u32::try_from(span).expect("history"));
@@ -345,6 +359,13 @@ impl Reader<'_> {
                 .unwrap_or(first);
         }
         let reserve = usize::try_from(edge - first).expect("history");
+        // Hold at least the same forward tail as two worst-case reverse
+        // packets. A 4096-frame packet instead of 4608 buys 512 extra
+        // frames of lead (9 ms at 44.1 kHz and 1.25x) without shrinking
+        // the forward playback ring or accepting a partial packet.
+        if history > 2 * span - reserve {
+            return false;
+        }
         let next = self.restart(end, edge, reserve, true);
         *self.estimate = Estimate::EMPTY;
         self.crossover = wavegraph_media::waveform::Crossover::ZERO;
