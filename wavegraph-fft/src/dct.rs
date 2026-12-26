@@ -138,7 +138,7 @@ fn checked_scratch<'a, T>(
 }
 
 pub mod algorithm;
-mod borrowed;
+pub(crate) mod borrowed;
 pub use borrowed::Dct4ViaFft;
 
 #[cfg(feature = "alloc")]

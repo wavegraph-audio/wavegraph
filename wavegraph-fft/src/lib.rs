@@ -11,6 +11,9 @@
 //! a half-length complex FFT. Power-of-two real and complex plans can
 //! share a read-only [`TwiddleTable`] across sizes, channels, and directions.
 //!
+//! Enable `ac791n` for explicit, fallible hardware transforms on the
+//! FM-1. The board driver owns the shared FFT and vector peripheral.
+//!
 //! Enable `dct` for cosine and sine transforms, or `mdct` for those
 //! transforms plus windowed, overlapping audio blocks. Both features
 //! support caller-owned storage. Add `alloc` for automatic planning.
@@ -115,6 +118,8 @@ pub use num_traits;
 #[macro_use]
 mod common;
 
+#[cfg(feature = "ac791n")]
+pub mod ac791n;
 /// Individual FFT algorithms
 pub mod algorithm;
 mod array_utils;

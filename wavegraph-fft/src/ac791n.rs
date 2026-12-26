@@ -1,0 +1,404 @@
+//! AC791N hardware transforms for `f32` audio.
+//!
+//! Prepare a plan once with the BSP's checked configuration constructor.
+//! The AC791N supports specific radix schedules. A length with only
+//! factors 2, 3, and 5 can still be absent from its tables.
+//! Keep the [`Engine`] on the audio worker. Each transform borrows it
+//! exclusively and uses its internal SRAM directly for integer conversion.
+//!
+//! The [raw engine] computes an unscaled forward sum and divides the
+//! inverse by `P = 2^floor(log2 N)`. Thus the raw round trip gains
+//! `N/P`. The [SDK wrapper] cancels this with `P/N` (4/5 at 160,
+//! 8/15 at 240). WaveGraph's unnormalized inverse needs just `P`
+//! after undoing the input scale. Do not use a pre-normalized driver.
+//!
+//! [raw engine]: https://github.com/joakimeriksson/fm1-emu/blob/80943d68cb508865701e057a755be468e51d8837/crates/fm1-soc/src/hwdsp.rs#L207-L239
+//! [SDK wrapper]: https://github.com/GizClaw/fw-AC791N_SDK/blob/eb04f1966cf2b7cbb72cbb54db906bcb293b5a4a/apps/common/jl_math/jl_fft.c#L761-L815
+
+#![forbid(unsafe_code)]
+
+use crate::{Direction, FftDirection, Length};
+use num_complex::Complex32;
+
+#[cfg(feature = "dct")]
+mod cosine;
+#[cfg(feature = "dct")]
+pub use cosine::Dct23;
+#[cfg(feature = "dct")]
+mod type4;
+#[cfg(feature = "dct")]
+pub use type4::Dct4;
+
+/// An exclusive AC791N engine using the BSP's prepared configuration `P`.
+///
+/// The board owns the DMA storage for the entire transfer, including
+/// after a timeout. It must deny access until writes have stopped.
+pub trait Engine<P> {
+    /// The driver's failure, including a busy or timed-out peripheral.
+    type Error;
+
+    /// Access the same internal SRAM before and after a job.
+    ///
+    /// # Errors
+    ///
+    /// Return an error if the buffer is still owned by the peripheral.
+    fn words(&mut self) -> Result<&mut [i32], Self::Error>;
+
+    /// Run one in-place, raw integer FFT, waiting for completion.
+    ///
+    /// # Errors
+    ///
+    /// Propagate submission failures and timeouts to the caller.
+    fn run(&mut self, plan: P) -> Result<(), Self::Error>;
+}
+
+/// A rejected block or a failure reported by the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error<E> {
+    /// The sample, bin, or scratch count does not match the plan.
+    Length,
+    /// The board's DMA buffer is too short for this transform.
+    Storage,
+    /// A contributing sample is infinite or NaN.
+    NonFinite,
+    /// The block is too quiet to scale with a normal `f32` multiplier.
+    Underflow,
+    /// The BSP rejected the job or could not complete it.
+    Engine(E),
+}
+
+/// A prepared hardware command and the exponents needed for its scale.
+#[derive(Clone, Copy, Debug)]
+struct Job<P> {
+    plan: P,
+    words: usize,
+    target: u32,
+    restore: u32,
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "10 <= n <= 2048 and binary32 exponents fit u32 arithmetic below"
+)]
+impl<P: Copy> Job<P> {
+    fn new(plan: P, n: usize, words: usize, inverse: bool) -> Self {
+        let (target, restore) = if inverse {
+            // The inverse divides by P, so N/P < 2. Keep inverse peaks
+            // below 2^24, the exact integer range of binary32.
+            (23, n.ilog2())
+        } else {
+            // A 960-point real forward pulse first showed a large error
+            // at 2^27 on the FM-1. Keep the sum of absolute integer
+            // inputs strictly below that value for all forward jobs.
+            // W = words covers every scalar lane, including both parts
+            // of complex samples. With k = floor(log2 W), W < 2^(k+1).
+            // A target exponent of 25-k allows rounding each lane up to
+            // 2^(26-k), so even W such lanes sum to less than 2^27.
+            (25 - words.ilog2(), 0)
+        };
+        Self {
+            plan,
+            words,
+            target,
+            restore,
+        }
+    }
+
+    fn execute<'a, E: Engine<P>>(
+        &self,
+        engine: &'a mut E,
+        input: impl Iterator<Item = Complex32> + Clone,
+    ) -> Result<(&'a [i32], f32), Error<E::Error>> {
+        // Absolute binary32 bit patterns sort in magnitude order.
+        // A NaN or infinity outranks every finite value. Extract the
+        // exponent once for the whole block, outside the conversion loop.
+        let magnitudes = input.clone().map(|z| (z.re.abs(), z.im.abs()));
+        let (peak, sum) = if self.restore == 0 {
+            // A sparse spectrum entering a second DCT-IV can have a
+            // large peak but few contributing bins. Accumulate the
+            // absolute lane sum in the same pass to retain quiet bins.
+            magnitudes.fold((0_u32, 0.0_f32), |(p, s), (a, b)| {
+                (p.max(a.to_bits()).max(b.to_bits()), s + (a + b))
+            })
+        } else {
+            (
+                magnitudes
+                    .map(|(a, b)| a.to_bits().max(b.to_bits()))
+                    .max()
+                    .unwrap_or(0),
+                0.0,
+            )
+        };
+        if peak >= f32::INFINITY.to_bits() {
+            return Err(Error::NonFinite);
+        }
+        if peak == 0 {
+            let words = engine
+                .words()
+                .map_err(Error::Engine)?
+                .get_mut(..self.words)
+                .ok_or(Error::Storage)?;
+            words.fill(0);
+            return Ok((words, 1.0));
+        }
+
+        // For biased exponent e, S = 2^(target - (e-127)). Build S
+        // and P/S directly from their biased exponents.
+        let exponent = peak >> 23;
+        let mut scale = 254 + self.target - exponent;
+
+        if self.restore == 0 {
+            // Each Fourier weight has magnitude one, so the absolute
+            // lane sum bounds every output. Allow for underestimation
+            // before using that sum to recover precision on sparse inputs.
+            // At most 2048 pair sums accumulate in binary32. Along any
+            // path, 2050 roundings (including the padding multiply) lose
+            // at most 2050 x 2^-24 of a nonnegative sum. Rounding up to
+            // 4096 lanes to integers adds at most 2048 units. Padding
+            // by 1/1024 covers both at the 2^27 boundary.
+            let padded = sum * (1.0 + 1.0 / 1024.0);
+            if padded.is_finite() {
+                // Either bound suffices. Use the larger scale, keeping
+                // each lane within the exact integer range of binary32.
+                let by_sum = 254 + 26 - (padded.to_bits() >> 23);
+                let by_lane = 254 + 23 - exponent;
+                scale = scale.max(by_sum.min(by_lane));
+            }
+        }
+
+        // Reject a peak so small that the chosen pair of multipliers
+        // cannot both be represented as normal binary32 values.
+        if scale > 253 {
+            return Err(Error::Underflow);
+        }
+        let encode = f32::from_bits(scale << 23);
+        let decode = f32::from_bits((254 + self.restore - scale) << 23);
+
+        // Round once on the way into the integer engine. The extra
+        // pair at the end of a real forward buffer is output only.
+        let words = engine
+            .words()
+            .map_err(Error::Engine)?
+            .get_mut(..self.words)
+            .ok_or(Error::Storage)?;
+        for (dst, z) in words.as_chunks_mut::<2>().0.iter_mut().zip(input) {
+            *dst = [quantize(z.re * encode), quantize(z.im * encode)];
+        }
+        engine.run(self.plan).map_err(Error::Engine)?;
+        let output = engine
+            .words()
+            .map_err(Error::Engine)?
+            .get(..self.words)
+            .ok_or(Error::Storage)?;
+        Ok((output, decode))
+    }
+}
+
+/// Round a scaled, finite lane to nearest with ties to even. Converting
+/// both members of a pair this way avoids two libm calls on pi32v2.
+#[inline(always)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "the scale bounds the unsigned magnitude by 2^24"
+)]
+fn quantize(x: f32) -> i32 {
+    // Binary32 values from B = 2^23 to 2B have spacing one. Adding B
+    // rounds a smaller magnitude into that interval. Its bit distance
+    // from B is exactly the rounded integer, even at the upper endpoint.
+    const B: f32 = 8_388_608.0;
+    let y = x.abs();
+    debug_assert!(y <= 2.0 * B);
+    let magnitude = if y < B {
+        (y + B).to_bits() - B.to_bits()
+    } else {
+        // In the upper octave the input is already integral. Count from
+        // B without adding it in floating point, which could lose a bit.
+        (1 << 23) + (y.to_bits() - B.to_bits())
+    };
+    let word = magnitude.cast_signed();
+    if x.is_sign_negative() { -word } else { word }
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "round each signed 29-bit result once to the output format"
+)]
+fn unpack(words: &[i32], scale: f32, bins: &mut [Complex32]) {
+    for (z, &[re, im]) in bins.iter_mut().zip(words.as_chunks::<2>().0) {
+        *z = Complex32::new(re as f32 * scale, im as f32 * scale);
+    }
+}
+
+/// A complex hardware FFT in one direction. The plan owns no buffers.
+#[derive(Clone, Copy, Debug)]
+pub struct ComplexFft<P> {
+    job: Job<P>,
+    direction: FftDirection,
+}
+
+impl<P> Length for ComplexFft<P> {
+    fn len(&self) -> usize {
+        self.job.words / 2
+    }
+}
+
+impl<P> Direction for ComplexFft<P> {
+    fn fft_direction(&self) -> FftDirection {
+        self.direction
+    }
+}
+
+impl<P: Copy> ComplexFft<P> {
+    /// Pass `fm1::fft::Plan::complex` as `configure`. Returns `None` if
+    /// the board has no matching schedule for this length and direction.
+    pub fn new(
+        n: usize,
+        direction: FftDirection,
+        configure: impl FnOnce(usize, bool) -> Option<P>,
+    ) -> Option<Self> {
+        if !(10..=2048).contains(&n) {
+            return None;
+        }
+        let inverse = direction == FftDirection::Inverse;
+        let job = Job::new(configure(n, inverse)?, n, n << 1, inverse);
+        Some(Self { job, direction })
+    }
+
+    /// Replace one block with its unnormalized transform.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on an invalid block or driver failure. The block
+    /// remains unchanged on failure.
+    pub fn process<E: Engine<P>>(
+        &self,
+        engine: &mut E,
+        block: &mut [Complex32],
+    ) -> Result<(), Error<E::Error>> {
+        if block.len() != self.len() {
+            return Err(Error::Length);
+        }
+        let input = block.iter().copied();
+        let (words, scale) = self.job.execute(engine, input)?;
+        unpack(words, scale, block);
+        Ok(())
+    }
+}
+
+/// A bidirectional real FFT using the engine's native half spectrum.
+///
+/// The first and last bins represent DC and Nyquist. Both are real.
+/// Layout and round-trip gain match [`crate::RealFft`].
+#[derive(Clone, Copy, Debug)]
+pub struct RealFft<P> {
+    forward: Job<P>,
+    inverse: Job<P>,
+    n: usize,
+}
+
+impl<P> Length for RealFft<P> {
+    fn len(&self) -> usize {
+        self.n
+    }
+}
+
+impl<P: Copy> RealFft<P> {
+    /// Pass `fm1::fft::Plan::real` as `configure`. Returns `None` unless
+    /// the BSP supports both directions at this even length.
+    pub fn new(n: usize, mut configure: impl FnMut(usize, bool) -> Option<P>) -> Option<Self> {
+        if !(20..=2048).contains(&n) || !n.is_multiple_of(2) {
+            return None;
+        }
+        let words = n.checked_add(2)?;
+        Some(Self {
+            forward: Job::new(configure(n, false)?, n, words, false),
+            inverse: Job::new(configure(n, true)?, n, words, true),
+            n,
+        })
+    }
+
+    /// Number of complex bins, including both endpoints.
+    #[must_use]
+    pub fn bins_len(&self) -> usize {
+        self.forward.words / 2
+    }
+
+    /// Analyze adjacent real pairs in the layout of [`crate::RealFft::forward_packed`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on invalid input or a driver failure. No output
+    /// is committed until the engine succeeds.
+    pub fn forward_packed<E: Engine<P>>(
+        &self,
+        engine: &mut E,
+        data: &mut [Complex32],
+    ) -> Result<(), Error<E::Error>> {
+        if data.len() != self.bins_len() {
+            return Err(Error::Length);
+        }
+        let input = data[..self.n / 2].iter().copied();
+        let (words, scale) = self.forward.execute(engine, input)?;
+        unpack(words, scale, data);
+        data[0].im = 0.0;
+        data[self.n / 2].im = 0.0;
+        Ok(())
+    }
+
+    /// Restore adjacent real pairs. The last slot is cleared.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on invalid input or a driver failure, leaving
+    /// the spectrum unchanged.
+    pub fn inverse_packed<E: Engine<P>>(
+        &self,
+        engine: &mut E,
+        data: &mut [Complex32],
+    ) -> Result<(), Error<E::Error>> {
+        if data.len() != self.bins_len() {
+            return Err(Error::Length);
+        }
+        // The real inverse mixes the imaginary endpoints into the
+        // opposite real endpoints. Exclude both from scaling and DMA.
+        let m = self.n / 2;
+        let input = data.iter().enumerate().map(|(k, &z)| {
+            if k == 0 || k == m {
+                Complex32::from(z.re)
+            } else {
+                z
+            }
+        });
+        let (words, scale) = self.inverse.execute(engine, input)?;
+        unpack(&words[..self.n], scale, &mut data[..m]);
+        data[m] = Complex32::default();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quantize;
+
+    #[test]
+    fn nearest_even_through_the_exact_integer_limit() {
+        // Include the floats immediately adjacent to a tie, the last
+        // half-integer, and both boundaries of the unit-spacing octave.
+        for (sample, integer) in [
+            (0.0, 0),
+            (f32::from_bits(0x3eff_ffff), 0),
+            (0.5, 0),
+            (f32::from_bits(0x3f00_0001), 1),
+            (1.5, 2),
+            (2.5, 2),
+            (8_388_607.5, 8_388_608),
+            (8_388_608.0, 8_388_608),
+            (8_388_609.0, 8_388_609),
+            (16_777_215.0, 16_777_215),
+            (16_777_216.0, 16_777_216),
+        ] {
+            assert_eq!(quantize(sample), integer);
+            assert_eq!(quantize(-sample), -integer);
+        }
+    }
+}

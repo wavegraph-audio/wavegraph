@@ -176,6 +176,79 @@ by Elliott Mahler and contributors. WaveGraph uses its own FFT plans,
 supports borrowed storage, and shares the sine and cosine tables for
 direct sums through reflection symmetry.
 
+## FM-1 hardware transforms
+
+Enable `ac791n` in this crate and `fft` in the FM-1 BSP. This path
+works with default features disabled. It needs the BSP version that
+provides `Board::take_fft`. The ordinary FFT planner keeps its software
+backends. The hardware needs exclusive access, has finite integer
+precision, and can time out, so the application selects it explicitly.
+
+Claim the peripheral once before moving the board's other fields.
+One worker can run multiple plans on the same DMA buffer. The following
+adapter keeps the polling policy in the application.
+
+```rust,ignore
+use fm1::fft::{self, Fft, Plan, Storage};
+use wavegraph_fft::ac791n::{Engine, RealFft};
+
+struct Worker(Fft<2050>);
+
+impl Engine<Plan> for Worker {
+    type Error = fft::Error;
+
+    fn words(&mut self) -> Result<&mut [i32], Self::Error> {
+        self.0.words()
+    }
+
+    fn run(&mut self, plan: Plan) -> Result<(), Self::Error> {
+        // Example poll limit. Measure the bound against the audio deadline.
+        self.0.run(plan, 10_000)
+    }
+}
+
+fn prepare(board: &fm1::Board) -> Result<(Worker, RealFft<Plan>), fft::Error> {
+    static STORAGE: Storage<2050> = Storage::new();
+    let real = RealFft::new(2048, Plan::real).expect("supported size");
+    Ok((Worker(board.take_fft(&STORAGE)?), real))
+}
+```
+
+For 2,048 real samples use a block of 1,025 `Complex32` values in the
+packed layout above. Call `real.forward_packed(&mut worker, &mut block)`
+and `real.inverse_packed(&mut worker, &mut block)`. The block and the
+separate integer DMA buffer each occupy 8,200 bytes, plus the BSP
+descriptor and alignment. Place large buffers outside the audio stack.
+
+| Transform | BSP plan | Additional complex slots for rotations and work, each |
+| --- | --- | --- |
+| Real FFT, length N | `Plan::real` at N | 0 |
+| Complex FFT, length N | `Plan::complex` at N | 0 |
+| DCT-II / III, length N | Real FFT at N | N/2 + 1 |
+| DCT-IV, length N | Forward complex FFT at N/2 | N/2 |
+| MDCT / IMDCT, N bins | Same as DCT-IV, plus a 2N-sample window | N/2 |
+
+For example, a 320-point DCT-IV uses the 160-point complex engine.
+Create an `ac791n::ComplexFft` with `FftDirection::Forward` and
+`Plan::complex`, then pass it to `ac791n::Dct4::new`. For DCT-II and
+III, pass the real plan to `ac791n::Dct23::new`. Prepare rotations
+once outside the audio callback. A DCT-II/III pair or two DCT-IVs
+give a gain of N/2. Use `mdct::window_fn::Window::fill_invertible`
+for half-overlapping MDCT frames with synthesis gain built in.
+
+Unsupported configurations return `None`. Keep the software plan for
+those lengths, including the 9-point FFT in an 18-bin MP3 transform.
+The hardware path scales each frame by a power of two, rounds to signed
+integers, and restores WaveGraph's unnormalized gain. This costs
+precision for quiet samples near loud ones. For sparse spectra, the
+sum of absolute values gives a tighter bound than assuming every
+sample is at the peak. The forward path keeps the sum of absolute
+integer inputs below `2^27`, including rounding. On an FM-1 a 960-point
+real FFT showed a large error for a pulse at that amplitude, even
+though the expected output fit in 29 signed bits. This is an empirical
+precaution. Intermediate stages can still round or overflow. Check
+levels and worst-case latency on the board before use.
+
 ## License
 
 The Rust code is licensed under either of

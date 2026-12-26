@@ -214,10 +214,6 @@ impl<D, W> MdctViaDct4<D, W> {
     }
 }
 
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "Each fold index is bounded by the checked half-block length. Signal arithmetic is floating point."
-)]
 impl<T: DctNum, D, W> Mdct<T> for MdctViaDct4<D, W>
 where
     D: Deref + Send + Sync,
@@ -233,22 +229,7 @@ where
     ) {
         self.check(input_a, input_b, output, scratch);
 
-        // Let A, B, C, D denote the four consecutive quarters of w*x.
-        // The DCT-IV basis at index j = n + N/2 is even about -1/2
-        // and changes sign after a shift of 2N. Reflecting j about
-        // N - 1/2 therefore negates the basis as well.
-        let half = self.len / 2;
-        let (wa, wb) = self.window.as_ref().split_at(self.len);
-        let (low, high) = output.split_at_mut(half);
-
-        // A maps directly to the upper half. B reflects onto A. C
-        // reflects onto the lower half, and D shifts back by 2N.
-        // Pair each quarter with its reversed neighbor as we window it.
-        for i in 0..half {
-            let reverse = half - 1 - i;
-            low[i] = -input_b[reverse] * wb[reverse] - input_b[half + i] * wb[half + i];
-            high[i] = input_a[i] * wa[i] - input_a[half + reverse] * wa[half + reverse];
-        }
+        fold(self.window.as_ref(), input_a, input_b, output);
         self.dct
             .process_dct4_with_scratch(output, &mut scratch[self.len..self.scratch_len]);
     }
@@ -268,18 +249,54 @@ where
         folded.copy_from_slice(input);
         self.dct.process_dct4_with_scratch(folded, work);
 
-        // Transpose the fold by sending each value back to both contributing
-        // indices with the original signs and window weights. Addition keeps
-        // the opposite reflection from the neighboring frame for cancellation.
-        let half = self.len / 2;
-        let (low, high) = folded.split_at(half);
-        let (wa, wb) = self.window.as_ref().split_at(self.len);
-        for i in 0..half {
-            let reverse = half - 1 - i;
-            output_a[i] = output_a[i] + high[i] * wa[i];
-            output_a[half + reverse] = output_a[half + reverse] - high[i] * wa[half + reverse];
-            output_b[reverse] = output_b[reverse] - low[i] * wb[reverse];
-            output_b[half + i] = output_b[half + i] - low[i] * wb[half + i];
-        }
+        overlap(self.window.as_ref(), folded, output_a, output_b);
+    }
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "four equal quarters of the checked window bound every index"
+)]
+pub(crate) fn fold<T: DctNum>(window: &[T], input_a: &[T], input_b: &[T], output: &mut [T]) {
+    // Let A, B, C, D denote the four consecutive quarters of w*x.
+    // The DCT-IV basis at index j = n + N/2 is even about -1/2
+    // and changes sign after a shift of 2N. Reflecting j about
+    // N - 1/2 therefore negates the basis as well.
+    let half = output.len() / 2;
+    let (wa, wb) = window.split_at(output.len());
+    let (low, high) = output.split_at_mut(half);
+
+    // A maps directly to the upper half. B reflects onto A. C
+    // reflects onto the lower half, and D shifts back by 2N.
+    // Pair each quarter with its reversed neighbor as we window it.
+    for i in 0..half {
+        let reverse = half - 1 - i;
+        low[i] = -input_b[reverse] * wb[reverse] - input_b[half + i] * wb[half + i];
+        high[i] = input_a[i] * wa[i] - input_a[half + reverse] * wa[half + reverse];
+    }
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "four equal quarters of the checked window bound every index"
+)]
+pub(crate) fn overlap<T: DctNum>(
+    window: &[T],
+    folded: &[T],
+    output_a: &mut [T],
+    output_b: &mut [T],
+) {
+    // Transpose the fold by sending each value back to both contributing
+    // indices with the original signs and window weights. Addition keeps
+    // the opposite reflection from the neighboring frame for cancellation.
+    let half = folded.len() / 2;
+    let (low, high) = folded.split_at(half);
+    let (wa, wb) = window.split_at(folded.len());
+    for i in 0..half {
+        let reverse = half - 1 - i;
+        output_a[i] = output_a[i] + high[i] * wa[i];
+        output_a[half + reverse] = output_a[half + reverse] - high[i] * wa[half + reverse];
+        output_b[reverse] = output_b[reverse] - low[i] * wb[reverse];
+        output_b[half + i] = output_b[half + i] - low[i] * wb[half + i];
     }
 }

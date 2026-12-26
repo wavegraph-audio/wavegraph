@@ -43,6 +43,8 @@ jobs:
       - run: cargo test -p wavegraph-fft --locked
       - run: cargo test -p wavegraph-fft --locked --no-default-features --features alloc
       - run: cargo test -p wavegraph-fft --locked --no-default-features
+      - name: Check AC791N scaling, DCTs, and overlap against Fourier sums
+        run: cargo test -p wavegraph-fft --locked --no-default-features --features ac791n,mdct --lib --test ac791n
       - name: Check real transforms with and without a planner
         run: |
           cargo test -p wavegraph-fft --locked --features mdct --test dct
@@ -61,6 +63,7 @@ jobs:
         run: |
           rustup target add thumbv6m-none-eabi
           cargo check -p wavegraph-fft --locked --lib --no-default-features --target thumbv6m-none-eabi
+          cargo check -p wavegraph-fft --locked --lib --no-default-features --features ac791n,mdct --target thumbv6m-none-eabi
           cargo build -p wavegraph-fft --locked --lib --no-default-features --features mdct --target thumbv6m-none-eabi
           out=target/thumbv6m-none-eabi/debug
           rustc --edition 2024 -Dwarnings --target thumbv6m-none-eabi \
