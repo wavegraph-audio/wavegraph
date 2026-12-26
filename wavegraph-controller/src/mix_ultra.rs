@@ -13,6 +13,7 @@ use wavegraph_core::midi::{MidiMessage, Note};
 pub use crate::Jog;
 use crate::{Control, Deck, EqBand};
 
+const SYNC: u8 = 0x05;
 const CUE: u8 = 0x06;
 const PLAY: u8 = 0x07;
 const LOAD: u8 = 0x0d;
@@ -156,6 +157,23 @@ pub fn decode(message: &[u8]) -> Option<Control> {
     })
 }
 
+/// Decode one unshifted SYNC press for hosts that support tempo matching.
+/// Releases and the Shift layer must never toggle the link.
+#[must_use]
+pub const fn sync_press(message: [u8; 3]) -> Option<Deck> {
+    match message {
+        [0x91, SYNC, 1..=127] => Some(Deck::A),
+        [0x92, SYNC, 1..=127] => Some(Deck::B),
+        _ => None,
+    }
+}
+
+/// Encode a deck's SYNC lamp on the same note as its button.
+#[must_use]
+pub const fn sync_led(deck: Deck, enabled: bool) -> [u8; 3] {
+    led(deck, SYNC, enabled)
+}
+
 /// Encode the on/off state of a deck's Play LED as one MIDI message.
 #[must_use]
 pub const fn play_led(deck: Deck, playing: bool) -> [u8; 3] {
@@ -218,6 +236,21 @@ mod tests {
             assert_eq!(decode(&fx_led(deck, true)), Some(Control::Fx(deck)));
             assert_eq!(decode(&fx_led(deck, false)), None);
             assert_eq!(decode(&[0x90 | shifted, FX, 127]), None);
+        }
+    }
+
+    #[test]
+    fn sync_is_an_unshifted_press_and_has_one_lamp_per_deck() {
+        for (deck, status, shift) in [(Deck::A, 0x91, 0x94), (Deck::B, 0x92, 0x95)] {
+            assert_eq!(sync_led(deck, true), [status, 5, 127]);
+            assert_eq!(sync_led(deck, false), [status, 5, 0]);
+            for velocity in [1, 127] {
+                assert_eq!(sync_press([status, 5, velocity]), Some(deck));
+                assert_eq!(sync_press([shift, 5, velocity]), None);
+            }
+            assert_eq!(sync_press([status, 5, 0]), None);
+            assert_eq!(sync_press([status & 0xef, 5, 64]), None);
+            assert_eq!(sync_press([status, 5, 128]), None);
         }
     }
 

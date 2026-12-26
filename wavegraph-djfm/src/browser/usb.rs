@@ -313,6 +313,7 @@ async fn session(
     let drive = exchange.open().await;
     let label = Label::default();
     let mut volume = label.mount(drive).await?;
+    catalog.cache = super::cache::Cache::new();
     exchange.awaiting_root.set(true);
     let mut browser = Browser::new(volume.open_root(), catalog);
     browser.initialize(&mut volume).await?;
@@ -329,6 +330,23 @@ async fn session(
     loop {
         exchange.action.set("AUDIO");
         let pumped = player.pump(&mut volume, input).await?;
+        // Move changes into the index before another LOAD can replace
+        // either path. No path scan or index lookup on ordinary packets.
+        let mut refreshed = false;
+        for (i, slot) in browser.loaded.iter().enumerate() {
+            if let Some((bpm, key)) = player.take_estimate(i)
+                && let Some(track) = slot
+            {
+                let cache = &mut browser.catalog.cache;
+                cache.remember(
+                    super::cache::Cache::id(&track.path),
+                    track.file.size(),
+                    bpm,
+                    key,
+                );
+                refreshed = true;
+            }
+        }
         let mut next = None;
         let mut current = None;
         let mut quiet = false;
@@ -354,6 +372,9 @@ async fn session(
             browser.catalog.cancel_warm();
             dwell.visit = current;
             dwell.restart(now());
+        }
+        if refreshed && current.is_some() && next.is_none() {
+            PAGE.signal(browser.view());
         }
         match next {
             Some(Command::Rescan) => return Ok(()),
@@ -390,12 +411,22 @@ async fn session(
                 if let Some((i, revision)) = assigned
                     && let Some(track) = &browser.loaded[i]
                 {
+                    let cache = &browser.catalog.cache;
+                    let (bpm, key) = cache.lookup(
+                        super::cache::Cache::id(&track.path),
+                        Some(track.file.size()),
+                    );
+                    input(&mut |controls| {
+                        controls.set_bpm(i, track.visual.bpm);
+                        controls.estimate_bpm(i, bpm);
+                    });
                     player.install(
                         i,
                         track.file,
                         revision,
                         [track.visual.bpm == 0, track.visual.key.is_empty()],
                     );
+                    player.seed(i, bpm, key);
                 }
                 PAGE.signal(browser.view());
                 dwell.restart(now());
@@ -411,6 +442,11 @@ async fn session(
                         // Only newly validated detail cursors cross into the
                         // player. They never leave this mount or reach the LCD.
                         for (i, slot) in browser.loaded.iter_mut().enumerate() {
+                            if let Some(track) = slot.as_ref()
+                                && (1..100_000).contains(&track.visual.bpm)
+                            {
+                                input(&mut |controls| controls.set_bpm(i, track.visual.bpm));
+                            }
                             if let Some(detail) =
                                 slot.as_mut().and_then(|track| track.detail.take())
                             {

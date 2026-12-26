@@ -72,6 +72,31 @@ fn releasing_reverse_during_a_maximum_packet_keeps_the_forward_seam() {
 }
 
 #[test]
+fn releasing_reverse_can_recover_from_a_prior_forward_starvation() {
+    // A drive stall set the forward preroll latch. Reverse then filled
+    // most of the ring with history. The motor must free packet space
+    // before waiting for more audio, even though it cannot advance yet.
+    let mut q = Queue::new();
+    q.position(30_000);
+    q.history = CAPACITY - 2 * FRAME;
+    q.len = 2 * FRAME;
+    q.refilling = true;
+    let mut deck = Controls::new().decks[0];
+    deck.usb = true;
+    deck.usb_audio = State::Ready;
+    deck.playing = true;
+    let mut out = Window::SILENT;
+    q.pull(deck, &mut out);
+    assert!(out.starved && !out.active());
+    assert_eq!(q.consumed, 30_000);
+    assert!(q.room() >= BLOCK);
+    q.append(&[[7, -7]; BLOCK]);
+    q.pull(deck, &mut out);
+    assert!(out.active() && !out.starved);
+    assert!(q.consumed > 30_000);
+}
+
+#[test]
 fn repeatedly_cue_across_the_ring_boundary_without_moving_the_decoder() {
     let mut q = Queue::new();
     q.first = CAPACITY - 103;
@@ -160,6 +185,107 @@ async fn prime(
     }
     assert_eq!(controls.decks[deck].usb_audio, State::Ready);
     count
+}
+
+#[test]
+fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state() {
+    // RFC 9639 sections 8.2 and 9.1. Each stereo packet identifies its
+    // 4096-sample interval by two opposite constant channel values.
+    let mut data = b"fLaC\x80\0\0\x22".to_vec();
+    data.extend([0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
+    data.extend([0x0a, 0xc4, 0x42, 0xf0, 0, 1, 0x80, 0]);
+    data.extend([0; 16]);
+    for n in 0..24_u8 {
+        let mut packet = [0xff, 0xf8, 0xc9, 0x18, n, 0, 0, 0, n + 1, 0, 0xff, !n];
+        // Include header CRC-8 (section 9.1.8) before the packet CRC.
+        // The outgoing high bit selects polynomial x^8 + x^2 + x + 1.
+        let mut header = 0_u8;
+        for byte in &packet[..5] {
+            header ^= byte;
+            for _ in 0..8 {
+                header = (header << 1) ^ if header >= 128 { 7 } else { 0 };
+            }
+        }
+        packet[5] = header;
+        let mut crc = wavegraph_flac::Crc16Ansi::new(0);
+        crc.process_buf_bytes(&packet);
+        data.extend(packet);
+        data.extend(crc.crc().to_be_bytes());
+    }
+    let files = [FileSpec {
+        short: "STEP    FLA",
+        name: "",
+        long: false,
+        data: &data,
+    }];
+    embassy_futures::block_on(async {
+        let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+            .await
+            .expect("mount");
+        let mut a = decoder();
+        let mut b = decoder();
+        let pipes = [const { Mutex::new(RefCell::new(Queue::new())) }; 2];
+        let [mut first, mut second] = [const { Estimate::EMPTY }; 2];
+        let mut player = Player {
+            readers: [
+                Reader::new(&mut a, &pipes[0], &mut first),
+                Reader::new(&mut b, &pipes[1], &mut second),
+            ],
+            pcm: &mut [[0; BLOCK]; 2],
+            packet: &mut [0; LIMIT + 2],
+            next: 0,
+        };
+        let mut out = Window::SILENT;
+        for playing in [false, true] {
+            let mut c = Controls::new();
+            assert!(c.load_usb(0));
+            let file = volume.open_file("STEP.FLA").await.expect("open");
+            player.install(0, file, c.decks[0].cue, [false; 2]);
+            prime(&mut player, &mut volume, &mut c, 0).await;
+            // Put the back of the queue exactly on a packet boundary.
+            let target = 12 * 4096 + u32::try_from(HISTORY).expect("history");
+            c.decks[0].jump(u64::from(target));
+            prime(&mut player, &mut volume, &mut c, 0).await;
+            c.decks[0].playing = playing;
+            c.decks[0].scrub = -1;
+            let revision = c.decks[0].cue;
+            let mut reads = 0;
+            let mut position = i64::from(target) << 16;
+            // Give USB one turn per ten DAC refills, about 29 ms.
+            // 140 blocks at 1.25x cover 5.47 packets. Even with one
+            // lookahead packet the decoder needs at most seven turns.
+            for turn in 0..140 {
+                if turn % 10 == 0 {
+                    reads += usize::from(
+                        player
+                            .pump(&mut volume, &mut |f| f(&mut c))
+                            .await
+                            .expect("read"),
+                    );
+                }
+                let deck = c.decks[0];
+                assert_eq!(
+                    (deck.usb_audio, deck.playing, deck.cue),
+                    (State::Ready, playing, revision)
+                );
+                access(&pipes[0], |q| {
+                    let level = i16::try_from(q.consumed / 4096 + 1).expect("packet");
+                    assert_eq!(q.pcm[q.first], [level, -level]);
+                    q.pull(deck, &mut out);
+                    assert!(out.active() && out.step < 0);
+                    position += i64::from(out.step) * 128;
+                    assert_eq!((i64::from(q.consumed) << 16) + i64::from(q.phase), position);
+                });
+            }
+            assert!(reads <= 7, "{reads} reads");
+            c.decks[0].scrub = 0;
+            access(&pipes[0], |q| {
+                q.pull(c.decks[0], &mut out);
+                assert_eq!(out.active(), playing);
+                assert_eq!(out.step > 0, playing);
+            });
+        }
+    });
 }
 
 #[test]

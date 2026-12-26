@@ -1,0 +1,162 @@
+//! One reversible BPM match for the mixer. The pressed deck follows the
+//! other deck's persistent speed. Neither needle moves, and temporary
+//! nudges and scratches never become part of the target.
+
+use super::{Controls, Settings};
+
+/// A snapshot lasts until either side disengages. Keep the original
+/// fader setting even when a controller moves while both tempos are held.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Match {
+    manual: i16,
+    tenths: u16,
+    /// Q16 step correction for 44.1 and 48 kHz, respectively.
+    fine: [i8; 2],
+}
+
+// The DAC consumes 24_000_000 / 544 frames per second. Convert a source
+// rate to Q16 frames per DAC frame by rounding rate * 544 * 65536 / 24e6.
+#[cfg(feature = "browser")]
+const UNITY: [i32; 2] = [65_510, 71_303];
+
+impl Settings {
+    #[cfg(feature = "browser")]
+    pub(crate) fn bpm_tenths(&self, source: u32) -> u32 {
+        if let Some(link) = self.sync {
+            return u32::from(link.tenths);
+        }
+        if !(1..100_000).contains(&source) {
+            return 0;
+        }
+        tenths(source.saturating_mul(self.tempo_rate().unsigned_abs().into()))
+    }
+
+    /// Both the transport and the vocoder need the same source advance.
+    /// Apply the small residual after the ordinary pitch and rim bend so
+    /// a nudge still changes the speed by the usual number of steps.
+    #[cfg(all(
+        feature = "browser",
+        any(target_os = "none", test, feature = "key-lock")
+    ))]
+    pub(crate) fn source_step(&self, rate48: bool) -> i32 {
+        let i = usize::from(rate48);
+        let step = rounded_step(UNITY[i], self.motor_rate());
+        step.saturating_add(self.sync.map_or(0, |link| i32::from(link.fine[i])))
+    }
+}
+
+// Source BPM is in hundredths and the speed is in thousandths. Divide
+// their product by 10 * 1000 to get tenths, rounding once for the LCD.
+fn tenths(target: u32) -> u32 {
+    (target.saturating_add(5000) / 10_000).clamp(10, 9999)
+}
+
+#[cfg(feature = "browser")]
+fn rounded_step(unity: i32, rate: i16) -> i32 {
+    unity.saturating_mul(i32::from(rate)).saturating_add(500) / 1000
+}
+
+impl Controls {
+    pub(crate) fn sync_active(&self) -> bool {
+        self.decks[0].sync.is_some()
+    }
+
+    #[cfg(feature = "browser")]
+    pub(crate) fn set_bpm(&mut self, index: usize, bpm: u32) {
+        // A failed decoder, replacement, or eject invalidates the pair.
+        if !(1..100_000).contains(&bpm) {
+            self.unlink();
+            self.bpm[index] = 0;
+            self.supplied[index] = false;
+        } else {
+            self.bpm[index] = bpm;
+            self.supplied[index] = true;
+        }
+    }
+
+    /// Catalog and ANLZ metadata take precedence, even when the export
+    /// arrives after the decoder started estimating a raw file.
+    #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+    pub(crate) fn estimate_bpm(&mut self, index: usize, bpm: u32) {
+        if !self.supplied[index] && (1..100_000).contains(&bpm) {
+            self.bpm[index] = bpm;
+        }
+    }
+
+    fn recording(&self, i: usize) -> u32 {
+        #[cfg(feature = "browser")]
+        if self.decks[i].usb {
+            return self.bpm[i];
+        }
+        // The two records in the non-USB preview run at 128 BPM.
+        #[cfg(not(feature = "browser"))]
+        let _ = i;
+        12_800
+    }
+
+    /// Eligibility is checked on every panel sweep. Use cross products
+    /// so the LED can be derived without a divide. The shared FIR and
+    /// key-lock window allow +/-8% plus a separate +/-4% momentary bend.
+    pub(super) fn match_target(&self, follower: usize) -> Option<u32> {
+        if !self.decks.iter().all(Settings::loaded) {
+            return None;
+        }
+        let leader = follower ^ 1;
+        let source = self.recording(follower);
+        let rate = self.decks[leader].tempo_rate().unsigned_abs();
+        let target = self.recording(leader).saturating_mul(u32::from(rate));
+        (source != 0
+            && (source.saturating_mul(920)..=source.saturating_mul(1080)).contains(&target))
+        .then_some(target)
+    }
+
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "match_target requires both sources in 1..100000. The largest numerator is below 71303 * 108000000 + 50000000."
+    )]
+    pub(crate) fn toggle_sync(&mut self, follower: usize) {
+        if self.sync_active() {
+            self.unlink();
+            return;
+        }
+        let Some(target) = self.match_target(follower) else {
+            return;
+        };
+        // Derive both snapshots from the same unrounded tempo. Subsequent
+        // estimates can inform the next press without moving a live mix.
+        let mut decks = self.decks;
+        for (index, deck) in decks.iter_mut().enumerate() {
+            let source = self.recording(index);
+            let rate = i16::try_from(target.saturating_add(source / 2) / source)
+                .expect("within the pitch range");
+            // An ordinary detent changes speed by 0.001. Rounding only
+            // to detents can drift by 30 ms per minute. Compute the exact
+            // Q16 step once at engagement. Its distance from the nearest
+            // detent is at most ceil(71303 / 2000) = 36 step units.
+            #[cfg(feature = "browser")]
+            let fine = UNITY.map(|unity| {
+                let den = i64::from(source) * 1000;
+                let step = (i64::from(unity) * i64::from(target) + den / 2) / den;
+                i8::try_from(step - i64::from(rounded_step(unity, rate)))
+                    .expect("within one detent")
+            });
+            #[cfg(not(feature = "browser"))]
+            let fine = [0; 2];
+            deck.sync = Some(Match {
+                manual: deck.pitch,
+                tenths: u16::try_from(tenths(target)).expect("four digits"),
+                fine,
+            });
+            deck.pitch = rate.saturating_sub(1000);
+        }
+        self.decks = decks;
+    }
+
+    pub(super) fn unlink(&mut self) {
+        for deck in &mut self.decks {
+            if let Some(link) = deck.sync.take() {
+                deck.pitch = link.manual;
+            }
+        }
+    }
+}

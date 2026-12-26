@@ -17,7 +17,7 @@ impl Queue {
             .map_or_else(|| self.producer(), |fill| fill.next)
     }
 
-    fn oldest(&self) -> u32 {
+    pub(super) fn oldest(&self) -> u32 {
         self.consumed
             .saturating_sub(u32::try_from(self.history).expect("history"))
     }
@@ -154,10 +154,11 @@ impl Queue {
 /// retained sample. See ISO/IEC 11172-3, Layer III main_data_begin.
 const WARM: usize = 10 * FRAME + HISTORY;
 
-/// Index one packet boundary every 8192 frames. Even with the entire
-/// PCM ring ahead of the head, eight buckets still span the MP3 warmup.
+/// Index a boundary every 8192 frames, or every native FLAC packet.
+/// A 4096-frame FLAC file gets about one second of close bookmarks.
+/// MP3 needs the whole PCM ring and its reservoir warmup covered.
 const STRIDE: u32 = 8192;
-const NEAR: usize = 8;
+const NEAR: usize = 12;
 const _: () = assert!((NEAR - 1) * STRIDE as usize > CAPACITY + WARM);
 const FAR: usize = 4;
 // At 48 kHz the oldest of eight anchors spaced by 32 buckets is
@@ -205,6 +206,11 @@ impl Reader<'_> {
         // own packet boundaries without depending on earlier samples.
         if self.flac.is_none() && self.raw.is_none() {
             frame.saturating_sub(u32::try_from(10 * FRAME + history).expect("MP3 preroll"))
+        } else if self.flac.as_ref().is_some_and(|s| s.factor == 1) {
+            // Independent FLAC packets need no filter warmup at native
+            // rate. Even 32 unnecessary samples would cost another read
+            // and decode when the stroke starts at a packet boundary.
+            frame.saturating_sub(u32::try_from(history).expect("history"))
         } else {
             // Keep a full reverse stroke, plus 32 frames of filter
             // warmup. Two 31-tap filters span 30 + 2*30 native
@@ -221,7 +227,15 @@ impl Reader<'_> {
         frames: usize,
     ) {
         let start = end - u32::try_from(frames).expect("one packet");
-        if end / STRIDE == start / STRIDE {
+        let bucket = end / STRIDE;
+        let coarse = bucket != start / STRIDE;
+        let stride = self
+            .flac
+            .as_ref()
+            .filter(|s| s.factor == 1)
+            .map_or(STRIDE, |s| u32::try_from(s.block).expect("FLAC block"));
+        let near = end / stride;
+        if near == start / stride && !coarse {
             return;
         }
 
@@ -247,8 +261,11 @@ impl Reader<'_> {
             skip,
             phase: self.down.phase(),
         });
-        let bucket = usize::try_from(end / STRIDE).expect("32-bit frame");
-        self.bookmarks.entries[bucket % NEAR] = entry;
+        self.bookmarks.entries[usize::try_from(near).expect("32-bit frame") % NEAR] = entry;
+        if !coarse {
+            return;
+        }
+        let bucket = usize::try_from(bucket).expect("32-bit frame");
         // Every eighth bucket starts about 1.5 seconds after the prior one.
         if bucket.is_multiple_of(8) {
             self.bookmarks.entries[NEAR + (bucket / 8) % FAR] = entry;
@@ -306,17 +323,35 @@ impl Reader<'_> {
         if writing {
             return true;
         }
-        if edge == 0 || history > BACK {
+        // With a 3456-frame interval, even a 4096-frame recording
+        // repeatedly decodes the same FLAC packets. Fit a whole native
+        // packet and slide the earliest sample onto a known boundary.
+        // The next interval then ends exactly where this decode starts.
+        let native = self.flac.as_ref().is_some_and(|s| s.factor == 1);
+        let span = if native { BACK.max(BLOCK) } else { BACK };
+        if edge == 0 || history > span {
             return false;
         }
-        let first = edge.saturating_sub(u32::try_from(BACK).expect("history"));
-        let next = self.restart(end, edge, BACK, true);
+        let mut first = edge.saturating_sub(u32::try_from(span).expect("history"));
+        if native && first != 0 {
+            first = self
+                .bookmarks
+                .entries
+                .iter()
+                .flatten()
+                .map(|b| b.frame)
+                .filter(|frame| (first..edge).contains(frame))
+                .min()
+                .unwrap_or(first);
+        }
+        let reserve = usize::try_from(edge - first).expect("history");
+        let next = self.restart(end, edge, reserve, true);
         *self.estimate = Estimate::EMPTY;
         self.crossover = wavegraph_media::waveform::Crossover::ZERO;
         access(self.pipe, |q| {
             // Only the far tail is expendable. The old samples remain
             // available even if a USB read crosses several DAC blocks.
-            q.len = q.len.min(BLOCK);
+            q.len = q.len.min(CAPACITY - q.history - reserve);
             q.eof = false;
             q.backfill = Some(Backfill { next, first, edge });
         });

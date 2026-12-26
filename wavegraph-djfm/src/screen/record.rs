@@ -60,16 +60,10 @@ impl Stamp {
         end_frame: 0,
     };
     fn from_trace(trace: &Trace, track: &Visual, deck: &Settings) -> Self {
-        // Both sources report hundredths of the recording's BPM. Scale
-        // by the motor's persistent rate in thousandths, then divide by
-        // 10 * 1000 to display tenths. Round once, after multiplying.
-        // Temporary nudges leave the matching target stable.
+        // Both sources report hundredths of the recording's BPM. Let the
+        // transport apply the same tempo as the audio before rounding.
         let supplied = (1..100_000).contains(&track.bpm);
-        let rate = u32::try_from(deck.tempo_rate()).expect("positive tempo");
-        let bpm_tenths = match if supplied { track.bpm } else { trace.bpm } {
-            n @ 1..=99_999 => ((n * rate + 5000) / 10_000).clamp(10, 9999),
-            _ => 0,
-        };
+        let bpm_tenths = deck.bpm_tenths(if supplied { track.bpm } else { trace.bpm });
         Self {
             generation: trace.generation,
             reveal: Reveal::New,
@@ -461,6 +455,30 @@ impl<P: Stored> Canvas<'_, P> {
         }
     }
 
+    pub(super) fn tempo_caption(
+        &mut self,
+        i: usize,
+        top: u16,
+        estimated: bool,
+        synced: bool,
+    ) -> Area {
+        let x = [0, 240 - RAIL][i];
+        let y = top + 30;
+        let caption = if synced {
+            ["SYNC", "~SYNC"]
+        } else {
+            ["BPM", "~BPM"]
+        };
+        self.rect(x, y, RAIL, 10, BACK);
+        self.small(
+            x + RAIL / 2,
+            y,
+            caption[usize::from(estimated)],
+            if synced { MINT } else { MUTED },
+        );
+        Area::new(x, y, RAIL, 10)
+    }
+
     pub(super) fn usb_info(
         &mut self,
         i: usize,
@@ -484,12 +502,6 @@ impl<P: Stored> Canvas<'_, P> {
             let _ = write!(tenth, "{}", tempo % 10);
             self.small(right + 5, top + 17, &tenth, WHITE);
         }
-        self.small(
-            center,
-            top + 30,
-            if live.estimated { "~BPM" } else { "BPM" },
-            MUTED,
-        );
 
         // The key can be estimated even when the tempo is supplied.
         let mut key = heapless::String::<6>::new();
@@ -574,6 +586,46 @@ mod tests {
         assert!(dirty[4].is_some(), "HOME reports the fault");
         assert_ne!(image[..56 * WIDTH], bypass[..56 * WIDTH]);
         assert!(image[56 * WIDTH..] == bypass[56 * WIDTH..]);
+    }
+
+    #[test]
+    fn matching_tempos_still_redraw_both_sync_captions_and_clear_together() {
+        let mut controls = Controls::new();
+        let mut page = crate::browser::View::default();
+        for (i, slot) in page.loaded.iter_mut().enumerate() {
+            assert!(controls.load_usb(i));
+            controls.decks[i].usb_audio = State::Ready;
+            *slot = Some(Visual {
+                bpm: if i == 0 { 12_800 } else { 0 },
+                ..Default::default()
+            });
+        }
+        let mut trace = Trace::EMPTY;
+        trace.bpm = 12_800;
+        controls.set_bpm(0, 12_800);
+        controls.estimate_bpm(1, trace.bpm);
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut image = blank();
+        let status = Status::default();
+        screen.content(&mut Canvas(&mut image), &controls, status, |_| trace);
+        let before = image;
+        controls.toggle_sync(1);
+        let dirty = screen.content(&mut Canvas(&mut image), &controls, status, |_| trace);
+        assert_eq!(dirty[2], Some(Area::new(0, 116, RAIL, 10)));
+        assert_eq!(dirty[3], Some(Area::new(240 - RAIL, 116, RAIL, 10)));
+        assert!(dirty[0].is_none());
+        // Both overview rows and the mix strip use the first 86 pixels.
+        // A reports metadata and B keeps the estimate marker.
+        let mut expected = before;
+        for (center, text) in [(24, "SYNC"), (216, "~SYNC")] {
+            Canvas(&mut expected).rect(center - RAIL / 2, 116, RAIL, 10, BACK);
+            Canvas(&mut expected).small(center, 116, text, MINT);
+        }
+        assert!(image == expected);
+        controls.toggle_sync(0);
+        screen.content(&mut Canvas(&mut image), &controls, status, |_| trace);
+        assert!(image == before);
     }
 
     #[test]

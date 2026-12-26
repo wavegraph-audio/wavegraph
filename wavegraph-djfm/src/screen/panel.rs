@@ -392,15 +392,22 @@ impl<P: Stored> Canvas<'_, P> {
         area
     }
 
+    /// Match the picker destination and header even without color. The
+    /// focused deck has a solid plate and the other has an outline.
+    pub(super) fn deck_badge(&mut self, i: usize, x: u16, y: u16, focus: bool, bg: Ink) {
+        let c = DECK[i];
+        self.rect(x, y, 17, 14, c);
+        if !focus {
+            self.rect(x + 1, y + 1, 15, 12, bg);
+        }
+        self.bold(x + 8, y + 1, ["A", "B"][i], if focus { INK } else { c });
+    }
+
     fn title(&mut self, i: usize, y: u16, d: Settings, focus: bool, usb: Option<&str>) {
         let c = DECK[i];
         let bg = title_background(focus);
         self.rect(0, y, 240, 18, bg);
-        self.rect(3, y + 2, 17, 14, c);
-        if !focus {
-            self.rect(4, y + 3, 15, 12, bg);
-        }
-        self.bold(11, y + 3, ["A", "B"][i], if focus { INK } else { c });
+        self.deck_badge(i, 3, y + 2, focus, bg);
         #[cfg(feature = "browser")]
         if let Some(name) = usb {
             if d.playing {

@@ -5,6 +5,7 @@
 //! snapshot, and the mixer never waits for a sector or copies a filename.
 
 pub(crate) mod analysis;
+mod cache;
 mod catalog;
 #[cfg(target_os = "none")]
 pub(crate) mod clock;
@@ -171,7 +172,7 @@ impl Input {
         if self.open {
             self.visit = self.visit.wrapping_add(1);
         }
-        // A press immediately followed by SEQ must still reach this
+        // A press immediately followed by HOME must still reach this
         // mount even if the USB task is finishing a previous read.
         self.wake();
     }
@@ -249,11 +250,10 @@ impl Input {
                 return true;
             }
         }
-        // SELECT chooses a deck in MIX, then becomes the browser dial.
+        // SELECT moves the crossfader in MIX, then becomes the browser dial.
         // Consume this edge before SEL can also activate the first row.
         // A simultaneous FX + SEL belongs to the effect controls.
-        let open = !self.open && mix && buttons[Id::Sel].pressed() && !buttons[Id::Fx].pressed();
-        if open || buttons[Id::Seq].pressed() {
+        if !self.open && mix && buttons[Id::Sel].pressed() && !buttons[Id::Fx].pressed() {
             self.toggle();
             return true;
         }
@@ -275,12 +275,19 @@ impl Input {
 /// Shorten the middle to keep track numbers and mix suffixes visible.
 /// Fold each unsupported glyph to one cell, leaving the disk name intact.
 pub(crate) fn label<const N: usize>(name: &str) -> String<N> {
+    label_with_suffix(name, "")
+}
+
+/// Shorten only the name. The suffix contains printable LCD cells and
+/// leaves at least three cells for an ellipsis.
+fn label_with_suffix<const N: usize>(name: &str, suffix: &str) -> String<N> {
     let mut out = String::new();
+    let width = N.saturating_sub(suffix.len());
     let len = name.chars().count();
-    let left = N.saturating_sub(3).div_ceil(2);
-    let right = len.saturating_sub(N.saturating_sub(3) / 2);
+    let left = width.saturating_sub(3).div_ceil(2);
+    let right = len.saturating_sub(width.saturating_sub(3) / 2);
     for (i, ch) in name.chars().enumerate() {
-        if len > N && (left..right).contains(&i) {
+        if len > width && (left..right).contains(&i) {
             if i == left {
                 out.push_str("...").expect("space reserved");
             }
@@ -293,16 +300,16 @@ pub(crate) fn label<const N: usize>(name: &str) -> String<N> {
             out.push(cell).expect("bounded by label width");
         }
     }
+    out.push_str(suffix).expect("reserved suffix");
     out
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Item {
     pub title: String<31>,
+    /// Folders and the virtual USB root have distinct glyphs. Files use
+    /// the same four-cell format column in both library and drive views.
     pub kind: String<4>,
-    /// Library rows use the left column for BPM. Files already show
-    /// their extension there, so only catalog rows need this column.
-    pub extension: String<4>,
     pub folder: bool,
 }
 
@@ -650,16 +657,19 @@ impl<'a> Browser<'a> {
         for row in &list.rows {
             let name = row.label();
             let (title, ext) = if row.folder {
-                (name, "DIR")
+                (label(name), "DIR")
             } else {
-                name.rsplit_once('.').unwrap_or((name, ""))
+                let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+                let cache = &self.catalog.cache;
+                let id = cache::Cache::row_id(&list.path, name);
+                let (bpm, key) = cache.lookup(id, Some(row.size));
+                (catalog::track_label(stem, bpm, key), ext)
             };
             let mut kind: String<4> = label(ext);
             kind.make_ascii_uppercase();
             let _ = view.items.push(Item {
-                title: label(title),
+                title,
                 kind,
-                extension: String::new(),
                 folder: row.folder,
             });
         }
@@ -700,8 +710,8 @@ mod tests {
     #[test]
     fn two_hands_can_browse_and_play_without_switching_focus() {
         let mut controls = Controls::new();
-        controls.apply(|b| b == Button::Seq, |_| false, |_| 0);
-        assert!(controls.buttons()[Id::Seq].available());
+        controls.apply(|b| b == Button::Sel, |_| false, |_| 0);
+        assert!(!controls.buttons()[Id::Seq].available());
         controls.apply(
             |b| matches!(b, Button::Sel | Button::Play),
             |_| false,
@@ -728,7 +738,7 @@ mod tests {
         ] {
             assert_eq!(controls.browser.pop(), Some(cmd));
         }
-        controls.apply(|b| b == Button::Seq, |_| false, |_| 0);
+        controls.apply(|b| b == Button::Home, |_| false, |_| 0);
         assert!(!controls.browser.open);
         controls.apply(|b| b == Button::Fx, |_| false, |_| 0);
         controls.apply(|b| b == Button::Sel, |_| false, |_| 0);
@@ -739,7 +749,7 @@ mod tests {
     #[test]
     fn sel_opens_then_loads_on_the_focused_deck_only() {
         let mut c = Controls::new();
-        c.apply(|_| false, |_| false, |e| i8::from(e == Encoder::Select));
+        c.apply(|_| false, |_| false, |e| i8::from(e == Encoder::Presets));
         assert_eq!(c.focus, 1);
         c.apply(|b| b == Button::Sel, |_| false, |_| 0);
         assert!(c.browser.open);
@@ -751,6 +761,37 @@ mod tests {
         c.apply(|b| b == Button::Home, |_| false, |_| 0);
         assert!(!c.browser.open);
         assert_eq!(c.focus, 1);
+    }
+
+    #[test]
+    fn presets_targets_the_deck_and_select_targets_the_row_in_one_sweep() {
+        let mut c = Controls::new();
+        let crossfader = c.crossfader;
+        c.decks[0].playing = true;
+        c.apply(|b| b == Button::Sel, |_| false, |_| 0);
+        c.apply(
+            |b| b == Button::Sel,
+            |_| false,
+            |e| match e {
+                Encoder::Select => 2,
+                Encoder::Presets => 1,
+                _ => 0,
+            },
+        );
+        assert_eq!(c.focus, 1);
+        // Retarget before the USB task takes the first command. The
+        // queued load still belongs to B. A remains protected.
+        c.apply(
+            |b| b == Button::Sel,
+            |_| false,
+            |e| -i8::from(e == Encoder::Presets),
+        );
+        assert_eq!(c.focus, 0);
+        assert_eq!(c.crossfader, crossfader);
+        assert_eq!(c.browser.pop(), Some(Command::Turn(2)));
+        assert_eq!(c.browser.pop(), Some(Command::choose(Deck::B, None)));
+        assert_eq!(c.browser.pop(), Some(Command::Playing(Deck::A)));
+        assert_eq!(c.browser.pop(), None);
     }
 
     #[test]
@@ -819,6 +860,42 @@ mod tests {
         input.push(Command::Rescan);
         assert_eq!(input.pop(), Some(Command::Rescan));
         assert_eq!(input.pop(), None);
+    }
+
+    #[test]
+    fn raw_picker_matches_the_full_file_name_and_size_before_showing_hints() {
+        let files = [
+            FileSpec {
+                short: "MIX     WAV",
+                name: "",
+                long: false,
+                data: b"RIFF1234WAVE",
+            },
+            FileSpec {
+                short: "MIX     MP3",
+                name: "",
+                long: false,
+                data: b"ID3",
+            },
+        ];
+        embassy_futures::block_on(async {
+            let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                .await
+                .expect("FAT32");
+            let mut catalog = Catalog::new();
+            let wav = cache::Cache::id("/mix.wav");
+            let mp3 = cache::Cache::id("/mix.mp3");
+            catalog.cache.remember(wav, 12, 12_800, "Cm");
+            catalog.cache.remember(mp3, 99, 13_000, "Am");
+            let browser = Browser::mount(&mut volume, &mut catalog)
+                .await
+                .expect("mount");
+            let page = browser.view();
+            assert_eq!(page.items[0].kind, "MP3");
+            assert_eq!(page.items[0].title, "MIX");
+            assert_eq!(page.items[1].kind, "WAV");
+            assert_eq!(page.items[1].title, "MIX (128BPM, Cm)");
+        });
     }
 
     #[test]

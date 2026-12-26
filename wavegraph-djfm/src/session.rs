@@ -99,7 +99,7 @@ impl Session {
         now: u32,
         mut send: impl FnMut([u8; 4]) -> bool,
     ) {
-        // At 100 Hz, four deltas every two ticks repaint all 22 lamps
+        // At 100 Hz, four deltas every two ticks repaint all 24 lamps
         // in six bursts. Only cache packets accepted by the endpoint.
         if self.last.is_some_and(|then| now.wrapping_sub(then) < 2) {
             return;
@@ -215,20 +215,46 @@ mod tests {
         s.feedback(&c, status, u32::MAX, |_| false);
         s.feedback(&c, status, 0, |_| true);
         assert_eq!(s.tx, 0);
-        for now in [1, 3, 5, 7, 9] {
+        for now in [1, 3, 5, 7, 9, 11] {
             s.feedback(&c, status, now, |_| true);
             assert_eq!(s.tx, 2 * (now + 1));
         }
-        s.feedback(&c, status, 11, |_| true);
-        assert_eq!(s.tx, 22);
         s.receive(&mut c, status, [9, 0x92, 7, 127], 12);
         s.feedback(&c, status, 13, |_| true);
         s.publish(&mut status);
-        assert_eq!((status.rx, status.tx), (1, 24));
+        assert_eq!((status.rx, status.tx), (1, 26));
         assert!(s.transition(LinkState::Scanning, peer, 13));
         assert!(!s.transition(LinkState::Ready(false), peer, 14));
         s.feedback(&c, status, 14, |_| true);
-        assert_eq!(s.tx, 28);
+        assert_eq!(s.tx, 30);
+    }
+
+    #[test]
+    fn sync_lamps_follow_one_link_and_ignore_both_release_encodings() {
+        let mut s = Session::default();
+        let mut c = Controls::new();
+        let status = Status::default();
+        // Finish the initial repaint while CUE and PLAY are still lit.
+        for now in [0, 2, 4, 6, 8, 10] {
+            s.feedback(&c, status, now, |_| true);
+        }
+        s.receive(&mut c, status, [9, 0x92, 5, 127], 11);
+        s.receive(&mut c, status, [9, 0x92, 5, 0], 11);
+        s.receive(&mut c, status, [8, 0x82, 5, 64], 11);
+        let mut lamps = heapless::Vec::<_, 4>::new();
+        s.feedback(&c, status, 12, |packet| lamps.push(packet).is_ok());
+        assert_eq!(&lamps[..], &[[9, 0x91, 5, 127], [9, 0x92, 5, 127]]);
+
+        // A panel press must also update both lamps. Both CUE lamps
+        // go dark in the same burst as this SEQ gesture.
+        c.apply(
+            |button| button == fm1_controls::Button::Seq,
+            |_| false,
+            |_| 0,
+        );
+        lamps.clear();
+        s.feedback(&c, status, 14, |packet| lamps.push(packet).is_ok());
+        assert_eq!(&lamps[2..], &[[9, 0x91, 5, 0], [9, 0x92, 5, 0]]);
     }
 
     #[test]

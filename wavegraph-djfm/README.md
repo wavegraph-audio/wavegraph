@@ -12,20 +12,21 @@ LE MIDI.
 
 1. Start with MASTER low. Both records are stopped. Press PLAY to start
    **A, Silver Box**. Listen for the 303 slides over the 909 kick.
-2. Turn SELECT right to focus **B, Night Shift**. Lower K3 and start B
+2. Turn PRESETS right to focus **B, Night Shift**. Lower K3 and start B
    on a downbeat. Bring K3 up to hear the swung organ chords and 808.
 3. Watch the red kick transients approach the white line from below.
    If B hits early, hold D#5 briefly to drag it back. If it hits late,
    push it with F#5. The two decks run independently.
 4. When A drops its kick in bars 13 through 16, let B carry the low end.
-   Turn SELECT left, press FX, and sweep K1 clockwise to take the bass
+   Turn PRESETS left, press FX, and sweep K1 clockwise to take the bass
    out of A. Press SEL to punch in a half-beat echo. Return K1 to center
    when A comes back. B has its own breakdown in bars 21 through 24.
 
 ## Controls
 
 An illuminated function button is available on the current page.
-GLO and SEQ light steadily, even with the overview or browser open.
+GLO stays available on the decks and in the library. SEQ glows dimly
+when the focused deck can sync, and brightly while the decks are linked.
 FX and EDIT blink only after you enter their respective pages.
 When SEL controls Beat FX, it glows dimly in bypass and brightly when engaged.
 PLAY/STOP shows amber when stopped and green when playing. PLAY/STOP
@@ -37,7 +38,7 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
 | FX | Insert A | Beat interval | Beat depth | Insert B |
 | EDIT in FX | Insert type | Beat interval | Beat depth | Insert type |
 
-- In MIX, turn SELECT toward A (left) or B (right). PLAY stops or resumes the
+- Turn PRESETS toward A (left) or B (right). PLAY stops or resumes the
   focused deck. REC stops it and returns to the first downbeat.
 - Pitch spans +/-8% in 0.1% steps. Gain spans 0 to 100%, starting at 70%.
   MASTER controls the final output.
@@ -76,6 +77,25 @@ The outer two white keys on each side move at 1.25x in either direction,
 even when stopped. The outer two black keys bend a playing deck by four
 percentage points while held. Releasing a key restores the prior speed
 and keeps the new position. Opposite directions on a pair cancel.
+
+## Tempo sync
+
+Choose the deck to change with PRESETS and press SEQ on the decks, or
+tap SYNC on that Hercules strip. With B selected, B adopts A's current
+BPM including its pitch setting. Neither playhead moves. Use the rim or
+black keys to line up beats by ear. Key lock remains independent.
+
+The two SYNC lamps and both rail captions on the USB decks show the link.
+The FM-1 ignores tempo changes on K1 and K4 in MIX and on both controller
+faders. Gain, platter, and effect controls remain active. Press either
+SYNC button or SEQ again to restore both original tempo settings. Move
+a displaced fader across its restored position before it takes over.
+
+Both tracks need a BPM from the export, ANLZ, or live analysis. A link
+holds those values until released. The motor must be able to reach the
+other deck's tempo within +/-8%. Otherwise SEQ stays dark and neither
+tempo changes. The opposite direction can still be in range. Replacing
+a track or losing a source releases the pair. A cue or pause keeps it.
 
 ## Hercules DJControl Mix Ultra
 
@@ -122,6 +142,7 @@ Save each image separately if comparing them.
 | Rim | Nudge up to +/-4% while playing. While paused or held, scrub at quarter speed. |
 | SHIFT + platter | Search a USB track by about 90 seconds per revolution. Built-in records use four times the normal top speed. |
 | Tempo | +/-8%. Move the fader to or across the current tempo to pick it up after connection or a panel edit. |
+| SYNC | Match this deck to the other BPM. Tap either SYNC to restore both tempos. |
 | Channel volume | Set gain from 0 to 100%. |
 | LOW, MID, HIGH | Adjust each band by +/-12 dB before the insert. The crossovers are 250 Hz and 3.2 kHz. |
 | FILTER | Turn left for low-pass or right for high-pass. Center is dry. The knob still controls the filter when the panel edits reverb. |
@@ -145,10 +166,10 @@ when the panel routes the unit to Master or bypasses it.
 
 Power off the controller while holding a platter. The FM-1 should release
 touch, bend, and momentary cue previews, keep the faders in place, and
-resume scanning. Turn **PRESETS** left toward A or right toward B. The
+resume scanning. In MIX turn **SELECT** left toward A or right toward B. The
 FM-1 and Hercules share a crossfader. From center, eight detents reach
-either end. PRESETS works in MIX, FX, EDIT, and the library, even if
-you skipped Bluetooth at startup. **LFO** lights off center. Tap it to
+either end. SELECT navigates in the library and routes Beat FX in FX
+and EDIT. **LFO** lights off center. Tap it to
 restore both channels to unity. Turn the controller back on to check
 reconnection and lamp refresh. If pairing fails, hold HOME to record the
 error code and tap **ENV** to retry. For **BLE FAULT**, read the stage on
@@ -183,14 +204,14 @@ Build with `./wavegraph-djfm/build-browser.sh --key-lock`. This image
 keeps the stereo FIR and adds a phase vocoder on CPU1. Each new track
 starts unlocked at zero semitones.
 
-1. In MIX, turn SELECT to focus A or B. Tap the dim ARP button on a
-   loaded deck. ARP brightens and a padlock appears beside the offset.
+1. In MIX, turn PRESETS to focus A or B. Tap the dim EDIT button on a
+   loaded deck. EDIT brightens and a padlock appears beside the offset.
 2. Move K1 for A, K4 for B, or the corresponding Hercules tempo fader.
    BPM and playback speed change together. At `+0` the deck aims to
    keep the original pitch. Turn ALGORITHM to transpose the focused
    locked deck by up to two semitones in either direction. The key tag
    stays at the recording's original value.
-3. Tap ARP again to hear ordinary varispeed at the same playhead.
+3. Tap EDIT again to hear ordinary varispeed at the same playhead.
    Re-enabling lock recalls the offset. ARP still rescans the open
    library, and ALGORITHM still selects Beat FX in the effects bank.
 4. Hold HOME while both decks play. `KLAB` means the last delivered
@@ -247,7 +268,7 @@ the same space on the right for the status lights and crossfader.
   SEL also pulses on the mix screen when both decks are empty. It stays
   lit in the library and once a track is loaded.
 - **HOME** goes straight to the decks and keeps the radio active.
-  Turn SELECT to choose the panel deck, then press SEL to browse again.
+  Turn PRESETS to choose the panel deck before or during browsing.
 
 The file browser and both decoders use one read-only logical disk. If a
 USB transfer fails, the USB task reconnects in the background. The picker
@@ -350,10 +371,11 @@ that can reach outside the decoded ring.
 
 The standard build retains up to 6,144 frames of scratch history (139 ms at
 44.1 kHz or 128 ms at 48 kHz). Keep scrubbing backward to request an
-earlier window. On a paused deck, holding the reverse key fills earlier
-samples into the existing ring and keeps overlapping ANLZ rows visible.
-Reverse travel can pause if the drive falls behind and stops at the
-start of the track.
+earlier window. Holding the reverse key fills earlier samples into the
+existing ring and keeps overlapping ANLZ rows visible. Release to resume
+the previous play or pause state at the new position. Reverse travel
+can still pause on slow drives, long backspins beyond the recent packet
+index, or MP3 decoder warmup. It stops at the start of the track.
 
 The beat effects use a clock of 128 BPM
 adjusted by pitch and bend. The rails show the adjusted BPM, the original
@@ -362,13 +384,14 @@ unless key lock is enabled. There is no gapless trim in this image.
 
 | Action | FM-1 | Mix Ultra |
 | --- | --- | --- |
-| Crossfade A to B | Turn PRESETS, tap LFO to center | Move the crossfader |
-| Open the browser | SEL in MIX, or SEQ in any bank | Turn or click BROWSE, or press either LOAD once |
+| Crossfade A to B | Turn SELECT in MIX, tap LFO to center | Move the crossfader |
+| Open the browser | SEL in MIX | Turn or click BROWSE, or press either LOAD once |
+| Choose the destination deck | Turn PRESETS, including in the picker | Use the numbered LOAD button |
 | Move the highlight | Turn SELECT | Turn BROWSE |
 | Enter a folder | SEL | Click BROWSE or press either LOAD |
 | Load the highlighted file | SEL for the focused deck, stay in the picker | (1) for A or (2) for B, return to the decks |
 | Go up | SEL on `..` | Click BROWSE on `..` or SHIFT + BROWSE |
-| Return to the decks | HOME or SEQ | Use HOME or SEQ on the FM-1 |
+| Return to the decks | HOME | Use HOME on the FM-1 |
 
 The test image opens with a short scratch over filtered noise. Start
 with MASTER low. The waveforms follow the same moving head as the startup
@@ -391,9 +414,16 @@ any real folder named Files on the drive accessible. At the root of
 Files, `..` returns to the library. On a drive without a catalog the
 root has no parent row.
 
+Track rows put the format on the left and show the title followed by
+the available BPM and key, for example `Silverbox (130BPM, Cm)`. Only
+the title is shortened to fit. DJFM keeps up to 16 recent estimates in
+RAM until rescan or unmount. Files matches the full path and size. The
+catalog can match only the path, and exported fields take precedence.
+Estimates are hints and can change as more audio is decoded.
+
 1. A compact WaveGraph OneLibrary snapshot named `tracks.json` in the
-   drive root takes priority. The left column shows rounded BPM. The
-   highlighted track shows artist, exact BPM, and key when known.
+   drive root takes priority. The highlighted track shows artist, exact
+   BPM, and key when known.
 2. Without a usable snapshot, the reader looks for the separate Device
    Library at `PIONEER/rekordbox/export.pdb`. It joins each track to its
    artist and key by ID. The index holds 64 artist pages and 24 key names.
@@ -532,7 +562,8 @@ or outside that window, and **-** means no rows have arrived. A saved
 USB fault takes precedence over these labels.
 
 In the browser build A and B show milliseconds of decoded audio ahead
-of each playhead. IN and RUN each show A+B in milliseconds per second of
+of each playhead, or available history while holding reverse.
+IN and RUN each show A+B in milliseconds per second of
 source audio, updated independently after at least one second of packets.
 Zero appears before the first measurement. IN covers the reader from
 request to publication, including USB waits. RUN excludes the gaps
@@ -650,7 +681,7 @@ mkdir -p work
 head -c 288 /dev/zero > djfm.xip.bin
 cat wavegraph-djfm.bin >> djfm.xip.bin
 FM1_LCD_TIMED=1 fm1-emu --bin djfm.xip.bin --entry 0x02000120 --ms 1750 \
-    --keys '90:pot:830,200-260:PLAY,310:SELECT:+1,450-505:PLAY,575-625:GLO,690-735:FX,755-810:SEL,825:K4:-7,910:K3:+3,980:SELECT:-1,1040-1090:SEL,1100:K1:+6,1180:ALGO:-1,1210-1260:EDIT,1290:K2:+1,1400-1680:HOME' \
+    --keys '90:pot:830,200-260:PLAY,310:PRESETS:+1,450-505:PLAY,575-625:GLO,690-735:FX,755-810:SEL,825:K4:-7,910:K3:+3,980:SELECT:-1,1040-1090:SEL,1100:K1:+6,1180:ALGO:-1,1210-1260:EDIT,1290:K2:+1,1400-1680:HOME' \
     --wav test.wav --snap 430,550,670,960,1200,1380,1620,1730
 ```
 
