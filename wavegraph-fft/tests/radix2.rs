@@ -135,3 +135,47 @@ fn fixed_butterfly_matches_borrowed_plan() {
         }
     }
 }
+
+/// A unit impulse at j isolates column j of the Fourier matrix. On a
+/// large block, probe each individual index bit and then all bits at once.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "0 <= j,k < n <= 2048 bounds the integer phase. The error is computed in f64."
+)]
+fn shared_table_impulse_phases() {
+    static TABLE: TwiddleTable<f32, 1024> = TwiddleTable::<f32, 1024>::new();
+    let mut data = [Complex32::default(); 2048];
+    for bits in 0..=11 {
+        let n = 1_u16 << bits;
+        let block = &mut data[..usize::from(n)];
+        for (direction, sign) in [(FftDirection::Forward, -1.0), (FftDirection::Inverse, 1.0)] {
+            let plan = Radix2::from_table(block.len(), direction, &TABLE).expect("valid length");
+            for j in 0..n {
+                // Test every column through 32 points. At larger sizes,
+                // one bit at a time isolates each stage, and j = n - 1
+                // exercises the complete chain of rotations.
+                if n > 32 && !j.is_power_of_two() && j != n - 1 {
+                    continue;
+                }
+                block.fill(Complex32::default());
+                block[usize::from(j)].re = 1.0;
+                plan.process(block);
+
+                // Derive each phase directly from j*k mod N, independent
+                // of the table, permutation, and order of the stages.
+                for (k, bin) in (0..n).zip(block.iter()) {
+                    let phase = u32::from(j) * u32::from(k) % u32::from(n);
+                    let angle = sign * core::f64::consts::TAU * f64::from(phase) / f64::from(n);
+                    let (im, re) = angle.sin_cos();
+                    let error = (f64::from(bin.re) - re).hypot(f64::from(bin.im) - im);
+
+                    // Allow rounding across at most eleven complex products.
+                    // The threshold is an empirical regression check.
+                    assert!(error < 2e-6, "{direction} n={n} j={j} k={k} err={error}");
+                }
+            }
+        }
+    }
+}

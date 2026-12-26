@@ -110,3 +110,38 @@ fn real_inverse_into_offset_samples() {
     assert_eq!(samples.data, [10.0; 10]);
     assert_eq!(samples.guard, 7);
 }
+
+/// The two-at-a-time butterfly and its odd tail must accept the same alignment.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn offset_pair_then_single() {
+    fn exercise(plan: &dyn Fft<f32>) {
+        let zero = Complex32::default();
+        let mut input = offset::<_, 15>(zero);
+        let mut output = offset::<_, 15>(zero);
+        let impulses = [
+            Complex32::new(1.0, -2.0),
+            Complex32::new(-3.0, 4.0),
+            Complex32::new(5.0, 6.0),
+        ];
+        for (block, impulse) in input.data.as_chunks_mut::<5>().0.iter_mut().zip(impulses) {
+            block[0] = impulse;
+        }
+        assert_eq!(input.data.as_ptr().addr() % 8, 4);
+        assert_eq!(output.data.as_ptr().addr() % 8, 4);
+        let mut scratch = vec![zero; plan.get_immutable_scratch_len()];
+        plan.process_immutable_with_scratch(&input.data, &mut output.data, &mut scratch);
+        scratch.resize(plan.get_inplace_scratch_len(), zero);
+        plan.process_with_scratch(&mut input.data, &mut scratch);
+        for (block, impulse) in output.data.as_chunks::<5>().0.iter().zip(impulses) {
+            assert_eq!(*block, [impulse; 5]);
+        }
+        assert_eq!(input.data, output.data);
+        assert_eq!((input.guard, output.guard), (7, 7));
+    }
+    // Explicitly select SSE even on hosts that prefer AVX.
+    if let Ok(mut planner) = FftPlannerSse::new() {
+        exercise(&*planner.plan_fft_forward(5));
+    }
+    exercise(&*FftPlanner::new().plan_fft_forward(5));
+}

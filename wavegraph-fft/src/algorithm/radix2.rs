@@ -154,17 +154,10 @@ impl<'a, T: FftNum + Float> Radix2<'a, T> {
         }
     }
 
-    // A table with H entries covers a full period P = 2H. A stage of
-    // length 2^s uses stride P / 2^s = P >> s, including when
-    // the plan uses only a fraction of the table's maximum length.
-    #[inline]
-    fn stride(&self, stage: u32) -> usize {
-        (self.roots.len() << 1) >> stage
-    }
-
     pub(crate) fn final_roots(&self) -> (&'a [Complex<T>], usize) {
         debug_assert!(self.len >= 2);
-        (self.roots, self.stride(self.len.trailing_zeros()))
+        let (_, stride) = stage(self.roots.len(), (self.len / 2).trailing_zeros());
+        (self.roots, stride)
     }
 
     /// Reuses this plan's table for either transform direction.
@@ -181,36 +174,53 @@ impl<'a, T: FftNum + Float> Radix2<'a, T> {
     pub fn process(&self, buffer: &mut [Complex<T>]) {
         self.process_with_scratch(buffer, &mut []);
     }
+}
 
+// A table of H roots spans half a turn. At stage s, each half has
+// 2^s bins, so the full width is 2 * 2^s and the stride is
+// 2H / (2 * 2^s) = H >> s. This also covers a larger shared table.
+#[inline]
+fn stage(roots: usize, s: u32) -> (usize, usize) {
+    (2 << s, roots >> s)
+}
+
+// Reverse the index bits for a block with N >= 2. Reversing the
+// whole word puts those bits at the top, with zeros below them.
+#[inline]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "a nontrivial block uses between one and usize::BITS - 1 index bits"
+)]
+fn reverse_index(i: usize, bits: u32) -> usize {
+    i.reverse_bits() >> (usize::BITS - bits)
+}
+
+// The kernel needs only ring operations. Keep the floating-point bound
+// on the public plan and allow exact integer checks of the same loop.
+impl<T: FftNum> Radix2<'_, T> {
     #[allow(
         clippy::arithmetic_side_effects,
-        reason = "A block has exactly 2^bits entries. Each stage uses k < m/2 and stride = 2 * roots.len() / m. The remaining operations are complex floating-point arithmetic."
+        reason = "k < m/2 and (m/2) * stride = roots.len(). Public plans use floating-point arithmetic."
     )]
     fn transform(&self, block: &mut [Complex<T>]) {
         let n = block.len();
         let bits = n.trailing_zeros();
-        if bits == 0 {
-            return;
-        }
 
         // Each even/odd split consumes the lowest remaining index bit.
         // Reversing just those bits puts the leaves in the order the
-        // bottom-up stages need. Each swap is its own inverse, so take
-        // only the smaller index of each pair. N = 1 returned above to
-        // avoid shifting by the entire word width.
+        // bottom-up stages need. Reversal is its own inverse, so swap
+        // only at the smaller index. For N = 1 both loops are empty.
         for i in 1..n {
-            let j = i.reverse_bits() >> (usize::BITS - bits);
+            let j = reverse_index(i, bits);
             if i < j {
                 block.swap(i, j);
             }
         }
 
-        // At stage s, two transforms of length m/2 produce one of length
-        // m = 2^s. Its kth root lies at index k times the stage stride.
-        // The inverse conjugates each root.
-        for stage in 1..=bits {
-            let m = 1usize << stage;
-            let stride = self.stride(stage);
+        // Combine two transforms of length m/2. The kth root lies at
+        // index k * stride in the shared table, conjugated for synthesis.
+        for s in 0..bits {
+            let (m, stride) = stage(self.roots.len(), s);
             for group in block.chunks_exact_mut(m) {
                 let (even, odd) = group.split_at_mut(m / 2);
                 for (k, (a, b)) in even.iter_mut().zip(odd).enumerate() {
@@ -282,6 +292,9 @@ impl<T: FftNum + Float> Fft<T> for Radix2<'_, T> {
         0
     }
 }
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 mod tests {

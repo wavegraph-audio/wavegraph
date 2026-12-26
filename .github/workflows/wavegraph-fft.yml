@@ -136,11 +136,40 @@ jobs:
           toolchain: nightly-2026-11-21
           components: miri
       # Native x86 can complete an incorrectly aligned Rust load or store.
-      - name: Check four-byte-aligned FFT buffers on SSE and AVX
+      - name: Check SSE and AVX buffers, timeouts and inverse MDCT retry
         env:
           RUSTFLAGS: -Dwarnings -Ctarget-feature=+avx,+fma,+avx2,+sse4.1
           MIRIFLAGS: -Zmiri-strict-provenance
-        run: cargo miri test --locked -p wavegraph-fft --test alignment
+        run: |
+          cargo miri test --locked -p wavegraph-fft --features avx,sse --test alignment
+          cargo miri test --locked -p wavegraph-fft --no-default-features --features ac791n,mdct \
+            --test dct --test ac791n -- --exact unwindowed::failed_fft_can_overwrite_scratch_before_retry \
+            timeout_blocks_even_a_silent_retry
+
+  careful:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - *checkout
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-21
+          components: rust-src
+      - run: cargo +stable install --locked --version 0.4.10 cargo-careful
+      # Use native dispatch. The separate Arm beta job exercises FCMA.
+      - run: cargo careful test --locked -p wavegraph-fft --features ac791n,mdct --lib --tests
+
+  kani:
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo +stable install --locked --version 0.69.0 kani-verifier
+      - run: cargo kani setup
+      - name: Verify FFT slices, hardware plan sizes and inverse MDCT errors
+        run: cargo kani -p wavegraph-fft --lib --no-default-features --features ac791n,mdct --output-format terse
 
   x86:
     runs-on: ubuntu-latest

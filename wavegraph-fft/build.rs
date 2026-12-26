@@ -3,6 +3,7 @@
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(wavegraph_fcma)");
+    println!("cargo::rustc-check-cfg=cfg(kani)");
 
     // The feature requests this backend. Rust 1.102 provides the intrinsics,
     // and the planner still has to establish CPU support before using them.
