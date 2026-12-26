@@ -954,7 +954,7 @@ fn bench_bluesteins_scalar_prime_746497(b: &mut Bencher) {
 /// Times just the FFT execution (not allocation and pre-calculation)
 /// for a given length, specific to Rader's algorithm
 fn bench_radix4(b: &mut Bencher, len: usize) {
-    assert!(len % 4 == 0);
+    assert!(len.is_multiple_of(4));
 
     let fft = Radix4::new(len, FftDirection::Forward);
 
@@ -995,7 +995,7 @@ fn get_mixed_radix_power2(len: usize) -> Arc<dyn Fft<f32>> {
         32 => Arc::new(Butterfly32::new(FftDirection::Forward)),
         _ => {
             let zeroes = len.trailing_zeros();
-            assert!(zeroes % 2 == 0);
+            assert!(zeroes.is_multiple_of(2));
             let half_zeroes = zeroes / 2;
             let inner = get_mixed_radix_power2(1 << half_zeroes);
             Arc::new(MixedRadix::new(Arc::clone(&inner), inner))
@@ -1041,7 +1041,7 @@ fn get_mixed_radix_inline_power2(len: usize) -> Arc<dyn Fft<f32>> {
         32 => Arc::new(Butterfly32::new(FftDirection::Forward)),
         _ => {
             let zeroes = len.trailing_zeros();
-            assert!(zeroes % 2 == 0);
+            assert!(zeroes.is_multiple_of(2));
             let half_zeroes = zeroes / 2;
             let inner = get_mixed_radix_inline_power2(1 << half_zeroes);
             Arc::new(MixedRadix::new(Arc::clone(&inner), inner))

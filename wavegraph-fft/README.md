@@ -147,6 +147,30 @@ The real FFT adapts the paired-bin calculation from
 [resonant-fft 0.4.0][resonant]. The compile-time roots adapt the table
 generation technique from [ac791n-fft][ac791n].
 
+### Verifying the shared radix-2 table
+
+The radix-2 harnesses in `src/algorithm/radix2/proofs.rs` check each
+permutation bit and stage index over the verifier's full word width.
+On a four-root grid, they check every requested length, the final
+stride used by real transforms, and the one-point forward transform
+on every complex `f32` bit pattern. Both four-point Fourier sums are
+checked on all signed 16-bit complex inputs using the private kernel
+with `i32` and exact roots. This does not model floating-point rounding.
+
+The impulse tests in `tests/radix2.rs` compare the shared `f32` table
+with phases computed in `f64` in both directions. They cover all
+columns through 32 points, then each individual index bit and the
+last column through 2048 points.
+
+The [Lean model](tools/fft/README.md) proves that the same table
+strides give the unnormalized Fourier sum for every input at every
+power-of-two length, assuming exact roots and arithmetic. It models
+the butterfly stages independently of Rust's in-place updates.
+
+See [Checking kernel preconditions](#checking-kernel-preconditions)
+to run Kani. The index proofs assume valid plans and complete blocks.
+A partial block still panics by contract.
+
 ## Cosine, sine, and lapped transforms
 
 Enable `dct` for discrete cosine and sine transforms. Enable `mdct` to
