@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [features]
+# Opt into the long-block experiment separately from normal browser builds.
+fft-dct = ["wavegraph-mp3?/fft-dct"]
 # Only for an isolated test unit. USB MIDI can interrupt the performance.
 bench = ["fm1/usb-midi-copy"]
 # One powered stick on USB0. The Mix Ultra stays on the radio.
@@ -41,6 +43,7 @@ wavegraph-media = { workspace = true, optional = true }
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
+wavegraph-mp3 = { workspace = true, optional = true, features = ["compact-pow43"] }
 critical-section = { version = "1", optional = true }
 embassy-time = { version = "0.5.2", optional = true }
 embassy-time-driver = { version = "0.2.3", features = ["tick-hz-24_000_000"], optional = true }

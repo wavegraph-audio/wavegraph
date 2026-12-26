@@ -23,22 +23,38 @@ struct Case {
     sums: [u32; 2],
 }
 
+// Pin the selected kernel independently of the table size. Changing the
+// order of the float operations changes low bits even for MP128, where
+// the two magnitude tables agree. A fallback to the other DCT must fail.
+#[cfg(not(feature = "fft-dct"))]
+const MP3_SUMS: [[u32; 2]; 3] = [
+    [0x1dc0_eec4; 2],
+    [0x4c87_ccdc, 0x0bf7_d37b],
+    [0xf524_a5b7, 0x1079_9902],
+];
+#[cfg(feature = "fft-dct")]
+const MP3_SUMS: [[u32; 2]; 3] = [
+    [0x3ff0_cb3b; 2],
+    [0x579e_766b, 0xf9ca_feae],
+    [0xe379_562f, 0xf569_202d],
+];
+
 const PCM16: [u32; 2] = [0xadd1_efe7; 2];
 static CASES: [Case; 8] = [
     Case {
         label: "MP128",
         bytes: include_bytes!("data/noise-128k.mp3"),
-        sums: [0x1dc0_eec4; 2],
+        sums: MP3_SUMS[0],
     },
     Case {
         label: "MP192",
         bytes: include_bytes!("data/transient-192k.mp3"),
-        sums: [0x4c87_ccdc, 0x0bf7_d37b],
+        sums: MP3_SUMS[1],
     },
     Case {
         label: "MP320",
         bytes: include_bytes!("data/sweep-320k.mp3"),
-        sums: [0xf524_a5b7, 0x1079_9902],
+        sums: MP3_SUMS[2],
     },
     Case {
         label: "FIX0",

@@ -30,6 +30,30 @@ For example, a deck with a 4,608-sample PCM plane can lend its unused tail
 after sample 1,151. The bit reservoir and both synthesis histories remain
 private to each decoder.
 
+The synthesis filter stores the 32 independent DCT values per time
+slot and reconstructs their mirrors while applying the window. For 16
+slots and two channels this saves 4,096 bytes per stereo decoder.
+
+## Smaller magnitude table
+
+The default decoder shares all 8,207 values of `q^(4/3)` with AAC.
+Enable `compact-pow43` to retain only the first 257 values (1,028 bytes).
+For magnitudes above 256, the decoder rescales by powers of eight and
+interpolates three neighboring entries. The test checks every such
+magnitude against a double-precision power to within 1 ppm. This bound
+applies to the magnitude before synthesis. PCM can differ from the
+default decoder. A binary that also decodes AAC can still link the full
+table.
+
+## Long-block transform experiment
+
+The optional `fft-dct` feature uses the allocation-free 18-point DCT-IV
+in [wavegraph-fft](../../wavegraph-fft) for 36-sample IMDCT windows.
+It packs nine complex pairs on the stack and shares a read-only plan.
+The transform normalization and overlap rule are unchanged. Floating-point
+rounding can change the low bits of the PCM. The feature is independent
+of `compact-pow43` and leaves short blocks and the synthesis DCT-II alone.
+
 ## Stream boundaries
 
 The first decoded packet fixes the rate and channel count. Bitrate may

@@ -5614,6 +5614,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pi32v2"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f703dad4db55c30b26bef04c89155b7cff590399560f5125deae95952345b869"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8340,6 +8349,7 @@ dependencies = [
 name = "wavegraph-flac"
 version = "0.3.0-pre"
 dependencies = [
+ "pi32v2",
  "wavegraph-codec",
 ]
 
@@ -8505,6 +8515,7 @@ version = "0.3.0-pre"
 dependencies = [
  "libm",
  "wavegraph-codec",
+ "wavegraph-fft",
 ]
 
 [[package]]

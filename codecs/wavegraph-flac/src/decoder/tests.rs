@@ -51,6 +51,29 @@ fn rice_partition_boundaries() -> Result<()> {
 }
 
 #[test]
+fn rice_resumes_at_the_first_unwritten_sample() -> Result<()> {
+    // With k = 0, each one alone codes zero. Four zero bytes followed
+    // by a one form a 33-bit code for folded value 32, or residual +16.
+    // After the first long code, 63 one-bit codes let the word loop
+    // resume before the second long code and the final short tail.
+    let mut data = [0xff; 19];
+    data[0] = 0x0f; // Four parameter bits and four zero residuals.
+    data[1..5].fill(0);
+    data[13..17].fill(0);
+    data[18] = 0x95;
+
+    let mut bs = FrameBits::new(&data);
+    let mut samples = [-1; 4 + 64 + 8];
+    decode_rice_partition(&mut bs, 4, &mut samples)?;
+    let mut expected = [0; 4 + 64 + 8];
+    expected[4] = 16;
+    expected[4 + 64] = 16;
+    assert_eq!(samples, expected);
+    assert_eq!(bs.bits.read_bits_leq32(8)?, 0x95);
+    Ok(())
+}
+
+#[test]
 fn rice_rejects_truncated_codes() {
     // No stop bit, then a stop bit followed by only three of four remainder bits.
     for data in [&[0u8; 16][..], &[0x48][..]] {

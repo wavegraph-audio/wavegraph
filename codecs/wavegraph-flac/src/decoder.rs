@@ -481,8 +481,7 @@ impl<'a> FrameBits<'a> {
         while !buf.is_empty() {
             // Two complete words are enough to start the loop at any bit alignment.
             if self.bits.bits_left() >= 64 {
-                let decoded = self.read_rice_words(k, buf)?;
-                buf = &mut buf[decoded..];
+                buf = self.read_rice_words(k, buf)?;
             }
 
             // Read one long code or tail sample with the checked reader. A single
@@ -505,12 +504,19 @@ impl<'a> FrameBits<'a> {
         Ok(())
     }
 
-    /// Decode the longest prefix that fits the word loop and return its sample count.
+    /// Decode whole codes from the word cache and return the unwritten suffix.
+    /// Advancing the output slice lets the loop use one store with a pointer
+    /// increment on the AC791N, without keeping a separate count of samples.
+    ///
+    /// On pi32v2, keeping the checked reader's state out of this loop frees
+    /// registers for k and its mask. The extra call costs one stack frame
+    /// per run of short codes and saves reloads on each residual.
+    #[cfg_attr(target_arch = "pi32v2", inline(never))]
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "The cache holds at most 63 bits, k <= 30, and offsets stay within the input slice."
     )]
-    fn read_rice_words(&mut self, k: u32, buf: &mut [i32]) -> Result<usize> {
+    fn read_rice_words<'b>(&mut self, k: u32, mut buf: &'b mut [i32]) -> Result<&'b mut [i32]> {
         // Start at the byte containing the next unread bit. If the remainder of that
         // byte holds b bits, skip its first (8 - b) mod 8 bits.
         let left = self.bits.bits_left();
@@ -519,12 +525,11 @@ impl<'a> FrameBits<'a> {
         let skip = (left.wrapping_neg() & 7) as u32;
 
         // Preload a word, leaving the unread bits left-aligned in a 64-bit register.
-        let mut decoded = 0;
         let (head, mut bytes) = data.split_first_chunk::<4>().expect("at least 64 bits");
         let mut cache = u64::from(u32::from_be_bytes(*head)) << (32 + skip);
         let mut available = 32 - skip;
         let mask = (1u32 << k) - 1;
-        for sample in buf.iter_mut() {
+        while !buf.is_empty() {
             // Append 32 bits below the current prefix. With fewer than 32 bits
             // remaining the shift is in 1..=32, and the cache cannot overflow.
             if available < 32 {
@@ -547,10 +552,10 @@ impl<'a> FrameBits<'a> {
             // q + k <= 31 ensures q * 2^k + r fits in 31 bits, since
             // q + 1 <= 2^q and the remainder r is less than 2^k.
             let r = (word >> (32 - len)) & mask;
-            *sample = rice_signed_to_i32((q << k) | r);
+            buf[0] = rice_signed_to_i32((q << k) | r);
+            buf = &mut buf[1..];
             cache <<= len;
             available -= len;
-            decoded += 1;
         }
 
         // Return any unconsumed bits to the ordinary reader, including lookahead
@@ -558,7 +563,7 @@ impl<'a> FrameBits<'a> {
         let end = data.len() - bytes.len();
         self.bits = BitReader::new(&data[end - available.div_ceil(8) as usize..]);
         self.bits.ignore_bits(available.wrapping_neg() & 7)?;
-        Ok(decoded)
+        Ok(buf)
     }
 }
 
@@ -742,8 +747,9 @@ fn lpc_predict<const N: usize>(order: usize, coeffs: &[i32; N], coeff_shift: u32
 )]
 #[inline(always)]
 fn predict<const N: usize>(coeffs: &[i32; N], history: &[i32; N]) -> i64 {
-    // Expand the subset orders even in size-optimized builds. Each constant test
-    // disappears, and pi32v2 can use signed 32 x 32 multiply-accumulates directly.
+    // The FM-1 dot-bench favors unrolled Rust at 4, 6, 8, 10, and 12
+    // taps. Keeping coefficients in registers avoids loading them again
+    // for every sample. Each constant test below disappears at compile time.
     let mut sum = 0;
     if N <= 12 {
         macro_rules! taps {
@@ -755,7 +761,14 @@ fn predict<const N: usize>(coeffs: &[i32; N], history: &[i32; N]) -> i64 {
         }
         taps!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
     } else {
-        // Keep the uncommon long predictors compact.
+        // Orders 13..=32 share one zero-padded 32-tap kernel. Here the
+        // AC791N's two-memory-operand instructions beat the portable loop.
+        // Both pointers advance in chronological order. The bound above
+        // makes the wrapping sum exact, before the single arithmetic shift.
+        #[cfg(all(target_arch = "pi32v2", pi32v2_dsp))]
+        return pi32v2::dsp::wrapping_dot_i32(coeffs, history);
+
+        #[cfg(not(all(target_arch = "pi32v2", pi32v2_dsp)))]
         for i in 0..N {
             sum += i64::from(coeffs[i]) * i64::from(history[i]);
         }

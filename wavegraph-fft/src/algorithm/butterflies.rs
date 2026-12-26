@@ -877,6 +877,23 @@ pub struct Butterfly9<T> {
     twiddle2: Complex<T>,
     twiddle4: Complex<T>,
 }
+
+#[cfg(feature = "dct")]
+impl Butterfly9<f32> {
+    /// The fixed 18-point type-IV plan borrows this forward FFT. The
+    /// two radix-3 stages use exp(-2 pi i / 3). The intermediate products
+    /// use exp(-2 pi i k / 9) for k = 1, 2, 4, rounded once to binary32.
+    pub(crate) const FORWARD: Self = Self {
+        butterfly3: Butterfly3 {
+            twiddle: Complex::new(-0.5, -0.866_025_4),
+            direction: FftDirection::Forward,
+        },
+        twiddle1: Complex::new(0.766_044_44, -0.642_787_64),
+        twiddle2: Complex::new(0.173_648_18, -0.984_807_7),
+        twiddle4: Complex::new(-0.939_692_6, -0.342_020_15),
+    };
+}
+
 boilerplate_fft_butterfly!(Butterfly9, 9, |this: &Butterfly9<_>| this
     .butterfly3
     .fft_direction());

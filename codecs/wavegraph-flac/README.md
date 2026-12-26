@@ -31,6 +31,12 @@ frame CRC-16 and rejects extra bytes after the frame. The caller locates
 frame boundaries, manages seeking, and can use `FlacStreamInfo::md5`
 to verify the entire stream.
 
+On the FM-1, `--cfg pi32v2_dsp` selects the AC791N's signed 32 x 32
+multiply-accumulates for the 32-tap kernel used by LPC orders 13 to 32.
+The [FM-1 dot benchmark](https://docs.rs/crate/pi32v2/0.3.0) favored
+unrolled Rust through 12 taps. All paths retain the full sum until the
+prediction shift. A 33-bit stereo difference still uses `i64` history.
+
 The decoder and synthetic test streams are adapted from WaveGraph's
 [Symphonia fork](https://github.com/wavegraph-audio/symphonia) under
 the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/).
