@@ -2395,8 +2395,7 @@ dependencies = [
 [[package]]
 name = "fm1"
 version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bddc05c9610bac8087e2f71f4cde445e82934f96746d9ea09bde725b3579cd20"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=26219a7d02594464275c60e015efdae7e80d303d#26219a7d02594464275c60e015efdae7e80d303d"
 dependencies = [
  "crc",
  "critical-section",
@@ -8335,6 +8334,7 @@ version = "0.3.0-pre"
 dependencies = [
  "autocfg",
  "criterion",
+ "fm1",
  "num-complex",
  "num-integer",
  "num-traits",

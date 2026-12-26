@@ -41,6 +41,10 @@ rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
 
+# Use a single BSP until the fft feature reaches crates.io.
+[patch.crates-io]
+fm1 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "26219a7d02594464275c60e015efdae7e80d303d" }
+
 [workspace.dependencies]
 bytemuck = { version = "1.25.2", default-features = false }
 fm1 = "0.3.3"

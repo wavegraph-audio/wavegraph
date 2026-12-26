@@ -27,6 +27,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  pi32v2:
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
+    with:
+      args: |-
+        --locked
+        --package=wavegraph-fft
+        --lib
+        --no-default-features
+        --features=fm1,mdct
+
   test:
     runs-on: ubuntu-latest
     strategy:
