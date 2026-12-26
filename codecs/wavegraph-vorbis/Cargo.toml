@@ -1,0 +1,20 @@
+[package]
+name = "wavegraph-vorbis"
+description = "Allocation-free Vorbis I frame decoding for WaveGraph"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "MPL-2.0"
+repository.workspace = true
+categories = ["multimedia::audio", "embedded", "no-std"]
+
+[features]
+default = []
+alloc = []
+
+[dependencies]
+wavegraph-codec = { workspace = true, features = ["dsp"] }
+num-traits = { version = "0.2.19", default-features = false, features = ["libm"] }
+
+[lints]
+workspace = true

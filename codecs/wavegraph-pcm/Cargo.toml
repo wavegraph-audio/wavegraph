@@ -1,0 +1,15 @@
+[package]
+name = "wavegraph-pcm"
+description = "Allocation-free PCM frame decoding for WaveGraph"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "MPL-2.0"
+repository.workspace = true
+categories = ["multimedia::audio", "embedded", "no-std"]
+
+[dependencies]
+wavegraph-codec.workspace = true
+
+[lints]
+workspace = true

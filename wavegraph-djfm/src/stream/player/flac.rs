@@ -1,17 +1,10 @@
-//! Native FLAC on an asynchronous, forward-only FAT cursor. The fork's
-//! packet reader requires synchronous ReadAt. Here a sector at a time
-//! feeds the same frame decoder, with bounded lookahead for each deck.
+//! Native FLAC on an asynchronous, forward-only FAT cursor. Read one
+//! sector at a time and lend complete frames to the decoder. Each deck
+//! keeps bounded lookahead for sync words spanning two sectors.
 
 use super::{BLOCK, Format, LIMIT, Outcome, Packet, Planes};
 use fm1_fat32::{BlockDevice, Error, File, Volume};
-use symphonia_bundle_flac::{FlacFrameDecoder, FlacStreamInfo};
-use symphonia_core::{
-    checksum::Crc16Ansi,
-    codecs::audio::AudioDecoderOptions,
-    io::{BufReader, Monitor},
-    packet::PacketRef,
-    units::{Duration, Timestamp},
-};
+use wavegraph_flac::{Crc16Ansi, FlacFrameDecoder, FlacStreamInfo};
 
 const SECTOR: usize = 512;
 
@@ -48,10 +41,10 @@ pub(super) async fn start<D: BlockDevice>(
         return Ok(Outcome::Failed);
     }
     let mut last = packet[0] & 0x80 != 0;
-    let Ok(info) = FlacStreamInfo::read(&mut BufReader::new(&packet[4..38])) else {
+    let Ok(info) = FlacStreamInfo::parse(&packet[4..38]) else {
         return Ok(Outcome::Failed);
     };
-    if info.channels.count() != 2 {
+    if info.channels != 2 {
         return Ok(Outcome::Unsupported(Format::Channels));
     }
     if !matches!(info.sample_rate, 44100 | 48000) {
@@ -87,8 +80,7 @@ pub(super) async fn start<D: BlockDevice>(
         embassy_futures::yield_now().await;
     }
 
-    let opts = AudioDecoderOptions::DEFAULT.gapless(false);
-    let Ok(decoder) = FlacFrameDecoder::try_new(&info, &opts) else {
+    let Ok(decoder) = FlacFrameDecoder::try_new(&info) else {
         return Ok(Outcome::Failed);
     };
     let stream = slot.insert(Stream {
@@ -130,9 +122,9 @@ impl Stream {
     fn decode(&mut self, data: &[u8], pcm: &mut Planes) -> Option<usize> {
         // Native frames carry their block size. No container trimming
         // or presentation timestamps participate in this forward stream.
-        let packet = PacketRef::new(0, Timestamp::new(0), Duration::new(0), data);
-        let range = self.decoder.decode_into(&packet, pcm).ok()?;
-        (range.start == 0 && (1..=self.block).contains(&range.end)).then_some(range.end)
+        let mut planes = pcm.each_mut().map(|plane| plane.as_mut_slice());
+        let frames = self.decoder.decode_into(data, &mut planes).ok()?;
+        (1..=self.block).contains(&frames).then_some(frames)
     }
 
     fn accept(&mut self, frames: usize, tail: &[u8], eof: bool) -> Outcome {
@@ -175,7 +167,7 @@ impl Stream {
         let mut crc = Crc16Ansi::new(0);
         loop {
             // RFC 9639 section 9.1 permits both blocking strategies.
-            // Symphonia checks the entire frame CRC (section 9.3) before
+            // The decoder checks the entire frame CRC (section 9.3) before
             // decoding and verifies exact padding. Let it check the first
             // candidate directly to avoid checksumming most frames twice.
             while scan + 1 < filled {

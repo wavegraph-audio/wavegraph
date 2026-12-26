@@ -46,7 +46,8 @@ Keep the returned [`Host`][host] alive while the rack plays.
 
 Enable the `media` feature to access the re-exported `wavegraph-media` crate
 and load an MP3 with `wavegraph::media::Load::open`.
-The loader uses Symphonia to decode once into shared stereo PCM at the graph rate.
+The loader reads containers with Symphonia and uses the WaveGraph codecs
+to decode once into shared stereo PCM at the graph rate.
 The first page is playable while decoding continues. Each playback voice or
 analyzer can read the published pages at its own pace.
 

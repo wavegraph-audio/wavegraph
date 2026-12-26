@@ -1,0 +1,33 @@
+name: wavegraph-aac
+
+on:
+  pull_request:
+    paths: &paths
+      - 'codecs/wavegraph-aac/**'
+      - '.github/workflows/wavegraph-aac.yml'
+      - 'wavegraph-codec/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/wavegraph-codec.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-wavegraph-aac-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    uses: ./.github/workflows/wavegraph-codec.yml
+    with:
+      package: wavegraph-aac

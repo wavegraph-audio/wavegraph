@@ -1,0 +1,33 @@
+name: wavegraph-flac
+
+on:
+  pull_request:
+    paths: &paths
+      - 'codecs/wavegraph-flac/**'
+      - '.github/workflows/wavegraph-flac.yml'
+      - 'wavegraph-codec/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/wavegraph-codec.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-wavegraph-flac-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    uses: ./.github/workflows/wavegraph-codec.yml
+    with:
+      package: wavegraph-flac

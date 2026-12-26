@@ -73,6 +73,12 @@ It can run a new instrument without a dependency on its crate.
 | [`wavegraph-dj`](wavegraph-dj/) | Two stereo decks, stacked waveforms, and a music library | [![crates.io][dj-version]][dj-crate] | [![docs.rs][dj-docs-badge]][dj-docs] |
 | [`wavegraph-djfm`](wavegraph-djfm/) | Two FM-1 decks with scrolling waveforms, filters, and Beat FX | Prototype | [Controls](wavegraph-djfm/README.md#controls) |
 
+## Audio codecs
+
+[`wavegraph-codec`](wavegraph-codec/) supplies the shared packet primitives.
+The [codec guide](codecs/) covers MP3, FLAC, PCM for WAV and AIFF, AAC-LC,
+Apple Lossless, and Vorbis. Each decoder supports caller-owned storage.
+
 ## Instruments
 
 | Crate | Description | Release | Documentation |
@@ -141,6 +147,8 @@ curl -fsSg -A 'WaveGraph (https://github.com/wavegraph-audio/wavegraph)' \
 
 Most WaveGraph crates offer a choice of the Apache License, Version 2.0 or the
 MIT License. [`wavegraph-303`](instruments/wavegraph-303/README.md#license) uses the MIT License.
+The [audio codec crates](codecs/) and their shared library use the
+[Mozilla Public License 2.0](wavegraph-codec/LICENSE).
 See each crate’s license section for its terms and credits, including those for
 bundled samples, wavetables and firmware assets.
 

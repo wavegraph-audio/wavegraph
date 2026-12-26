@@ -12,12 +12,7 @@ use crate::controls::{Controls, Settings};
 use core::cell::RefCell;
 use critical_section::Mutex;
 use fm1_fat32::{BlockDevice, Error, File, Volume};
-use symphonia_bundle_mp3::{MpaFrameDecoder, MpaFrameInfo};
-use symphonia_core::{
-    codecs::audio::{AudioDecoderOptions, well_known::CODEC_ID_MP3},
-    packet::PacketRef,
-    units::{Duration, Timestamp},
-};
+use wavegraph_mp3::{Mp3FrameDecoder, Mp3FrameInfo};
 
 mod flac;
 #[cfg(test)]
@@ -311,12 +306,12 @@ pub(crate) fn pull(i: usize, deck: Settings, out: &mut Window) {
     access(&PIPES[i], |q| q.pull(deck, out));
 }
 
-fn decoder() -> MpaFrameDecoder {
-    MpaFrameDecoder::mp3(AudioDecoderOptions::DEFAULT.gapless(false))
+fn decoder() -> Mp3FrameDecoder {
+    Mp3FrameDecoder::new()
 }
 
 struct Reader<'a> {
-    codec: &'a mut MpaFrameDecoder,
+    codec: &'a mut Mp3FrameDecoder,
     flac: Option<flac::Stream>,
     raw: Option<pcm::Stream>,
     pipe: &'a Pipe,
@@ -334,7 +329,7 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(codec: &'a mut MpaFrameDecoder, pipe: &'a Pipe, estimate: &'a mut Estimate) -> Self {
+    fn new(codec: &'a mut Mp3FrameDecoder, pipe: &'a Pipe, estimate: &'a mut Estimate) -> Self {
         Self {
             codec,
             flac: None,
@@ -444,7 +439,7 @@ async fn read_frame<D: BlockDevice>(
     volume: &mut Volume<D>,
     file: &mut File,
     packet: &mut Packet,
-    codec: &mut MpaFrameDecoder,
+    codec: &mut Mp3FrameDecoder,
     stream: &mut Option<flac::Stream>,
     raw: &mut Option<pcm::Stream>,
     pcm: &mut Planes,
@@ -496,7 +491,7 @@ async fn read_frame<D: BlockDevice>(
         return pcm::start(volume, file, packet, pcm, raw).await;
     }
 
-    // The fork retains its audio specification across reset. Restrict
+    // The MP3 decoder retains its audio specification across reset. Restrict
     // every stream to the same stereo layout and sample rate. Parse each
     // header afresh so bitrate and padding may vary between packets.
     // The first 15 bits must encode sync, MPEG-1, and Layer III. Either
@@ -509,38 +504,36 @@ async fn read_frame<D: BlockDevice>(
         };
         return Ok(Outcome::Unsupported(format));
     }
-    let Ok(info) = MpaFrameInfo::parse([packet[0], packet[1], packet[2], packet[3]]) else {
+    let Ok(info) = Mp3FrameInfo::parse([packet[0], packet[1], packet[2], packet[3]]) else {
         return Ok(Outcome::Unsupported(Format::Other));
     };
-    if info.spec.rate() != 44100 {
+    if info.spec.rate != 44100 {
         return Ok(Outcome::Unsupported(Format::Mp3Rate));
     }
-    if info.spec.channels().count() != 2 {
+    if info.spec.channels != 2 {
         return Ok(Outcome::Unsupported(Format::Channels));
     }
-    if info.codec != CODEC_ID_MP3
-        || usize::from(info.frames) != FRAME
-        || !(4..=MP3_BYTES).contains(&info.frame_len)
-    {
+    if info.frames != FRAME || !(4..=MP3_BYTES).contains(&info.frame_len) {
         return Ok(Outcome::Unsupported(Format::Other));
     }
     let payload = &mut packet[4..info.frame_len];
     if volume.read_file(file, payload).await? != payload.len() {
         return Ok(Outcome::Failed);
     }
-    let packet = PacketRef::new(
-        0,
-        Timestamp::new(0),
-        Duration::new(u64::from(info.frames)),
-        &packet[..info.frame_len],
-    );
-    let mut floats = pcm
-        .each_mut()
-        .map(|p| bytemuck::cast_slice_mut::<i32, f32>(p));
-    Ok(match codec.decode_into(&packet, &mut floats) {
-        Ok(range) if range == (0..FRAME) => Outcome::Frame(FRAME),
-        _ => Outcome::Failed,
-    })
+    // FLAC reserves 4608 words per channel. MP3 emits at most 1152,
+    // leaving room for both channels of synthesis scratch in one tail.
+    // The decks take turns decoding, so only the history is per deck.
+    const { assert!(BLOCK - FRAME >= Mp3FrameDecoder::SCRATCH_LEN) };
+    let [left, right] = pcm;
+    let (left, tail) = left.split_at_mut(FRAME);
+    let mut floats = [left, &mut right[..FRAME]].map(bytemuck::cast_slice_mut);
+    let scratch = bytemuck::cast_slice_mut(tail);
+    Ok(
+        match codec.decode_with_scratch(&packet[..info.frame_len], &mut floats, scratch) {
+            Ok(FRAME) => Outcome::Frame(FRAME),
+            _ => Outcome::Failed,
+        },
+    )
 }
 
 /// DJFM has a mono effects chain per strip. Average L and R before
@@ -670,8 +663,8 @@ impl Player<'static> {
     #[inline(never)]
     pub fn take() -> Self {
         use static_cell::{ConstStaticCell, StaticCell};
-        static A: StaticCell<MpaFrameDecoder> = StaticCell::new();
-        static B: StaticCell<MpaFrameDecoder> = StaticCell::new();
+        static A: StaticCell<Mp3FrameDecoder> = StaticCell::new();
+        static B: StaticCell<Mp3FrameDecoder> = StaticCell::new();
         static ANALYSIS: StaticCell<[Estimate; 2]> = StaticCell::new();
         let [a, b] = ANALYSIS.init_with(|| [const { Estimate::EMPTY }; 2]);
         static PCM: ConstStaticCell<Planes> = ConstStaticCell::new([[0; BLOCK]; 2]);

@@ -1,0 +1,245 @@
+// Symphonia
+// Copyright (c) 2019-2026 The Project Symphonia Developers.
+//
+// Previous Author: Kostya Shishkov <kostya.shiskov@gmail.com>
+//
+// This source file includes code originally written for the NihAV
+// project. With the author's permission, it has been relicensed for,
+// and ported to the Symphonia project.
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "AAC fields use fixed bit widths. Band and window limits are checked before indexing the spectral and synthesis buffers."
+)]
+
+use core::fmt;
+use wavegraph_codec::{AudioSpec, BitReader, Error, Result, decode_error, unsupported_error};
+
+mod codebooks;
+mod common;
+mod cpe;
+mod dsp;
+mod ics;
+
+#[allow(
+    clippy::approx_constant,
+    clippy::excessive_precision,
+    reason = "Generated tables store correctly rounded f32 values."
+)]
+mod tables {
+    use wavegraph_codec::dsp::complex::Complex;
+    include!(concat!(env!("OUT_DIR"), "/tables.rs"));
+}
+
+use common::{GASubbandInfo, validate};
+
+/// Parse MPEG-4 AudioSpecificConfig and GASpecificConfig for AAC-LC.
+/// ISO/IEC 14496-3, sections 1.6.2 and 4.4.1.
+fn audio_specific_config(data: &[u8]) -> Result<AudioSpec> {
+    let mut bs = BitReader::new(data);
+    if bs.read_bits_leq32(5)? != 2 {
+        return unsupported_error("aac: expected AAC-LC");
+    }
+
+    // The frequency index 15 carries an explicit 24-bit rate. The two
+    // reserved indices must not be used to access the lookup table.
+    const RATES: [u32; 13] = [
+        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
+        8_000, 7_350,
+    ];
+    let rate = match bs.read_bits_leq32(4)? {
+        15 => bs.read_bits_leq32(24)?,
+        idx @ 0..=12 => RATES[idx as usize],
+        _ => return decode_error("aac: reserved frequency index"),
+    };
+    let channels = bs.read_bits_leq32(4)? as usize;
+    if bs.read_bool()? {
+        return unsupported_error("aac: 960-sample frames");
+    }
+    if bs.read_bool()? {
+        bs.ignore_bits(14)?; // coreCoderDelay
+    }
+    if bs.read_bool()? && bs.read_bool()? {
+        return unsupported_error("aac: extensionFlag3");
+    }
+
+    // Backward-compatible HE-AAC can declare a low-complexity core and
+    // signal spectral band replication in the trailing sync extension.
+    if bs.bits_left() >= 16
+        && bs.read_bits_leq32(11)? == 0x2b7
+        && bs.read_bits_leq32(5)? == 5
+        && bs.read_bool()?
+    {
+        return unsupported_error("aac: spectral band replication");
+    }
+    Ok(AudioSpec { rate, channels })
+}
+
+/// Stateful AAC-LC decoder with inline overlap history and transform scratch.
+pub struct AacFrameDecoder {
+    spec: AudioSpec,
+    pair: cpe::ChannelPair,
+    dsp: dsp::Dsp,
+    stereo_element: Option<bool>,
+}
+
+impl fmt::Debug for AacFrameDecoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AacFrameDecoder")
+            .field("spec", &self.spec)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AacFrameDecoder {
+    /// Prefer the container's MPEG-4 AudioSpecificConfig. If it is empty,
+    /// use the rate and channel count from the demultiplexed ADTS stream.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed configuration, unsupported profiles, and streams
+    /// other than mono or stereo AAC-LC with 1,024 samples per channel.
+    pub fn try_new(extra_data: &[u8], sample_rate: u32, channels: usize) -> Result<Self> {
+        let spec = if extra_data.is_empty() {
+            AudioSpec {
+                rate: sample_rate,
+                channels,
+            }
+        } else {
+            audio_specific_config(extra_data)?
+        };
+        if !(1..=2).contains(&spec.channels) || spec.rate == 0 {
+            return unsupported_error("aac: expected mono or stereo AAC-LC");
+        }
+        Ok(Self {
+            spec,
+            pair: cpe::ChannelPair::new(GASubbandInfo::find(spec.rate)),
+            dsp: dsp::Dsp::new(),
+            stereo_element: None,
+        })
+    }
+
+    /// Return the sample rate and channel count of the decoded PCM.
+    #[must_use]
+    pub fn spec(&self) -> AudioSpec {
+        self.spec
+    }
+
+    /// Return the number of samples per channel in an AAC-LC access unit.
+    #[must_use]
+    pub fn max_frames(&self) -> usize {
+        1024
+    }
+
+    /// Reset overlap history and noise generation after a seek or discontinuity.
+    pub fn reset(&mut self) {
+        self.pair.reset();
+        self.stereo_element = None;
+    }
+
+    /// Decode one raw access unit without ADTS headers into caller-owned PCM planes.
+    ///
+    /// # Errors
+    ///
+    /// Undersized output fails before history changes and can be retried.
+    /// Malformed or unsupported elements return an error and reset history.
+    pub fn decode_into(&mut self, frame: &[u8], output: &mut [&mut [f32]]) -> Result<usize> {
+        let mut slots: [&mut [f32]; 2] = Default::default();
+        let planes = &mut slots[..self.spec.channels];
+        let mut available = output.iter_mut();
+        for plane in &mut *planes {
+            *plane = available
+                .next()
+                .and_then(|plane| plane.get_mut(..1024))
+                .ok_or(Error::LimitError("aac: insufficient output space"))?;
+        }
+        if let Err(error) = self.decode_ga(&mut BitReader::new(frame), planes) {
+            self.reset();
+            return Err(error);
+        }
+        Ok(1024)
+    }
+
+    fn decode_ga(&mut self, bs: &mut BitReader<'_>, planes: &mut [&mut [f32]]) -> Result<()> {
+        let mut cur_ch = 0;
+        let mut stereo_element = false;
+        loop {
+            let id = bs.read_bits_leq32(3)?;
+
+            match id {
+                0 | 3 => {
+                    // ID_SCE or ID_LFE
+                    let _tag = bs.read_bits_leq32(4)?;
+                    validate!(cur_ch < planes.len() && self.stereo_element != Some(true));
+                    self.pair.decode_ga_sce(bs, cur_ch)?;
+                    cur_ch += 1;
+                }
+                1 => {
+                    // ID_CPE
+                    let _tag = bs.read_bits_leq32(4)?;
+                    validate!(
+                        cur_ch == 0 && planes.len() == 2 && self.stereo_element != Some(false)
+                    );
+                    stereo_element = true;
+                    self.pair.decode_ga_cpe(bs)?;
+                    cur_ch += 2;
+                }
+                2 => {
+                    // ID_CCE
+                    return unsupported_error("aac: coupling channel element");
+                }
+                4 => {
+                    // ID_DSE
+                    let _id = bs.read_bits_leq32(4)?;
+                    let align = bs.read_bool()?;
+                    let mut count = bs.read_bits_leq32(8)?;
+                    if count == 255 {
+                        count += bs.read_bits_leq32(8)?;
+                    }
+                    if align {
+                        bs.realign();
+                    }
+                    bs.ignore_bits(count * 8)?;
+                }
+                5 => {
+                    // ID_PCE
+                    return unsupported_error("aac: program config");
+                }
+                6 => {
+                    // ID_FIL
+                    let mut count = bs.read_bits_leq32(4)?;
+                    if count == 15 {
+                        count += bs.read_bits_leq32(8)?;
+                        count -= 1;
+                    }
+
+                    // Fill extensions do not change AAC-LC core output.
+                    bs.ignore_bits(count * 8)?;
+                }
+                7 => {
+                    // ID_TERM
+                    break;
+                }
+                _ => unreachable!(),
+            };
+        }
+        validate!(cur_ch == planes.len());
+        self.stereo_element = Some(stereo_element);
+        self.pair.synth_audio(
+            &mut self.dsp,
+            planes,
+            GASubbandInfo::find_idx(self.spec.rate),
+        );
+        Ok(())
+    }
+}

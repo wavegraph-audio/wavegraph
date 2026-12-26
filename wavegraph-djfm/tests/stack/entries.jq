@@ -7,5 +7,5 @@ def entry($pattern):
 
 [inputs] |
 "service=" + entry("rticx_async_Service.*4poll"),
-"decoder=" + entry("MpaFrameDecoder.*9init_with.*7decoder"),
+"decoder=" + entry("Mp3FrameDecoder.*9init_with.*7decoder"),
 "catalog=" + entry("7Catalog5start")

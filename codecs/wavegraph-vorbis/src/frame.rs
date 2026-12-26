@@ -1,0 +1,641 @@
+// Symphonia
+// Copyright (c) 2019-2026 The Project Symphonia Developers.
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use super::common::{BitSet256, ilog};
+use super::compact::{CompactBooks, VorbisBook};
+use super::dsp::DspChannel;
+use super::floor::{Floor, Floor0, Floor1};
+use super::headers::{
+    IdentHeader, Mode, read_ident_header, read_mode, read_time_domain_transforms,
+};
+use super::residue::ResidueSetup;
+use super::window::fill_window;
+use crate::BitReaderRtl;
+use wavegraph_codec::dsp::complex::Complex;
+use wavegraph_codec::dsp::mdct::{fill_fft_roots, fill_imdct_rotations, imdct_with_scratch};
+use wavegraph_codec::{Error, Result, decode_error, unsupported_error};
+
+enum FloorConfig {
+    Zero(Floor0),
+    One(Floor1),
+}
+
+impl FloorConfig {
+    fn floor<'a>(&mut self) -> &mut dyn Floor<CompactBooks<'a>> {
+        match self {
+            Self::Zero(f) => f,
+            Self::One(f) => f,
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Submap {
+    floor: usize,
+    residue: usize,
+}
+
+struct StereoMapping {
+    // With two channels, one bit identifies the magnitude channel for each coupling step.
+    coupling: [u8; 32],
+    steps: usize,
+    mux: [u8; 2],
+    num_submaps: usize,
+    submaps: [Submap; 16],
+}
+
+impl StereoMapping {
+    fn parse(
+        bs: &mut BitReaderRtl<'_>,
+        channels: usize,
+        floors: usize,
+        residues: usize,
+    ) -> Result<Self> {
+        if bs.read_bits_leq32(16)? != 0 {
+            return decode_error("vorbis: invalid mapping type");
+        }
+        let num_submaps = if bs.read_bool()? {
+            bs.read_bits_leq32(4)? as usize + 1
+        } else {
+            1
+        };
+        let steps = if bs.read_bool()? {
+            bs.read_bits_leq32(8)? as usize + 1
+        } else {
+            0
+        };
+        if channels == 1 && steps != 0 {
+            return decode_error("vorbis: channel coupling in a mono stream");
+        }
+        let mut coupling = [0; 32];
+        for i in 0..steps {
+            let magnitude = bs.read_bit()? as u8;
+            if magnitude == bs.read_bit()? as u8 {
+                return decode_error("vorbis: invalid stereo coupling");
+            }
+            coupling[i / 8] |= magnitude << (i & 7);
+        }
+        if bs.read_bits_leq32(2)? != 0 {
+            return decode_error("vorbis: reserved mapping flags");
+        }
+        let mut mux = [0; 2];
+        if num_submaps > 1 {
+            for m in &mut mux[..channels] {
+                *m = bs.read_bits_leq32(4)? as u8;
+                if usize::from(*m) >= num_submaps {
+                    return decode_error("vorbis: invalid submap");
+                }
+            }
+        }
+        let mut submaps = [Submap::default(); 16];
+        for map in &mut submaps[..num_submaps] {
+            bs.ignore_bits(8)?;
+            map.floor = bs.read_bits_leq32(8)? as usize;
+            map.residue = bs.read_bits_leq32(8)? as usize;
+            if map.floor >= floors || map.residue >= residues {
+                return decode_error("vorbis: invalid submap indices");
+            }
+        }
+        Ok(Self {
+            coupling,
+            steps,
+            mux,
+            num_submaps,
+            submaps,
+        })
+    }
+}
+
+/// Storage for up to C floors, residues, and mappings each. Libvorbis commonly uses two of each.
+/// Increase C when a setup header needs more, up to the format maximum of 64.
+pub struct VorbisSetupStorage<const C: usize> {
+    floors: [Option<FloorConfig>; C],
+    residues: [Option<ResidueSetup>; C],
+    mappings: [Option<StereoMapping>; C],
+}
+
+impl<const C: usize> VorbisSetupStorage<C> {
+    /// Empty storage suitable for static initialization.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            floors: [const { None }; C],
+            residues: [const { None }; C],
+            mappings: [const { None }; C],
+        }
+    }
+}
+
+impl<const C: usize> Default for VorbisSetupStorage<C> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Buffers supplied by the application for setup and packet decoding.
+pub struct VorbisWorkspace<'w, const C: usize> {
+    /// Parsed floor, residue, mapping, and mode structures.
+    pub setup: &'w mut VorbisSetupStorage<C>,
+    /// One descriptor per codebook. The setup packet's eighth byte, plus one, is the count.
+    pub books: &'w mut [VorbisBook],
+    /// Shared prefix-tree nodes. A codebook with N used entries needs max(1, N - 1) nodes.
+    pub nodes: &'w mut [[u16; 2]],
+    /// Window, spectral, overlap, and residue storage in floats.
+    pub samples: &'w mut [f32],
+    /// Precomputed roots, rotations, and transform scratch.
+    pub transform: &'w mut [Complex<f32>],
+    /// Residue classifications.
+    pub partitions: &'w mut [u8],
+}
+
+/// Buffer lengths derived from the Vorbis identification packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VorbisBufferSizes {
+    /// Number of f32 values for the decoder.
+    pub samples: usize,
+    /// Number of complex values for the decoder.
+    pub transform: usize,
+    /// Worst-case number of residue classifications.
+    pub partitions: usize,
+    /// Maximum number of output samples per plane in one packet.
+    pub frames: usize,
+}
+
+impl VorbisBufferSizes {
+    /// Inspect a Vorbis I mono or stereo identification packet.
+    ///
+    /// # Errors
+    /// Returns an error for malformed or unsupported identification headers.
+    pub fn parse(packet: &[u8]) -> Result<Self> {
+        let id = read_ident_header(packet)?;
+        Self::from_ident(&id)
+    }
+
+    fn from_ident(id: &IdentHeader) -> Result<Self> {
+        let channels = usize::from(id.n_channels);
+        if channels > 2 {
+            return unsupported_error("vorbis: frame decoder supports mono and stereo");
+        }
+        let short = 1 << id.bs0_exp;
+        let long = 1 << id.bs1_exp;
+        Ok(Self {
+            samples: (short + long) / 2 + channels * long * 3,
+            transform: short / 4 + long / 4 + long / 8 + long / 4,
+            partitions: channels * long / 2,
+            frames: long / 2,
+        })
+    }
+}
+
+#[cfg(feature = "alloc")]
+use alloc::{boxed::Box, vec};
+use wavegraph_codec::AudioSpec;
+
+// Reborrow the planes for each call. The decoder can move freely into a
+// worker without storing pointers into itself, even when it owns the data.
+enum Storage<'a, const C: usize> {
+    Borrowed(&'a [u8], VorbisWorkspace<'a, C>),
+    #[cfg(feature = "alloc")]
+    Owned {
+        data: Box<[u8]>,
+        setup: Box<VorbisSetupStorage<C>>,
+        books: Box<[VorbisBook]>,
+        nodes: Box<[[u16; 2]]>,
+        samples: Box<[f32]>,
+        transform: Box<[Complex<f32>]>,
+        partitions: Box<[u8]>,
+    },
+}
+
+impl<const C: usize> Storage<'_, C> {
+    fn view(&mut self) -> (&[u8], VorbisWorkspace<'_, C>) {
+        match self {
+            Self::Borrowed(data, work) => (
+                data,
+                VorbisWorkspace {
+                    setup: work.setup,
+                    books: work.books,
+                    nodes: work.nodes,
+                    samples: work.samples,
+                    transform: work.transform,
+                    partitions: work.partitions,
+                },
+            ),
+            #[cfg(feature = "alloc")]
+            Self::Owned {
+                data,
+                setup,
+                books,
+                nodes,
+                samples,
+                transform,
+                partitions,
+            } => (
+                data,
+                VorbisWorkspace {
+                    setup,
+                    books,
+                    nodes,
+                    samples,
+                    transform,
+                    partitions,
+                },
+            ),
+        }
+    }
+}
+
+/// A Vorbis I decoder with room for C floors, mappings, and residues.
+/// Use 64 for the maximum counts, or a smaller bound on constrained devices.
+pub struct VorbisFrameDecoder<'w, const C: usize> {
+    #[cfg(feature = "alloc")]
+    cache: Box<[super::compact::CachedBook]>,
+    ident: IdentHeader,
+    storage: Storage<'w, C>,
+    modes: [Mode; 64],
+    num_modes: usize,
+    num_nodes: usize,
+    num_books: usize,
+    previous: Option<bool>,
+}
+
+#[cfg(feature = "alloc")]
+impl<const C: usize> VorbisFrameDecoder<'static, C> {
+    /// Copy the setup packet and allocate all buffers at stream open.
+    ///
+    /// # Errors
+    /// Returns an error for invalid headers or an unsupported setup.
+    pub fn try_new_owned(identification: &[u8], setup_packet: &[u8]) -> Result<Self> {
+        let sizes = VorbisBufferSizes::parse(identification)?;
+        let (books, nodes) = VorbisBook::storage_requirements(setup_packet)?;
+        let data = super::compact::setup_payload(setup_packet)?;
+        let mut decoder = Self::open(
+            identification,
+            Storage::Owned {
+                data: data.into(),
+                setup: Box::default(),
+                books: vec![VorbisBook::EMPTY; books].into_boxed_slice(),
+                nodes: vec![[0; 2]; nodes].into_boxed_slice(),
+                samples: vec![0.; sizes.samples].into_boxed_slice(),
+                transform: vec![Complex::default(); sizes.transform].into_boxed_slice(),
+                partitions: vec![0; sizes.partitions].into_boxed_slice(),
+            },
+        )?;
+        let (data, work) = decoder.storage.view();
+        decoder.cache = super::compact::CachedBook::build(work.books, work.nodes, data);
+        Ok(decoder)
+    }
+}
+impl<'w, const C: usize> VorbisFrameDecoder<'w, C> {
+    /// Get the transform block size from the first byte of an audio packet. Ogg readers use
+    /// this to establish the granule position of the first page without decoding it twice.
+    ///
+    /// # Errors
+    /// Returns an error for a non-audio packet or an unknown mode.
+    pub fn block_size(&self, first: u8) -> Result<usize> {
+        let mode = self.packet_mode(first)?;
+        let exp = if mode.block_flag {
+            self.ident.bs1_exp
+        } else {
+            self.ident.bs0_exp
+        };
+        Ok(1 << exp)
+    }
+
+    fn packet_mode(&self, first: u8) -> Result<Mode> {
+        if first & 1 != 0 {
+            return decode_error("vorbis: expected audio packet");
+        }
+        let mask = (1 << ilog((self.num_modes - 1) as u32)) - 1;
+        let index = usize::from((first >> 1) & mask);
+        self.modes[..self.num_modes]
+            .get(index)
+            .copied()
+            .ok_or(Error::DecodeError("vorbis: invalid mode"))
+    }
+
+    /// Initialize from the identification and setup packets of a Vorbis logical stream.
+    ///
+    /// # Errors
+    /// Returns an error for invalid headers, an unsupported setup, or insufficient storage.
+    pub fn try_new(
+        identification: &[u8],
+        setup_packet: &'w [u8],
+        work: VorbisWorkspace<'w, C>,
+    ) -> Result<Self> {
+        Self::open(
+            identification,
+            Storage::Borrowed(super::compact::setup_payload(setup_packet)?, work),
+        )
+    }
+
+    fn open(identification: &[u8], mut storage: Storage<'w, C>) -> Result<Self> {
+        let (data, work) = storage.view();
+        let ident = read_ident_header(identification)?;
+        let sizes = VorbisBufferSizes::from_ident(&ident)?;
+        if work.samples.len() < sizes.samples
+            || work.transform.len() < sizes.transform
+            || work.partitions.len() < sizes.partitions
+        {
+            return Err(Error::LimitError("vorbis: DSP workspace too short"));
+        }
+        let mut bs = BitReaderRtl::new(data);
+        let book_count = bs.read_bits_leq32(8)? as usize + 1;
+        let books = work
+            .books
+            .get_mut(..book_count)
+            .ok_or(Error::LimitError("vorbis: codebook descriptors"))?;
+        let mut next = 0;
+        for book in books.iter_mut() {
+            *book = VorbisBook::read(&mut bs, data, work.nodes, &mut next)?;
+        }
+        read_time_domain_transforms(&mut bs)?;
+        let nchan = usize::from(ident.n_channels);
+        let nf = bs.read_bits_leq32(6)? as usize + 1;
+        for slot in work
+            .setup
+            .floors
+            .get_mut(..nf)
+            .ok_or(Error::LimitError("vorbis: floor storage"))?
+        {
+            *slot = Some(match bs.read_bits_leq32(16)? {
+                0 => FloorConfig::Zero(Floor0::read(
+                    &mut bs,
+                    ident.bs0_exp,
+                    ident.bs1_exp,
+                    book_count,
+                )?),
+                1 => FloorConfig::One(Floor1::read(&mut bs, book_count)?),
+                _ => return decode_error("vorbis: unknown floor type"),
+            });
+        }
+        let nr = bs.read_bits_leq32(6)? as usize + 1;
+        for slot in work
+            .setup
+            .residues
+            .get_mut(..nr)
+            .ok_or(Error::LimitError("vorbis: residue storage"))?
+        {
+            let kind = bs.read_bits_leq32(16)? as u16;
+            if kind > 2 {
+                return decode_error("vorbis: unknown residue type");
+            }
+            *slot = Some(ResidueSetup::read(&mut bs, kind, book_count)?);
+        }
+        let nm = bs.read_bits_leq32(6)? as usize + 1;
+        for slot in work
+            .setup
+            .mappings
+            .get_mut(..nm)
+            .ok_or(Error::LimitError("vorbis: mapping storage"))?
+        {
+            *slot = Some(StereoMapping::parse(&mut bs, nchan, nf, nr)?);
+        }
+        let num_modes = bs.read_bits_leq32(6)? as usize + 1;
+        let mut modes = [Mode::default(); 64];
+        for slot in &mut modes[..num_modes] {
+            *slot = read_mode(&mut bs, nm as u8)?;
+        }
+        if !bs.read_bool()? {
+            return decode_error("vorbis: setup framing flag");
+        }
+
+        let l = 1 << ident.bs1_exp;
+        let s = 1 << ident.bs0_exp;
+        let (win0, rest) = work.samples.split_at_mut(s / 2);
+        let (win1, pcm) = rest.split_at_mut(l / 2);
+        fill_window(win0);
+        fill_window(win1);
+        let (rot0, rest) = work.transform.split_at_mut(s / 4);
+        let (rot1, rest) = rest.split_at_mut(l / 4);
+        let (roots, _) = rest.split_at_mut(l / 8);
+        fill_imdct_rotations(rot0, 1.0);
+        fill_imdct_rotations(rot1, 1.0);
+        fill_fft_roots(roots);
+        // An initial block has no valid preceding overlap.
+        pcm.fill(0.0);
+        Ok(Self {
+            #[cfg(feature = "alloc")]
+            cache: Box::default(),
+            ident,
+            storage,
+            modes,
+            num_modes,
+            num_nodes: next,
+            num_books: book_count,
+            previous: None,
+        })
+    }
+
+    /// Native sample rate and channel count.
+    #[must_use]
+    pub fn spec(&self) -> AudioSpec {
+        AudioSpec {
+            rate: self.ident.sample_rate,
+            channels: usize::from(self.ident.n_channels),
+        }
+    }
+
+    /// Maximum decoded frames per plane, half of the longest block.
+    #[must_use]
+    pub fn max_frames(&self) -> usize {
+        1 << (self.ident.bs1_exp - 1)
+    }
+
+    /// Clear the overlap history without reparsing the setup packet.
+    pub fn reset(&mut self) {
+        let (_, work) = self.storage.view();
+        let windows = (1 << (self.ident.bs0_exp - 1)) + (1_usize << (self.ident.bs1_exp - 1));
+        work.samples[windows..].fill(0.0);
+        self.previous = None;
+    }
+
+    /// Reconstruct a complete audio packet. The first packet seeds the overlap
+    /// buffer and returns zero. The next packet emits one quarter of the sum
+    /// of consecutive block lengths (Vorbis I, section 4.3).
+    ///
+    /// # Errors
+    /// Returns an error on invalid data or insufficient output space.
+    pub fn decode_into(&mut self, packet: &[u8], out: &mut [&mut [f32]]) -> Result<usize> {
+        let first = packet
+            .first()
+            .copied()
+            .ok_or(Error::DecodeError("vorbis: empty packet"))?;
+        let mode = self.packet_mode(first)?;
+        let mut bs = BitReaderRtl::new(packet);
+        let window_flags = if mode.block_flag { 2 } else { 0 };
+        bs.ignore_bits(1 + ilog((self.num_modes - 1) as u32) + window_flags)?;
+        let exp = if mode.block_flag {
+            self.ident.bs1_exp
+        } else {
+            self.ident.bs0_exp
+        };
+        let n = 1usize << exp;
+        let prev = self.previous.unwrap_or(mode.block_flag);
+        let previous_block = 1usize
+            << if prev {
+                self.ident.bs1_exp
+            } else {
+                self.ident.bs0_exp
+            };
+        let frames = (n + previous_block) / 4;
+        let nchan = usize::from(self.ident.n_channels);
+        let mut planes: [&mut [f32]; 2] = Default::default();
+        {
+            let mut iter = out.iter_mut();
+            for p in &mut planes[..nchan] {
+                *p = iter
+                    .next()
+                    .and_then(|p| p.get_mut(..frames))
+                    .ok_or(Error::LimitError("vorbis: output plane too short"))?;
+            }
+        }
+        let (data, work) = self.storage.view();
+        let books = CompactBooks {
+            #[cfg(feature = "alloc")]
+            cache: &self.cache,
+            descriptors: &work.books[..self.num_books],
+            nodes: &work.nodes[..self.num_nodes],
+            data,
+        };
+
+        // The two windows and the transform tables stay resident. The rest
+        // is shared scratch plus one half-block of overlap per channel.
+        let l = 1 << self.ident.bs1_exp;
+        let s = 1 << self.ident.bs0_exp;
+        let (win0, rest) = work.samples.split_at_mut(s / 2);
+        let (win1, samples) = rest.split_at_mut(l / 2);
+        let (rot0, rest) = work.transform.split_at_mut(s / 4);
+        let (rot1, rest) = rest.split_at_mut(l / 4);
+        let (roots, scratch) = rest.split_at_mut(l / 8);
+        let (interleave, mut channel_work) = samples.split_at_mut(nchan * l / 2);
+        let mut channels: [_; 2] = core::array::from_fn(|i| {
+            let half = if i < nchan { l / 2 } else { 0 };
+            let (floor, rest) = core::mem::take(&mut channel_work).split_at_mut(half);
+            let (residue, rest) = rest.split_at_mut(half);
+            let (imdct, rest) = rest.split_at_mut(2 * half);
+            let (overlap, rest) = rest.split_at_mut(half);
+            channel_work = rest;
+            DspChannel {
+                floor,
+                residue,
+                imdct,
+                overlap,
+                bs0: s,
+                bs1: l,
+                do_not_decode: false,
+            }
+        });
+        let mapping = work.setup.mappings[usize::from(mode.mapping)]
+            .as_ref()
+            .ok_or(Error::DecodeError("vorbis: missing mapping"))?;
+        let channels = &mut channels[..nchan];
+        for (ch, &mux) in channels.iter_mut().zip(&mapping.mux) {
+            let submap = &mapping.submaps[usize::from(mux)];
+            let config = work.setup.floors[submap.floor]
+                .as_mut()
+                .ok_or(Error::DecodeError("vorbis: missing floor"))?;
+            let floor = config.floor();
+            floor.read_channel(&mut bs, &books)?;
+            ch.do_not_decode = floor.is_unused();
+            if ch.do_not_decode {
+                ch.floor[..n / 2].fill(0.0);
+            } else {
+                floor.synthesis(exp, ch.floor)?;
+            }
+        }
+        if mapping.steps != 0 && channels[0].do_not_decode != channels[1].do_not_decode {
+            channels[0].do_not_decode = false;
+            channels[1].do_not_decode = false;
+        }
+        for (i, sub) in mapping.submaps[..mapping.num_submaps].iter().enumerate() {
+            let mut selected = BitSet256::default();
+            for (ch, &mux) in mapping.mux[..nchan].iter().enumerate() {
+                if usize::from(mux) == i {
+                    selected.set(ch);
+                }
+            }
+            let residue = work.setup.residues[sub.residue]
+                .as_ref()
+                .ok_or(Error::DecodeError("vorbis: missing residue"))?;
+            residue.decode(
+                &mut bs,
+                exp,
+                &books,
+                &selected,
+                channels,
+                work.partitions,
+                interleave,
+            )?;
+        }
+        for step in (0..mapping.steps).rev() {
+            let (left, right) = channels.split_at_mut(1);
+            let (m, a) = if (mapping.coupling[step / 8] >> (step & 7)) & 1 == 0 {
+                (&mut left[0], &mut right[0])
+            } else {
+                (&mut right[0], &mut left[0])
+            };
+            for (m, a) in m.residue[..n / 2].iter_mut().zip(&mut a.residue[..n / 2]) {
+                (*m, *a) = if *m > 0.0 {
+                    if *a > 0.0 {
+                        (*m, *m - *a)
+                    } else {
+                        (*m + *a, *m)
+                    }
+                } else if *a > 0.0 {
+                    (*m, *m + *a)
+                } else {
+                    (*m - *a, *m)
+                };
+            }
+        }
+        let rot = if mode.block_flag { rot1 } else { rot0 };
+        for (ch, plane) in channels.iter_mut().zip(&mut planes) {
+            if !ch.do_not_decode {
+                for (f, &r) in ch.floor[..n / 2].iter_mut().zip(&ch.residue[..n / 2]) {
+                    *f *= r;
+                }
+            }
+            ch.synth(
+                mode.block_flag,
+                prev,
+                [win0, win1],
+                |spec, out| imdct_with_scratch(spec, out, &mut scratch[..n / 4], rot, roots),
+                plane,
+            );
+        }
+        let first = self.previous.is_none();
+        self.previous = Some(mode.block_flag);
+        Ok(if first { 0 } else { frames })
+    }
+}
+
+impl<const C: usize> core::fmt::Debug for VorbisSetupStorage<C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("VorbisSetupStorage")
+            .field("capacity", &C)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<const C: usize> core::fmt::Debug for VorbisWorkspace<'_, C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("VorbisWorkspace")
+            .field("books", &self.books.len())
+            .field("nodes", &self.nodes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<const C: usize> core::fmt::Debug for VorbisFrameDecoder<'_, C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("VorbisFrameDecoder")
+            .field("spec", &self.spec())
+            .field("modes", &self.num_modes)
+            .finish_non_exhaustive()
+    }
+}

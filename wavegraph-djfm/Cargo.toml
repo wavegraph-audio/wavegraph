@@ -13,8 +13,8 @@ bench = ["fm1/usb-midi-copy"]
 # One powered stick on USB0. The Mix Ultra stays on the radio.
 browser = [
     "hercules", "dep:wavegraph-media", "dep:fm1-fat32", "dep:embassy-futures", "dep:embassy-sync",
-    "dep:bytemuck", "dep:symphonia-bundle-flac",
-    "wavegraph-media/anlz", "dep:symphonia-bundle-mp3", "dep:symphonia-core",
+    "dep:bytemuck", "dep:wavegraph-flac",
+    "wavegraph-media/anlz", "dep:wavegraph-mp3",
     "dep:critical-section", "dep:embassy-time", "dep:embassy-time-driver",
     "dep:embassy-time-queue-utils", "dep:sdmmc-async",
 ]
@@ -29,9 +29,8 @@ fm1-audio.workspace = true
 fm1-bluetooth = { workspace = true, optional = true }
 fm1-controls.workspace = true
 heapless.workspace = true
-symphonia-bundle-flac = { package = "wavegraph-symphonia-bundle-flac", version = "0.6.0", default-features = false, optional = true }
-symphonia-bundle-mp3 = { package = "wavegraph-symphonia-bundle-mp3", version = "0.6.0", default-features = false, features = ["mp3"], optional = true }
-symphonia-core = { package = "wavegraph-symphonia-core", version = "0.6.0", default-features = false, optional = true }
+wavegraph-flac = { workspace = true, optional = true }
+wavegraph-mp3 = { workspace = true, optional = true }
 wavegraph-controller = { workspace = true, optional = true }
 wavegraph-core.workspace = true
 wavegraph-dj-core = { workspace = true, optional = true }

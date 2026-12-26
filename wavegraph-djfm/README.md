@@ -574,8 +574,11 @@ per beat. The waveforms describe the records before effects.
 
 The USB image omits the demo audio. The build host saves just the peak
 pairs needed for the two startup traces, sharing repeated beats.
-CPU0 alternates between two Symphonia decoders. They share a 28674-byte
-packet buffer and two 4608-sample, 32-bit planes. Each strip feeds the
+CPU0 alternates between decks using the in-tree [MP3](../codecs/wavegraph-mp3)
+and [FLAC](../codecs/wavegraph-flac) decoders. They share a 28,674-byte
+packet buffer and two 4,608-sample, 32-bit planes. MP3 uses 1,152 samples
+per plane and borrows the next 2,304 words of the left plane for both
+channels' spectral coefficients. Each strip feeds the
 28,672-sample mono PCM16 queue, including for 24-bit FLAC input.
 The queue refills in whole packets and can be partly full during normal
 playback. A full reconnect takes longer than the buffered audio lasts.
