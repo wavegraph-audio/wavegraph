@@ -8284,6 +8284,7 @@ dependencies = [
  "fm1-bluetooth",
  "fm1-controls",
  "fm1-fat32",
+ "fm1-graphics",
  "fm1-rticx",
  "heapless",
  "sdmmc-async",

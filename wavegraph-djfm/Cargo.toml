@@ -63,3 +63,10 @@ wavegraph-voices.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+fm1-graphics.workspace = true
+
+[[example]]
+name = "codec-bench"
+required-features = ["browser"]

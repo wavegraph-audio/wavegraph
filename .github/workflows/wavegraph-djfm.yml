@@ -61,6 +61,8 @@ jobs:
         run: cargo clippy --locked -p wavegraph-djfm --all-features --all-targets -- -D warnings
       - name: Host tests
         run: cargo test --locked -p wavegraph-djfm --all-features
+      - name: Check the codec benchmark streams and output samples
+        run: cargo test --locked -p wavegraph-djfm --features browser --example codec-bench
 
   firmware:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
