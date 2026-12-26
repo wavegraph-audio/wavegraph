@@ -65,7 +65,7 @@ wavegraph-ui.workspace = true
 tokio = { version = "1.48", features = ["rt", "macros", "io-util", "net", "sync", "time"] }
 tracing = "0.1"
 tracing-appender = { version = "0.2", optional = true }
-tracing-subscriber = { version = "0.3.10", features = ["env-filter"], optional = true }
+tracing-subscriber = { version = "0.3.20", features = ["env-filter"], optional = true }
 
 [target.'cfg(any(target_os = "macos", all(target_os = "linux", target_pointer_width = "64"), windows))'.dependencies]
 wavegraph-audio = { workspace = true, features = ["cpal"] }

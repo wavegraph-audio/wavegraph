@@ -54,6 +54,7 @@ It can run a new instrument without a dependency on its crate.
 | [`wavegraph-delay`](wavegraph-delay/) | Delay lines, comb and allpass filters, plucked strings, and waveguides | [![crates.io][delay-version]][delay-crate] | [![docs.rs][delay-docs-badge]][delay-docs] |
 | [`wavegraph-dsp`](wavegraph-dsp/) | Gain, mixing, buffer handoff, and the C API | [![crates.io][dsp-version]][dsp-crate] | [![docs.rs][dsp-docs-badge]][dsp-docs] |
 | [`wavegraph-envelopes`](wavegraph-envelopes/) | Sample-clocked ADSR and multistage envelopes, including Hoover’s MKS-50 contour | [![crates.io][envelopes-version]][envelopes-crate] | [![docs.rs][envelopes-docs-badge]][envelopes-docs] |
+| [`wavegraph-fft`](wavegraph-fft/) | Fast Fourier transforms with runtime SIMD selection | [![crates.io][fft-version]][fft-crate] | [![docs.rs][fft-docs-badge]][fft-docs] |
 | [`wavegraph-fm1`](wavegraph-fm1/) | Four-channel instrument and sequencer firmware for the FM-1 | [![Firmware release][fm1-version]][fm1-firmware] | [![controls][fm1-docs-badge]][fm1-docs] |
 | [`wavegraph-fm1-core`](wavegraph-fm1-core/) | Run your own DSP graph on CPU1 with RTICX and the FM-1 DAC on CPU0 | [![crates.io][fm1-core-version]][fm1-core-crate] | [![docs.rs][fm1-core-docs-badge]][fm1-core-docs] |
 | [`wavegraph-fx`](wavegraph-fx/) | Channel mixing and audio effects | [![crates.io][fx-version]][fx-crate] | [![docs.rs][fx-docs-badge]][fx-docs] |
@@ -181,6 +182,10 @@ bundled samples, wavetables and firmware assets.
 [envelopes-crate]: https://crates.io/crates/wavegraph-envelopes
 [envelopes-docs-badge]: https://docs.rs/wavegraph-envelopes/badge.svg
 [envelopes-docs]: https://docs.rs/wavegraph-envelopes/
+[fft-version]: https://img.shields.io/crates/v/wavegraph-fft?logo=rust
+[fft-crate]: https://crates.io/crates/wavegraph-fft
+[fft-docs-badge]: https://docs.rs/wavegraph-fft/badge.svg
+[fft-docs]: https://docs.rs/wavegraph-fft/
 [fm1-version]: https://img.shields.io/github/v/release/wavegraph-audio/wavegraph?filter=wavegraph-fm1%2Fv*&label=firmware&sort=date
 [fm1-firmware]: https://github.com/wavegraph-audio/wavegraph/releases/latest
 [fm1-hub]: https://thefirmwarehub.com/firmware/wavegraphfm1/

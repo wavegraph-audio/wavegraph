@@ -21,6 +21,9 @@ runs:
       run: |
         cargo clippy --locked -p wavegraph-audio --features coreaudio --all-targets -- -Dwarnings
         cargo test --locked -p wavegraph-audio --features cpal --all-targets
+    - name: Apple Silicon NEON FFT
+      shell: bash
+      run: cargo test --locked -p wavegraph-fft --release --features neon
     - name: Remote client and CoreMIDI
       shell: bash
       run: |

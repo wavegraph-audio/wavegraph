@@ -16,6 +16,7 @@ on:
       - 'wavegraph-dj-core/v*'
       - 'wavegraph-dsp/v*'
       - 'wavegraph-envelopes/v*'
+      - 'wavegraph-fft/v*'
       - 'wavegraph-fm/v*'
       - 'wavegraph-fm1-core/v*'
       - 'wavegraph-fx/v*'

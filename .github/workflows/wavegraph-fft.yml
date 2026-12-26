@@ -1,0 +1,100 @@
+name: wavegraph-fft
+
+on:
+  pull_request:
+    paths: &wavegraph-fft-paths
+      - 'wavegraph-fft/**'
+      - Cargo.toml
+      - Cargo.lock
+      - '.cargo/**'
+      - '.github/actions/apt-install/**'
+      - .github/workflows/wavegraph-fft.yml
+  push:
+    branches: [main]
+    paths: *wavegraph-fft-paths
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rust: [1.88.0, stable, beta, nightly]
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+      - run: cargo test -p wavegraph-fft --locked
+      - run: cargo test -p wavegraph-fft --locked --no-default-features
+      - name: Check NEON and WebAssembly SIMD at the MSRV
+        if: matrix.rust == '1.88.0'
+        run: |
+          rustup target add aarch64-unknown-linux-gnu wasm32-unknown-unknown
+          cargo check -p wavegraph-fft --locked --lib --target aarch64-unknown-linux-gnu --features neon
+          cargo check -p wavegraph-fft --locked --tests --target wasm32-unknown-unknown --features wasm_simd
+      - name: Check generated prime butterflies
+        if: matrix.rust == 'stable'
+        working-directory: wavegraph-fft
+        run: |
+          for arch in sse neon fcma wasm_simd; do
+            cargo run --locked --manifest-path tools/gen_simd_butterflies/Cargo.toml -- \
+              "$arch" 7 11 13 17 19 23 29 31 --check "src/$arch/${arch}_prime_butterflies.rs"
+          done
+
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - *checkout
+      - run: rustup toolchain install stable nightly --profile minimal --no-self-update
+      - name: Test NEON on native Arm
+        run: cargo +stable test -p wavegraph-fft --locked --release --features neon
+      # Use nightly until Rust 1.102 reaches stable. The tests compare FCMA
+      # against NEON and require runtime detection on the Linux runner.
+      - name: Test FCMA against NEON
+        run: cargo +nightly test -p wavegraph-fft --locked --release --features fcma
+      # Apple Silicon enables FCMA at compile time. Check that code path
+      # here and leave native stable tests to the scheduled macOS job.
+      - name: Check Apple Silicon FCMA
+        run: |
+          rustup target add --toolchain nightly aarch64-apple-darwin
+          cargo +nightly check -p wavegraph-fft --locked --lib --target aarch64-apple-darwin --features fcma
+
+  x86:
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i586-unknown-linux-gnu
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: gcc-multilib
+      - run: cargo test -p wavegraph-fft --locked --target i586-unknown-linux-gnu
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@wasm-pack
+      - name: Test WebAssembly SIMD in Node
+        working-directory: wavegraph-fft
+        run: wasm-pack test --node -- --locked --features wasm_simd
