@@ -23,6 +23,18 @@ def routeEvents {Event : Type} (ops : List Op) (events : UInt8 → List Event)
 
 variable {Event State : Type} {frames : Nat}
 
+/-- The host gets the entire batch for a disconnected slot. The Rust
+callback skips empty batches and visits supplied slots in ascending order. -/
+def returnEvents (ops : List Op) (events : UInt8 → List Event) (id : UInt8) : List Event :=
+  if active ops id then [] else events id
+
+/-- At every address, exactly one side owns a nonempty batch. Joining
+the two slices reconstructs the input, including equal-frame order. -/
+theorem partition_events (ops : List Op) (events : UInt8 → List Event) (id : UInt8) :
+    routeEvents ops events id ++ returnEvents ops events id = events id ∧
+    (routeEvents ops events id = [] ∨ returnEvents ops events id = []) := by
+  cases h : active ops id <;> simp [routeEvents, returnEvents, h]
+
 theorem routeEvents_active (ops : List Op) (events : UInt8 → List Event) (id : UInt8)
     (called : active ops id = true) : routeEvents ops events id = events id := by
   simp [routeEvents, called]
@@ -74,6 +86,12 @@ def retired (old next : List Op) : List UInt8 :=
 theorem mem_retired (old next : List Op) (id : UInt8) :
     id ∈ retired old next ↔ (active old id && !active next id) = true := by
   simp [retired, active]
+
+/-- A rejected edit keeps the old schedule. No reset may run in that case. -/
+theorem retired_self (ops : List Op) : retired ops ops = [] := by
+  apply List.eq_nil_iff_forall_not_mem.mpr
+  intro id
+  simp [mem_retired]
 
 /-- The old schedule's one-call rule gives at most one reset candidate
 per processor, independent of what the next schedule contains. -/

@@ -20,7 +20,7 @@ wavegraph-core.workspace = true
 wavegraph-vm.workspace = true
 
 [dev-dependencies]
-wavegraph-voices.workspace = true
+wavegraph-voices = { workspace = true, features = ["pcm"] }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 critical-section = { version = "1.2", features = ["std"] }
