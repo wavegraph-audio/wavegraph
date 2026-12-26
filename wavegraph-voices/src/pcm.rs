@@ -278,6 +278,11 @@ impl<'a> OneShot<'a> {
 }
 
 impl<S: FromSample<i16>> Process<Message, S> for OneShot<'_> {
+    fn try_reset(&mut self) -> bool {
+        self.stop();
+        true
+    }
+
     fn inlets(&self) -> &[Port] {
         &[Port::Message]
     }

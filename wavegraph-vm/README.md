@@ -71,10 +71,12 @@ Use the two operations independently according to the lifetime of the voice.
   slot order and clears that entry. Reconcile pending releases before
   resuming. The active events still undergo the usual render checks.
 * **Retire.** `replace_with` visits each newly disconnected processor once
-  in the previous call order. A host can reset voices or clear delay
-  history there. The callback runs only after a successful edit. A move
-  within the schedule never triggers it. Use `route_events` to account
-  for stale batches that arrive after retirement.
+  in the previous call order. Even through `Program::bind`, the callback
+  can call `processor.try_reset()`. The mono and stereo one-shot players
+  stop and keep their clips. The default returns `false` and keeps all
+  state. In that case, reconcile the parked voice's releases before reuse.
+  The new schedule is already active when the callback runs. A failed
+  edit or a move within the schedule never triggers it.
 
 Both operations use a temporary 256-bit set of called slots. No extra
 storage is retained between blocks. Replacement still switches at a block
@@ -91,7 +93,9 @@ The [Lean model](https://github.com/wavegraph-audio/wavegraph/tree/main/wavegrap
 proves bus bounds, unique calls, and successful block execution for
 schedules accepted by its verifier under an explicit processor contract.
 Host tests compare the Rust and Lean verifiers on compiled FM-1 rack
-programs and edits to their bytes and taps.
+programs and edits to their bytes and taps. A separate test records
+retirement, event routing, and the batches seen inside each processor
+for comparison with the Lean model.
 
 See [wavegraph-core] for the v1 wire format, [wavegraph-compiler] for
 WGL source, and [wavegraph-dsp] for a software backend and a worked example

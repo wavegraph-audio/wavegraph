@@ -442,7 +442,12 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
 
     /// Switch schedules, then visit each processor that just stopped running.
     ///
-    /// The host can release held notes or clear delay history in `retire`.
+    /// The host can call [`Process::try_reset`] through [`Program::bind`].
+    /// Handle `false` explicitly. The new program is already active, so
+    /// an unsupported reset leaves that processor parked until the host
+    /// reconciles its state. [`Program::bind_nodes`] also permits custom
+    /// cleanup on the concrete processor type.
+    ///
     /// Moving a call to another position preserves its state. An object
     /// already disconnected stays untouched. On the audio thread the
     /// callback must be bounded, nonblocking, and allocation-free.

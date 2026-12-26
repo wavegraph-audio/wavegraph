@@ -66,6 +66,7 @@ jobs:
             WaveGraph.Q23.sum_eq_saturating WaveGraph.Q23.mix_low WaveGraph.Q23.mix_in_range WaveGraph.Q23.mix_high \
             WaveGraph.Q23.mix_not_associative WaveGraph.Q23.gain64_mix_iff \
             WaveGraph.Rack.run_mix WaveGraph.Rack.run_routed \
+            WaveGraph.Rack.partition_events WaveGraph.Rack.delivery_order WaveGraph.Rack.retired_self \
             WaveGraph.Rack.routeEvents_active WaveGraph.Rack.routeEvents_inactive \
             WaveGraph.Rack.mem_retired WaveGraph.Rack.retired_nodup \
             WaveGraph.FM1.routes \
@@ -76,6 +77,12 @@ jobs:
         env:
           WAVEGRAPH_LEAN_CASES: ${{ runner.temp }}/cases.txt
         run: cargo test --locked -p wavegraph-fm1 --test reference
+      - name: Record replacement, event routing, and processor callbacks
+        env:
+          WAVEGRAPH_LEAN_EDITS: ${{ runner.temp }}/edits.txt
+        run: cargo test --locked -p wavegraph-vm --test edits
       - name: Compare the executable model with Rust
         working-directory: wavegraph-lean
-        run: lake env lean -DwarningAsError=true --run Conformance.lean < "$RUNNER_TEMP/cases.txt"
+        run: |
+          cat "$RUNNER_TEMP/cases.txt" "$RUNNER_TEMP/edits.txt" |
+            lake env lean -DwarningAsError=true --run Conformance.lean

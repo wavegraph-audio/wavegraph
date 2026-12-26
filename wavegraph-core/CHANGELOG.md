@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add `Process::try_reset` for hosts retiring a processor between blocks.
+  The default reports unsupported and preserves state.
+
 - Add `I24::attenuate` for faders between silence and unity. It rounds
   toward negative infinity, matching the bytecode gain operation.
 - Add `I24::interpolate_pcm16` for bounded interpolation between two

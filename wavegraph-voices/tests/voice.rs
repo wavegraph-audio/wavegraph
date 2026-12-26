@@ -2,6 +2,24 @@
 
 use wavegraph_core::{Event, Process, ProcessContext};
 
+#[cfg(feature = "pcm")]
+#[test]
+fn resetting_a_stereo_player_stops_both_channels_and_keeps_the_clip() {
+    use wavegraph_voices::pcm::{Message, StereoOneShot};
+
+    let mut player = StereoOneShot::from_pcm16le(&[1, 0, 2, 0, 3, 0, 4, 0]).expect("two frames");
+    player.trigger();
+    assert_eq!(player.next_frame(), [1, 2]);
+    let node: &mut dyn Process<Message, i16> = &mut player;
+    assert!(node.try_reset());
+    assert!(node.try_reset());
+    assert!(!player.is_active());
+    assert_eq!(player.next_frame(), [0, 0]);
+    player.trigger();
+    assert_eq!(player.next_frame(), [1, 2]);
+    assert_eq!(player.next_frame(), [3, 4]);
+}
+
 #[test]
 fn percussion_clock_keeps_the_kits_decay_rounding() {
     use wavegraph_voices::percussion::Clock;

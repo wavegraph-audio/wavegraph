@@ -95,10 +95,12 @@ condition for equality. An in-range sum needs at least one even input.
 The only other case is a sum of 8388608 with both inputs odd, where
 clipping first and rounding twice give the same result.
 
-[Routing.lean](WaveGraph/Routing.lean) proves that filtering out inactive
-destinations preserves all inputs a CALL reads. It also identifies exactly
-which processors leave the schedule, once each in old call order.
-The host decides how to reconcile a missed note release or clear history.
+[Routing.lean](WaveGraph/Routing.lean) proves that every nonempty batch
+is either kept intact or returned intact to the host. Routing preserves
+all inputs a CALL reads. [`delivery_order`](WaveGraph/Equivalence.lean)
+connects those inputs to the actual trace of the model's run. Retirements
+follow the old call order, once per removed processor. A rejected edit
+retains the old schedule and therefore retires nobody.
 
 These theorems assume total native processors producing valid Q23 blocks
 and a common event source. The Rust VM still checks bindings, capacities,
@@ -124,6 +126,7 @@ LEAN_ABORT_ON_PANIC=1 lake env leanexport WaveGraph -- \
   WaveGraph.Q23.sum_eq_saturating WaveGraph.Q23.mix_low WaveGraph.Q23.mix_in_range WaveGraph.Q23.mix_high \
   WaveGraph.Q23.mix_not_associative WaveGraph.Q23.gain64_mix_iff \
   WaveGraph.Rack.run_mix WaveGraph.Rack.run_routed \
+  WaveGraph.Rack.partition_events WaveGraph.Rack.delivery_order WaveGraph.Rack.retired_self \
   WaveGraph.Rack.routeEvents_active WaveGraph.Rack.routeEvents_inactive \
   WaveGraph.Rack.mem_retired WaveGraph.Rack.retired_nodup \
   WaveGraph.FM1.routes \
@@ -143,13 +146,27 @@ proper truncation, and every single-byte change to the code or taps.
 An edit can produce another legal graph. Compare acceptance and all
 seven resource counts on success. Additional cases exercise sparse IDs,
 repeated taps, the last addressable bus, zero-output calls, PCM clipping,
-interpolation, signed gains, and both orders of half gain and mix. The two unchanged
-images must also match the independently specified rack graphs. Swapping
-their taps can leave all seven counts intact.
+interpolation, signed gains, and both orders of half gain and mix. The
+two unchanged images must also match the independently specified rack
+graphs. Swapping their taps can leave all seven counts intact.
+
+The [edit test](../wavegraph-vm/tests/edits.rs) calls `replace_with`,
+`route_events`, and `render` through plain `bind`. Three independent
+bits per slot select membership in the old program, the candidate, and
+the pending event table. Three slots give 2^9 = 512 cases. Two sparse
+tables reach slot 255 or omit trailing batches. Three more candidates
+fail on buffers, a missing object, or a port mismatch.
+
+Lean decodes both schedules and predicts the replacement result using
+the test processors' port layout. It checks retired IDs in old call
+order, returned and retained batches in slot order, and messages recorded
+inside each processor in the selected schedule's call order. A failed
+replacement must still deliver the old program's events.
 
 ```sh
 WAVEGRAPH_LEAN_CASES="$PWD/.lake/cases.txt" cargo test --locked -p wavegraph-fm1 --test reference
-lake env lean -DwarningAsError=true --run Conformance.lean < .lake/cases.txt
+WAVEGRAPH_LEAN_EDITS="$PWD/.lake/edits.txt" cargo test --locked -p wavegraph-vm --test edits
+cat .lake/cases.txt .lake/edits.txt | lake env lean -DwarningAsError=true --run Conformance.lean
 ```
 
 These comparisons detect disagreement on the selected inputs. Proving

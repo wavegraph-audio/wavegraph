@@ -80,6 +80,13 @@ voice can start a note at an exact sample within a 256-frame block.
 
 ## When does a live edit take effect?
 
+Run `cargo run -p wavegraph-dsp --example live_edit` to check the exact
+PCM counts when an edit removes one of two playing clips. The
+[offline example](examples/live_edit.rs) uses ordinary `Program::bind`.
+It calls `try_reset` on the removed processor and recovers a queued stop
+with `route_events`. On reconnection the stopped clip waits for a trigger
+while the other clip has played every frame in sequence.
+
 An editor can decode a second program while the first plays. Between blocks,
 `Patch::replace` checks the new routing against the existing objects and
 buffers. If the first block rendered with the new program misses its deadline,
