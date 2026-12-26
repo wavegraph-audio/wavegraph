@@ -41,6 +41,24 @@ pub trait Process<M = (), S = f32> {
     /// Process the supplied signals and messages. On the audio thread this
     /// work must be bounded, allocation-free and nonblocking.
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, M, S>);
+
+    // Append new methods below process. The FM-1 CPU1 stack profiles
+    // check its vtable offset in the linked firmware. Rust does not
+    // guarantee that offset across toolchains.
+
+    /// Try to clear playback history while preserving the processor's
+    /// configuration and port layout. A stopped sampler, for example,
+    /// keeps its clip and waits for a new trigger.
+    ///
+    /// Return `true` once the processor is idle. The default returns
+    /// `false` and leaves state intact. A host must then arrange its own
+    /// cleanup or keep the processor parked. Only call this between
+    /// blocks. Implementations must be bounded, nonblocking, and
+    /// allocation-free so a host can retire a voice on the audio thread.
+    #[must_use = "an unsupported reset leaves the processor's state intact"]
+    fn try_reset(&mut self) -> bool {
+        false
+    }
 }
 
 /// Kind of connection exposed by an inlet or outlet.

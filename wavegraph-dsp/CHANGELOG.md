@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Demonstrate retirement, event recovery, and reconnection with two
+  one-shot voices in the `live_edit` example.
+
 - Apply Q23 gains up to unity without a redundant output clip. Higher
   gains still clip after the signed shift.
 - Use the exact 25-bit sum of two signed PCM counts and clip once to

@@ -48,6 +48,40 @@ impl Dsp<u8> for CallsOnly {
 }
 
 #[test]
+fn an_unsupported_reset_reports_that_the_voice_is_still_parked() {
+    let active = Program::<1>::decode(&[VERSION, 1, 0, 0, 1]).expect("voice");
+    let empty = Program::<0>::decode(&[VERSION]).expect("empty");
+    let mut voice = Voice(60);
+    let mut table: [&mut dyn Process<MidiMessage, u8>; 1] = [&mut voice];
+    let mut patch = active.bind(&mut table).expect("bound");
+    let mut reset = None;
+    patch
+        .replace_with(&empty, 0, |_, node| reset = Some(node.try_reset()))
+        .expect("disconnect");
+    assert_eq!(reset, Some(false));
+
+    // The host must keep the pending release until the voice runs again.
+    let mut batches: [&[_]; 1] = [&[RELEASE]];
+    let mut parked = None;
+    patch
+        .route_events(&mut batches, |_, batch| parked = Some(batch))
+        .expect("route");
+    assert_eq!(parked, Some(&[RELEASE][..]));
+    patch.replace(&active, 1).expect("reconnect");
+    let mut bus = [[99]];
+    patch
+        .render(
+            &mut CallsOnly,
+            &mut bus,
+            &[parked.expect("release")],
+            |_, _| Ok(()),
+        )
+        .expect("resume with pending release");
+    assert_eq!(bus, [[0]]);
+    assert_eq!(voice.0, 0);
+}
+
+#[test]
 fn route_stale_releases_without_weakening_render_checks() {
     let solo = Program::<1>::decode(&[VERSION, 1, 1, 0, 1]).expect("voice 1");
     let mut voices = [Voice(60); 4];

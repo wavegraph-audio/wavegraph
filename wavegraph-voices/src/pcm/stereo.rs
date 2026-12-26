@@ -48,6 +48,11 @@ impl<'a> StereoOneShot<'a> {
 }
 
 impl<S: FromSample<i16>> Process<Message, S> for StereoOneShot<'_> {
+    fn try_reset(&mut self) -> bool {
+        self.stop();
+        true
+    }
+
     fn inlets(&self) -> &[Port] {
         &[Port::Message]
     }

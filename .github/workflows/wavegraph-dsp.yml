@@ -40,6 +40,8 @@ jobs:
       - run: cargo +stable test -p wavegraph-dsp --no-default-features --locked
       - run: cargo +stable test -p wavegraph-dsp --no-default-features --features ffi --locked
       - run: cargo +stable test -p wavegraph-dsp --all-features --locked
+      - name: Disconnect and retrigger a PCM voice through the public API
+        run: cargo +stable test --locked -p wavegraph-dsp --example live_edit
       - run: cargo +stable install cbindgen --version 0.29.4 --locked
       - name: Check generated header
         run: >-
