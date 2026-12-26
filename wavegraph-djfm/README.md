@@ -145,8 +145,11 @@ when the panel routes the unit to Master or bypasses it.
 
 Power off the controller while holding a platter. The FM-1 should release
 touch, bend, and momentary cue previews, keep the faders in place, and
-resume scanning. **LFO** lights when the crossfader is off center. Tap
-it to center the mix from the FM-1. Turn the controller back on to check
+resume scanning. Turn **PRESETS** left toward A or right toward B. The
+FM-1 and Hercules share a crossfader. From center, eight detents reach
+either end. PRESETS works in MIX, FX, EDIT, and the library, even if
+you skipped Bluetooth at startup. **LFO** lights off center. Tap it to
+restore both channels to unity. Turn the controller back on to check
 reconnection and lamp refresh. If pairing fails, hold HOME to record the
 error code and tap **ENV** to retry. For **BLE FAULT**, read the stage on
 HOME and restart the FM-1. Panel playback remains available.
@@ -173,6 +176,59 @@ For a stereo linear comparison, run `./wavegraph-djfm/build-browser.sh --linear`
 Pass `--linear` first. Both builds use the same reader and mixer.
 Compare CPU1 PEAK, XR, and BUF on both builds with the same two tracks,
 including a sustained backspin and +8% pitch with a forward rim bend.
+
+### Stereo key lock experiment
+
+Build with `./wavegraph-djfm/build-browser.sh --key-lock`. This image
+keeps the stereo FIR and adds a phase vocoder on CPU1. Each new track
+starts unlocked at zero semitones.
+
+1. In MIX, turn SELECT to focus A or B. Tap the dim ARP button on a
+   loaded deck. ARP brightens and a padlock appears beside the offset.
+2. Move K1 for A, K4 for B, or the corresponding Hercules tempo fader.
+   BPM and playback speed change together. At `+0` the deck aims to
+   keep the original pitch. Turn ALGORITHM to transpose the focused
+   locked deck by up to two semitones in either direction. The key tag
+   stays at the recording's original value.
+3. Tap ARP again to hear ordinary varispeed at the same playhead.
+   Re-enabling lock recalls the offset. ARP still rescans the open
+   library, and ALGORITHM still selects Beat FX in the effects bank.
+4. Hold HOME while both decks play. `KLAB` means the last delivered
+   block used both vocoders. `KLA-`, `KL-B`, and `KL--` identify one
+   or neither. Verify CPU1 stays below 2,901 us and XR and BUF stay
+   flat. Test first with one deck, then with two FLACs, EQ, and FX.
+
+For a CPU1 peak that includes a locked hop, HOME shows that block's
+stage times in microseconds in place of the MIDI line while lock is
+audible. F includes onset detection and both forward transforms, P tracks
+and rotates peaks, I covers both inverse transforms, and O covers the
+overlap and PCM conversion. FIR and mixing contribute to the total only.
+Unlock both decks to see the MIDI line again.
+
+While a deck plays with lock enabled, the refill interrupt gives the
+current block up to 242 us from the start of service to arrive. A stale
+block never gets extra time. The DAC clock and XR reporting stay unchanged.
+
+Each hop places a 1,024-frame stereo window on the existing transport
+clock. The decks alternate every 128 DAC frames. Both channels use the
+same peak rotations. The hardware FFT and COPEX handle transforms and
+phase arithmetic. A separate FIR clock sets musical pitch. See the
+[vocoder](src/key_lock.rs) and its [phase tracker](src/key_lock/phase.rs).
+Wide attacks can mask sustained music, so the tracker holds the previous
+clean spectrum for up to about 45 ms. Dense attacks may still sound rough.
+
+Scratching plays the original audio directly. Rim nudges change tempo.
+The deck also uses ordinary FIR while it primes (about 23 to 26 ms),
+after a cue, or if the decoder cannot supply the full analysis window.
+An FFT fault disables both locks until reboot and displays a HOME warning.
+
+Even with both locks off this build reserves 52 KiB from the two stereo
+queues for processing. Each ring holds 11,520 frames, with 1,920 frames
+of normal scratch history and up to 9,600 ahead (200 ms at 48 kHz and
+normal tempo). A long backspin can require an earlier USB read sooner.
+The standard and linear builds retain their larger queues.
+
+### Startup and library
 
 The scratch and its 1.02-second animation start when the first full
 splash frame reaches the LCD, even with a drive already attached.
@@ -292,18 +348,21 @@ The black keys still nudge. Ordinary scratch playback is limited to two
 source frames per DAC frame. SHIFT turns the wheel into a position search
 that can reach outside the decoded ring.
 
-Each deck retains up to 6,144 frames of scratch history (139 ms at
+The standard build retains up to 6,144 frames of scratch history (139 ms at
 44.1 kHz or 128 ms at 48 kHz). Keep scrubbing backward to request an
-earlier window. Playback can pause while the decoder refills it. Reverse
-travel stops at the start of the track.
+earlier window. On a paused deck, holding the reverse key fills earlier
+samples into the existing ring and keeps overlapping ANLZ rows visible.
+Reverse travel can pause if the drive falls behind and stops at the
+start of the track.
 
 The beat effects use a clock of 128 BPM
 adjusted by pitch and bend. The rails show the adjusted BPM, the original
-key, elapsed source time, and pitch. Changing tempo also changes
-the pitch. There is no key lock or gapless trim in this image.
+key, elapsed source time, and pitch. Changing tempo changes the pitch
+unless key lock is enabled. There is no gapless trim in this image.
 
 | Action | FM-1 | Mix Ultra |
 | --- | --- | --- |
+| Crossfade A to B | Turn PRESETS, tap LFO to center | Move the crossfader |
 | Open the browser | SEL in MIX, or SEQ in any bank | Turn or click BROWSE, or press either LOAD once |
 | Move the highlight | Turn SELECT | Turn BROWSE |
 | Enter a folder | SEL | Click BROWSE or press either LOAD |
@@ -428,7 +487,7 @@ speed up audio seeking or replace missing samples.
 - **Live detail** uses the actual decoded PCM when there is no usable detail
   window, even when a PWAV overview exists. Files mode always uses this
   path. The decoder keeps 256 peaks, one per 512 source frames. With full
-  scratch history, up to 12,032 frames remain for read-ahead
+  scratch history in the standard build, up to 12,032 frames remain for read-ahead
   (273 ms at 44.1 kHz or 251 ms at 48 kHz at normal speed). The lower edge
   can go blank until the decoder has more audio.
 
@@ -653,14 +712,15 @@ per plane and borrows the next 2,304 words of the left plane for both
 channels' spectral coefficients. The browser firmware selects MP3's
 `compact-pow43` table and FLAC's AC791N dot product for the 32-tap LPC
 kernel. The shorter predictors keep the coefficients in registers where
-possible. Each deck queues 18,176 stereo PCM16 frames, including for
+possible. Each standard deck queues 18,176 stereo PCM16 frames, including for
 24-bit FLAC input. Both queues together occupy 142 KiB of SRAM.
 The two reverb tanks use three bytes per signed Q23 sample, saving
 8,524 bytes.
 The queue refills in whole packets and can be partly full during normal
 playback. A full reconnect takes longer than the buffered audio lasts.
 The DAC task copies at most 320 stereo frames per strip into the next
-CPU1 block, or 258 with `--linear`. It never waits on USB.
+CPU1 block, or 258 with `--linear`. Key lock can copy an extra 1,664
+stereo frames for one deck per block. It never waits on USB.
 The first quarter beat of echo stays at full rate. Longer delays use
 lower-bandwidth history up to two beats.
 Host previews retain the demo bank for regression tests.

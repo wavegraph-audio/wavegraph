@@ -412,6 +412,13 @@ impl Window {
     }
 
     pub fn render(&self, samples: &mut [[I24; 2]; OUTPUT_FRAMES]) {
+        self.render_prefix(samples);
+    }
+
+    /// During key-lock engagement only the initial crossfade needs a
+    /// second FIR pass. Keep the starting position and velocity intact.
+    pub(crate) fn render_prefix(&self, samples: &mut [[I24; 2]]) {
+        debug_assert!(samples.len() <= OUTPUT_FRAMES);
         if !self.active() {
             return;
         }

@@ -9,7 +9,11 @@ export WAVEGRAPH_TARGET_RUSTFLAGS="${WAVEGRAPH_TARGET_RUSTFLAGS:--Zlocation-deta
 export WAVEGRAPH_LTO_INLINEHINT_THRESHOLD="${WAVEGRAPH_LTO_INLINEHINT_THRESHOLD:-75}"
 # Compare the same player and USB scheduler with linear interpolation.
 feature=phase-fir
-if [ "${1:-}" = --linear ]; then
+if [ "${1:-}" = --key-lock ]; then
+    feature=key-lock
+    export WAVEGRAPH_TARGET_RUSTFLAGS="$WAVEGRAPH_TARGET_RUSTFLAGS --cfg pi32v2_legacy_copex"
+    shift
+elif [ "${1:-}" = --linear ]; then
     feature=browser
     shift
 fi

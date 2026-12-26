@@ -18,6 +18,8 @@ use wavegraph_mp3::{Mp3FrameDecoder, Mp3FrameInfo};
 mod flac;
 #[cfg(test)]
 mod jog_tests;
+#[cfg(all(test, feature = "key-lock"))]
+mod lock_tests;
 mod pcm;
 mod seek;
 #[cfg(test)]
@@ -28,11 +30,21 @@ const BLOCK: usize = 4608;
 // Stereo PCM16 at four bytes per frame uses 142 KiB for both decks.
 // This adds 24 KiB to the previous 118 KiB ring allocation.
 // Signed Q16 must cover the entire occupied arc without overflowing.
+#[cfg(not(feature = "key-lock"))]
 const CAPACITY: usize = 18_176;
+// Two smaller stereo rings release 53,248 bytes for the FFT, phase
+// histories, overlap sums, and the single alternating analysis window.
+#[cfg(feature = "key-lock")]
+const CAPACITY: usize = 11_520;
 const _: () = assert!(CAPACITY < 1 << 15);
 // Retain 139 ms at 44.1 kHz or 128 ms at 48 kHz behind the needle.
 // This leaves 12,032 frames for USB read-ahead at full history.
+#[cfg(not(feature = "key-lock"))]
 const HISTORY: usize = 6144;
+#[cfg(feature = "key-lock")]
+// Leave 9600 frames ahead of the head (200 ms at 48 kHz), enough
+// for two complete, maximum-size FLAC packets and a DAC refill.
+const HISTORY: usize = 1920;
 // Three MPEG frames give 72 ms at 48 kHz, or about 78 ms at 44.1 kHz.
 // Use the same lead after starvation as when first enabling PLAY.
 const PREROLL: usize = 3 * FRAME;
@@ -97,6 +109,19 @@ enum Reverse {
     },
 }
 
+// Keep at least one maximum FLAC packet in front of the needle during
+// a paused backspin. Split the rest of the ring between audible history
+// and an earlier interval decoded in the file's natural direction.
+const BACK: usize = (CAPACITY - BLOCK) / 2;
+const _: () = assert!(BACK >= HISTORY);
+
+#[derive(Clone, Copy)]
+struct Backfill {
+    next: u32,
+    first: u32,
+    edge: u32,
+}
+
 /// Report the actual decoder after its first successful packet. A
 /// filename or its library entry can disagree with the file contents.
 #[derive(Clone, Copy)]
@@ -116,6 +141,7 @@ struct Queue {
     history: usize,
     // First missing reverse target, wheel position, and gesture source.
     reverse: Reverse,
+    backfill: Option<Backfill>,
     phase: i32,
     platter: Platter,
     wheel: i32,
@@ -135,6 +161,7 @@ impl Queue {
             len: 0,
             history: 0,
             reverse: Reverse::Idle,
+            backfill: None,
             phase: 0,
             platter: Platter::new(),
             wheel: 0,
@@ -165,6 +192,7 @@ impl Queue {
         self.len = 0;
         self.history = 0;
         self.reverse = Reverse::Idle;
+        self.backfill = None;
         self.phase = 0;
         self.platter = Platter::new();
         self.wheel = 0;
@@ -240,6 +268,31 @@ impl Queue {
             limit(wheel),
             deck.scrub != 0 || previous != 0 || wheel != 0,
         )
+    }
+
+    // Capture before advancing the cursor. The existing pull still owns
+    // every transport decision, including whether this block can play.
+    #[cfg(all(feature = "key-lock", any(target_os = "none", test)))]
+    fn pull_job(
+        &mut self,
+        index: usize,
+        deck: Settings,
+        out: &mut Window,
+        input: &mut crate::key_lock::Input,
+    ) {
+        if input.wants(index, deck) {
+            input.capture(
+                &self.pcm,
+                self.first,
+                self.history,
+                self.len,
+                self.eof,
+                self.consumed,
+                self.phase,
+                self.trace.rate48,
+            );
+        }
+        self.pull(deck, out);
     }
 
     fn pull(&mut self, deck: Settings, out: &mut Window) {
@@ -363,7 +416,18 @@ impl Queue {
         let used = usize::try_from(end >> 16).expect("one block");
         self.phase = end & 65535;
         self.first = (first + used) % CAPACITY;
-        self.history = (self.history - back + used).min(HISTORY);
+        // A complete file has no next packet to reserve space for.
+        // Keep the tail for instant cue recall even in the smaller ring.
+        let limit = if deck.scrub < 0 && !deck.playing {
+            // A reverse fill can make more than HISTORY frames valid.
+            // Keep them until the key releases or motion reverses.
+            CAPACITY
+        } else if self.eof {
+            HISTORY.max(PREROLL)
+        } else {
+            HISTORY
+        };
+        self.history = (self.history - back + used).min(limit);
         self.len = self.len + back - used;
         self.position(self.consumed.saturating_add_signed(
             i32::try_from(used).expect("one block") - i32::try_from(back).expect("one block"),
@@ -392,7 +456,15 @@ pub(crate) fn bounds(i: usize) -> (u32, bool) {
 }
 
 #[cfg(target_os = "none")]
-pub(crate) fn pull(i: usize, deck: Settings, out: &mut Window) {
+pub(crate) fn pull(
+    i: usize,
+    deck: Settings,
+    out: &mut Window,
+    #[cfg(feature = "key-lock")] input: &mut crate::key_lock::Input,
+) {
+    #[cfg(feature = "key-lock")]
+    access(&PIPES[i], |q| q.pull_job(i, deck, out, input));
+    #[cfg(not(feature = "key-lock"))]
     access(&PIPES[i], |q| q.pull(deck, out));
 }
 
@@ -447,11 +519,15 @@ impl<'a> Reader<'a> {
     fn rewind(&mut self, revision: u8) {
         self.revision = revision;
         self.primed = false;
-        self.cursor = self.start;
         self.detail_file = self.detail.map(|d| d.anchor);
         *self.estimate = Estimate::EMPTY;
         self.crossover = wavegraph_media::waveform::Crossover::ZERO;
         access(self.pipe, Queue::rewind);
+        self.rewind_decoder();
+    }
+
+    fn rewind_decoder(&mut self) {
+        self.cursor = self.start;
         self.flac = None;
         self.raw = None;
         self.down = Decimator::new(0);
@@ -462,14 +538,14 @@ impl<'a> Reader<'a> {
     /// a seek, start at the sector covering the oldest visible row.
     fn next_detail(&self, ahead: u32) -> Option<(u32, u32)> {
         let detail = self.detail?;
-        let (head, start, end) = access(self.pipe, |q| {
+        let (head, start, end, reverse) = access(self.pipe, |q| {
             let d = &q.trace.detail;
-            (d.head, d.first, d.end)
+            (d.head, d.first, d.end, q.backfill.is_some())
         });
-        // A buffered reverse stroke can expose rows older than the
-        // cached interval without resetting the FAT cursor. In this
-        // case the previous end is no longer a useful continuation.
-        let oldest = head.saturating_sub(HALF_WINDOW);
+        // A 32-row reserve gives about 340 ms at 1.25x reverse. A
+        // 768-row ring can hold the leading 300 rows, trailing 182,
+        // and one sector of up to 256 without alternating evictions.
+        let oldest = head.saturating_sub(HALF_WINDOW + if reverse { 32 } else { 0 });
         let sector = oldest / 256 * 256;
         let first = if start > oldest {
             sector
@@ -492,9 +568,12 @@ impl<'a> Reader<'a> {
             return Ok(false);
         };
         let offset = first * 2;
-        if first != end {
-            let start = detail.anchor.position() + u64::try_from(detail.skip).expect("sector");
-            volume.seek(file, start + u64::from(offset)).await?;
+        let start = detail.anchor.position() + u64::try_from(detail.skip).expect("sector");
+        let at = start + u64::from(offset);
+        // A prepend leaves the file cursor before the surviving suffix.
+        // Resume forward reads at the true end of that cached suffix.
+        if first != end || (end != 0 && file.position() != at) {
+            volume.seek(file, at).await?;
         } else if end == 0
             && detail.skip != 0
             && volume.read_file(file, &mut packet[..detail.skip]).await? != detail.skip
@@ -513,13 +592,19 @@ impl<'a> Reader<'a> {
             packet[i] = if a & 31 > b & 31 { a } else { b };
         }
         access(self.pipe, |q| {
+            let prior = q.trace.detail.first;
             if first != end {
                 q.trace.detail.first = first;
             }
             q.trace.detail.end = first;
             q.trace
                 .detail
-                .append(&packet[..n.div_ceil(2)], detail.columns.div_ceil(2))
+                .append(&packet[..n.div_ceil(2)], detail.columns.div_ceil(2));
+            // A connected prepend replaces only the oldest sector.
+            // Retain every consecutive row still backed by the ring.
+            if first < prior && q.trace.detail.end >= prior {
+                q.trace.detail.end = end.min(first + super::DETAIL_BINS);
+            }
         });
         Ok(true)
     }
@@ -708,7 +793,7 @@ fn publish(
     // A pull transfers samples from len to consumed. Their sum is
     // the producer's absolute sample number even if the DAC interrupts.
     // Match the saturating elapsed-time counter on very long tracks.
-    let mut pos = access(pipe, |q| q.producer());
+    let mut pos = access(pipe, |q| q.decoder_end());
     let mut at = 0;
     while at < frames {
         let offset = usize::from(pos.to_le_bytes()[0] & 63);
@@ -737,8 +822,7 @@ fn publish(
         let level = u8::try_from(peak.div_ceil(1024).min(31)).expect("five bits");
         let column = if level == 0 { 0 } else { level | (color << 5) };
         access(pipe, |queue| {
-            queue.trace.record(pos, x, column);
-            queue.append(&chunk[..left.len()]);
+            queue.feed(pos, x, column, &chunk[..left.len()]);
         });
         pos = pos.saturating_add(u32::try_from(left.len()).expect("one column"));
         at = next;
@@ -878,17 +962,23 @@ impl Player<'_> {
         }
     }
 
-    // Even at +8% and a +4% bend, a full 48 kHz queue with all
-    // history retained has 12032 / (48000 * 1.12) = 224 ms of lead.
-    // Reserve 200 ms of audio plus one 60 Hz display interval before
-    // speculating. An unreachable threshold would disable prefetch.
+    // At 48 kHz and +12% bend plus tempo, the smaller ring can hold
+    // 9600 / (48000 * 1.12) = 178 ms. Two 4096-frame FLAC packets
+    // give 152 ms, and a third cannot fit. Let a paused deck in that
+    // state prefetch a folder. The standard build reserves 200 ms
+    // of audio plus one display interval as before.
     pub(crate) fn can_prefetch(&self) -> bool {
+        let reserve = if cfg!(feature = "key-lock") {
+            150
+        } else {
+            LEAD_MS + 17
+        };
         self.readers.iter().all(|r| {
             if r.start.is_none() {
                 return true;
             }
             let (ms, eof) = queued_ms(r.pipe, 1120);
-            r.primed && (eof || ms >= LEAD_MS + 17)
+            r.primed && (eof || ms >= reserve)
         })
     }
 
@@ -969,12 +1059,15 @@ impl Player<'_> {
             let mut cue = 0;
             let mut target = 0;
             let mut seeking = false;
+            let mut backward = false;
             let reverse = access(reader.pipe, |q| core::mem::take(&mut q.reverse));
             input(&mut |controls| {
                 let d = &mut controls.decks[i];
+                backward = !d.playing && d.scrub < 0 && d.usb_audio == State::Ready;
                 // Explicit transport changes and reversals take priority.
                 // Carry only wheel events received after the blocked stroke.
                 if let Reverse::Pending { frame, jog, key } = reverse
+                    && !backward
                     && d.usb_audio == State::Ready
                     && d.cue == reader.revision
                     && d.seek == u64::from(reader.target)
@@ -1006,7 +1099,10 @@ impl Player<'_> {
                 return Ok(true);
             }
 
-            let (len, eof, free) = access(reader.pipe, |q| (q.len, q.eof, q.free()));
+            if backward && !changed && reader.primed && !reader.backspin() {
+                continue;
+            }
+            let (len, eof, free) = access(reader.pipe, |q| (q.len, q.eof, q.room()));
             if eof {
                 if len == 0 {
                     // Re-prime at the beginning, paused. No sample from
@@ -1103,8 +1199,7 @@ impl Player<'_> {
                         });
                     let (at, size) = if let Some(left) = remaining {
                         let emitted = access(reader.pipe, |q| {
-                            u64::from(q.consumed)
-                                + u64::try_from(q.len + frames).expect("bounded queue")
+                            u64::from(q.decoder_end()) + u64::try_from(frames).expect("packet")
                         });
                         (emitted, emitted + left)
                     } else {
@@ -1146,7 +1241,7 @@ impl Player<'_> {
                         // Until the request is primed, each turn skips the
                         // inaudible prefix and keeps the exact suffix. A
                         // moving platter may change target between turns.
-                        let end = q.producer();
+                        let end = q.decoder_end();
                         if !reader.primed && q.consumed < target {
                             q.advance_to(target.min(end));
                         }
@@ -1479,14 +1574,26 @@ mod tests {
                         .expect("reverse")
                 );
                 assert!(
-                    reader
+                    !reader
                         .refill_detail(&mut volume, player.packet)
                         .await
-                        .expect("continue")
+                        .expect("the surviving sector is still cached")
                 );
                 access(&pipes[0], |q| {
                     assert_eq!(q.source_tag()[1], b'+');
                     assert_eq!(q.trace.column(0), (250_u32 % 31 + 1).to_le_bytes()[0]);
+                    assert_eq!(q.trace.column(149), (399_u32 % 31 + 1).to_le_bytes()[0]);
+                    q.trace.detail.head = 576;
+                });
+                assert!(
+                    reader
+                        .refill_detail(&mut volume, player.packet)
+                        .await
+                        .expect("resume from the cached end")
+                );
+                access(&pipes[0], |q| {
+                    q.trace.detail.head = 875;
+                    assert_eq!(q.trace.column(0), (875_u32 % 31 + 1).to_le_bytes()[0]);
                 });
             }
             player.install(0, file, 2, [true; 2]);
@@ -1502,9 +1609,25 @@ mod tests {
                 controls.decks[i].playing = true;
                 player.install(i, file, controls.decks[i].cue, [false; 2]);
                 player.readers[i].primed = true;
-                access(pipe, |q| q.len = 9_000);
+                access(pipe, |q| {
+                    q.len = if cfg!(feature = "key-lock") {
+                        7000
+                    } else {
+                        9000
+                    }
+                });
             }
             assert!(!player.can_prefetch());
+            #[cfg(feature = "key-lock")]
+            {
+                for pipe in &pipes {
+                    access(pipe, |q| {
+                        q.len = 2 * 4096;
+                        q.trace.rate48 = true;
+                    });
+                }
+                assert!(player.can_prefetch());
+            }
             for pipe in &pipes {
                 access(pipe, |q| {
                     q.history = HISTORY;

@@ -50,6 +50,8 @@ pub(crate) struct Block {
     pub intro: crate::startup::Intro,
     #[cfg(feature = "browser")]
     pub usb: [crate::stream::Window; 2],
+    #[cfg(feature = "key-lock")]
+    pub(crate) analysis: crate::key_lock::Input,
     pcm: OutputBlock,
 }
 
@@ -57,6 +59,8 @@ impl Block {
     pub const fn new() -> Self {
         Self {
             settings: Controls::new().decks,
+            #[cfg(feature = "key-lock")]
+            analysis: crate::key_lock::Input::new(),
             fx: BeatFx::new(),
             #[cfg(feature = "browser")]
             intro: if cfg!(target_os = "none") {
@@ -90,6 +94,12 @@ impl Block {
                 midi: [[0; 3]; 3],
                 #[cfg(feature = "browser")]
                 packet_aes: crate::radio::PacketAes::Unknown,
+                #[cfg(feature = "key-lock")]
+                key_fault: false,
+                #[cfg(feature = "key-lock")]
+                locked: [false; 2],
+                #[cfg(feature = "key-lock")]
+                lock_us: [0; 4],
                 #[cfg(feature = "browser")]
                 splash: None,
                 #[cfg(feature = "browser")]
@@ -128,6 +138,8 @@ const NATIVE: usize = 6000;
 #[cfg(not(feature = "browser"))]
 const NATIVE: usize = 48000;
 pub(crate) struct Storage {
+    #[cfg(feature = "key-lock")]
+    keys: crate::key_lock::Buffers,
     echo: [i16; NATIVE],
     #[cfg(feature = "browser")]
     mid: [u8; 6001],
@@ -139,6 +151,8 @@ impl Storage {
     pub const fn new() -> Self {
         Self {
             echo: [0; NATIVE],
+            #[cfg(feature = "key-lock")]
+            keys: crate::key_lock::Buffers::new(),
             #[cfg(feature = "browser")]
             mid: [0; 6001],
             #[cfg(feature = "browser")]
@@ -444,10 +458,18 @@ impl Deck {
         s: Settings,
         gap: u64,
         #[cfg(feature = "browser")] window: &crate::stream::Window,
+        #[cfg(feature = "key-lock")] key: (
+            &mut crate::key_lock::Processor,
+            &crate::key_lock::Input,
+        ),
         samples: &mut Stereo,
     ) -> Option<Clock> {
         #[cfg(feature = "browser")]
         if cfg!(target_os = "none") || s.usb {
+            #[cfg(feature = "key-lock")]
+            if self.cue != s.cue || s.usb_audio != crate::stream::State::Ready {
+                key.0.reset(index);
+            }
             // Retire the old returns once. Otherwise removing the drive
             // could unfreeze a delay from before the load.
             if self.cue != s.cue {
@@ -488,6 +510,9 @@ impl Deck {
                 None => motor * 128,
             };
             self.position = start.wrapping_add_signed(travel);
+            #[cfg(feature = "key-lock")]
+            key.0.render(index, s, key.1, window, self.last, samples);
+            #[cfg(not(feature = "key-lock"))]
             window.render(samples);
             return Some(self.finish(s, start, window.active(), samples));
         }
@@ -564,14 +589,14 @@ impl Deck {
             // 64 frames, leaving any active effect tails uninterrupted.
             if self.last_step == 0 {
                 for (i, frame) in (0..64).zip(samples.iter_mut()) {
-                    *frame = frame.map(|x| I24::new_unchecked((x.inner() * i) >> 6));
+                    *frame = frame.map(|x| x.attenuate(2 * i));
                 }
             }
         } else if self.last_step != 0 {
             // Fade the last sample to silence without moving the stopped
             // platter. No signal enters the effects after this short ramp.
             for (i, frame) in (0..64).rev().zip(samples.iter_mut()) {
-                *frame = self.last.map(|x| I24::new_unchecked((x.inner() * i) >> 6));
+                *frame = self.last.map(|x| x.attenuate(2 * i));
             }
         }
         // Beat effects follow the signed mean velocity of this block.
@@ -587,7 +612,7 @@ impl Deck {
         let target = (target * i32::from(s.cross) + 64) >> 7;
         for frame in samples {
             self.gain += (target - self.gain).clamp(-2, 2);
-            *frame = frame.map(|x| I24::new_unchecked((x.inner() * self.gain) >> 7));
+            *frame = frame.map(|x| x.attenuate(self.gain));
         }
 
         Clock {
@@ -733,6 +758,8 @@ impl BeatUnit {
 }
 
 pub(crate) struct Mixer {
+    #[cfg(feature = "key-lock")]
+    keys: crate::key_lock::Processor,
     decks: [Deck; 2],
     #[cfg(feature = "hercules")]
     flat_eq: ThreeBandEq,
@@ -742,7 +769,14 @@ pub(crate) struct Mixer {
     next_scratch: Option<u16>,
 }
 impl Mixer {
-    pub fn new(store: &'static mut Storage) -> Self {
+    pub fn new(
+        store: &'static mut Storage,
+        #[cfg(all(feature = "key-lock", target_os = "none"))] fft: Option<
+            crate::key_lock::fft::Fft,
+        >,
+    ) -> Self {
+        #[cfg(all(feature = "key-lock", not(target_os = "none")))]
+        let fft = crate::key_lock::fft::Fft::new();
         let echo = Delay::with_rate(&mut store.echo, fm1_audio::FRAME_RATE).expect("native line");
         #[cfg(feature = "browser")]
         let echo = echo
@@ -756,6 +790,8 @@ impl Mixer {
             flat_eq: decks[0].eq[0],
             decks,
             beat: BeatUnit::new(echo),
+            #[cfg(feature = "key-lock")]
+            keys: crate::key_lock::Processor::new(&mut store.keys, fft),
             next: 0,
             #[cfg(feature = "browser")]
             next_scratch: Some(0),
@@ -844,6 +880,8 @@ impl Render for Mixer {
                 gap,
                 #[cfg(feature = "browser")]
                 &b.usb[i],
+                #[cfg(feature = "key-lock")]
+                (&mut self.keys, &b.analysis),
                 &mut samples,
             ) {
                 // Prefer A while it plays. A held platter or an empty USB
@@ -894,6 +932,12 @@ impl Render for Mixer {
                     b.status.positions[i] = u64::from(b.usb[i].frame);
                 }
             }
+        }
+        #[cfg(feature = "key-lock")]
+        {
+            b.status.key_fault = self.keys.failed();
+            b.status.locked = self.keys.active();
+            b.status.lock_us = self.keys.take_timings();
         }
         if strip.is_none() && self.beat.select(b.fx, jumped) {
             // Both deck contributions fit Q23 by construction. Reuse

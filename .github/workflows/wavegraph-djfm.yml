@@ -63,6 +63,8 @@ jobs:
         run: cargo clippy --locked -p wavegraph-djfm --all-features --all-targets -- -D warnings
       - name: Host tests
         run: cargo test --locked -p wavegraph-djfm --all-features
+      - name: Check the standard FIR player without key lock
+        run: cargo test --locked -p wavegraph-djfm --features phase-fir
       - name: Check linear browser playback
         run: cargo test --locked -p wavegraph-djfm --features browser
       - name: Check the codec benchmark streams and output samples
@@ -95,8 +97,19 @@ jobs:
       artifact-name: wavegraph-djfm-browser
       artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
 
+  key-lock:
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
+    with:
+      script: wavegraph-djfm/tests/build-for-ci.sh
+      args: --key-lock
+      artifact-name: wavegraph-djfm-key-lock
+      artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
+
   browser-stack:
-    needs: browser
+    needs: [browser, key-lock]
+    strategy:
+      matrix:
+        image: [browser, key-lock]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -104,7 +117,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: wavegraph-djfm-browser
+          name: wavegraph-djfm-${{ matrix.image }}
           path: dist
       - name: Resolve the Rust entry points in the linked firmware
         id: symbols
@@ -192,12 +205,15 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
-          name: wavegraph-djfm-stack
+          name: wavegraph-djfm-${{ matrix.image }}-stack
           path: dist/cpu*.json
           if-no-files-found: ignore
 
   browser-boot:
-    needs: browser
+    needs: [browser, key-lock]
+    strategy:
+      matrix:
+        image: [browser, key-lock]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -212,7 +228,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: wavegraph-djfm-browser
+          name: wavegraph-djfm-${{ matrix.image }}
           path: dist
       - uses: dtolnay/rust-toolchain@stable
       - name: Boot the browser through USB host and decoder setup

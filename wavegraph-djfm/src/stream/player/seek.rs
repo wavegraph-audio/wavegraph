@@ -3,9 +3,105 @@
 //! recover a packet boundary and let the normal alternating decoder turns
 //! run silently up to the requested sample.
 
-use super::{CAPACITY, Controls, Estimate, FRAME, File, HISTORY, Platter, Queue, Reader, access};
+use super::{
+    BACK, BLOCK, Backfill, CAPACITY, Controls, Estimate, FRAME, File, HISTORY, Platter, Queue,
+    Reader, access,
+};
 
 impl Queue {
+    // During reverse playback, the decoder runs forward through a
+    // preceding interval. The audible producer stays where it was
+    // until the decoder catches up after the user releases the key.
+    pub(super) fn decoder_end(&self) -> u32 {
+        self.backfill
+            .map_or_else(|| self.producer(), |fill| fill.next)
+    }
+
+    fn oldest(&self) -> u32 {
+        self.consumed
+            .saturating_sub(u32::try_from(self.history).expect("history"))
+    }
+
+    pub(super) fn room(&self) -> usize {
+        let Some(fill) = self.backfill else {
+            return self.free();
+        };
+        // The existing prefix overlaps the returning decoder. Count
+        // those samples towards its packet budget, but exclude the
+        // reserved interval until every sample there has been written.
+        let overlap = usize::try_from(self.producer().saturating_sub(fill.next)).expect("frame");
+        let reserved = if fill.next < fill.edge {
+            usize::try_from(fill.edge - fill.first).expect("history")
+        } else {
+            0
+        };
+        self.free().saturating_sub(reserved).saturating_add(overlap)
+    }
+
+    pub(super) fn feed(&mut self, pos: u32, x: usize, column: u8, chunk: &[[i16; 2]]) {
+        let Some(mut fill) = self.backfill else {
+            self.trace.record(pos, x, column);
+            self.append(chunk);
+            return;
+        };
+        let end = pos + u32::try_from(chunk.len()).expect("one column");
+        if pos < fill.edge && end > fill.first && self.oldest() == fill.edge {
+            // Both directions of DAC travel preserve the absolute
+            // mapping while this interval is reserved. A cue or forward
+            // movement can retire the edge, invalidating the whole fill.
+            let from = pos.max(fill.first);
+            let to = end.min(fill.edge);
+            let start = usize::try_from(from - pos).expect("chunk");
+            let count = usize::try_from(to - from).expect("chunk");
+            let back = usize::try_from(self.consumed - from).expect("history");
+            let dest = (self.first + CAPACITY - back) % CAPACITY;
+            let n = count.min(CAPACITY - dest);
+            self.pcm[dest..dest + n].copy_from_slice(&chunk[start..start + n]);
+            self.pcm[..count - n].copy_from_slice(&chunk[start + n..start + count]);
+            self.earlier_peak(from, fill.first, column);
+            if to == fill.edge {
+                self.history += usize::try_from(fill.edge - fill.first).expect("history");
+                self.trace.first_bin = self.trace.first_bin.min(fill.first / super::LIVE_FRAMES);
+            }
+        }
+        // On release, bypass already retained samples exactly once.
+        // A packet spanning the far end appends only its new suffix.
+        let far = self.producer();
+        if end >= far {
+            let skip = usize::try_from(far - pos).expect("retained prefix");
+            if skip < chunk.len() {
+                self.trace.record(far, x, column);
+                self.append(&chunk[skip..]);
+            }
+            self.backfill = None;
+        } else {
+            fill.next = end;
+            self.backfill = Some(fill);
+        }
+    }
+
+    // Preserve the live peaks and ANLZ window at the current head.
+    // An older bin can reuse the far end of the live ring. Shorten
+    // its upper bound before overwriting the corresponding column.
+    fn earlier_peak(&mut self, pos: u32, first: u32, column: u8) {
+        use super::{LIVE_COLUMNS, LIVE_FRAMES};
+        let bin = pos / LIVE_FRAMES;
+        if self.trace.decoded(bin).is_some() {
+            return;
+        }
+        let runs = LIVE_FRAMES / 64;
+        let bins = u32::try_from(LIVE_COLUMNS).expect("columns");
+        let trace = &mut self.trace;
+        trace.first_bin = trace
+            .first_bin
+            .max(trace.end.div_ceil(runs).saturating_sub(bins));
+        trace.end = trace.end.min((bin + bins) * runs);
+        let cell = &mut trace.columns[usize::try_from(bin).expect("column") % LIVE_COLUMNS];
+        if pos == first || pos.is_multiple_of(LIVE_FRAMES) || column & 31 > *cell & 31 {
+            *cell = column;
+        }
+    }
+
     pub(super) fn position(&mut self, frame: u32) {
         self.consumed = frame;
         self.trace.head = frame / 64;
@@ -101,15 +197,19 @@ impl Bookmarks {
 
 impl Reader<'_> {
     fn restart_limit(&self, frame: u32) -> u32 {
+        self.limit(frame, HISTORY)
+    }
+
+    fn limit(&self, frame: u32, history: usize) -> u32 {
         // Only MP3 has a bit reservoir. FLAC and PCM start at their
         // own packet boundaries without depending on earlier samples.
         if self.flac.is_none() && self.raw.is_none() {
-            frame.saturating_sub(u32::try_from(WARM).expect("MP3 preroll"))
+            frame.saturating_sub(u32::try_from(10 * FRAME + history).expect("MP3 preroll"))
         } else {
             // Keep a full reverse stroke, plus 32 frames of filter
             // warmup. Two 31-tap filters span 30 + 2*30 native
             // intervals, fewer than 23 output periods at 4:1.
-            frame.saturating_sub(u32::try_from(HISTORY + 32).expect("history"))
+            frame.saturating_sub(u32::try_from(history + 32).expect("history"))
         }
     }
 
@@ -172,14 +272,63 @@ impl Reader<'_> {
             return true;
         }
 
-        // A target ahead of the decoder can often reuse the warm
-        // decoder. A farther saved cursor wins if already available.
-        let end = access(self.pipe, |q| q.producer());
+        // A new explicit seek can supersede an earlier reverse fill.
+        // Its decoder cursor may trail the end of the playable suffix.
+        let (end, filling) = access(self.pipe, |q| (q.decoder_end(), q.backfill.is_some()));
+        let frame = self.restart(
+            end,
+            target,
+            HISTORY,
+            filling || (!self.primed && target < prior),
+        );
+        self.primed = false;
+        self.detail_file = self.detail.map(|d| d.anchor);
+        *self.estimate = Estimate::EMPTY;
+        self.crossover = wavegraph_media::waveform::Crossover::ZERO;
+        access(self.pipe, |q| {
+            q.rewind();
+            q.position(frame);
+        });
+        false
+    }
+
+    /// Start decoding an earlier interval while the current one plays.
+    /// Never change the deck revision or replace the track's waveform.
+    pub(super) fn backspin(&mut self) -> bool {
+        let (end, edge, history, writing) = access(self.pipe, |q| {
+            (
+                q.decoder_end(),
+                q.oldest(),
+                q.history,
+                q.backfill.is_some_and(|f| f.next < f.edge),
+            )
+        });
+        if writing {
+            return true;
+        }
+        if edge == 0 || history > BACK {
+            return false;
+        }
+        let first = edge.saturating_sub(u32::try_from(BACK).expect("history"));
+        let next = self.restart(end, edge, BACK, true);
+        *self.estimate = Estimate::EMPTY;
+        self.crossover = wavegraph_media::waveform::Crossover::ZERO;
+        access(self.pipe, |q| {
+            // Only the far tail is expendable. The old samples remain
+            // available even if a USB read crosses several DAC blocks.
+            q.len = q.len.min(BLOCK);
+            q.eof = false;
+            q.backfill = Some(Backfill { next, first, edge });
+        });
+        true
+    }
+
+    fn restart(&mut self, end: u32, target: u32, history: usize, force: bool) -> u32 {
         // A WAV or AIFF payload starts at a known FAT cursor. A distant
         // rewind can skip directly from there without decoding the prefix.
         let saved = self
             .bookmarks
-            .before(self.restart_limit(target))
+            .before(self.limit(target, history))
             .or_else(|| {
                 self.raw.as_ref()?.origin.map(|cursor| Bookmark {
                     cursor,
@@ -192,11 +341,10 @@ impl Reader<'_> {
         // Reversing a search during MP3 preroll can move its destination
         // into the reservoir warmup. Recompute the safe restart point
         // rather than exposing those samples through the scratch history.
-        if target < end || (!self.primed && target < prior) || saved.is_some_and(|b| b.frame > end)
-        {
+        if force || target < end || saved.is_some_and(|b| b.frame > end) {
             let Some(b) = saved else {
-                self.rewind(revision);
-                return false;
+                self.rewind_decoder();
+                return 0;
             };
             self.cursor = Some(b.cursor);
             frame = b.frame;
@@ -223,13 +371,13 @@ impl Reader<'_> {
         // For long PCM skips the exact byte offset is cheaper than reading
         // every intermediate sector. Compressed tracks use whole packets.
         if let Some(raw) = &mut self.raw
-            && target.saturating_sub(frame) > STRIDE
+            && (force || target.saturating_sub(frame) > STRIDE)
         {
             // Skip whole decimation periods. Keep enough lead-in for
             // the filter to settle before the earliest audible frame.
             let jump = target
                 .saturating_sub(frame)
-                .saturating_sub(u32::try_from(HISTORY + 32).expect("history"))
+                .saturating_sub(u32::try_from(history + 32).expect("history"))
                 .min(raw.remaining / raw.factor);
             raw.skip = jump * raw.factor;
             frame += jump;
@@ -237,14 +385,6 @@ impl Reader<'_> {
                 self.down = super::Decimator::new(0);
             }
         }
-        self.primed = false;
-        self.detail_file = self.detail.map(|d| d.anchor);
-        *self.estimate = Estimate::EMPTY;
-        self.crossover = wavegraph_media::waveform::Crossover::ZERO;
-        access(self.pipe, |q| {
-            q.rewind();
-            q.position(frame);
-        });
-        false
+        frame
     }
 }

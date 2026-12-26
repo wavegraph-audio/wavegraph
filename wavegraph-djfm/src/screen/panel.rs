@@ -217,9 +217,20 @@ impl<P: Stored> Canvas<'_, P> {
         ));
         #[cfg(feature = "browser")]
         let fps = {
+            #[cfg(not(feature = "key-lock"))]
+            let label = "DJFM";
+            // The rail shows what was requested. HOME shows which decks
+            // actually contributed vocoder output in the last DAC refill.
+            #[cfg(feature = "key-lock")]
+            let label = match status.locked {
+                [true, true] => "KLAB",
+                [true, false] => "KLA-",
+                [false, true] => "KL-B",
+                [false, false] => "KL--",
+            };
             // Keep both cumulative counters even in a very long set.
             let mut line = text(format_args!(
-                "DJFM {}F XR{} BUF{}",
+                "{label} {}F XR{} BUF{}",
                 status.fps, status.xruns, status.starvation
             ));
             let supply = text(format_args!(
@@ -272,6 +283,15 @@ impl<P: Stored> Canvas<'_, P> {
         } else {
             link
         };
+        // While playing locked, report the stages of one actual peak
+        // block. Summing separate stage maxima could exceed any real job.
+        #[cfg(feature = "key-lock")]
+        let (link, color) = if status.locked != [false; 2] && status.lock_us != [0; 4] {
+            let [f, p, i, o] = status.lock_us;
+            (text(format_args!("F{f} P{p} I{i} O{o} us")), MINT)
+        } else {
+            (link, color)
+        };
         // Three full u32 counters plus ten fixed cells fit the wider font.
         let midi = text(format_args!(
             "RX{} TX{} GAPS{}",
@@ -286,6 +306,17 @@ impl<P: Stored> Canvas<'_, P> {
         );
         self.label(120, top + step, font, &peak, WHITE);
         self.label(120, top + 2 * step, font, &link, color);
+        #[cfg(feature = "key-lock")]
+        if status.key_fault {
+            self.label(
+                120,
+                top + 3 * step,
+                font,
+                "KEY LOCK OFF / FFT FAULT",
+                APRICOT,
+            );
+            return;
+        }
         #[cfg(feature = "browser")]
         if status.usb_fault[0] != 0 {
             let fault = core::str::from_utf8(&status.usb_fault).unwrap_or("USB ERROR");
