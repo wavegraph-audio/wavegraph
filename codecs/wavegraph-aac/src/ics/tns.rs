@@ -13,33 +13,23 @@
 
 use wavegraph_codec::{BitReader, Result};
 
-use core::f32::consts;
-
 use crate::common::*;
 use crate::ics::IcsInfo;
+use crate::tables::{TNS_3, TNS_4};
 
 const TNS_MAX_ORDER: usize = 12;
 const TNS_MAX_LONG_BANDS: [usize; 12] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39];
 const TNS_MAX_SHORT_BANDS: [usize; 12] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14];
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Default)]
 struct TnsCoeffs {
-    length: usize,
-    order: usize,
+    length: u8,
+    order: u8,
     direction: bool,
-    coef: [f32; TNS_MAX_ORDER + 1],
+    coef: [f32; TNS_MAX_ORDER],
 }
 
 impl TnsCoeffs {
-    fn new() -> Self {
-        Self {
-            length: 0,
-            order: 0,
-            direction: false,
-            coef: [0.0; TNS_MAX_ORDER + 1],
-        }
-    }
-
     fn read(
         &mut self,
         bs: &mut BitReader<'_>,
@@ -47,61 +37,43 @@ impl TnsCoeffs {
         coef_res: bool,
         max_order: usize,
     ) -> Result<()> {
-        self.length = bs.read_bits_leq32(if long_win { 6 } else { 4 })? as usize;
-        self.order = bs.read_bits_leq32(if long_win { 5 } else { 3 })? as usize;
+        self.length = bs.read_bits_leq32(if long_win { 6 } else { 4 })? as u8;
+        self.order = bs.read_bits_leq32(if long_win { 5 } else { 3 })? as u8;
+        let order = usize::from(self.order);
+        validate!(order <= max_order);
+        if order == 0 {
+            return Ok(());
+        }
 
-        validate!(self.order <= max_order);
+        self.direction = bs.read_bool()?;
+        let compressed = bs.read_bool()?;
 
-        if self.order > 0 {
-            self.direction = bs.read_bool()?;
+        // ISO/IEC 14496-3, 4.6.9.2. Compression drops one sign bit
+        // but keeps the original quantizer. The narrower signed range
+        // occupies the middle half of the full table. Flipping the
+        // transmitted sign bit maps two's complement to ascending order.
+        let (bits, table): (u32, &[f32]) = match (coef_res, compressed) {
+            (false, false) => (3, &TNS_3),
+            (false, true) => (2, &TNS_3[2..6]),
+            (true, false) => (4, &TNS_4),
+            (true, true) => (3, &TNS_4[4..12]),
+        };
+        let sign = table.len() / 2;
 
-            let coef_compress = bs.read_bool()?;
-
-            // If coef_res is true, then the transmitted resolution of the filter coefficients
-            // is 4 bits, otherwise it's 3 (4.6.9.2).
-            let mut coef_res_bits = if coef_res { 4 } else { 3 };
-
-            // If true, the most significant bit of the filter coefficient is not transmitted
-            // (4.6.9.2).
-            if coef_compress {
-                coef_res_bits -= 1;
+        // Extend an m-tap predictor with reflection coefficient k.
+        // Each tap a[i] becomes a[i] + k*a[m-1-i]. Save both old
+        // values before writing either end, so no second row is needed.
+        // When i == j the two stores give the same center coefficient.
+        for m in 0..order {
+            let raw = bs.read_bits_leq32(bits)? as usize;
+            let k = table[raw ^ sign];
+            for i in 0..m.div_ceil(2) {
+                let j = m - 1 - i;
+                let (a, b) = (self.coef[i], self.coef[j]);
+                self.coef[i] = a + k * b;
+                self.coef[j] = b + k * a;
             }
-
-            let sign_mask = 1 << (coef_res_bits - 1);
-            let neg_mask = !((1 << coef_res_bits) - 1);
-
-            // Derived from `1 << (coef_res_bits - 1)` before compression.
-            let fac_base = if coef_res { 8.0 } else { 4.0 };
-
-            let iqfac = (fac_base - 0.5) / consts::FRAC_PI_2;
-            let iqfac_m = (fac_base + 0.5) / consts::FRAC_PI_2;
-
-            let mut tmp: [f32; TNS_MAX_ORDER] = [0.0; TNS_MAX_ORDER];
-
-            for el in tmp[..self.order].iter_mut() {
-                let val = bs.read_bits_leq32(coef_res_bits)? as u8;
-
-                // Convert to signed integer.
-                let c = f32::from(if (val & sign_mask) != 0 {
-                    (val | neg_mask) as i8
-                } else {
-                    val as i8
-                });
-
-                *el = libm::sinf(if c >= 0.0 { c / iqfac } else { c / iqfac_m });
-            }
-
-            // Generate LPC coefficients
-            let mut b: [f32; TNS_MAX_ORDER + 1] = [0.0; TNS_MAX_ORDER + 1];
-
-            for m in 1..=self.order {
-                for i in 1..m {
-                    b[i] = self.coef[i - 1] + tmp[m - 1] * self.coef[m - i - 1];
-                }
-
-                self.coef[..(m - 1)].copy_from_slice(&b[1..m]);
-                self.coef[m - 1] = tmp[m - 1];
-            }
+            self.coef[m] = k;
         }
 
         Ok(())
@@ -110,7 +82,7 @@ impl TnsCoeffs {
 
 #[derive(Copy, Clone)]
 pub struct Tns {
-    n_filt: [usize; MAX_WINDOWS],
+    n_filt: [u8; MAX_WINDOWS],
     // In tns_data() the long window has a two-bit filter count.
     // Each of eight short windows has a one-bit count. Only one
     // layout is live, so at most eight filter records are needed.
@@ -121,8 +93,8 @@ impl Tns {
     // The long case starts at window zero and can use slots 0..3.
     // For short windows the filter at w owns just slot w, even when
     // several windows share a single group of scale factors.
-    fn filters(window: usize, count: usize) -> core::ops::Range<usize> {
-        window..window + count
+    fn filters(window: usize, count: u8) -> core::ops::Range<usize> {
+        window..window + usize::from(count)
     }
 
     pub fn read(bs: &mut BitReader<'_>, info: &IcsInfo) -> Result<Option<Self>> {
@@ -136,11 +108,11 @@ impl Tns {
         // long windows and seven in short windows.
         let max_order = if info.long_win { TNS_MAX_ORDER } else { 7 };
 
-        let mut n_filt: [usize; MAX_WINDOWS] = [0; MAX_WINDOWS];
-        let mut coeffs = [TnsCoeffs::new(); MAX_WINDOWS];
+        let mut n_filt = [0; MAX_WINDOWS];
+        let mut coeffs = [TnsCoeffs::default(); MAX_WINDOWS];
 
         for (w, count) in n_filt[..info.num_windows].iter_mut().enumerate() {
-            *count = bs.read_bits_leq32(if info.long_win { 2 } else { 1 })? as usize;
+            *count = bs.read_bits_leq32(if info.long_win { 2 } else { 1 })? as u8;
             let coef_res = *count != 0 && bs.read_bool()?;
             for filt in &mut coeffs[Self::filters(w, *count)] {
                 filt.read(bs, info.long_win, coef_res, max_order)?;
@@ -170,9 +142,9 @@ impl Tns {
             for filt in &self.coeffs[Self::filters(w, self.n_filt[w])] {
                 let top = bottom;
 
-                bottom = top.saturating_sub(filt.length);
+                bottom = top.saturating_sub(usize::from(filt.length));
 
-                let order = filt.order;
+                let order = usize::from(filt.order);
 
                 if order == 0 {
                     continue;
@@ -206,6 +178,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reflection_codes_and_predictors_match_direct_synthesis() -> Result<()> {
+        use core::f32::consts::FRAC_PI_2;
+
+        // Exercise all 36 wire codes as the first tap, then rotate
+        // through the remaining codes to exercise every predictor order.
+        for (high, compressed, width) in [
+            (false, false, 3),
+            (false, true, 2),
+            (true, false, 4),
+            (true, true, 3),
+        ] {
+            let half = if high { 8.0 } else { 4.0 };
+            let count = 1_u8 << width;
+            for first in 0..count {
+                for order in 1..=TNS_MAX_ORDER {
+                    // Long filter header, MSB first. Length 1 occupies
+                    // six bits, then five for order and two flags.
+                    let header = (1_u64 << 7) | ((order as u64) << 2);
+                    let mut word = header | u64::from(compressed);
+                    let mut expected = [0.0; TNS_MAX_ORDER];
+                    for m in 0..order {
+                        let raw = (first + m as u8) % count;
+                        word = (word << width) | u64::from(raw);
+
+                        // Independent sign extension and the original
+                        // inverse quantizer, with a copy of each LPC row.
+                        let shift = 8 - width;
+                        let c = f32::from(((raw << shift) as i8) >> shift);
+                        let scale = if c < 0.0 { half + 0.5 } else { half - 0.5 };
+                        let k = libm::sinf(c / (scale / FRAC_PI_2));
+                        let old = expected;
+                        for i in 0..m {
+                            expected[i] = old[i] + k * old[m - 1 - i];
+                        }
+                        expected[m] = k;
+                    }
+
+                    let padding = 64 - 13 - order * width;
+                    let data = (word << padding).to_be_bytes();
+                    let mut bits = BitReader::new(&data);
+                    let mut filter = TnsCoeffs::default();
+                    filter.read(&mut bits, true, high, TNS_MAX_ORDER)?;
+                    assert_eq!(bits.bits_left(), padding as u64);
+                    assert_eq!(filter.coef.map(f32::to_bits), expected.map(f32::to_bits));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn all_eight_short_filters() -> Result<()> {
         // Eight short windows in one group, each with a forward filter
         // covering 15 bands. The sole 3-bit coefficient is +1, giving
@@ -221,11 +244,11 @@ mod tests {
         let tns = Tns::read(&mut bits, &info)?.ok_or(wavegraph_codec::Error::UnexpectedEof)?;
         assert_eq!(bits.bits_left(), 7);
         let mut bins = [0.0; 1024];
-        for block in bins.chunks_exact_mut(128) {
+        for block in bins.as_chunks_mut::<128>().0 {
             block[0] = 1.0;
         }
         tns.synth(&info, &SWB_OFFSET_24K_SHORT, 6, &mut bins);
-        for block in bins.chunks_exact(128) {
+        for block in bins.as_chunks::<128>().0 {
             assert!((block[1] + 0.433_883_7).abs() < 1e-6);
         }
         assert!(Tns::read(&mut BitReader::new(&data[..14]), &info).is_err());

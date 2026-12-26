@@ -41,9 +41,11 @@ fn decode_track(packets: &[&[u8]]) -> Result<()> {
 ```
 
 The decoder keeps transform scratch inline. The host build script generates
-read-only windows, scale factors, and FFT and IMDCT tables. There is no
-runtime heap or standard library dependency. HE-AAC, program configuration
-elements, and 960-sample frames are unsupported.
+read-only windows, scale factors, and transform coefficients. Two tables
+with 24 floats in total replace the sine calls for temporal noise shaping.
+The decoder expands the filter in place as it reads each coefficient.
+There is no runtime heap or standard library dependency. HE-AAC, program
+configuration elements, and 960-sample frames are unsupported.
 
 The decoder and synthetic test streams are adapted from WaveGraph's
 [Symphonia fork](https://github.com/wavegraph-audio/symphonia), including
