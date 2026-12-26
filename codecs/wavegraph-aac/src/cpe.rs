@@ -125,18 +125,34 @@ impl ChannelPair {
                         for (l, r) in left.iter().zip(right) {
                             *r = scale * l;
                         }
-                    } else if self.ics0.is_noise(band) || self.ics1.is_noise(band) {
-                        // Perceptual noise substitution, do not do joint-stereo decoding.
-                        // Section 4.6.13.3
                     } else if self.ms_used[band] {
-                        // Mid-side stereo.
-                        let mid = &mut self.ics0.coeffs[start..end];
-                        let side = &mut self.ics1.coeffs[start..end];
-
-                        for (m, s) in mid.iter_mut().zip(side) {
-                            let tmp = *m - *s;
-                            *m += *s;
-                            *s = tmp;
+                        // With perceptual noise substitution (ISO/IEC 14496-3,
+                        // 4.6.13.3), the mask requests a shared noise vector
+                        // only when both channels use noise in this band.
+                        let noise = (self.ics0.is_noise(band), self.ics1.is_noise(band));
+                        let left = &mut self.ics0.coeffs[start..end];
+                        let right = &mut self.ics1.coeffs[start..end];
+                        match noise {
+                            (true, true) => {
+                                // For unit-energy noise n and positive band gains
+                                // a and b from NORMAL_SCF, L = a * n already exists.
+                                // Set R = b * n = (b / a) * L. Keeping both draws
+                                // preserves the noise sequence in later bands.
+                                let ratio = self.ics1.scales[band] / self.ics0.scales[band];
+                                for (l, r) in left.iter().zip(right) {
+                                    *r = ratio * l;
+                                }
+                            }
+                            (false, false) => {
+                                // Ordinary mid/side stereo.
+                                for (m, s) in left.iter_mut().zip(right) {
+                                    let tmp = *m - *s;
+                                    *m += *s;
+                                    *s = tmp;
+                                }
+                            }
+                            // A single noise channel ignores the mask.
+                            _ => {}
                         }
                     }
                 }
@@ -164,6 +180,54 @@ impl ChannelPair {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn implicit_mask_with_one_or_two_noise_channels() -> Result<()> {
+        // A long window with ms_mask_present = 2. The three bands
+        // carry left-only, equal-gain stereo, and right-only noise.
+        let data = [
+            0x80, 0x6a, 0x4b, 0x44, 0x01, 0x80, 0x04, 0x90, 0x07, 0x45, 0x00, 0x00,
+        ];
+        let mut pair = ChannelPair::new(GASubbandInfo::find(44_100));
+        pair.decode_ga_cpe(&mut BitReader::new(&data))?;
+        let left = &pair.ics0.coeffs;
+        let right = &pair.ics1.coeffs;
+        assert_ne!(left[..4], [0.0; 4]);
+        assert_eq!(right[..4], [0.0; 4]);
+        assert_ne!(left[4..8], [0.0; 4]);
+        assert_eq!(left[4..8], right[4..8]);
+        assert_eq!(left[8..12], [0.0; 4]);
+        assert_ne!(right[8..12], [0.0; 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_short_window_noise() -> Result<()> {
+        // Two noise bands per window. Grouping 1101111 splits the eight
+        // windows into 3 + 5. Mask 10 01 correlates band 0 in the first
+        // group and band 1 in the second. Gains 146 and 150 differ by
+        // four quarter steps, so the right amplitude is twice the left.
+        let data = [
+            0xa1, 0x6f, 0x66, 0x4b, 0x56, 0xa8, 0x00, 0x12, 0xda, 0xb5, 0x40, 0x00,
+        ];
+        let mut pair = ChannelPair::new(GASubbandInfo::find(44_100));
+        pair.decode_ga_cpe(&mut BitReader::new(&data))?;
+
+        // At 44.1 kHz the first two short bands each span four bins.
+        for w in 0..8 {
+            for b in 0..2 {
+                let start = w * 128 + b * 4;
+                let left = &pair.ics0.coeffs[start..start + 4];
+                let right = &pair.ics1.coeffs[start..start + 4];
+                // Squared norms should be 1 and 4 regardless of the mask.
+                assert!((left.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-5);
+                assert!((right.iter().map(|x| x * x).sum::<f32>() - 4.0).abs() < 1e-5);
+                let shared = left.iter().zip(right).all(|(&l, &r)| r == 2.0 * l);
+                assert_eq!(shared, b == usize::from(w >= 3), "window {w}, band {b}");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn last_band_of_eighth_group() -> Result<()> {
