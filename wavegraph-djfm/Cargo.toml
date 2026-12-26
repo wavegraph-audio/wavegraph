@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [features]
+# Opt in until two-deck timing and SRAM have been measured on the board.
+phase-fir = ["browser", "fm1-audio/resample"]
 # Opt into the long-block experiment separately from normal browser builds.
 fft-dct = ["wavegraph-mp3?/fft-dct"]
 # Only for an isolated test unit. USB MIDI can interrupt the performance.

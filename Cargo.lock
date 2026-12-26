@@ -2421,10 +2421,10 @@ dependencies = [
 [[package]]
 name = "fm1-audio"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e39cdc3a1ac846766876ad6a1960f05041408734a7a4c5caefbfb2b938e4a2af"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=26219a7d02594464275c60e015efdae7e80d303d#26219a7d02594464275c60e015efdae7e80d303d"
 dependencies = [
  "fm1",
+ "pi32v2",
 ]
 
 [[package]]
@@ -5614,9 +5614,8 @@ dependencies = [
 
 [[package]]
 name = "pi32v2"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f703dad4db55c30b26bef04c89155b7cff590399560f5125deae95952345b869"
+version = "0.3.1"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=26219a7d02594464275c60e015efdae7e80d303d#26219a7d02594464275c60e015efdae7e80d303d"
 dependencies = [
  "libm",
 ]

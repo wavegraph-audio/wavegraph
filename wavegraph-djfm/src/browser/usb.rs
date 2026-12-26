@@ -2,7 +2,7 @@
 //! during enumeration, disconnect debounce, and asynchronous sector reads.
 
 use super::{
-    Browser, Catalog, Command, View,
+    Browser, Catalog, Command, Dwell, View,
     drive::Label,
     reconnect::{Exchange, ReadBuffer, Recovery, Server, poll_read},
 };
@@ -320,18 +320,37 @@ async fn session(
     });
     PAGE.signal(browser.view());
 
+    // Each visit and each new selection starts its own dwell interval.
+    // Never cancel a sector transfer. Retire its result at the next turn.
+    let mut dwell = Dwell::default();
     loop {
         exchange.action.set("AUDIO");
         let pumped = player.pump(&mut volume, input).await?;
         let mut next = None;
+        let mut current = None;
+        let mut quiet = false;
         input(&mut |c| {
             next = c.browser.take(false).1;
+            current = c.browser.open.then_some(c.browser.visit);
+            quiet = c.decks.iter().all(|d| {
+                d.scrub == 0 && !d.hold && d.usb_audio != crate::stream::State::Seeking
+            });
             if let Some(Command::Choose(load)) = next
                 && c.decks[load.deck.index()].playing
             {
                 next = Some(Command::Playing(load.deck));
             }
         });
+        let moved = matches!(
+            next,
+            Some(Command::Turn(_) | Command::Back | Command::Overflow)
+        );
+        if current != dwell.visit || moved {
+            browser.list.cancel_child();
+            browser.catalog.cancel_warm();
+            dwell.visit = current;
+            dwell.restart(now());
+        }
         match next {
             Some(Command::Rescan) => return Ok(()),
             Some(action) => {
@@ -376,6 +395,7 @@ async fn session(
                     );
                 }
                 PAGE.signal(browser.view());
+                dwell.restart(now());
                 // Yield the drive to the decoders between ANLZ sectors.
                 exchange.action.set("ANLZ");
                 let result = browser
@@ -402,6 +422,19 @@ async fn session(
                 }
             }
             None if pumped => continue,
+            None if quiet && dwell.ready(now()) && player.can_prefetch() => {
+                // Bound speculation even in a very large directory. Poll
+                // transport, audio, and navigation again after each entry.
+                exchange.action.set("PREFETCH");
+                let root = browser.catalog.active && browser.catalog.files_selected();
+                let more = if browser.catalog.active && !root {
+                    browser.catalog.warm_artist(&mut volume).await
+                } else {
+                    browser.list.warm(&mut volume, root).await
+                };
+                dwell.spent(more);
+                embassy_futures::yield_now().await;
+            }
             None => {
                 // Only the notification wait is cancellable. Never time
                 // out a live sector transfer and then reuse the mount.

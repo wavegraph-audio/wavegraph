@@ -16,8 +16,7 @@ use crate::{
 use wavegraph_core::{Event, Process, ProcessContext, sample::I24};
 use wavegraph_fm1_core::{AudioBlock, OUTPUT_FRAMES, OutputBlock, Render};
 use wavegraph_fx::{
-    Delay, DjFilter, Flanger, FlangerControls, Message, REVERB_SAMPLES, Reverb, Slicer,
-    SlicerControls,
+    Delay, DjFilter, Flanger, FlangerControls, Message, REVERB_SAMPLES, Slicer, SlicerControls,
 };
 #[cfg(feature = "hercules")]
 use wavegraph_fx::{EqControls, ThreeBandEq};
@@ -25,6 +24,19 @@ use wavegraph_lfo::PhaseControl;
 
 const RATE: u32 = 44118;
 type Mono = [I24; OUTPUT_FRAMES];
+
+#[cfg(feature = "browser")]
+type Room = wavegraph_fx::PackedReverb<'static>;
+#[cfg(not(feature = "browser"))]
+type Room = wavegraph_fx::Reverb<'static>;
+#[cfg(feature = "browser")]
+type RoomSample = [u8; 3];
+#[cfg(not(feature = "browser"))]
+type RoomSample = i32;
+#[cfg(feature = "browser")]
+const EMPTY_ROOM: RoomSample = [0; 3];
+#[cfg(not(feature = "browser"))]
+const EMPTY_ROOM: RoomSample = 0;
 
 /// CPU0 writes settings before handing the block to CPU1. The matching
 /// position, VU peaks, and audio travel back in the same owned block.
@@ -115,7 +127,7 @@ pub(crate) struct Storage {
     mid: [u8; 6001],
     #[cfg(feature = "browser")]
     long: [u8; 3002],
-    rooms: [[i32; REVERB_SAMPLES]; 2],
+    rooms: [[RoomSample; REVERB_SAMPLES]; 2],
 }
 impl Storage {
     pub const fn new() -> Self {
@@ -125,7 +137,7 @@ impl Storage {
             mid: [0; 6001],
             #[cfg(feature = "browser")]
             long: [0; 3002],
-            rooms: [[0; REVERB_SAMPLES]; 2],
+            rooms: [[EMPTY_ROOM; REVERB_SAMPLES]; 2],
         }
     }
 }
@@ -142,7 +154,7 @@ struct Deck {
     eq: ThreeBandEq,
     filter: DjFilter<RATE>,
     cutoff: i8,
-    room: Reverb<'static>,
+    room: Room,
     room_gain: i32,
     peaks: [u8; 2],
 }
@@ -315,7 +327,7 @@ impl Deck {
         }
     }
 
-    fn new(room: &'static mut [i32; REVERB_SAMPLES]) -> Self {
+    fn new(room: &'static mut [RoomSample; REVERB_SAMPLES]) -> Self {
         Self {
             position: 0,
             #[cfg(feature = "hercules")]
@@ -328,7 +340,7 @@ impl Deck {
             eq: ThreeBandEq::new(RATE).expect("positive rate"),
             filter: DjFilter::default(),
             cutoff: 0,
-            room: Reverb::new(room),
+            room: Room::new(room),
             room_gain: 0,
             peaks: [0; 2],
         }

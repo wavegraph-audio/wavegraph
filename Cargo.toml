@@ -41,9 +41,12 @@ rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
 
-# Use a single BSP until the fft feature reaches crates.io.
+# Keep the FFT and resampling features on the same BSP revision.
+# fm1-audio uses pi32v2 by path. Share that copy with the FLAC decoder.
 [patch.crates-io]
 fm1 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "26219a7d02594464275c60e015efdae7e80d303d" }
+fm1-audio = { git = "https://github.com/fm1-rust/fm1-rust", rev = "26219a7d02594464275c60e015efdae7e80d303d" }
+pi32v2 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "26219a7d02594464275c60e015efdae7e80d303d" }
 
 [workspace.dependencies]
 bytemuck = { version = "1.25.2", default-features = false }

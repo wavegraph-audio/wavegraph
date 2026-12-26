@@ -132,7 +132,14 @@ fn moving_b_tempo_preserves_both_playing_decks_and_fractional_positions() {
                 };
                 let step = (65510 * speed + 500) / 1000;
                 for sample in pcm {
-                    assert_eq!(sample.inner(), position[i] >> 8);
+                    let expected = position[i] >> 8;
+                    #[cfg(not(feature = "phase-fir"))]
+                    assert_eq!(sample.inner(), expected);
+                    // The quantized tap row has unity DC gain, but its
+                    // first moment can move this unit ramp by a few
+                    // Q23 units. Check the cursor exactly below.
+                    #[cfg(feature = "phase-fir")]
+                    assert!(sample.inner().abs_diff(expected) <= 4);
                     position[i] += step;
                 }
                 let frame = u32::try_from(position[i] >> 16).expect("forward");
@@ -275,6 +282,63 @@ fn backward_audio_survives_starvation_without_bypassing_motor_preroll() {
     q.pull(d, &mut out);
     assert!(!out.starved && out.active());
     assert_eq!(out.phase, marker.1);
+}
+
+#[cfg(feature = "phase-fir")]
+#[test]
+fn fir_tracks_a_wrapped_ring_in_both_directions_without_reading_stale_guards() {
+    use fm1_audio::resample::FractionalDelay;
+
+    for (rate48, bank) in [
+        (false, FractionalDelay::Hz44100),
+        (true, FractionalDelay::Hz48000),
+    ] {
+        let mut q = Queue::new();
+        q.trace.rate48 = rate48;
+        q.first = CAPACITY - 521;
+        let signal = core::array::from_fn::<_, 1024, _>(|i| {
+            let p = i16::try_from(i).expect("source");
+            p.wrapping_mul(19391)
+        });
+        q.append(&signal);
+        let mut d = ready();
+        let mut out = Window::SILENT;
+        let mut samples = [I24::SILENCE; OUTPUT_FRAMES];
+
+        // Tap 31 straddles the ring wrap. The same Q16 index must
+        // produce the same sample however we arrive there.
+        for direction in [-1, 1] {
+            assert!(q.recall(512));
+            q.phase = 65535;
+            d.scrub = direction;
+            q.pull(d, &mut out);
+            out.render(&mut samples);
+            assert!(!out.starved);
+            assert_eq!(out.change, 0);
+            let mut position = (512 << 16) + 65535;
+            for sample in samples {
+                let center = usize::try_from(position >> 16).expect("source frame");
+                let window = signal[center - GUARD..].first_chunk().expect("window");
+                let phase = u16::try_from(position & 0xffff).expect("phase");
+                let expected = I24::from_pcm_i32(bank.interpolate(window, phase));
+                assert_eq!(sample, expected);
+                position += out.step;
+            }
+            assert_eq!(q.phase, position & 0xffff);
+            assert_eq!(q.consumed, u32::try_from(position >> 16).expect("head"));
+        }
+
+        // Reuse the same window for a very short file. No tap from
+        // the preceding ring may leak through either side of the tail.
+        q.rewind();
+        q.append(&[0; 9]);
+        q.eof = true;
+        d.scrub = 1;
+        q.pull(d, &mut out);
+        assert!(out.active() && !out.starved);
+        out.render(&mut samples);
+        assert_eq!(samples, [I24::SILENCE; OUTPUT_FRAMES]);
+    }
 }
 
 #[test]

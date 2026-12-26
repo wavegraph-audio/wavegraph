@@ -7,6 +7,54 @@ const LIST: u16 = 58;
 const ROW: u16 = 24;
 const DETAILS: u16 = LIST + 6 * ROW;
 
+impl View {
+    /// Move by the smallest displacement that keeps the cursor on screen.
+    /// Retain only display labels. All loads, size and metadata still
+    /// belong to the absolute selection in the new USB snapshot.
+    fn follow(&mut self, old: &Self) {
+        if self.location != old.location
+            || self.folder != old.folder
+            || self.volume != old.volume
+            || self.offline.is_some()
+            || old.offline.is_some()
+            || self.items.is_empty()
+            || old.items.is_empty()
+        {
+            return;
+        }
+        let width = self.items.capacity();
+        let selected = self.offset.saturating_add(self.selected);
+        let first = old
+            .offset
+            .clamp(selected.saturating_sub(width - 1), selected);
+        let end = self.offset.saturating_add(self.items.len());
+        let prior_end = old.offset.saturating_add(old.items.len());
+        let last = end.max(prior_end);
+        let mut rows = heapless::Vec::new();
+        for index in first..first.saturating_add(width).min(last) {
+            let item = index
+                .checked_sub(self.offset)
+                .and_then(|i| self.items.get(i))
+                .or_else(|| old.items.get(index.checked_sub(old.offset)?));
+            let Some(item) = item else {
+                // A fast spin skipped a whole screen. Show the new
+                // snapshot directly instead of filling a gap with guesses.
+                return;
+            };
+            let _ = rows.push(item.clone());
+        }
+        self.more = last > first.saturating_add(width)
+            || if end >= prior_end {
+                self.more
+            } else {
+                old.more
+            };
+        self.selected = selected.saturating_sub(first);
+        self.offset = first;
+        self.items = rows;
+    }
+}
+
 impl Screen {
     pub(crate) fn set_page(&mut self, next: View) {
         self.next = Some(next);
@@ -56,6 +104,9 @@ impl Screen {
         }
         if self.page.is_none() && self.next.is_none() {
             self.next = Some(View::message("Scanning USB", "Looking for a FAT32 drive"));
+        }
+        if !fresh && let (Some(old), Some(next)) = (&self.page, &mut self.next) {
+            next.follow(old);
         }
         if fresh || self.next.is_some() {
             let before = self.page.as_ref();
@@ -118,7 +169,7 @@ impl<P: Stored> Canvas<'_, P> {
             return;
         }
 
-        let number = page.offset / 6 + 1;
+        let number = page.offset.saturating_add(1);
         let mut count = heapless::String::<16>::new();
         if number > 9999 {
             let _ = count.push_str("9999+");
@@ -142,7 +193,7 @@ impl<P: Stored> Canvas<'_, P> {
         let selected = index == page.selected;
         let bg = if selected {
             ICE
-        } else if index.is_multiple_of(2) {
+        } else if page.offset.saturating_add(index).is_multiple_of(2) {
             BACK
         } else {
             PLATE
@@ -308,6 +359,41 @@ mod tests {
         screen.set_page(View::message("Waiting for USB", "FAT32"));
         screen.draw(&mut frame, &c, status);
         assert!(frame == demo);
+    }
+
+    #[test]
+    fn scrolling_keeps_the_absolute_selection_across_cached_screens() {
+        let page = |offset: usize, selected| {
+            let mut page = View {
+                offset,
+                selected,
+                ..View::default()
+            };
+            for i in offset..offset + 6 {
+                page.items
+                    .push(Item {
+                        title: i.to_string().as_str().try_into().expect("label"),
+                        ..Item::default()
+                    })
+                    .expect("row");
+            }
+            page
+        };
+        let mut current = page(0, 5);
+        for (offset, selected, first) in [(6, 0, 1), (6, 1, 2), (0, 5, 2), (0, 1, 1)] {
+            let mut next = page(offset, selected);
+            next.follow(&current);
+            assert_eq!(next.offset, first);
+            assert_eq!(
+                next.items[next.selected].title.as_str(),
+                (offset + selected).to_string().as_str()
+            );
+            current = next;
+        }
+        let mut different = page(6, 0);
+        different.location = 1;
+        different.follow(&current);
+        assert_eq!(different.offset, 6);
     }
 
     #[test]

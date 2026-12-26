@@ -69,6 +69,37 @@ impl Command {
     }
 }
 
+/// Preview only the selected folder of the current picker visit. The
+/// delay starts when the new selection is visible, after foreground I/O.
+/// Spending one turn at a time lets the deck scheduler preempt a scan.
+#[cfg(any(target_os = "none", test))]
+#[derive(Default)]
+struct Dwell {
+    visit: Option<u8>,
+    due: u64,
+    turns: u8,
+}
+
+#[cfg(any(target_os = "none", test))]
+impl Dwell {
+    fn restart(&mut self, now: u64) {
+        self.due = now.saturating_add(400);
+        self.turns = 128;
+    }
+
+    fn ready(&self, now: u64) -> bool {
+        self.visit.is_some() && self.turns != 0 && now >= self.due
+    }
+
+    fn spent(&mut self, more: bool) {
+        self.turns = if more {
+            self.turns.saturating_sub(1)
+        } else {
+            0
+        };
+    }
+}
+
 /// One bounded queue for both surfaces. Preserve the order of a turn and a
 /// press even when the press arrived while a page read was outstanding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -278,6 +309,8 @@ pub(crate) struct Item {
 /// A snapshot contains no handles into a mount. It can outlive one redraw.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct View {
+    /// Distinguish navigations even when two folder labels truncate alike.
+    pub location: u32,
     /// The FAT volume label, empty for an unnamed or unreadable drive.
     pub volume: String<11>,
     /// A persistent failure, distinct from waiting, scanning, or retrying.
@@ -334,6 +367,7 @@ struct MountedTrack {
 }
 
 pub(crate) struct Browser<'a> {
+    location: u32,
     volume: String<11>,
     list: List,
     catalog: &'a mut Catalog,
@@ -353,6 +387,7 @@ impl<'a> Browser<'a> {
             list.load(volume, &mut async |_| Ok(())).await?;
         }
         Ok(Self {
+            location: 0,
             volume: String::new(),
             list,
             catalog,
@@ -407,6 +442,11 @@ impl<'a> Browser<'a> {
         } else {
             command
         };
+        if matches!(command, Command::Back)
+            || (matches!(command, Command::Select | Command::Choose(_)) && folder())
+        {
+            self.location = self.location.wrapping_add(1);
+        }
         match command {
             Command::Turn(_) | Command::Back | Command::Select | Command::Choose(_)
                 if self.catalog.active
@@ -552,6 +592,7 @@ impl<'a> Browser<'a> {
 
     pub fn view(&self) -> View {
         let mut view = View {
+            location: self.location,
             volume: self.volume.clone(),
             ..View::default()
         };
@@ -610,6 +651,27 @@ mod tests {
     use crate::{Status, controls::Controls, hercules::Surface};
     use fm1_controls::Encoder;
     use sdmmc_async::testing::{FileSpec, RamCard, fat32_image};
+
+    #[test]
+    fn moving_resets_the_delay_and_idle_work_has_a_hard_bound() {
+        let mut dwell = Dwell::default();
+        dwell.restart(0);
+        assert!(!dwell.ready(900));
+        dwell.visit = Some(1);
+        dwell.restart(1000);
+        assert!(!dwell.ready(1399));
+        dwell.restart(1399);
+        assert!(!dwell.ready(1798));
+        for _ in 0..128 {
+            assert!(dwell.ready(1799));
+            dwell.spent(true);
+        }
+        assert!(!dwell.ready(1800));
+        dwell.restart(2000);
+        assert!(dwell.ready(2400));
+        dwell.spent(false);
+        assert!(!dwell.ready(2600));
+    }
 
     #[test]
     fn two_hands_can_browse_and_play_without_switching_focus() {

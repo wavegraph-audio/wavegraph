@@ -48,26 +48,56 @@ impl<P: Stored> Canvas<'_, P> {
             }
         }
 
-        // Five columns per glyph. Shift the upper rows right to give
-        // the model lettering the forward lean of the FM-1 faceplate.
-        let letters: [[u8; 7]; 4] = [
-            [30, 27, 25, 25, 25, 27, 30],
-            [31, 3, 3, 3, 3, 27, 14],
-            [31, 24, 24, 30, 24, 24, 24],
-            [17, 27, 31, 31, 21, 17, 17],
-        ];
-        for (index, letter) in (0_u16..).zip(letters) {
-            for (row, bits) in (0_u16..).zip(letter) {
-                for col in 0..5 {
-                    if bits & (16 >> col) != 0 {
-                        let x = 69 + index * 24 + col * 4 + (6 - row) * 2;
-                        let y = top + 42 + row * 4;
-                        self.rect(x, y, 5, 5, MODEL);
-                        if row == 0 {
-                            self.rect(x, y, 5, 1, HIGHLIGHT);
-                        }
-                    }
+        self.model(top + 42);
+    }
+
+    /// Native 26-row DJFM lettering. Shift one pixel per four rows for
+    /// the faceplate slant. The widest scanline fits within x = 66..174.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Row is in 0..26, and both callers leave at least 32 rows."
+    )]
+    fn model(&mut self, top: u16) {
+        for row in 0_u16..26 {
+            let x = 66 + (25 - row) / 4;
+            let y = top + row;
+            let ink = if row == 0 { HIGHLIGHT } else { MODEL };
+            let edge = row.min(25 - row);
+            let corner = [5, 3, 2, 1, 1, 0][usize::from(edge.min(5))];
+
+            // D and J share a rounded outer shoulder. Leave the counters
+            // untouched so the startup grid shows through the lettering.
+            if edge < 5 {
+                self.rect(x, y, 23 - corner, 1, ink);
+            } else {
+                self.rect(x, y, 6, 1, ink);
+                self.rect(x + 17, y, 6, 1, ink);
+            }
+            if row < 5 {
+                self.rect(x + 28, y, 19, 1, ink);
+            } else if row < 21 {
+                self.rect(x + 41, y, 6, 1, ink);
+                if row >= 16 {
+                    self.rect(x + 27, y, 6, 1, ink);
                 }
+            } else {
+                self.rect(x + 27 + corner, y, 20 - 2 * corner, 1, ink);
+            }
+
+            // F has a shorter second arm. M's diagonals close at its
+            // midpoint, leaving both outer stems vertical before shear.
+            let width = match row {
+                0..=4 => 19,
+                10..=14 => 16,
+                _ => 6,
+            };
+            self.rect(x + 51, y, width, 1, ink);
+            self.rect(x + 74, y, 6, 1, ink);
+            self.rect(x + 96, y, 6, 1, ink);
+            if row < 17 {
+                let inset = 2 + 2 * row / 3;
+                self.rect(x + 74 + inset, y, 5, 1, ink);
+                self.rect(x + 97 - inset, y, 5, 1, ink);
             }
         }
     }

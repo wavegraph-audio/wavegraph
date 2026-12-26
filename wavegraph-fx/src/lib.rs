@@ -153,13 +153,13 @@ impl Process<Message, I24> for SendMixer {
 }
 
 #[derive(Debug)]
-struct Line<'a> {
-    samples: &'a mut [i32],
+struct Line<'a, T> {
+    samples: &'a mut [T],
     index: usize,
 }
 
-impl<'a> Line<'a> {
-    fn new(samples: &'a mut [i32]) -> Self {
+impl<'a, T> Line<'a, T> {
+    fn new(samples: &'a mut [T]) -> Self {
         Self { samples, index: 0 }
     }
 
@@ -175,7 +175,7 @@ impl<'a> Line<'a> {
         clippy::arithmetic_side_effects,
         reason = "The caller limits the span to the remaining samples"
     )]
-    fn take(&mut self, count: usize) -> &mut [i32] {
+    fn take(&mut self, count: usize) -> &mut [T] {
         let start = self.index;
         let end = start + count;
         self.index = if end == self.samples.len() { 0 } else { end };
@@ -190,21 +190,92 @@ impl<'a> Line<'a> {
 /// This is deliberately a small room/plate-like starting point, not a
 /// reproduction of the DEP-5 or of the larger 303/Dattorro reverb.
 #[derive(Debug)]
-pub struct Reverb<'a> {
-    combs: [Line<'a>; 4],
+pub struct Reverb<'a>(Room<'a, i32>);
+
+/// The same reverb using three bytes per signed Q23 delay sample.
+#[derive(Debug)]
+pub struct PackedReverb<'a>(Room<'a, [u8; 3]>);
+
+// Retain the existing word-aligned API for clients with ample RAM.
+// Both storage layouts run the same processor, including live edits.
+macro_rules! room {
+    ($name:ident, $tap:ty) => {
+        impl<'a> $name<'a> {
+            /// Borrow and clear exactly [`REVERB_SAMPLES`] signed delay samples.
+            #[must_use]
+            pub fn new(storage: &'a mut [$tap; REVERB_SAMPLES]) -> Self {
+                Self(Room::new(storage))
+            }
+
+            /// Silence the tank immediately while preserving decay and wet level.
+            pub fn clear(&mut self) {
+                self.0.clear();
+            }
+        }
+
+        impl Process<Message, I24> for $name<'_> {
+            fn inlets(&self) -> &[Port] {
+                self.0.inlets()
+            }
+
+            fn outlets(&self) -> &[Port] {
+                self.0.outlets()
+            }
+
+            fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, I24>) {
+                self.0.process(cx);
+            }
+        }
+    };
+}
+
+room!(Reverb, i32);
+room!(PackedReverb, [u8; 3]);
+
+trait Tap: Copy + Default {
+    fn encode(value: i32) -> Self;
+    fn decode(self) -> i32;
+}
+
+impl Tap for i32 {
+    fn encode(value: i32) -> Self {
+        value
+    }
+
+    fn decode(self) -> i32 {
+        self
+    }
+}
+
+// Every write has passed through clamp_pcm. The high byte contains
+// only sign extension. Put the other three at the top of an i32 and
+// shift arithmetically to recover the sign without unaligned loads.
+impl Tap for [u8; 3] {
+    fn encode(value: i32) -> Self {
+        let [a, b, c, _] = value.to_le_bytes();
+        [a, b, c]
+    }
+
+    fn decode(self) -> i32 {
+        let [a, b, c] = self;
+        i32::from_le_bytes([0, a, b, c]) >> 8
+    }
+}
+
+#[derive(Debug)]
+struct Room<'a, T> {
+    combs: [Line<'a, T>; 4],
     lowpass: [i32; 4],
-    diffusion: [Line<'a>; 2],
+    diffusion: [Line<'a, T>; 2],
     feedback: i32,
     wet: u8,
     enabled: bool,
     excited: bool,
 }
 
-impl<'a> Reverb<'a> {
-    /// Borrow and clear exactly [`REVERB_SAMPLES`] signed delay samples.
-    #[must_use]
-    pub fn new(storage: &'a mut [i32; REVERB_SAMPLES]) -> Self {
-        storage.fill(0);
+impl<'a, T: Tap> Room<'a, T> {
+    fn new(storage: &'a mut [T; REVERB_SAMPLES]) -> Self {
+        storage.fill(T::default());
         let (c0, rest) = storage.split_at_mut(743);
         let (c1, rest) = rest.split_at_mut(877);
         let (c2, rest) = rest.split_at_mut(1009);
@@ -222,10 +293,10 @@ impl<'a> Reverb<'a> {
     }
 
     /// Silence the tank immediately while preserving decay and wet level.
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         if self.excited {
             for line in self.combs.iter_mut().chain(&mut self.diffusion) {
-                line.samples.fill(0);
+                line.samples.fill(T::default());
                 line.index = 0;
             }
             self.lowpass.fill(0);
@@ -279,17 +350,18 @@ impl<'a> Reverb<'a> {
                 let drive = sample.inner() / 8;
                 let mut sum = 0;
                 for (taps, lowpass) in combs.iter_mut().zip(&mut self.lowpass) {
-                    let delayed = taps[frame];
+                    let delayed = taps[frame].decode();
                     sum += delayed;
                     *lowpass = (delayed + *lowpass) >> 1;
                     let echo = ((i64::from(*lowpass) * i64::from(self.feedback)) >> 15) as i32;
-                    taps[frame] = clamp_pcm(drive + echo);
+                    taps[frame] = T::encode(clamp_pcm(drive + echo));
                 }
                 let mut wet = sum >> 2;
                 for taps in &mut diffusion {
-                    let delayed = taps[frame];
-                    taps[frame] = clamp_pcm(wet + (delayed >> 1));
-                    wet = clamp_pcm(delayed - (taps[frame] >> 1));
+                    let delayed = taps[frame].decode();
+                    let next = clamp_pcm(wet + (delayed >> 1));
+                    taps[frame] = T::encode(next);
+                    wet = clamp_pcm(delayed - (next >> 1));
                 }
                 *out = I24::new_unchecked((wet * gain) >> 7);
             }
@@ -316,7 +388,7 @@ fn pcm(value: i32) -> I24 {
     I24::from_pcm_i32(value)
 }
 
-impl Process<Message, I24> for Reverb<'_> {
+impl<T: Tap> Process<Message, I24> for Room<'_, T> {
     fn inlets(&self) -> &[Port] {
         &[Port::Signal]
     }
@@ -451,6 +523,8 @@ mod tests {
     fn reverb_matches_the_reference_across_ring_wraps_and_live_edits() {
         let mut storage = [0; REVERB_SAMPLES];
         let mut reverb = Reverb::new(&mut storage);
+        let mut compact = [[0; 3]; REVERB_SAMPLES];
+        let mut packed = PackedReverb::new(&mut compact);
         let mut noise = 123_u32;
         let mut digest = 0xcbf2_9ce4_8422_2325_u64;
         for block in 0..40 {
@@ -483,6 +557,15 @@ mod tests {
                 events: event.as_slice(),
                 emit: &mut Err,
             });
+            let mut actual = [I24::MIN; 257];
+            packed.process(&mut ProcessContext {
+                frames: input.len(),
+                inputs: &[&input],
+                outputs: &mut [&mut actual],
+                events: event.as_slice(),
+                emit: &mut Err,
+            });
+            assert_eq!(actual, output);
             for sample in output {
                 for byte in sample.inner().to_le_bytes() {
                     digest = (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
