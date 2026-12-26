@@ -1,9 +1,24 @@
 //! Data layout for scalar butterflies and mixed-radix transposes.
 
-use crate::{FftNum, common::RadixFactor};
+use crate::FftNum;
+#[cfg(feature = "alloc")]
+use crate::common::RadixFactor;
 use core::ops::{Deref, DerefMut};
 use num_complex::Complex;
 
+/// Treat each consecutive pair of real values as one FFT slot. Used for
+/// DCT scratch and to write inverse real FFT samples directly to the output.
+pub(crate) fn into_complex_mut<T>(values: &mut [T]) -> &mut [Complex<T>] {
+    let (pairs, remainder) = values.as_chunks_mut::<2>();
+    assert!(remainder.is_empty(), "FFT storage must contain whole pairs");
+    // SAFETY: Complex<T> is repr(C) with exactly two fields of type T
+    // in real, imaginary order. It has the size, alignment, and valid
+    // representations of [T; 2]. The unique borrow covers the same
+    // bytes and cannot outlive the input slice.
+    unsafe { core::slice::from_raw_parts_mut(pairs.as_mut_ptr().cast(), pairs.len()) }
+}
+
+#[cfg(feature = "alloc")]
 /// Transpose a row-major rectangle. A sample in row `y`, column `x`
 /// moves from `y * width + x` to `x * height + y`. Visiting one column
 /// at a time makes consecutive writes contiguous.
@@ -27,6 +42,7 @@ pub unsafe fn transpose_small<T: Copy>(width: usize, height: usize, input: &[T],
     }
 }
 
+#[cfg(feature = "alloc")]
 /// Multiply each sample by its twiddle while transposing. Reading both
 /// tables in input order avoids a separate pass over the rectangle.
 ///
@@ -72,6 +88,7 @@ pub unsafe fn transpose_small_twiddle<T: FftNum>(
     }
 }
 
+#[cfg(feature = "alloc")]
 /// Recover the concrete scalar type chosen by a SIMD planner.
 ///
 /// # Safety
@@ -81,6 +98,7 @@ pub unsafe fn workaround_transmute<T, U>(slice: &[T]) -> &[U] {
     unsafe { core::slice::from_raw_parts(slice.as_ptr().cast(), slice.len()) }
 }
 
+#[cfg(feature = "alloc")]
 /// Recover the concrete scalar type for a writable SIMD buffer.
 ///
 /// # Safety
@@ -166,6 +184,7 @@ impl<'a, T: FftNum> LoadStore<T> for DoubleBuf<'a, T> {
     }
 }
 
+#[cfg(feature = "alloc")]
 /// Reverse the low `rev_digits` digits of `value` in radix `D`. Each
 /// remainder gives the next least significant digit. Appending it to the
 /// result reverses the order. For radix 4 each digit spans two bits and
@@ -186,6 +205,7 @@ pub fn reverse_bits<const D: usize>(value: usize, rev_digits: u32) -> usize {
     result
 }
 
+#[cfg(feature = "alloc")]
 // computes `n` such that `D ^ n == value`. Returns `None` if `value` is not a perfect power of `D`, otherwise returns `Some(n)`
 #[allow(
     clippy::arithmetic_side_effects,
@@ -211,11 +231,13 @@ pub fn compute_logarithm<const D: usize>(value: usize) -> Option<u32> {
     }
 }
 
+#[cfg(feature = "alloc")]
 pub(crate) struct TransposeFactor {
     pub factor: RadixFactor,
     pub count: u8,
 }
 
+#[cfg(feature = "alloc")]
 // Divide `value` by the provided array of factors, and push the remainders into a new number
 // When all of the provided factors are 2, this is exactly equal to a bit reversal
 // When some of the factors are not 2, think of this as a "generalization" of a bit reversal, to something like a "Remainder reversal".
@@ -269,7 +291,7 @@ pub(crate) fn reverse_remainders(value: usize, factors: &[TransposeFactor]) -> u
     result
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod unit_tests {
     use super::*;
     use crate::test_utils::random_signal;

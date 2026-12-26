@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add forward and inverse real FFTs with packed and separate buffers.
+  Use the existing planner for even lengths, or share a compile-time
+  `TwiddleTable` across power-of-two real and complex FFTs without a heap.
+- Add optional `dct` and `mdct` features derived from [RustDCT 0.7.1][rustdct].
+  Use `alloc` for general planning or borrow buffers for fixed type-II/III
+  kernels, FFT-backed type IV, and windowed MDCT synthesis and analysis.
+- Add `algorithm::Radix2` with caller-owned twiddles. Disabling default
+  features now builds without an allocator. Enable `alloc` to retain
+  the general planner on `no_std` targets.
 - Introduce `wavegraph-fft` as a fork of [RustFFT at `02ef21d4`][upstream]
   by Allen Welkie, Elliott Mahler, and the RustFFT contributors. Use
   `wavegraph_fft` in Rust imports.
@@ -15,5 +24,6 @@ The [upstream changelog][history] records RustFFT releases through 6.4.1.
 The [4.0 to 5.0 migration guide][migration] applies to those upstream versions.
 
 [upstream]: https://github.com/ejmahler/RustFFT/tree/02ef21d4cd6333e77b4e17957ac1695ffa80d119
+[rustdct]: https://github.com/ejmahler/rust_dct/tree/f13431b2adefe172f38f9dbbde51f2e86a0b6f2c
 [history]: https://github.com/ejmahler/RustFFT/blob/02ef21d4cd6333e77b4e17957ac1695ffa80d119/CHANGELOG.md
 [migration]: https://github.com/ejmahler/RustFFT/blob/02ef21d4cd6333e77b4e17957ac1695ffa80d119/UpgradeGuide4to5.md

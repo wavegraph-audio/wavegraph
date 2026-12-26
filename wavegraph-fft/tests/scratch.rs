@@ -2,6 +2,8 @@
 //! A delayed impulse checks the forward phase even if two sign errors would
 //! cancel in a round trip.
 
+#![cfg(feature = "alloc")]
+
 extern crate alloc;
 
 use alloc::sync::Arc;

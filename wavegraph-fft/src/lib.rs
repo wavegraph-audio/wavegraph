@@ -7,53 +7,27 @@
 //! samples. This fork of [RustFFT](https://github.com/ejmahler/RustFFT)
 //! supports both `f32` and `f64`, with or without `std`.
 //!
-//! # Reuse scratch space
+//! For real samples, [`RealFft`] computes the nonredundant spectrum with
+//! a half-length complex FFT. Power-of-two real and complex plans can
+//! share a read-only [`TwiddleTable`] across sizes, channels, and directions.
 //!
-//! Use one [`FftPlanner`] to build the transforms before audio starts. A
-//! plan owns its tables and can outlive the planner. [`Fft::process`] makes
-//! its own scratch buffer. For repeated transforms, ask each plan how many
-//! complex values it needs and call [`Fft::process_with_scratch`] instead.
+//! Enable `dct` for cosine and sine transforms, or `mdct` for those
+//! transforms plus windowed, overlapping audio blocks. Both features
+//! support caller-owned storage. Add `alloc` for automatic planning.
 //!
-//! ```
-//! use wavegraph_fft::{FftPlanner, num_complex::Complex};
+//! # Choose a memory model
 //!
-//! const N: usize = 1024;
-//! let mut planner = FftPlanner::<f32>::new();
-//! let forward = planner.plan_fft_forward(N);
-//! let inverse = planner.plan_fft_inverse(N);
+//! - Without default features, [`algorithm::Radix2`] handles powers of two
+//!   using a caller-owned table. The [`algorithm::butterflies`] also work
+//!   without an allocator or atomic pointers.
+//! - Enable `alloc` for the general `FftPlanner` and arbitrary lengths.
+//!   Construct plans and allocate scratch before starting audio.
+//! - The default `std` build adds runtime CPU detection. All optional SIMD
+//!   planners include `alloc`.
 //!
-//! // The plans run one at a time, so a single scratch buffer can serve
-//! // both. The lengths count complex values, even for a real input signal.
-//! let len = forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len());
-//! let mut scratch = vec![Complex::default(); len];
-//!
-//! // One sine cycle takes four samples, or 12 kHz at a 48 kHz sample rate.
-//! // The block contains N / 4 cycles, so the tone falls in bin N / 4.
-//! let cycle = [0.0, 1.0, 0.0, -1.0];
-//! let mut block: [_; N] = core::array::from_fn(|i| Complex::new(cycle[i % 4], 0.0));
-//! forward.process_with_scratch(&mut block, &mut scratch);
-//!
-//! // A sine is the difference of two complex exponentials divided by 2i.
-//! // Each matching exponential sums to N, giving -iN/2 and +iN/2.
-//! let k = N / 4;
-//! let peak = N as f32 / 2.0;
-//! assert!((block[k].im + peak).abs() < 1e-3);
-//! assert!((block[N - k].im - peak).abs() < 1e-3);
-//!
-//! // Neither direction applies a scale factor. Divide by N once after
-//! // the inverse to get back the original samples.
-//! inverse.process_with_scratch(&mut block, &mut scratch);
-//! for (i, sample) in block.iter_mut().enumerate() {
-//!     *sample /= N as f32;
-//!     assert!((sample.re - cycle[i % 4]).abs() < 1e-5);
-//!     assert!(sample.im.abs() < 1e-5);
-//! }
-//! ```
-//!
-//! To write the result to a separate buffer, use
-//! [`Fft::process_outofplace_with_scratch`] if the plan may overwrite the
-//! input, or [`Fft::process_immutable_with_scratch`] to preserve it. Each
-//! operation has its own scratch length query.
+//! All builds expose [`Fft::process_with_scratch`]. For a particular
+//! transform, [`Fft::get_inplace_scratch_len`] counts the complex values to
+//! reserve in addition to the signal and the plan's own tables.
 //!
 //! # Read the spectrum
 //!
@@ -78,29 +52,35 @@
 //! (`2^6 * 3^4`), while 5,183 factors into the larger primes 71 and 73.
 //! Changing the length also changes the bin spacing and block duration.
 //!
-//! [`FftPlannerScalar`] always selects scalar algorithms. To try a specific
-//! [`algorithm`] directly, construct it with the length and direction. This
-//! bypasses the planner's SIMD selection. For example, [`algorithm::Radix4`]
-//! accepts power-of-two lengths.
-//!
-//! ```
-//! use wavegraph_fft::{Fft, FftDirection, algorithm::Radix4, num_complex::Complex};
-//!
-//! // An impulse at sample zero has the same phase and gain in every bin.
-//! let fft = Radix4::<f32>::new(4096, FftDirection::Forward);
-//! let mut block = vec![Complex::default(); 4096];
-//! block[0].re = 1.0;
-//! fft.process(&mut block);
-//! assert!(block.iter().all(|x| (x.re - 1.0).abs() < 1e-5 && x.im.abs() < 1e-5));
-//! ```
-//!
 //! # Embedded builds
 //!
-//! Set `default-features = false` for a scalar `no_std` build. Plans own
-//! tables in `alloc` and share inner transforms through [`Arc`](alloc::sync::Arc).
-//! The target needs pointer-width atomics, and the application must supply a
-//! global allocator. Create the plans and scratch buffers before the audio
-//! callback. The planner can then be dropped to release its caches.
+//! Use `default-features = false` to omit the allocator. For a 1024-point
+//! complex `f32` FFT, the signal occupies 8 KiB. The table occupies 4 KiB
+//! and can serve both analysis and synthesis.
+//!
+//! ```
+//! use wavegraph_fft::{FftDirection, algorithm::Radix2, num_complex::Complex32};
+//!
+//! const N: usize = 1024;
+//! let mut roots = [Complex32::default(); N / 2];
+//! let forward = Radix2::new(N, FftDirection::Forward, &mut roots).expect("valid FFT");
+//! let inverse = forward.with_direction(FftDirection::Inverse);
+//!
+//! // An impulse at sample zero has the same phase and gain in every bin.
+//! let mut block = [Complex32::default(); N];
+//! block[0].re = 1.0;
+//! forward.process(&mut block);
+//! assert!(block.iter().all(|x| x.re == 1.0 && x.im == 0.0));
+//!
+//! // Neither direction normalizes. The inverse sums all N unit bins.
+//! inverse.process(&mut block);
+//! assert_eq!(block[0].re, N as f32);
+//! ```
+//!
+//! To keep the general planner without `std`, also set `features = ["alloc"]`.
+//! Those plans own tables and share inner transforms through `Arc`. The
+//! target needs pointer-width atomics and a global allocator. Once the
+//! plans are ready, drop the planner to release its caches.
 //!
 //! # CPU features
 //!
@@ -118,9 +98,10 @@
 //! With `std`, the planner checks native CPU features at runtime. Without
 //! `std`, an enabled native backend also needs the corresponding target
 //! features at compile time. For example, the `avx` backend needs both
-//! `+avx` and `+fma`. If no enabled backend is available, [`FftPlanner`]
+//! `+avx` and `+fma`. If no enabled backend is available, `FftPlanner`
 //! falls back to scalar algorithms.
 
+#[cfg(feature = "alloc")]
 #[macro_use]
 extern crate alloc;
 
@@ -130,6 +111,7 @@ extern crate std;
 pub use num_complex;
 pub use num_traits;
 
+#[cfg(feature = "alloc")]
 #[macro_use]
 mod common;
 
@@ -141,24 +123,41 @@ mod array_utils;
     all(target_arch = "aarch64", any(feature = "neon", wavegraph_fcma))
 ))]
 mod cpu;
+#[cfg(feature = "dct")]
+pub mod dct;
+#[cfg(feature = "dct")]
+pub mod dst;
 mod fft;
+#[cfg(feature = "alloc")]
 mod fft_cache;
 mod fft_helper;
+#[cfg(feature = "alloc")]
 mod math_utils;
+#[cfg(feature = "mdct")]
+pub mod mdct;
+#[cfg(feature = "alloc")]
 mod plan;
+mod real;
+mod table;
 mod twiddles;
+
+pub use real::{RealFft, RealFftError};
+pub use table::TwiddleTable;
 
 // Code shared by the SIMD backends: the `SimdVector` trait, the algorithms written against it, and
 // the planner arithmetic that goes with them
+#[cfg(feature = "alloc")]
 #[macro_use]
 mod simd;
 
 pub use crate::fft::{Direction, Fft, FftDirection, FftNum, Length};
+#[cfg(feature = "alloc")]
 pub use crate::plan::{FftPlanner, FftPlannerScalar};
 
 // Keep the same planner API on every target. When a backend is absent,
 // the constructor reports it to the caller and no plan can be requested.
 // The generic planner uses that result to try the next backend.
+#[cfg(feature = "alloc")]
 macro_rules! unavailable_planner {
     ($module:ident, $planner_module:ident, $planner:ident, $requirements:literal) => {
         mod $module {
@@ -218,58 +217,66 @@ macro_rules! unavailable_planner {
 
 #[cfg(all(target_arch = "x86_64", feature = "avx"))]
 mod avx;
-#[cfg(not(all(target_arch = "x86_64", feature = "avx")))]
+#[cfg(all(feature = "alloc", not(all(target_arch = "x86_64", feature = "avx"))))]
 unavailable_planner!(
     avx,
     avx_planner,
     FftPlannerAvx,
     "Plans FFTs for x86-64 CPUs with AVX and FMA. Requires the `avx` feature."
 );
+#[cfg(feature = "alloc")]
 pub use self::avx::avx_planner::FftPlannerAvx;
 
 #[cfg(all(target_arch = "x86_64", feature = "sse"))]
 mod sse;
-#[cfg(not(all(target_arch = "x86_64", feature = "sse")))]
+#[cfg(all(feature = "alloc", not(all(target_arch = "x86_64", feature = "sse"))))]
 unavailable_planner!(
     sse,
     sse_planner,
     FftPlannerSse,
     "Plans FFTs for x86-64 CPUs with SSE4.1. Requires the `sse` feature."
 );
+#[cfg(feature = "alloc")]
 pub use self::sse::sse_planner::FftPlannerSse;
 
 #[cfg(all(target_arch = "aarch64", feature = "neon"))]
 mod neon;
-#[cfg(not(all(target_arch = "aarch64", feature = "neon")))]
+#[cfg(all(feature = "alloc", not(all(target_arch = "aarch64", feature = "neon"))))]
 unavailable_planner!(
     neon,
     neon_planner,
     FftPlannerNeon,
     "Plans FFTs for AArch64 CPUs with Neon. Requires the `neon` feature."
 );
+#[cfg(feature = "alloc")]
 pub use self::neon::neon_planner::FftPlannerNeon;
 
 #[cfg(wavegraph_fcma)]
 mod fcma;
-#[cfg(not(wavegraph_fcma))]
+#[cfg(all(feature = "alloc", not(wavegraph_fcma)))]
 unavailable_planner!(
     fcma,
     fcma_planner,
     FftPlannerFcma,
     "Plans FFTs for AArch64 CPUs with FCMA. Requires Rust 1.102 or later and the `fcma` feature."
 );
+#[cfg(feature = "alloc")]
 pub use self::fcma::fcma_planner::FftPlannerFcma;
 
 #[cfg(all(target_arch = "wasm32", feature = "wasm_simd"))]
 mod wasm_simd;
-#[cfg(not(all(target_arch = "wasm32", feature = "wasm_simd")))]
+#[cfg(all(
+    feature = "alloc",
+    not(all(target_arch = "wasm32", feature = "wasm_simd"))
+))]
 unavailable_planner!(
     wasm_simd,
     wasm_simd_planner,
     FftPlannerWasmSimd,
     "Plans FFTs for WebAssembly with fixed-width SIMD. Requires the `wasm_simd` feature."
 );
+#[cfg(feature = "alloc")]
 pub use self::wasm_simd::wasm_simd_planner::FftPlannerWasmSimd;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod test_utils;

@@ -1,28 +1,46 @@
+mod radix2;
+pub use radix2::{Radix2, Radix2Error};
+
+#[cfg(feature = "alloc")]
 mod bluesteins_algorithm;
+#[cfg(feature = "alloc")]
 mod dft;
+#[cfg(feature = "alloc")]
 mod good_thomas_algorithm;
+#[cfg(feature = "alloc")]
 mod mixed_radix;
+#[cfg(feature = "alloc")]
 mod raders_algorithm;
+#[cfg(feature = "alloc")]
 mod radix3;
+#[cfg(feature = "alloc")]
 mod radix4;
+#[cfg(feature = "alloc")]
 mod radixn;
+#[cfg(feature = "alloc")]
 pub(crate) mod scalar_column_butterflies;
+#[cfg(feature = "alloc")]
 mod scalar_vector;
 
 /// FFT algorithms specialized for fixed sizes.
 pub mod butterflies;
 
-pub use self::bluesteins_algorithm::BluesteinsAlgorithm;
-pub use self::dft::Dft;
-pub use self::good_thomas_algorithm::{GoodThomasAlgorithm, GoodThomasAlgorithmSmall};
-pub use self::mixed_radix::{MixedRadix, MixedRadixSmall};
-pub use self::raders_algorithm::RadersAlgorithm;
-pub use self::radix3::Radix3;
-pub use self::radix4::Radix4;
+#[cfg(feature = "alloc")]
 pub(crate) use self::radixn::RadixN;
+#[cfg(feature = "alloc")]
+pub use self::{
+    bluesteins_algorithm::BluesteinsAlgorithm,
+    dft::Dft,
+    good_thomas_algorithm::{GoodThomasAlgorithm, GoodThomasAlgorithmSmall},
+    mixed_radix::{MixedRadix, MixedRadixSmall},
+    raders_algorithm::RadersAlgorithm,
+    radix3::Radix3,
+    radix4::Radix4,
+};
 
 // The length and direction identify the transform without dumping tables of
 // coefficients or requiring every inner FFT in a composite plan to be Debug.
+#[cfg(feature = "alloc")]
 macro_rules! debug_fft {
     ($($algorithm:ident),+ $(,)?) => {
         $(
@@ -38,6 +56,7 @@ macro_rules! debug_fft {
     };
 }
 
+#[cfg(feature = "alloc")]
 debug_fft!(
     BluesteinsAlgorithm,
     Dft,
@@ -53,12 +72,14 @@ debug_fft!(
 // Mixed-radix and Good-Thomas transforms use the same scratch layout.
 // The order of their two passes differs, so callers supply the inner
 // transforms in execution order.
+#[cfg(feature = "alloc")]
 struct ScratchLengths {
     inplace: usize,
     outofplace: usize,
     immutable: usize,
 }
 
+#[cfg(feature = "alloc")]
 impl ScratchLengths {
     fn for_passes<T: crate::FftNum>(
         len: usize,
@@ -96,7 +117,7 @@ impl ScratchLengths {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod tests {
     use alloc::sync::Arc;
 

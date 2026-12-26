@@ -6598,7 +6598,7 @@ impl<T: FftNum> Butterfly32<T> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod unit_tests {
     use super::*;
     use crate::test_utils::check_fft_algorithm;

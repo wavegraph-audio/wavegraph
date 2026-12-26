@@ -1,0 +1,152 @@
+//! Type IV via a borrowed half-length FFT. Pairing a real sample with
+//! its reflection lets one complex product compute two real bins.
+
+#![forbid(unsafe_code)]
+
+use core::fmt;
+use num_complex::Complex;
+
+use super::{
+    Dct4, DctNum, Dst4, RequiredScratch, TransformType4, array_utils::into_complex_mut,
+    checked_scratch, twiddles::single_twiddle,
+};
+use crate::{Fft, FftDirection, Length};
+
+/// A length-`N` DCT-IV or DST-IV built from a borrowed forward FFT of
+/// length `M = N/2`. Supply `M` complex rotations once, then reserve `N`
+/// real scratch values plus twice the FFT's complex scratch length.
+///
+/// A 9-point FFT, for instance, handles 18 coefficients from a long MP3
+/// block. Use the same plan for both directions and normalize once.
+///
+/// ```
+/// use wavegraph_fft::{
+///     FftDirection, algorithm::butterflies::Butterfly9,
+///     dct::{Dct4, Dct4ViaFft}, num_complex::Complex32,
+/// };
+///
+/// let fft = Butterfly9::new(FftDirection::Forward);
+/// let mut rotations = [Complex32::default(); 9];
+/// let plan = Dct4ViaFft::new(&fft, &mut rotations);
+/// let mut samples = [0.0; 18];
+/// samples[3] = 1.0;
+/// let mut work = [0.0; 18];
+/// plan.process_dct4_with_scratch(&mut samples, &mut work);
+/// plan.process_dct4_with_scratch(&mut samples, &mut work);
+/// assert!((samples[3] / 9.0 - 1.0).abs() < 1e-5);
+/// ```
+pub struct Dct4ViaFft<'a, T, F: ?Sized> {
+    fft: &'a F,
+    rotations: &'a [Complex<T>],
+    scratch_len: usize,
+}
+
+impl<T, F: ?Sized> fmt::Debug for Dct4ViaFft<'_, T, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Dct4ViaFft")
+            .field("len", &self.len())
+            .field("scratch_len", &self.scratch_len)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, T: DctNum, F: Fft<T> + ?Sized> Dct4ViaFft<'a, T, F> {
+    /// Fills the first `fft.len()` rotations. Trigonometry runs only here.
+    ///
+    /// # Panics
+    ///
+    /// Panics on an inverse or empty FFT, insufficient rotation space,
+    /// or a transform whose rotation period or scratch size overflows.
+    #[must_use]
+    pub fn new(fft: &'a F, rotations: &'a mut [Complex<T>]) -> Self {
+        assert_eq!(fft.fft_direction(), FftDirection::Forward);
+        let m = fft.len();
+        assert_ne!(m, 0, "type IV needs a nonempty FFT");
+        let scratch_len = m
+            .checked_add(fft.get_inplace_scratch_len())
+            .and_then(|n| n.checked_mul(2))
+            .expect("scratch length fits usize");
+        let rotations = &mut rotations[..m];
+
+        // For even sample 2j and even bin 2k, expand the DCT-IV angle
+        // pi (2j + 1/2)(2k + 1/2) / N
+        // = 2 pi jk / M + pi (j + k + 1/4) / N.
+        // The FFT supplies the first term. Split 1/4 equally between
+        // the j and k rotations. In turns, (j + 1/8)/(2N) = (8j+1)/(32M).
+        let period = m.checked_mul(32).expect("rotation period fits usize");
+        for (j, w) in rotations.iter_mut().enumerate() {
+            *w = single_twiddle((j << 3) | 1, period);
+        }
+        Self {
+            fft,
+            rotations,
+            scratch_len,
+        }
+    }
+
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "k < N/2 bounds both bin indices. The remaining operations are complex products and a sign change."
+    )]
+    fn transform(&self, buffer: &mut [T], scratch: &mut [T]) {
+        let (packed, work) = into_complex_mut(scratch).split_at_mut(self.rotations.len());
+
+        // Reflection across the block maps 2j to N-1-2j. At even bin
+        // 2k its cosine becomes sin(theta), where theta is the angle
+        // above. Thus Re((a + i b) exp(-i theta)) adds both contributions.
+        for ((z, &w), (&a, &b)) in packed
+            .iter_mut()
+            .zip(self.rotations)
+            .zip(buffer.iter().step_by(2).zip(buffer.iter().rev().step_by(2)))
+        {
+            *z = Complex::new(a, b) * w;
+        }
+        self.fft.process_with_scratch(packed, work);
+
+        // At the reflected bin N-1-2k the weights become sin(theta)
+        // and -cos(theta). The negative imaginary part gives that bin.
+        for (k, (&z, &w)) in packed.iter().zip(self.rotations).enumerate() {
+            let bin = z * w;
+            buffer[k * 2] = bin.re;
+            buffer[self.len() - 1 - k * 2] = -bin.im;
+        }
+    }
+}
+
+impl<T, F: ?Sized> Length for Dct4ViaFft<'_, T, F> {
+    fn len(&self) -> usize {
+        self.rotations.len() << 1
+    }
+}
+
+impl<T, F: ?Sized> RequiredScratch for Dct4ViaFft<'_, T, F> {
+    fn get_scratch_len(&self) -> usize {
+        self.scratch_len
+    }
+}
+
+impl<T: DctNum, F: Fft<T> + ?Sized> Dct4<T> for Dct4ViaFft<'_, T, F> {
+    fn process_dct4_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
+        let work = checked_scratch(self.len(), self.scratch_len, buffer, scratch);
+        self.transform(buffer, work);
+    }
+}
+
+impl<T: DctNum, F: Fft<T> + ?Sized> Dst4<T> for Dct4ViaFft<'_, T, F> {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "negation of odd floating-point bins"
+    )]
+    fn process_dst4_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
+        let work = checked_scratch(self.len(), self.scratch_len, buffer, scratch);
+        // cos((k + 1/2) pi - theta) = (-1)^k sin(theta).
+        // Reverse the samples to reflect the angle, then remove that sign.
+        buffer.reverse();
+        self.transform(buffer, work);
+        for x in buffer.iter_mut().skip(1).step_by(2) {
+            *x = -*x;
+        }
+    }
+}
+
+impl<T: DctNum, F: Fft<T> + ?Sized> TransformType4<T> for Dct4ViaFft<'_, T, F> {}
