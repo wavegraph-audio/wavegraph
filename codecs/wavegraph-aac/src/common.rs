@@ -14,6 +14,11 @@
 pub const MAX_WINDOWS: usize = 8;
 pub const MAX_SFBS: usize = 64;
 
+// ISO/IEC 14496-3, ics_info(). One long window has a six-bit
+// max_sfb. Eight short windows share a four-bit max_sfb and form
+// at most eight groups. The larger layout needs 8 * 15 = 120 slots.
+pub const MAX_GROUP_BANDS: usize = MAX_WINDOWS * ((1 << 4) - 1);
+
 pub const ONLY_LONG_SEQUENCE: u8 = 0;
 pub const LONG_START_SEQUENCE: u8 = 1;
 pub const EIGHT_SHORT_SEQUENCE: u8 = 2;
@@ -105,22 +110,18 @@ pub struct GASubbandInfo {
 }
 
 impl GASubbandInfo {
-    pub fn find(srate: u32) -> GASubbandInfo {
-        for sbi in AAC_SUBBAND_INFO.iter() {
-            if srate >= sbi.min_srate {
-                return *sbi;
-            }
-        }
-        unreachable!()
+    pub const fn find(srate: u32) -> GASubbandInfo {
+        AAC_SUBBAND_INFO[Self::find_idx(srate)]
     }
 
-    pub fn find_idx(srate: u32) -> usize {
-        for (i, sbi) in AAC_SUBBAND_INFO.iter().enumerate() {
-            if srate >= sbi.min_srate {
-                return i;
-            }
+    pub const fn find_idx(srate: u32) -> usize {
+        // The descending rate thresholds end at zero. A const lookup
+        // lets firmware place an initialized decoder in static storage.
+        let mut i = 0;
+        while srate < AAC_SUBBAND_INFO[i].min_srate {
+            i += 1;
         }
-        unreachable!()
+        i
     }
 }
 

@@ -111,10 +111,20 @@ impl TnsCoeffs {
 #[derive(Copy, Clone)]
 pub struct Tns {
     n_filt: [usize; MAX_WINDOWS],
-    coeffs: [[TnsCoeffs; 3]; MAX_WINDOWS],
+    // In tns_data() the long window has a two-bit filter count.
+    // Each of eight short windows has a one-bit count. Only one
+    // layout is live, so at most eight filter records are needed.
+    coeffs: [TnsCoeffs; MAX_WINDOWS],
 }
 
 impl Tns {
+    // The long case starts at window zero and can use slots 0..3.
+    // For short windows the filter at w owns just slot w, even when
+    // several windows share a single group of scale factors.
+    fn filters(window: usize, count: usize) -> core::ops::Range<usize> {
+        window..window + count
+    }
+
     pub fn read(bs: &mut BitReader<'_>, info: &IcsInfo) -> Result<Option<Self>> {
         let tns_data_present = bs.read_bool()?;
 
@@ -127,18 +137,12 @@ impl Tns {
         let max_order = if info.long_win { TNS_MAX_ORDER } else { 7 };
 
         let mut n_filt: [usize; MAX_WINDOWS] = [0; MAX_WINDOWS];
-        let mut coeffs: [[TnsCoeffs; 3]; MAX_WINDOWS] = [[TnsCoeffs::new(); 3]; MAX_WINDOWS];
+        let mut coeffs = [TnsCoeffs::new(); MAX_WINDOWS];
 
-        for w in 0..info.num_windows {
-            n_filt[w] = bs.read_bits_leq32(if info.long_win { 2 } else { 1 })? as usize;
-
-            let coef_res = if n_filt[w] != 0 {
-                bs.read_bool()?
-            } else {
-                false
-            };
-
-            for filt in &mut coeffs[w][..n_filt[w]] {
+        for (w, count) in n_filt[..info.num_windows].iter_mut().enumerate() {
+            *count = bs.read_bits_leq32(if info.long_win { 2 } else { 1 })? as usize;
+            let coef_res = *count != 0 && bs.read_bool()?;
+            for filt in &mut coeffs[Self::filters(w, *count)] {
                 filt.read(bs, info.long_win, coef_res, max_order)?;
             }
         }
@@ -163,7 +167,7 @@ impl Tns {
         for w in 0..info.num_windows {
             let mut bottom = bands.len() - 1;
 
-            for filt in &self.coeffs[w][..self.n_filt[w]] {
+            for filt in &self.coeffs[Self::filters(w, self.n_filt[w])] {
                 let top = bottom;
 
                 bottom = top.saturating_sub(filt.length);
@@ -194,5 +198,61 @@ impl Tns {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_eight_short_filters() -> Result<()> {
+        // Eight short windows in one group, each with a forward filter
+        // covering 15 bands. The sole 3-bit coefficient is +1, giving
+        // sin(pi / 7). An impulse produces its negative at the next bin.
+        let data = [
+            0xde, 0x43, 0x79, 0x0d, 0xe4, 0x37, 0x90, 0xde, 0x43, 0x79, 0x0d, 0xe4, 0x37, 0x90,
+            0x80,
+        ];
+        let mut info = IcsInfo::new();
+        info.decode(&mut BitReader::new(&[0x4f, 0xfe]))?;
+        assert_eq!((info.window_groups, info.num_windows), (1, 8));
+        let mut bits = BitReader::new(&data);
+        let tns = Tns::read(&mut bits, &info)?.ok_or(wavegraph_codec::Error::UnexpectedEof)?;
+        assert_eq!(bits.bits_left(), 7);
+        let mut bins = [0.0; 1024];
+        for block in bins.chunks_exact_mut(128) {
+            block[0] = 1.0;
+        }
+        tns.synth(&info, &SWB_OFFSET_24K_SHORT, 6, &mut bins);
+        for block in bins.chunks_exact(128) {
+            assert!((block[1] + 0.433_883_7).abs() < 1e-6);
+        }
+        assert!(Tns::read(&mut BitReader::new(&data[..14]), &info).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn three_long_filters_advance_past_zero_orders() -> Result<()> {
+        // At 32 kHz the long table has 51 bands. Two order-zero
+        // filters skip one and then two bands from the top. The last
+        // filter must act on bands 45..48, with no spill into band 48.
+        let data = [0xe0, 0x40, 0x10, 0x03, 0x08, 0x40];
+        let mut info = IcsInfo::new();
+        info.decode(&mut BitReader::new(&[0x0c, 0xc0]))?;
+        assert_eq!(info.band_count(), 51);
+        let mut bits = BitReader::new(&data);
+        let tns = Tns::read(&mut bits, &info)?.ok_or(wavegraph_codec::Error::UnexpectedEof)?;
+        assert_eq!(bits.bits_left(), 6);
+        let mut bins = [0.0; 1024];
+        let start = SWB_OFFSET_32K_LONG[45];
+        let end = SWB_OFFSET_32K_LONG[48];
+        bins[start] = 1.0;
+        bins[end - 1] = 1.0;
+        tns.synth(&info, &SWB_OFFSET_32K_LONG, 5, &mut bins);
+        assert!((bins[start + 1] + 0.433_883_7).abs() < 1e-6);
+        assert_eq!(bins[end], 0.0);
+        assert!(Tns::read(&mut BitReader::new(&data[..5]), &info).is_err());
+        Ok(())
     }
 }

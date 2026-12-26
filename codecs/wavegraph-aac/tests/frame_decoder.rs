@@ -112,3 +112,43 @@ fn rejects_invalid_configuration_and_unsupported_profiles() {
     assert!(AacFrameDecoder::try_new(&[0x12, 0x10, 0x56, 0xe5, 0x80], 0, 0).is_err());
     assert!(AacFrameDecoder::try_new(&[0x2a, 0x10], 0, 0).is_err());
 }
+
+#[test]
+fn failed_second_channel_discards_both_histories() -> Result<()> {
+    // Decode a long start, then fail on the first right transform of
+    // the short frame. The left channel has already saved its overlap.
+    let mut stream = STEREO;
+    let first = next_unit(&mut stream);
+    let short = next_unit(&mut stream);
+    let mut decoder = AacFrameDecoder::from_adts(44_100, 2)?;
+    let mut reference = [[0.0; 1024]; 2];
+    let [l, r] = &mut reference;
+    decoder.decode_into(first, &mut [l, r])?;
+
+    let mut pcm = [[0.0; 1024]; 2];
+    let [l, r] = &mut pcm;
+    let failure = Error::LimitError("injected FFT failure");
+    let mut calls = 0;
+    let result = decoder.decode_into_with_fft(short, &mut [l, r], |work| {
+        assert_eq!(work.len(), 64);
+        calls += 1;
+        if calls == 9 {
+            return Err(failure);
+        }
+        // Mark the completed left channel's delay with a nonzero DC bin.
+        work.fill(Default::default());
+        work[0].re = 1.0;
+        Ok(())
+    });
+    assert_eq!(result, Err(failure));
+    assert_eq!(calls, 9);
+
+    // Replaying the first packet must give the exact fresh-decoder PCM
+    // on both channels, with no explicit reset by the caller.
+    let [l, r] = &mut pcm;
+    decoder.decode_into(first, &mut [l, r])?;
+    for (got, want) in pcm.as_flattened().iter().zip(reference.as_flattened()) {
+        assert_eq!(got.to_bits(), want.to_bits());
+    }
+    Ok(())
+}

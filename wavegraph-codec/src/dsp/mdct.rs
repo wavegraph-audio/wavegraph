@@ -9,7 +9,9 @@
 //! entry points so callers can continue to share their own tables,
 //! scratch, and output planes across channels.
 
-pub use wavegraph_fft::mdct::{fill_fft_roots, fill_imdct_rotations, imdct_with_scratch};
+pub use wavegraph_fft::mdct::{
+    fill_fft_roots, fill_imdct_rotations, imdct_with_scratch, try_imdct_with_fft,
+};
 
 #[cfg(test)]
 #[allow(
