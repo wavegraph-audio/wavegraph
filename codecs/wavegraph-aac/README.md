@@ -7,6 +7,18 @@ AAC payload to `decode_into`. The container layer owns header parsing,
 priming, and padding. Call `reset` after seeking. Each channel has its own
 overlap history and caller-owned f32 output plane.
 
+A known AAC-LC configuration can use the const constructor
+`AacFrameDecoder::from_adts` for static placement. The decoder packs
+codebooks, scales, and the stereo mask in coded order. One long window
+or eight short windows can use at most 120 group-band entries and eight
+temporal noise shaping filters per channel.
+
+For an external FFT, pass an in-place, unnormalized forward complex
+transform to `decode_into_with_fft`. Plan for lengths 512 and 64 before
+decoding. A failure resets both channels, including any overlap already
+written for the left channel. Discard the output and resume from a clean
+stream boundary. The default `decode_into` uses the software transform.
+
 Keep one decoder per stream so successive frames share overlap history.
 For 44.1 kHz stereo, the two-byte AudioSpecificConfig selects both the
 rate and the channel layout.

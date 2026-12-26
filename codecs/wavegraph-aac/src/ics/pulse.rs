@@ -13,8 +13,6 @@
 
 use wavegraph_codec::{BitReader, Result};
 
-use crate::common::{MAX_SFBS, MAX_WINDOWS};
-
 #[inline(always)]
 fn iquant(val: f32) -> f32 {
     if val < 0.0 {
@@ -75,12 +73,7 @@ impl Pulse {
         }))
     }
 
-    pub fn synth(
-        &self,
-        bands: &[usize],
-        scales: &[[f32; MAX_SFBS]; MAX_WINDOWS],
-        coeffs: &mut [f32; 1024],
-    ) {
+    pub fn synth(&self, bands: &[usize], scales: &[f32], coeffs: &mut [f32; 1024]) {
         if self.pulse_start_sfb >= bands.len() - 1 {
             return;
         }
@@ -100,7 +93,7 @@ impl Pulse {
                 band += 1;
             }
 
-            let scale = scales[0][band];
+            let scale = scales[band];
 
             let mut base = coeffs[k];
 
@@ -132,7 +125,7 @@ mod tests {
             pulse_offset: [0, 1, 3, 0],
             pulse_amp: [7, 7, 7, 0],
         };
-        let scales = [[2.0; MAX_SFBS]; MAX_WINDOWS];
+        let scales = [2.0];
         let mut coeffs = [0.0; 1024];
         coeffs[..2].copy_from_slice(&[2.0, -2.0]);
         pulse.synth(&[0, 4], &scales, &mut coeffs);

@@ -103,6 +103,16 @@ impl IcsInfo {
         self.prev_window_shape = prev_window_shape;
     }
 
+    // The bitstream visits each group's bands in order. All groups
+    // have the same width, including a legal width of zero.
+    pub fn band_offset(&self, group: usize) -> usize {
+        group * self.max_sfb
+    }
+
+    pub fn band_count(&self) -> usize {
+        self.band_offset(self.window_groups)
+    }
+
     fn get_group_start(&self, g: usize) -> usize {
         if g == 0 {
             0
@@ -120,8 +130,8 @@ pub struct Ics {
     pub info: IcsInfo,
     pulse: Option<pulse::Pulse>,
     tns: Option<tns::Tns>,
-    sfb_cb: [[u8; MAX_SFBS]; MAX_WINDOWS],
-    pub scales: [[f32; MAX_SFBS]; MAX_WINDOWS],
+    sfb_cb: [u8; MAX_GROUP_BANDS],
+    pub scales: [f32; MAX_GROUP_BANDS],
     sbinfo: GASubbandInfo,
     pub coeffs: [f32; 1024],
     delay: [f32; 1024],
@@ -134,8 +144,8 @@ impl Ics {
             info: IcsInfo::new(),
             pulse: None,
             tns: None,
-            sfb_cb: [[0; MAX_SFBS]; MAX_WINDOWS],
-            scales: [[0.0; MAX_SFBS]; MAX_WINDOWS],
+            sfb_cb: [0; MAX_GROUP_BANDS],
+            scales: [0.0; MAX_GROUP_BANDS],
             sbinfo,
             coeffs: [0.0; 1024],
             delay: [0.0; 1024],
@@ -152,6 +162,7 @@ impl Ics {
         let sect_esc_val = (1 << sect_bits) - 1;
 
         for g in 0..self.info.window_groups {
+            let base = self.info.band_offset(g);
             let mut start = 0;
             let mut sections = 0;
             while start < self.info.max_sfb {
@@ -172,7 +183,7 @@ impl Ics {
                         break;
                     }
                 }
-                self.sfb_cb[g][start..end].fill(book);
+                self.sfb_cb[base + start..base + end].fill(book);
                 start = end;
             }
         }
@@ -180,29 +191,31 @@ impl Ics {
     }
 
     #[inline(always)]
-    pub fn is_zero(&self, g: usize, sfb: usize) -> bool {
-        self.sfb_cb[g][sfb] == ZERO_HCB
+    pub fn is_zero(&self, band: usize) -> bool {
+        self.sfb_cb[band] == ZERO_HCB
     }
 
     #[inline(always)]
-    pub fn is_intensity(&self, g: usize, sfb: usize) -> bool {
-        (self.sfb_cb[g][sfb] == INTENSITY_HCB) || (self.sfb_cb[g][sfb] == INTENSITY_HCB2)
+    pub fn is_intensity(&self, band: usize) -> bool {
+        matches!(self.sfb_cb[band], INTENSITY_HCB | INTENSITY_HCB2)
     }
 
     #[inline(always)]
-    pub fn is_noise(&self, g: usize, sfb: usize) -> bool {
-        self.sfb_cb[g][sfb] == NOISE_HCB
+    pub fn is_noise(&self, band: usize) -> bool {
+        self.sfb_cb[band] == NOISE_HCB
     }
 
     #[inline(always)]
-    pub fn get_intensity_dir(&self, g: usize, sfb: usize) -> bool {
-        self.sfb_cb[g][sfb] == INTENSITY_HCB
+    pub fn get_intensity_dir(&self, band: usize) -> bool {
+        self.sfb_cb[band] == INTENSITY_HCB
     }
 
     pub fn decode_info(&mut self, bs: &mut BitReader<'_>) -> Result<()> {
         self.info.decode(bs)?;
 
-        // validate info.max_sfb - it should not be bigger than bands array len - 1
+        // Check the packed span before either channel uses the layout.
+        // Band boundaries include one extra entry for the final end.
+        validate!(self.info.band_count() <= MAX_GROUP_BANDS);
         if self.info.max_sfb + 1 > self.get_bands().len() {
             return decode_error("aac: ics info max_sfb is too big for the bands size");
         }
@@ -215,38 +228,37 @@ impl Ics {
         let mut scf_noise = i16::from(self.global_gain) - 90 - NORMAL_SCALE_MIN;
         let mut scf_normal = i16::from(self.global_gain);
 
-        for g in 0..self.info.window_groups {
-            for sfb in 0..self.info.max_sfb {
-                self.scales[g][sfb] = if self.is_zero(g, sfb) {
-                    0.0
-                } else if self.is_intensity(g, sfb) {
-                    scf_intensity += codebooks::SCALEFACTORS.read(bs)?.0 as i16 - 60;
+        // Scale deltas carry across group boundaries in coded order.
+        for band in 0..self.info.band_count() {
+            self.scales[band] = if self.is_zero(band) {
+                0.0
+            } else if self.is_intensity(band) {
+                scf_intensity += codebooks::SCALEFACTORS.read(bs)?.0 as i16 - 60;
 
-                    // Valid range is -155 to 100. Value offset by 155 for lookup table indexing.
-                    validate!((0..256).contains(&scf_intensity));
+                // Valid range is -155 to 100. Value offset by 155 for lookup table indexing.
+                validate!((0..256).contains(&scf_intensity));
 
-                    INTENSITY_SCF[scf_intensity as usize]
-                } else if self.is_noise(g, sfb) {
-                    if noise_pcm_flag {
-                        noise_pcm_flag = false;
-                        scf_noise += (bs.read_bits_leq32(9)? as i16) - 256;
-                    } else {
-                        scf_noise += codebooks::SCALEFACTORS.read(bs)?.0 as i16 - 60;
-                    }
-
-                    // Valid range is -100 to 155. Value offset by 100 for lookup table indexing.
-                    validate!((0..256).contains(&scf_noise));
-
-                    NORMAL_SCF[scf_noise as usize]
+                INTENSITY_SCF[scf_intensity as usize]
+            } else if self.is_noise(band) {
+                if noise_pcm_flag {
+                    noise_pcm_flag = false;
+                    scf_noise += (bs.read_bits_leq32(9)? as i16) - 256;
                 } else {
-                    scf_normal += codebooks::SCALEFACTORS.read(bs)?.0 as i16 - 60;
-
-                    // Valid range is -100 to 155. Value offset by 100 for lookup table indexing.
-                    validate!((0..256).contains(&scf_normal));
-
-                    NORMAL_SCF[scf_normal as usize]
+                    scf_noise += codebooks::SCALEFACTORS.read(bs)?.0 as i16 - 60;
                 }
-            }
+
+                // Valid range is -100 to 155. Value offset by 100 for lookup table indexing.
+                validate!((0..256).contains(&scf_noise));
+
+                NORMAL_SCF[scf_noise as usize]
+            } else {
+                scf_normal += codebooks::SCALEFACTORS.read(bs)?.0 as i16 - 60;
+
+                // Valid range is -100 to 155. Value offset by 100 for lookup table indexing.
+                validate!((0..256).contains(&scf_normal));
+
+                NORMAL_SCF[scf_normal as usize]
+            };
         }
         Ok(())
     }
@@ -266,14 +278,15 @@ impl Ics {
         let bands = self.get_bands();
 
         for g in 0..self.info.window_groups {
+            let base = self.info.band_offset(g);
             let cur_w = self.info.get_group_start(g);
             let next_w = self.info.get_group_start(g + 1);
             for sfb in 0..self.info.max_sfb {
                 let start = bands[sfb];
                 let end = bands[sfb + 1];
 
-                let cb_idx = self.sfb_cb[g][sfb];
-                let scale = self.scales[g][sfb];
+                let cb_idx = self.sfb_cb[base + sfb];
+                let scale = self.scales[base + sfb];
 
                 for w in cur_w..next_w {
                     let dst = &mut self.coeffs[start + w * 128..end + w * 128];
@@ -335,13 +348,23 @@ impl Ics {
         Ok(())
     }
 
-    pub fn synth_channel(&mut self, dsp: &mut dsp::Dsp, rate_idx: usize, dst: &mut [f32]) {
+    pub fn synth_channel(
+        &mut self,
+        dsp: &mut dsp::Dsp,
+        rate_idx: usize,
+        dst: &mut [f32],
+        fft: &mut dsp::Fft<'_>,
+    ) -> Result<()> {
         let bands = self.get_bands();
 
         if let Some(pulse) = &self.pulse {
             // The last boundary ends the coded spectrum. Bands above
             // max_sfb have no scale factor in this frame.
-            pulse.synth(&bands[..=self.info.max_sfb], &self.scales, &mut self.coeffs);
+            pulse.synth(
+                &bands[..=self.info.max_sfb],
+                &self.scales[..self.info.max_sfb],
+                &mut self.coeffs,
+            );
         }
 
         if let Some(tns) = &self.tns {
@@ -355,7 +378,8 @@ impl Ics {
             self.info.window_shape,
             self.info.prev_window_shape,
             dst,
-        );
+            fft,
+        )
     }
 }
 
@@ -520,6 +544,27 @@ fn read_escape(bs: &mut BitReader<'_>) -> Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_band_span_and_empty_short_groups() -> Result<()> {
+        let mut ics = Ics::new(GASubbandInfo::find(32_000));
+        // One long codebook-1 section, with 51 encoded as 31 + 20.
+        ics.decode_info(&mut BitReader::new(&[0x0c, 0xc0]))?;
+        ics.decode_section_data(&mut BitReader::new(&[0x1f, 0xd0]))?;
+        assert_eq!(&ics.sfb_cb[..51], &[1; 51]);
+
+        // Eight short groups of width zero must consume no section
+        // or scale bits and must not read any of the previous bands.
+        ics.decode_info(&mut BitReader::new(&[0x40, 0]))?;
+        assert_eq!(ics.info.window_groups, 8);
+        assert_eq!(ics.info.band_count(), 0);
+        let mut empty = BitReader::new(&[]);
+        ics.decode_section_data(&mut empty)?;
+        ics.decode_scale_factor_data(&mut empty)?;
+        ics.decode_spectrum(&mut empty, &mut Lcg::new(1))?;
+        assert!(ics.coeffs.iter().all(|&x| x == 0.0));
+        Ok(())
+    }
 
     #[test]
     fn decode_section_data_rejects_excess_zero_length_sections() {

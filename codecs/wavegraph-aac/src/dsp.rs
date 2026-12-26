@@ -11,13 +11,46 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use wavegraph_codec::dsp::{complex::Complex, mdct::imdct_with_scratch};
+use wavegraph_codec::Result;
+use wavegraph_codec::dsp::{
+    complex::Complex,
+    mdct::{imdct_with_scratch, try_imdct_with_fft},
+};
 
 use crate::common::*;
 use crate::tables::*;
 
 const SHORT_WIN_POINT0: usize = 512 - 64;
 const SHORT_WIN_POINT1: usize = 512 + 64;
+
+// Borrow a plan dispatcher only while decoding a packet. Both channels
+// retain their own history, even when two decks share one accelerator.
+type Forward<'a> = dyn FnMut(&mut [Complex<f32>]) -> Result<()> + 'a;
+
+pub enum Fft<'a> {
+    Software,
+    External(&'a mut Forward<'a>),
+}
+
+impl Fft<'_> {
+    fn inverse(
+        &mut self,
+        bins: &[f32],
+        pcm: &mut [f32],
+        work: &mut [Complex<f32>],
+        rotations: &[Complex<f32>],
+    ) -> Result<()> {
+        // Keep the codec's existing gain and rotations on both paths.
+        // Only the N/2 complex forward transform changes.
+        match self {
+            Self::Software => {
+                imdct_with_scratch(bins, pcm, work, rotations, &FFT_ROOTS);
+                Ok(())
+            }
+            Self::External(fft) => try_imdct_with_fft(bins, pcm, work, rotations, fft),
+        }
+    }
+}
 
 pub struct Dsp {
     scratch: [Complex<f32>; 512],
@@ -32,7 +65,7 @@ impl Dsp {
         }
     }
 
-    #[allow(clippy::cognitive_complexity)]
+    #[allow(clippy::cognitive_complexity, clippy::too_many_arguments)]
     pub fn synth(
         &mut self,
         coeffs: &[f32; 1024],
@@ -41,7 +74,8 @@ impl Dsp {
         window_shape: bool,
         prev_window_shape: bool,
         dst: &mut [f32],
-    ) {
+        fft: &mut Fft<'_>,
+    ) -> Result<()> {
         let (long_win, short_win) = match window_shape {
             true => (&KBD_LONG, &KBD_SHORT),
             false => (&SINE_LONG, &SINE_SHORT),
@@ -54,13 +88,7 @@ impl Dsp {
 
         // Inverse MDCT
         if seq != EIGHT_SHORT_SEQUENCE {
-            imdct_with_scratch(
-                coeffs,
-                &mut self.pcm,
-                &mut self.scratch,
-                &ROTATIONS_LONG,
-                &FFT_ROOTS,
-            );
+            fft.inverse(coeffs, &mut self.pcm, &mut self.scratch, &ROTATIONS_LONG)?;
         } else {
             // The eight 256-sample windows start 128 samples apart. Their
             // union spans 256 + 7 * 128 = 1152 samples, split equally
@@ -71,13 +99,7 @@ impl Dsp {
             overlap.fill(0.0);
 
             for (w, spectrum) in coeffs.as_chunks::<128>().0.iter().enumerate() {
-                imdct_with_scratch(
-                    spectrum,
-                    src,
-                    &mut self.scratch[..64],
-                    &ROTATIONS_SHORT,
-                    &FFT_ROOTS,
-                );
+                fft.inverse(spectrum, src, &mut self.scratch[..64], &ROTATIONS_SHORT)?;
 
                 // Only the first rising edge uses the previous shape.
                 // Add windows in time order before reusing the temporary.
@@ -146,6 +168,7 @@ impl Dsp {
             }
             _ => unreachable!(),
         };
+        Ok(())
     }
 }
 
@@ -154,7 +177,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_windows_match_separate_buffers() {
+    fn short_windows_match_separate_buffers() -> Result<()> {
         // Only a 512-point complex FFT and one long output fit this budget.
         assert_eq!(size_of::<Dsp>(), (512 * 2 + 2048) * size_of::<f32>());
 
@@ -203,7 +226,8 @@ mod tests {
                 now,
                 prev,
                 &mut dst,
-            );
+                &mut Fft::Software,
+            )?;
             for i in 0..1024 {
                 let expected = if i < 448 {
                     previous[i]
@@ -214,5 +238,6 @@ mod tests {
                 assert_eq!(delay[i].to_bits(), frame[1024 + i].to_bits(), "delay {i}");
             }
         }
+        Ok(())
     }
 }

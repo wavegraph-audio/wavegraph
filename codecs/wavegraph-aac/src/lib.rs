@@ -23,6 +23,7 @@
 )]
 
 use core::fmt;
+use wavegraph_codec::dsp::complex::Complex;
 use wavegraph_codec::{AudioSpec, BitReader, Error, Result, decode_error, unsupported_error};
 
 mod codebooks;
@@ -118,9 +119,20 @@ impl AacFrameDecoder {
         } else {
             audio_specific_config(extra_data)?
         };
-        if !(1..=2).contains(&spec.channels) || spec.rate == 0 {
-            return unsupported_error("aac: expected mono or stereo AAC-LC");
+        Self::from_adts(spec.rate, spec.channels)
+    }
+
+    /// Initialize from a known AAC-LC rate and channel count, including
+    /// in static storage on a target with a small stack.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a zero rate and channel counts other than one or two.
+    pub const fn from_adts(rate: u32, channels: usize) -> Result<Self> {
+        if rate == 0 || channels == 0 || channels > 2 {
+            return Err(Error::Unsupported("aac: expected mono or stereo AAC-LC"));
         }
+        let spec = AudioSpec { rate, channels };
         Ok(Self {
             spec,
             pair: cpe::ChannelPair::new(GASubbandInfo::find(spec.rate)),
@@ -154,6 +166,33 @@ impl AacFrameDecoder {
     /// Undersized output fails before history changes and can be retried.
     /// Malformed or unsupported elements return an error and reset history.
     pub fn decode_into(&mut self, frame: &[u8], output: &mut [&mut [f32]]) -> Result<usize> {
+        self.decode(frame, output, dsp::Fft::Software)
+    }
+
+    /// Decode one raw access unit with an unnormalized, in-place forward
+    /// complex FFT in natural order. Each channel uses one 512-point
+    /// transform or eight 64-point transforms. The callback may borrow
+    /// an accelerator for this call. The decoder owns the overlap state.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::decode_into`]. A transform error aborts the packet
+    /// and resets both channels. Discard any partial output in that case.
+    pub fn decode_into_with_fft(
+        &mut self,
+        frame: &[u8],
+        output: &mut [&mut [f32]],
+        mut forward: impl FnMut(&mut [Complex<f32>]) -> Result<()>,
+    ) -> Result<usize> {
+        self.decode(frame, output, dsp::Fft::External(&mut forward))
+    }
+
+    fn decode(
+        &mut self,
+        frame: &[u8],
+        output: &mut [&mut [f32]],
+        mut fft: dsp::Fft<'_>,
+    ) -> Result<usize> {
         let mut slots: [&mut [f32]; 2] = Default::default();
         let planes = &mut slots[..self.spec.channels];
         let mut available = output.iter_mut();
@@ -163,14 +202,19 @@ impl AacFrameDecoder {
                 .and_then(|plane| plane.get_mut(..1024))
                 .ok_or(Error::LimitError("aac: insufficient output space"))?;
         }
-        if let Err(error) = self.decode_ga(&mut BitReader::new(frame), planes) {
+        if let Err(error) = self.decode_ga(&mut BitReader::new(frame), planes, &mut fft) {
             self.reset();
             return Err(error);
         }
         Ok(1024)
     }
 
-    fn decode_ga(&mut self, bs: &mut BitReader<'_>, planes: &mut [&mut [f32]]) -> Result<()> {
+    fn decode_ga(
+        &mut self,
+        bs: &mut BitReader<'_>,
+        planes: &mut [&mut [f32]],
+        fft: &mut dsp::Fft<'_>,
+    ) -> Result<()> {
         let mut cur_ch = 0;
         let mut stereo_element = false;
         loop {
@@ -239,7 +283,7 @@ impl AacFrameDecoder {
             &mut self.dsp,
             planes,
             GASubbandInfo::find_idx(self.spec.rate),
-        );
-        Ok(())
+            fft,
+        )
     }
 }

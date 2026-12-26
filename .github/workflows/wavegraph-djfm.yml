@@ -21,6 +21,7 @@ on:
       - 'wavegraph-lfo/**'
       - 'wavegraph-codec/**'
       - 'wavegraph-fft/**'
+      - 'codecs/wavegraph-aac/**'
       - 'codecs/wavegraph-mp3/**'
       - 'codecs/wavegraph-flac/**'
       - 'wavegraph-media/**'
@@ -64,6 +65,8 @@ jobs:
         run: cargo test --locked -p wavegraph-djfm --all-features
       - name: Check the codec benchmark streams and output samples
         run: cargo test --locked -p wavegraph-djfm --features browser --example codec-bench
+      - name: Compare AAC against the integer FFT model
+        run: cargo test --locked -p wavegraph-djfm --features browser --example aac-bench
       - name: Check the FFT-based DCT with both MP3 magnitude tables
         run: |
           cargo test --locked -p wavegraph-djfm --features browser,fft-dct --example codec-bench
