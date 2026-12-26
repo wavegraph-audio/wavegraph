@@ -109,6 +109,7 @@ pub(crate) fn fft_helper_outofplace<T>(
 /// After processing pairs, an odd batch has one whole block left.
 #[cfg(any(
     test,
+    kani,
     all(target_arch = "x86_64", feature = "sse"),
     all(target_arch = "aarch64", any(feature = "neon", wavegraph_fcma)),
     all(target_arch = "wasm32", feature = "wasm_simd")
@@ -142,6 +143,7 @@ pub(crate) fn fft_helper_inplace_unroll2x<T>(
 /// advance by `2 * n`, leaving the same tail length in each buffer.
 #[cfg(any(
     test,
+    kani,
     all(target_arch = "x86_64", feature = "sse"),
     all(target_arch = "aarch64", any(feature = "neon", wavegraph_fcma)),
     all(target_arch = "wasm32", feature = "wasm_simd")

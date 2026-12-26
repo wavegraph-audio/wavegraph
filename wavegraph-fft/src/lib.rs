@@ -142,6 +142,8 @@ mod math_utils;
 pub mod mdct;
 #[cfg(feature = "alloc")]
 mod plan;
+#[cfg(kani)]
+mod proofs;
 mod real;
 mod table;
 mod twiddles;

@@ -381,6 +381,45 @@ impl<P: Copy> RealFft<P> {
     }
 }
 
+// Exercise both constructors, including missing one-way schedules. A token
+// records the request passed to the BSP without assuming a hardware table.
+#[cfg(kani)]
+#[kani::proof]
+fn hardware_plan_footprints() {
+    let n: usize = kani::any();
+    let has_forward: bool = kani::any();
+    let has_inverse: bool = kani::any();
+    let configure = |size: usize, inverse: bool| {
+        let supported = if inverse { has_inverse } else { has_forward };
+        supported.then_some((size, inverse))
+    };
+
+    let real = RealFft::new(n, configure);
+    let valid = (20..=2048).contains(&n) && n % 2 == 0;
+    assert!(real.is_some() == (valid && has_forward && has_inverse));
+    if let Some(plan) = real {
+        assert!(plan.len() == n && plan.bins_len() == n / 2 + 1);
+        assert!(plan.forward.plan == (n, false) && plan.inverse.plan == (n, true));
+        assert!(plan.forward.words == n + 2 && plan.inverse.words == n + 2);
+        kani::cover!(n == 2048, "largest real job");
+    }
+
+    let inverse: bool = kani::any();
+    let direction = if inverse {
+        FftDirection::Inverse
+    } else {
+        FftDirection::Forward
+    };
+    let complex = ComplexFft::new(n, direction, configure);
+    let available = if inverse { has_inverse } else { has_forward };
+    assert!(complex.is_some() == ((10..=2048).contains(&n) && available));
+    if let Some(plan) = complex {
+        assert!(plan.fft_direction() == direction && plan.job.plan == (n, inverse));
+        assert!(plan.len() == n && plan.job.words == 2 * n);
+        kani::cover!(n == 2048 && inverse, "largest complex inverse");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::quantize;
