@@ -90,23 +90,40 @@ theorem run_append {B S : Type} (backend : Step B S) (start : S) (buses : List B
 
 variable (native : Native frames State Event) (events : UInt8 → List Event)
 
-/-- Every successful schedule appends exactly the native calls in program
-order. An old trace survives even across a change of route. -/
-theorem call_order (start : Runtime State Event) (buses : List (Block frames))
+/-- A processor observes its slot and all received events in slice order. -/
+def Call.input (call : Call Event) : UInt8 × List Event :=
+  (call.id, call.received)
+
+/-- Native calls consume batches in execution order, including empty
+batches. The host indexes those same batches in slot order. -/
+def deliveries (ops : List Op) : List (UInt8 × List Event) :=
+  (ops.filterMap Op.object).map fun id => (id, events id)
+
+/-- Every successful schedule appends exactly the native calls and their
+input batches. The previous trace survives a change of route. -/
+theorem delivery_order (start : Runtime State Event) (buses : List (Block frames))
     (ops : List Op) {final : Runtime State Event} {result : List (Block frames)}
     (done : run (step native events) start buses ops = some (final, result)) :
-    final.trace.map Call.id = start.trace.map Call.id ++ ops.filterMap Op.object := by
+    final.trace.map Call.input = start.trace.map Call.input ++ deliveries events ops := by
   induction ops generalizing start buses with
   | nil =>
     cases done
-    simp
+    simp [deliveries]
   | cons op rest ih =>
-    -- A native call contributes exactly one ID before the tail. A gain
+    -- A call contributes its slot and the batch indexed by it. A gain
     -- or mix contributes none, even when two inputs share a signal.
     rw [run] at done
     obtain ⟨inputs, _, tail⟩ := Option.bind_eq_some_iff.mp done
     rw [ih _ _ tail]
-    cases op <;> simp [Op.object, List.filterMap_cons]
+    cases op <;> simp [Op.object, List.filterMap_cons, Call.input, deliveries]
+
+/-- Forgetting the batches leaves exactly the object IDs in program order. -/
+theorem call_order (start : Runtime State Event) (buses : List (Block frames))
+    (ops : List Op) {final : Runtime State Event} {result : List (Block frames)}
+    (done : run (step native events) start buses ops = some (final, result)) :
+    final.trace.map Call.id = start.trace.map Call.id ++ ops.filterMap Op.object := by
+  have h := congrArg (List.map Prod.fst) (delivery_order native events start buses ops done)
+  simpa [deliveries, List.map_map, Function.comp_def, Call.input] using h
 
 /-- The singleton inlet supplies every frame multiplied by the gain byte.
 The suffix sees the clipped block and the unmodified processor state. -/

@@ -38,6 +38,20 @@ pub trait Process<M = (), S = f32> {
     /// Outlets in left-to-right patch order. The layout stays fixed while connected.
     fn outlets(&self) -> &[Port];
 
+    /// Try to clear playback history while preserving the processor's
+    /// configuration and port layout. A stopped sampler, for example,
+    /// keeps its clip and waits for a new trigger.
+    ///
+    /// Return `true` once the processor is idle. The default returns
+    /// `false` and leaves state intact. A host must then arrange its own
+    /// cleanup or keep the processor parked. Only call this between
+    /// blocks. Implementations must be bounded, nonblocking, and
+    /// allocation-free so a host can retire a voice on the audio thread.
+    #[must_use = "an unsupported reset leaves the processor's state intact"]
+    fn try_reset(&mut self) -> bool {
+        false
+    }
+
     /// Process the supplied signals and messages. On the audio thread this
     /// work must be bounded, allocation-free and nonblocking.
     fn process(&mut self, cx: &mut ProcessContext<'_, '_, M, S>);

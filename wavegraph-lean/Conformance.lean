@@ -9,6 +9,10 @@ whereas an accepted one has all seven counts. Two named rack rows must
 also match the source graphs. PCM, gain, and mix rows use
 signed PCM counts. Mix rows include the sum and the results of applying
 half gain after or before mixing, in that order.
+
+`wavegraph-vm/tests/edits.rs` records a replacement and the next render.
+Compare the observed callbacks with the schedules decoded here, including
+the old schedule when replacement fails.
 -/
 
 open WaveGraph
@@ -39,6 +43,73 @@ private def checkRack (graph : Graph.Wiring) (fields : List String) : Option Boo
   let (code, tail) ← bytes (← fields.mapM String.toNat?)
   let (taps, []) ← bytes tail | none
   return Graph.validates graph code taps
+
+/- Each event is three bytes in frame, inlet, and message order. Routing
+must preserve every byte, including the order of messages at one frame.
+Read only the original table. Derive the expected output tables from it
+so an erroneous Rust callback cannot become its own reference. -/
+private def pending (slots : Nat) (raw : List UInt8) : Option (List (List UInt8)) := do
+  let mut rest := raw
+  let mut batches := []
+  for i in [:slots] do
+    if rest.isEmpty then break
+    let id :: count :: tail := rest | none
+    let n := 3 * count.toNat
+    guard (id.toNat == i && n ≤ tail.length)
+    batches := tail.take n :: batches
+    rest := tail.drop n
+  guard rest.isEmpty
+  return batches.reverse
+
+/-- Observations include an ID and event count even for a silent call.
+All payloads come from a checked count or an omitted trailing slot. -/
+private def records (batches : List (UInt8 × List UInt8)) : List UInt8 :=
+  batches.flatMap fun (id, payload) => id :: UInt8.ofNat (payload.length / 3) :: payload
+
+/-- Each probe has two message inlets, no signal inlets, and one signal
+outlet. The VM checks buffer capacity first, then calls in program order.
+The four status codes belong to the fixture format. -/
+private def editStatus (slots available : Nat) (ops : List Op) : Option Nat := do
+  if values ops > available then return 1
+  for op in ops do
+    let .call id args outputs := op | none
+    if id.toNat ≥ slots then return 2
+    if !args.isEmpty || outputs != 1 then return 3
+  return 0
+
+/-- Check retirement in old call order, returned and retained batches in
+slot order, and the input to every actual processor in new call order. -/
+private def checkEdit (fields : List String) : Option Bool := do
+  let slots :: available :: rest ← fields.mapM String.toNat? | none
+  guard (slots ≤ 256)
+  let (before, rest) ← bytes rest
+  let (candidate, rest) ← bytes rest
+  let (raw, status :: rest) ← bytes rest | none
+  let (retired, rest) ← bytes rest
+  let (returned, rest) ← bytes rest
+  let (kept, rest) ← bytes rest
+  let (delivered, []) ← bytes rest | none
+
+  -- Both streams must load. Binding and the replacement's bus budget
+  -- are independent checks. Never use the reported status to select a plan.
+  let old ← decode before
+  let next ← decode candidate
+  guard ((verify before []).isSome && (verify candidate []).isSome)
+  guard ((← editStatus slots 256 old) == 0)
+  let expected ← editStatus slots available next
+  let ops := if expected == 0 then next else old
+
+  -- A missing trailing slot supplies no messages. It has no entry in the
+  -- host's slice table but may still have a CALL in the selected program.
+  let batches ← pending slots raw
+  let ids := (List.range batches.length).map UInt8.ofNat
+  let events := fun (id : UInt8) => batches[id.toNat]?.getD []
+  let routed := Rack.routeEvents ops events
+  let back := ids.map fun id => (id, Rack.returnEvents ops events id)
+  return status == expected && retired == Rack.retired old ops &&
+    returned == records (back.filter fun entry => !entry.2.isEmpty) &&
+    kept == records (ids.map fun id => (id, routed id)) &&
+    delivered == records (Rack.deliveries routed ops)
 
 /-- Test the sample boundary before any gain or mix can hide a bad word. -/
 private def checkPcm (x y : String) : Option Bool := do
@@ -89,6 +160,7 @@ def main : IO Unit := do
   let mut ramps := 0
   let mut lineNo := 0
   let mut programs := 0
+  let mut edits := 0
   let mut gains := 0
   let mut mixes := 0
   repeat
@@ -96,6 +168,9 @@ def main : IO Unit := do
     if line.isEmpty then break
     lineNo := lineNo + 1
     let result ← match line.trimAscii.toString.splitOn " " with
+      | "edit" :: fields => do
+        edits := edits + 1
+        pure (checkEdit fields)
       | "rack" :: "full" :: fields => do
         full := true
         pure (checkRack FM1.full fields)
@@ -120,7 +195,9 @@ def main : IO Unit := do
     unless result == some true do
       let reason := if result.isNone then "Malformed row" else "Rust and Lean disagree"
       throw (IO.userError s!"{reason} at line {lineNo}: {line}")
+  if edits == 0 then
+    throw (IO.userError "Expected live edit cases from wavegraph-vm/tests/edits.rs")
   if !full || !half || programs == 0 || words == 0 || ramps == 0 || gains == 0 || mixes == 0 then
     throw (IO.userError "Expected both racks, verifier reports, PCM words, ramps, gains, and mixes")
-  IO.println s!"Both racks agree, along with {programs} programs, {words} PCM words, \
+  IO.println s!"Both racks agree, along with {programs} programs, {edits} edits, {words} PCM words, \
     {ramps} ramps, {gains} gains, and {mixes} mixes."

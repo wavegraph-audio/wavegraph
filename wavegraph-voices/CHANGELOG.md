@@ -4,6 +4,9 @@
 
 ### Added
 
+- Support `Process::try_reset` on mono and stereo one-shots. A reset
+  stops playback and retains the clip for the next trigger.
+
 - Share the subtractive voice, sine lookup, filter, and percussion sources
   formerly provided by `wavegraph-monosynth`.
 - Share the keyboard, voice allocation, and event rendering code formerly
