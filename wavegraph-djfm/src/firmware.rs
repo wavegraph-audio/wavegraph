@@ -242,12 +242,19 @@ mod app {
                         c.pairing_failed = matches!(link, crate::radio::LinkState::PairFailed(_));
                     });
                     if session.transition(link, self.radio.peer, now) {
-                        self.shared()
-                            .input
-                            .lock(|(c, _)| session.surface.release(c));
+                        self.shared().input.lock(|(c, _)| {
+                            session.surface.release(c);
+                            c.detach_fx();
+                        });
                     }
                     #[cfg(feature = "browser")]
-                    let mut aes = crate::radio::PacketAes::Unknown;
+                    // A hardware failure can drop the link before the next
+                    // frame. Query the latched fault even while scanning.
+                    let aes = if self.shared().input.lock(|(c, _)| c.diagnostics) {
+                        self.radio.packet_aes()
+                    } else {
+                        crate::radio::PacketAes::Unknown
+                    };
                     if matches!(link, crate::radio::LinkState::Ready(_)) {
                         for _ in 0..16 {
                             match self.radio.receive() {
@@ -267,10 +274,6 @@ mod app {
                             session.surface.tick(c, now);
                             *c
                         });
-                        #[cfg(feature = "browser")]
-                        if controls.diagnostics && link == crate::radio::LinkState::Ready(true) {
-                            aes = self.radio.packet_aes();
-                        }
                         session.feedback(&controls, status, now, |packet| {
                             self.radio.send(packet, now)
                         });

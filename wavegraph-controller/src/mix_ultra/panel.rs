@@ -1,6 +1,8 @@
 //! Bind Mix Ultra inputs and derive feedback from the same snapshot.
 
-use super::{FIRST_FX_PAD, cue_led, decode, fx_pad_press, pad_led, play_led, sync_led, sync_press};
+use super::{
+    FIRST_FX_PAD, PadMode, cue_led, decode, fx_pad_press, pad_led, play_led, sync_led, sync_press,
+};
 use crate::{Control, Deck, buttons::Button};
 use core::ops::{Index, IndexMut};
 
@@ -44,7 +46,7 @@ pub struct DeckButtons {
     /// SYNC.
     pub sync: Button,
     /// HOT CUE A through H, including the shifted layer.
-    pub hot_cues: [Button; 8],
+    pub hot_cues: [Button; HOT_CUES],
     /// Select one pad and enable all four choices. `None` unbinds the row.
     pub fx: Option<FxPad>,
 }
@@ -68,7 +70,10 @@ impl IndexMut<Deck> for Buttons {
     }
 }
 
-const STRIP: usize = 2 + 8 + FxPad::ALL.len();
+// Each strip starts with PLAY and CUE. SYNC lamps follow both strips.
+const TRANSPORT: usize = 2;
+const HOT_CUES: usize = 8;
+const STRIP: usize = TRANSPORT + HOT_CUES + FxPad::ALL.len();
 
 impl Buttons {
     /// Number of addressable lamps across both strips, including SYNC.
@@ -109,7 +114,7 @@ impl Buttons {
             sync[deck.index()] = sync_led(deck, d.sync.lit(ticks));
             row[0] = play_led(deck, d.play.lit(ticks));
             row[1] = cue_led(deck, d.cue.lit(ticks));
-            let (hot, fx) = row[2..].split_at_mut(d.hot_cues.len());
+            let (hot, fx) = row[TRANSPORT..].split_at_mut(d.hot_cues.len());
             for ((led, button), slot) in hot.iter_mut().zip(d.hot_cues).zip(0..) {
                 *led = pad_led(deck, slot, button.lit(ticks));
             }
@@ -139,6 +144,26 @@ impl ButtonLights {
     /// Refresh every lamp after connection loss, including dark pads.
     pub fn invalidate(&mut self) {
         self.known = 0;
+    }
+
+    /// Replay only the selected pad bank on the next feedback ticks.
+    /// The controller can ignore writes while that bank is hidden. Call
+    /// this even when a press reselects the same bank after reconnecting.
+    pub fn refresh_pads(&mut self, deck: Deck, mode: PadMode) {
+        // Match the order in Buttons::messages. Start with a run of one
+        // bit per pad and skip the lamps preceding its bank on this strip.
+        const HOT: u32 = ((1_u32 << HOT_CUES) - 1) << TRANSPORT;
+        const FX: u32 = ((1_u32 << FxPad::ALL.len()) - 1) << (TRANSPORT + HOT_CUES);
+        let mask = match mode {
+            PadMode::HotCue => HOT,
+            PadMode::Fx => FX,
+            PadMode::Other => return,
+        };
+        let offset = match deck {
+            Deck::A => 0,
+            Deck::B => STRIP,
+        };
+        self.known &= !(mask << offset);
     }
 
     /// Send up to `budget` changed messages and return the accepted count.
@@ -246,6 +271,33 @@ mod tests {
                 assert!(messages.contains(&[0x97, note, if pad == selected { 127 } else { 0 }]));
             }
             assert!(!messages.iter().any(|m| m[1] == super::super::FX));
+        }
+    }
+
+    #[test]
+    fn reselecting_a_bank_refreshes_only_its_pads_including_dark_slots() {
+        let mut buttons = Buttons::default();
+        let mut lights = ButtonLights::default();
+        for deck in [Deck::A, Deck::B] {
+            buttons[deck].hot_cues[7].register();
+            buttons[deck].fx = Some(FxPad::Three);
+        }
+        lights.apply(&buttons, 0, u32::MAX, |_| true);
+        for (deck, status) in [(Deck::A, 0x96), (Deck::B, 0x97)] {
+            lights.refresh_pads(deck, PadMode::Other);
+            assert_eq!(lights.apply(&buttons, 0, u32::MAX, |_| true), 0);
+            for (mode, bank, active) in [
+                (PadMode::HotCue, 0..=7, 7),
+                (PadMode::Fx, 0x20..=0x23, 0x22),
+            ] {
+                lights.refresh_pads(deck, mode);
+                assert_eq!(lights.apply(&buttons, 0, 4, |_| false), 0);
+                for note in bank {
+                    let expected = [status, note, if note == active { 127 } else { 0 }];
+                    assert_eq!(lights.apply(&buttons, 0, 1, |m| m == expected), 1);
+                }
+                assert_eq!(lights.apply(&buttons, 0, u32::MAX, |_| true), 0);
+            }
         }
     }
 

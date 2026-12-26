@@ -193,9 +193,9 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
     // 4096-sample interval by two opposite constant channel values.
     let mut data = b"fLaC\x80\0\0\x22".to_vec();
     data.extend([0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
-    data.extend([0x0a, 0xc4, 0x42, 0xf0, 0, 1, 0x80, 0]);
+    data.extend([0x0a, 0xc4, 0x42, 0xf0, 0, 6, 0, 0]);
     data.extend([0; 16]);
-    for n in 0..24_u8 {
+    for n in 0..96_u8 {
         let mut packet = [0xff, 0xf8, 0xc9, 0x18, n, 0, 0, 0, n + 1, 0, 0xff, !n];
         // Include header CRC-8 (section 9.1.8) before the packet CRC.
         // The outgoing high bit selects polynomial x^8 + x^2 + x + 1.
@@ -243,7 +243,7 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
             player.install(0, file, c.decks[0].cue, [false; 2]);
             prime(&mut player, &mut volume, &mut c, 0).await;
             // Put the back of the queue exactly on a packet boundary.
-            let target = 18 * 4096 + u32::try_from(HISTORY).expect("history");
+            let target = 80 * 4096 + u32::try_from(HISTORY).expect("history");
             c.decks[0].jump(u64::from(target));
             prime(&mut player, &mut volume, &mut c, 0).await;
             c.decks[0].playing = playing;
@@ -260,10 +260,10 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
             let mut reads = 0;
             let mut position = i64::from(target) << 16;
             // Give USB one turn per ten DAC refills, about 29 ms.
-            // 360 blocks at 1.25x cover just over 14 packets. A wheel
-            // tick every three blocks covers nine. Both must stay live
-            // when the decoder passes its initial 12 near bookmarks.
-            for turn in 0..360 {
+            // 1440 blocks at 1.25x cover 56 packets. A wheel tick every
+            // three blocks covers 37. Both exceed the 21 consecutive
+            // packet cursors previously available with no cues pinned.
+            for turn in 0..1440 {
                 if platter && turn % 3 == 0 {
                     send(&mut c, [11, 0xb1, 10, 127]);
                 }
@@ -291,7 +291,7 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
                     assert_eq!((i64::from(q.consumed) << 16) + i64::from(q.phase), position);
                 });
             }
-            assert!(reads <= if platter { 12 } else { 17 }, "{reads} reads");
+            assert!(reads <= if platter { 41 } else { 60 }, "{reads} reads");
             if platter {
                 send(&mut c, [8, 0x81, 8, 0]);
             } else {
@@ -303,6 +303,12 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
                 assert_eq!(out.step > 0, playing);
             });
         }
+
+        // Reusing the same deck as an MPEG reader must discard all
+        // packet cursors and restore the Layer III decoder workspace.
+        assert!(matches!(player.readers[0].codec, Workspace::Flac(_)));
+        player.readers[0].rewind(0);
+        assert!(matches!(player.readers[0].codec, Workspace::Mp3(_)));
     });
 }
 

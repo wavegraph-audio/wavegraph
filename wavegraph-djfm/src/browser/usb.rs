@@ -424,7 +424,7 @@ async fn session(
                         i,
                         track.file,
                         revision,
-                        [track.visual.bpm == 0, track.visual.key.is_empty()],
+                        [track.visual.bpm == 0, track.visual.key.is_none()],
                     );
                     player.seed(i, bpm, key);
                 }

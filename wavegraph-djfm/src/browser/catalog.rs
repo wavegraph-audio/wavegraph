@@ -2,7 +2,7 @@
 //! tracks by title. Cache two screens of names and file cursors during
 //! each scan so the next screen is already available on the first turn.
 //! USB playback gets a turn between batches even when no row matches.
-use super::{Command, Icon, Path, ROWS, View, cache::Cache, camelot, label, pdb, snapshot};
+use super::{Command, Icon, Key, Path, ROWS, View, cache::Cache, key_label, label, pdb, snapshot};
 use core::{cmp::Ordering, fmt::Write as _};
 use fm1_fat32::{BlockDevice, Error, File, Volume};
 use heapless::String;
@@ -109,15 +109,15 @@ const _: () = assert!(size_of::<Details>() <= 32);
 struct Tags {
     id: u32,
     bpm: u32,
-    key: String<12, u8>,
+    key: Option<Key>,
     extension: String<4, u8>,
 }
 
 impl Tags {
     fn new(path: &str, bpm: u32, key: &String<12>) -> Self {
         let bpm = if (1..100_000).contains(&bpm) { bpm } else { 0 };
-        let key = key.trim();
-        let id = if bpm == 0 || key.is_empty() {
+        let key = Key::from_label(key);
+        let id = if bpm == 0 || key.is_none() {
             Cache::id(path)
         } else {
             0
@@ -125,7 +125,7 @@ impl Tags {
         Self {
             id,
             bpm,
-            key: key.try_into().expect("twelve key bytes"),
+            key,
             extension: extension(path),
         }
     }
@@ -133,11 +133,11 @@ impl Tags {
     /// Resolve only the missing fields at display time. The catalog has
     /// no FAT size, so a replacement may make this hint stale. LOAD reads
     /// the original export via the row cursor and never uses these hints.
-    fn display(&self, cache: &Cache) -> (u32, &str) {
+    fn display(&self, cache: &Cache) -> (u32, Option<Key>) {
         let (bpm, key) = cache.lookup(self.id, None);
         (
             if self.bpm == 0 { bpm } else { self.bpm },
-            if self.key.is_empty() { key } else { &self.key },
+            self.key.or_else(|| Key::from_label(key)),
         )
     }
 }
@@ -632,7 +632,7 @@ impl Catalog {
             if bpm != 0 {
                 let _ = write!(view.detail, "  {}.{:02}", bpm / 100, bpm % 100);
             }
-            let key = camelot(key);
+            let key = key_label(key);
             if !key.is_empty() {
                 let _ = write!(view.detail, "  {key}");
             }
@@ -722,8 +722,8 @@ mod tests {
             let load_a = [9, 0x91, 13, 127];
             let load_b = [9, 0x92, 13, 127];
 
-            // Both buttons return to the mixer, without changing panel
-            // focus. A press on the decks only opens the picker.
+            // Loading an empty deck while stopped selects that deck.
+            // A press on the decks only opens the picker.
             for (i, button) in [load_a, load_b].into_iter().enumerate() {
                 send(&mut c, button);
                 assert!(c.browser.open);
@@ -733,7 +733,7 @@ mod tests {
                 execute(&mut browser, &mut volume, &mut c).await;
                 assert!(!c.browser.open);
                 assert!(c.decks[i].usb);
-                assert_eq!(c.focus, 0);
+                assert_eq!(c.focus, i);
             }
 
             // PLAY racing with the probe must win. A later LOAD still
@@ -865,7 +865,12 @@ mod tests {
             assert!(c.decks.iter().all(|d| d.usb && !d.playing));
             let loaded = browser.view().loaded;
             assert!(loaded.iter().flatten().all(|track| track.title == "Echo"));
-            assert!(loaded.iter().flatten().all(|track| track.key == "Cm"));
+            assert!(
+                loaded
+                    .iter()
+                    .flatten()
+                    .all(|track| track.key == Key::from_label("Cm"))
+            );
             for note in ["Track missing - check export", "Invalid recording path"] {
                 browser
                     .act(&mut volume, Command::Turn(1), |_| true)
@@ -1046,17 +1051,17 @@ mod tests {
     fn picker_keeps_the_title_and_joins_only_available_fields() {
         let mut page = View::default();
         let name = "Feeling of the Raindrop (Original Mix)";
-        page.push_track(name, 12_700, "Fm", "flac");
+        page.push_track(name, 12_700, Key::from_label("Fm"), "flac");
         assert_eq!(
             page.line,
             "Feeling of the Raindrop (Original Mix) [127BPM, 4A, FLAC]"
         );
         assert_eq!(page.items[0].title, &page.line[..40]);
-        page.push_track("B", 12_949, "", "wav");
-        page.push_track("C", 0, " F#m ", "mp3");
-        page.push_track("D", u32::MAX, " ", "");
-        page.push_track("E", 0, "10B", "");
-        page.push_track("F", 0, "1m", "AIFF");
+        page.push_track("B", 12_949, None, "wav");
+        page.push_track("C", 0, Key::from_label(" F#m "), "mp3");
+        page.push_track("D", u32::MAX, Key::from_label(" "), "");
+        page.push_track("E", 0, Key::from_label("10B"), "");
+        page.push_track("F", 0, Key::from_label("1m"), "AIFF");
         assert_eq!(page.items[1].title, "B [129BPM, WAV]");
         assert_eq!(page.items[2].title, "C [11A, MP3]");
         assert_eq!(page.items[3].title, "D");
@@ -1064,7 +1069,12 @@ mod tests {
         assert_eq!(page.items[5].title, "F [8A, AIFF]");
 
         let mut max = View::default();
-        max.push_track(&title(&"é".repeat(255)), 99_999, "12A", "flac");
+        max.push_track(
+            &title(&"é".repeat(255)),
+            99_999,
+            Key::from_label("12A"),
+            "flac",
+        );
         assert_eq!(max.line.len(), max.line.capacity());
         assert!(max.line.ends_with(" [1000BPM, 12A, FLAC]"));
     }

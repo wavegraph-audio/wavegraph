@@ -4,6 +4,8 @@
 //! library, and routes Beat FX in FX. The audio worker sees only committed
 //! insert choices.
 
+#[cfg(feature = "hercules")]
+mod pads;
 mod tempo;
 
 #[cfg(not(target_os = "none"))]
@@ -282,7 +284,7 @@ impl Settings {
         self.nudge = 0;
         #[cfg(feature = "key-lock")]
         {
-            self.key_lock = false;
+            self.key_lock = usb;
             self.semitones = 0;
         }
     }
@@ -352,11 +354,13 @@ pub struct Controls {
     #[cfg(feature = "hercules")]
     pub(crate) cues: [wavegraph_dj_core::Cues; 2],
     pub focus: usize,
+    #[cfg(feature = "hercules")]
+    transport: wavegraph_dj_core::DeckFocus,
     pub overview: bool,
     pub bank: Bank,
     pub fx: BeatFx,
     #[cfg(feature = "hercules")]
-    pub(crate) fx_knob: [FxKnob; 2],
+    modes: pads::FxModes,
     /// EDIT stages the common insert type, never the amounts or transport.
     pub pending: Channel,
     pub diagnostics: bool,
@@ -390,11 +394,13 @@ impl Controls {
             #[cfg(feature = "hercules")]
             cues: [wavegraph_dj_core::Cues::EMPTY; 2],
             focus: 0,
+            #[cfg(feature = "hercules")]
+            transport: wavegraph_dj_core::DeckFocus::new(),
             overview: true,
             bank: Bank::Mix,
             fx: BeatFx::new(),
             #[cfg(feature = "hercules")]
-            fx_knob: [FxKnob::Insert; 2],
+            modes: pads::FxModes::new(),
             pending: Channel::Filter,
             diagnostics: false,
             #[cfg(feature = "key-lock")]
@@ -458,6 +464,10 @@ impl Controls {
             buttons.register(Id::Sel).dim();
         }
         #[cfg(feature = "hercules")]
+        if effect && self.modes.any() {
+            buttons.unregister(Id::Sel);
+        }
+        #[cfg(feature = "hercules")]
         if self.crossfader != 64 {
             buttons.register(Id::Lfo);
         }
@@ -503,6 +513,18 @@ impl Controls {
         self.route(scan, |encoder| scan.encoder_delta(encoder));
     }
 
+    #[cfg(feature = "hercules")]
+    pub(crate) fn running(&self) -> [bool; 2] {
+        [0, 1].map(|i| self.decks[i].playing && !self.cues[i].previewing())
+    }
+
+    #[cfg(feature = "hercules")]
+    pub(crate) fn follow_transport(&mut self) {
+        if let Some(deck) = self.transport.update(self.running()) {
+            self.focus = deck;
+        }
+    }
+
     /// The file probe may have yielded to PLAY. Check again under the
     /// same lock that switches sources, without doing I/O in the lock.
     #[cfg(feature = "browser")]
@@ -510,8 +532,17 @@ impl Controls {
         if self.decks[index].playing {
             return false;
         }
+        if self.decks[index].usb_audio == crate::stream::State::Empty
+            && self.running() == [false; 2]
+        {
+            self.focus = index;
+        }
         self.set_bpm(index, 0);
         self.decks[index].set_usb(true);
+        #[cfg(feature = "key-lock")]
+        if self.key_fault {
+            self.decks[index].key_lock = false;
+        }
         self.cues[index] = wavegraph_dj_core::Cues::EMPTY;
         true
     }
@@ -522,6 +553,7 @@ impl Controls {
         self.bpm = [0; 2];
         self.startup.mount(false);
         self.cues.fill(wavegraph_dj_core::Cues::EMPTY);
+        self.transport = wavegraph_dj_core::DeckFocus::new();
         for deck in &mut self.decks {
             // An empty port can retry during the boot scratch. Avoid
             // issuing a new cue unless a real assignment was lost.
@@ -588,6 +620,10 @@ impl Controls {
         let fx = buttons[Id::Fx].pressed();
         let edit = buttons[Id::Edit].pressed();
         let leaving = self.bank == Bank::Edit && (fx || edit);
+        #[cfg(feature = "hercules")]
+        if fx || (edit && self.bank != Bank::Mix) {
+            self.modes.implicit = false;
+        }
         match self.bank {
             Bank::Mix if fx => self.bank = Bank::Fx,
             Bank::Fx if fx => self.bank = Bank::Mix,
@@ -628,7 +664,13 @@ impl Controls {
                     }
                 }
             } else {
+                #[cfg(feature = "hercules")]
+                let prior = self.fx.route;
                 self.fx.route(selection);
+                #[cfg(feature = "hercules")]
+                if self.fx.route != prior {
+                    self.modes.shared = FxKnob::Insert;
+                }
                 self.fx.algorithm(turn(Encoder::Algorithm));
             }
         }
@@ -648,6 +690,10 @@ impl Controls {
             {
                 selected.playing = !selected.playing;
             }
+        }
+        #[cfg(feature = "hercules")]
+        if buttons.play().pressed() || buttons.rec().pressed() {
+            self.follow_transport();
         }
         if !browsing && buttons[Id::Sel].pressed() {
             self.fx.enabled = !self.fx.enabled;
@@ -740,6 +786,10 @@ impl Controls {
         #[cfg(feature = "browser")]
         if buttons[Id::Home].pressed() {
             self.bank = Bank::Mix;
+            #[cfg(feature = "hercules")]
+            {
+                self.modes.implicit = false;
+            }
         }
     }
 
@@ -851,7 +901,12 @@ mod tests {
             c.set_bpm(i, bpm);
         }
         let positions = c.decks.map(|d| (d.cue, d.seek));
-        sweep(&mut c, &[Button::Play], &[], &[(Knob1, 15), (Knob4, -31)]);
+        sweep(
+            &mut c,
+            &[Button::Play],
+            &[],
+            &[(Presets, -1), (Knob1, 15), (Knob4, -31)],
+        );
         assert_eq!(c.buttons()[Id::Seq].animation(), Some(Animation::Dim));
         // B should follow 128.25 * 1.015 = 130.17375 BPM. A held
         // nudge changes the live speed but never the persistent target.
@@ -950,7 +1005,12 @@ mod tests {
         assert!(c.load_usb(1));
         assert!(!c.buttons()[Id::Edit].available());
         c.decks[1].usb_audio = State::Ready;
-        // Focus and engage B from an empty A in one sweep.
+        assert_eq!(c.focus, 1);
+        assert!(c.decks[1].key_lock);
+        assert_eq!(c.buttons()[Id::Edit].animation(), Some(Animation::Steady));
+        sweep(&mut c, &[Button::Edit], &[], &[]);
+        sweep(&mut c, &[], &[], &[(Presets, -1)]);
+        // Focus and re-engage B from an empty A in one sweep.
         sweep(
             &mut c,
             &[Button::Edit],
@@ -974,6 +1034,8 @@ mod tests {
 
         assert!(c.load_usb(0));
         c.decks[0].usb_audio = State::Ready;
+        assert_eq!(c.buttons()[Id::Edit].animation(), Some(Animation::Steady));
+        sweep(&mut c, &[Button::Edit], &[], &[]);
         assert_eq!(c.buttons()[Id::Edit].animation(), Some(Animation::Dim));
         let mut dim = DimPwm::default();
         let mut lights = ButtonLights::default();
@@ -991,7 +1053,7 @@ mod tests {
         assert!(c.load_usb(1));
         assert_eq!(
             c.decks.map(|d| (d.key_lock, d.semitones)),
-            [(false, 2), (false, 0)]
+            [(false, 2), (true, 0)]
         );
     }
 
@@ -1001,7 +1063,7 @@ mod tests {
         let mut c = Controls::new();
         assert!(c.load_usb(0));
         c.decks[0].usb_audio = crate::stream::State::Ready;
-        sweep(&mut c, &[Button::Edit], &[], &[(Algorithm, 1)]);
+        sweep(&mut c, &[], &[], &[(Algorithm, 1)]);
         let decks = c.decks;
         assert!(decks[0].key_lock);
         sweep(&mut c, &[Button::Sel], &[], &[]);
@@ -1019,6 +1081,8 @@ mod tests {
         assert_eq!(c.decks, decks);
         sweep(&mut c, &[Button::Sel], &[], &[]);
         assert!(c.buttons()[Id::Arp].available(), "rescan still works");
+        assert!(c.load_usb(1));
+        assert!(!c.decks[1].key_lock, "a load must not re-arm a failed FFT");
     }
 
     #[test]

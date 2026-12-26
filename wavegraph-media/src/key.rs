@@ -18,6 +18,27 @@ pub enum Mode {
     Minor,
 }
 
+/// Display notation for a key, independent of how a track was tagged.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum KeyType {
+    /// Camelot wheel number and ring, e.g. `4A`.
+    #[default]
+    Camelot,
+    /// Pitch name with an `m` suffix for minor, e.g. `Fm`.
+    Standard,
+}
+
+impl KeyType {
+    /// Format a musical key in the selected notation.
+    #[must_use]
+    pub const fn label(self, key: Key) -> &'static str {
+        match self {
+            Self::Camelot => key.camelot(),
+            Self::Standard => key.traditional(),
+        }
+    }
+}
+
 /// A chromatic tonic and a mode, independent of display notation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Key {
@@ -337,7 +358,23 @@ impl Analyzer for KeyDetector {
 
 #[cfg(test)]
 mod tests {
-    use super::Key;
+    use super::{Key, KeyType, Mode};
+
+    #[test]
+    fn both_notations_round_trip_every_key_and_default_to_camelot() {
+        assert_eq!(KeyType::default(), KeyType::Camelot);
+        let fm = Key::from_label("Fm").expect("F minor");
+        assert_eq!(KeyType::default().label(fm), "4A");
+        assert_eq!(KeyType::Standard.label(fm), "Fm");
+        for tonic in 0..12 {
+            for mode in [Mode::Major, Mode::Minor] {
+                let key = Key::new(tonic, mode).expect("pitch class");
+                for notation in [KeyType::Camelot, KeyType::Standard] {
+                    assert_eq!(Key::from_label(notation.label(key)), Some(key));
+                }
+            }
+        }
+    }
 
     #[test]
     fn chroma_requires_finite_weights_and_bass_contained_in_notes() {

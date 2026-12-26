@@ -42,6 +42,10 @@ CCs and keeps Shift+High separate from the EQ. Crossfader 0 selects
 deck A and 127 selects deck B. Each deck has independent Play and Cue LEDs.
 The FX selector reports a press on deck note 0x11. Its lamp indicates
 the hardware pad mode. Use the FX pads for software feedback.
+Pass each `pad_mode_press` to `ButtonLights::refresh_pads` so the
+bank receives fresh lamp values when it becomes visible, even if the
+previous send succeeded while that bank was hidden. Use `fx_release`
+to finish a hold gesture with either MIDI release encoding.
 In HOT CUE mode, the eight pad presses select slots A–H and Shift+pad clears
 the corresponding slot. Both layers report `Control::HotCueRelease` for the
 same slot, so an audition can end even if Shift changed while the pad was

@@ -44,10 +44,10 @@ repository = "https://github.com/wavegraph-audio/wavegraph"
 # Keep FFT, resampling, and encrypted MIDI on the same BSP revision.
 # fm1-audio uses pi32v2 by path. Share that copy with the FLAC decoder.
 [patch.crates-io]
-fm1 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05" }
-fm1-audio = { git = "https://github.com/fm1-rust/fm1-rust", rev = "ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05" }
-fm1-bluetooth = { git = "https://github.com/fm1-rust/fm1-rust", rev = "ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05" }
-pi32v2 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05" }
+fm1 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932" }
+fm1-audio = { git = "https://github.com/fm1-rust/fm1-rust", rev = "201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932" }
+fm1-bluetooth = { git = "https://github.com/fm1-rust/fm1-rust", rev = "201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932" }
+pi32v2 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932" }
 
 [workspace.dependencies]
 bytemuck = { version = "1.25.2", default-features = false }

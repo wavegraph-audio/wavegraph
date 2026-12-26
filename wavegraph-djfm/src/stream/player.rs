@@ -259,6 +259,21 @@ impl Queue {
         CAPACITY - self.history - self.len
     }
 
+    // Keep played samples until a forward read actually needs their
+    // cells. Reserve those cells before the USB await because a wheel
+    // reversal during the read can convert history to playable audio.
+    // The retained arc can then only shrink before the packet lands.
+    fn reserve(&mut self, frames: usize) -> bool {
+        if self.backfill.is_none() && self.free() < frames {
+            let needed = frames - self.free();
+            if self.history.saturating_sub(HISTORY) < needed {
+                return false;
+            }
+            self.history -= needed;
+        }
+        self.room() >= frames
+    }
+
     fn append(&mut self, chunk: &[[i16; 2]]) {
         debug_assert!(chunk.len() <= self.free());
         let at = (self.first + self.len) % CAPACITY;
@@ -450,6 +465,11 @@ impl Queue {
             CAPACITY
         } else if self.eof {
             HISTORY.max(PREROLL)
+        } else if matches!(self.decoder, Decoder::Flac) && self.backfill.is_none() {
+            // A 4096-frame FLAC block can take 93 ms to play. While
+            // waiting for that much space, its consumed prefix is still
+            // intact. Lend this space to a possible first reverse stroke.
+            HISTORY + BLOCK
         } else {
             HISTORY
         };
@@ -494,12 +514,22 @@ pub(crate) fn pull(
     access(&PIPES[i], |q| q.pull(deck, out));
 }
 
-fn decoder() -> Mp3FrameDecoder {
-    Mp3FrameDecoder::new()
+// MP3 needs a reservoir and synthesis histories across packets. Native
+// FLAC packets are independent (RFC 9639 section 9), so that same static
+// storage can index a long backspin without taking a single PCM frame.
+enum Workspace {
+    Mp3(Mp3FrameDecoder),
+    Flac(seek::Index),
+}
+
+const _: () = assert!(size_of::<Workspace>() <= size_of::<Mp3FrameDecoder>() + 8);
+
+fn decoder() -> Workspace {
+    Workspace::Mp3(Mp3FrameDecoder::new())
 }
 
 struct Reader<'a> {
-    codec: &'a mut Mp3FrameDecoder,
+    codec: &'a mut Workspace,
     flac: Option<flac::Stream>,
     raw: Option<pcm::Stream>,
     pipe: &'a Pipe,
@@ -522,7 +552,7 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(codec: &'a mut Mp3FrameDecoder, pipe: &'a Pipe, estimate: &'a mut Estimate) -> Self {
+    fn new(codec: &'a mut Workspace, pipe: &'a Pipe, estimate: &'a mut Estimate) -> Self {
         Self {
             codec,
             flac: None,
@@ -547,6 +577,11 @@ impl<'a> Reader<'a> {
     }
 
     fn rewind(&mut self, revision: u8) {
+        // This entry point installs a new file. A seek inside it uses
+        // rewind_decoder directly and keeps its packet index.
+        if matches!(self.codec, Workspace::Flac(_)) {
+            *self.codec = decoder();
+        }
         self.revision = revision;
         self.primed = false;
         self.detail_file = self.detail.map(|d| d.anchor);
@@ -561,7 +596,9 @@ impl<'a> Reader<'a> {
         self.flac = None;
         self.raw = None;
         self.down = Decimator::new(0);
-        self.codec.reset_stream();
+        if let Workspace::Mp3(mp3) = self.codec {
+            mp3.reset_stream();
+        }
     }
 
     /// Refill when fewer than `ahead` rows remain after the head. On
@@ -661,7 +698,7 @@ async fn read_frame<D: BlockDevice>(
     volume: &mut Volume<D>,
     file: &mut File,
     packet: &mut Packet,
-    codec: &mut Mp3FrameDecoder,
+    codec: &mut Workspace,
     stream: &mut Option<flac::Stream>,
     raw: &mut Option<pcm::Stream>,
     pcm: &mut Planes,
@@ -707,6 +744,9 @@ async fn read_frame<D: BlockDevice>(
     }
 
     if first && &packet[..4] == b"fLaC" {
+        if matches!(codec, Workspace::Mp3(_)) {
+            *codec = Workspace::Flac(seek::Index::EMPTY);
+        }
         return flac::start(volume, file, packet, pcm, stream).await;
     }
     if first && matches!(&packet[..4], b"RIFF" | b"FORM") {
@@ -749,6 +789,9 @@ async fn read_frame<D: BlockDevice>(
     let (left, tail) = left.split_at_mut(FRAME);
     let mut floats = [left, &mut right[..FRAME]].map(bytemuck::cast_slice_mut);
     let scratch = bytemuck::cast_slice_mut(tail);
+    let Workspace::Mp3(codec) = codec else {
+        return Ok(Outcome::Failed);
+    };
     Ok(
         match codec.decode_with_scratch(&packet[..info.frame_len], &mut floats, scratch) {
             Ok(FRAME) => Outcome::Frame(FRAME),
@@ -967,8 +1010,8 @@ impl Player<'static> {
     #[inline(never)]
     pub fn take() -> Self {
         use static_cell::{ConstStaticCell, StaticCell};
-        static A: StaticCell<Mp3FrameDecoder> = StaticCell::new();
-        static B: StaticCell<Mp3FrameDecoder> = StaticCell::new();
+        static A: StaticCell<Workspace> = StaticCell::new();
+        static B: StaticCell<Workspace> = StaticCell::new();
         static ANALYSIS: StaticCell<[Estimate; 2]> = StaticCell::new();
         let [a, b] = ANALYSIS.init_with(|| [const { Estimate::EMPTY }; 2]);
         static PCM: ConstStaticCell<Planes> = ConstStaticCell::new([[0; BLOCK]; 2]);
@@ -1170,7 +1213,7 @@ impl Player<'_> {
             if backward && !changed && reader.primed && !reader.backspin() {
                 continue;
             }
-            let (len, eof, free) = access(reader.pipe, |q| (q.len, q.eof, q.room()));
+            let (len, eof) = access(reader.pipe, |q| (q.len, q.eof));
             if eof {
                 if len == 0 {
                     // Re-prime at the beginning, paused. No sample from
@@ -1178,8 +1221,12 @@ impl Player<'_> {
                     input(&mut |controls| {
                         let d = &mut controls.decks[i];
                         if d.cue == cue && d.seek == u64::from(target) {
+                            let stopped = d.playing;
                             d.playing = false;
                             d.jump(0);
+                            if stopped {
+                                controls.follow_transport();
+                            }
                         }
                     });
                     return Ok(true);
@@ -1194,7 +1241,7 @@ impl Player<'_> {
             // A pull during the read can move the needle either way.
             // The sum of retained history and queued audio can only
             // shrink, keeping this reservation valid across the await.
-            if free < reserve {
+            if !access(reader.pipe, |q| q.reserve(reserve)) {
                 continue;
             }
             let Some(cursor) = reader.cursor.as_mut() else {
@@ -1242,9 +1289,12 @@ impl Player<'_> {
                     } else if let Some(s) = &reader.raw {
                         (Decoder::Pcm, s.rate48, s.factor)
                     } else {
+                        let Workspace::Mp3(mp3) = reader.codec else {
+                            unreachable!("a FLAC frame establishes its own format")
+                        };
                         (
                             Decoder::Mp3,
-                            reader.codec.spec().is_some_and(|s| s.rate == 48_000),
+                            mp3.spec().is_some_and(|s| s.rate == 48_000),
                             1,
                         )
                     };
@@ -1285,7 +1335,12 @@ impl Player<'_> {
                     let x = (at.saturating_sub(1) * 234) / size;
                     let x = usize::try_from(x).unwrap_or_default();
                     publish(self.pcm, frames, integer, reader.pipe, x, |samples| {
-                        reader.estimate.push(samples, rate48, reader.detect);
+                        // A reverse fill resets before each interval.
+                        // Such short fragments cannot train a stable
+                        // tempo or key. Preserve the last good estimates.
+                        if !backward {
+                            reader.estimate.push(samples, rate48, reader.detect);
+                        }
                         hue(&mut reader.crossover, samples, rate48)
                     });
                     // Each discontinuity starts a fresh analysis segment.
@@ -1367,8 +1422,12 @@ impl Player<'_> {
                     if (d.cue == cue && d.seek == u64::from(target)) || reader.start.is_none() {
                         d.usb_audio = state;
                         if rejected {
+                            let stopped = d.playing;
                             d.playing = false;
                             controls.set_bpm(i, 0);
+                            if stopped {
+                                controls.follow_transport();
+                            }
                         }
                     }
                 });

@@ -9,7 +9,7 @@ const DETAILS: u16 = LIST + 6 * ROW;
 const CELL: u16 = 6;
 
 fn inset(icon: Icon) -> u16 {
-    if icon == Icon::Track { 0 } else { 18 }
+    if icon == Icon::Track { 2 } else { 18 }
 }
 
 impl View {
@@ -301,8 +301,11 @@ impl<P: Stored> Canvas<'_, P> {
             let visible = &line[start..line.len().min(start + 41)];
             let half = u16::try_from(visible.len()).expect("visible cells") * (CELL / 2);
             self.small(x + half - shift % CELL, y, visible, INK);
-            if x != 0 && !shift.is_multiple_of(CELL) {
-                self.rect(x - 5, y, 5, 10, ICE);
+            // A partial glyph may extend into the left margin. Erase
+            // only its overhang, clipped at the edge of the LCD.
+            let overhang = (shift % CELL).min(x);
+            if overhang != 0 {
+                self.rect(x - overhang, y, overhang, 10, ICE);
             }
         }
         Area::new(x, y, 240 - x, 10)
@@ -342,7 +345,7 @@ mod tests {
     use fm1_controls::Encoder;
 
     #[test]
-    fn long_selection_scrolls_all_forty_cells_and_only_the_text_strip() {
+    fn long_selection_scrolls_with_a_fixed_two_pixel_left_margin() {
         let page = |selected| {
             let mut p = View {
                 selected,
@@ -351,10 +354,10 @@ mod tests {
             p.push_track(
                 "Feeling of the Raindrop (Original Mix)",
                 12_700,
-                "Fm",
+                wavegraph_media::key::Key::from_label("Fm"),
                 "FLAC",
             );
-            p.push_track("Short", 0, "", "MP3");
+            p.push_track("Short", 0, None, "MP3");
             p
         };
         let mut controls = Controls::new();
@@ -369,32 +372,38 @@ mod tests {
         let line = page(0).line;
         let strip = 65 * WIDTH..75 * WIDTH;
         let mut expected = blank();
-        let mut check = |image: &Pixels, text: &str| {
+        let mut check = |image: &Pixels, left: u16, text: &str| {
             let mut canvas = Canvas(&mut expected);
             canvas.rect(0, 65, 240, 10, ICE);
-            canvas.left(0, 65, text, INK);
+            canvas.left(left, 65, text, INK);
+            canvas.rect(0, 65, 2, 10, ICE);
             assert_eq!(image[strip.clone()], expected[strip.clone()]);
         };
         screen.set_page(page(0));
         screen.draw(&mut image, &controls, tick(0));
-        check(&image, &line[..40]);
+        check(&image, 2, &line[..40]);
         let before = image;
-        for (elapsed, x) in [(100, 0), (103, 1), (115, 6), (130, 12)] {
+        for (elapsed, x) in [(100, 0), (103, 1), (113, 5), (115, 6), (130, 12)] {
             // Incoming snapshots while audio is decoding must not restart the line.
             screen.set_page(page(0));
             let dirty = screen.draw(&mut image, &controls, tick(elapsed));
-            assert_eq!(dirty[0], (x != 0).then_some(Area::new(0, 65, 240, 10)));
+            assert_eq!(dirty[0], (x != 0).then_some(Area::new(2, 65, 238, 10)));
             assert!(dirty[1..].iter().all(Option::is_none));
             assert_eq!(before[..strip.start], image[..strip.start]);
             assert_eq!(before[strip.end..], image[strip.end..]);
             for y in 65..75 {
                 let at = y * WIDTH;
-                assert_eq!(image[at..at + WIDTH - x], before[at + x..at + WIDTH]);
+                assert_eq!(image[at..at + 2], before[at..at + 2]);
+                assert_eq!(
+                    image[at + 2..at + WIDTH - x],
+                    before[at + 2 + x..at + WIDTH]
+                );
             }
         }
-        let end = 100 + 15 * u32::try_from(line.len() - 40).expect("short line");
+        // Two extra pixels travel in five ticks so the last cell reaches the edge.
+        let end = 105 + 15 * u32::try_from(line.len() - 40).expect("short line");
         screen.draw(&mut image, &controls, tick(end));
-        check(&image, &line[line.len() - 40..]);
+        check(&image, 0, &line[line.len() - 40..]);
         assert_eq!(
             screen.draw(&mut image, &controls, tick(end + 124)),
             [None; 6]
@@ -418,7 +427,7 @@ mod tests {
         let mut controls = Controls::new();
         controls.browser.select();
         let mut page = View {
-            detail: "Unit  128.50  Cm".try_into().expect("metadata"),
+            detail: "Unit  128.50  5A".try_into().expect("metadata"),
             ..View::default()
         };
         page.items.push(Item::default()).expect("row");

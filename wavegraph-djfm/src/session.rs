@@ -89,6 +89,11 @@ impl Session {
             self.midi.rotate_right(1);
             self.midi[0] = message;
         }
+        if let Some((0, message)) = usb_midi::decode(packet)
+            && let Some((deck, mode)) = wavegraph_controller::mix_ultra::pad_mode_press(message)
+        {
+            self.lights.refresh_pads(deck, mode);
+        }
         self.surface.apply(controls, status, packet, now);
     }
 
@@ -225,6 +230,34 @@ mod tests {
         assert!(!s.transition(LinkState::Ready(false), peer, 18));
         s.feedback(&c, status, 18, |_| true);
         assert_eq!(s.tx, refreshed + 4);
+    }
+
+    #[test]
+    fn entering_the_same_pad_bank_repaints_its_cached_lamps() {
+        let mut s = Session::default();
+        let mut c = Controls::new();
+        let status = Status::default();
+        let repaint = |s: &mut Session, c: &Controls| {
+            let mut lamps = heapless::Vec::<_, 30>::new();
+            s.lights
+                .apply(&s.surface.buttons(c, &status), 0, 30, |message| {
+                    lamps.push(message).is_ok()
+                });
+            lamps
+        };
+        assert_eq!(repaint(&mut s, &c).len(), 30);
+        assert!(repaint(&mut s, &c).is_empty());
+        for (note, base, count) in [(0x11, 0x20, 4), (0x0f, 0, 8), (0x11, 0x20, 4)] {
+            s.receive(&mut c, status, [9, 0x92, note, 127], 0);
+            let lamps = repaint(&mut s, &c);
+            assert_eq!(lamps.len(), usize::from(count));
+            for slot in 0..count {
+                assert!(
+                    lamps.iter().any(|p| p[..2] == [0x97, base + slot]),
+                    "{lamps:?}"
+                );
+            }
+        }
     }
 
     #[test]

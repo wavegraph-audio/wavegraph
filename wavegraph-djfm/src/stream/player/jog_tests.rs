@@ -256,6 +256,38 @@ fn a_late_reverse_fill_cannot_replay_a_cancelled_stroke() {
 }
 
 #[test]
+fn flac_history_borrows_only_space_waiting_for_the_next_whole_packet() {
+    let mut q = Queue::new();
+    q.decoder = Decoder::Flac;
+    q.history = HISTORY;
+    q.consumed = u32::try_from(HISTORY).expect("ring");
+    q.len = CAPACITY - HISTORY;
+    let mut deck = ready();
+    deck.playing = true;
+    let mut out = Window::SILENT;
+    for _ in 0..10 {
+        q.pull(deck, &mut out);
+        assert!(out.active());
+        assert!(!q.reserve(4096));
+    }
+    // Keep the entire arc while a forward read would cost some of
+    // the guaranteed history. No extra audio buffer is required.
+    assert!(q.history > HISTORY + 1200);
+    assert_eq!(q.free(), 0);
+    for _ in 0..25 {
+        q.pull(deck, &mut out);
+    }
+    assert!(q.reserve(4096));
+    assert!(q.history >= HISTORY);
+    assert!(q.free() >= 4096);
+    deck.scrub = -1;
+    q.pull(deck, &mut out);
+    assert!(q.free() >= 4096);
+    q.append(&[[0; 2]; 4096]);
+    assert!(q.len + q.history <= CAPACITY);
+}
+
+#[test]
 fn paused_scrub_clamps_at_the_oldest_sample_and_preserves_a_pending_read() {
     let mut q = Queue::new();
     q.first = CAPACITY - 1;
