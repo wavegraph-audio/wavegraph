@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [features]
+# Audible stereo phase vocoder. Reserve its workspace only in this build.
+key-lock = ["phase-fir", "dep:wavegraph-fft", "dep:pi32v2"]
 # The browser firmware selects this by default. Bare browser keeps linear playback.
 phase-fir = ["browser", "fm1-audio/resample", "fm1-audio/dsp"]
 # Opt into the long-block experiment separately from normal browser builds.
@@ -37,6 +39,8 @@ fm1.workspace = true
 fm1-audio.workspace = true
 fm1-bluetooth = { workspace = true, optional = true }
 fm1-controls.workspace = true
+pi32v2 = { workspace = true, optional = true }
+wavegraph-fft = { workspace = true, features = ["fm1"], optional = true }
 heapless.workspace = true
 wavegraph-flac = { workspace = true, optional = true }
 wavegraph-mp3 = { workspace = true, optional = true }

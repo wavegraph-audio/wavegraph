@@ -17,6 +17,8 @@ mod controls;
 mod firmware;
 #[cfg(feature = "hercules")]
 mod hercules;
+#[cfg(feature = "key-lock")]
+mod key_lock;
 #[cfg(not(target_os = "none"))]
 mod preview;
 #[cfg(feature = "hercules")]
@@ -59,6 +61,14 @@ pub struct Status {
     midi: [[u8; 3]; 3],
     #[cfg(feature = "browser")]
     packet_aes: radio::PacketAes,
+    #[cfg(feature = "key-lock")]
+    key_fault: bool,
+    /// Which decks supplied processed audio on this DAC refill.
+    #[cfg(feature = "key-lock")]
+    locked: [bool; 2],
+    /// Analysis, phase tracking, inverse, and overlap on the peak block.
+    #[cfg(feature = "key-lock")]
+    lock_us: [u16; 4],
     #[cfg(feature = "browser")]
     splash: Option<u16>,
     #[cfg(feature = "browser")]
@@ -111,6 +121,10 @@ impl Status {
         }
 
         if let Some(done) = accepted {
+            #[cfg(feature = "key-lock")]
+            {
+                self.locked = done.locked;
+            }
             self.rows = done.rows;
             self.levels = done.levels;
             #[cfg(feature = "hercules")]

@@ -295,6 +295,8 @@ impl Screen {
                 (
                     s.midi,
                     s.packet_aes,
+                    #[cfg(feature = "key-lock")]
+                    (s.key_fault, s.locked, s.lock_us),
                     s.usb_fault,
                     s.starvation,
                     s.buffer_ms,
@@ -393,8 +395,23 @@ impl Screen {
                     || old.bpm_tenths != live.bpm_tenths
                     || old.estimated != live.estimated
                     || (old.key != live.key && track.key.is_empty());
+                #[cfg(feature = "key-lock")]
+                let offset = |deck: &Settings, fault: bool| {
+                    (deck.key_lock && !fault).then_some(deck.semitones)
+                };
+                #[cfg(feature = "key-lock")]
+                let shift = offset(&d, status.key_fault);
+                #[cfg(feature = "key-lock")]
+                let rail = rail || shift != offset(&previous, prior.key_fault);
                 if rail {
-                    canvas.usb_info(i, top, track, live);
+                    canvas.usb_info(
+                        i,
+                        top,
+                        track,
+                        live,
+                        #[cfg(feature = "key-lock")]
+                        shift,
+                    );
                 }
                 // A detent can change both BPM and percentage. The title
                 // already carries the play symbol, so pausing does not

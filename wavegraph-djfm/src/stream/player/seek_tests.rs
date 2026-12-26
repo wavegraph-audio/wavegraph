@@ -6,6 +6,72 @@ use sdmmc_async::testing::{FileSpec, RamCard, fat32_image};
 use wavegraph_dj_core::Key;
 
 #[test]
+fn releasing_reverse_during_a_maximum_packet_keeps_the_forward_seam() {
+    // Leave exactly BACK frames free. The decoder has a short run of
+    // warmup and then needs a whole FLAC packet spanning the rear seam.
+    let mut q = Queue::new();
+    let first = 3072_u32;
+    let edge = first + u32::try_from(BACK).expect("history");
+    let head = edge + u32::try_from(BACK).expect("history");
+    q.first = BACK + 17;
+    q.position(head);
+    q.history = BACK;
+    q.len = BLOCK;
+    q.backfill = Some(Backfill {
+        next: first - 64,
+        first,
+        edge,
+    });
+    let sample = |i: u32| {
+        let l = u16::try_from(i).expect("ramp").cast_signed();
+        [l, l.wrapping_neg()]
+    };
+    let old_end = q.producer();
+    for i in edge..old_end {
+        let dest = (q.first + CAPACITY + usize::try_from(i).expect("frame")
+            - usize::try_from(head).expect("frame"))
+            % CAPACITY;
+        q.pcm[dest] = sample(i);
+    }
+    let mut deck = Controls::new().decks[0];
+    deck.usb = true;
+    deck.usb_audio = State::Ready;
+    deck.scrub = -1;
+    let mut out = Window::SILENT;
+    let mut packets = 0;
+    for _ in 0..128 {
+        if q.room() >= BLOCK {
+            for _ in 0..BLOCK / 64 {
+                let pos = q.decoder_end();
+                let chunk = core::array::from_fn::<_, 64, _>(|i| {
+                    sample(pos + u32::try_from(i).expect("chunk"))
+                });
+                q.feed(pos, 0, 1, &chunk);
+                assert!(q.history + q.len <= CAPACITY);
+                if pos == first {
+                    q.pull(deck, &mut out);
+                    // Resume while the packet is still being published.
+                    // Moving forward can retire the original rear edge.
+                    deck.scrub = 0;
+                    deck.playing = true;
+                    q.pull(deck, &mut out);
+                }
+            }
+            packets += 1;
+        }
+        assert_eq!(q.pcm[q.first], sample(q.consumed));
+        if q.consumed >= old_end + 128 {
+            break;
+        }
+        q.pull(deck, &mut out);
+        assert!(out.active() && !out.starved);
+    }
+    assert!(packets >= 2);
+    assert!(q.backfill.is_none());
+    assert!(q.consumed >= old_end + 128);
+}
+
+#[test]
 fn repeatedly_cue_across_the_ring_boundary_without_moving_the_decoder() {
     let mut q = Queue::new();
     q.first = CAPACITY - 103;
@@ -258,35 +324,46 @@ fn seek_both_formats_reprime_only_the_requested_strip_and_pin_cues() {
         assert_eq!(controls.decks[0].usb_audio, State::Ready);
         assert_eq!(access(&pipes[1], |q| q.consumed), MARK);
 
-        // Hold the reverse key past the oldest retained sample. The
-        // decoder must supply earlier history without touching deck B.
+        // Hold the reverse key across multiple history boundaries,
+        // servicing one packet per DAC job. The head must traverse
+        // the ramp without a jump, a SEEK state, or a lost ANLZ row.
         controls.decks[0].scrub = -1;
-        let before = access(&pipes[0], |q| {
-            let oldest = q.consumed - u32::try_from(q.history).expect("history");
-            for _ in 0..48 {
-                q.pull(controls.decks[0], &mut out);
-            }
-            assert_eq!(q.consumed, oldest);
-            oldest
+        let revision = controls.decks[0].cue;
+        access(&pipes[0], |q| {
+            q.trace.detail.first = 0;
+            q.trace.detail.end = 0;
+            q.trace.detail.append(&[23; 256], 256);
+            q.trace.overview[12] = 255;
         });
-        for _ in 0..4 {
+        for turn in 0..90 {
             player
                 .pump(&mut volume, &mut |f| f(&mut controls))
                 .await
                 .expect("reverse");
-            if controls.decks[0].usb_audio == State::Seeking {
-                break;
-            }
+            let deck = controls.decks[0];
+            assert_eq!(deck.usb_audio, State::Ready);
+            assert_eq!(deck.cue, revision);
+            access(&pipes[0], |q| {
+                let left = u16::try_from(q.consumed).expect("ramp").cast_signed();
+                assert_eq!(q.pcm[q.first], [left, left.wrapping_neg()]);
+                q.pull(deck, &mut out);
+                assert!(out.active() && out.step < 0, "reverse block {turn}");
+                assert!(q.trace.detail.ready());
+                assert_eq!(q.trace.overview[12], 255);
+                assert!(q.history + q.len <= CAPACITY);
+            });
         }
-        prime(&mut player, &mut volume, &mut controls, 0).await;
-        access(&pipes[0], |q| {
-            assert!(q.consumed < before);
-            assert_eq!(q.history, HISTORY);
-            q.pull(controls.decks[0], &mut out);
-            assert!(out.active() && out.step < 0);
-        });
         assert_eq!(access(&pipes[1], |q| q.consumed), MARK);
         controls.decks[0].scrub = 0;
+        // A buffered recall is still relative to the audible arc even
+        // when the decoder trails it. Resume forward from that sample.
+        let current = access(&pipes[0], |q| q.consumed);
+        controls.decks[0].jump(u64::from(current));
+        prime(&mut player, &mut volume, &mut controls, 0).await;
+        access(&pipes[0], |q| {
+            assert_eq!(q.consumed, current);
+            assert!(q.history <= HISTORY);
+        });
 
         // Play A and grab its platter with the Mix Ultra. A top tick
         // moves about 320 frames, so 20 ticks cross a full history.

@@ -10,6 +10,10 @@ if ! nm -C --defined-only "$image.elf" | grep -E ' [bB] wavegraph_djfm::stream::
     echo "Expected the DJFM PCM queues in zero-initialized BSS" >&2
     exit 1
 fi
+# Only the standard browser artifact carries the codec probes.
+if [ "${1:-}" = --key-lock ]; then
+    exit 0
+fi
 wavegraph-djfm/build-codec-bench.sh "$@"
 CODEC_LABEL="C DCT" wavegraph-djfm/build-codec-bench.sh --features fft-dct "$@"
 CODEC_EXAMPLE=aac-bench wavegraph-djfm/build-codec-bench.sh "$@"

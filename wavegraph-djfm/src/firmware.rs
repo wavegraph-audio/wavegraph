@@ -53,6 +53,8 @@ mod app {
         // clock takes ownership of the timers.
         #[cfg(feature = "hercules")]
         let board = fm1::Board::take().expect("board");
+        #[cfg(feature = "key-lock")]
+        let fft = crate::key_lock::fft::Fft::new(&board);
         #[cfg(feature = "bench")]
         let bench = crate::bench::Bench::new(&board);
         #[cfg(feature = "browser")]
@@ -76,7 +78,13 @@ mod app {
         static SLOT: ConstStaticCell<Block> = ConstStaticCell::new(Block::new());
         static LINES: ConstStaticCell<Storage> = ConstStaticCell::new(Storage::new());
         let (driver, output) = startup
-            .start_blocking(board.audio, SLOT.take(), || Mixer::new(LINES.take()))
+            .start_blocking(board.audio, SLOT.take(), || {
+                Mixer::new(
+                    LINES.take(),
+                    #[cfg(feature = "key-lock")]
+                    fft,
+                )
+            })
             .expect("audio worker");
         (
             Shared {
@@ -297,9 +305,22 @@ mod app {
                 }
                 (c.decks, c.fx, *m)
             });
+            // On a hop with cold flash, CPU1 can finish just after the
+            // IRQ. The released DAC half is still writable. As in the
+            // synth firmware, allow only a current job to catch up. Cap
+            // this at 1/12 of a block (242 us) to leave USB time on CPU0.
+            // A sustained overload still drops blocks and increments XR.
+            #[cfg(feature = "key-lock")]
+            let wait = if settings.iter().any(|d| d.playing && d.key_lock) {
+                fm1_audio::BLOCK_TICKS / 12
+            } else {
+                0
+            };
+            #[cfg(not(feature = "key-lock"))]
+            let wait = 0;
             let Some(half) = self
                 .driver
-                .refill(&mut self.output, master)
+                .refill_with_ready_wait(&mut self.output, master, wait, |_, _| {})
                 .expect("CPU1 healthy")
             else {
                 return;
@@ -307,14 +328,33 @@ mod app {
             let accepted = half.current && half.result == Refill::Written;
             let dma_gap = half.dma_gap;
             let finished = half.completed.map(|job| job.slot.status);
+            #[cfg(feature = "key-lock")]
+            if finished.is_some_and(|s| s.key_fault) {
+                self.shared().input.lock(|(controls, _)| {
+                    if !controls.key_fault {
+                        controls.key_fault = true;
+                        for deck in &mut controls.decks {
+                            deck.key_lock = false;
+                        }
+                    }
+                });
+            }
             self.driver.request(|block, host| {
                 block.settings = settings;
                 block.fx = fx;
                 #[cfg(feature = "browser")]
                 {
                     block.intro = intro;
+                    #[cfg(feature = "key-lock")]
+                    block.analysis.next();
                     for (i, window) in block.usb.iter_mut().enumerate() {
-                        crate::stream::pull(i, settings[i], window);
+                        crate::stream::pull(
+                            i,
+                            settings[i],
+                            window,
+                            #[cfg(feature = "key-lock")]
+                            &mut block.analysis,
+                        );
                     }
                 }
                 host.begin_block(|()| Ok(()))
@@ -323,7 +363,15 @@ mod app {
             // position and peaks for a block that actually reached the DAC.
             self.shared().status.lock(|s| {
                 if let Some(done) = &finished {
+                    #[cfg(feature = "key-lock")]
+                    if done.render_us >= s.render_us {
+                        s.lock_us = done.lock_us;
+                    }
                     s.render_us = s.render_us.max(done.render_us);
+                    #[cfg(feature = "key-lock")]
+                    {
+                        s.key_fault = done.key_fault;
+                    }
                 }
                 s.refill(
                     dma_gap,

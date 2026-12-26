@@ -461,7 +461,14 @@ impl<P: Stored> Canvas<'_, P> {
         }
     }
 
-    pub(super) fn usb_info(&mut self, i: usize, top: u16, track: &Visual, live: Stamp) {
+    pub(super) fn usb_info(
+        &mut self,
+        i: usize,
+        top: u16,
+        track: &Visual,
+        live: Stamp,
+        #[cfg(feature = "key-lock")] shift: Option<i8>,
+    ) {
         let rail = [0, 240 - RAIL][i];
         let center = rail + RAIL / 2;
         self.rect(rail, top, RAIL, CLOCKS - top, BACK);
@@ -491,13 +498,83 @@ impl<P: Stored> Canvas<'_, P> {
         } else if !live.key.is_empty() {
             let _ = write!(key, "~{}", live.key);
         }
-        self.bold(center, pitch_y(top).midpoint(CLOCKS), &key, WHITE);
+        let row = pitch_y(top).midpoint(CLOCKS);
+        #[cfg(feature = "key-lock")]
+        let row = if let Some(semitones) = shift {
+            // Keep the original tag intact, including Camelot codes. The
+            // signed offset sits beside the padlock even before analysis.
+            // In the tightest layout rows 170..180 and 182..195 leave
+            // two pixels clear of the pitch cell and the first clock.
+            let x = center - 12;
+            let y = row - 6;
+            let color = DECK[i];
+            self.rect(x + 2, y, 5, 4, color);
+            self.rect(x + 3, y + 1, 3, 3, BACK);
+            self.rect(x, y + 4, 9, 6, color);
+            self.rect(x + 4, y + 5, 1, 3, BACK);
+            let mut offset = heapless::String::<2>::new();
+            let _ = write!(offset, "{semitones:+}");
+            self.small(center + 6, y, &offset, color);
+            row + 6
+        } else {
+            row
+        };
+        self.bold(center, row, &key, WHITE);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "key-lock")]
+    #[test]
+    fn lock_badges_redraw_only_the_changed_rail_and_clear_on_fft_fault() {
+        let mut controls = Controls::new();
+        let mut page = crate::browser::View::default();
+        for (i, slot) in page.loaded.iter_mut().enumerate() {
+            assert!(controls.load_usb(i));
+            controls.decks[i].usb_audio = State::Ready;
+            *slot = Some(Visual {
+                key: "Abm".try_into().expect("catalog key"),
+                ..Default::default()
+            });
+        }
+        controls.bank = Bank::Fx;
+        controls.diagnostics = true;
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut image = blank();
+        let mut status = Status::default();
+        screen.content(&mut Canvas(&mut image), &controls, status, |_| Trace::EMPTY);
+        let bypass = image;
+        let top = 106;
+        let badge = usize::from(pitch_y(top).midpoint(CLOCKS) - 6);
+        for (i, x) in [0, WIDTH - usize::from(RAIL)].into_iter().enumerate() {
+            controls.decks[i].key_lock = true;
+            let dirty =
+                screen.content(&mut Canvas(&mut image), &controls, status, |_| Trace::EMPTY);
+            assert!(dirty[2 + i].is_some());
+            assert!(dirty[3 - i].is_none());
+            assert!(dirty[0].is_none(), "the waveform did not move");
+            assert_eq!(image[(badge + 4) * WIDTH + x + 12], DECK[i]);
+            let zero = image;
+            controls.decks[i].semitones = [-2, 2][i];
+            let dirty =
+                screen.content(&mut Canvas(&mut image), &controls, status, |_| Trace::EMPTY);
+            assert!(dirty[2 + i].is_some());
+            assert!(dirty[3 - i].is_none());
+            assert_ne!(
+                image[badge * WIDTH..(badge + 10) * WIDTH],
+                zero[badge * WIDTH..(badge + 10) * WIDTH]
+            );
+        }
+        status.key_fault = true;
+        let dirty = screen.content(&mut Canvas(&mut image), &controls, status, |_| Trace::EMPTY);
+        assert!(dirty[4].is_some(), "HOME reports the fault");
+        assert_ne!(image[..56 * WIDTH], bypass[..56 * WIDTH]);
+        assert!(image[56 * WIDTH..] == bypass[56 * WIDTH..]);
+    }
 
     #[test]
     fn displayed_tempo_tracks_the_fader_without_changing_the_catalog_or_detector() {
