@@ -2,7 +2,7 @@
 //! tracks by title. Cache two screens of names and file cursors during
 //! each scan so the next screen is already available on the first turn.
 //! USB playback gets a turn between batches even when no row matches.
-use super::{Command, Item, Path, ROWS, View, label, pdb, snapshot};
+use super::{Command, Item, Path, ROWS, View, cache::Cache, label, pdb, snapshot};
 use core::{cmp::Ordering, fmt::Write as _};
 use fm1_fat32::{BlockDevice, Error, File, Volume};
 use heapless::String;
@@ -87,10 +87,57 @@ impl SortKey {
 struct Row {
     sort: SortKey,
     before: Source,
+    details: Details,
+}
+
+// Artist counts and recording fingerprints are mutually exclusive. Use
+// one-byte lengths for these short strings so the tagged representation
+// fits the original 32-byte row payload on the FM-1.
+enum Details {
+    Artist(u32),
+    Track(Tags),
+}
+
+const _: () = assert!(size_of::<Details>() <= 32);
+
+#[derive(Clone)]
+struct Tags {
+    id: u32,
     bpm: u32,
-    key: String<12>,
-    extension: String<4>,
-    songs: u32,
+    key: String<12, u8>,
+    extension: String<4, u8>,
+}
+
+impl Tags {
+    fn new(path: &str, bpm: u32, key: &String<12>) -> Self {
+        let bpm = if (1..100_000).contains(&bpm) { bpm } else { 0 };
+        let key = key.trim();
+        let id = if bpm == 0 || key.is_empty() {
+            Cache::id(path)
+        } else {
+            0
+        };
+        Self {
+            id,
+            bpm,
+            key: key.try_into().expect("twelve key bytes"),
+            extension: extension(path)
+                .as_str()
+                .try_into()
+                .expect("four format bytes"),
+        }
+    }
+
+    /// Resolve only the missing fields at display time. The catalog has
+    /// no FAT size, so a replacement may make this hint stale. LOAD reads
+    /// the original export via the row cursor and never uses these hints.
+    fn display(&self, cache: &Cache) -> (u32, &str) {
+        let (bpm, key) = cache.lookup(self.id, None);
+        (
+            if self.bpm == 0 { bpm } else { self.bpm },
+            if self.key.is_empty() { key } else { &self.key },
+        )
+    }
 }
 
 // Save a prefix of matching songs, never full file paths. If a title
@@ -99,9 +146,7 @@ struct Song {
     before: Source,
     ordinal: u32,
     title: String<64>,
-    bpm: u32,
-    key: String<12>,
-    extension: String<4>,
+    tags: Tags,
 }
 
 fn extension(path: &str) -> String<4> {
@@ -111,6 +156,30 @@ fn extension(path: &str) -> String<4> {
         result.make_ascii_uppercase();
     }
     result
+}
+
+/// Reserve up to 24 of the 31 title cells for " (1000BPM, " plus
+/// twelve key cells and ")". Only the LCD rounds the catalog tempo.
+/// The selected row's details and the motor keep both decimal places.
+pub(super) fn track_label(title: &str, bpm: u32, key: &str) -> String<31> {
+    let mut suffix = String::<24>::new();
+    let tempo = (1..100_000).contains(&bpm);
+    let key = key.trim();
+    if tempo || !key.is_empty() {
+        suffix.push_str(" (").expect("prefix");
+        if tempo {
+            let rounded = bpm.saturating_add(50) / 100;
+            write!(suffix, "{rounded}BPM").expect("four digits and unit");
+        }
+        if !key.is_empty() {
+            if tempo {
+                suffix.push_str(", ").expect("separator");
+            }
+            suffix.push_str(&label::<12>(key)).expect("bounded key");
+        }
+        suffix.push(')').expect("suffix");
+    }
+    super::label_with_suffix(title, &suffix)
 }
 
 struct Parent {
@@ -131,6 +200,7 @@ enum Direction {
 /// Keep two screens in static RAM, outside the interrupt and worker stacks.
 /// A cursor per row recovers both full paths only when LOAD needs them.
 pub(crate) struct Catalog {
+    pub(super) cache: Cache,
     bytes: [u8; 4096],
     names: pdb::Names,
     rows: heapless::Vec<Row, CACHE>,
@@ -160,6 +230,7 @@ async fn find<D: BlockDevice>(
 impl Catalog {
     pub const fn new() -> Self {
         Self {
+            cache: Cache::new(),
             bytes: [0; 4096],
             names: pdb::Names::new(),
             rows: heapless::Vec::new(),
@@ -216,7 +287,8 @@ impl Catalog {
     }
 
     // Invalidate all bookmarks before reusing the scratch area with a
-    // different volume or parser. No media handle is shared with audio.
+    // different volume or parser. Keep the drive-scoped analysis hints
+    // through rescans. They contain neither file cursors nor handles.
     pub fn clear(&mut self) {
         self.first = None;
         self.names.clear();
@@ -294,10 +366,12 @@ impl Catalog {
     // The visible selection and its LOAD cursor never move during I/O.
     #[cfg(any(target_os = "none", test))]
     pub(super) async fn warm_artist<D: BlockDevice>(&mut self, volume: &mut Volume<D>) -> bool {
-        let Some(row) = self.selected().filter(|r| r.sort.folder()) else {
+        let Some(row) = self.selected() else {
             return false;
         };
-        let count = row.songs;
+        let Details::Artist(count) = row.details else {
+            return false;
+        };
         let (before, ordinal) = self.resume.unwrap_or((row.before, 0));
         if self.prefix.is_full() || u32::try_from(self.prefix.len()).expect("prefix") >= count {
             return false;
@@ -318,9 +392,7 @@ impl Catalog {
                 before,
                 ordinal,
                 title,
-                bpm: track.bpm,
-                key: track.key,
-                extension: extension(&track.path),
+                tags: Tags::new(&track.path, track.bpm, &track.key),
             });
         }
         self.resume = Some((next, ordinal));
@@ -365,10 +437,7 @@ impl Catalog {
                         Row {
                             sort,
                             before: song.before,
-                            bpm: song.bpm,
-                            key: song.key.clone(),
-                            extension: song.extension.clone(),
-                            songs: 1,
+                            details: Details::Track(song.tags.clone()),
                         },
                     );
                     remaining = remaining.saturating_sub(1);
@@ -435,8 +504,9 @@ impl Catalog {
 
             let mut at = match self.rows.binary_search_by(|row| row.sort.order(&sort)) {
                 Ok(i) => {
-                    let row = &mut self.rows[i];
-                    row.songs = row.songs.saturating_add(1);
+                    if let Details::Artist(count) = &mut self.rows[i].details {
+                        *count = count.saturating_add(1);
+                    }
                     continue;
                 }
                 Err(i) => i,
@@ -456,20 +526,17 @@ impl Catalog {
                     self.rows.pop();
                 }
             }
-            let extension = if folder {
-                String::new()
+            let details = if folder {
+                Details::Artist(1)
             } else {
-                extension(&track.path)
+                Details::Track(Tags::new(&track.path, track.bpm, &track.key))
             };
             let _ = self.rows.insert(
                 at,
                 Row {
                     sort,
                     before,
-                    bpm: track.bpm,
-                    key: track.key,
-                    extension,
-                    songs: 1,
+                    details,
                 },
             );
         }
@@ -514,10 +581,12 @@ impl Catalog {
                 .await?;
         } else if command == Command::Back || self.selected().is_none() {
             self.active = false;
-        } else if let Some(row) = self.selected() {
+        } else if let Some(row) = self.selected()
+            && let Details::Artist(songs) = row.details
+        {
             self.parent = Some(Parent {
                 before: row.before,
-                songs: row.songs,
+                songs,
                 artist: row.sort.name.clone(),
                 first: self.rows.first().map(|row| row.sort.clone()),
                 page: self.page,
@@ -548,7 +617,6 @@ impl Catalog {
             let _ = view.items.push(Item {
                 title: label(if self.parent.is_some() { ".." } else { "Files" }),
                 kind: label(if self.parent.is_some() { "DIR" } else { "USB" }),
-                extension: String::new(),
                 folder: true,
             });
         }
@@ -558,43 +626,44 @@ impl Catalog {
             .skip(start.saturating_sub(prefix))
             .take(ROWS.saturating_sub(view.items.len()))
         {
-            let mut kind = String::new();
-            // The list has four cells for rounded BPM. Keep hundredths
-            // for the details strip of the highlighted recording.
-            if row.sort.folder() {
-                let _ = kind.push_str("DIR");
-            } else if (1..100_000).contains(&row.bpm) {
-                let _ = write!(kind, "{}", row.bpm.saturating_add(50) / 100);
-            } else {
-                let _ = kind.push_str("---");
-            }
+            let (title, kind) = match &row.details {
+                Details::Artist(_) => (label(&row.sort.name), label("DIR")),
+                Details::Track(tags) => {
+                    let (bpm, key) = tags.display(&self.cache);
+                    (
+                        track_label(&row.sort.name, bpm, key),
+                        label(&tags.extension),
+                    )
+                }
+            };
             let _ = view.items.push(Item {
-                title: label(&row.sort.name),
+                title,
                 kind,
-                extension: row.extension.clone(),
                 folder: row.sort.folder(),
             });
         }
         if let Some(track) = self.selected() {
-            if track.sort.folder() {
-                let _ = write!(
-                    view.detail,
-                    "{} track{}",
-                    track.songs,
-                    if track.songs == 1 { "" } else { "s" }
-                );
-                return;
-            }
+            let (bpm, key) = match &track.details {
+                Details::Track(tags) => tags.display(&self.cache),
+                Details::Artist(songs) => {
+                    let _ = write!(
+                        view.detail,
+                        "{songs} track{}",
+                        if *songs == 1 { "" } else { "s" }
+                    );
+                    return;
+                }
+            };
             let artist = self
                 .parent
                 .as_ref()
                 .map_or("Unknown artist", |p| p.artist.as_str());
             let _ = view.detail.push_str(&label::<20>(artist));
-            if (1..100_000).contains(&track.bpm) {
-                let _ = write!(view.detail, "  {}.{:02}", track.bpm / 100, track.bpm % 100);
+            if bpm != 0 {
+                let _ = write!(view.detail, "  {}.{:02}", bpm / 100, bpm % 100);
             }
-            if !track.key.is_empty() {
-                let _ = write!(view.detail, "  {}", label::<7>(&track.key));
+            if !key.is_empty() {
+                let _ = write!(view.detail, "  {}", label::<7>(key));
             }
         } else if self.parent.is_some() {
             let _ = view.detail.push_str("Return to the library");
@@ -730,6 +799,49 @@ mod tests {
     }
 
     #[test]
+    fn cached_hints_fill_only_missing_fields_on_warm_and_scanned_rows() {
+        embassy_futures::block_on(async {
+            let data = concat!(
+                r#"{"version":1,"tracks":["#,
+                r#"{"path":"TUNE.MP3","title":"Echo","artist":"Unit","bpm_centi":12850},"#,
+                r#"{"path":"/Second.wav","title":"Room","artist":"Unit","key_name":"Fm"}"#,
+                r#"],"playlists":[]}"#,
+            );
+            let mut volume = Volume::mount(disk(data.as_bytes())).await.expect("FAT32");
+            let mut catalog = Catalog::new();
+            let echo = Cache::id("/TUNE.MP3");
+            catalog.cache.remember(echo, 13, 13_000, "Am");
+            let mut browser = Browser::mount(&mut volume, &mut catalog)
+                .await
+                .expect("mount");
+            assert_eq!(browser.view().detail, "2 tracks");
+            browser.catalog.warm_artist(&mut volume).await;
+            assert_eq!(browser.catalog.prefix.len(), 1);
+            browser
+                .act(&mut volume, Command::Select, |_| false)
+                .await
+                .expect("open Unit");
+            let page = browser.view();
+            assert_eq!(page.items[1].title, "Echo (129BPM, Am)");
+            assert_eq!(page.detail, "Unit  128.50  Am");
+            assert_eq!(page.items[2].title, "Room (Fm)");
+
+            // A later analysis updates the retained page without a rescan.
+            let cache = &mut browser.catalog.cache;
+            let second = Cache::id("/Second.wav");
+            cache.remember(second, 42, 12_175, "Bbm");
+            assert_eq!(browser.view().items[2].title, "Room (122BPM, Fm)");
+            let source = browser
+                .catalog
+                .recording(&mut volume)
+                .await
+                .expect("source");
+            assert_eq!(source.bpm, 12_850);
+            assert!(source.key.is_empty());
+        });
+    }
+
+    #[test]
     fn click_then_load_then_close_survives_the_usb_queue() {
         embassy_futures::block_on(async {
             let data = br#"{"version":1,"tracks":[{"id":1,"path":"TUNE.MP3","title":"Echo","artist":"Unit","album":"","bpm_centi":12850,"key_name":"Cm","analysis_path":null},{"id":2,"path":"missing.wav","title":"Lost","artist":"Unit"},{"id":3,"path":"../TUNE.MP3","title":"Wrong path","artist":"Unit"}],"playlists":[]}"#;
@@ -749,13 +861,13 @@ mod tests {
             // storage task wakes. Closing the view must not drop LOAD 2.
             let mut c = Controls::new();
             let mut s = Session::default();
-            c.apply(|b| b == Button::Seq, |_| false, |_| 0);
+            c.apply(|b| b == Button::Sel, |_| false, |_| 0);
             for [status, key] in [[0x90, 0], [0x91, 13], [0x92, 13]] {
                 for value in [127, 0] {
                     s.receive(&mut c, Status::default(), [9, status, key, value], 1);
                 }
             }
-            c.apply(|b| b == Button::Seq, |_| false, |_| 0);
+            c.apply(|b| b == Button::Home, |_| false, |_| 0);
             assert!(!c.browser.open);
             let mut status = Status::default();
             s.publish(&mut status);
@@ -771,8 +883,8 @@ mod tests {
             assert!(browser.loaded.iter().all(Option::is_none));
             let page = browser.view();
             assert_eq!(page.folder, "Unit");
-            assert_eq!(page.items[page.selected].title, "Echo");
-            assert_eq!(page.items[page.selected].extension, "MP3");
+            assert_eq!(page.items[page.selected].title, "Echo (129BPM, Cm)");
+            assert_eq!(page.items[page.selected].kind, "MP3");
             assert_eq!(page.detail, "Unit  128.50  Cm");
             while let Some(cmd) = c.browser.pop() {
                 browser
@@ -952,6 +1064,24 @@ mod tests {
                 assert_eq!(track.path.as_str(), format!("{index}.wav"));
             }
         });
+    }
+
+    #[test]
+    fn picker_labels_keep_the_tempo_and_key_even_when_a_title_is_long() {
+        let title = "Silverbox";
+        assert_eq!(track_label(title, 13_000, "C1"), "Silverbox (130BPM, C1)");
+        assert_eq!(track_label(title, 12_949, ""), "Silverbox (129BPM)");
+        assert_eq!(track_label(title, 0, " F#m "), "Silverbox (F#m)");
+        assert_eq!(track_label(title, u32::MAX, " "), title);
+        let long = "0123456789abcdefghijklmnopqrstuvwxyz";
+        assert_eq!(
+            track_label(long, 13_000, "C1"),
+            "01234567...tuvwxyz (130BPM, C1)"
+        );
+        assert_eq!(
+            track_label(long, 99_999, "abcdefghijkl"),
+            "01...yz (1000BPM, abcdefghijkl)"
+        );
     }
 
     #[test]

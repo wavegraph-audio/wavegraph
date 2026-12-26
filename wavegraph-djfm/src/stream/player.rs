@@ -105,15 +105,15 @@ enum Reverse {
     Pending {
         frame: u32,
         jog: i32,
-        key: bool,
     },
 }
 
-// Keep at least one maximum FLAC packet in front of the needle during
-// a paused backspin. Split the rest of the ring between audible history
-// and an earlier interval decoded in the file's natural direction.
+// Split the ring between forward audio, history, and an earlier interval
+// decoded in the file's natural direction. Native FLAC can borrow a little
+// more from the forward tail to keep a full packet behind the needle.
 const BACK: usize = (CAPACITY - BLOCK) / 2;
 const _: () = assert!(BACK >= HISTORY);
+const _: () = assert!(CAPACITY - 2 * BLOCK >= 2 * FRAME);
 
 #[derive(Clone, Copy)]
 struct Backfill {
@@ -139,7 +139,7 @@ struct Queue {
     first: usize,
     len: usize,
     history: usize,
-    // First missing reverse target, wheel position, and gesture source.
+    // First missing wheel target and wheel position at that stroke.
     reverse: Reverse,
     backfill: Option<Backfill>,
     phase: i32,
@@ -247,8 +247,7 @@ impl Queue {
         let motor = if deck.scrub != 0 {
             i32::from(deck.scrub.signum()) * (unity * 5 + 2) / 4
         } else if deck.playing && !deck.hold {
-            let speed = i32::from(deck.motor_rate());
-            (unity * speed + 500) / 1000
+            deck.source_step(self.trace.rate48)
         } else {
             0
         };
@@ -329,10 +328,12 @@ impl Queue {
             .min(self.history);
         let ahead = usize::try_from(right >> 16).expect("forward taps") + 2;
         let base = i32::try_from(back).expect("one block") << 16;
-        // Finish the available suffix in the ISR. Crossing the retained
-        // boundary posts one request to the foreground decoder. Repeating
-        // the same blocked stroke must not advance the target once per poll.
-        if end + base < 0
+        // A finite wheel stroke can owe a displacement past the ring.
+        // The panel key instead requests continuous motion, even with
+        // the motor on. Wait at the boundary for its preceding samples
+        // without posting a seek that would discard the current window.
+        if deck.scrub == 0
+            && end + base < 0
             && self.consumed > u32::try_from(back).expect("history")
             && matches!(self.reverse, Reverse::Idle)
         {
@@ -341,9 +342,8 @@ impl Queue {
             self.reverse = Reverse::Pending {
                 frame: target,
                 jog: deck.jog,
-                key: deck.scrub < 0,
             };
-        } else if end > self.phase {
+        } else if end > self.phase || deck.scrub != 0 {
             self.reverse = Reverse::Idle;
         }
         if right == self.phase && base + self.phase == 0 {
@@ -357,6 +357,10 @@ impl Queue {
             && right > self.phase
             && (self.len < ahead || (self.refilling && self.len < PREROLL))
         {
+            // A backspin can leave extra history in a ring that was
+            // already awaiting forward preroll. Retire it before we
+            // wait, or the next packet may have nowhere to land.
+            self.history = self.history.min(HISTORY);
             self.refilling = true;
             out.starved = true;
             return;
@@ -418,7 +422,7 @@ impl Queue {
         self.first = (first + used) % CAPACITY;
         // A complete file has no next packet to reserve space for.
         // Keep the tail for instant cue recall even in the smaller ring.
-        let limit = if deck.scrub < 0 && !deck.playing {
+        let limit = if deck.scrub < 0 && end <= out.phase {
             // A reverse fill can make more than HISTORY frames valid.
             // Keep them until the key releases or motion reverses.
             CAPACITY
@@ -485,6 +489,8 @@ struct Reader<'a> {
     deferred: u8,
     // Missing catalog fields in [tempo, key] order. Keep across seeks.
     detect: [bool; 2],
+    #[cfg(target_os = "none")]
+    estimate_changed: bool,
     detail: Option<Detail>,
     detail_file: Option<File>,
     estimate: &'a mut Estimate,
@@ -507,6 +513,8 @@ impl<'a> Reader<'a> {
             primed: false,
             deferred: 0,
             detect: [true; 2],
+            #[cfg(target_os = "none")]
+            estimate_changed: false,
             detail: None,
             detail_file: None,
             estimate,
@@ -848,17 +856,28 @@ const LEAD_MS: u32 = 200;
 const DETAIL_LEAD_MS: u32 = 64;
 const _: () = assert!(DETAIL_LEAD_MS as usize == PREROLL * 1_000 / (48 * 1120));
 
-fn queued_ms(pipe: &Pipe, tempo: u16) -> (u32, bool) {
-    let (len, rate48, eof) = access(pipe, |q| (q.len, q.trace.rate48, q.eof));
+fn queued_ms(pipe: &Pipe, tempo: i16) -> (u32, bool) {
+    // A reverse stroke spends history and increases the forward queue.
+    // Only the beginning of the track ends demand in that direction.
+    let (len, rate48, eof) = access(pipe, |q| {
+        if tempo < 0 {
+            (q.history, q.trace.rate48, q.oldest() == 0)
+        } else {
+            (q.len, q.trace.rate48, q.eof)
+        }
+    });
     // At rate R and tempo T per mille, L queued frames last
     // L * 1,000,000 / (R * T) ms. Cancel 100 with either source
     // rate to keep even a full ring times 10,000 inside a u32.
     let rate = if rate48 { 480 } else { 441 };
     let frames = u32::try_from(len).expect("bounded PCM ring");
-    (frames * 10_000 / (rate * u32::from(tempo)), eof)
+    (
+        frames * 10_000 / (rate * u32::from(tempo.unsigned_abs())),
+        eof,
+    )
 }
 
-fn lead_ms(pipe: &Pipe, tempo: u16) -> u32 {
+fn lead_ms(pipe: &Pipe, tempo: i16) -> u32 {
     if tempo == 0 {
         return LEAD_MS;
     }
@@ -867,20 +886,34 @@ fn lead_ms(pipe: &Pipe, tempo: u16) -> u32 {
 }
 
 fn running(d: &Settings) -> bool {
-    d.playing && !d.hold && d.usb_audio == State::Ready
+    (d.scrub != 0 || (d.playing && !d.hold)) && d.usb_audio == State::Ready
+}
+
+// Match Queue::speeds. Both panel directions override motor and pitch.
+fn travel_rate(d: &Settings) -> i16 {
+    match d.scrub.signum() {
+        -1 => -1_250,
+        1 => 1_250,
+        _ => d.motor_rate(),
+    }
 }
 
 /// The LCD and both decoders run on CPU0. At the normal 60 Hz drawing
 /// rate, a 200 ms lead spans twelve updates. Below that, give USB more
 /// time by leaving at least 30 ms between paints. Under 100 ms, a single
 /// FLAC packet can exhaust the other deck. Leave at least 60 ms then.
-/// The audio interrupt, controls, and MIDI keep their normal cadence.
+/// A reverse fill can never reach 200 ms in the smaller ring. Return
+/// to full speed once a waveform read is safe, slowing to 60 ms below
+/// half that reserve. Keep the partner's forward thresholds unchanged.
 #[cfg(any(target_os = "none", test))]
-fn display_delay(ms: u32) -> u32 {
-    match ms {
-        0..100 => 6,
-        100..LEAD_MS => 3,
-        _ => 0,
+fn display_delay(ms: u32, reverse: bool) -> u32 {
+    let full = if reverse { DETAIL_LEAD_MS } else { LEAD_MS };
+    if ms < full / 2 {
+        6
+    } else if ms < full {
+        3
+    } else {
+        0
     }
 }
 
@@ -891,9 +924,9 @@ pub(crate) fn display_budget(decks: &[Settings; 2], status: &mut crate::Status) 
     let mut delay = 0;
     for i in 0..2 {
         let d = &decks[i];
-        let (lead, eof) = queued_ms(&PIPES[i], d.motor_rate().unsigned_abs());
+        let (lead, eof) = queued_ms(&PIPES[i], travel_rate(d));
         if running(d) && !eof {
-            delay = delay.max(display_delay(lead));
+            delay = delay.max(display_delay(lead, d.scrub < 0));
         }
         status.buffer_ms[i] = u16::try_from(lead).expect("less than a second buffered");
         (status.supply_ms[i], status.sources[i]) =
@@ -939,6 +972,28 @@ impl Player<'_> {
         reader.target = 0;
         reader.rewind(revision);
         self.next = index;
+    }
+
+    /// Seed only the live estimates. The decoder still analyzes the track,
+    /// so an old hint can never replace export metadata or a fresh result.
+    #[cfg(target_os = "none")]
+    pub fn seed(&mut self, i: usize, bpm: u32, key: &'static str) {
+        let reader = &mut self.readers[i];
+        reader.estimate_changed = false;
+        access(reader.pipe, |q| {
+            q.trace.bpm = bpm;
+            q.trace.key = (!key.is_empty()).then_some(key);
+        });
+    }
+
+    #[cfg(target_os = "none")]
+    pub fn take_estimate(&mut self, i: usize) -> Option<(u32, &'static str)> {
+        let reader = &mut self.readers[i];
+        core::mem::take(&mut reader.estimate_changed).then(|| {
+            access(reader.pipe, |q| {
+                (q.trace.bpm, q.trace.key.unwrap_or_default())
+            })
+        })
     }
 
     pub fn attach(&mut self, index: usize, detail: Detail) {
@@ -1003,7 +1058,7 @@ impl Player<'_> {
             for (rate, d) in rates.iter_mut().zip(&controls.decks) {
                 seeking |= d.usb_audio == State::Seeking;
                 if running(d) {
-                    *rate = d.motor_rate().unsigned_abs();
+                    *rate = travel_rate(d);
                 }
             }
         });
@@ -1063,15 +1118,15 @@ impl Player<'_> {
             let reverse = access(reader.pipe, |q| core::mem::take(&mut q.reverse));
             input(&mut |controls| {
                 let d = &mut controls.decks[i];
-                backward = !d.playing && d.scrub < 0 && d.usb_audio == State::Ready;
+                backward = d.scrub < 0 && d.usb_audio == State::Ready;
                 // Explicit transport changes and reversals take priority.
                 // Carry only wheel events received after the blocked stroke.
-                if let Reverse::Pending { frame, jog, key } = reverse
-                    && !backward
+                if let Reverse::Pending { frame, jog } = reverse
+                    && d.scrub == 0
                     && d.usb_audio == State::Ready
                     && d.cue == reader.revision
                     && d.seek == u64::from(reader.target)
-                    && ((key && d.scrub < 0) || (!key && d.scrub == 0 && (d.hold || !d.playing)))
+                    && (d.hold || !d.playing)
                     && d.jog.wrapping_sub(jog) <= 0
                 {
                     let extra = d.jog.wrapping_sub(jog);
@@ -1224,7 +1279,7 @@ impl Player<'_> {
                     // Retain previous answers until fresh evidence arrives.
                     let bpm = reader.estimate.bpm();
                     let key = reader.estimate.key();
-                    let (lead, end) = access(reader.pipe, |q| {
+                    let (lead, end, changed_bpm) = access(reader.pipe, |q| {
                         #[cfg(target_os = "none")]
                         q.supply.record(
                             fm1::time::cycles().wrapping_sub(start),
@@ -1232,7 +1287,13 @@ impl Player<'_> {
                             frames,
                             rate48,
                         );
-                        if bpm != 0 {
+                        let changed_bpm = bpm != 0 && bpm != q.trace.bpm;
+                        #[cfg(target_os = "none")]
+                        {
+                            reader.estimate_changed |=
+                                changed_bpm || (!key.is_empty() && Some(key) != q.trace.key);
+                        }
+                        if changed_bpm {
                             q.trace.bpm = bpm;
                         }
                         if !key.is_empty() {
@@ -1245,8 +1306,11 @@ impl Player<'_> {
                         if !reader.primed && q.consumed < target {
                             q.advance_to(target.min(end));
                         }
-                        (q.len, end)
+                        (q.len, end, changed_bpm)
                     });
+                    if changed_bpm {
+                        input(&mut |controls| controls.estimate_bpm(i, bpm));
+                    }
                     reader.remember(i, input, end, frames);
                     if lead < PREROLL {
                         if seeking {
@@ -1291,6 +1355,7 @@ impl Player<'_> {
                         d.usb_audio = state;
                         if rejected {
                             d.playing = false;
+                            controls.set_bpm(i, 0);
                         }
                     }
                 });
@@ -1328,7 +1393,7 @@ mod tests {
     #[test]
     fn refill_lead_uses_source_rate_and_tempo_and_ties_above_200_ms() {
         assert_eq!(
-            [0, 99, 100, 199, 200, 400].map(display_delay),
+            [0, 99, 100, 199, 200, 400].map(|ms| display_delay(ms, false)),
             [6, 6, 3, 3, 0, 0]
         );
         let pipe = Mutex::new(RefCell::new(Queue::new()));
@@ -1347,6 +1412,31 @@ mod tests {
             q.eof = true;
         });
         assert_eq!(lead_ms(&pipe, 1080), 200);
+    }
+
+    #[test]
+    fn held_scrub_spends_history_even_while_paused_or_at_eof() {
+        assert_eq!(
+            [0, 31, 32, 63, 64].map(|ms| display_delay(ms, true)),
+            [6, 6, 3, 3, 0]
+        );
+        let pipe = Mutex::new(RefCell::new(Queue::new()));
+        access(&pipe, |q| {
+            q.position(12_000);
+            q.history = 1_200;
+            q.len = 0;
+            q.eof = true;
+            q.trace.rate48 = true;
+        });
+        let mut deck = Controls::new().decks[0];
+        deck.usb_audio = State::Ready;
+        deck.scrub = -1;
+        assert!(running(&deck));
+        assert_eq!(lead_ms(&pipe, travel_rate(&deck)), 20);
+        deck.playing = true;
+        assert_eq!(lead_ms(&pipe, travel_rate(&deck)), 20);
+        access(&pipe, |q| q.position(1_200));
+        assert_eq!(lead_ms(&pipe, travel_rate(&deck)), LEAD_MS);
     }
 
     #[test]

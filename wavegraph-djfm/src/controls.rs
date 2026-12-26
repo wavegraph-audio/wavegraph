@@ -1,8 +1,10 @@
 //! Two permanent deck strips share one transport and one effect editor.
 //!
-//! SELECT focuses transport in MIX and routes Beat FX while its panel is
-//! visible. The two insert amounts, platters, and transport stay independent
-//! of the route. The audio worker sees only committed insert choices.
+//! PRESETS focuses transport. SELECT crossfades in MIX, browses in the
+//! library, and routes Beat FX in FX. The audio worker sees only committed
+//! insert choices.
+
+mod tempo;
 
 #[cfg(not(target_os = "none"))]
 use fm1_controls::Switch;
@@ -131,6 +133,8 @@ pub struct Settings {
     pub cross: u8,
     /// Tenths of a percent relative to the recording, from -80 to 80.
     pub pitch: i16,
+    /// Only the paired tempo transition can change this snapshot.
+    sync: Option<tempo::Match>,
     /// Hold the musical pitch independently of the transport speed.
     #[cfg(feature = "key-lock")]
     pub key_lock: bool,
@@ -174,7 +178,7 @@ impl Settings {
         true
     }
 
-    /// SELECT can move focus in the same sweep as PLAY. Refresh the
+    /// PRESETS can move focus in the same sweep as PLAY. Refresh the
     /// transport bindings against the destination before reading the edge.
     fn transport(&self, buttons: &mut FunctionButtons) {
         if !self.loaded() && !self.playing {
@@ -216,6 +220,7 @@ impl Settings {
             #[cfg(feature = "hercules")]
             cross: 128,
             pitch: 0,
+            sync: None,
             #[cfg(feature = "key-lock")]
             key_lock: false,
             #[cfg(feature = "key-lock")]
@@ -305,6 +310,11 @@ pub struct Controls {
     #[cfg(feature = "browser")]
     pub(crate) browser: crate::browser::Input,
     pub decks: [Settings; 2],
+    /// Hundredths of BPM on the original recording. Zero means unknown.
+    #[cfg(feature = "browser")]
+    bpm: [u32; 2],
+    #[cfg(feature = "browser")]
+    supplied: [bool; 2],
     /// Only CPU0 needs the markers. Keep them out of each audio job.
     #[cfg(feature = "hercules")]
     pub(crate) cues: [wavegraph_dj_core::Cues; 2],
@@ -338,6 +348,10 @@ impl Controls {
             #[cfg(feature = "browser")]
             browser: crate::browser::Input::new(),
             decks,
+            #[cfg(feature = "browser")]
+            bpm: [0; 2],
+            #[cfg(feature = "browser")]
+            supplied: [false; 2],
             #[cfg(feature = "hercules")]
             cues: [wavegraph_dj_core::Cues::EMPTY; 2],
             focus: 0,
@@ -383,14 +397,9 @@ impl Controls {
         let fx = buttons.register(Id::Fx);
         if self.bank != Bank::Mix {
             fx.blink(Rate::Slow);
-            let edit = buttons.register(Id::Edit);
-            if self.bank == Bank::Edit {
-                edit.blink(Rate::Fast);
-            }
         }
         #[cfg(feature = "browser")]
         {
-            buttons.register(Id::Seq);
             if self.browser.open {
                 buttons.register(Id::Arp);
             } else if self.bank == Bank::Mix
@@ -419,19 +428,36 @@ impl Controls {
         buttons
     }
 
-    /// Refresh the destination in the same sweep as SELECT. In the library
+    /// Refresh the destination in the same sweep as PRESETS. In the library
     /// ARP belongs to the browser, even while a deck is playing.
     fn focused_buttons(&self, buttons: &mut FunctionButtons) {
         let deck = &self.decks[self.focus];
         deck.transport(buttons);
+        #[cfg(feature = "browser")]
+        if self.browser.open {
+            return;
+        }
+        if self.sync_active() {
+            buttons.register(Id::Seq).steady();
+        } else if self.match_target(self.focus).is_some() {
+            buttons.register(Id::Seq).dim();
+        } else {
+            buttons.unregister(Id::Seq);
+        }
+        if self.bank != Bank::Mix {
+            let edit = buttons.register(Id::Edit);
+            if self.bank == Bank::Edit {
+                edit.blink(Rate::Fast);
+            }
+        }
         #[cfg(feature = "key-lock")]
-        if self.bank == Bank::Mix && !self.browser.open {
+        if self.bank == Bank::Mix {
             if self.key_fault || !deck.usb || !deck.loaded() {
-                buttons.unregister(Id::Arp);
+                buttons.unregister(Id::Edit);
             } else if deck.key_lock {
-                buttons.register(Id::Arp).steady();
+                buttons.register(Id::Edit).steady();
             } else {
-                buttons.register(Id::Arp).dim();
+                buttons.register(Id::Edit).dim();
             }
         }
     }
@@ -444,17 +470,19 @@ impl Controls {
     /// same lock that switches sources, without doing I/O in the lock.
     #[cfg(feature = "browser")]
     pub(crate) fn load_usb(&mut self, index: usize) -> bool {
-        let deck = &mut self.decks[index];
-        if deck.playing {
+        if self.decks[index].playing {
             return false;
         }
-        deck.set_usb(true);
+        self.set_bpm(index, 0);
+        self.decks[index].set_usb(true);
         self.cues[index] = wavegraph_dj_core::Cues::EMPTY;
         true
     }
 
     #[cfg(feature = "browser")]
     pub(crate) fn clear_usb(&mut self) {
+        self.unlink();
+        self.bpm = [0; 2];
         self.startup.mount(false);
         self.cues.fill(wavegraph_dj_core::Cues::EMPTY);
         for deck in &mut self.decks {
@@ -512,6 +540,13 @@ impl Controls {
             return;
         }
         // Route all coalesced turns to the bank that will be drawn.
+        // PRESETS owns focus in all banks, even on the sweep that loads
+        // a file. Refresh before interpreting PLAY, SEQ, or EDIT.
+        let focus = turn(Encoder::Presets);
+        if focus != 0 {
+            self.focus = usize::from(focus > 0);
+            self.focused_buttons(&mut buttons);
+        }
         // When leaving EDIT, apply the last detent before committing.
         let fx = buttons[Id::Fx].pressed();
         let edit = buttons[Id::Edit].pressed();
@@ -536,16 +571,16 @@ impl Controls {
         );
         #[cfg(not(feature = "browser"))]
         let browsing = false;
+        let sync_edge = !browsing && buttons[Id::Seq].pressed();
+        if sync_edge {
+            self.toggle_sync(self.focus);
+        }
         if !browsing {
             if self.bank == Bank::Mix {
-                if selection != 0 {
-                    self.focus = usize::from(selection > 0);
-                    self.focused_buttons(&mut buttons);
-                }
                 #[cfg(feature = "key-lock")]
-                if buttons[Id::Arp].available() {
+                if !fx && buttons[Id::Edit].available() {
                     let deck = &mut self.decks[self.focus];
-                    if buttons[Id::Arp].pressed() {
+                    if edit {
                         deck.key_lock = !deck.key_lock;
                     }
                     if deck.key_lock {
@@ -606,12 +641,11 @@ impl Controls {
         #[cfg(feature = "hercules")]
         if buttons[Id::Lfo].pressed() {
             crate::hercules::crossfade(self, 64);
-        } else {
-            // PRESETS stays live in every bank and in the library. Move
-            // eight MIDI units from the last physical or panel position.
+        } else if !browsing && self.bank == Bank::Mix {
+            // Move eight MIDI units from the last physical or panel position.
             // Treat the right stop as 128 on the way back so both ends
             // are exactly eight detents from the center at 64.
-            let ticks = turn(Encoder::Presets);
+            let ticks = selection;
             if ticks != 0 {
                 let from = if self.crossfader == 127 {
                     128
@@ -626,8 +660,11 @@ impl Controls {
         let [k1, k2, k3, k4] = Encoder::KNOBS.map(turn);
         match self.bank {
             Bank::Mix => {
-                self.decks[0].mix(k1, k2);
-                self.decks[1].mix(k4, k3);
+                // Do not let a turn from the unlink sweep replace the
+                // restored tempo. Both channel gains stay live.
+                let frozen = sync_edge || self.sync_active();
+                self.decks[0].mix(if frozen { 0 } else { k1 }, k2);
+                self.decks[1].mix(if frozen { 0 } else { k4 }, k3);
             }
             Bank::Fx | Bank::Edit => {
                 self.fx.division = turn_bounded(self.fx.division, k2, 1, 0..=4);
@@ -691,7 +728,7 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Select};
+    use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Presets, Select};
     use fm1_controls::PlayLedState;
 
     // Supply simultaneous switch edges, held piano keys, and encoder turns.
@@ -727,8 +764,7 @@ mod tests {
 
     #[cfg(feature = "hercules")]
     #[test]
-    fn presets_moves_the_shared_crossfader_and_lfo_wins_a_simultaneous_turn() {
-        use Encoder::Presets;
+    fn select_moves_the_shared_crossfader_and_lfo_wins_a_simultaneous_turn() {
         let mut c = Controls::new();
         for (ticks, position, gains) in [
             (-8, 0, [128, 0]),
@@ -736,17 +772,18 @@ mod tests {
             (8, 127, [0, 128]),
             (-8, 64, [128, 128]),
         ] {
-            sweep(&mut c, &[], &[], &[(Presets, ticks)]);
+            sweep(&mut c, &[], &[], &[(Select, ticks)]);
             assert_eq!(c.crossfader, position);
             assert_eq!(c.decks.map(|d| d.cross), gains);
             assert_eq!(c.buttons()[Id::Lfo].available(), position != 64);
         }
 
         crate::hercules::crossfade(&mut c, 37);
-        sweep(&mut c, &[Button::Fx], &[], &[(Presets, 1)]);
+        sweep(&mut c, &[Button::Fx], &[], &[(Select, 1), (Presets, 1)]);
         assert_eq!(c.bank, Bank::Fx);
-        assert_eq!(c.crossfader, 45);
-        sweep(&mut c, &[Button::Lfo], &[], &[(Presets, -1)]);
+        assert_eq!((c.crossfader, c.focus, c.fx.route), (37, 1, Route::B));
+        sweep(&mut c, &[Button::Fx], &[], &[]);
+        sweep(&mut c, &[Button::Lfo], &[], &[(Select, -1)]);
         assert_eq!(c.crossfader, 64);
         assert!(!c.buttons()[Id::Lfo].available());
     }
@@ -755,19 +792,100 @@ mod tests {
     #[test]
     fn presets_is_live_in_the_library_only_after_setup() {
         let mut c = Controls::boot();
-        sweep(&mut c, &[], &[], &[(Encoder::Presets, 1)]);
-        assert_eq!(c.crossfader, 64);
+        sweep(&mut c, &[], &[], &[(Presets, 1)]);
+        assert_eq!((c.focus, c.crossfader), (0, 64));
         sweep(&mut c, &[Button::Home], &[], &[]);
         sweep(&mut c, &[Button::Sel], &[], &[]);
         assert!(c.browser.open);
-        sweep(&mut c, &[], &[], &[(Encoder::Presets, -1)]);
-        assert_eq!(c.crossfader, 56);
+        sweep(&mut c, &[], &[], &[(Presets, 1), (Select, -1)]);
+        assert_eq!((c.focus, c.crossfader), (1, 64));
         assert!(c.browser.open);
     }
 
     #[cfg(feature = "browser")]
     #[test]
-    fn transport_follows_the_new_focus_even_on_the_select_sweep() {
+    fn seq_matches_the_other_motor_without_moving_cues_or_stealing_gain() {
+        use fm1_controls::buttons::Animation;
+        let mut c = Controls::new();
+        for (i, bpm) in [12_825, 13_000].into_iter().enumerate() {
+            assert!(c.load_usb(i));
+            c.decks[i].usb_audio = crate::stream::State::Ready;
+            c.decks[i].seek = [100, 3456][i];
+            c.set_bpm(i, bpm);
+        }
+        let positions = c.decks.map(|d| (d.cue, d.seek));
+        sweep(&mut c, &[Button::Play], &[], &[(Knob1, 15), (Knob4, -31)]);
+        assert_eq!(c.buttons()[Id::Seq].animation(), Some(Animation::Dim));
+        // B should follow 128.25 * 1.015 = 130.17375 BPM. A held
+        // nudge changes the live speed but never the persistent target.
+        sweep(&mut c, &[Button::Seq], &[54], &[(Presets, 1), (Select, -2)]);
+        assert_eq!((c.focus, c.crossfader), (1, 48));
+        assert_eq!(c.buttons()[Id::Seq].animation(), Some(Animation::Steady));
+        assert_eq!(c.decks.map(|d| d.pitch), [15, 1]);
+        assert_eq!(c.decks[0].motor_rate(), 975);
+        assert_eq!(c.decks.map(|d| d.bpm_tenths(0)), [1302; 2]);
+        assert_eq!(c.decks.map(|d| (d.cue, d.seek)), positions);
+        assert_eq!(c.decks.map(|d| d.playing), [true, false]);
+        for (rate48, unity) in [(false, 65_510.), (true, 71_303.)] {
+            let expected = unity * 130.17375 / 130.;
+            let step = f64::from(c.decks[1].source_step(rate48));
+            assert!((step - expected).abs() <= 0.5);
+        }
+        sweep(
+            &mut c,
+            &[],
+            &[],
+            &[(Knob1, -30), (Knob2, 3), (Knob3, -5), (Knob4, 80)],
+        );
+        assert_eq!(c.decks.map(|d| (d.pitch, d.gain)), [(15, 76), (1, 60)]);
+        sweep(&mut c, &[Button::Seq], &[], &[(Presets, -1), (Knob4, 6)]);
+        assert!(!c.sync_active());
+        assert_eq!(c.decks.map(|d| d.pitch), [15, -31]);
+        assert_eq!(c.decks.map(|d| (d.cue, d.seek)), positions);
+        sweep(&mut c, &[], &[], &[(Knob1, 1), (Knob4, -1)]);
+        assert_eq!(c.decks.map(|d| d.pitch), [16, -32]);
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn sync_requires_usable_tempos_and_expires_only_on_an_accepted_replacement() {
+        let mut c = Controls::new();
+        for i in 0..2 {
+            assert!(c.load_usb(i));
+            c.decks[i].usb_audio = crate::stream::State::Ready;
+        }
+        c.set_bpm(0, 12_000);
+        c.estimate_bpm(0, 14_000);
+        c.decks[0].playing = true;
+        assert!(!c.buttons()[Id::Seq].available());
+        c.estimate_bpm(1, 12_961);
+        c.toggle_sync(0);
+        assert!(!c.sync_active(), "do not clamp a false match");
+        c.estimate_bpm(1, 12_960);
+        c.toggle_sync(0);
+        assert_eq!(c.decks[0].pitch, 80);
+        c.estimate_bpm(1, 12_635);
+        assert_eq!(c.decks[1].bpm_tenths(12_635), 1296);
+        c.decks[1].jump(1024);
+        assert!(c.sync_active());
+        assert!(!c.load_usb(0));
+        assert!(c.sync_active());
+        assert!(c.load_usb(1));
+        assert_eq!(c.decks[0].pitch, 0);
+        assert!(!c.sync_active());
+        c.decks[1].usb_audio = crate::stream::State::Ready;
+        assert!(!c.buttons()[Id::Seq].available());
+        c.set_bpm(1, 11_040);
+        c.toggle_sync(0);
+        assert_eq!(c.decks[0].pitch, -80);
+        c.clear_usb();
+        assert!(!c.sync_active());
+        assert_eq!(c.decks[0].pitch, 0);
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn transport_follows_the_new_focus_even_on_the_presets_sweep() {
         let mut c = Controls::boot();
         sweep(&mut c, &[Button::Home], &[], &[]);
         assert!(!c.buttons().play().available());
@@ -775,10 +893,10 @@ mod tests {
         assert!(!c.buttons()[Id::Edit].available());
         assert!(!c.buttons()[Id::Arp].available());
         c.decks[1].usb_audio = crate::stream::State::Ready;
-        sweep(&mut c, &[Button::Play], &[], &[(Select, 1)]);
+        sweep(&mut c, &[Button::Play], &[], &[(Presets, 1)]);
         assert!(c.decks[1].playing);
         assert_eq!(c.buttons().play().color(), PlayColor::Green);
-        sweep(&mut c, &[Button::Play], &[], &[(Select, -1)]);
+        sweep(&mut c, &[Button::Play], &[], &[(Presets, -1)]);
         assert!(!c.buttons().play().available());
         assert!(!c.decks[0].playing);
         assert!(c.decks[1].playing);
@@ -790,17 +908,17 @@ mod tests {
         use crate::stream::State;
         use fm1_controls::buttons::{Animation, DimPwm};
         let mut c = Controls::boot();
-        assert!(!c.buttons()[Id::Arp].available());
+        assert!(!c.buttons()[Id::Edit].available());
         sweep(&mut c, &[Button::Home], &[], &[]);
         assert!(c.load_usb(1));
-        assert!(!c.buttons()[Id::Arp].available());
+        assert!(!c.buttons()[Id::Edit].available());
         c.decks[1].usb_audio = State::Ready;
         // Focus and engage B from an empty A in one sweep.
         sweep(
             &mut c,
-            &[Button::Arp],
+            &[Button::Edit],
             &[],
-            &[(Select, 1), (Algorithm, i8::MIN), (Knob1, 3), (Knob4, -2)],
+            &[(Presets, 1), (Algorithm, i8::MIN), (Knob1, 3), (Knob4, -2)],
         );
         assert_eq!(c.decks.map(|d| d.pitch), [3, -2]);
         assert_eq!(
@@ -808,27 +926,27 @@ mod tests {
             [(false, 0), (true, -2)]
         );
         let mut lights = ButtonLights::default();
-        assert!(c.leds(&mut lights, 0).is_on(Button::Arp));
+        assert!(c.leds(&mut lights, 0).is_on(Button::Edit));
         // Holding a toggle across a scan never retriggers it.
-        let held = [Button::Arp.into()];
+        let held = [Button::Edit.into()];
         c.scan(&Scan::from_switches(&held, &held));
         assert!(c.decks[1].key_lock);
-        sweep(&mut c, &[Button::Arp], &[], &[(Select, -1)]);
-        assert!(!c.buttons()[Id::Arp].available());
+        sweep(&mut c, &[Button::Edit], &[], &[(Presets, -1)]);
+        assert!(!c.buttons()[Id::Edit].available());
         assert!(!c.decks[0].key_lock);
 
         assert!(c.load_usb(0));
         c.decks[0].usb_audio = State::Ready;
-        assert_eq!(c.buttons()[Id::Arp].animation(), Some(Animation::Dim));
+        assert_eq!(c.buttons()[Id::Edit].animation(), Some(Animation::Dim));
         let mut dim = DimPwm::default();
         let mut lights = ButtonLights::default();
         for _ in 0..12 {
-            assert_eq!(c.leds(&mut lights, 0).is_on(Button::Arp), dim.sample());
+            assert_eq!(c.leds(&mut lights, 0).is_on(Button::Edit), dim.sample());
         }
-        sweep(&mut c, &[Button::Arp], &[], &[(Algorithm, i8::MAX)]);
-        assert_eq!(c.buttons()[Id::Arp].animation(), Some(Animation::Steady));
+        sweep(&mut c, &[Button::Edit], &[], &[(Algorithm, i8::MAX)]);
+        assert_eq!(c.buttons()[Id::Edit].animation(), Some(Animation::Steady));
         assert_eq!(c.decks.map(|d| d.semitones), [2, -2]);
-        sweep(&mut c, &[Button::Arp], &[], &[(Algorithm, -1)]);
+        sweep(&mut c, &[Button::Edit], &[], &[(Algorithm, -1)]);
         assert_eq!(
             c.decks.map(|d| (d.key_lock, d.semitones)),
             [(false, 2), (true, -2)]
@@ -846,7 +964,7 @@ mod tests {
         let mut c = Controls::new();
         assert!(c.load_usb(0));
         c.decks[0].usb_audio = crate::stream::State::Ready;
-        sweep(&mut c, &[Button::Arp], &[], &[(Algorithm, 1)]);
+        sweep(&mut c, &[Button::Edit], &[], &[(Algorithm, 1)]);
         let decks = c.decks;
         assert!(decks[0].key_lock);
         sweep(&mut c, &[Button::Sel], &[], &[]);
@@ -856,11 +974,11 @@ mod tests {
         sweep(&mut c, &[Button::Fx, Button::Arp], &[], &[(Algorithm, 1)]);
         assert_eq!(c.fx.beat, Beat::Spiral);
         assert!(!c.buttons()[Id::Arp].available());
-        sweep(&mut c, &[Button::Fx], &[], &[]);
-        assert!(c.buttons()[Id::Arp].available());
+        sweep(&mut c, &[Button::Fx, Button::Edit], &[], &[]);
+        assert!(c.buttons()[Id::Edit].available());
         c.key_fault = true;
-        assert!(!c.buttons()[Id::Arp].available());
-        sweep(&mut c, &[Button::Arp], &[], &[(Algorithm, 1)]);
+        assert!(!c.buttons()[Id::Edit].available());
+        sweep(&mut c, &[Button::Edit], &[], &[(Algorithm, 1)]);
         assert_eq!(c.decks, decks);
         sweep(&mut c, &[Button::Sel], &[], &[]);
         assert!(c.buttons()[Id::Arp].available(), "rescan still works");
@@ -877,7 +995,7 @@ mod tests {
         assert!(leds.is_on(PianoKey::BLACK[10]));
         assert_eq!(leds.play(), PlayLedState::Green);
 
-        sweep(&mut c, &[], &[53, 55, 75, 78], &[(Select, 2)]);
+        sweep(&mut c, &[], &[53, 55, 75, 78], &[(Presets, 2)]);
         assert_eq!((c.decks[0].scrub, c.decks[1].nudge), (0, 0));
         assert_eq!(c.leds(&mut lights, 1).play(), PlayLedState::Red);
         sweep(&mut c, &[Button::Play], &[55, 75], &[]);
@@ -886,7 +1004,7 @@ mod tests {
 
         sweep(&mut c, &[], &[54, 79], &[]);
         assert_eq!((c.decks[0].nudge, c.decks[1].scrub), (-1, 1));
-        sweep(&mut c, &[Button::Rec], &[56, 77], &[(Select, -1)]);
+        sweep(&mut c, &[Button::Rec], &[56, 77], &[(Presets, -1)]);
         assert_eq!((c.decks[0].nudge, c.decks[1].scrub), (1, -1));
         assert_eq!((c.decks[0].playing, c.decks[0].cue), (false, 1));
         assert_eq!((c.decks[1].playing, c.decks[1].cue), (true, 0));
@@ -978,7 +1096,7 @@ mod tests {
     #[test]
     fn master_route_is_independent_of_transport_and_algorithm() {
         let mut c = Controls::new();
-        sweep(&mut c, &[], &[], &[(Select, 1)]);
+        sweep(&mut c, &[], &[], &[(Presets, 1)]);
         sweep(
             &mut c,
             &[Button::Fx, Button::Play],
@@ -1004,7 +1122,7 @@ mod tests {
         );
         assert_eq!(c.focus, 1);
         sweep(&mut c, &[Button::Fx], &[], &[]);
-        sweep(&mut c, &[], &[], &[(Select, -1)]);
+        sweep(&mut c, &[], &[], &[(Presets, -1)]);
         assert_eq!((c.focus, c.fx.route), (0, Route::A));
     }
 

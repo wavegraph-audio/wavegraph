@@ -181,8 +181,7 @@ impl Deck {
             _ => 1.0,
         };
         self.rate48 = input.rate48;
-        let unity = if self.rate48 { 71303 } else { 65510 };
-        let source = (unity * i32::from(settings.motor_rate()) + 500) / 1000;
+        let source = settings.source_step(self.rate48);
         self.step = rounded(pitch * if self.rate48 { 71303.0 } else { 65510.0 });
         let (mut offset, mut attack) = self.scan.align(input, source, self.step, self.residue);
         let delta = i64::from(input.frame) - i64::from(self.frame) + i64::from(offset - self.start);

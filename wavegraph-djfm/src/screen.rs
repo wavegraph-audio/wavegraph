@@ -361,6 +361,7 @@ impl Screen {
                 }
                 let cues = &controls.cues[i];
                 let changed_cues = *cues != old.cues[i];
+                let sync_changed = controls.sync_active() != old.sync_active();
                 let old = self.live[i];
                 let live = old.next(&mut trace, track, &d, status.ticks);
                 let redraw = layout || d.cue != previous.cue || old.generation != live.generation;
@@ -393,7 +394,6 @@ impl Screen {
                 }
                 let rail = layout
                     || old.bpm_tenths != live.bpm_tenths
-                    || old.estimated != live.estimated
                     || (old.key != live.key && track.key.is_empty());
                 #[cfg(feature = "key-lock")]
                 let offset = |deck: &Settings, fault: bool| {
@@ -432,6 +432,13 @@ impl Screen {
                     }
                     _ => pitch.or(clocks),
                 };
+                // If both decks already have the same tempo, syncing
+                // changes just two captions. Leave the clocks untouched.
+                if rail || sync_changed || old.estimated != live.estimated {
+                    canvas
+                        .tempo_caption(i, top, live.estimated, controls.sync_active())
+                        .include(&mut dirty[2 + i]);
+                }
                 if draw_lane {
                     let preview = &mut self.previews[i];
                     if old.generation != live.generation || !d.loaded() {
@@ -450,7 +457,7 @@ impl Screen {
             #[cfg(feature = "browser")]
             if cfg!(target_os = "none") || d.usb {
                 if layout {
-                    let hint = if fx { "SEQ LOAD" } else { "SEL LOAD" };
+                    let hint = if fx { "HOME > SEL" } else { "SEL LOAD" };
                     canvas.small([83, 156][i], 168, hint, DECK[i]);
                 }
                 continue;

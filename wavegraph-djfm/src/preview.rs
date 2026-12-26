@@ -31,7 +31,7 @@ const STILLS: [usize; 5] = [120, 195, 285, 442, 550];
 /// each simulated switch snapshot with the detents from that same sweep.
 fn perform(controls: &mut Controls, tick: usize) {
     use Button::{Edit, Fx, Glo, Play, Rec, Sel};
-    use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Select};
+    use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Presets, Select};
 
     let beat = tick / 8;
     let sub = tick % 8;
@@ -63,8 +63,8 @@ fn perform(controls: &mut Controls, tick: usize) {
         |switch| key.is_some_and(|k| switch == Switch::Piano(k)),
         |encoder| match (encoder, beat, sub) {
             // Lower B for the scratch, launch on bar three, and blend.
-            (Select, 4 | 25 | 56, 0) => 1,
-            (Select, 16 | 34 | 54, 0) => -1,
+            (Presets, 4 | 56, 0) | (Select, 25, 0) => 1,
+            (Presets, 54, 0) | (Select, 16 | 34, 0) => -1,
             (Knob3, 4, 0) => -23,
             (Knob3, 8..12, 0 | 2 | 4 | 6) => 1,
             (Knob2, 8..12, 0 | 4) => -1,

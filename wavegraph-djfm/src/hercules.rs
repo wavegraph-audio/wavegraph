@@ -44,13 +44,16 @@ fn jump(d: &mut Settings, action: Option<Jump>) {
 }
 
 impl Strip {
-    fn tempo(&mut self, d: &mut Settings, value: u8) {
+    fn tempo(&mut self, d: &mut Settings, value: u8, synced: bool) {
         let next = tempo(value, 80);
+        // Remember movement even while the link owns both tempos. A
+        // crossing during sync must not count as pickup after unlinking.
+        let previous = self.fader.replace(next).unwrap_or(next);
+
         // A knob edit or reconnect can leave the fader on the wrong
         // side of the active tempo. Accept either an exact match or a
         // crossing so a skipped MIDI step cannot make pickup impossible.
-        let previous = self.fader.replace(next).unwrap_or(next);
-        if (previous.min(next)..=previous.max(next)).contains(&d.pitch) {
+        if !synced && (previous.min(next)..=previous.max(next)).contains(&d.pitch) {
             d.pitch = next;
         }
     }
@@ -175,6 +178,10 @@ impl Surface {
             }
             _ => {}
         }
+        if let Some(deck) = mix_ultra::sync_press(message) {
+            controls.toggle_sync(deck.index());
+            return true;
+        }
         let Some(control) = mix_ultra::decode(&message) else {
             return false;
         };
@@ -268,7 +275,8 @@ impl Surface {
                 controls.fx.route = route;
             }
             Control::Tempo(deck, value) => {
-                self.strips[deck.index()].tempo(&mut decks[deck.index()], value)
+                let synced = controls.sync_active();
+                self.strips[deck.index()].tempo(&mut controls.decks[deck.index()], value, synced)
             }
             Control::Eq(deck, band, value) => {
                 decks[deck.index()].eq[band.index()] =
@@ -346,11 +354,13 @@ impl Surface {
         let mut packets = [[0; 4]; LAMPS];
         let slow = status.ticks % 50 < 25;
         let fast = status.ticks % 25 < 13;
-        for (deck, row) in [Deck::A, Deck::B]
-            .into_iter()
-            .zip(packets.as_chunks_mut::<11>().0)
-        {
+        // Group the two SYNC lamps after the independent strip lamps.
+        // Both light from the same link, regardless of panel focus.
+        let (rows, sync) = packets.as_chunks_mut::<STRIP_LAMPS>();
+        let linked = controls.sync_active();
+        for (deck, row) in [Deck::A, Deck::B].into_iter().zip(rows) {
             let i = deck.index();
+            sync[i] = packet(mix_ultra::sync_led(deck, linked));
             let d = &controls.decks[i];
             let cues = &controls.cues[i];
             let loaded = d.loaded();
@@ -378,7 +388,8 @@ impl Surface {
     }
 }
 
-pub(crate) const LAMPS: usize = 2 * (2 + 8 + 1);
+const STRIP_LAMPS: usize = 2 + 8 + 1;
+pub(crate) const LAMPS: usize = 2 * STRIP_LAMPS + 2;
 
 #[cfg(test)]
 mod tests {
@@ -462,7 +473,7 @@ mod tests {
 
         let mut r = Rig::new();
         r.controls
-            .apply(|_| false, |_| false, |e| i8::from(e == Encoder::Select));
+            .apply(|_| false, |_| false, |e| i8::from(e == Encoder::Presets));
         r.send([9, 0x90, 0, 127]);
         assert!(r.controls.browser.open);
         assert_eq!(r.controls.browser.pop(), None);
@@ -692,6 +703,38 @@ mod tests {
         r.surface.release(&mut r.controls);
         r.send([11, 0xb1, 8, 127]);
         assert_eq!(r.controls.decks[0].pitch, 11);
+    }
+
+    #[test]
+    fn sync_uses_the_pressed_strip_and_waits_for_both_faders_to_pick_up_again() {
+        let mut r = Rig::new();
+        for channel in [0xb1, 0xb2] {
+            r.send([11, channel, 8, 64]);
+        }
+        r.send([11, 0xb1, 8, 32]);
+        r.send([11, 0xb2, 8, 80]);
+        let rates = |r: &Rig| r.controls.decks.map(|d| d.tempo_rate());
+        assert_eq!(rates(&r), [1040, 980]);
+
+        // B follows A without selecting B. Both faders cross their old
+        // positions while disabled and end up on the opposite sides.
+        r.send([9, 0x92, 5, 127]);
+        assert_eq!(r.controls.focus, 0);
+        assert_eq!(rates(&r), [1040; 2]);
+        r.send([11, 0xb1, 8, 127]);
+        r.send([11, 0xb2, 8, 0]);
+        assert_eq!(rates(&r), [1040; 2]);
+
+        // Either press can unlink. Small movements on the wrong side
+        // must not jump the mix as soon as the link drops.
+        r.send([9, 0x91, 5, 127]);
+        assert_eq!(rates(&r), [1040, 980]);
+        r.send([11, 0xb1, 8, 120]);
+        r.send([11, 0xb2, 8, 4]);
+        assert_eq!(rates(&r), [1040, 980]);
+        r.send([11, 0xb1, 8, 31]);
+        r.send([11, 0xb2, 8, 82]);
+        assert_eq!(rates(&r), [1041, 977]);
     }
 
     #[test]

@@ -108,6 +108,7 @@ impl Screen {
         if !fresh && let (Some(old), Some(next)) = (&self.page, &mut self.next) {
             next.follow(old);
         }
+        let mut destination_changed = controls.focus != old.focus;
         if fresh || self.next.is_some() {
             let before = self.page.as_ref();
             let page = self.next.as_ref().or(before).expect("initial view");
@@ -122,6 +123,7 @@ impl Screen {
             {
                 canvas.directory(page, controls.focus);
                 dirty[0] = Some(Area::new(0, 38, 240, 202));
+                destination_changed = false;
             } else if let Some(old) = before
                 && old != page
             {
@@ -130,12 +132,17 @@ impl Screen {
                         dirty[slot] = Some(canvas.row(page, index));
                     }
                 }
-                canvas.details(page, controls.focus);
+                canvas.details(page);
                 dirty[2] = Some(Area::new(0, DETAILS, 240, 18));
             }
             if let Some(page) = self.next.take() {
                 self.page = Some(page);
             }
+        }
+        // PRESETS is local. Redraw the destination even if the USB task
+        // is still reading and has not published a new directory.
+        if destination_changed && self.page.as_ref().is_some_and(|p| p.offline.is_none()) {
+            dirty[3] = Some(canvas.destination(controls.focus));
         }
         if fresh {
             dirty = [None; 6];
@@ -183,8 +190,18 @@ impl<P: Stored> Canvas<'_, P> {
         for i in 0..page.items.len() {
             self.row(page, i);
         }
-        self.details(page, focus);
-        self.small(120, 225, "SEL Open/Load   1 A   2 B   HOME Decks", WHITE);
+        self.details(page);
+        self.left(4, 225, "PRESETS", WHITE);
+        self.destination(focus);
+        self.left(90, 225, "SEL Open/Load", WHITE);
+        self.left(176, 225, "HOME Decks", WHITE);
+    }
+
+    fn destination(&mut self, focus: usize) -> Area {
+        for (i, x) in [49, 68].into_iter().enumerate() {
+            self.deck_badge(i, x, 223, focus == i, PLATE);
+        }
+        Area::new(49, 223, 36, 14)
     }
 
     fn row(&mut self, page: &View, index: usize) -> Area {
@@ -206,7 +223,7 @@ impl<P: Stored> Canvas<'_, P> {
         } else {
             ICE
         };
-        if row.kind == "USB" {
+        if row.folder && row.kind == "USB" {
             // Only the virtual drive shortcut has a plug. A directory
             // named Files on disk keeps its ordinary folder glyph.
             let ink = if selected { INK } else { MINT };
@@ -216,7 +233,7 @@ impl<P: Stored> Canvas<'_, P> {
             self.rect(23, y + 9, 2, 2, bg);
             self.rect(23, y + 13, 2, 2, bg);
             self.rect(10, y + 11, 3, 2, bg);
-        } else if row.kind == "DIR" {
+        } else if row.folder {
             self.rect(10, y + 6, 7, 3, accent);
             self.rect(10, y + 8, 15, 9, accent);
             self.rect(11, y + 10, 13, 1, bg);
@@ -224,21 +241,15 @@ impl<P: Stored> Canvas<'_, P> {
             self.small(18, y + 7, &row.kind, accent);
         }
         let ink = if selected { INK } else { WHITE };
-        if row.extension.is_empty() {
-            self.left(37, y + 7, &row.title, ink);
-        } else {
-            // 25 six-pixel cells end at x=186. The four format cells
-            // span x=196..219, leaving the selection arrow unobstructed.
-            self.left(37, y + 7, &crate::browser::label::<25>(&row.title), ink);
-            self.small(208, y + 7, &row.extension, accent);
-        }
+        // 31 six-pixel cells end at x=222, short of the selection arrow.
+        self.left(37, y + 7, &row.title, ink);
         if selected {
             self.small(232, y + 7, ">", INK);
         }
         Area::new(0, y, 240, ROW)
     }
 
-    fn details(&mut self, page: &View, focus: usize) {
+    fn details(&mut self, page: &View) {
         self.rect(0, DETAILS, 240, 18, INK);
         if let Some(note) = page.notice {
             self.left(6, DETAILS + 3, note, WHITE);
@@ -246,16 +257,8 @@ impl<P: Stored> Canvas<'_, P> {
         } else if !page.detail.is_empty() {
             self.left(6, DETAILS + 3, &page.detail, ICE);
             return;
-        } else if page.bytes.is_some() {
-            self.left(
-                6,
-                DETAILS + 3,
-                ["SEL loads A", "SEL loads B"][focus],
-                DECK[focus],
-            );
-        } else {
-            self.left(6, DETAILS + 3, "ARP to rescan", MUTED);
         }
+        self.left(6, DETAILS + 3, "ARP to rescan", MUTED);
         if let Some(bytes) = page.bytes {
             let mut size = heapless::String::<20>::new();
             if bytes < 1_000_000 {
@@ -277,6 +280,42 @@ impl<P: Stored> Canvas<'_, P> {
 mod tests {
     use super::*;
     use crate::browser::Item;
+    use fm1_controls::Encoder;
+
+    #[test]
+    fn presets_updates_the_destination_over_metadata_without_a_usb_refresh() {
+        let mut controls = Controls::new();
+        controls.browser.select();
+        let mut page = View {
+            detail: "Unit  128.50  Cm".try_into().expect("metadata"),
+            ..View::default()
+        };
+        page.items.push(Item::default()).expect("row");
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut image = blank();
+        let status = Status::default();
+        screen.draw(&mut image, &controls, status);
+        let a = image;
+        for (turn, focus) in [(1, 1), (-1, 0)] {
+            controls.apply(
+                |_| false,
+                |_| false,
+                |e| if e == Encoder::Presets { turn } else { 0 },
+            );
+            let dirty = screen.draw(&mut image, &controls, status);
+            assert_eq!(dirty[3], Some(Area::new(49, 223, 36, 14)));
+            assert!(dirty[4].is_some() && dirty[5].is_some());
+            assert!(dirty[..3].iter().all(Option::is_none));
+            assert_eq!(image[38 * WIDTH..220 * WIDTH], a[38 * WIDTH..220 * WIDTH]);
+            for (i, x) in [49, 68].into_iter().enumerate() {
+                let color = if focus == i { DECK[i] } else { PLATE };
+                assert_eq!(image[224 * WIDTH + x + 1], color);
+            }
+            assert_eq!(screen.draw(&mut image, &controls, status), [None; 6]);
+        }
+        assert!(image == a);
+    }
 
     #[test]
     fn equal_titles_align_and_crossfader_motion_stays_in_its_cell() {
@@ -407,7 +446,6 @@ mod tests {
                 .push(Item {
                     title: name.try_into().expect("title"),
                     kind: "MP3".try_into().expect("format"),
-                    extension: Default::default(),
                     folder: false,
                 })
                 .expect("row");

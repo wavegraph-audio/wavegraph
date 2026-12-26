@@ -128,7 +128,7 @@ mod tests {
         c.check_startup(0, LinkState::Scanning, false);
         press(&mut c, Button::Sel);
         let mut lights = ButtonLights::default();
-        for (edge, open) in [(Button::Sel, true), (Button::Seq, false)] {
+        for (edge, open) in [(Button::Sel, true), (Button::Home, false)] {
             press(&mut c, edge);
             assert_eq!(c.browser.open, open);
             let animation = if open {
@@ -139,7 +139,8 @@ mod tests {
             assert_eq!(c.buttons()[Id::Sel].animation(), Some(animation));
             for tick in 0..256 {
                 let leds = c.leds(&mut lights, tick);
-                for button in [Button::Glo, Button::Seq, Button::Fx] {
+                assert!(!leds.is_on(Button::Seq));
+                for button in [Button::Glo, Button::Fx] {
                     assert!(leds.is_on(button), "{button:?} dark at tick {tick}");
                 }
             }
