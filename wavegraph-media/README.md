@@ -16,8 +16,10 @@ through `cap-std`.
 
 ## Desktop file decoding
 
-Each format feature enables the `std` loader and its Symphonia decoder.
-Choose any combination. WaveGraph DJ enables all seven by default.
+Each format feature enables the `std` loader, upstream Symphonia container
+and tag readers, and the corresponding [WaveGraph decoder](../codecs/).
+WAV and AIFF share the PCM decoder. Choose any combination. WaveGraph DJ
+enables all seven by default.
 
 | Feature | Audio files | Metadata used for display |
 | --- | --- | --- |

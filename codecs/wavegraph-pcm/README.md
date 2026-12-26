@@ -1,0 +1,27 @@
+# wavegraph-pcm
+
+Convert interleaved integer, IEEE floating-point, and G.711 samples
+to interleaved signed 16-bit PCM in safe `no_std` Rust. The caller owns
+both buffers. No allocation, resampling, or channel mixing is required.
+
+```rust
+use wavegraph_codec::AudioSpec;
+use wavegraph_pcm::{PcmFormat, PcmFrameDecoder};
+
+let spec = AudioSpec { rate: 44_100, channels: 2 };
+let mut decoder = PcmFrameDecoder::try_new(PcmFormat::U8, spec, None)?;
+let mut out = [0; 4];
+let frames = decoder.decode_into(&[0, 128, 255, 64], &mut out)?;
+assert_eq!(frames, 2);
+assert_eq!(out, [i16::MIN, 0, 32512, -16384]);
+# Ok::<(), wavegraph_codec::Error>(())
+```
+
+Integer samples occupy 8, 16, 24, or 32 bits, signed or unsigned.
+Shorter valid fields are left-aligned in the container, as in WAV
+and AIFF. Floating-point samples use 32 or 64 bits. All multibyte
+formats support both byte orders. A-law and mu-law use one byte each.
+
+Adapted from [Symphonia](https://github.com/pdeljanov/Symphonia)
+under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/).
+The Sun Microsystems notice for the G.711 routines is in the source.

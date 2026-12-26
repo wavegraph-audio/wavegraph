@@ -3,6 +3,8 @@ name: wavegraph-media
 on:
   pull_request:
     paths: &media-paths
+      - 'wavegraph-codec/**'
+      - 'codecs/**'
       - 'wavegraph-media/**'
       - 'wavegraph-rbox/**'
       - 'Cargo.toml'

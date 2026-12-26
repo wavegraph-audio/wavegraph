@@ -4,9 +4,7 @@ use crate::SAMPLE_RATE;
 use core::mem;
 use std::{io, path::Path, sync::LazyLock};
 use symphonia::core::{
-    codecs::audio::{
-        AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions, well_known as codecs,
-    },
+    codecs::audio::{AudioCodecId, AudioCodecParameters, well_known as codecs},
     errors::Error,
     formats::{
         FormatReader, Track,
@@ -18,11 +16,14 @@ use symphonia::core::{
 
 use super::CHUNK_FRAMES;
 
+mod decoder;
+
 const CHUNK_BYTES: usize = CHUNK_FRAMES * 4;
 
 pub(super) struct PcmReader {
     format: Box<dyn FormatReader>,
-    decoder: Box<dyn AudioDecoder>,
+    decoder: decoder::Decoder,
+    gapless: bool,
     track_id: u32,
     aiff_frames_left: Option<u64>,
     estimate: Option<usize>,
@@ -68,8 +69,6 @@ pub(super) fn probe<'s>(
 }
 
 fn codec_enabled(codec: AudioCodecId) -> bool {
-    #[cfg(any(feature = "wav", feature = "aiff"))]
-    use symphonia::core::codecs::registry::RegisterableAudioDecoder;
     match codec {
         codecs::CODEC_ID_MP3 => cfg!(feature = "mp3"),
         codecs::CODEC_ID_FLAC => cfg!(feature = "flac"),
@@ -77,9 +76,7 @@ fn codec_enabled(codec: AudioCodecId) -> bool {
         codecs::CODEC_ID_AAC => cfg!(feature = "aac"),
         codecs::CODEC_ID_ALAC => cfg!(feature = "alac"),
         #[cfg(any(feature = "wav", feature = "aiff"))]
-        _ => symphonia::default::codecs::PcmDecoder::supported_codecs()
-            .iter()
-            .any(|descriptor| descriptor.id == codec),
+        _ => decoder::pcm_format(codec).is_some(),
         #[cfg(not(any(feature = "wav", feature = "aiff")))]
         _ => false,
     }
@@ -117,7 +114,6 @@ impl PcmReader {
         let gapless = params.codec != codecs::CODEC_ID_MP3
             || track.delay.is_some()
             || track.padding.is_some();
-        let options = AudioDecoderOptions::default().gapless(gapless);
         // ADTS has no duration header. Publish its length when decoding finishes.
         let estimate = if format.format_info().format == FORMAT_ID_ADTS {
             None
@@ -134,7 +130,8 @@ impl PcmReader {
                 .and_then(|(frames, rate)| output_frames(frames, 1, rate))
         };
         Ok(Self {
-            decoder: symphonia::default::get_codecs().make_audio_decoder(params, &options)?,
+            decoder: decoder::open(params).map_err(decoder::media_error)?,
+            gapless,
             track_id: track.id,
             aiff_frames_left: aiff_frames,
             estimate,
@@ -181,26 +178,40 @@ impl PcmReader {
         if packet.track_id != self.track_id {
             return Ok(());
         }
-        let audio = self.decoder.decode(&packet)?;
-        let spec = audio.spec();
-        if spec.rate() == 0 {
+        let spec =
+            (self.decoder)(&packet.data, &mut self.converted).map_err(decoder::media_error)?;
+        if spec.rate == 0 {
             return Err(Error::DecodeError("missing audio sample rate"));
         }
         let resampler = self
             .resampler
-            .get_or_insert_with(|| Resampler::new(spec.rate()));
-        if spec.rate() != resampler.source_rate {
+            .get_or_insert_with(|| Resampler::new(spec.rate));
+        if spec.rate != resampler.source_rate {
             return Err(Error::Unsupported("sample rate changed during track"));
         }
-        let channels = spec.channels().count();
+        let channels = spec.channels;
         if !(1..=2).contains(&channels) {
             return Err(Error::Unsupported("expected mono or stereo audio"));
         }
-        audio.copy_to_vec_interleaved(&mut self.converted);
-        let decoded_frames = audio.frames();
-        // COMM gives the exact sample count even when metadata follows SSND.
+        // Decoder history includes priming and padding. Discard those samples
+        // only at the container boundary, before advancing resampler phase.
         let mut samples = self.converted.as_slice();
+        if self.gapless {
+            let trim = |n| {
+                usize::try_from(n)
+                    .unwrap_or(usize::MAX)
+                    .saturating_mul(channels)
+            };
+            let end = samples.len().saturating_sub(trim(packet.trim_end.get()));
+            samples = &samples[trim(packet.trim_start.get()).min(end)..end];
+        }
+        // COMM gives the exact sample count even when metadata follows SSND.
         if let Some(remaining) = &mut self.aiff_frames_left {
+            let decoded_frames = if channels == 1 {
+                samples.len()
+            } else {
+                samples.len() / 2
+            };
             let frames = decoded_frames.min(usize::try_from(*remaining).unwrap_or(usize::MAX));
             samples = &samples[..frames.saturating_mul(channels)];
             *remaining = remaining.saturating_sub(frames as u64);

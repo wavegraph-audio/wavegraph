@@ -1,0 +1,16 @@
+[package]
+name = "wavegraph-alac"
+description = "Allocation-free Apple Lossless frame decoder for WaveGraph"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "MPL-2.0"
+repository.workspace = true
+categories = ["multimedia::audio", "multimedia::encoding", "embedded", "no-std"]
+keywords = ["alac", "audio", "decoder", "lossless"]
+
+[dependencies]
+wavegraph-codec.workspace = true
+
+[lints]
+workspace = true

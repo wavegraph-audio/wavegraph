@@ -2278,9 +2278,9 @@ dependencies = [
 
 [[package]]
 name = "extended"
-version = "0.2.1"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26c0975980593150ab948e136f98d6bdd82d58bf0f982ce10b00b8de18311f2a"
+checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
 name = "fallible-iterator"
@@ -6162,6 +6162,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
+
+[[package]]
 name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7007,6 +7013,132 @@ name = "symlink"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7973cce6668464ea31f176d85b13c7ab3bba2cb3b77a2ed26abd7801688010a"
+
+[[package]]
+name = "symphonia"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7edef6a96b696d4e0cab5ee9ebb7ca155ed95f30a6b45bbb8b97d2727f02424"
+dependencies = [
+ "lazy_static",
+ "symphonia-bundle-flac",
+ "symphonia-bundle-mp3",
+ "symphonia-codec-aac",
+ "symphonia-core",
+ "symphonia-format-isomp4",
+ "symphonia-format-ogg",
+ "symphonia-format-riff",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-bundle-flac"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6405d5c34ff6f8f7ca08a4101efe66d21e180f7322ef9359900a0e55698a7892"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-bundle-mp3"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98ea5ffc8716bff677dfb3b01b420c7b758de901a72b8c330bf2040ab74b4add"
+dependencies = [
+ "lazy_static",
+ "log",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-codec-aac"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5bf8e39552d34a3c4c98333370e62f48c92456d2e814f273b5c3ad7c4a5f45c"
+dependencies = [
+ "lazy_static",
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-common"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acc3fcc18ec9b8cdd48614e259c4cf0d27b71d41e5d9b120b42c5adab12d7c4"
+dependencies = [
+ "log",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-core"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01c412864d599d4750d0c3d684d7e093ec05e5309681ef5252cc1096a437f6e0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "lazy_static",
+ "log",
+ "num-complex",
+ "smallvec",
+]
+
+[[package]]
+name = "symphonia-format-isomp4"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e681a70e1870d34e02abf1dbc51e4267c3f1827801474e8870be8c689fc4dc3"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-format-ogg"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5495e7f7e3c7035328d82b6d6e377eef289bb0c4105bdeb557fc93a833f994"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-format-riff"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ff70929083a8c1a5f6cd7c904b6071c7914ad04739b510c2f7239dfc9b7dabe"
+dependencies = [
+ "extended",
+ "log",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-metadata"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83713a97705d77bdef7cdbc0768fd6e5a54e4cd7e48d60a806ae85639e2c87c6"
+dependencies = [
+ "lazy_static",
+ "log",
+ "regex-lite",
+ "smallvec",
+ "symphonia-core",
+]
 
 [[package]]
 name = "syn"
@@ -8021,6 +8153,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "wavegraph-aac"
+version = "0.3.0-pre"
+dependencies = [
+ "libm",
+ "wavegraph-codec",
+]
+
+[[package]]
+name = "wavegraph-alac"
+version = "0.3.0-pre"
+dependencies = [
+ "wavegraph-codec",
+]
+
+[[package]]
 name = "wavegraph-arp"
 version = "0.3.0-pre"
 dependencies = [
@@ -8040,6 +8187,15 @@ dependencies = [
  "wavegraph-dsp",
  "wavegraph-media",
  "wavegraph-voices",
+]
+
+[[package]]
+name = "wavegraph-codec"
+version = "0.3.0-pre"
+dependencies = [
+ "libm",
+ "num-complex",
+ "num-traits",
 ]
 
 [[package]]
@@ -8138,13 +8294,12 @@ dependencies = [
  "wavegraph-controller",
  "wavegraph-core",
  "wavegraph-dj-core",
+ "wavegraph-flac",
  "wavegraph-fm1-core",
  "wavegraph-fx",
  "wavegraph-lfo",
  "wavegraph-media",
- "wavegraph-symphonia-bundle-flac",
- "wavegraph-symphonia-bundle-mp3",
- "wavegraph-symphonia-core",
+ "wavegraph-mp3",
  "wavegraph-ui",
  "wavegraph-voices",
 ]
@@ -8178,6 +8333,13 @@ dependencies = [
  "strength_reduce",
  "transpose",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "wavegraph-flac"
+version = "0.3.0-pre"
+dependencies = [
+ "wavegraph-codec",
 ]
 
 [[package]]
@@ -8315,9 +8477,16 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "symphonia",
  "tempfile",
+ "wavegraph-aac",
+ "wavegraph-alac",
+ "wavegraph-codec",
+ "wavegraph-flac",
+ "wavegraph-mp3",
+ "wavegraph-pcm",
  "wavegraph-rbox",
- "wavegraph-symphonia",
+ "wavegraph-vorbis",
 ]
 
 [[package]]
@@ -8330,6 +8499,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wavegraph-mp3"
+version = "0.3.0-pre"
+dependencies = [
+ "libm",
+ "wavegraph-codec",
+]
+
+[[package]]
 name = "wavegraph-patterns"
 version = "0.3.0-pre"
 dependencies = [
@@ -8337,6 +8514,13 @@ dependencies = [
  "wavegraph-core",
  "wavegraph-remote",
  "wavegraph-sequencer",
+]
+
+[[package]]
+name = "wavegraph-pcm"
+version = "0.3.0-pre"
+dependencies = [
+ "wavegraph-codec",
 ]
 
 [[package]]
@@ -8410,210 +8594,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wavegraph-symphonia"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "915895edd7f67e779884407fd1eecd206d0cd540589fbb46edca6111adc9a3dc"
-dependencies = [
- "once_cell",
- "wavegraph-symphonia-bundle-flac",
- "wavegraph-symphonia-bundle-mp3",
- "wavegraph-symphonia-codec-aac",
- "wavegraph-symphonia-codec-adpcm",
- "wavegraph-symphonia-codec-alac",
- "wavegraph-symphonia-codec-pcm",
- "wavegraph-symphonia-codec-vorbis",
- "wavegraph-symphonia-core",
- "wavegraph-symphonia-format-caf",
- "wavegraph-symphonia-format-isomp4",
- "wavegraph-symphonia-format-mkv",
- "wavegraph-symphonia-format-ogg",
- "wavegraph-symphonia-format-riff",
- "wavegraph-symphonia-metadata",
-]
-
-[[package]]
-name = "wavegraph-symphonia-bundle-flac"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "636332e07c2a92adac8751358036c3237bdac3c85525812c24bdb810314bfbb2"
-dependencies = [
- "log",
- "wavegraph-symphonia-common",
- "wavegraph-symphonia-core",
- "wavegraph-symphonia-metadata",
-]
-
-[[package]]
-name = "wavegraph-symphonia-bundle-mp3"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d2a8189e52b12bfa7e06bb1d619d1c3ef9875bdc8280097e88c708cbf28da8e"
-dependencies = [
- "libm",
- "log",
- "num-traits",
- "wavegraph-symphonia-common",
- "wavegraph-symphonia-core",
-]
-
-[[package]]
-name = "wavegraph-symphonia-codec-aac"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30d045e02ea297fde73d559b9d67b0ed56322173a2a5c0927958edd55dea46d8"
-dependencies = [
- "libm",
- "log",
- "num-traits",
- "wavegraph-symphonia-common",
- "wavegraph-symphonia-core",
-]
-
-[[package]]
-name = "wavegraph-symphonia-codec-adpcm"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60d93bbaa9135d9048b8bca9ad5a6e6d2f3733f08c3dd57e5c44d76092b21301"
-dependencies = [
- "log",
- "wavegraph-symphonia-core",
-]
-
-[[package]]
-name = "wavegraph-symphonia-codec-alac"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38fe62b281a4b7e7543ae46d838a4f832c14445253a68040ef7ad4cb020612a7"
-dependencies = [
- "wavegraph-symphonia-common",
- "wavegraph-symphonia-core",
-]
-
-[[package]]
-name = "wavegraph-symphonia-codec-pcm"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a6ec01ed09b75abef2d541b09a18d17b2681edeab64b34b04169f47bd5a53de"
-dependencies = [
- "wavegraph-symphonia-core",
-]
-
-[[package]]
-name = "wavegraph-symphonia-codec-vorbis"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23dfffa8142937d2c1bc4c744264cfdbef2632fcf82349502841715859e943ea"
-dependencies = [
- "log",
- "num-traits",
- "wavegraph-symphonia-common",
- "wavegraph-symphonia-core",
-]
-
-[[package]]
-name = "wavegraph-symphonia-common"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ea83e9be2eb812f902c6020aebd60309038e9197a5cf4260bbb1f2ea564cab0"
-dependencies = [
- "libm",
- "log",
- "wavegraph-symphonia-core",
-]
-
-[[package]]
-name = "wavegraph-symphonia-core"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b086fe9b9ebf8ca0057124bb1ba3044008e0fd17a1f3f8e908841f833695eb2"
-dependencies = [
- "bitflags 2.13.2",
- "bytemuck",
- "embedded-io",
- "hashbrown 0.17.2",
- "log",
- "num-complex",
- "num-traits",
- "once_cell",
- "smallvec",
-]
-
-[[package]]
-name = "wavegraph-symphonia-format-caf"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24eac17f72097cedba7297d46ede01722a94500d72e3a1343d8d53633ec0807f"
-dependencies = [
- "log",
- "wavegraph-symphonia-common",
- "wavegraph-symphonia-core",
-]
-
-[[package]]
-name = "wavegraph-symphonia-format-isomp4"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe875bc318fe0d1b9bfdb6afbc7c5ed3803bba3b79d54847eac4dba8d09257ae"
-dependencies = [
- "log",
- "wavegraph-symphonia-common",
- "wavegraph-symphonia-core",
- "wavegraph-symphonia-metadata",
-]
-
-[[package]]
-name = "wavegraph-symphonia-format-mkv"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73df2ac75e9521de862d8c696bc333010c4056697d9591b694bb24f0baa9be72"
-dependencies = [
- "log",
- "num-traits",
- "once_cell",
- "wavegraph-symphonia-common",
- "wavegraph-symphonia-core",
-]
-
-[[package]]
-name = "wavegraph-symphonia-format-ogg"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2ba4d06f9b08977646e411b7e8eaac3fa0edca6c67600acfc86babfa2c39e00"
-dependencies = [
- "log",
- "num-traits",
- "wavegraph-symphonia-common",
- "wavegraph-symphonia-core",
- "wavegraph-symphonia-metadata",
-]
-
-[[package]]
-name = "wavegraph-symphonia-format-riff"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c45e8571ce1bd5da81da8904e0e022c51738f438ad0636b81c164e050b3c4027"
-dependencies = [
- "extended",
- "log",
- "wavegraph-symphonia-core",
- "wavegraph-symphonia-metadata",
-]
-
-[[package]]
-name = "wavegraph-symphonia-metadata"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "439b86b8fec16d723815565420fd3df2025b8397a8da7121d523f817221d28a9"
-dependencies = [
- "log",
- "once_cell",
- "regex",
- "smallvec",
- "wavegraph-symphonia-core",
-]
-
-[[package]]
 name = "wavegraph-ui"
 version = "0.3.0-pre"
 dependencies = [
@@ -8660,6 +8640,14 @@ dependencies = [
  "wavegraph-core",
  "wavegraph-envelopes",
  "wavegraph-lfo",
+]
+
+[[package]]
+name = "wavegraph-vorbis"
+version = "0.3.0-pre"
+dependencies = [
+ "num-traits",
+ "wavegraph-codec",
 ]
 
 [[package]]

@@ -1,0 +1,24 @@
+[package]
+name = "wavegraph-codec"
+description = "Shared allocation-free packet decoding primitives for WaveGraph"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "MPL-2.0"
+repository.workspace = true
+categories = ["multimedia::audio", "embedded", "no-std"]
+
+[features]
+default = []
+dsp = ["dep:num-complex", "dep:num-traits"]
+mpeg = ["dep:libm"]
+
+[dependencies]
+num-complex = { version = "0.4", default-features = false, optional = true }
+num-traits = { version = "0.2.19", default-features = false, features = ["libm"], optional = true }
+
+[build-dependencies]
+libm = { version = "0.2", optional = true }
+
+[lints]
+workspace = true

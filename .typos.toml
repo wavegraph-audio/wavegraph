@@ -16,6 +16,8 @@ ths = "ths"
 numer = "numer"
 
 [type.rust.extend-identifiers]
+# Preserve the original Sun Microsystems G.711 notice.
+MERCHANTIBILITY = "MERCHANTIBILITY"
 # Upstream's macro implements multiple From conversions.
 impl_froms = "impl_froms"
 # ID3v2 lead performer frame used by the MP3 metadata fixture.

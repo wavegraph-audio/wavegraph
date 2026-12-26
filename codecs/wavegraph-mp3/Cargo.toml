@@ -1,0 +1,22 @@
+[package]
+name = "wavegraph-mp3"
+description = "Allocation-free MPEG Layer III frame decoding for WaveGraph"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+repository.workspace = true
+license = "MPL-2.0"
+categories = ["multimedia::audio", "multimedia::encoding", "embedded", "no-std"]
+keywords = ["mp3", "mpeg", "audio", "decoder"]
+
+[dependencies]
+wavegraph-codec = { workspace = true, features = ["mpeg"] }
+
+[build-dependencies]
+libm = "0.2"
+
+[dev-dependencies]
+libm = "0.2"
+
+[lints]
+workspace = true

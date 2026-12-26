@@ -1,0 +1,49 @@
+name: wavegraph-codec
+
+on:
+  pull_request:
+    paths: &paths
+      - 'wavegraph-codec/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/wavegraph-codec.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_call:
+    inputs:
+      package:
+        type: string
+        default: wavegraph-codec
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-wavegraph-codec-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rust: [1.88.0, stable]
+    env:
+      PACKAGE: ${{ inputs.package || 'wavegraph-codec' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+          targets: thumbv7em-none-eabihf
+      - run: cargo test --locked -p "$PACKAGE" --all-features
+      - run: cargo build --locked -p "$PACKAGE" --lib --no-default-features --target thumbv7em-none-eabihf
+      - run: cargo doc --locked -p "$PACKAGE" --all-features --no-deps

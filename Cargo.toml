@@ -1,12 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
+    "codecs/wavegraph-*",
     "instruments/wavegraph-*",
     "wavegraph",
     "wavegraph-arp",
     "wavegraph-lfo",
     "wavegraph-media",
     "wavegraph-audio",
+    "wavegraph-codec",
     "wavegraph-compiler",
     "wavegraph-controller",
     "wavegraph-core",
@@ -52,6 +54,13 @@ heapless = { version = "0.9.4", default-features = false }
 wavegraph = { version = "0.3.0-pre", path = "wavegraph", default-features = false }
 wavegraph-arp = { version = "0.3.0-pre", path = "wavegraph-arp" }
 wavegraph-audio = { version = "0.3.0-pre", path = "wavegraph-audio" }
+wavegraph-codec = { version = "0.3.0-pre", path = "wavegraph-codec", default-features = false }
+wavegraph-aac = { version = "0.3.0-pre", path = "codecs/wavegraph-aac", default-features = false }
+wavegraph-alac = { version = "0.3.0-pre", path = "codecs/wavegraph-alac", default-features = false }
+wavegraph-flac = { version = "0.3.0-pre", path = "codecs/wavegraph-flac", default-features = false }
+wavegraph-mp3 = { version = "0.3.0-pre", path = "codecs/wavegraph-mp3", default-features = false }
+wavegraph-pcm = { version = "0.3.0-pre", path = "codecs/wavegraph-pcm", default-features = false }
+wavegraph-vorbis = { version = "0.3.0-pre", path = "codecs/wavegraph-vorbis", default-features = false }
 wavegraph-compiler = { version = "0.3.0-pre", path = "wavegraph-compiler" }
 wavegraph-controller = { version = "0.3.0-pre", path = "wavegraph-controller" }
 wavegraph-dj-core = { version = "0.3.0-pre", path = "wavegraph-dj-core" }

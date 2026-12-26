@@ -104,6 +104,8 @@ jobs:
           mkdir -p stage dist smoke
           cp wg338/LICENSE-APACHE wg338/LICENSE-MIT wg338/Ubuntu-FONT-LICENSE.txt stage/
           cp wavegraph-ui/assets/panel-type/OFL.txt stage/Orbitron-OFL.txt
+          cp wavegraph-codec/LICENSE stage/LICENSE-MPL-2.0
+          printf 'WaveGraph audio codecs and Symphonia (MPL-2.0)\nSource and dependency versions at https://github.com/wavegraph-audio/wavegraph/tree/%s\n' "$GITHUB_SHA" > stage/Audio-Codecs.txt
       - name: Package and check the Windows executable
         if: runner.os == 'Windows'
         run: |

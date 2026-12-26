@@ -1,0 +1,21 @@
+[package]
+name = "wavegraph-aac"
+description = "Allocation-free AAC-LC frame decoder for WaveGraph"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license = "MPL-2.0"
+repository.workspace = true
+categories = ["multimedia::audio", "multimedia::encoding", "embedded", "no-std"]
+keywords = ["aac", "mpeg", "audio", "decoder"]
+
+[dependencies]
+wavegraph-codec = { workspace = true, features = ["mpeg", "dsp"] }
+libm = "0.2"
+
+[build-dependencies]
+wavegraph-codec = { workspace = true, features = ["dsp"] }
+libm = "0.2"
+
+[lints]
+workspace = true

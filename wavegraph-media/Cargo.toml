@@ -19,23 +19,30 @@ anlz = ["dep:wavegraph-rbox"]
 onelibrary = ["alloc", "dep:serde", "dep:serde_json"]
 onelibrary-db = ["onelibrary", "std", "dep:rusqlite", "dep:tempfile"]
 rbox = ["anlz", "decode", "dep:cap-tempfile", "dep:crc32fast", "dep:rustix"]
-decode = ["std", "dep:symphonia"]
-mp3 = ["decode", "symphonia/mp3", "symphonia/id3v1"]
-wav = ["decode", "symphonia/wav", "symphonia/pcm"]
-aiff = ["decode", "symphonia/aiff", "symphonia/pcm"]
-vorbis = ["decode", "symphonia/ogg", "symphonia/vorbis"]
-flac = ["decode", "symphonia/flac"]
-aac = ["decode", "symphonia/isomp4", "symphonia/aac"]
-alac = ["decode", "symphonia/isomp4", "symphonia/alac"]
+decode = ["std", "dep:symphonia", "dep:wavegraph-codec"]
+mp3 = ["decode", "dep:wavegraph-mp3", "symphonia/mp3", "symphonia/id3v1"]
+wav = ["decode", "symphonia/wav", "dep:wavegraph-pcm"]
+aiff = ["decode", "symphonia/aiff", "dep:wavegraph-pcm"]
+vorbis = ["decode", "symphonia/ogg", "dep:wavegraph-vorbis"]
+flac = ["decode", "dep:wavegraph-flac", "symphonia/flac"]
+aac = ["decode", "symphonia/isomp4", "dep:wavegraph-aac", "symphonia/aac"]
+alac = ["decode", "symphonia/isomp4", "dep:wavegraph-alac"]
 
 [dependencies]
+wavegraph-codec = { workspace = true, optional = true }
+wavegraph-aac = { workspace = true, optional = true }
+wavegraph-alac = { workspace = true, optional = true }
+wavegraph-flac = { workspace = true, optional = true }
+wavegraph-mp3 = { workspace = true, optional = true }
+wavegraph-pcm = { workspace = true, optional = true }
+wavegraph-vorbis = { workspace = true, features = ["alloc"], optional = true }
 midly = { version = "0.5.3", default-features = false, features = ["std", "strict"], optional = true }
 rtrb = { version = "0.4.1", optional = true }
 wavegraph-rbox = { workspace = true, optional = true }
 crc32fast = { version = "1.3", optional = true }
 serde = { version = "1.0.113", default-features = false, features = ["alloc", "derive"], optional = true }
 serde_json = { version = "1", default-features = false, features = ["alloc"], optional = true }
-symphonia = { package = "wavegraph-symphonia", version = "0.6.0", default-features = false, features = ["std", "id3v2"], optional = true }
+symphonia = { version = "0.6.1", default-features = false, features = ["id3v2"], optional = true }
 
 [target.'cfg(any(unix, windows))'.dependencies]
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "limits", "hooks"], optional = true }
