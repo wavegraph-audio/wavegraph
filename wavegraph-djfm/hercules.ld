@@ -1,5 +1,8 @@
 /* Keep CPU1 held through RAM initialization and radio calibration. */
 EXTERN(fm1_cpu1_probe_reset)
+/* The CPU0-only codec benchmark shares the monitored runtime but never
+   launches CPU1. Retain the BSP's stack record even without that call. */
+EXTERN(fm1_cpu1_stack_record)
 /* Split the same 88 KiB between RTICX startup and interrupt work. The
    browser's retained futures need about 31 KiB on the user stack. */
 __wavegraph_cpu0_usp_size = DEFINED(__djfm_browser) ? 40K : 24K;
