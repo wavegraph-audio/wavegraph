@@ -6,14 +6,12 @@
 
 use crate::{
     Status,
-    controls::{Bank, Channel, Controls, FxKnob, Route, Settings},
+    controls::{Channel, Controls, FxKnob, Settings},
 };
-#[cfg(feature = "browser")]
-use wavegraph_controller::mix_ultra;
 use wavegraph_controller::{
     Control, Deck, Jog,
     buttons::Rate,
-    mix_ultra::{Buttons, FxPad, Input},
+    mix_ultra::{self, Buttons, FxPad, Input, PadMode},
     usb_midi,
 };
 use wavegraph_dj_core::{Jump, Key, tempo};
@@ -25,6 +23,7 @@ pub(crate) struct Surface {
 
 #[derive(Default)]
 struct Strip {
+    fx_down: Option<u32>,
     rim_at: u32,
     /// Last physical tempo value, in the same units as Settings.pitch.
     fader: Option<i16>,
@@ -54,12 +53,25 @@ fn jump(d: &mut Settings, action: Option<Jump>) {
 
 impl Strip {
     fn turn_filter(&mut self, controls: &mut Controls, i: usize, value: u8) {
-        let target = controls.fx_knob[i];
+        let assignment = controls.fx_knobs()[i];
+        let target = assignment.unwrap_or(FxKnob::Insert);
         let deck = &mut controls.decks[i];
+        // Outside FX the physical knob always controls Filter, even if the
+        // FM-1 panel is editing Reverb. Leave that reverb tail intact.
+        let channel = if assignment.is_some() {
+            deck.channel
+        } else {
+            Channel::Filter
+        };
+        let amount = if channel == deck.channel {
+            &mut deck.amount
+        } else {
+            &mut deck.other_amount
+        };
         let map = |v: u8| match target {
             FxKnob::Depth => scale(v, 127, 100).cast_signed(),
             FxKnob::Interval => scale(v, 127, 4).cast_signed(),
-            FxKnob::Insert if deck.channel == Channel::Reverb => scale(v, 127, 100).cast_signed(),
+            FxKnob::Insert if channel == Channel::Reverb => scale(v, 127, 100).cast_signed(),
             // Both halves land exactly on dry at the center detent.
             FxKnob::Insert if v <= 64 => scale(64_u8.saturating_sub(v), 64, 50)
                 .cast_signed()
@@ -67,7 +79,7 @@ impl Strip {
             FxKnob::Insert => scale(v.saturating_sub(64), 63, 50).cast_signed(),
         };
         let current = match target {
-            FxKnob::Insert => deck.amount,
+            FxKnob::Insert => *amount,
             FxKnob::Depth => controls.fx.depth.cast_signed(),
             FxKnob::Interval => controls.fx.division.cast_signed(),
         };
@@ -77,7 +89,7 @@ impl Strip {
         let next = map(value);
         // Keep the default filter responsive on first contact. For a
         // remapped knob, establish its physical position before pickup.
-        let first = if target == FxKnob::Insert && deck.channel == Channel::Filter && current == 0 {
+        let first = if target == FxKnob::Insert && channel == Channel::Filter && current == 0 {
             current
         } else {
             next
@@ -85,7 +97,7 @@ impl Strip {
         let prior = self.knob.replace(value).map_or(first, map);
         if (prior.min(next)..=prior.max(next)).contains(&current) {
             match target {
-                FxKnob::Insert => deck.amount = next,
+                FxKnob::Insert => *amount = next,
                 FxKnob::Depth => controls.fx.depth = next.cast_unsigned(),
                 FxKnob::Interval => controls.fx.division = next.cast_unsigned(),
             }
@@ -187,12 +199,18 @@ pub(crate) fn crossfade(c: &mut Controls, position: u8) {
 }
 
 impl Surface {
-    fn show_effects(controls: &mut Controls, show: bool) {
-        #[cfg(feature = "browser")]
-        if controls.browser.open {
-            controls.browser.home();
+    fn held_fx(&mut self, controls: &mut Controls, now: u32) {
+        for strip in &mut self.strips {
+            // The panel clock runs at 100 Hz. Forget the gesture once it
+            // fires so reopening the pane while still holding works.
+            if strip
+                .fx_down
+                .is_some_and(|start| now.wrapping_sub(start) >= 60)
+            {
+                strip.fx_down = None;
+                controls.dismiss_fx();
+            }
         }
-        controls.bank = if show { Bank::Fx } else { Bank::Mix };
     }
 
     /// Only cable zero carries the controller's three-byte MIDI messages.
@@ -207,6 +225,16 @@ impl Surface {
         let Some((0, message)) = usb_midi::decode(packet) else {
             return false;
         };
+        if let Some(deck) = mix_ultra::fx_release(message) {
+            self.held_fx(controls, now);
+            self.strips[deck.index()].fx_down = None;
+            return true;
+        }
+        if let Some((deck, PadMode::HotCue | PadMode::Other)) = mix_ultra::pad_mode_press(message) {
+            self.strips[deck.index()].fx_down = None;
+            controls.leave_fx(deck.index());
+            return true;
+        }
         // The library owns these gestures only once the list is visible.
         // Keep continuous mixer controls live during the startup greeting.
         #[cfg(feature = "browser")]
@@ -242,20 +270,7 @@ impl Surface {
                 return true;
             }
             Some(Input::FxPad(deck, pad)) => {
-                let i = deck.index();
-                controls.fx_knob[i] = match pad {
-                    FxPad::One | FxPad::Two => {
-                        controls.decks[i].select_insert(if pad == FxPad::One {
-                            Channel::Filter
-                        } else {
-                            Channel::Reverb
-                        });
-                        FxKnob::Insert
-                    }
-                    DEPTH => FxKnob::Depth,
-                    INTERVAL => FxKnob::Interval,
-                };
-                Self::show_effects(controls, true);
+                controls.fx_pad(deck.index(), pad);
                 return true;
             }
         };
@@ -338,12 +353,13 @@ impl Surface {
                     _ => unreachable!(),
                 };
                 jump(d, action);
+                if !matches!(control, Control::Jog { .. }) {
+                    controls.follow_transport();
+                }
             }
             Control::Fx(deck) => {
-                let route = if deck == Deck::A { Route::A } else { Route::B };
-                controls.fx.enabled = !controls.fx.enabled || controls.fx.route != route;
-                controls.fx.route = route;
-                Self::show_effects(controls, controls.fx.enabled);
+                controls.enter_fx(deck.index());
+                self.strips[deck.index()].fx_down = Some(now);
             }
             Control::Tempo(deck, value) => {
                 let synced = controls.sync_active();
@@ -370,6 +386,7 @@ impl Surface {
     }
 
     pub(crate) fn tick(&mut self, controls: &mut Controls, now: u32) {
+        self.held_fx(controls, now);
         for ((strip, d), cues) in self
             .strips
             .iter_mut()
@@ -412,11 +429,11 @@ impl Surface {
             let i = deck.index();
             let d = &controls.decks[i];
             let row = &mut buttons[deck];
-            row.fx = Some(match controls.fx_knob[i] {
-                FxKnob::Insert if d.channel == Channel::Filter => FxPad::One,
-                FxKnob::Insert => FxPad::Two,
-                FxKnob::Depth => DEPTH,
-                FxKnob::Interval => INTERVAL,
+            row.fx = Some(match controls.fx_knobs()[i] {
+                Some(FxKnob::Insert) if d.channel == Channel::Reverb => FxPad::Two,
+                None | Some(FxKnob::Insert) => FxPad::One,
+                Some(FxKnob::Depth) => DEPTH,
+                Some(FxKnob::Interval) => INTERVAL,
             });
             if linked || controls.match_target(i).is_some() {
                 row.sync.indicate(linked);
@@ -456,6 +473,7 @@ const INTERVAL: FxPad = FxPad::Four;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controls::{Bank, Route};
     use fm1_controls::{Button, Encoder};
 
     const STRIP_LAMPS: usize = (Buttons::LAMPS - 2) / 2;
@@ -617,6 +635,29 @@ mod tests {
             assert_eq!(r.controls.crossfader, v);
             assert_eq!(r.controls.decks.map(|d| d.cross), gains);
         }
+    }
+
+    #[test]
+    fn focus_tracks_solo_playback_and_preserves_manual_choices_between_edges() {
+        let mut r = Rig::new();
+        let a = [9, 0x91, 7, 127];
+        let b = [9, 0x92, 7, 127];
+        r.send(b);
+        assert_eq!(r.controls.focus, 1);
+        r.send(a);
+        assert_eq!(r.controls.focus, 1);
+        r.send(b);
+        assert_eq!(r.controls.focus, 0);
+        r.controls
+            .apply(|_| false, |_| false, |e| i8::from(e == Encoder::Presets));
+        r.send([11, 0xb1, 1, 50]);
+        r.send([9, 0x92, 6, 127]);
+        r.send([9, 0x92, 6, 127]);
+        r.send([8, 0x82, 6, 0]);
+        assert_eq!(r.controls.focus, 1);
+        r.send(b);
+        r.send(b);
+        assert_eq!(r.controls.focus, 0);
     }
 
     #[test]
@@ -816,29 +857,52 @@ mod tests {
         assert_eq!(r.controls.decks[0], Controls::new().decks[0]);
         r.send([11, 0xb2, 1, 64]);
         assert_eq!(r.controls.decks[1].amount, 0);
-        for (ch, route, bank) in [
-            (0x91, Route::A, Bank::Fx),
-            (0x92, Route::B, Bank::Fx),
-            (0x92, Route::B, Bank::Mix),
+        for (ch, note, route, bank) in [
+            (0x91, 0x11, Route::A, Bank::Fx),
+            (0x92, 0x11, Route::A, Bank::Fx),
+            (0x92, 0x11, Route::A, Bank::Fx),
+            (0x91, 0x0f, Route::B, Bank::Fx),
+            (0x92, 0x10, Route::B, Bank::Mix),
         ] {
-            r.send([9, ch, 0x11, 127]);
-            assert!(
-                !r.surface
-                    .apply(&mut r.controls, r.status, [9, ch, 0x11, 0], 0)
-            );
+            r.send([9, ch, note, 127]);
+            if note == 0x11 {
+                r.send([9, ch, note, 0]);
+            }
             assert_eq!(r.controls.fx.route, route);
             assert_eq!(r.controls.fx.enabled, bank == Bank::Fx);
             assert_eq!(r.controls.bank, bank);
             assert_eq!(r.controls.fx.beat, fx.beat);
             assert_eq!(r.controls.focus, 0);
         }
+    }
+
+    #[test]
+    fn manually_opened_fx_outlives_banks_and_dismissing_preserves_audio() {
+        let mut r = Rig::new();
+        r.controls.apply(|b| b == Button::Fx, |_| false, |_| 0);
         r.send([9, 0x91, 0x11, 127]);
+        r.send([8, 0x81, 0x11, 0]);
+        r.surface.tick(&mut r.controls, 60);
+        r.controls.apply(|b| b == Button::Sel, |_| false, |_| 0);
+        assert!(r.controls.fx.enabled);
+        r.send([9, 0x91, 0x0f, 127]);
+        assert_eq!(r.controls.bank, Bank::Fx);
+        assert!(!r.controls.fx.enabled);
+
+        r.send([9, 0x92, 0x11, 127]);
+        let live = r.controls.fx;
         r.controls.apply(|b| b == Button::Fx, |_| false, |_| 0);
         assert_eq!(r.controls.bank, Bank::Mix);
-        assert!(r.controls.fx.enabled);
-        r.send([9, 0x91, 0x11, 127]);
+        assert_eq!(r.controls.fx, live);
+        r.send([9, 0x92, 0x11, 127]);
+        r.surface.tick(&mut r.controls, 59);
+        assert_eq!(r.controls.bank, Bank::Fx);
+        r.surface.tick(&mut r.controls, 60);
         assert_eq!(r.controls.bank, Bank::Mix);
-        assert!(!r.controls.fx.enabled);
+        assert_eq!(r.controls.fx, live);
+        r.controls.detach_fx();
+        assert_eq!(r.controls.fx_knobs(), [None; 2]);
+        assert_eq!(r.controls.fx, live);
     }
 
     #[test]
@@ -859,7 +923,7 @@ mod tests {
         r.send([11, 0xb1, 1, 127]);
         r.send([9, 0x96, 0x21, 127]);
         assert_eq!(r.controls.bank, Bank::Fx);
-        assert!(!r.controls.fx.enabled);
+        assert!(r.controls.fx.enabled);
         check(&r, [1, 0]);
         r.send([11, 0xb1, 1, 100]);
         assert_eq!(r.controls.decks[0].amount, 0, "pick up reverb at dry");
@@ -871,8 +935,8 @@ mod tests {
         assert_eq!(d.insert_amount(Channel::Filter), 50);
         assert_eq!(d.insert_amount(Channel::Reverb), 50);
         r.send([9, 0x96, 0x22, 127]);
-        r.send([9, 0x97, 0x23, 127]);
-        check(&r, [2, 3]);
+        r.send([9, 0x97, 0x21, 127]);
+        check(&r, [2, 1]);
         let division = r.controls.fx.division;
         r.send([11, 0xb2, 1, 127]);
         assert_eq!(r.controls.fx.division, division);
@@ -880,18 +944,32 @@ mod tests {
         assert_eq!(r.controls.fx.depth, 35);
         r.send([11, 0xb1, 1, 43]);
         r.send([11, 0xb1, 1, 127]);
+        r.send([9, 0x97, 0x23, 127]);
+        check(&r, [0, 3]);
+        assert_eq!(r.controls.fx.route, Route::B);
         r.send([11, 0xb2, 1, 64]);
         r.send([11, 0xb2, 1, 0]);
         assert_eq!((r.controls.fx.depth, r.controls.fx.division), (100, 0));
         assert_eq!(r.controls.decks[0], d);
         r.send([9, 0x97, 0x22, 127]);
-        check(&r, [2, 2]);
+        check(&r, [0, 2]);
         r.send([11, 0xb2, 1, 20]);
         assert_eq!(r.controls.fx.depth, 100);
         r.send([11, 0xb2, 1, 127]);
         r.send([11, 0xb2, 1, 64]);
         assert_eq!(r.controls.fx.depth, 50);
-        assert!(!r.controls.fx.enabled);
+        r.send([9, 0x96, 0x23, 127]);
+        check(&r, [3, 1]);
+        assert_eq!(r.controls.fx.route, Route::A);
+        r.send([9, 0x96, 0x21, 127]);
+        check(&r, [1, 1]);
+        r.send([9, 0x91, 0x0f, 127]);
+        r.send([11, 0xb1, 1, 64]);
+        assert_eq!(r.controls.decks[0].insert_amount(Channel::Filter), 0);
+        assert_eq!(r.controls.decks[0].insert_amount(Channel::Reverb), 50);
+        assert!(r.controls.fx.enabled);
+        assert_eq!(r.controls.fx.route, Route::B);
+        check(&r, [0, 1]);
     }
 
     #[cfg(feature = "browser")]

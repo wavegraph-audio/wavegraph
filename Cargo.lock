@@ -2395,7 +2395,7 @@ dependencies = [
 [[package]]
 name = "fm1"
 version = "0.3.3"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05#ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932#201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932"
 dependencies = [
  "crc",
  "critical-section",
@@ -2421,7 +2421,7 @@ dependencies = [
 [[package]]
 name = "fm1-audio"
 version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05#ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932#201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932"
 dependencies = [
  "fm1",
  "pi32v2",
@@ -2430,10 +2430,10 @@ dependencies = [
 [[package]]
 name = "fm1-bluetooth"
 version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05#ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932#201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932"
 dependencies = [
- "aes",
  "ccm",
+ "cipher",
  "fm1",
  "heapless",
 ]
@@ -5614,7 +5614,7 @@ dependencies = [
 [[package]]
 name = "pi32v2"
 version = "0.3.1"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05#ef6e29c96c2f33f5ffefe5c85b6a96f7fecb3d05"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932#201cb0f1f73fa1d37ca9fad16d1a41fbe8fca932"
 dependencies = [
  "libm",
 ]

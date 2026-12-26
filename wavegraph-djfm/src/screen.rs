@@ -366,6 +366,7 @@ impl Screen {
                 let cues = &controls.cues[i];
                 let changed_cues = *cues != old.cues[i];
                 let sync_changed = controls.sync_active() != old.sync_active();
+                let focus_changed = controls.focus != old.focus;
                 let old = self.live[i];
                 let live = old.next(&mut trace, track, &d, status.ticks);
                 let redraw = layout || d.cue != previous.cue || old.generation != live.generation;
@@ -397,8 +398,9 @@ impl Screen {
                     });
                 }
                 let rail = layout
+                    || focus_changed
                     || old.bpm_tenths != live.bpm_tenths
-                    || (old.key != live.key && track.key.is_empty());
+                    || (old.key != live.key && track.key.is_none());
                 #[cfg(feature = "key-lock")]
                 let offset = |deck: &Settings, fault: bool| {
                     (deck.key_lock && !fault).then_some(deck.semitones)
@@ -429,6 +431,17 @@ impl Screen {
                     .then(|| {
                         canvas.usb_transport(i, d.usb_audio, status.elapsed[i], live.remaining)
                     });
+                // Frame only the focused rail. The top and bottom gutters
+                // stay visible in diagnostics without narrowing the digits.
+                if controls.focus == i {
+                    let x = [0, 240 - RAIL][i];
+                    if rail {
+                        canvas.rect(x, top, RAIL, 2, DECK[i]);
+                    }
+                    if clocks.is_some() {
+                        canvas.rect(x, 238, RAIL, 2, DECK[i]);
+                    }
+                }
                 dirty[2 + i] = match (pitch, clocks) {
                     (Some(row), Some(_)) => {
                         let y = if rail { top } else { row.y };

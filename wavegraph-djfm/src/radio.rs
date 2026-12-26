@@ -23,15 +23,14 @@ pub(crate) enum LinkState {
     Failed(StartError),
 }
 
-/// HOME reports observed packet encryption, separately from pairing.
+/// AES activity reported by the BSP, including pairing and key setup.
 #[cfg(feature = "browser")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum PacketAes {
     #[default]
     Unknown,
     Hardware,
-    Software,
-    Fallback,
+    Fault,
 }
 
 /// One legacy advertising field has at most 29 name bytes after its
@@ -224,10 +223,9 @@ impl Radio {
             return PacketAes::Unknown;
         };
         match central.get().midi().aes_status() {
-            Some((_, Some(_))) => PacketAes::Fallback,
-            Some((0, None)) => PacketAes::Unknown,
+            Some((_, Some(_))) => PacketAes::Fault,
+            None | Some((0, None)) => PacketAes::Unknown,
             Some((_, None)) => PacketAes::Hardware,
-            None => PacketAes::Software,
         }
     }
 

@@ -29,6 +29,7 @@ use fm1_controls::buttons::{FunctionButtonId as Id, FunctionButtons};
 use fm1_fat32::{BlockDevice, Error, File, Volume};
 use heapless::String;
 use wavegraph_controller::Deck;
+use wavegraph_media::key::{Key, KeyType};
 
 /// A Hercules LOAD belongs to the picker visit in which it was pressed.
 /// A panel SEL has no automatic return to the decks.
@@ -300,9 +301,9 @@ fn cell(ch: char) -> char {
     }
 }
 
-fn camelot(raw: &str) -> &'static str {
-    use wavegraph_media::key::Key;
-    Key::from_label(raw).map_or("", Key::camelot)
+/// Single display preference for file rows, details, and both deck rails.
+pub(crate) fn key_label(key: Option<Key>) -> &'static str {
+    key.map_or("", |k| KeyType::default().label(k))
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -360,7 +361,7 @@ impl View {
 
     /// Both directory sources supply the same logical track line. Keep
     /// the exact centi-BPM in the transport and round only the label.
-    pub(crate) fn push_track(&mut self, name: &str, bpm: u32, key: &str, format: &str) {
+    pub(crate) fn push_track(&mut self, name: &str, bpm: u32, key: Option<Key>, format: &str) {
         use core::fmt::Write as _;
         let mut suffix = String::<TAG_CELLS>::new();
         if (1..100_000).contains(&bpm) {
@@ -369,7 +370,7 @@ impl View {
         }
         let mut extension: String<4> = format.chars().take(4).map(cell).collect();
         extension.make_ascii_uppercase();
-        for field in [camelot(key), extension.as_str()] {
+        for field in [key_label(key), extension.as_str()] {
             if !field.is_empty() {
                 let sep = if suffix.is_empty() { " [" } else { ", " };
                 suffix.push_str(sep).expect("separator");
@@ -395,7 +396,7 @@ impl View {
 pub(crate) struct Visual {
     pub title: String<31>,
     pub bpm: u32,
-    pub key: String<12>,
+    pub key: Option<Key>,
     pub overview: heapless::Vec<u8, 400>,
     /// A companion is being checked or contains a validated PWV3 cursor.
     /// Raw files and preview-only exports can show PCM immediately.
@@ -636,7 +637,7 @@ impl<'a> Browser<'a> {
                 visual: Visual {
                     title: source.title.clone(),
                     bpm: source.bpm,
-                    key: source.key.clone(),
+                    key: Key::from_label(&source.key),
                     expects_detail: source.analysis.is_some(),
                     ..Visual::default()
                 },
@@ -710,7 +711,7 @@ impl<'a> Browser<'a> {
                 let cache = &self.catalog.cache;
                 let id = cache::Cache::row_id(&list.path, name);
                 let (bpm, key) = cache.lookup(id, Some(row.size));
-                view.push_track(stem, bpm, key, ext);
+                view.push_track(stem, bpm, Key::from_label(key), ext);
             }
         }
         if let Some(row) = list.rows.get(list.selected()).filter(|row| !row.folder) {
@@ -880,6 +881,9 @@ mod tests {
         assert!(!controls.load_usb(1));
         controls.apply(|b| b == Button::Play, |_| false, |_| 0);
         assert!(!controls.decks[1].playing);
+        assert_eq!(controls.focus, 0, "A is now the sole playing deck");
+        controls.apply(|_| false, |_| false, |e| i8::from(e == Encoder::Presets));
+        assert_eq!(controls.focus, 1);
         controls.apply(|b| b == Button::Rec, |_| false, |_| 0);
         assert_eq!(controls.decks[1].usb_audio, crate::stream::State::Seeking);
         assert!(controls.buttons().play().available());

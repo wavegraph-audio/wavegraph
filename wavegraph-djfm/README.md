@@ -40,6 +40,10 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
 
 - Turn PRESETS toward A (left) or B (right). PLAY stops or resumes the
   focused deck. REC stops it and returns to the first downbeat.
+  In DJFM, colored bars above and below the deck information show focus.
+  Starting the first deck selects it. Starting the second keeps focus.
+  Stop either and focus follows the deck still running. Manual focus
+  survives knob turns, cue previews, scratches, and panel refreshes.
 - Pitch spans +/-8% in 0.1% steps. Gain spans 0 to 100%, starting at 70%.
   MASTER controls the final output.
 - GLO hides or restores both horizontal overviews. The USB browser keeps
@@ -50,7 +54,8 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
 - Press FX to reveal the shared Beat FX unit. Turn SELECT to route it to
   A, B, or Master. Transport focus stays where you left it in MIX.
   ALGORITHM selects Echo, Spiral, Flanger, or Slicer. Press SEL to turn
-  the effect on or off. On the USB build SEL in MIX opens the library.
+  the effect on or off when neither Hercules side is in FX mode. On
+  the USB build SEL in MIX opens the library.
 - K2 chooses 1/8, 1/4, 1/2, 1, or 2 beats. K3 controls depth. Try
   changing the interval during a Spiral tail. Opening up the delay lowers
   the returning pitch. Shortening it raises the pitch. Echo crossfades
@@ -110,10 +115,10 @@ Save each image separately if comparing them.
 2. Turn on the controller. The FM-1 looks for the Mix Ultra name, tries
    pairing, and discovers the MIDI service. The light turns steady green
    when MIDI is ready. Hold HOME to check encryption and pairing details.
-   The Hercules build requests the BSP's hardware AES for encrypted
-   packets. Pairing stays in software. After a controller gesture, the
-   browser build shows **BLE HW** once the engine has completed work,
-   **BLE SW** if it is absent, or **BLE SW!** after a hardware fault.
+   The BSP uses the CPU0 radio's hardware AES for pairing, key derivation,
+   and packet protection. The browser build shows **BLE HW** on an
+   encrypted link after the engine reports completed operations.
+   **BLE AES FAULT** means the engine failed. Restart the FM-1.
    **BLE ENC** means encrypted with no confirmed hardware activity yet.
    **BLE OPEN** means the link is unencrypted.
    A lost connection lasting a second brings up **Connection lost**.
@@ -122,7 +127,8 @@ Save each image separately if comparing them.
    FM-1 keeps its bond in RAM until reset.
 3. Move the crossfader and check the slider above B. Press PLAY on B
    with A still selected on the FM-1. B should start and its PLAY lamp
-   should light. Start A from the panel and check the controller lamp.
+   should light. Check the focus bars on B, turn PRESETS to A, then
+   start A from the panel and check the controller lamp.
 4. Hold HOME while mixing. RX counts incoming MIDI packets. TX counts
    LED writes accepted by the radio queue. Check that GAPS (reported
    disconnects or overruns) and XR stay steady during a long jog sweep.
@@ -148,7 +154,7 @@ Save each image separately if comparing them.
 | Channel volume | Set gain from 0 to 100%. |
 | LOW, MID, HIGH | Adjust each band by +/-12 dB before the insert. The crossovers are 250 Hz and 3.2 kHz. |
 | FILTER | Adjust the parameter selected on this side. Move through its current value to take over after a reassignment. |
-| FX | Open the FX panel and enable Beat FX on this deck. Tap the other side to transfer the effect. Tap the active side again to bypass and close. |
+| FX | Enter this deck's FX pad bank and show the panel. The first side enables and routes Beat FX. Hold for 600 ms to hide the panel and keep the sound. |
 | FX pad 1 | Filter (default). Turn left for low-pass or right for high-pass. Center is dry. |
 | FX pad 2 | Reverb on this deck, from dry at the left to maximum depth at the right. |
 | FX pad 3 | Beat depth, shared with K3. |
@@ -168,16 +174,23 @@ blinks twice as fast when paused away from the main cue or with none set.
 It stays solid at the main cue. During playback it lights only if a main
 cue exists. Occupied pads light steadily and briefly go dark on recall.
 
-The Mix Ultra lights its FX selector while the pads are in FX mode.
-HOT CUE restores the cue pads. Read the Beat FX route and ON/OFF on
-the FM-1. In MIX, active effects appear under the meters.
+The Mix Ultra owns each FX selector light. Tap HOT CUE or another
+bank to leave FX on that side. FILTER returns to filter. Both sides
+can use pads 1 and 2 independently. Each insert remembers its amount.
+Move the knob through the current value to pick up a parameter. For
+a dry reverb, start at the left stop.
 
-Each side lights one FX pad to show what its FILTER knob controls.
-Press a pad to open the panel and move that deck's colored marker
-without changing the sound or routing. Filter and reverb keep their
-own amounts when switching pads. K1 and K4 follow the last insert
-selected on their respective decks. Both sides can control the same
-Beat FX parameter.
+There is one Beat FX unit. Pressing pad 3 or 4 routes it to that side.
+The other knob returns to its last insert. Selecting pad 1 or 2 keeps
+the route. If the routed side leaves FX, the remaining side takes over.
+Leaving the last FX bank bypasses Beat FX. Read the route and ON/OFF
+on the FM-1. SELECT can override the route manually.
+
+Press FM-1 FX to show or hide the pane independently of the sound.
+Leaving the last bank closes a pane that the controller opened.
+A manually opened pane stays visible. In MIX, active effects appear
+under the meters. Disconnecting leaves the mix intact and hands the
+Beat FX switch back to SEL on the panel.
 
 Power off the controller while holding a platter. The FM-1 should release
 touch, bend, and momentary cue previews, keep the faders in place, and
@@ -217,16 +230,16 @@ including a sustained backspin and +8% pitch with a forward rim bend.
 
 Build with `./wavegraph-djfm/build-browser.sh --key-lock`. This image
 keeps the stereo FIR and adds a phase vocoder on CPU1. Each new track
-starts unlocked at zero semitones.
+starts locked at zero semitones.
 
-1. In MIX, turn PRESETS to focus A or B. Tap the dim EDIT button on a
-   loaded deck. EDIT brightens and a padlock appears beside the offset.
+1. In MIX, turn PRESETS to focus A or B. Check for a bright EDIT button
+   and a padlock beside the Camelot key. The offset sits above the key.
 2. Move K1 for A, K4 for B, or the corresponding Hercules tempo fader.
    BPM and playback speed change together. At `+0` the deck aims to
    keep the original pitch. Turn ALGORITHM to transpose the focused
    locked deck by up to two semitones in either direction. The key tag
    stays at the recording's original value.
-3. Tap EDIT again to hear ordinary varispeed at the same playhead.
+3. Tap EDIT to hear ordinary varispeed at the same playhead.
    Re-enabling lock recalls the offset. ARP still rescans the open
    library, and ALGORITHM still selects Beat FX in the effects bank.
 4. Hold HOME while both decks play. `KLAB` means the last delivered
@@ -259,8 +272,8 @@ after a cue, or if the decoder cannot supply the full analysis window.
 An FFT fault disables both locks until reboot and displays a HOME warning.
 
 Even with both locks off this build reserves 52 KiB from the two stereo
-queues for processing. Each ring holds 11,520 frames, with 1,920 frames
-of normal scratch history and up to 9,600 ahead (200 ms at 48 kHz and
+queues for processing. Each ring holds 11,520 frames, with a 1,920-frame
+history target and up to 9,600 ahead (200 ms at 48 kHz and
 normal tempo). A long backspin can require an earlier USB read sooner.
 The standard and linear builds retain their larger queues.
 
@@ -384,8 +397,11 @@ The black keys still nudge. Ordinary scratch playback is limited to two
 source frames per DAC frame. SHIFT turns the wheel into a position search
 that can reach outside the decoded ring.
 
-The standard build retains up to 6,144 frames of scratch history (139 ms at
-44.1 kHz or 128 ms at 48 kHz). Keep scrubbing backward to request an
+The standard build targets 6,144 frames of scratch history (139 ms at
+44.1 kHz or 128 ms at 48 kHz). Native FLAC can also reuse recently
+played samples until the next packet needs their space. FLAC packet
+bookmarks use the memory that MP3 needs for its decoder on the same
+deck, leaving both PCM rings intact. Keep scrubbing backward to request an
 earlier window. Holding the reverse key or turning the unshifted platter
 backward fills earlier samples into the existing ring and keeps overlapping
 ANLZ rows visible. The screen keeps the last usable waveform while waiting
@@ -431,11 +447,12 @@ any real folder named Files on the drive accessible. At the root of
 Files, `..` returns to the library. On a drive without a catalog the
 root has no parent row.
 
-Track titles use all 40 cells. The selected row pauses for one second,
+Track titles start two pixels from the edge. The selected row pauses for one second,
 then scrolls through the full line when it overflows, for example
 `Feeling of the Raindrop (Original Mix) [127BPM, 4A, FLAC]`.
-Unavailable fields are omitted. The picker uses Camelot notation and
-keeps the exact tempo in the details strip. DJFM keeps up to 16 recent estimates in
+Unavailable fields are omitted. The picker and both deck rails use
+Camelot notation. The details strip keeps the exact tempo.
+DJFM keeps up to 16 recent estimates in
 RAM until rescan or unmount. Files matches the full path and size. The
 catalog can match only the path, and exported fields take precedence.
 Estimates are hints and can change as more audio is decoded.

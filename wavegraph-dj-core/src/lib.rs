@@ -7,6 +7,55 @@
 
 pub mod decimate;
 
+/// Follow changes to the latched motors, independently of temporary
+/// cue previews, platter contact, and the mixer's crossfader.
+///
+/// An application may select either deck manually between transitions.
+/// Keep that choice until playback changes and exactly one deck runs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DeckFocus {
+    running: [bool; 2],
+}
+
+impl DeckFocus {
+    /// Start with two stopped decks.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            running: [false; 2],
+        }
+    }
+
+    /// Return the newly selected deck index (A = 0, B = 1), or
+    /// `None` to leave the host's current selection alone.
+    pub fn update(&mut self, running: [bool; 2]) -> Option<usize> {
+        if self.running == running {
+            return None;
+        }
+        self.running = running;
+        match running {
+            [true, false] => Some(0),
+            [false, true] => Some(1),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn focus_only_changes_on_a_transition_to_one_running_deck() {
+    let states = [[false, false], [true, false], [false, true], [true, true]];
+    for before in states {
+        for after in states {
+            let mut focus = DeckFocus::new();
+            let _ = focus.update(before);
+            let sole = after.iter().position(|v| *v);
+            let change = before != after && after[0] != after[1];
+            assert_eq!(focus.update(after), if change { sole } else { None });
+            assert_eq!(focus.update(after), None, "leave a manual override alone");
+        }
+    }
+}
+
 /// Map rectified bass, midrange, and treble to the shared DJ palette.
 /// Height carries amplitude, so uniform gain leaves the hue unchanged.
 #[must_use]

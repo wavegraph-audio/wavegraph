@@ -2,10 +2,13 @@
 //!
 //! The addresses come from the [Mix Ultra mapping] published by openDJ.
 //! A [hardware capture] also records the browse encoder and both Load buttons.
+//! A [two-deck USB capture] documents the mode selectors, including the
+//! shifted notes, and observed that only the active pad bank lit up.
 //! The crossfader uses the seven-bit position in CC 0 on the master channel.
 //!
 //! [Mix Ultra mapping]: https://github.com/openwave-studio/opendj/blob/11954956bd23acab7854ac408a00c877f2a821de/res/controllers/Hercules%20DJControl%20Mix%20Ultra.midi.xml
 //! [hardware capture]: https://community.hercules.com/community/djcontrol-mix-ultra/mixxx-midi-mapping/
+//! [two-deck USB capture]: https://github.com/markoboskoauroville/djmantra_app/blob/61744091a6652799814989fa6b897ccfc5347e2d/testing/results/2026-10-08_mix-ultra.md
 
 use core::fmt;
 use wavegraph_core::midi::{MidiMessage, Note};
@@ -26,6 +29,48 @@ const FX: u8 = 0x11;
 // In FX mode the top four pads use 0x20..=0x23 on the pad channels.
 // Their low two bits are the zero-based slot within this row.
 const FIRST_FX_PAD: u8 = 0x20;
+
+/// The hardware pad banks that affect the host's button layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PadMode {
+    /// Recall or store hot cues.
+    HotCue,
+    /// Operate effects.
+    Fx,
+    /// LOOP, NEURAL MIX, or any secondary bank selected with SHIFT.
+    Other,
+}
+
+/// Decode a pad mode selection on either deck, including reselection.
+/// SHIFT changes the selector note on the same deck channel. A press on
+/// an individual pad arrives on a different channel.
+#[must_use]
+pub const fn pad_mode_press(message: [u8; 3]) -> Option<(Deck, PadMode)> {
+    let (deck, note) = match message {
+        [0x91, note, 1..=127] => (Deck::A, note),
+        [0x92, note, 1..=127] => (Deck::B, note),
+        _ => return None,
+    };
+    let mode = match note {
+        0x0f => PadMode::HotCue,
+        FX => PadMode::Fx,
+        // LOOP, NEURAL MIX, PITCH PLAY, BOUNCE LOOP, SLICER, SAMPLER.
+        0x10 | 0x12..=0x16 => PadMode::Other,
+        _ => return None,
+    };
+    Some((deck, mode))
+}
+
+/// Decode the release of the FX selector. Accept both Note On with zero
+/// velocity and Note Off. Releasing the button leaves the mode selected.
+#[must_use]
+pub const fn fx_release(message: [u8; 3]) -> Option<Deck> {
+    match message {
+        [0x91, FX, 0] | [0x81, FX, 0..=127] => Some(Deck::A),
+        [0x92, FX, 0] | [0x82, FX, 0..=127] => Some(Deck::B),
+        _ => None,
+    }
+}
 
 /// A complete Mix Ultra input message, formatted as hex bytes and its decoded gesture.
 #[derive(Clone, Copy, Debug)]
@@ -270,6 +315,36 @@ mod tests {
             assert_eq!(decode(&fx_led(deck, true)), Some(Control::Fx(deck)));
             assert_eq!(decode(&fx_led(deck, false)), None);
             assert_eq!(decode(&[0x90 | shifted, FX, 127]), None);
+        }
+    }
+
+    #[test]
+    fn mode_selectors_share_deck_channels_across_shift_layers() {
+        for (deck, on, off) in [(Deck::A, 0x91, 0x81), (Deck::B, 0x92, 0x82)] {
+            for note in 0x0f..=0x16 {
+                let mode = match note {
+                    0x0f => PadMode::HotCue,
+                    0x11 => PadMode::Fx,
+                    _ => PadMode::Other,
+                };
+                for velocity in [1, 127] {
+                    let press = [on, note, velocity];
+                    assert_eq!(pad_mode_press(press), Some((deck, mode)));
+                    assert_eq!(fx_release(press), None);
+                }
+                for release in [[on, note, 0], [off, note, 0], [off, note, 127]] {
+                    assert_eq!(pad_mode_press(release), None);
+                    assert_eq!(fx_release(release), (note == 0x11).then_some(deck));
+                }
+            }
+            assert_eq!(pad_mode_press([on, 0x0e, 127]), None);
+            assert_eq!(pad_mode_press([on, 0x17, 127]), None);
+            assert_eq!(pad_mode_press([on, 0x11, 128]), None);
+            assert_eq!(fx_release([off, 0x11, 128]), None);
+        }
+        for status in [0x90, 0x93, 0x94, 0x95, 0x96, 0x97] {
+            assert_eq!(pad_mode_press([status, 0x11, 127]), None);
+            assert_eq!(fx_release([status, 0x11, 0]), None);
         }
     }
 

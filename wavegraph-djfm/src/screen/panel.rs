@@ -266,21 +266,16 @@ impl<P: Stored> Canvas<'_, P> {
         // A click and both LOAD presses fit together, newest on the left.
         // Leave pairing errors and reconnect instructions visible.
         #[cfg(feature = "browser")]
-        let link = if matches!(status.link, LinkState::Ready(_)) && status.midi[0][0] != 0 {
-            let mut line = text(format_args!(
-                "BLE {} MIDI",
-                if status.link == LinkState::Ready(true) {
-                    use crate::radio::PacketAes;
-                    match status.packet_aes {
-                        PacketAes::Hardware => "HW",
-                        PacketAes::Software => "SW",
-                        PacketAes::Fallback => "SW!",
-                        PacketAes::Unknown => "ENC",
-                    }
-                } else {
-                    "OPEN"
-                }
-            ));
+        let aes = if status.link != LinkState::Ready(true) {
+            "OPEN"
+        } else if status.packet_aes == crate::radio::PacketAes::Hardware {
+            "HW"
+        } else {
+            "ENC"
+        };
+        #[cfg(feature = "browser")]
+        let link = if matches!(status.link, LinkState::Ready(_)) {
+            let mut line = text(format_args!("BLE {aes} MIDI"));
             for [status, key, value] in status.midi {
                 if status != 0 {
                     let _ = write!(line, " {status:02X}{key:02X}{value:02X}");
@@ -293,9 +288,22 @@ impl<P: Stored> Canvas<'_, P> {
         // While playing locked, report the stages of one actual peak
         // block. Summing separate stage maxima could exceed any real job.
         #[cfg(feature = "key-lock")]
-        let (link, color) = if status.locked != [false; 2] && status.lock_us != [0; 4] {
+        let (link, color) = if status.locked != [false; 2]
+            && status.lock_us != [0; 4]
+            && matches!(status.link, LinkState::Ready(_) | LinkState::Off)
+        {
             let [f, p, i, o] = status.lock_us;
-            (text(format_args!("F{f} P{p} I{i} O{o} us")), MINT)
+            let mut timings = text(format_args!("F{f} P{p} I{i} O{o} us"));
+            if status.link != LinkState::Off {
+                let _ = write!(timings, " BLE {aes}");
+            }
+            (timings, MINT)
+        } else {
+            (link, color)
+        };
+        #[cfg(feature = "browser")]
+        let (link, color) = if status.packet_aes == crate::radio::PacketAes::Fault {
+            (text(format_args!("BLE AES FAULT / RESTART FM-1")), PEAK)
         } else {
             (link, color)
         };
@@ -618,7 +626,7 @@ impl<P: Stored> Canvas<'_, P> {
         // An assignment change must erase the old marker as well as
         // drawing the new one. Leave the meters below the knobs alone.
         #[cfg(feature = "hercules")]
-        let remapped = old.is_some_and(|p| p.fx_knob != ctl.fx_knob);
+        let remapped = old.is_some_and(|p| p.fx_knobs() != ctl.fx_knobs());
         #[cfg(not(feature = "hercules"))]
         let remapped = false;
         let mut dirty = None;
@@ -663,9 +671,10 @@ impl<P: Stored> Canvas<'_, P> {
         #[cfg(feature = "hercules")]
         if dirty.is_some() {
             use crate::controls::FxKnob;
-            // Give each deck its own half of each shared knob's accent.
-            // Both FILTER knobs can point to the same parameter.
-            for (i, target) in ctl.fx_knob.into_iter().enumerate() {
+            // The colored accent follows the current FILTER assignment.
+            // Moving the shared route restores the previous owner's insert.
+            for (i, target) in ctl.fx_knobs().into_iter().enumerate() {
+                let Some(target) = target else { continue };
                 match target {
                     FxKnob::Insert if ctl.bank == Bank::Fx => {
                         self.rect([2, 235][i], y + 14, 3, 15, DECK[i]);
@@ -816,19 +825,20 @@ mod tests {
     #[cfg(feature = "hercules")]
     #[test]
     fn fx_markers_move_independently_and_leave_no_stale_accents() {
-        use crate::controls::FxKnob::{Depth, Insert, Interval};
+        use wavegraph_controller::mix_ultra::FxPad;
         let mut ctl = Controls::new();
-        ctl.bank = Bank::Fx;
+        ctl.enter_fx(0);
+        ctl.enter_fx(1);
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
         Canvas(&mut frame).strip(56, &ctl, None);
         assert_eq!(frame[70 * WIDTH + 2], Rgb565::from(DECK[0]));
-        for (targets, columns) in [
-            ([Depth, Interval], [122, 89]),
-            ([Depth, Depth], [122, 153]),
-            ([Interval, Insert], [58, 235]),
+        for (i, pad, columns) in [
+            (0, FxPad::Three, [122, 235]),
+            (1, FxPad::Four, [2, 89]),
+            (1, FxPad::One, [2, 235]),
         ] {
             let old = ctl;
-            ctl.fx_knob = targets;
+            ctl.fx_pad(i, pad);
             assert_eq!(
                 Canvas(&mut frame).strip(56, &ctl, Some(&old)),
                 Some(Area::new(0, 56, 240, 43))

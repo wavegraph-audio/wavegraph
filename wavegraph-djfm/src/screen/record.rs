@@ -7,6 +7,7 @@ use crate::{
     stream::{LIVE_FRAMES, State, Trace},
 };
 use wavegraph_dj_core::Cues;
+use wavegraph_media::key::Key as MusicalKey;
 
 const CLOCKS: u16 = 197;
 
@@ -523,22 +524,25 @@ impl<P: Stored> Canvas<'_, P> {
             self.small(right + 5, top + 17, &tenth, WHITE);
         }
 
-        // The key can be estimated even when the tempo is supplied.
-        let mut key = heapless::String::<6>::new();
-        if !track.key.is_empty() {
-            key = crate::browser::label(&track.key);
-        } else if !live.key.is_empty() {
-            let _ = write!(key, "~{}", live.key);
+        // Catalog keys outrank decoder estimates. Both use the picker's
+        // notation, and only a valid estimate gets the leading tilde.
+        let source = track.key.or_else(|| MusicalKey::from_label(live.key));
+        let mut key = heapless::String::<4>::new();
+        if track.key.is_none() && source.is_some() {
+            key.push('~').expect("one estimate marker");
         }
+        key.push_str(crate::browser::key_label(source))
+            .expect("at most three key cells");
         let row = pitch_y(top).midpoint(CLOCKS);
         #[cfg(feature = "key-lock")]
-        let row = if let Some(semitones) = shift {
-            // Keep the original tag intact, including Camelot codes. The
-            // signed offset sits beside the padlock even before analysis.
-            // In the tightest layout rows 170..180 and 182..195 leave
-            // two pixels clear of the pitch cell and the first clock.
-            let x = center - 12;
-            let y = row - 6;
+        let (center, row) = if let Some(semitones) = shift {
+            // Center a nine-pixel lock, a three-pixel gap, and the key
+            // as a group. Even "~12A" uses just 12 + 4 x 7 = 40 pixels.
+            // While waiting for analysis show the lock by itself.
+            let width = u16::try_from(key.len()).expect("four cells") * 7;
+            let gap = if width == 0 { 9 } else { 12 };
+            let x = center - (width + gap) / 2;
+            let y = row + 7;
             let color = DECK[i];
             self.rect(x + 2, y, 5, 4, color);
             self.rect(x + 3, y + 1, 3, 3, BACK);
@@ -546,10 +550,10 @@ impl<P: Stored> Canvas<'_, P> {
             self.rect(x + 4, y + 5, 1, 3, BACK);
             let mut offset = heapless::String::<2>::new();
             let _ = write!(offset, "{semitones:+}");
-            self.small(center + 6, y, &offset, color);
-            row + 6
+            self.small(center, row - 6, &offset, color);
+            (center + gap / 2, row + 6)
         } else {
-            row
+            (center, row)
         };
         self.bold(center, row, &key, WHITE);
     }
@@ -559,6 +563,47 @@ impl<P: Stored> Canvas<'_, P> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn deck_rails_show_camelot_for_both_tags_and_estimates() {
+        let mut image = blank();
+        let mut reference = blank();
+        let top = 106;
+        let row = pitch_y(top).midpoint(CLOCKS);
+        for (deck, tag, estimate, expected) in [
+            (0, "Fm", "C", "4A"),
+            (1, "1m", "", "8A"),
+            (0, "", "F#m", "~11A"),
+            (1, "", "Cm", "~5A"),
+            (0, "", "unknown", ""),
+        ] {
+            let track = Visual {
+                key: MusicalKey::from_label(tag),
+                ..Visual::default()
+            };
+            let live = Stamp {
+                key: estimate,
+                ..Stamp::EMPTY
+            };
+            Canvas(&mut image).usb_info(
+                deck,
+                top,
+                &track,
+                live,
+                #[cfg(feature = "key-lock")]
+                None,
+            );
+            let x = [0, 240 - RAIL][deck];
+            let mut target = Canvas(&mut reference);
+            target.rect(x, row, RAIL, 13, BACK);
+            target.bold(x + RAIL / 2, row, expected, WHITE);
+            for y in row..row + 13 {
+                let start = usize::from(y) * WIDTH + usize::from(x);
+                let span = start..start + usize::from(RAIL);
+                assert_eq!(image[span.clone()], reference[span], "{expected}");
+            }
+        }
+    }
+
     #[cfg(feature = "key-lock")]
     #[test]
     fn lock_badges_redraw_only_the_changed_rail_and_clear_on_fft_fault() {
@@ -567,8 +612,9 @@ mod tests {
         for (i, slot) in page.loaded.iter_mut().enumerate() {
             assert!(controls.load_usb(i));
             controls.decks[i].usb_audio = State::Ready;
+            controls.decks[i].key_lock = false;
             *slot = Some(Visual {
-                key: "Abm".try_into().expect("catalog key"),
+                key: MusicalKey::from_label("Abm"),
                 ..Default::default()
             });
         }
@@ -589,7 +635,7 @@ mod tests {
             assert!(dirty[2 + i].is_some());
             assert!(dirty[3 - i].is_none());
             assert!(dirty[0].is_none(), "the waveform did not move");
-            assert_eq!(image[(badge + 4) * WIDTH + x + 12], DECK[i]);
+            assert_eq!(image[(badge + 17) * WIDTH + x + 11], DECK[i]);
             let zero = image;
             controls.decks[i].semitones = [-2, 2][i];
             let dirty =
@@ -606,6 +652,38 @@ mod tests {
         assert!(dirty[4].is_some(), "HOME reports the fault");
         assert_ne!(image[..56 * WIDTH], bypass[..56 * WIDTH]);
         assert!(image[56 * WIDTH..] == bypass[56 * WIDTH..]);
+    }
+
+    #[test]
+    fn focus_accents_follow_the_deck_without_invalidating_either_waveform() {
+        let mut controls = Controls::new();
+        let mut page = crate::browser::View::default();
+        for (i, slot) in page.loaded.iter_mut().enumerate() {
+            assert!(controls.load_usb(i));
+            controls.decks[i].usb_audio = State::Ready;
+            *slot = Some(Visual::default());
+        }
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut image = blank();
+        for i in [0, 1, 0] {
+            controls.focus = i;
+            let dirty = screen.content(
+                &mut Canvas(&mut image),
+                &controls,
+                Status::default(),
+                |_| Trace::EMPTY,
+            );
+            for (j, x) in [0, WIDTH - 1].into_iter().enumerate() {
+                let ink = if i == j { DECK[j] } else { BACK };
+                for y in [86, 239] {
+                    assert_eq!(image[y * WIDTH + x], ink);
+                }
+            }
+            if i == 1 {
+                assert!(dirty[0].is_none() && dirty[1].is_none());
+            }
+        }
     }
 
     #[test]
@@ -912,7 +990,7 @@ mod tests {
             track.overview.push(255).expect("PWAV");
             if i == 0 {
                 track.bpm = 12800;
-                track.key = "Cm".try_into().expect("key");
+                track.key = MusicalKey::from_label("Cm");
             }
             page.loaded[i] = Some(track);
             assert!(controls.load_usb(i));

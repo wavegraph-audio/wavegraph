@@ -5,7 +5,7 @@
 
 use super::{
     BACK, BLOCK, Backfill, CAPACITY, Controls, Estimate, FRAME, File, HISTORY, Platter, Queue,
-    Reader, access,
+    Reader, Workspace, access,
 };
 
 impl Queue {
@@ -155,8 +155,6 @@ impl Queue {
 const WARM: usize = 10 * FRAME + HISTORY;
 
 /// Index a boundary every 8192 frames, or every native FLAC packet.
-/// A 4096-frame FLAC file gets about one second of close bookmarks,
-/// plus up to nine more packets in the unused cue slots.
 /// MP3 needs the whole PCM ring and its reservoir warmup covered.
 const STRIDE: u32 = 8192;
 const NEAR: usize = 12;
@@ -174,6 +172,18 @@ struct Bookmark {
     frame: u32,
     skip: u16,
     phase: u8,
+}
+
+// Fit as many full FAT cursors as possible into the idle MP3 decoder.
+// Keeping the cluster and offset together avoids a walk from the start
+// of the file on fragmented drives. At 4096 frames per packet and
+// 48 kHz, 180 consecutive boundaries span over 15 seconds.
+const PACKETS: usize = size_of::<super::Mp3FrameDecoder>() / size_of::<Option<Bookmark>>();
+
+pub(super) struct Index([Option<Bookmark>; PACKETS]);
+
+impl Index {
+    pub(super) const EMPTY: Self = Self([None; PACKETS]);
 }
 
 /// Pin the packet preceding each saved cue before the rolling cache
@@ -198,6 +208,14 @@ impl Bookmarks {
 }
 
 impl Reader<'_> {
+    fn cursors(&self) -> impl Iterator<Item = &Bookmark> {
+        let extra: &[Option<Bookmark>] = match &*self.codec {
+            Workspace::Flac(index) => &index.0,
+            Workspace::Mp3(_) => &[],
+        };
+        self.bookmarks.entries.iter().chain(extra).flatten()
+    }
+
     fn restart_limit(&self, frame: u32) -> u32 {
         self.limit(frame, HISTORY)
     }
@@ -263,19 +281,13 @@ impl Reader<'_> {
             phase: self.down.phase(),
         });
         let near = usize::try_from(near).expect("32-bit frame");
-        let entries = &mut self.bookmarks.entries;
-        // Reaching a coarse anchor can mean decoding 15 intervening
-        // FLAC packets. Save a second lap of displaced packet cursors
-        // in unpinned cue slots. A cue always owns its slot first, and
-        // rereading a recent packet must not evict the older cursor.
-        if self.flac.is_some()
-            && let Some(old) = entries[near % NEAR]
-            && old.frame < end
-            && markers[near % MARKS].is_none()
-        {
-            entries[NEAR + FAR + LONG + near % MARKS] = Some(old);
+        // Choose a slot by absolute source position. Repeated sweeps
+        // over the same packet refresh one slot, preserving both the
+        // earlier boundaries and the separately pinned cue positions.
+        if let Workspace::Flac(index) = self.codec {
+            index.0[near % PACKETS] = entry;
         }
-        entries[near % NEAR] = entry;
+        self.bookmarks.entries[near % NEAR] = entry;
         if !coarse {
             return;
         }
@@ -349,10 +361,7 @@ impl Reader<'_> {
         let mut first = edge.saturating_sub(u32::try_from(span).expect("history"));
         if native && first != 0 {
             first = self
-                .bookmarks
-                .entries
-                .iter()
-                .flatten()
+                .cursors()
                 .map(|b| b.frame)
                 .filter(|frame| (first..edge).contains(frame))
                 .min()
@@ -382,9 +391,12 @@ impl Reader<'_> {
     fn restart(&mut self, end: u32, target: u32, history: usize, force: bool) -> u32 {
         // A WAV or AIFF payload starts at a known FAT cursor. A distant
         // rewind can skip directly from there without decoding the prefix.
+        let limit = self.limit(target, history);
         let saved = self
-            .bookmarks
-            .before(self.limit(target, history))
+            .cursors()
+            .filter(|b| b.frame <= limit)
+            .max_by_key(|b| b.frame)
+            .copied()
             .or_else(|| {
                 self.raw.as_ref()?.origin.map(|cursor| Bookmark {
                     cursor,
@@ -417,8 +429,8 @@ impl Reader<'_> {
                 let total = used + flac.remaining.unwrap_or_default();
                 let native = u64::from(frame) * factor - u64::from(b.phase);
                 flac.restore(b.cursor, b.skip, total, native);
-            } else {
-                self.codec.reset();
+            } else if let Workspace::Mp3(mp3) = self.codec {
+                mp3.reset();
             }
             self.down = super::Decimator::new(b.phase);
         }
