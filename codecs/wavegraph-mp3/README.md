@@ -1,9 +1,10 @@
 # wavegraph-mp3
 
 Decode one MPEG Layer III frame at a time into native-rate, planar `f32` PCM.
-The decoder is `no_std`, forbids unsafe code, and needs no allocator. Its
-only runtime dependency is `wavegraph-codec`. The build host uses `libm`
-to generate immutable coefficients and the magnitude table shared with AAC.
+The decoder is `no_std`, forbids unsafe code, and needs no allocator.
+It uses `wavegraph-codec` for bitstream decoding and `bytemuck` to borrow
+unused output samples as bytes. The build host uses `libm` to generate
+immutable coefficients and the magnitude table shared with AAC.
 
 | Profile | Sample rates (Hz) | Frames per channel |
 | --- | --- | --- |
@@ -29,6 +30,13 @@ floats (9,216 bytes). Streams that decode in turn can share that storage.
 For example, a deck with a 4,608-sample PCM plane can lend its unused tail
 after sample 1,151. The bit reservoir and both synthesis histories remain
 private to each decoder.
+
+Only the last 511 unread bytes can be referenced by another packet.
+When a packet needs them, the decoder joins them to its main data in
+the first 576 samples of the output plane. Short blocks reuse each
+granule's output for window reordering. Synthesis then overwrites
+the entire granule. Callers can leave the output and scratch buffers
+uncleared between calls.
 
 The synthesis filter stores the 32 independent DCT values per time
 slot and reconstructs their mirrors while applying the window. For 16

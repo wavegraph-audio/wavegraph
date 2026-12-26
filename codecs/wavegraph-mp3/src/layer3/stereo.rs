@@ -136,12 +136,12 @@ fn process_intensity_long_block(
     is_pos[21] = is_pos[20];
 
     // Create an iterator that yields a band start-end pair, and scale-factor.
-    let bands_iter = bands.iter().zip(&bands[1..]).zip(is_pos.iter());
+    let bands_iter = band_ranges(bands).zip(is_pos);
 
     let mut bound = max_bound;
 
     // Iterate over each band and decode the intensity stereo coding if the band is zero.
-    for ((&start, &end), &is_pos) in bands_iter.rev() {
+    for ((start, end), is_pos) in bands_iter.rev() {
         // Bands starting above rzero are always 0, however bands below it are ambiguous.
         let is_zero_band = start >= rzero || is_zero_band(&ch1[start..end]);
 
@@ -269,14 +269,7 @@ fn process_intensity_short_block(
     let mut found_bound = false;
 
     // Process the short bands.
-    for (((&s0, &s1), &s2), &s3) in short_bands
-        .iter()
-        .zip(&short_bands[1..])
-        .zip(&short_bands[2..])
-        .zip(&short_bands[3..])
-        .step_by(3)
-        .rev()
-    {
+    for [s0, s1, s2, s3] in short_windows(short_bands).rev() {
         // For each short band, the following logic is repeated for each of the three windows.
         //
         // First, if the corresponding window in the previous band was zeroed, check if the
@@ -360,7 +353,7 @@ fn process_intensity_short_block(
         // If the short block is mixed, the long bands will not be None.
         if let Some(long_bands) = long_bands {
             // Process the long bands exactly as if it were a long block.
-            for (&start, &end) in long_bands.iter().zip(&long_bands[1..]).rev() {
+            for (start, end) in band_ranges(long_bands).rev() {
                 let is_zero_band = is_zero_band(&ch1[start..end]);
 
                 if is_zero_band {

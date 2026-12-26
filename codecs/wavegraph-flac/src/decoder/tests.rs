@@ -51,6 +51,32 @@ fn rice_partition_boundaries() -> Result<()> {
 }
 
 #[test]
+fn rice_handoff_preserves_unaligned_packet_tails() -> Result<()> {
+    // Vary the address, the bit offset in the first byte, and the
+    // number of trailing bytes after the last aligned word separately.
+    for start in 0..4 {
+        for len in 12..16 {
+            let mut storage = [0xff; 19];
+            let data = &mut storage[start..start + len];
+            data[len - 1] = 0x95;
+            for skip in 0..8 {
+                let mut bs = FrameBits::new(data);
+                bs.bits.ignore_bits(skip)?;
+                // With k = 0, every one bit is a complete zero residual.
+                // Leave the last byte for the next partition.
+                let mut samples = [-1; 112];
+                let decoded = &mut samples[..8 * (len - 1) - skip as usize];
+                bs.read_rice(0, decoded)?;
+                assert!(decoded.iter().all(|&s| s == 0));
+                assert_eq!(bs.bits.bits_left(), 8);
+                assert_eq!(bs.bits.read_bits_leq32(8)?, 0x95);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rice_resumes_at_the_first_unwritten_sample() -> Result<()> {
     // With k = 0, each one alone codes zero. Four zero bytes followed
     // by a one form a 33-bit code for folded value 32, or residual +16.

@@ -179,27 +179,25 @@ enum SubFrameType {
     reason = "The order occupies five bits and the wasted-bit count is capped at 33."
 )]
 fn subframe_header(bs: &mut BitReader<'_>, frame_bps: u32) -> Result<(SubFrameType, u32)> {
-    // The first subframe bit must be zero.
-    if bs.read_bool()? {
+    // The FLAC subframe header (RFC 9639) starts with one zero bit,
+    // six type bits, and a wasted-bits flag. Read the whole octet
+    // together even if the previous channel ended mid-byte.
+    let header = bs.read_bits_leq32(8)?;
+    if header & 0x80 != 0 {
         return decode_error("flac: subframe padding is not 0");
     }
 
-    // The next six bits designate the subframe type.
-    let subframe_type_enc = bs.read_bits_leq32(6)?;
-
-    let subframe_type = match subframe_type_enc {
+    let subframe_type = match header >> 1 {
         0x00 => SubFrameType::Constant,
         0x01 => SubFrameType::Verbatim,
-        0x08..=0x0c => SubFrameType::FixedLinear(subframe_type_enc & 0x07),
-        0x20..=0x3f => SubFrameType::Linear((subframe_type_enc & 0x1f) + 1),
-        _ => {
-            return decode_error("flac: subframe type set to reserved value");
-        }
+        kind @ 0x08..=0x0c => SubFrameType::FixedLinear(kind - 0x08),
+        kind @ 0x20..=0x3f => SubFrameType::Linear(kind - 0x20 + 1),
+        _ => return decode_error("flac: subframe type set to reserved value"),
     };
 
     // If all samples end in zero bits, FLAC can omit these "wasted" bits.
     // A set flag introduces a unary count of the omitted bits minus one.
-    let dropped_bps = if bs.read_bool()? {
+    let dropped_bps = if header & 1 != 0 {
         bs.read_unary_zeros_capped(frame_bps)? + 1
     } else {
         0
@@ -298,10 +296,8 @@ fn decode_linear(bs: &mut FrameBits<'_>, bps: u32, order: u32, buf: &mut [i32]) 
     // Helper function to dispatch to a predictor with a maximum order of N.
     #[inline(always)]
     fn lpc<const N: usize>(order: u32, coeffs: &[i32; 32], coeff_shift: u32, buf: &mut [i32]) {
-        let coeffs_n = (&coeffs[32 - N..32])
-            .try_into()
-            .expect("slice has exactly N elements");
-        lpc_predict::<N>(order as usize, coeffs_n, coeff_shift, buf);
+        let taps = coeffs.last_chunk::<N>().expect("at most 32 LPC taps");
+        lpc_predict(order as usize, taps, coeff_shift, buf);
     }
 
     // Pick the best length linear predictor to use based on the order. Most FLAC streams use
@@ -524,21 +520,35 @@ impl<'a> FrameBits<'a> {
         let data = &self.data[self.data.len() - unread..];
         let skip = (left.wrapping_neg() & 7) as u32;
 
-        // Preload a word, leaving the unread bits left-aligned in a 64-bit register.
-        let (head, mut bytes) = data.split_first_chunk::<4>().expect("at least 64 bits");
-        let mut cache = u64::from(u32::from_be_bytes(*head)) << (32 + skip);
-        let mut available = 32 - skip;
+        // The first byte holds at least one unread bit. Peel it and
+        // enough bytes to reach a word boundary. The AC791N can then
+        // fetch each refill in one aligned load instead of four bytes.
+        let (prefix, mut words, tail) = bytemuck::pod_align_to::<u8, u32>(&data[1..]);
+        let Ok(extra @ 0..=3) = u32::try_from(prefix.len()) else {
+            // The splitter may decline to produce an aligned middle.
+            // Leave the reader untouched for the checked path.
+            return Ok(buf);
+        };
+
+        // Of the first 1..=4 bytes, skip bits already consumed in the
+        // first byte and move the remaining 1..=32 bits to the top.
+        let mut cache = u64::from(data[0]);
+        for &byte in prefix {
+            cache = (cache << 8) | u64::from(byte);
+        }
+        let mut available = 8 * (1 + extra) - skip;
+        cache <<= 64 - available;
         let mask = (1u32 << k) - 1;
         while !buf.is_empty() {
             // Append 32 bits below the current prefix. With fewer than 32 bits
             // remaining the shift is in 1..=32, and the cache cannot overflow.
             if available < 32 {
-                let Some((word, tail)) = bytes.split_first_chunk::<4>() else {
+                let Some((&word, rest)) = words.split_first() else {
                     break;
                 };
-                cache |= u64::from(u32::from_be_bytes(*word)) << (32 - available);
+                cache |= u64::from(u32::from_be(word)) << (32 - available);
                 available += 32;
-                bytes = tail;
+                words = rest;
             }
 
             // A code has q zeros, a stop bit, and k remainder bits. An all-zero
@@ -560,7 +570,7 @@ impl<'a> FrameBits<'a> {
 
         // Return any unconsumed bits to the ordinary reader, including lookahead
         // into the next partition. At most seven leading bits need discarding.
-        let end = data.len() - bytes.len();
+        let end = data.len() - tail.len() - size_of_val(words);
         self.bits = BitReader::new(&data[end - available.div_ceil(8) as usize..]);
         self.bits.ignore_bits(available.wrapping_neg() & 7)?;
         Ok(buf)
@@ -597,22 +607,16 @@ fn decode_rice_partition(
     // An all-ones parameter escapes to fixed-width signed residuals.
     // An escaped width of zero encodes an entire partition of zeros.
     if rice_param != (1u32 << param_bit_width).wrapping_sub(1) {
-        bs.read_rice(rice_param, buf)?;
-    } else {
-        let residual_bits = bs.bits.read_bits_leq32(5)?;
-
-        if residual_bits == 0 {
-            buf.fill(0);
-            return Ok(());
-        }
-
-        // Read each binary encoded residual and store in buffer.
-        for sample in buf.iter_mut() {
-            *sample = bs.bits.read_bits_leq32_signed(residual_bits)?;
-        }
+        return bs.read_rice(rice_param, buf);
     }
 
-    Ok(())
+    match bs.bits.read_bits_leq32(5)? {
+        0 => {
+            buf.fill(0);
+            Ok(())
+        }
+        width => decode_verbatim(&mut bs.bits, width, buf),
+    }
 }
 
 #[inline(always)]

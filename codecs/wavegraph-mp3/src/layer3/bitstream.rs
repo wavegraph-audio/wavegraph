@@ -23,7 +23,7 @@ use super::{FrameData, Granule, GranuleChannel, common::*};
 /// N, is determined by block type.
 ///
 /// This table is indexed by scalefac_compress.
-const SCALE_FACTOR_SLEN: [(u32, u32); 16] = [
+const SCALE_FACTOR_SLEN: [(u8, u8); 16] = [
     (0, 0),
     (0, 1),
     (0, 2),
@@ -47,7 +47,7 @@ const SCALE_FACTOR_SLEN: [(u32, u32); 16] = [
 /// scale factors that have length slen[0..4]. Slen[0..4] is calculated from scalefac_compress.
 ///
 /// This table is indexed by channel_mode, scalefac_compress, and block_type.
-static SCALE_FACTOR_MPEG2_NSFB: [[[usize; 4]; 3]; 6] = [
+static SCALE_FACTOR_MPEG2_NSFB: [[[u8; 4]; 3]; 6] = [
     // Intensity stereo channel modes.
     [[7, 7, 7, 0], [12, 12, 12, 0], [6, 15, 12, 0]],
     [[6, 6, 6, 3], [12, 9, 9, 6], [6, 12, 9, 6]],
@@ -121,7 +121,8 @@ fn read_granule_channel_side_info(
                 _ => 7 + 1,
             };
 
-            channel.region1_start = SFB_LONG_BANDS[header.sample_rate_idx][region0_count];
+            channel.region1_start =
+                usize::from(SFB_LONG_BANDS[header.sample_rate_idx][region0_count]);
         }
         // If MPEG version 1, OR the block type is Short...
         else if header.is_mpeg1() || block_type_enc == 0b10 {
@@ -167,14 +168,10 @@ fn read_granule_channel_side_info(
         let region0_count = bs.read_bits_leq32(4)? as usize + 1;
         let region0_1_count = bs.read_bits_leq32(3)? as usize + region0_count + 1;
 
-        channel.region1_start = SFB_LONG_BANDS[header.sample_rate_idx][region0_count];
-
-        // The count in region0_1_count may exceed the last band (22) in the LONG bands table.
-        // Protect against this.
-        channel.region2_start = match region0_1_count {
-            0..=22 => SFB_LONG_BANDS[header.sample_rate_idx][region0_1_count],
-            _ => 576,
-        };
+        // Region 1 can extend to the end of the spectrum.
+        let bands = &SFB_LONG_BANDS[header.sample_rate_idx];
+        channel.region1_start = usize::from(bands[region0_count]);
+        channel.region2_start = usize::from(bands[region0_1_count.min(22)]);
     }
 
     // For MPEG2, preflag is determined implicitly when reading the scale factors.
@@ -260,6 +257,7 @@ pub(super) fn read_scale_factors_mpeg1(
 
     // For MPEG1, scalefac_compress is a 4-bit index into a scale factor bit length lookup table.
     let (slen1, slen2) = SCALE_FACTOR_SLEN[channel.scalefac_compress as usize];
+    let (slen1, slen2) = (u32::from(slen1), u32::from(slen2));
 
     // Short or Mixed windows...
     if let BlockType::Short { is_mixed } = channel.block_type {
@@ -280,7 +278,7 @@ pub(super) fn read_scale_factors_mpeg1(
             bits_read += n_sfb * slen1 as usize;
         }
 
-        // The final scale factor partition is always a a short scale factor window. It covers bands
+        // The final scale factor partition is always a short scale factor window. It covers bands
         // 11..17 (scalefacs[17..35]) if the block is mixed, or bands 6..12 (scalefacs[18..36]) if
         // not. Each band has a window of 3 with each scale factor being slen2 bits long.
         if slen2 > 0 {
@@ -292,7 +290,7 @@ pub(super) fn read_scale_factors_mpeg1(
     }
     // Normal (long, start, end) windows...
     else {
-        // For normal windows there are 21 scale factor bands. These bands are divivided into four
+        // For normal windows there are 21 scale factor bands. These bands are divided into four
         // band ranges. Scale factors in the first two band ranges: [0..6], [6..11], have scale
         // factors that are slen1 bits long, while the last two band ranges: [11..16], [16..21] have
         // scale factors that are slen2 bits long.
@@ -305,12 +303,8 @@ pub(super) fn read_scale_factors_mpeg1(
             // channel indicates that the scale factors should be copied from the first granule,
             // do so.
             if gr > 0 && frame_data.scfsi[ch][i] {
-                let (granule0, granule1) = match frame_data.granules.split_first_mut() {
-                    Some(v) => v,
-                    None => return decode_error("mp3: granule list is empty"),
-                };
-
-                granule1[0].channels[ch].scalefacs[*start..*end]
+                let [granule0, granule1] = &mut frame_data.granules;
+                granule1.channels[ch].scalefacs[*start..*end]
                     .copy_from_slice(&granule0.channels[ch].scalefacs[*start..*end]);
             }
             // Otherwise, read the scale factors from the bitstream. Since scale factors are already
@@ -419,6 +413,7 @@ pub(super) fn read_scale_factors_mpeg2(
     let mut start = 0;
 
     for (&slen, &n_sfb) in slen_table.iter().zip(nsfb_table.iter()) {
+        let n_sfb = usize::from(n_sfb);
         // If slen > 0, read n_sfb scale factors with each scale factor being slen bits long. If
         // slen == 0, but n_sfb > 0, then the those scale factors should be set to 0. Since all
         // scalefacs are preinitialized to 0, this process may be skipped.

@@ -24,7 +24,7 @@ hercules = ["dep:fm1-bluetooth", "dep:wavegraph-controller", "dep:wavegraph-dj-c
 
 [dependencies]
 embassy-sync = { version = "0.9", optional = true }
-bytemuck = { version = "1.25.2", default-features = false, optional = true }
+bytemuck = { workspace = true, optional = true }
 embassy-futures = { version = "0.1.2", optional = true }
 fm1.workspace = true
 fm1-audio.workspace = true

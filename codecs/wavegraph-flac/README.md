@@ -31,6 +31,11 @@ frame CRC-16 and rejects extra bytes after the frame. The caller locates
 frame boundaries, manages seeking, and can use `FlacStreamInfo::md5`
 to verify the entire stream.
 
+The Rice decoder reads the first few bytes of a partition separately
+so it can refill the bit cache with aligned 32-bit loads. Packets
+may start at any address. The checked reader handles long codes
+and partial words at the end of the packet.
+
 On the FM-1, `--cfg pi32v2_dsp` selects the AC791N's signed 32 x 32
 multiply-accumulates for the 32-tap kernel used by LPC orders 13 to 32.
 The [FM-1 dot benchmark](https://docs.rs/crate/pi32v2/0.3.0) favored

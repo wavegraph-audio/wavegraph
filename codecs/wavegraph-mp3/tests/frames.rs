@@ -134,6 +134,38 @@ fn dependent_packets() -> [[u8; 384]; 2] {
 }
 
 #[test]
+fn maximum_back_reference_spans_packets() -> Result<()> {
+    let mut decoder = Mp3FrameDecoder::new();
+    let mut scratch = [f32::NAN; LEN];
+    let mut left = [f32::NAN; 1153];
+    let mut right = [f32::NAN; 1153];
+
+    // MPEG-1 stereo at 32 kHz. The middle packet carries 144 bytes
+    // minus a four-byte header and 32 bytes of side information. It
+    // references 511 bytes of history without consuming any of them.
+    let mut middle = [0; 144];
+    middle[..6].copy_from_slice(&[0xff, 0xfb, 0x18, 0, 0xff, 0x80]);
+    let mut first = [0; Mp3FrameInfo::MAX_FRAME_LEN];
+    first[..4].copy_from_slice(&[0xff, 0xfb, 0xea, 0]);
+    first[Mp3FrameInfo::MAX_FRAME_LEN - (511 - 108)] = 0x40;
+
+    // The last frame has both the maximum packet length and the
+    // maximum back-reference. Its first pair now lies in frame one.
+    let mut last = [0; Mp3FrameInfo::MAX_FRAME_LEN];
+    last[..4].copy_from_slice(&first[..4]);
+    last[4..12].copy_from_slice(&dependent_packets()[1][4..12]);
+    last[4] = 0xff;
+    for packet in [&first[..], &middle[..], &last[..]] {
+        decoder.decode_with_scratch(packet, &mut [&mut left, &mut right], &mut scratch)?;
+    }
+    assert!(left[..1152].iter().all(|s| s.is_finite()));
+    assert!(left[..1152].iter().any(|&s| s != 0.0));
+    assert!(right[..1152].iter().all(|&s| s == 0.0));
+    assert!(left[1152].is_nan() && right[1152].is_nan());
+    Ok(())
+}
+
+#[test]
 fn shared_scratch_retry_and_reset() -> Result<()> {
     assert_eq!(LEN * size_of::<f32>(), 9216);
     let mut stream = Mp3FrameDecoder::new();
