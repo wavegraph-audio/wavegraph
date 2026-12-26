@@ -278,6 +278,8 @@ pub(crate) struct Item {
 /// A snapshot contains no handles into a mount. It can outlive one redraw.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct View {
+    /// Distinguish navigations even when two folder labels truncate alike.
+    pub location: u32,
     /// The FAT volume label, empty for an unnamed or unreadable drive.
     pub volume: String<11>,
     /// A persistent failure, distinct from waiting, scanning, or retrying.
@@ -334,6 +336,7 @@ struct MountedTrack {
 }
 
 pub(crate) struct Browser<'a> {
+    location: u32,
     volume: String<11>,
     list: List,
     catalog: &'a mut Catalog,
@@ -353,6 +356,7 @@ impl<'a> Browser<'a> {
             list.load(volume, &mut async |_| Ok(())).await?;
         }
         Ok(Self {
+            location: 0,
             volume: String::new(),
             list,
             catalog,
@@ -407,6 +411,11 @@ impl<'a> Browser<'a> {
         } else {
             command
         };
+        if matches!(command, Command::Back)
+            || (matches!(command, Command::Select | Command::Choose(_)) && folder())
+        {
+            self.location = self.location.wrapping_add(1);
+        }
         match command {
             Command::Turn(_) | Command::Back | Command::Select | Command::Choose(_)
                 if self.catalog.active
@@ -552,6 +561,7 @@ impl<'a> Browser<'a> {
 
     pub fn view(&self) -> View {
         let mut view = View {
+            location: self.location,
             volume: self.volume.clone(),
             ..View::default()
         };

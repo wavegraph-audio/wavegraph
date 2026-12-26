@@ -5,6 +5,50 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+/// Map rectified bass, midrange, and treble to the shared DJ palette.
+/// Height carries amplitude, so uniform gain leaves the hue unchanged.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_lossless,
+    reason = "Three u16 weights times byte channels fit u32. Const evaluation needs casts."
+)]
+pub const fn band_color(bands: [u16; 3]) -> [u8; 3] {
+    let [low, mid, high] = bands;
+    let (l, m, h) = (low as u32, mid as u32, high as u32);
+    let sum = l + m + h;
+    if sum == 0 {
+        return [144; 3];
+    }
+
+    // Average the warm red, green, and ice blue primary colors. Add
+    // half the total weight for nearest rounding on each channel.
+    let half = sum / 2;
+    [
+        ((206 * l + 69 * m + 149 * h + half) / sum) as u8,
+        ((65 * l + 207 * m + 218 * h + half) / sum) as u8,
+        ((75 * l + 113 * m + 255 * h + half) / sum) as u8,
+    ]
+}
+
+/// Encode the bands within 6 dB of the strongest for very small displays.
+/// Each nonempty subset has one hue. Reserve seven for missing analysis.
+/// The caller supplies rectified sums over the same interval in any units.
+#[must_use]
+pub fn compact_hue([low, mid, high]: [u32; 3]) -> u8 {
+    // Half amplitude is about -6.02 dB. Round the threshold up so a
+    // single nonzero unit never activates the other two silent bands.
+    let cutoff = low.max(mid).max(high).div_ceil(2);
+    if cutoff == 0 {
+        return 7;
+    }
+    let mask = u8::from(low >= cutoff)
+        | (u8::from(mid >= cutoff) << 1)
+        | (u8::from(high >= cutoff) << 2);
+    mask.saturating_sub(1)
+}
+
 /// Turn a seven-bit tempo fader into a signed offset in the player's units.
 /// Use 80 for tenths of a percent or 800 for basis points at +/-8%.
 #[must_use]
@@ -183,7 +227,21 @@ impl Cues {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cues, Jump, Key::*, tempo};
+    use super::{Cues, Jump, Key::*, band_color, compact_hue, tempo};
+
+    #[test]
+    fn palette_preserves_relative_strength_and_reserves_unknown() {
+        assert_eq!(band_color([0; 3]), [144; 3]);
+        assert_eq!(band_color([1, 0, 0]), [206, 65, 75]);
+        assert_eq!(band_color([0, 1, 0]), [69, 207, 113]);
+        assert_eq!(band_color([0, 0, 1]), [149, 218, 255]);
+        assert_eq!(band_color([1; 3]), band_color([u16::MAX; 3]));
+        assert_eq!(compact_hue([0; 3]), 7);
+        assert_eq!(compact_hue([1, 0, 0]), 0);
+        assert_eq!(compact_hue([4, 2, 1]), 2);
+        assert_eq!(compact_hue([5, 2, 1]), 0);
+        assert_eq!(compact_hue([u32::MAX; 3]), 6);
+    }
 
     #[test]
     fn center_is_exact_and_both_halves_are_monotone() {

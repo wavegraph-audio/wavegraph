@@ -18,6 +18,57 @@ pub type Peak = (i16, i16);
 /// Default number of frames per finest-resolution bin.
 pub const DETAIL_FRAMES: usize = 128;
 
+/// Streaming 220 Hz and 2,500 Hz low-pass filters for one PCM16 channel.
+/// Keep a separate filter per channel. Reset at discontinuities.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Crossover {
+    low: i32,
+    upper: i32,
+}
+
+impl Crossover {
+    /// Both filters at rest.
+    pub const ZERO: Self = Self { low: 0, upper: 0 };
+
+    /// Return rectified bass, midrange, and treble in Q16 PCM units.
+    /// Use `rate48` for 48 kHz and clear it for 44.1 kHz.
+    #[inline]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Products are bounded by 19639 * 65535. Each update stays between the state and input."
+    )]
+    pub fn rectify(&mut self, sample: i16, rate48: bool) -> [u32; 3] {
+        // At sample rate R a pole at f Hz retains exp(-2*pi*f/R) of
+        // its error each sample. Round 65536 * (1 - exp(-2*pi*f/R))
+        // to obtain the correction gain for each cutoff.
+        let (a, b) = if rate48 {
+            (1_860, 18_291)
+        } else {
+            (2_022, 19_639)
+        };
+
+        // For y = q * 65536 + r with 0 <= r < 65536, the correction
+        // floor(gain * (sample - y/65536)) equals
+        // gain * (sample - q) - ceil(gain * r / 65536).
+        // The split avoids a wide multiply even across opposite rails.
+        let step = |y: i32, gain: i32| {
+            let whole = gain * (i32::from(sample) - (y >> 16));
+            let fraction = (gain * (y & 65535) + 65535) >> 16;
+            y + (whole - fraction)
+        };
+        self.low = step(self.low, a);
+        self.upper = step(self.upper, b);
+
+        // Before rectification the three bands add back to the input.
+        let x = i32::from(sample) << 16;
+        [
+            self.low.unsigned_abs(),
+            self.upper.abs_diff(self.low),
+            x.abs_diff(self.upper),
+        ]
+    }
+}
+
 fn merge(a: Peak, b: Peak) -> Peak {
     (a.0.min(b.0), a.1.max(b.1))
 }
@@ -92,6 +143,27 @@ impl PeakAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "A Q16 PCM difference times either gain fits i64."
+    )]
+    fn crossover_matches_wide_reference_at_both_rates() {
+        for (rate48, a, b) in [(false, 2022, 19639), (true, 1860, 18291)] {
+            let mut actual = Crossover::ZERO;
+            let (mut low, mut upper) = (0_i64, 0_i64);
+            for sample in [i16::MIN, i16::MAX, -1, 0, 1].into_iter().cycle().take(4096) {
+                let x = i64::from(sample) << 16;
+                low += (a * (x - low)) >> 16;
+                upper += (b * (x - upper)) >> 16;
+                assert_eq!(
+                    actual.rectify(sample, rate48).map(u64::from),
+                    [low.unsigned_abs(), upper.abs_diff(low), x.abs_diff(upper)]
+                );
+            }
+        }
+    }
 
     #[test]
     fn analysis_can_pause_at_arbitrary_frames_with_fixed_storage() {

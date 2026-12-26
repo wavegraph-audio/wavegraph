@@ -125,14 +125,17 @@ impl Trace {
             self.first_bin = bin;
         }
         let index = usize::try_from(bin).expect("32-bit column") % LIVE_COLUMNS;
-        self.columns[index] = if pos.is_multiple_of(LIVE_FRAMES) {
-            column
-        } else {
-            self.columns[index].max(column)
-        };
+        // The high bits identify the spectrum, never the amplitude.
+        // Keep the winning run's height and hue together.
+        let louder = |old: u8| column & 31 > old & 31;
+        if pos.is_multiple_of(LIVE_FRAMES) || louder(self.columns[index]) {
+            self.columns[index] = column;
+        }
         // The transport clock retains its finer 64-frame resolution.
         self.end = pos / 64 + 1;
-        self.overview[x] = self.overview[x].max(column);
+        if louder(self.overview[x]) {
+            self.overview[x] = column;
+        }
         self.progress = u8::try_from(x).expect("overview column");
     }
 
@@ -184,6 +187,30 @@ impl Trace {
         }
     }
 
+    /// Read only the decoded column at this absolute source position.
+    /// PWV3 reports intensity in its upper bits, not frequency content.
+    fn decoded(&self, index: u32) -> Option<u8> {
+        let end = self.end.div_ceil(LIVE_FRAMES / 64);
+        if (self.first_bin..end).contains(&index)
+            && end - index <= u32::try_from(LIVE_COLUMNS).expect("ring length")
+        {
+            Some(self.columns[usize::try_from(index).expect("32-bit column") % LIVE_COLUMNS])
+        } else {
+            None
+        }
+    }
+
+    /// Convert either time base to the one-byte preview format. Keep
+    /// export heights and borrow color only from matching decoded PCM.
+    pub fn display_peak(&self, frame: u32, offset: i32) -> Option<u8> {
+        let level = self.peak(offset)? & 31;
+        let hue = self
+            .decoded(frame / LIVE_FRAMES)
+            .filter(|&v| v & 31 != 0)
+            .map_or(7, |v| v >> 5);
+        Some(level | (hue << 5))
+    }
+
     /// A zero peak is silence. Only missing data may use the cue preview.
     /// Keep a partial export visible beyond the decoded lead by mapping
     /// the live bin's first sample back to its absolute 75 Hz row.
@@ -194,14 +221,9 @@ impl Trace {
                 .peak(self.detail.head.checked_add_signed(offset)?);
         }
         let runs = LIVE_FRAMES / 64;
-        let end = self.end.div_ceil(runs);
         let index = (self.head / runs).checked_add_signed(offset)?;
-        if (self.first_bin..end).contains(&index)
-            && end - index <= u32::try_from(LIVE_COLUMNS).expect("ring length")
-        {
-            return Some(
-                self.columns[usize::try_from(index).expect("32-bit column") % LIVE_COLUMNS],
-            );
+        if let Some(column) = self.decoded(index) {
+            return Some(column);
         }
         if self.detail.total == 0 {
             return None;

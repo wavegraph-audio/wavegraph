@@ -202,6 +202,7 @@ impl Reader<'_> {
         self.primed = false;
         self.detail_file = self.detail.map(|d| d.anchor);
         *self.estimate = Estimate::EMPTY;
+        self.crossover = wavegraph_media::waveform::Crossover::ZERO;
         access(self.pipe, |q| {
             q.rewind();
             q.position(frame);

@@ -1,6 +1,6 @@
 //! Group the metadata catalog by performer, then show the selected artist's
-//! tracks by title. Without an index on the drive, each page turn scans the
-//! collection and keeps just the nearest screen of names and file cursors.
+//! tracks by title. Cache two screens of names and file cursors during
+//! each scan so the next screen is already available on the first turn.
 //! USB playback gets a turn between batches even when no row matches.
 use super::{Command, Item, Path, ROWS, View, label, pdb, snapshot};
 use core::{cmp::Ordering, fmt::Write as _};
@@ -8,6 +8,8 @@ use fm1_fat32::{BlockDevice, Error, File, Volume};
 use heapless::String;
 
 pub(super) type Name = String<255>;
+
+const CACHE: usize = 2 * ROWS;
 
 // Group before shortening names for the 31-cell LCD. An artist too long
 // for a sort key stays ungrouped: never merge artists on a shared prefix.
@@ -104,12 +106,12 @@ enum Direction {
     Backward,
 }
 
-/// Keep one page in static RAM, outside the interrupt and worker stacks.
+/// Keep two screens in static RAM, outside the interrupt and worker stacks.
 /// A cursor per row recovers both full paths only when LOAD needs them.
 pub(crate) struct Catalog {
     bytes: [u8; 4096],
     names: pdb::Names,
-    rows: heapless::Vec<Row, ROWS>,
+    rows: heapless::Vec<Row, CACHE>,
     first: Option<Source>,
     parent: Option<Parent>,
     more: bool,
@@ -224,7 +226,7 @@ impl Catalog {
     }
 
     fn offset(&self) -> usize {
-        self.page.saturating_mul(ROWS)
+        self.page.saturating_mul(CACHE)
     }
 
     fn selected(&self) -> Option<&Row> {
@@ -239,7 +241,7 @@ impl Catalog {
     }
 
     /// Restore the parser immediately before this recording. Reading the
-    /// row again avoids keeping six 1 KiB paths for the life of the mount.
+    /// row again avoids keeping a 1 KiB path per row for the life of the mount.
     pub(super) async fn recording<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
@@ -251,10 +253,10 @@ impl Catalog {
             .ok_or(Error::InvalidName)
     }
 
-    /// Keep the six least keys above a forward boundary or the six
+    /// Keep the least keys above a forward boundary or the
     /// greatest keys below a backward boundary. If a key drops out, the
     /// advancing cut cannot admit it again. Repeated folders can therefore
-    /// be counted and merged in one pass with only one page in memory.
+    /// be counted and merged in one pass with two screens in memory.
     async fn scan<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
@@ -268,7 +270,7 @@ impl Catalog {
         let reverse = matches!(direction, Direction::Backward);
         self.rows.clear();
         self.more = reverse;
-        let limit = ROWS.saturating_sub(usize::from(self.page == 0));
+        let limit = CACHE.saturating_sub(usize::from(self.page == 0));
         // A Device Library lookup can fetch a separate artist page.
         // Snapshot rows share sectors and need fewer handoffs.
         let batch = if matches!(source, Source::Device(_)) {
@@ -392,7 +394,7 @@ impl Catalog {
                 self.scan(volume, Direction::Backward, edge, service)
                     .await?;
             }
-            while self.more && target >= self.offset().saturating_add(ROWS) {
+            while self.more && target >= self.offset().saturating_add(CACHE) {
                 let edge = self.rows.last().map(|row| row.sort.clone());
                 self.page = self.page.saturating_add(1);
                 self.scan(volume, Direction::Forward, edge, service).await?;
@@ -428,10 +430,15 @@ impl Catalog {
             (_, Some(Source::Device(_))) => "Device Library",
             _ => "OneLibrary",
         });
-        view.offset = self.offset();
-        view.selected = self.selected;
-        view.more = self.more;
-        if self.page == 0 {
+        // Keep sort keys and LOAD cursors here. Only six labels cross
+        // into the LCD snapshot, including the synthetic first row.
+        let start = if self.selected < ROWS { 0 } else { ROWS };
+        let prefix = usize::from(self.page == 0);
+        view.offset = self.offset().saturating_add(start);
+        view.selected = self.selected.saturating_sub(start);
+        view.more = self.more
+            || self.rows.len().saturating_add(prefix) > start.saturating_add(ROWS);
+        if self.page == 0 && start == 0 {
             let _ = view.items.push(Item {
                 title: label(if self.parent.is_some() { ".." } else { "Files" }),
                 kind: label(if self.parent.is_some() { "DIR" } else { "USB" }),
@@ -439,7 +446,12 @@ impl Catalog {
                 folder: true,
             });
         }
-        for row in &self.rows {
+        for row in self
+            .rows
+            .iter()
+            .skip(start.saturating_sub(prefix))
+            .take(ROWS.saturating_sub(view.items.len()))
+        {
             let mut kind = String::new();
             // The list has four cells for rounded BPM. Keep hundredths
             // for the details strip of the highlighted recording.
@@ -721,8 +733,7 @@ mod tests {
                 titles(&browser.view()),
                 ["Files", "alpha", "bravo", "Charlie", "delta", "Echo"]
             );
-            // Folder navigation services audio even if all matching rows are
-            // on the other side of this page's lower bound.
+            // Crossing the first LCD boundary needs no filesystem scan.
             let mut refills = 0;
             browser
                 .act_with(
@@ -737,7 +748,7 @@ mod tests {
                 )
                 .await
                 .expect("turn to second page");
-            assert!(refills > 0);
+            assert_eq!(refills, 0, "second screen is already cached");
             let artist = browser.view();
             assert_eq!(titles(&artist), ["Fox", "Zulu", "Another", "No Credit"]);
             assert_eq!(artist.selected, 1);

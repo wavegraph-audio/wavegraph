@@ -373,6 +373,15 @@ impl Controls {
             buttons.register(Id::Seq);
             if self.browser.open {
                 buttons.register(Id::Arp);
+            } else if self.bank == Bank::Mix
+                && self
+                    .decks
+                    .iter()
+                    .all(|d| d.usb && d.usb_audio == crate::stream::State::Empty)
+            {
+                // Match the invitation on the setup screen. Stop pulsing
+                // as soon as either deck receives an assignment.
+                buttons.register(Id::Sel).pulse(Rate::Slow);
             }
         }
         #[cfg(feature = "browser")]

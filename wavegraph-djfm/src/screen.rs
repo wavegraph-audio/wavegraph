@@ -360,6 +360,7 @@ impl Screen {
                     || changed_cues
                     || old.window != live.window
                     || old.detail_end != live.detail_end
+                    || old.overview_end != live.overview_end
                     || old.end_frame != live.end_frame;
                 if controls.overview
                     && !controls.diagnostics
@@ -373,7 +374,7 @@ impl Screen {
                     } else {
                         &track.overview[..]
                     };
-                    canvas.usb_overview(i, y + 18, peaks, live.cursor);
+                    canvas.usb_overview(i, y + 18, peaks, live.cursor, track.overview.is_empty());
                     dirty[4 + i] = Some(if dirty[4 + i].is_some() {
                         Area::new(0, y, 240, 28)
                     } else {

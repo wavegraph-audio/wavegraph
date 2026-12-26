@@ -268,21 +268,39 @@ impl CuePreview {
             return value.unwrap_or_default();
         };
         if let Some(value) = value {
-            *saved = value;
+            // A freshly read PWV3 window may lead the decoder on CUE.
+            // A known height can update without erasing a saved hue.
+            *saved = if value >> 5 == 7 && value & 31 != 0 && *saved & 31 != 0 {
+                (value & 31) | (*saved & 0xe0)
+            } else {
+                value
+            };
         }
         *saved
     }
 }
 
 impl<P: Stored> Canvas<'_, P> {
-    pub(super) fn usb_overview(&mut self, i: usize, y: u16, overview: &[u8], cursor: u8) {
+    pub(super) fn usb_overview(
+        &mut self,
+        i: usize,
+        y: u16,
+        overview: &[u8],
+        cursor: u8,
+        decoded: bool,
+    ) {
         self.rect(0, y, 240, 10, BLACK);
         for x in 0_u16..234 {
             let column = peak(overview, usize::from(x), 234);
             let level = u16::from(column & 31);
             if level != 0 {
                 let half = (4 * level + 15) / 31;
-                let ink = Ink::tint(i, column, x < u16::from(cursor));
+                let dim = x < u16::from(cursor);
+                let ink = if decoded {
+                    Ink::analyzed(i, column, dim)
+                } else {
+                    Ink::tint(i, column, dim)
+                };
                 self.rect(3 + x, y + 4 - half, 1, 1 + 2 * half, ink);
             }
         }
@@ -329,7 +347,7 @@ impl<P: Stored> Canvas<'_, P> {
             // the tallest bin and its own intensity within each row.
             let mut column = 0;
             while pixel < edge {
-                let value = preview.column(frame, trace.peak(offset));
+                let value = preview.column(frame, trace.display_peak(frame, offset));
                 frame = frame.wrapping_add(lane.bin);
                 if value & 31 > column & 31 {
                     column = value;
@@ -391,7 +409,7 @@ impl<P: Stored> Canvas<'_, P> {
                 y,
                 1 + 2 * radius,
                 1,
-                Ink::tint(i, column, false),
+                Ink::analyzed(i, column, false),
             );
         }
     }

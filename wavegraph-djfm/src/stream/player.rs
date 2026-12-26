@@ -325,6 +325,7 @@ struct Reader<'a> {
     detail: Option<Detail>,
     detail_file: Option<File>,
     estimate: &'a mut Estimate,
+    crossover: wavegraph_media::waveform::Crossover,
     bookmarks: seek::Bookmarks,
 }
 
@@ -345,6 +346,7 @@ impl<'a> Reader<'a> {
             detail: None,
             detail_file: None,
             estimate,
+            crossover: wavegraph_media::waveform::Crossover::ZERO,
             bookmarks: seek::Bookmarks::EMPTY,
         }
     }
@@ -355,6 +357,7 @@ impl<'a> Reader<'a> {
         self.cursor = self.start;
         self.detail_file = self.detail.map(|d| d.anchor);
         *self.estimate = Estimate::EMPTY;
+        self.crossover = wavegraph_media::waveform::Crossover::ZERO;
         access(self.pipe, Queue::rewind);
         self.flac = None;
         self.raw = None;
@@ -536,6 +539,20 @@ async fn read_frame<D: BlockDevice>(
     )
 }
 
+/// Quantize a producer run to the shared seven-hue DJ palette.
+fn hue(crossover: &mut wavegraph_media::waveform::Crossover, samples: &[i16], rate48: bool) -> u8 {
+    // Analyze the actual mono mix before tempo and effects. Dropping
+    // 16 fractional bits leaves at most 65535 units per band per frame.
+    // At most 64 frames contribute to a single producer run.
+    let mut sum = [0_u32; 3];
+    for &sample in samples {
+        for (total, level) in sum.iter_mut().zip(crossover.rectify(sample, rate48)) {
+            *total += level >> 16;
+        }
+    }
+    wavegraph_dj_core::compact_hue(sum)
+}
+
 /// DJFM has a mono effects chain per strip. Average L and R before
 /// quantizing to PCM16, so correlated full-scale channels do not wrap.
 #[allow(
@@ -548,7 +565,7 @@ fn publish(
     integer: bool,
     pipe: &Pipe,
     x: usize,
-    mut analyze: impl FnMut(&[i16]),
+    mut analyze: impl FnMut(&[i16]) -> u8,
 ) {
     // A pull transfers samples from len to consumed. Their sum is
     // the producer's absolute sample number even if the DAC interrupts.
@@ -574,18 +591,15 @@ fn publish(
             };
             peak = peak.max(sample.unsigned_abs());
         }
-        // Round up so quiet attacks survive five-bit quantization.
-        // The brightest level uses all three intensity bits, matching
-        // the LCD's existing ANLZ column format. Do this outside the mask.
+        // Only live data uses the high bits as a spectral code. Run
+        // the filters through silence too, outside the interrupt mask.
+        let color = analyze(&chunk[..left.len()]);
         let level = u8::try_from(peak.div_ceil(1024).min(31)).expect("five bits");
-        let column = level | ((level >> 2) << 5);
+        let column = if level == 0 { 0 } else { level | (color << 5) };
         access(pipe, |queue| {
             queue.trace.record(pos, x, column);
             queue.append(&chunk[..left.len()]);
         });
-        // CPU0 can service a DAC interrupt at any point during analysis.
-        // The estimator sees exactly the pre-pitch PCM heard by the strip.
-        analyze(&chunk[..left.len()]);
         pos = pos.saturating_add(u32::try_from(left.len()).expect("one column"));
         at = next;
     }
@@ -895,6 +909,7 @@ impl Player<'_> {
                         if reader.detect {
                             reader.estimate.push(samples, rate48);
                         }
+                        hue(&mut reader.crossover, samples, rate48)
                     });
                     // Each discontinuity starts a fresh analysis segment.
                     // Retain previous answers until fresh evidence arrives.
@@ -1289,8 +1304,8 @@ mod tests {
         }
         // Split a column at a packet boundary. The quiet tail cannot
         // erase an attack from the previous packet.
-        publish(&impulse, 43, true, &pipe, 7, |_| {});
-        publish(&quiet, 981, true, &pipe, 8, |_| {});
+        publish(&impulse, 43, true, &pipe, 7, |_| 7);
+        publish(&quiet, 981, true, &pipe, 8, |_| 7);
         let mut deck = Controls::new().decks[0];
         deck.usb = true;
         deck.usb_audio = State::Ready;
@@ -1319,14 +1334,41 @@ mod tests {
             assert_eq!(q.trace.overview[7], 0);
         });
         // At wraparound, a quiet column must replace the old peak.
-        publish(&impulse, 64, true, &pipe, 0, |_| {});
+        publish(&impulse, 64, true, &pipe, 0, |_| 7);
         access(&pipe, |q| {
             q.trace.head = u32::try_from(LIVE_COLUMNS).expect("ring length") * LIVE_FRAMES / 64;
             q.consumed = q.trace.head * 64;
             q.len = 0;
         });
-        publish(&quiet, 64, true, &pipe, 9, |_| {});
+        publish(&quiet, 64, true, &pipe, 9, |_| 7);
         access(&pipe, |q| assert_eq!(q.trace.column(0), 0));
+    }
+
+    #[test]
+    fn spectrum_separates_bands_and_never_confuses_height_with_hue() {
+        for rate48 in [false, true] {
+            let mut bass = wavegraph_media::waveform::Crossover::ZERO;
+            let mut treble = bass;
+            let alternating = core::array::from_fn::<_, 64, _>(|i| {
+                if i % 2 == 0 { i16::MAX } else { i16::MIN }
+            });
+            for _ in 0..8 {
+                hue(&mut bass, &[16_384; 64], rate48);
+                hue(&mut treble, &alternating, rate48);
+            }
+            assert_eq!(hue(&mut bass, &[16_384; 64], rate48), 0);
+            assert_eq!(hue(&mut treble, &alternating, rate48), 3);
+
+            let mut trace = Trace::EMPTY;
+            trace.rate48 = rate48;
+            trace.record(0, 0, 31);
+            trace.record(64, 0, (3 << 5) | 1);
+            assert_eq!(trace.overview[0], 31);
+            assert_eq!(trace.display_peak(0, 0), Some(31));
+            trace.detail.append(&[0x4a; 256], 256);
+            assert_eq!(trace.display_peak(0, 0), Some(10), "export height, PCM hue");
+            assert_eq!(trace.display_peak(640, 1), Some(0xea), "unknown color");
+        }
     }
 
     #[test]
@@ -1486,7 +1528,7 @@ mod tests {
         let mut pcm = [[i32::MAX; BLOCK]; 2];
         pcm[0][0] = i32::MIN;
         pcm[1][0] = i32::MIN;
-        publish(&pcm, 157, true, &pipe, 0, |_| {});
+        publish(&pcm, 157, true, &pipe, 0, |_| 7);
         let mut d = Controls::new().decks[0];
         d.usb = true;
         d.usb_audio = State::Ready;
@@ -1628,7 +1670,7 @@ mod tests {
         // same gain ramp and output block used by the hardware.
         let pipe = Mutex::new(RefCell::new(Queue::new()));
         let pcm = [[1.0_f32.to_bits().cast_signed(); BLOCK]; 2];
-        publish(&pcm, FRAME, false, &pipe, 0, |_| {});
+        publish(&pcm, FRAME, false, &pipe, 0, |_| 7);
         let mut mixer = Mixer::new(Box::leak(Box::new(Storage::new())));
         let mut block = Block::new();
         block.settings[0].usb = true;

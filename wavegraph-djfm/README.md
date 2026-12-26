@@ -169,7 +169,8 @@ the same space on the right for the status lights and crossfader.
   It starts bright, fades to 5/128 duty, and returns to full brightness
   every 2.56 seconds. Press during the fade to go to the decks and
   stop the radio until reboot. Release SEL and press it again to browse.
-  SEL lights steadily on the decks and in the library.
+  SEL also pulses on the mix screen when both decks are empty. It stays
+  lit in the library and once a track is loaded.
 - **HOME** goes straight to the decks and keeps the radio active.
   Turn SELECT to choose the panel deck, then press SEL to browse again.
 
@@ -320,18 +321,19 @@ After a successful export, copy the resulting file to the root of that
 same stick. The snapshot contains readable metadata. Refresh it after
 each rekordbox export. The firmware groups and sorts before shortening
 names for the LCD. ASCII case is ignored. The sort key holds up to 255
-UTF-8 bytes. Longer artist names stay ungrouped. Turning within a page
-needs no reads. Entering an artist or crossing a page rescans the catalog,
-keeping six entries and their file positions in RAM. Large catalogs can
-take longer to browse. Audio gets turns during the scan.
+UTF-8 bytes. Longer artist names stay ungrouped. The picker scrolls one row at a time. A catalog scan
+keeps six entries and their file positions plus the next six when
+available. Moving beyond that cache or entering an artist starts a new
+scan. Large catalogs can take longer. Audio gets turns during the scan.
 The reader skips playlists. The compact v1 snapshot reader supports
 files up to 64 MiB and requires each track
 row and the preceding partial sector to fit in 4 KiB.
 
 Files keeps `..` first, then folders, then music files. Each group
 sorts by full name, ignoring ASCII case.
-Page turns rescan the directory to keep only six rows in memory. Large
-directories can take longer. The player gets a turn every eight entries.
+The scan also keeps up to six entries ahead. If a sort key would
+overflow the smaller lookahead buffer, DJFM rescans at the boundary
+to preserve ordering. The player gets a turn every eight entries.
 Hidden entries and macOS sidecars stay out of the list.
 Long labels keep both ends of the name. The
 LCD substitutes `?` for unsupported characters. Paths can be up to 1,024
@@ -348,6 +350,12 @@ Silence and undecoded audio inside the track are black. A white triangle
 on the left marks the main cue. Eight colors distinguish hot cues on the
 right. Nearby triangles move sideways to keep their time positions exact
 to the displayed bin. Pitch and bend change how fast the audio scrolls.
+
+DJFM and the desktop app share a three-band crossover and palette.
+Bass is red, midrange green, and treble ice blue. DJFM compresses the
+mix to seven hues, keeping five bits of peak height. Color appears as
+PCM is decoded. Exported detail outside the live cache keeps the deck
+tint. No analysis files are written to the drive.
 
 When a catalog track may have exported detail, the centerline and
 playhead appear first. The lane waits for the export, a confirmed miss,

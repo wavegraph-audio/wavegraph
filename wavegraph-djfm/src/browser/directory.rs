@@ -1,4 +1,4 @@
-//! Keep one globally sorted screen of FAT32 names. A page boundary is
+//! Retain sorted FAT32 names and prefetch one screen. A page boundary is
 //! the cursor of a real entry, so even a long UTF-8 name costs one cursor
 //! per parent. Never store the whole directory or sort just one disk page.
 //! Cursors belong to a single mount. Drop the list with the volume on a read
@@ -35,14 +35,28 @@ fn visible(entry: &DirEntry) -> bool {
         })
 }
 
-pub(crate) struct Row {
-    name: Name,
+// FAT's inline name holds the complete UTF-8 key. Use that bound for
+// visible entries and a smaller, fallible copy for speculative entries.
+const FULL: usize = core::mem::size_of::<Name>();
+const SHORT: usize = 96;
+
+pub(crate) struct Row<const N: usize = FULL> {
+    name: String<N>,
     before: Directory,
     pub folder: bool,
     pub size: u64,
 }
 
-impl Row {
+impl<const N: usize> Row<N> {
+    fn resized<const M: usize>(&self) -> Option<Row<M>> {
+        Some(Row {
+            name: self.name.as_str().try_into().ok()?,
+            before: self.before,
+            folder: self.folder,
+            size: self.size,
+        })
+    }
+
     fn order(&self, other: &Self) -> core::cmp::Ordering {
         // Compare full names, not LCD labels. Fold ASCII without a
         // Unicode table and use the original bytes to break ties.
@@ -111,6 +125,8 @@ pub(crate) struct List {
     pub library: bool,
     pub path: Path,
     pub rows: Vec<Row, ROWS>,
+    ahead: Vec<Row<SHORT>, ROWS>,
+    overflow: bool,
     position: Position,
     more: bool,
     parents: Vec<Position, 24>,
@@ -121,6 +137,8 @@ impl List {
         Self {
             path: Path::new(),
             rows: Vec::new(),
+            ahead: Vec::new(),
+            overflow: false,
             position: Position::start(start),
             more: false,
             library: false,
@@ -148,6 +166,29 @@ impl List {
         Some(path)
     }
 
+    // A key discarded from the front six can only move farther down
+    // during this scan. Keep the nearest six of those in the same order.
+    // A name that cannot fit cancels speculation, never truncates a key.
+    fn prefetch(&mut self, row: &Row) {
+        if self.overflow && self.ahead.is_empty() {
+            return;
+        }
+        let Some(candidate) = row.resized::<SHORT>() else {
+            self.ahead.clear();
+            self.overflow = true;
+            return;
+        };
+        let at = self.ahead.partition_point(|r| r.order(&candidate).is_lt());
+        if self.ahead.is_full() {
+            self.overflow = true;
+            if at == ROWS {
+                return;
+            }
+            self.ahead.pop();
+        }
+        let _ = self.ahead.insert(at, candidate);
+    }
+
     /// Select the nearest six names on the requested side of the
     /// boundary. A full forward page discards its greatest candidate.
     /// A backward page discards its least. The retained rows therefore
@@ -165,6 +206,8 @@ impl List {
             Direction::Reload => self.position.first,
         };
         self.rows.clear();
+        self.ahead.clear();
+        self.overflow = false;
         let boundary = if let Some(mut before) = edge {
             Some(
                 volume
@@ -175,9 +218,9 @@ impl List {
         } else {
             None
         };
-        let boundary = boundary.map(|entry| Row {
+        let boundary: Option<Row> = boundary.map(|entry| Row {
             before: self.position.start,
-            name: entry.name,
+            name: entry.name.as_str().try_into().expect("inline FAT name"),
             folder: entry.is_directory,
             size: entry.size,
         });
@@ -203,9 +246,9 @@ impl List {
             if !visible(&entry) {
                 continue;
             }
-            let row = Row {
+            let row: Row = Row {
                 before,
-                name: entry.name,
+                name: entry.name.as_str().try_into().expect("inline FAT name"),
                 folder: entry.is_directory,
                 size: entry.size,
             };
@@ -231,9 +274,12 @@ impl List {
                     at = at.saturating_sub(1);
                 } else {
                     if at == limit {
+                        self.prefetch(&row);
                         continue;
                     }
-                    self.rows.pop();
+                    if let Some(displaced) = self.rows.pop() {
+                        self.prefetch(&displaced);
+                    }
                 }
             }
             let _ = self.rows.insert(at, row);
@@ -251,7 +297,7 @@ impl List {
                 0,
                 Row {
                     before: self.position.start,
-                    name: Name::empty(),
+                    name: String::new(),
                     size: 0,
                     folder: true,
                 },
@@ -285,7 +331,17 @@ impl List {
         }
         while self.more && target >= self.offset().saturating_add(ROWS) {
             self.position.page = self.position.page.saturating_add(1);
-            self.scan(volume, Direction::Forward, service).await?;
+            if self.ahead.is_empty() {
+                self.scan(volume, Direction::Forward, service).await?;
+            } else {
+                self.rows.clear();
+                for row in &self.ahead {
+                    let _ = self.rows.push(row.resized::<FULL>().expect("cached name"));
+                }
+                self.ahead.clear();
+                self.position.first = self.rows.first().map(|row| row.before);
+                self.more = self.overflow;
+            }
         }
         self.position.row = target
             .saturating_sub(self.offset())
@@ -436,6 +492,7 @@ mod tests {
             let (mut volume, mut list) = browse(RamCard::new(fat32_image(false, &entries))).await;
             assert_eq!(list.rows[0].label(), "A.MP3");
             assert_eq!(list.rows[1].label(), "after.flac");
+            assert_eq!(list.ahead.len(), 1);
             list.turn(&mut volume, 6, &mut async |_| Ok(()))
                 .await
                 .expect("last");
