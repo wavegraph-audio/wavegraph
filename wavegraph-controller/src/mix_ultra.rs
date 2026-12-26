@@ -13,6 +13,9 @@ use wavegraph_core::midi::{MidiMessage, Note};
 pub use crate::Jog;
 use crate::{Control, Deck, EqBand};
 
+mod panel;
+pub use panel::{ButtonLights, Buttons, DeckButtons, FxPad, Input};
+
 const SYNC: u8 = 0x05;
 const CUE: u8 = 0x06;
 const PLAY: u8 = 0x07;
@@ -20,6 +23,9 @@ const LOAD: u8 = 0x0d;
 // The hardware capture linked above reports 91 11 7F on the left FX
 // selector. The two deck channels use the same note assignments.
 const FX: u8 = 0x11;
+// In FX mode the top four pads use 0x20..=0x23 on the pad channels.
+// Their low two bits are the zero-based slot within this row.
+const FIRST_FX_PAD: u8 = 0x20;
 
 /// A complete Mix Ultra input message, formatted as hex bytes and its decoded gesture.
 #[derive(Clone, Copy, Debug)]
@@ -186,10 +192,32 @@ pub const fn cue_led(deck: Deck, cued: bool) -> [u8; 3] {
     led(deck, CUE, cued)
 }
 
-/// Address the FX selector using the deck's note-on lamp convention.
+/// Encode the original FX mode selector message on deck note 0x11.
+/// The controller owns this mode lamp. Use [`fx_pad_led`] to show
+/// application state while the deck is in FX mode.
 #[must_use]
 pub const fn fx_led(deck: Deck, enabled: bool) -> [u8; 3] {
     led(deck, FX, enabled)
+}
+
+/// Decode an unshifted press on the top row in FX mode.
+/// Slots run from 0 to 3. Releases and other pad banks are ignored.
+#[must_use]
+pub const fn fx_pad_press(message: [u8; 3]) -> Option<(Deck, u8)> {
+    match message {
+        [0x96, note @ FIRST_FX_PAD..=0x23, 1..=127] => Some((Deck::A, note & 3)),
+        [0x97, note @ FIRST_FX_PAD..=0x23, 1..=127] => Some((Deck::B, note & 3)),
+        _ => None,
+    }
+}
+
+/// Light a top-row FX pad, returning `None` for slots outside 0 to 3.
+#[must_use]
+pub const fn fx_pad_led(deck: Deck, slot: u8, on: bool) -> Option<[u8; 3]> {
+    if slot >= 4 {
+        return None;
+    }
+    Some(pad_led(deck, FIRST_FX_PAD | slot, on))
 }
 
 /// Encode a hot cue pad LED on its dedicated pad channel. Slots are zero-based.
@@ -198,11 +226,15 @@ pub const fn hot_cue_led(deck: Deck, slot: u8, occupied: bool) -> Option<[u8; 3]
     if slot >= 8 {
         return None;
     }
+    Some(pad_led(deck, slot, occupied))
+}
+
+const fn pad_led(deck: Deck, note: u8, on: bool) -> [u8; 3] {
     let status = match deck {
         Deck::A => 0x96,
         Deck::B => 0x97,
     };
-    Some([status, slot, if occupied { 127 } else { 0 }])
+    [status, note, if on { 127 } else { 0 }]
 }
 
 const fn led(deck: Deck, note: u8, on: bool) -> [u8; 3] {
@@ -233,9 +265,36 @@ mod tests {
                 Some(Control::Load(deck))
             );
             assert_eq!(decode(&[0x90 | channel, 13, 0]), None);
+            assert_eq!(fx_led(deck, true), [0x90 | channel, 0x11, 127]);
+            assert_eq!(fx_led(deck, false), [0x90 | channel, 0x11, 0]);
             assert_eq!(decode(&fx_led(deck, true)), Some(Control::Fx(deck)));
             assert_eq!(decode(&fx_led(deck, false)), None);
             assert_eq!(decode(&[0x90 | shifted, FX, 127]), None);
+        }
+    }
+
+    #[test]
+    fn fx_pads_are_independent_of_the_mode_selector() {
+        for (deck, status) in [(Deck::A, 0x96), (Deck::B, 0x97)] {
+            for (slot, note) in [(0, 0x20), (1, 0x21), (2, 0x22), (3, 0x23)] {
+                assert_eq!(fx_pad_led(deck, slot, true), Some([status, note, 127]));
+                assert_eq!(fx_pad_led(deck, slot, false), Some([status, note, 0]));
+                for velocity in [1, 127] {
+                    let press = [status, note, velocity];
+                    assert_eq!(fx_pad_press(press), Some((deck, slot)));
+                    assert_eq!(decode(&press), None);
+                }
+                assert_eq!(fx_pad_press([status, note, 0]), None);
+                assert_eq!(fx_pad_press([status & 0xef, note, 64]), None);
+                assert_eq!(fx_pad_press([status, note, 128]), None);
+                assert_eq!(fx_pad_press([0x91, note, 127]), None);
+            }
+            for note in [0, 0x11, 0x1f, 0x24, 0x28, 0x7f] {
+                assert_eq!(fx_pad_press([status, note, 127]), None);
+            }
+            assert_eq!(fx_pad_press(fx_led(deck, true)), None);
+            assert_eq!(fx_pad_led(deck, 4, true), None);
+            assert_eq!(fx_pad_led(deck, u8::MAX, false), None);
         }
     }
 

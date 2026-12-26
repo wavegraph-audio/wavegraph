@@ -236,25 +236,37 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
             next: 0,
         };
         let mut out = Window::SILENT;
-        for playing in [false, true] {
+        for (playing, platter) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut c = Controls::new();
             assert!(c.load_usb(0));
             let file = volume.open_file("STEP.FLA").await.expect("open");
             player.install(0, file, c.decks[0].cue, [false; 2]);
             prime(&mut player, &mut volume, &mut c, 0).await;
             // Put the back of the queue exactly on a packet boundary.
-            let target = 12 * 4096 + u32::try_from(HISTORY).expect("history");
+            let target = 18 * 4096 + u32::try_from(HISTORY).expect("history");
             c.decks[0].jump(u64::from(target));
             prime(&mut player, &mut volume, &mut c, 0).await;
             c.decks[0].playing = playing;
-            c.decks[0].scrub = -1;
+            let mut session = crate::session::Session::default();
+            let mut send = |c: &mut Controls, packet| {
+                session.receive(c, crate::Status::default(), packet, 10);
+            };
+            if platter {
+                send(&mut c, [9, 0x91, 8, 127]);
+            } else {
+                c.decks[0].scrub = -1;
+            }
             let revision = c.decks[0].cue;
             let mut reads = 0;
             let mut position = i64::from(target) << 16;
             // Give USB one turn per ten DAC refills, about 29 ms.
-            // 140 blocks at 1.25x cover 5.47 packets. Even with one
-            // lookahead packet the decoder needs at most seven turns.
-            for turn in 0..140 {
+            // 360 blocks at 1.25x cover just over 14 packets. A wheel
+            // tick every three blocks covers nine. Both must stay live
+            // when the decoder passes its initial 12 near bookmarks.
+            for turn in 0..360 {
+                if platter && turn % 3 == 0 {
+                    send(&mut c, [11, 0xb1, 10, 127]);
+                }
                 if turn % 10 == 0 {
                     reads += usize::from(
                         player
@@ -272,13 +284,19 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
                     let level = i16::try_from(q.consumed / 4096 + 1).expect("packet");
                     assert_eq!(q.pcm[q.first], [level, -level]);
                     q.pull(deck, &mut out);
-                    assert!(out.active() && out.step < 0);
-                    position += i64::from(out.step) * 128;
+                    assert!(out.active() && !out.starved);
+                    let delta = i64::from(2 * out.step + out.change) * 64;
+                    assert!(delta < 0, "reverse block {turn}");
+                    position += delta;
                     assert_eq!((i64::from(q.consumed) << 16) + i64::from(q.phase), position);
                 });
             }
-            assert!(reads <= 7, "{reads} reads");
-            c.decks[0].scrub = 0;
+            assert!(reads <= if platter { 12 } else { 17 }, "{reads} reads");
+            if platter {
+                send(&mut c, [8, 0x81, 8, 0]);
+            } else {
+                c.decks[0].scrub = 0;
+            }
             access(&pipes[0], |q| {
                 q.pull(c.decks[0], &mut out);
                 assert_eq!(out.active(), playing);
@@ -491,9 +509,8 @@ fn seek_both_formats_reprime_only_the_requested_strip_and_pin_cues() {
             assert!(q.history <= HISTORY);
         });
 
-        // Play A and grab its platter with the Mix Ultra. A top tick
-        // moves about 320 frames, so 20 ticks cross a full history.
-        // A packet after the blocked stroke belongs to the next window.
+        // Play A and grab its platter with the Mix Ultra. With USB
+        // stalled, twenty 320-frame ticks outrun either history size.
         let mut session = crate::session::Session::default();
         let mut send = |c: &mut Controls, packet| {
             session.receive(c, crate::Status::default(), packet, 10);
@@ -513,26 +530,57 @@ fn seek_both_formats_reprime_only_the_requested_strip_and_pin_cues() {
             });
         }
         assert_eq!(access(&pipes[0], |q| q.consumed), edge);
-        send(&mut controls, [11, 0xb1, 10, 127]);
-        for _ in 0..4 {
+        // A late read must prepend PCM, never jump or clear the lane.
+        let revision = controls.decks[0].cue;
+        for _ in 0..24 {
             player
                 .pump(&mut volume, &mut |f| f(&mut controls))
                 .await
                 .expect("backspin");
-            if controls.decks[0].usb_audio == State::Seeking {
+            assert_eq!(controls.decks[0].usb_audio, State::Ready);
+            assert_eq!(controls.decks[0].cue, revision);
+            if access(&pipes[0], |q| q.history != 0) {
                 break;
             }
         }
-        prime(&mut player, &mut volume, &mut controls, 0).await;
         assert!(controls.decks[0].hold && controls.decks[0].playing);
         access(&pipes[0], |q| {
-            assert!(q.consumed < edge);
-            let at = q.consumed;
+            assert_eq!(q.consumed, edge);
+            assert!(q.history > 0);
             for _ in 0..3 {
                 q.pull(controls.decks[0], &mut out);
             }
-            assert!(q.consumed < at);
+            assert!((1..=349).contains(&(edge - q.consumed)));
+            assert!(q.trace.detail.ready());
         });
+
+        // One signed top tick every 8.7 ms crosses several packet
+        // boundaries. Every DAC window must remain audible and play
+        // exactly the source samples that were under the touched hand.
+        let from = access(&pipes[0], |q| q.consumed);
+        for block in 0..81 {
+            if block % 3 == 0 {
+                send(&mut controls, [11, 0xb1, 10, 127]);
+            }
+            player
+                .pump(&mut volume, &mut |f| f(&mut controls))
+                .await
+                .expect("moving platter");
+            let deck = controls.decks[0];
+            assert_eq!((deck.usb_audio, deck.cue), (State::Ready, revision));
+            assert!(deck.playing && deck.hold);
+            access(&pipes[0], |q| {
+                let at = q.consumed;
+                let left = u16::try_from(at).expect("ramp").cast_signed();
+                assert_eq!(q.pcm[q.first], [left, left.wrapping_neg()]);
+                q.pull(deck, &mut out);
+                assert!(out.active() && !out.starved && q.consumed < at);
+                assert!(q.trace.detail.ready());
+                assert_eq!(q.trace.overview[12], 255);
+            });
+        }
+        // 27 ticks * 1.8 s * 44,100 Hz / 248 ticks per revolution.
+        assert!((8642..=8643).contains(&(from - access(&pipes[0], |q| q.consumed))));
         send(&mut controls, [8, 0x81, 8, 0]);
         assert!(controls.decks[0].playing && !controls.decks[0].hold);
         access(&pipes[0], |q| {

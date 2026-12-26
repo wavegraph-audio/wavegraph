@@ -5,9 +5,10 @@
 use crate::{
     Status,
     controls::Controls,
-    hercules::{LAMPS, Surface},
+    hercules::Surface,
     radio::{LinkState, PeerName},
 };
+use wavegraph_controller::{mix_ultra::ButtonLights, usb_midi};
 
 #[derive(Default)]
 pub(crate) struct Session {
@@ -21,7 +22,7 @@ pub(crate) struct Session {
     #[cfg(feature = "browser")]
     midi: [[u8; 3]; 3],
     last: Option<u32>,
-    sent: [[u8; 4]; LAMPS],
+    lights: ButtonLights,
 }
 
 impl Session {
@@ -47,8 +48,7 @@ impl Session {
     }
 
     fn invalidate(&mut self) {
-        // Zero has no MIDI status byte, so even unlit pads will refresh.
-        self.sent.fill([0; 4]);
+        self.lights.invalidate();
         self.last = None;
     }
 
@@ -84,7 +84,7 @@ impl Session {
         // releases so a click followed by LOAD 1 and LOAD 2 fits on screen.
         #[cfg(feature = "browser")]
         if let Some((0, message @ [0x90..=0x9f | 0xb0..=0xbf, _, 1..=127])) =
-            wavegraph_controller::usb_midi::decode(packet)
+            usb_midi::decode(packet)
         {
             self.midi.rotate_right(1);
             self.midi[0] = message;
@@ -99,34 +99,17 @@ impl Session {
         now: u32,
         mut send: impl FnMut([u8; 4]) -> bool,
     ) {
-        // At 100 Hz, four deltas every two ticks repaint all 24 lamps
-        // in six bursts. Only cache packets accepted by the endpoint.
+        // Four deltas every two ticks repaint all 30 lamps in eight
+        // bursts. Only cache packets accepted by the endpoint.
         if self.last.is_some_and(|then| now.wrapping_sub(then) < 2) {
             return;
         }
         self.last = Some(now);
-        let desired = self.surface.leds(
-            controls,
-            Status {
-                ticks: now,
-                ..status
-            },
-        );
-        let mut count = 0_u8;
-        for (old, new) in self.sent.iter_mut().zip(desired) {
-            if *old == new {
-                continue;
-            }
-            if !send(new) {
-                break;
-            }
-            self.tx = self.tx.saturating_add(1);
-            *old = new;
-            count = count.saturating_add(1);
-            if count == 4 {
-                break;
-            }
-        }
+        let buttons = self.surface.buttons(controls, &status);
+        let count = self.lights.apply(&buttons, now, 4, |message| {
+            send(usb_midi::encode(0, message).expect("valid Mix Ultra feedback"))
+        });
+        self.tx = self.tx.saturating_add(count);
     }
 
     pub fn publish(&self, status: &mut Status) {
@@ -219,14 +202,29 @@ mod tests {
             s.feedback(&c, status, now, |_| true);
             assert_eq!(s.tx, 2 * (now + 1));
         }
-        s.receive(&mut c, status, [9, 0x92, 7, 127], 12);
-        s.feedback(&c, status, 13, |_| true);
+        // Both CUE lamps go dark during the initial refresh. Send those
+        // changes as well as finishing the FX pads and both SYNC lamps.
+        let mut burst = heapless::Vec::<_, 4>::new();
+        s.feedback(&c, status, 13, |packet| burst.push(packet).is_ok());
+        assert_eq!(&burst[..2], &[[9, 0x91, 6, 0], [9, 0x92, 6, 0]]);
+        s.feedback(&c, status, 15, |_| true);
+        let refreshed =
+            u32::try_from(wavegraph_controller::mix_ultra::Buttons::LAMPS).expect("lamp count") + 2;
+        assert_eq!(s.tx, refreshed);
+        // Every accepted state is cached, including both dark lamps.
+        assert_eq!(
+            s.lights
+                .apply(&s.surface.buttons(&c, &status), 15, 4, |_| true),
+            0
+        );
+        s.receive(&mut c, status, [9, 0x92, 7, 127], 16);
+        s.feedback(&c, status, 17, |_| true);
         s.publish(&mut status);
-        assert_eq!((status.rx, status.tx), (1, 26));
-        assert!(s.transition(LinkState::Scanning, peer, 13));
-        assert!(!s.transition(LinkState::Ready(false), peer, 14));
-        s.feedback(&c, status, 14, |_| true);
-        assert_eq!(s.tx, 30);
+        assert_eq!((status.rx, status.tx), (1, refreshed));
+        assert!(s.transition(LinkState::Scanning, peer, 17));
+        assert!(!s.transition(LinkState::Ready(false), peer, 18));
+        s.feedback(&c, status, 18, |_| true);
+        assert_eq!(s.tx, refreshed + 4);
     }
 
     #[test]
@@ -234,27 +232,26 @@ mod tests {
         let mut s = Session::default();
         let mut c = Controls::new();
         let status = Status::default();
-        // Finish the initial repaint while CUE and PLAY are still lit.
-        for now in [0, 2, 4, 6, 8, 10] {
+        // Complete the initial repaint, including the first CUE blink.
+        for now in [0, 2, 4, 6, 8, 10, 12, 14] {
             s.feedback(&c, status, now, |_| true);
         }
-        s.receive(&mut c, status, [9, 0x92, 5, 127], 11);
-        s.receive(&mut c, status, [9, 0x92, 5, 0], 11);
-        s.receive(&mut c, status, [8, 0x82, 5, 64], 11);
+        s.receive(&mut c, status, [9, 0x92, 5, 127], 15);
+        s.receive(&mut c, status, [9, 0x92, 5, 0], 15);
+        s.receive(&mut c, status, [8, 0x82, 5, 64], 15);
         let mut lamps = heapless::Vec::<_, 4>::new();
-        s.feedback(&c, status, 12, |packet| lamps.push(packet).is_ok());
+        s.feedback(&c, status, 16, |packet| lamps.push(packet).is_ok());
         assert_eq!(&lamps[..], &[[9, 0x91, 5, 127], [9, 0x92, 5, 127]]);
 
-        // A panel press must also update both lamps. Both CUE lamps
-        // go dark in the same burst as this SEQ gesture.
+        // A panel press must also update both lamps.
         c.apply(
             |button| button == fm1_controls::Button::Seq,
             |_| false,
             |_| 0,
         );
         lamps.clear();
-        s.feedback(&c, status, 14, |packet| lamps.push(packet).is_ok());
-        assert_eq!(&lamps[2..], &[[9, 0x91, 5, 0], [9, 0x92, 5, 0]]);
+        s.feedback(&c, status, 18, |packet| lamps.push(packet).is_ok());
+        assert_eq!(&lamps[..], &[[9, 0x91, 5, 0], [9, 0x92, 5, 0]]);
     }
 
     #[test]

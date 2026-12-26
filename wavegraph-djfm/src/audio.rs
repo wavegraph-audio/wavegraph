@@ -407,16 +407,10 @@ impl Deck {
             }
         }
 
-        // Both surfaces share one cutoff. While the panel controls room
-        // depth the Hercules knob can still sweep the signal feeding it.
+        // Both surfaces share one cutoff. Changing which parameter a
+        // physical knob controls must leave the signal feeding the room intact.
         // Map the knob's two 50-step halves to the filter's 64-step halves.
-        let amount = match s.channel {
-            Channel::Filter => s.amount,
-            #[cfg(feature = "hercules")]
-            Channel::Reverb => s.filter,
-            #[cfg(not(feature = "hercules"))]
-            Channel::Reverb => 0,
-        };
+        let amount = s.insert_amount(Channel::Filter);
         let cutoff = (i16::from(amount) * 64 / 50) as i8;
         if self.cutoff != cutoff {
             for filter in &mut self.filter {
@@ -437,11 +431,7 @@ impl Deck {
             }
         }
 
-        let room = if s.channel == Channel::Reverb {
-            level(s.amount.unsigned_abs())
-        } else {
-            0
-        };
+        let room = level(s.insert_amount(Channel::Reverb).unsigned_abs());
         if room != 0 || self.room_gain != 0 {
             process_center(samples, |center| {
                 send(&mut self.room, center, &mut self.room_gain, room, true);
@@ -1217,9 +1207,8 @@ mod tests {
         let mut mixer = player();
         let [mut panel, mut controller] = Controls::new().decks;
         panel.amount = 37;
-        panel.filter = -37;
-        controller.channel = Channel::Reverb;
-        controller.filter = panel.amount;
+        controller.amount = panel.amount;
+        controller.select_insert(Channel::Reverb);
         let dry = [[I24::new_unchecked(1 << 19); 2]; OUTPUT_FRAMES];
         let mut a = dry;
         let mut b = dry;
@@ -1230,6 +1219,10 @@ mod tests {
 
         // Raising the room send must leave the high-pass cutoff alone.
         controller.amount = 50;
+        mixer.decks[1].effects(controller, &mut b);
+        assert_eq!(mixer.decks[1].cutoff, mixer.decks[0].cutoff);
+        assert_eq!(mixer.decks[1].room_gain, level(50));
+        controller.select_insert(Channel::Filter);
         mixer.decks[1].effects(controller, &mut b);
         assert_eq!(mixer.decks[1].cutoff, mixer.decks[0].cutoff);
         assert_eq!(mixer.decks[1].room_gain, level(50));

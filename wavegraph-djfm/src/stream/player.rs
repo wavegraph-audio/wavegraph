@@ -94,18 +94,51 @@ impl Supply {
     }
 }
 
-// The whole PCM ring shares this initializer. An Option around a bool
-// can encode None as 2, forcing both empty rings into the flash image.
-// Give the idle request an explicit zero tag so PIPES stays in BSS.
-#[derive(Default)]
-#[repr(u8)]
-enum Reverse {
-    #[default]
-    Idle = 0,
-    Pending {
-        frame: u32,
-        jog: i32,
-    },
+// Unshifted jog reports are intermittent. Keep requesting earlier PCM
+// across short gaps, without turning a scratch into a transport seek.
+// The zero initializer keeps both large rings in BSS.
+#[derive(Clone, Copy)]
+struct Backspin {
+    blocks: u8,
+    held: bool,
+    // Q16 distance at the rear seam, bounded to one normal top tick.
+    missing: i32,
+}
+
+impl Backspin {
+    const IDLE: Self = Self {
+        blocks: 0,
+        held: false,
+        missing: 0,
+    };
+
+    fn active(self, d: &Settings) -> bool {
+        self.blocks != 0 && self.held == d.hold && (d.hold || !d.playing) && d.scrub == 0
+    }
+
+    fn update(&mut self, d: &Settings, start: i32, finish: i32) -> (i32, i32) {
+        // A new gesture or a reversal cancels any unplayed displacement.
+        // Twelve DAC blocks cover the same 35 ms gap as Platter::motion.
+        if !self.active(d) || finish > 0 {
+            *self = Self::IDLE;
+        }
+        if d.scrub == 0 && (d.hold || !d.playing) && finish < 0 {
+            self.held = d.hold;
+            self.blocks = 12;
+        } else {
+            self.blocks = self.blocks.saturating_sub(1);
+        }
+
+        // After a delayed read, finish a short stroke before resting.
+        // A ramp moves 64 * (start + finish) Q16 units, so each end can
+        // contribute at most 64 * 2 frames. Never exceed the DAC window.
+        if self.blocks != 0 && self.missing != 0 && start == 0 && finish == 0 {
+            let sum = (self.missing >> 6).min(4 << 16);
+            self.missing -= sum << 6;
+            return (-(sum / 2), -(sum - sum / 2));
+        }
+        (start, finish)
+    }
 }
 
 // Split the ring between forward audio, history, and an earlier interval
@@ -139,8 +172,7 @@ struct Queue {
     first: usize,
     len: usize,
     history: usize,
-    // First missing wheel target and wheel position at that stroke.
-    reverse: Reverse,
+    backspin: Backspin,
     backfill: Option<Backfill>,
     phase: i32,
     platter: Platter,
@@ -160,7 +192,7 @@ impl Queue {
             first: 0,
             len: 0,
             history: 0,
-            reverse: Reverse::Idle,
+            backspin: Backspin::IDLE,
             backfill: None,
             phase: 0,
             platter: Platter::new(),
@@ -191,7 +223,7 @@ impl Queue {
         self.first = 0;
         self.len = 0;
         self.history = 0;
-        self.reverse = Reverse::Idle;
+        self.backspin = Backspin::IDLE;
         self.backfill = None;
         self.phase = 0;
         self.platter = Platter::new();
@@ -308,6 +340,7 @@ impl Queue {
         out.frame = self.consumed;
         out.seconds = self.consumed / rate;
         let (start, finish, scratch) = self.speeds(deck, rate);
+        let (start, finish) = self.backspin.update(&deck, start, finish);
         if start == 0 && finish == 0 {
             return;
         }
@@ -328,23 +361,12 @@ impl Queue {
             .min(self.history);
         let ahead = usize::try_from(right >> 16).expect("forward taps") + 2;
         let base = i32::try_from(back).expect("one block") << 16;
-        // A finite wheel stroke can owe a displacement past the ring.
-        // The panel key instead requests continuous motion, even with
-        // the motor on. Wait at the boundary for its preceding samples
-        // without posting a seek that would discard the current window.
-        if deck.scrub == 0
-            && end + base < 0
-            && self.consumed > u32::try_from(back).expect("history")
-            && matches!(self.reverse, Reverse::Idle)
-        {
-            let distance = u32::try_from(-(end >> 16)).expect("reverse frames");
-            let target = self.consumed.saturating_sub(distance);
-            self.reverse = Reverse::Pending {
-                frame: target,
-                jog: deck.jog,
-            };
-        } else if end > self.phase || deck.scrub != 0 {
-            self.reverse = Reverse::Idle;
+        // At a late seam keep only a small remainder. A top tick travels
+        // at most 48000 * 1.8 / 248 < 349 source frames. Never replay a
+        // long backlog after a stall or attempt to move before frame 0.
+        let wheel_back = self.backspin.active(&deck);
+        if wheel_back && end + base < 0 && self.oldest() != 0 {
+            self.backspin.missing = (self.backspin.missing - (end + base)).min(349 << 16);
         }
         if right == self.phase && base + self.phase == 0 {
             return;
@@ -414,7 +436,7 @@ impl Queue {
         // stroke can exchange history for queued frames but never move
         // the producer's absolute offset (consumed + len).
         let end = (end + base).clamp(0, i32::try_from(back + self.len).expect("ring") << 16);
-        if scratch {
+        if scratch || wheel_back {
             out.travel = Some((end - out.phase, self.trace.rate48));
         }
         let used = usize::try_from(end >> 16).expect("one block");
@@ -422,9 +444,9 @@ impl Queue {
         self.first = (first + used) % CAPACITY;
         // A complete file has no next packet to reserve space for.
         // Keep the tail for instant cue recall even in the smaller ring.
-        let limit = if deck.scrub < 0 && end <= out.phase {
+        let limit = if (deck.scrub < 0 || wheel_back) && end <= out.phase {
             // A reverse fill can make more than HISTORY frames valid.
-            // Keep them until the key releases or motion reverses.
+            // Keep them until the gesture ends or motion reverses.
             CAPACITY
         } else if self.eof {
             HISTORY.max(PREROLL)
@@ -885,16 +907,18 @@ fn lead_ms(pipe: &Pipe, tempo: i16) -> u32 {
     if eof { LEAD_MS } else { ms.min(LEAD_MS) }
 }
 
-fn running(d: &Settings) -> bool {
-    (d.scrub != 0 || (d.playing && !d.hold)) && d.usb_audio == State::Ready
-}
-
-// Match Queue::speeds. Both panel directions override motor and pitch.
-fn travel_rate(d: &Settings) -> i16 {
+// The panel overrides the motor. Reserve for the fastest reverse wheel
+// speed even between packets. Zero means this deck can yield its turn.
+fn travel_rate(d: &Settings, wheel: Backspin) -> i16 {
+    if d.usb_audio != State::Ready {
+        return 0;
+    }
     match d.scrub.signum() {
         -1 => -1_250,
         1 => 1_250,
-        _ => d.motor_rate(),
+        _ if wheel.active(d) => -2_000,
+        _ if d.playing && !d.hold => d.motor_rate(),
+        _ => 0,
     }
 }
 
@@ -924,9 +948,10 @@ pub(crate) fn display_budget(decks: &[Settings; 2], status: &mut crate::Status) 
     let mut delay = 0;
     for i in 0..2 {
         let d = &decks[i];
-        let (lead, eof) = queued_ms(&PIPES[i], travel_rate(d));
-        if running(d) && !eof {
-            delay = delay.max(display_delay(lead, d.scrub < 0));
+        let rate = travel_rate(d, access(&PIPES[i], |q| q.backspin));
+        let (lead, eof) = queued_ms(&PIPES[i], if rate == 0 { d.motor_rate() } else { rate });
+        if rate != 0 && !eof {
+            delay = delay.max(display_delay(lead, rate < 0));
         }
         status.buffer_ms[i] = u16::try_from(lead).expect("less than a second buffered");
         (status.supply_ms[i], status.sources[i]) =
@@ -1054,12 +1079,14 @@ impl Player<'_> {
         }
         let mut rates = [0; 2];
         let mut seeking = false;
+        let wheels = self
+            .readers
+            .each_ref()
+            .map(|r| access(r.pipe, |q| q.backspin));
         input(&mut |controls| {
-            for (rate, d) in rates.iter_mut().zip(&controls.decks) {
+            for ((rate, d), wheel) in rates.iter_mut().zip(&controls.decks).zip(wheels) {
                 seeking |= d.usb_audio == State::Seeking;
-                if running(d) {
-                    *rate = travel_rate(d);
-                }
+                *rate = travel_rate(d, wheel);
             }
         });
         let lead = lead_ms(self.readers[other].pipe, rates[other]);
@@ -1115,24 +1142,10 @@ impl Player<'_> {
             let mut target = 0;
             let mut seeking = false;
             let mut backward = false;
-            let reverse = access(reader.pipe, |q| core::mem::take(&mut q.reverse));
+            let wheel = access(reader.pipe, |q| q.backspin);
             input(&mut |controls| {
-                let d = &mut controls.decks[i];
-                backward = d.scrub < 0 && d.usb_audio == State::Ready;
-                // Explicit transport changes and reversals take priority.
-                // Carry only wheel events received after the blocked stroke.
-                if let Reverse::Pending { frame, jog } = reverse
-                    && d.scrub == 0
-                    && d.usb_audio == State::Ready
-                    && d.cue == reader.revision
-                    && d.seek == u64::from(reader.target)
-                    && (d.hold || !d.playing)
-                    && d.jog.wrapping_sub(jog) <= 0
-                {
-                    let extra = d.jog.wrapping_sub(jog);
-                    d.jump(u64::from(frame));
-                    d.jog = extra;
-                }
+                let d = &controls.decks[i];
+                backward = travel_rate(d, wheel) < 0;
                 cue = d.cue;
                 target = u32::try_from(d.seek).unwrap_or_default();
                 seeking = d.usb_audio == State::Seeking;
@@ -1431,12 +1444,11 @@ mod tests {
         let mut deck = Controls::new().decks[0];
         deck.usb_audio = State::Ready;
         deck.scrub = -1;
-        assert!(running(&deck));
-        assert_eq!(lead_ms(&pipe, travel_rate(&deck)), 20);
+        assert_eq!(lead_ms(&pipe, travel_rate(&deck, Backspin::IDLE)), 20);
         deck.playing = true;
-        assert_eq!(lead_ms(&pipe, travel_rate(&deck)), 20);
+        assert_eq!(lead_ms(&pipe, travel_rate(&deck, Backspin::IDLE)), 20);
         access(&pipe, |q| q.position(1_200));
-        assert_eq!(lead_ms(&pipe, travel_rate(&deck)), LEAD_MS);
+        assert_eq!(lead_ms(&pipe, travel_rate(&deck, Backspin::IDLE)), LEAD_MS);
     }
 
     #[test]

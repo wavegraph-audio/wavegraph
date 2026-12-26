@@ -222,7 +222,8 @@ fn parse(bytes: &mut [u8]) -> Option<Track> {
         analysis,
         title: super::catalog::title(title),
         artist: super::catalog::artist(artist),
-        key: label(key),
+        // Keep a Unicode flat or sharp intact for the shared key parser.
+        key: key.trim().try_into().unwrap_or_else(|_| label(key)),
         bpm,
     })
 }

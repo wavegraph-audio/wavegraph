@@ -2,16 +2,16 @@
 //! tracks by title. Cache two screens of names and file cursors during
 //! each scan so the next screen is already available on the first turn.
 //! USB playback gets a turn between batches even when no row matches.
-use super::{Command, Item, Path, ROWS, View, cache::Cache, label, pdb, snapshot};
+use super::{Command, Icon, Path, ROWS, View, cache::Cache, camelot, label, pdb, snapshot};
 use core::{cmp::Ordering, fmt::Write as _};
 use fm1_fat32::{BlockDevice, Error, File, Volume};
 use heapless::String;
 
-pub(super) type Name = String<255>;
+pub(super) type Name = String<{ super::NAME_CELLS }>;
 
 const CACHE: usize = 2 * ROWS;
 
-// Group before shortening names for the 31-cell LCD. An artist too long
+// Group before folding names into LCD cells. An artist too long
 // for a sort key stays ungrouped: never merge artists on a shared prefix.
 pub(super) fn artist(raw: &str) -> Name {
     let name = raw.trim();
@@ -23,7 +23,12 @@ pub(super) fn artist(raw: &str) -> Name {
 
 pub(super) fn title(raw: &str) -> Name {
     let name = raw.trim();
-    name.try_into().unwrap_or_else(|_| label(name))
+    name.try_into().unwrap_or_else(|_| {
+        name.chars()
+            .take(super::NAME_CELLS)
+            .map(super::cell)
+            .collect()
+    })
 }
 
 pub(super) struct Track {
@@ -121,10 +126,7 @@ impl Tags {
             id,
             bpm,
             key: key.try_into().expect("twelve key bytes"),
-            extension: extension(path)
-                .as_str()
-                .try_into()
-                .expect("four format bytes"),
+            extension: extension(path),
         }
     }
 
@@ -149,37 +151,13 @@ struct Song {
     tags: Tags,
 }
 
-fn extension(path: &str) -> String<4> {
-    let mut result = String::new();
-    if let Some((_, suffix)) = path.rsplit('/').next().and_then(|s| s.rsplit_once('.')) {
-        result = label(suffix);
-        result.make_ascii_uppercase();
-    }
-    result
-}
-
-/// Reserve up to 24 of the 31 title cells for " (1000BPM, " plus
-/// twelve key cells and ")". Only the LCD rounds the catalog tempo.
-/// The selected row's details and the motor keep both decimal places.
-pub(super) fn track_label(title: &str, bpm: u32, key: &str) -> String<31> {
-    let mut suffix = String::<24>::new();
-    let tempo = (1..100_000).contains(&bpm);
-    let key = key.trim();
-    if tempo || !key.is_empty() {
-        suffix.push_str(" (").expect("prefix");
-        if tempo {
-            let rounded = bpm.saturating_add(50) / 100;
-            write!(suffix, "{rounded}BPM").expect("four digits and unit");
-        }
-        if !key.is_empty() {
-            if tempo {
-                suffix.push_str(", ").expect("separator");
-            }
-            suffix.push_str(&label::<12>(key)).expect("bounded key");
-        }
-        suffix.push(')').expect("suffix");
-    }
-    super::label_with_suffix(title, &suffix)
+fn extension(path: &str) -> String<4, u8> {
+    path.rsplit('/')
+        .next()
+        .and_then(|s| s.rsplit_once('.'))
+        .map_or_else(String::new, |(_, suffix)| {
+            suffix.chars().take(4).map(super::cell).collect()
+        })
 }
 
 struct Parent {
@@ -614,11 +592,11 @@ impl Catalog {
         view.more =
             self.more || self.rows.len().saturating_add(prefix) > start.saturating_add(ROWS);
         if self.page == 0 && start == 0 {
-            let _ = view.items.push(Item {
-                title: label(if self.parent.is_some() { ".." } else { "Files" }),
-                kind: label(if self.parent.is_some() { "DIR" } else { "USB" }),
-                folder: true,
-            });
+            if self.parent.is_some() {
+                view.push("..", Icon::Folder, "");
+            } else {
+                view.push("Files", Icon::Drive, "");
+            }
         }
         for row in self
             .rows
@@ -626,21 +604,13 @@ impl Catalog {
             .skip(start.saturating_sub(prefix))
             .take(ROWS.saturating_sub(view.items.len()))
         {
-            let (title, kind) = match &row.details {
-                Details::Artist(_) => (label(&row.sort.name), label("DIR")),
+            match &row.details {
+                Details::Artist(_) => view.push(&row.sort.name, Icon::Folder, ""),
                 Details::Track(tags) => {
                     let (bpm, key) = tags.display(&self.cache);
-                    (
-                        track_label(&row.sort.name, bpm, key),
-                        label(&tags.extension),
-                    )
+                    view.push_track(&row.sort.name, bpm, key, &tags.extension);
                 }
-            };
-            let _ = view.items.push(Item {
-                title,
-                kind,
-                folder: row.sort.folder(),
-            });
+            }
         }
         if let Some(track) = self.selected() {
             let (bpm, key) = match &track.details {
@@ -662,8 +632,9 @@ impl Catalog {
             if bpm != 0 {
                 let _ = write!(view.detail, "  {}.{:02}", bpm / 100, bpm % 100);
             }
+            let key = camelot(key);
             if !key.is_empty() {
-                let _ = write!(view.detail, "  {}", label::<7>(key));
+                let _ = write!(view.detail, "  {key}");
             }
         } else if self.parent.is_some() {
             let _ = view.detail.push_str("Return to the library");
@@ -822,15 +793,15 @@ mod tests {
                 .await
                 .expect("open Unit");
             let page = browser.view();
-            assert_eq!(page.items[1].title, "Echo (129BPM, Am)");
-            assert_eq!(page.detail, "Unit  128.50  Am");
-            assert_eq!(page.items[2].title, "Room (Fm)");
+            assert_eq!(page.items[1].title, "Echo [129BPM, 8A, MP3]");
+            assert_eq!(page.detail, "Unit  128.50  8A");
+            assert_eq!(page.items[2].title, "Room [4A, WAV]");
 
             // A later analysis updates the retained page without a rescan.
             let cache = &mut browser.catalog.cache;
             let second = Cache::id("/Second.wav");
             cache.remember(second, 42, 12_175, "Bbm");
-            assert_eq!(browser.view().items[2].title, "Room (122BPM, Fm)");
+            assert_eq!(browser.view().items[2].title, "Room [122BPM, 4A, WAV]");
             let source = browser
                 .catalog
                 .recording(&mut volume)
@@ -854,7 +825,7 @@ mod tests {
             assert_eq!(page.folder, "OneLibrary");
             assert_eq!(page.selected, 1);
             assert_eq!(page.items[page.selected].title, "Unit");
-            assert!(page.items[page.selected].folder);
+            assert_eq!(page.items[page.selected].icon, Icon::Folder);
             assert_eq!(page.detail, "3 tracks");
 
             // All three Note Ons can arrive in one BLE poll before the
@@ -883,9 +854,8 @@ mod tests {
             assert!(browser.loaded.iter().all(Option::is_none));
             let page = browser.view();
             assert_eq!(page.folder, "Unit");
-            assert_eq!(page.items[page.selected].title, "Echo (129BPM, Cm)");
-            assert_eq!(page.items[page.selected].kind, "MP3");
-            assert_eq!(page.detail, "Unit  128.50  Cm");
+            assert_eq!(page.items[page.selected].title, "Echo [129BPM, 5A, MP3]");
+            assert_eq!(page.detail, "Unit  128.50  5A");
             while let Some(cmd) = c.browser.pop() {
                 browser
                     .act(&mut volume, cmd, |load| load.apply(&mut c))
@@ -968,11 +938,14 @@ mod tests {
                 .expect("turn to second page");
             assert_eq!(refills, 0, "second screen is already cached");
             let mut artist = browser.view();
-            assert_eq!(titles(&artist), ["Fox", "Zulu", "Another", "No Credit"]);
+            assert_eq!(
+                titles(&artist),
+                ["Fox", "Zulu", "Another [WAV]", "No Credit [WAV]"]
+            );
             assert_eq!(artist.selected, 1);
             assert_eq!(artist.detail, "3 tracks");
             assert!(!artist.more);
-            assert!(!artist.items[2].folder);
+            assert_eq!(artist.items[2].icon, Icon::Track);
 
             for parent in [Command::Back, Command::Select] {
                 if parent == Command::Select {
@@ -992,7 +965,10 @@ mod tests {
                 let tracks = browser.view();
                 assert_eq!(tracks.location, artist.location.wrapping_add(1));
                 assert_eq!(tracks.folder, "Zulu");
-                assert_eq!(titles(&tracks), ["..", "ALPHA", "Beta", "gamma"]);
+                assert_eq!(
+                    titles(&tracks),
+                    ["..", "ALPHA [MP3]", "Beta [WAV]", "gamma [WAV]"]
+                );
                 assert_eq!(tracks.selected, 1);
                 assert_eq!(
                     browser
@@ -1038,8 +1014,8 @@ mod tests {
                 .expect("library");
             let root = browser.view();
             assert_eq!(root.items.len(), 2);
-            assert_eq!(root.items[0].kind, "USB");
-            assert_eq!(root.items[1].kind, "DIR");
+            assert_eq!(root.items[0].icon, Icon::Drive);
+            assert_eq!(root.items[1].icon, Icon::Folder);
             assert_eq!(root.detail, "14 tracks");
             for _ in 0..5 {
                 browser.catalog.warm_artist(&mut volume).await;
@@ -1050,7 +1026,7 @@ mod tests {
                 .act(&mut volume, Command::Select, |_| false)
                 .await
                 .expect("artist");
-            assert_eq!(browser.view().items[0].kind, "DIR");
+            assert_eq!(browser.view().items[0].icon, Icon::Folder);
             for (index, delta) in [(0, 0), (5, 5), (13, 127), (10, -3), (0, -10)] {
                 browser
                     .act(&mut volume, Command::Turn(delta), |_| false)
@@ -1067,21 +1043,30 @@ mod tests {
     }
 
     #[test]
-    fn picker_labels_keep_the_tempo_and_key_even_when_a_title_is_long() {
-        let title = "Silverbox";
-        assert_eq!(track_label(title, 13_000, "C1"), "Silverbox (130BPM, C1)");
-        assert_eq!(track_label(title, 12_949, ""), "Silverbox (129BPM)");
-        assert_eq!(track_label(title, 0, " F#m "), "Silverbox (F#m)");
-        assert_eq!(track_label(title, u32::MAX, " "), title);
-        let long = "0123456789abcdefghijklmnopqrstuvwxyz";
+    fn picker_keeps_the_title_and_joins_only_available_fields() {
+        let mut page = View::default();
+        let name = "Feeling of the Raindrop (Original Mix)";
+        page.push_track(name, 12_700, "Fm", "flac");
         assert_eq!(
-            track_label(long, 13_000, "C1"),
-            "01234567...tuvwxyz (130BPM, C1)"
+            page.line,
+            "Feeling of the Raindrop (Original Mix) [127BPM, 4A, FLAC]"
         );
-        assert_eq!(
-            track_label(long, 99_999, "abcdefghijkl"),
-            "01...yz (1000BPM, abcdefghijkl)"
-        );
+        assert_eq!(page.items[0].title, &page.line[..40]);
+        page.push_track("B", 12_949, "", "wav");
+        page.push_track("C", 0, " F#m ", "mp3");
+        page.push_track("D", u32::MAX, " ", "");
+        page.push_track("E", 0, "10B", "");
+        page.push_track("F", 0, "1m", "AIFF");
+        assert_eq!(page.items[1].title, "B [129BPM, WAV]");
+        assert_eq!(page.items[2].title, "C [11A, MP3]");
+        assert_eq!(page.items[3].title, "D");
+        assert_eq!(page.items[4].title, "E [10B]");
+        assert_eq!(page.items[5].title, "F [8A, AIFF]");
+
+        let mut max = View::default();
+        max.push_track(&title(&"é".repeat(255)), 99_999, "12A", "flac");
+        assert_eq!(max.line.len(), max.line.capacity());
+        assert!(max.line.ends_with(" [1000BPM, 12A, FLAC]"));
     }
 
     #[test]
@@ -1180,7 +1165,7 @@ mod tests {
                 let view = browser.view();
                 assert_eq!(
                     view.items[view.selected].title.as_str(),
-                    format!("Track {n:02}")
+                    format!("Track {n:02} [MP3]")
                 );
                 browser
                     .act(&mut volume, Command::Turn(-1), |_| true)
@@ -1199,7 +1184,7 @@ mod tests {
                 .expect("browser command");
             assert_eq!(browser.view().items[0].title, "..");
             assert_eq!(browser.view().items[1].title, "Files");
-            assert_eq!(browser.view().items[1].kind, "DIR");
+            assert_eq!(browser.view().items[1].icon, Icon::Folder);
             browser
                 .act(&mut volume, Command::Turn(1), |_| true)
                 .await

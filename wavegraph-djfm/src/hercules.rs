@@ -6,9 +6,16 @@
 
 use crate::{
     Status,
-    controls::{Controls, Route, Settings},
+    controls::{Bank, Channel, Controls, FxKnob, Route, Settings},
 };
-use wavegraph_controller::{Control, Deck, Jog, mix_ultra, usb_midi};
+#[cfg(feature = "browser")]
+use wavegraph_controller::mix_ultra;
+use wavegraph_controller::{
+    Control, Deck, Jog,
+    buttons::Rate,
+    mix_ultra::{Buttons, FxPad, Input},
+    usb_midi,
+};
 use wavegraph_dj_core::{Jump, Key, tempo};
 
 #[derive(Default)]
@@ -21,6 +28,8 @@ struct Strip {
     rim_at: u32,
     /// Last physical tempo value, in the same units as Settings.pitch.
     fader: Option<i16>,
+    /// Last physical FILTER position, independent of its selected target.
+    knob: Option<u8>,
     /// A short dark interval acknowledges a retrigger on an occupied pad.
     flash: Option<(u8, u32)>,
 }
@@ -44,6 +53,45 @@ fn jump(d: &mut Settings, action: Option<Jump>) {
 }
 
 impl Strip {
+    fn turn_filter(&mut self, controls: &mut Controls, i: usize, value: u8) {
+        let target = controls.fx_knob[i];
+        let deck = &mut controls.decks[i];
+        let map = |v: u8| match target {
+            FxKnob::Depth => scale(v, 127, 100).cast_signed(),
+            FxKnob::Interval => scale(v, 127, 4).cast_signed(),
+            FxKnob::Insert if deck.channel == Channel::Reverb => scale(v, 127, 100).cast_signed(),
+            // Both halves land exactly on dry at the center detent.
+            FxKnob::Insert if v <= 64 => scale(64_u8.saturating_sub(v), 64, 50)
+                .cast_signed()
+                .saturating_neg(),
+            FxKnob::Insert => scale(v.saturating_sub(64), 63, 50).cast_signed(),
+        };
+        let current = match target {
+            FxKnob::Insert => deck.amount,
+            FxKnob::Depth => controls.fx.depth.cast_signed(),
+            FxKnob::Interval => controls.fx.division.cast_signed(),
+        };
+        // Remap both endpoints of the physical movement into the new
+        // parameter's units. Crossing takes over even if MIDI skipped a
+        // step. A second deck or panel encoder can move the target too.
+        let next = map(value);
+        // Keep the default filter responsive on first contact. For a
+        // remapped knob, establish its physical position before pickup.
+        let first = if target == FxKnob::Insert && deck.channel == Channel::Filter && current == 0 {
+            current
+        } else {
+            next
+        };
+        let prior = self.knob.replace(value).map_or(first, map);
+        if (prior.min(next)..=prior.max(next)).contains(&current) {
+            match target {
+                FxKnob::Insert => deck.amount = next,
+                FxKnob::Depth => controls.fx.depth = next.cast_unsigned(),
+                FxKnob::Interval => controls.fx.division = next.cast_unsigned(),
+            }
+        }
+    }
+
     fn tempo(&mut self, d: &mut Settings, value: u8, synced: bool) {
         let next = tempo(value, 80);
         // Remember movement even while the link owns both tempos. A
@@ -139,6 +187,14 @@ pub(crate) fn crossfade(c: &mut Controls, position: u8) {
 }
 
 impl Surface {
+    fn show_effects(controls: &mut Controls, show: bool) {
+        #[cfg(feature = "browser")]
+        if controls.browser.open {
+            controls.browser.home();
+        }
+        controls.bank = if show { Bank::Fx } else { Bank::Mix };
+    }
+
     /// Only cable zero carries the controller's three-byte MIDI messages.
     /// Browse and Load address the USB list independently of the live mixer.
     pub(crate) fn apply(
@@ -178,12 +234,30 @@ impl Surface {
             }
             _ => {}
         }
-        if let Some(deck) = mix_ultra::sync_press(message) {
-            controls.toggle_sync(deck.index());
-            return true;
-        }
-        let Some(control) = mix_ultra::decode(&message) else {
-            return false;
+        let control = match self.buttons(controls, &status).decode(message) {
+            None => return false,
+            Some(Input::Control(control)) => control,
+            Some(Input::Sync(deck)) => {
+                controls.toggle_sync(deck.index());
+                return true;
+            }
+            Some(Input::FxPad(deck, pad)) => {
+                let i = deck.index();
+                controls.fx_knob[i] = match pad {
+                    FxPad::One | FxPad::Two => {
+                        controls.decks[i].select_insert(if pad == FxPad::One {
+                            Channel::Filter
+                        } else {
+                            Channel::Reverb
+                        });
+                        FxKnob::Insert
+                    }
+                    DEPTH => FxKnob::Depth,
+                    INTERVAL => FxKnob::Interval,
+                };
+                Self::show_effects(controls, true);
+                return true;
+            }
         };
         let decks = &mut controls.decks;
         match control {
@@ -196,14 +270,10 @@ impl Surface {
             | Control::Jog { deck, .. } => {
                 let i = deck.index();
                 let d = &mut decks[i];
+                // The button layout already gated transport presses.
+                // A wheel release still has to lift a hand after eject.
                 if !d.loaded()
-                    && !matches!(
-                        control,
-                        Control::Jog {
-                            gesture: Jog::Touch(false),
-                            ..
-                        }
-                    )
+                    && matches!(control, Control::Jog { gesture, .. } if gesture != Jog::Touch(false))
                 {
                     return true;
                 }
@@ -273,6 +343,7 @@ impl Surface {
                 let route = if deck == Deck::A { Route::A } else { Route::B };
                 controls.fx.enabled = !controls.fx.enabled || controls.fx.route != route;
                 controls.fx.route = route;
+                Self::show_effects(controls, controls.fx.enabled);
             }
             Control::Tempo(deck, value) => {
                 let synced = controls.sync_active();
@@ -283,21 +354,7 @@ impl Surface {
                     scale(value, 127, 24).cast_signed().saturating_sub(12);
             }
             Control::Filter(deck, value) => {
-                let d = &mut decks[deck.index()];
-                // The center detent must be dry even though the two
-                // halves have different lengths.
-                let knob = if value <= 64 {
-                    scale(64_u8.saturating_sub(value), 64, 50)
-                        .cast_signed()
-                        .saturating_neg()
-                } else {
-                    scale(value.saturating_sub(64), 63, 50).cast_signed()
-                };
-                if d.channel == crate::controls::Channel::Filter {
-                    d.amount = knob;
-                } else {
-                    d.filter = knob;
-                }
+                self.strips[deck.index()].turn_filter(controls, deck.index(), value);
             }
             Control::Volume(deck, value) => decks[deck.index()].gain = scale(value, 127, 100),
             Control::Crossfader(value) => crossfade(controls, value),
@@ -346,55 +403,62 @@ impl Surface {
         }
     }
 
-    /// The two decks share one 100 Hz clock. PLAY makes two complete
-    /// cycles per second and CUE makes four. Split the latter's 25 ticks
-    /// into 12 dark and 13 lit ticks without drifting out of phase.
-    pub(crate) fn leds(&self, controls: &Controls, status: Status) -> [[u8; 4]; LAMPS] {
-        let packet = |msg| usb_midi::encode(0, msg).expect("Mix Ultra LED");
-        let mut packets = [[0; 4]; LAMPS];
-        let slow = status.ticks % 50 < 25;
-        let fast = status.ticks % 25 < 13;
-        // Group the two SYNC lamps after the independent strip lamps.
-        // Both light from the same link, regardless of panel focus.
-        let (rows, sync) = packets.as_chunks_mut::<STRIP_LAMPS>();
+    /// Derive bindings and indications from the same transport and mixer
+    /// state. Rebuild at input time as well as on the slower feedback tick.
+    pub(crate) fn buttons(&self, controls: &Controls, status: &Status) -> Buttons {
+        let mut buttons = Buttons::default();
         let linked = controls.sync_active();
-        for (deck, row) in [Deck::A, Deck::B].into_iter().zip(rows) {
+        for deck in [Deck::A, Deck::B] {
             let i = deck.index();
-            sync[i] = packet(mix_ultra::sync_led(deck, linked));
             let d = &controls.decks[i];
-            let cues = &controls.cues[i];
-            let loaded = d.loaded();
-            let rolling = d.playing && !cues.previewing();
-            let cued = if d.playing {
-                cues.master().is_some()
-            } else {
-                cues.master() == Some(position(d, &status, i)) || fast
-            };
-            row[0] = packet(mix_ultra::play_led(deck, loaded && (rolling || slow)));
-            row[1] = packet(mix_ultra::cue_led(deck, loaded && cued));
-            for (slot, led) in (0..8).zip(&mut row[2..10]) {
-                let on = loaded
-                    && cues.hot(slot).is_some()
-                    && !self.strips[i].flash.is_some_and(|(n, _)| n == slot);
-                *led = packet(mix_ultra::hot_cue_led(deck, slot, on).expect("pad A-H"));
+            let row = &mut buttons[deck];
+            row.fx = Some(match controls.fx_knob[i] {
+                FxKnob::Insert if d.channel == Channel::Filter => FxPad::One,
+                FxKnob::Insert => FxPad::Two,
+                FxKnob::Depth => DEPTH,
+                FxKnob::Interval => INTERVAL,
+            });
+            if linked || controls.match_target(i).is_some() {
+                row.sync.indicate(linked);
             }
-            let routed = matches!(
-                (deck, controls.fx.route),
-                (Deck::A, Route::A) | (Deck::B, Route::B)
-            );
-            row[10] = packet(mix_ultra::fx_led(deck, controls.fx.enabled && routed));
+            if !d.loaded() {
+                continue;
+            }
+
+            // PLAY shows what will happen on release of a preview or
+            // platter. CUE shows the marker while rolling and flashes
+            // twice as fast as PLAY while paused away from the marker.
+            let cues = &controls.cues[i];
+            let light = row.play.register();
+            if !d.playing || cues.previewing() {
+                light.blink(Rate::Slow);
+            }
+            if d.playing {
+                row.cue.indicate(cues.master().is_some());
+            } else {
+                let light = row.cue.register();
+                if cues.master() != Some(position(d, status, i)) {
+                    light.blink(Rate::Fast);
+                }
+            }
+            for (slot, pad) in (0..).zip(&mut row.hot_cues) {
+                let flashing = self.strips[i].flash.is_some_and(|(n, _)| n == slot);
+                pad.indicate(cues.hot(slot).is_some() && !flashing);
+            }
         }
-        packets
+        buttons
     }
 }
 
-const STRIP_LAMPS: usize = 2 + 8 + 1;
-pub(crate) const LAMPS: usize = 2 * STRIP_LAMPS + 2;
+const DEPTH: FxPad = FxPad::Three;
+const INTERVAL: FxPad = FxPad::Four;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fm1_controls::{Button, Encoder};
+
+    const STRIP_LAMPS: usize = (Buttons::LAMPS - 2) / 2;
 
     struct Rig {
         surface: Surface,
@@ -418,8 +482,11 @@ mod tests {
             );
         }
 
-        fn leds(&self) -> [[u8; 4]; LAMPS] {
-            self.surface.leds(&self.controls, self.status)
+        fn leds(&self) -> [[u8; 4]; Buttons::LAMPS] {
+            self.surface
+                .buttons(&self.controls, &self.status)
+                .messages(self.status.ticks)
+                .map(|m| usb_midi::encode(0, m).expect("valid Mix Ultra feedback"))
         }
     }
 
@@ -560,13 +627,13 @@ mod tests {
         let down = [9, 0x92, 6, 127];
         let up = [8, 0x85, 6, 64];
         r.status.ticks = 18;
-        assert_eq!(r.leds()[12], [9, 0x92, 6, 0]);
+        assert_eq!(r.leds()[STRIP_LAMPS + 1], [9, 0x92, 6, 0]);
         r.send(down);
         r.send(down);
-        assert_eq!(r.leds()[12], [9, 0x92, 6, 127]);
+        assert_eq!(r.leds()[STRIP_LAMPS + 1], [9, 0x92, 6, 127]);
         r.send(up);
         r.send(down);
-        assert_eq!(r.leds()[11], [9, 0x92, 7, 127]);
+        assert_eq!(r.leds()[STRIP_LAMPS], [9, 0x92, 7, 127]);
         r.send(up);
         assert!(!r.controls.decks[1].playing);
         assert_eq!(r.controls.decks[1].seek, marker);
@@ -598,7 +665,7 @@ mod tests {
         r.status.positions[0] = 0;
         let mut expected = initial;
         expected[9] = [9, 0x96, 7, 127];
-        expected[13] = [9, 0x97, 0, 127];
+        expected[STRIP_LAMPS + 2] = [9, 0x97, 0, 127];
         assert_eq!(r.leds(), expected);
 
         r.send([9, 0x91, 6, 127]);
@@ -613,7 +680,7 @@ mod tests {
         assert_eq!(r.controls.decks[0].seek, marker);
         assert!(r.controls.decks[0].playing);
         assert_eq!(r.leds()[9], [9, 0x96, 7, 0]);
-        assert_eq!(r.leds()[13], [9, 0x97, 0, 127]);
+        assert_eq!(r.leds()[STRIP_LAMPS + 2], [9, 0x97, 0, 127]);
     }
 
     #[test]
@@ -749,25 +816,82 @@ mod tests {
         assert_eq!(r.controls.decks[0], Controls::new().decks[0]);
         r.send([11, 0xb2, 1, 64]);
         assert_eq!(r.controls.decks[1].amount, 0);
-        r.controls.decks[1].channel = crate::controls::Channel::Reverb;
-        r.controls.decks[1].amount = 73;
-        r.send([11, 0xb2, 1, 127]);
-        assert_eq!(
-            (r.controls.decks[1].filter, r.controls.decks[1].amount),
-            (50, 73)
-        );
-        for (ch, route, lamps) in [
-            (0x91, Route::A, [127, 0]),
-            (0x92, Route::B, [0, 127]),
-            (0x92, Route::B, [0, 0]),
+        for (ch, route, bank) in [
+            (0x91, Route::A, Bank::Fx),
+            (0x92, Route::B, Bank::Fx),
+            (0x92, Route::B, Bank::Mix),
         ] {
             r.send([9, ch, 0x11, 127]);
+            assert!(
+                !r.surface
+                    .apply(&mut r.controls, r.status, [9, ch, 0x11, 0], 0)
+            );
             assert_eq!(r.controls.fx.route, route);
-            assert_eq!(r.controls.fx.enabled, lamps != [0, 0]);
-            assert_eq!([r.leds()[10][3], r.leds()[21][3]], lamps);
+            assert_eq!(r.controls.fx.enabled, bank == Bank::Fx);
+            assert_eq!(r.controls.bank, bank);
             assert_eq!(r.controls.fx.beat, fx.beat);
             assert_eq!(r.controls.focus, 0);
         }
+        r.send([9, 0x91, 0x11, 127]);
+        r.controls.apply(|b| b == Button::Fx, |_| false, |_| 0);
+        assert_eq!(r.controls.bank, Bank::Mix);
+        assert!(r.controls.fx.enabled);
+        r.send([9, 0x91, 0x11, 127]);
+        assert_eq!(r.controls.bank, Bank::Mix);
+        assert!(!r.controls.fx.enabled);
+    }
+
+    #[test]
+    fn fx_pads_select_one_target_per_strip_and_pick_up_shared_values() {
+        let mut r = Rig::new();
+        let check = |r: &Rig, selected: [u8; 2]| {
+            let leds = r.leds();
+            for (i, (channel, slot)) in [0x96, 0x97].into_iter().zip(selected).enumerate() {
+                for k in 0..4_u8 {
+                    assert_eq!(
+                        leds[i * STRIP_LAMPS + 10 + usize::from(k)],
+                        [9, channel, 0x20 + k, if slot == k { 127 } else { 0 }]
+                    );
+                }
+            }
+        };
+        check(&r, [0, 0]);
+        r.send([11, 0xb1, 1, 127]);
+        r.send([9, 0x96, 0x21, 127]);
+        assert_eq!(r.controls.bank, Bank::Fx);
+        assert!(!r.controls.fx.enabled);
+        check(&r, [1, 0]);
+        r.send([11, 0xb1, 1, 100]);
+        assert_eq!(r.controls.decks[0].amount, 0, "pick up reverb at dry");
+        r.send([11, 0xb1, 1, 0]);
+        r.send([11, 0xb1, 1, 64]);
+        r.send([9, 0x96, 0x20, 127]);
+        check(&r, [0, 0]);
+        let d = r.controls.decks[0];
+        assert_eq!(d.insert_amount(Channel::Filter), 50);
+        assert_eq!(d.insert_amount(Channel::Reverb), 50);
+        r.send([9, 0x96, 0x22, 127]);
+        r.send([9, 0x97, 0x23, 127]);
+        check(&r, [2, 3]);
+        let division = r.controls.fx.division;
+        r.send([11, 0xb2, 1, 127]);
+        assert_eq!(r.controls.fx.division, division);
+        r.send([11, 0xb1, 1, 63]);
+        assert_eq!(r.controls.fx.depth, 35);
+        r.send([11, 0xb1, 1, 43]);
+        r.send([11, 0xb1, 1, 127]);
+        r.send([11, 0xb2, 1, 64]);
+        r.send([11, 0xb2, 1, 0]);
+        assert_eq!((r.controls.fx.depth, r.controls.fx.division), (100, 0));
+        assert_eq!(r.controls.decks[0], d);
+        r.send([9, 0x97, 0x22, 127]);
+        check(&r, [2, 2]);
+        r.send([11, 0xb2, 1, 20]);
+        assert_eq!(r.controls.fx.depth, 100);
+        r.send([11, 0xb2, 1, 127]);
+        r.send([11, 0xb2, 1, 64]);
+        assert_eq!(r.controls.fx.depth, 50);
+        assert!(!r.controls.fx.enabled);
     }
 
     #[cfg(feature = "browser")]
@@ -777,7 +901,10 @@ mod tests {
         let mut r = Rig::new();
         r.controls.decks[0].usb = true;
         assert_eq!([r.leds()[0][3], r.leds()[1][3]], [0, 0]);
-        r.send([9, 0x96, 1, 127]);
+        assert!(
+            !r.surface
+                .apply(&mut r.controls, r.status, [9, 0x96, 1, 127], 0)
+        );
         assert_eq!(r.controls.cues[0].hot(1), None);
         assert!(r.controls.load_usb(0));
         r.controls.decks[0].usb_audio = State::Ready;
@@ -830,7 +957,7 @@ mod tests {
         for tick in 0..100 {
             r.status.ticks = tick;
             let lamps = r.leds();
-            for i in [0, 11] {
+            for i in [0, STRIP_LAMPS] {
                 assert_eq!(lamps[i][3] != 0, tick % 50 < 25);
                 assert_eq!(lamps[i + 1][3] != 0, tick % 25 < 13);
             }

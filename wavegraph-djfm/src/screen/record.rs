@@ -228,16 +228,20 @@ const SIDE: u32 = 96_000_u32.div_ceil(LIVE_FRAMES);
 pub(super) struct CuePreview {
     first: u32,
     peaks: [u8; (2 * SIDE + 1) as usize],
+    /// The retained LCD holds a valid projection of this track.
+    pub painted: bool,
 }
 
 impl CuePreview {
     pub const EMPTY: Self = Self {
         first: 0,
         peaks: [0; (2 * SIDE + 1) as usize],
+        painted: false,
     };
 
     pub fn clear(&mut self) {
         self.peaks.fill(0);
+        self.painted = false;
     }
 
     /// Default CUE returns to frame zero. Moving a marker changes the
@@ -246,7 +250,8 @@ impl CuePreview {
         let frame = u32::try_from(cues.master().unwrap_or(0)).unwrap_or_default();
         let first = (frame / LIVE_FRAMES).saturating_sub(SIDE);
         if self.first != first {
-            self.clear();
+            // Moving the cue invalidates its cache, not the LCD.
+            self.peaks.fill(0);
             self.first = first;
         }
     }
@@ -318,7 +323,7 @@ impl<P: Stored> Canvas<'_, P> {
         end_frame: u32,
         cues: &Cues,
         preview: &mut CuePreview,
-    ) {
+    ) -> bool {
         let lane = Lane::new(top, trace);
         let axis = [83, 156][i];
         // The audio queue end moves on every refill. Only an actual
@@ -329,9 +334,11 @@ impl<P: Stored> Canvas<'_, P> {
         } else {
             lane.row(end_frame)
         };
-        self.rect(axis - 35, top, 71, 240 - top, BLACK);
-        self.rect(axis - 35, top, 71, begin - top, OUTSIDE);
-        self.rect(axis - 35, end, 71, 240 - end, OUTSIDE);
+        // Stage one byte per row before touching the retained pixels.
+        // During preroll a missing sample is different from a decoded
+        // zero. Only an actual sample or a saved cue can replace the lane.
+        let mut rows = [0_u8; 240];
+        let mut available = false;
 
         // A bin lies (frame - needle) * height / span pixels from the
         // playhead. Start at the first bin within the past two seconds.
@@ -345,12 +352,14 @@ impl<P: Stored> Canvas<'_, P> {
         let mut frame = lane.frame.wrapping_sub((past / lane.bin) * lane.bin);
         let mut pixel = (past % lane.bin) * lane.height + past;
         let mut edge = lane.span;
-        for y in top..240 {
+        for row in &mut rows[usize::from(top)..] {
             // A narrow transient can be shorter than one pixel. Retain
             // the tallest bin and its own intensity within each row.
             let mut column = 0;
             while pixel < edge {
-                let value = preview.column(frame, lane.bin, trace.display_peak(frame, offset));
+                let peak = trace.display_peak(frame, offset);
+                let value = preview.column(frame, lane.bin, peak);
+                available |= peak.is_some() || value & 31 != 0;
                 frame = frame.wrapping_add(lane.bin);
                 if value & 31 > column & 31 {
                     column = value;
@@ -359,8 +368,18 @@ impl<P: Stored> Canvas<'_, P> {
                 offset += 1;
             }
             edge += lane.span;
+            *row = column;
+        }
+        if !available && preview.painted {
+            return false;
+        }
+        preview.painted = available;
+        self.rect(axis - 35, top, 71, 240 - top, BLACK);
+        self.rect(axis - 35, top, 71, begin - top, OUTSIDE);
+        self.rect(axis - 35, end, 71, 240 - end, OUTSIDE);
+        for y in top..240 {
             if (begin..end).contains(&y) {
-                self.usb_column(i, axis, y, column);
+                self.usb_column(i, axis, y, rows[usize::from(y)]);
             }
             self.0[usize::from(y) * WIDTH + usize::from(axis)] = AXIS.into();
         }
@@ -387,6 +406,7 @@ impl<P: Stored> Canvas<'_, P> {
                 self.triangle(axis + 35 - column * 7, row, lane.top, false, ink);
             }
         }
+        true
     }
 
     fn triangle(&mut self, edge: u16, row: u16, top: u16, right: bool, ink: Ink) {
@@ -676,6 +696,46 @@ mod tests {
     }
 
     #[test]
+    fn missing_windows_leave_the_retained_lane_and_its_dma_slot_alone() {
+        for playing in [false, true] {
+            let mut controls = Controls::new();
+            assert!(controls.load_usb(0));
+            controls.decks[0].playing = playing;
+            controls.decks[0].usb_audio = State::Ready;
+            let mut page = crate::browser::View::default();
+            page.loaded[0] = Some(Visual::default());
+            let mut screen = Screen::new();
+            screen.set_page(page);
+            let mut frame = blank();
+            let mut draw = |frame: &mut Pixels, trace: Trace| {
+                screen.content(&mut Canvas(frame), &controls, Status::default(), |_| trace)[0]
+            };
+            let mut trace = Trace::EMPTY;
+            trace.generation = 7;
+            trace.record(18 * LIVE_FRAMES, 0, 255);
+            assert!(draw(&mut frame, trace).is_some());
+            let saved = frame;
+
+            // Move far outside both the decoder history and the saved cue.
+            // No frame, even between two USB callbacks, may flash blank.
+            for second in (10..20).rev() {
+                trace.head = second * 44_100 / 64;
+                assert_eq!(draw(&mut frame, trace), None);
+                for y in 86..240 {
+                    let lane = y * WIDTH + 48..y * WIDTH + 120;
+                    assert_eq!(frame[lane.clone()], saved[lane]);
+                }
+                trace.end = 0;
+            }
+            trace.record(trace.head * 64, 3, 0);
+            assert_eq!(draw(&mut frame, trace), Some(Area::new(48, 86, 72, 154)));
+            let peak = (86_usize.midpoint(240) + 8) * WIDTH + 84;
+            assert_eq!(Rgb565::from(saved[peak]), Rgb565::from(MINT));
+            assert_eq!(frame[peak], BLACK, "a silent recording is valid data");
+        }
+    }
+
+    #[test]
     fn master_preview_survives_preroll_but_never_replaces_silence_or_a_new_track() {
         use wavegraph_dj_core::Key;
 
@@ -710,7 +770,10 @@ mod tests {
             let mut empty = Trace::EMPTY;
             empty.generation = 1;
             empty.head = (center + 441_000) / 64;
-            assert_eq!(draw(&controls, empty), Rgb565::BLACK);
+            assert_eq!(draw(&controls, empty), MINT, "wait for a replacement");
+            empty.record(center + 441_000, 90, 0);
+            assert_eq!(draw(&controls, empty), Rgb565::BLACK, "real silence");
+            empty.end = 0;
             controls.decks[0].jump(origin);
             assert_eq!(draw(&controls, empty), MINT, "during decoder restart");
             empty.head = center / 64;

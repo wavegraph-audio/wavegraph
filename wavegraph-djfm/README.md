@@ -57,11 +57,13 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
   between taps instead. Changing routes or algorithms clears the old
   effect history. Master follows A's clock while it plays, switching to
   B if A stops or runs out of samples.
-- K1 and K4 set independent amounts for the same insert type. Filter
+- K1 and K4 set the insert amounts for A and B respectively. Filter
   sweeps from low-pass through dry at center to high-pass. Reverb starts
   dry at the left. In FX press EDIT, then turn either outside knob to
-  choose Filter or Reverb for both decks. EDIT commits, starting dry on
-  a change. FX cancels. Beat FX remain live throughout the edit.
+  choose Filter or Reverb for both decks. EDIT commits. Each deck whose
+  insert type changes starts dry. FX cancels. Beat FX remain live
+  throughout the edit. The FM-1 FX button opens or closes the panel
+  without changing the sound, even when the Hercules opened it.
 - Hold HOME to see completed LCD updates in the last roughly one-second
   window, XR (DMA releases with a gap, miss, or late write), and the peak
   mixer time since boot. A 128-frame block allows about 2,901 us.
@@ -145,8 +147,12 @@ Save each image separately if comparing them.
 | SYNC | Match this deck to the other BPM. Tap either SYNC to restore both tempos. |
 | Channel volume | Set gain from 0 to 100%. |
 | LOW, MID, HIGH | Adjust each band by +/-12 dB before the insert. The crossovers are 250 Hz and 3.2 kHz. |
-| FILTER | Turn left for low-pass or right for high-pass. Center is dry. The knob still controls the filter when the panel edits reverb. |
-| FX | Enable the shared Beat FX unit on this deck. Tap the other deck to move it there. Tap the active deck again to bypass. |
+| FILTER | Adjust the parameter selected on this side. Move through its current value to take over after a reassignment. |
+| FX | Open the FX panel and enable Beat FX on this deck. Tap the other side to transfer the effect. Tap the active side again to bypass and close. |
+| FX pad 1 | Filter (default). Turn left for low-pass or right for high-pass. Center is dry. |
+| FX pad 2 | Reverb on this deck, from dry at the left to maximum depth at the right. |
+| FX pad 3 | Beat depth, shared with K3. |
+| FX pad 4 | Beat interval, shared with K2. |
 | Crossfader | Both decks at full channel gain in the center. Either stop isolates one deck. |
 
 The controller leaves SELECT, the piano keys, and the panel FX bank live.
@@ -161,8 +167,17 @@ while playing, including when your hand holds the platter still. CUE
 blinks twice as fast when paused away from the main cue or with none set.
 It stays solid at the main cue. During playback it lights only if a main
 cue exists. Occupied pads light steadily and briefly go dark on recall.
-The two FX lamps follow the single enabled deck route. Neither is lit
-when the panel routes the unit to Master or bypasses it.
+
+The Mix Ultra lights its FX selector while the pads are in FX mode.
+HOT CUE restores the cue pads. Read the Beat FX route and ON/OFF on
+the FM-1. In MIX, active effects appear under the meters.
+
+Each side lights one FX pad to show what its FILTER knob controls.
+Press a pad to open the panel and move that deck's colored marker
+without changing the sound or routing. Filter and reverb keep their
+own amounts when switching pads. K1 and K4 follow the last insert
+selected on their respective decks. Both sides can control the same
+Beat FX parameter.
 
 Power off the controller while holding a platter. The FM-1 should release
 touch, bend, and momentary cue previews, keep the faders in place, and
@@ -371,8 +386,10 @@ that can reach outside the decoded ring.
 
 The standard build retains up to 6,144 frames of scratch history (139 ms at
 44.1 kHz or 128 ms at 48 kHz). Keep scrubbing backward to request an
-earlier window. Holding the reverse key fills earlier samples into the
-existing ring and keeps overlapping ANLZ rows visible. Release to resume
+earlier window. Holding the reverse key or turning the unshifted platter
+backward fills earlier samples into the existing ring and keeps overlapping
+ANLZ rows visible. The screen keeps the last usable waveform while waiting
+for a new window from the same track. Release to resume
 the previous play or pause state at the new position. Reverse travel
 can still pause on slow drives, long backspins beyond the recent packet
 index, or MP3 decoder warmup. It stops at the start of the track.
@@ -414,9 +431,11 @@ any real folder named Files on the drive accessible. At the root of
 Files, `..` returns to the library. On a drive without a catalog the
 root has no parent row.
 
-Track rows put the format on the left and show the title followed by
-the available BPM and key, for example `Silverbox (130BPM, Cm)`. Only
-the title is shortened to fit. DJFM keeps up to 16 recent estimates in
+Track titles use all 40 cells. The selected row pauses for one second,
+then scrolls through the full line when it overflows, for example
+`Feeling of the Raindrop (Original Mix) [127BPM, 4A, FLAC]`.
+Unavailable fields are omitted. The picker uses Camelot notation and
+keeps the exact tempo in the details strip. DJFM keeps up to 16 recent estimates in
 RAM until rescan or unmount. Files matches the full path and size. The
 catalog can match only the path, and exported fields take precedence.
 Estimates are hints and can change as more audio is decoded.

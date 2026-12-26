@@ -164,6 +164,8 @@ pub(crate) struct Screen {
     #[cfg(feature = "browser")]
     next: Option<crate::browser::View>,
     #[cfg(feature = "browser")]
+    scroll_start: u32,
+    #[cfg(feature = "browser")]
     live: [record::Stamp; 2],
     #[cfg(feature = "browser")]
     previews: [record::CuePreview; 2],
@@ -179,6 +181,8 @@ impl Screen {
             page: None,
             #[cfg(feature = "browser")]
             next: None,
+            #[cfg(feature = "browser")]
+            scroll_start: 0,
             #[cfg(feature = "browser")]
             live: [record::Stamp::EMPTY; 2],
             #[cfg(feature = "browser")]
@@ -444,12 +448,16 @@ impl Screen {
                     if old.generation != live.generation || !d.loaded() {
                         preview.clear();
                     }
-                    canvas.live_lane(i, top, &trace, live.end_frame, cues, preview);
-                    dirty[0] = Some(if dirty[0].is_some() {
-                        Area::new(RAIL, top, 144, 240 - top)
-                    } else {
-                        Area::new([RAIL, 120][i], top, 72, 240 - top)
-                    });
+                    if layout {
+                        preview.painted = false;
+                    }
+                    if canvas.live_lane(i, top, &trace, live.end_frame, cues, preview) {
+                        dirty[0] = Some(if dirty[0].is_some() {
+                            Area::new(RAIL, top, 144, 240 - top)
+                        } else {
+                            Area::new([RAIL, 120][i], top, 72, 240 - top)
+                        });
+                    }
                 }
                 self.live[i] = live;
                 continue;

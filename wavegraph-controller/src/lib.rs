@@ -8,6 +8,7 @@ extern crate alloc;
 #[cfg(feature = "midir")]
 extern crate std;
 
+pub mod buttons;
 #[cfg(feature = "midir")]
 pub mod host;
 pub mod mix_ultra;
