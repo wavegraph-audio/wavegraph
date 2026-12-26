@@ -14,6 +14,7 @@ autobenches = false
 [features]
 default = ["std", "avx", "sse", "neon"]
 ac791n = []
+fm1 = ["ac791n", "dep:fm1"]
 dct = []
 mdct = ["dct"]
 alloc = ["dep:num-integer", "dep:strength_reduce", "dep:transpose"]
@@ -24,6 +25,9 @@ neon = ["alloc"]
 # AArch64 complex multiply-accumulate intrinsics require Rust 1.102 or later.
 fcma = ["alloc", "dep:autocfg"]
 wasm_simd = ["alloc"]
+
+[target.'cfg(target_arch = "pi32v2")'.dependencies]
+fm1 = { workspace = true, optional = true, features = ["fft"] }
 
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }

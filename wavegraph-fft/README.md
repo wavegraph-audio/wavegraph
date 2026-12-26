@@ -178,40 +178,22 @@ direct sums through reflection symmetry.
 
 ## FM-1 hardware transforms
 
-Enable `ac791n` in this crate and `fft` in the FM-1 BSP. This path
-works with default features disabled. It needs the BSP version that
-provides `Board::take_fft`. The ordinary FFT planner keeps its software
-backends. The hardware needs exclusive access, has finite integer
-precision, and can time out, so the application selects it explicitly.
-
-Claim the peripheral once before moving the board's other fields.
-One worker can run multiple plans on the same DMA buffer. The following
-adapter keeps the polling policy in the application.
+On pi32v2, enable `fm1` with default features disabled. This includes
+`ac791n` and enables the BSP's `fft` feature. The software planner
+remains available with `alloc`. Claim the engine once at startup.
+Plans share its DMA buffer and borrow the engine only during execution.
 
 ```rust,ignore
-use fm1::fft::{self, Fft, Plan, Storage};
-use wavegraph_fft::ac791n::{Engine, RealFft};
+use core::num::NonZeroU32;
+use fm1::fft::Storage;
+use wavegraph_fft::ac791n::Fm1Engine;
 
-struct Worker(Fft<2050>);
-
-impl Engine<Plan> for Worker {
-    type Error = fft::Error;
-
-    fn words(&mut self) -> Result<&mut [i32], Self::Error> {
-        self.0.words()
-    }
-
-    fn run(&mut self, plan: Plan) -> Result<(), Self::Error> {
-        // Example poll limit. Measure the bound against the audio deadline.
-        self.0.run(plan, 10_000)
-    }
-}
-
-fn prepare(board: &fm1::Board) -> Result<(Worker, RealFft<Plan>), fft::Error> {
-    static STORAGE: Storage<2050> = Storage::new();
-    let real = RealFft::new(2048, Plan::real).expect("supported size");
-    Ok((Worker(board.take_fft(&STORAGE)?), real))
-}
+static STORAGE: Storage<2050> = Storage::new();
+let driver = board.take_fft(&STORAGE).expect("claim FFT at startup");
+// Measure the poll budget against the audio deadline on the board.
+let polls = NonZeroU32::new(10_000).expect("nonzero budget");
+let mut worker = Fm1Engine::new(driver, polls);
+let real = worker.plan_real(2048).expect("supported real FFT");
 ```
 
 For 2,048 real samples use a block of 1,025 `Complex32` values in the
@@ -229,15 +211,16 @@ descriptor and alignment. Place large buffers outside the audio stack.
 | MDCT / IMDCT, N bins | Same as DCT-IV, plus a 2N-sample window | N/2 |
 
 For example, a 320-point DCT-IV uses the 160-point complex engine.
-Create an `ac791n::ComplexFft` with `FftDirection::Forward` and
-`Plan::complex`, then pass it to `ac791n::Dct4::new`. For DCT-II and
-III, pass the real plan to `ac791n::Dct23::new`. Prepare rotations
+Pass the result of `worker.plan_complex(160, FftDirection::Forward)?`
+to `ac791n::Dct4::new`. For DCT-II and III, pass the real plan to
+`ac791n::Dct23::new`. Prepare rotations
 once outside the audio callback. A DCT-II/III pair or two DCT-IVs
 give a gain of N/2. Use `mdct::window_fn::Window::fill_invertible`
 for half-overlapping MDCT frames with synthesis gain built in.
 
-Unsupported configurations return `None`. Keep the software plan for
-those lengths, including the 9-point FFT in an 18-bin MP3 transform.
+The engine returns `PlanError::Unsupported` for missing schedules and
+`PlanError::Storage` for insufficient DMA space. Keep a software plan
+for unsupported sizes such as the 9-point FFT in an 18-bin MP3 transform.
 The hardware path scales each frame by a power of two, rounds to signed
 integers, and restores WaveGraph's unnormalized gain. This costs
 precision for quiet samples near loud ones. For sparse spectra, the

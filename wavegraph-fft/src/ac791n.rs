@@ -20,6 +20,11 @@
 use crate::{Direction, FftDirection, Length};
 use num_complex::Complex32;
 
+#[cfg(all(feature = "fm1", target_arch = "pi32v2"))]
+mod board;
+#[cfg(all(feature = "fm1", target_arch = "pi32v2"))]
+pub use board::{Fm1Engine, PlanError};
+
 #[cfg(feature = "dct")]
 mod cosine;
 #[cfg(feature = "dct")]
