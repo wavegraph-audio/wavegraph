@@ -34,6 +34,18 @@ mod type4;
 #[cfg(feature = "dct")]
 pub use type4::Dct4;
 
+/// Metadata decoded from the command that the engine will actually run.
+/// Implement this for the engine's command type, independently of the
+/// callback that selects a command. Validation runs only at planning time.
+pub trait Configuration: Copy {
+    /// Number of time-domain samples.
+    fn points(&self) -> usize;
+    /// Whether the engine uses the real layout.
+    fn is_real(&self) -> bool;
+    /// Whether the engine applies the inverse transform.
+    fn is_inverse(&self) -> bool;
+}
+
 /// An exclusive AC791N engine using the BSP's prepared configuration `P`.
 ///
 /// The board owns the DMA storage for the entire transfer, including
@@ -86,7 +98,19 @@ struct Job<P> {
     reason = "10 <= n <= 2048 and binary32 exponents fit u32 arithmetic below"
 )]
 impl<P: Copy> Job<P> {
-    fn new(plan: P, n: usize, words: usize, inverse: bool) -> Self {
+    fn new(plan: P, n: usize, real: bool, inverse: bool) -> Option<Self>
+    where
+        P: Configuration,
+    {
+        // A selector can return a different command even when the requested
+        // length is supported. Check the command before deriving the DMA
+        // footprint or the direction-dependent scale.
+        if plan.points() != n || plan.is_real() != real || plan.is_inverse() != inverse {
+            return None;
+        }
+        // A complex job has N pairs. A real job stores N/2 + 1 complex
+        // bins, including DC and Nyquist, in the same allocation.
+        let words = if real { n + 2 } else { 2 * n };
         let (target, restore) = if inverse {
             // The inverse divides by P, so N/P < 2. Keep inverse peaks
             // below 2^24, the exact integer range of binary32.
@@ -101,12 +125,12 @@ impl<P: Copy> Job<P> {
             // 2^(26-k), so even W such lanes sum to less than 2^27.
             (25 - words.ilog2(), 0)
         };
-        Self {
+        Some(Self {
             plan,
             words,
             target,
             restore,
-        }
+        })
     }
 
     fn execute<'a, E: Engine<P>>(
@@ -260,12 +284,15 @@ impl<P: Copy> ComplexFft<P> {
         n: usize,
         direction: FftDirection,
         configure: impl FnOnce(usize, bool) -> Option<P>,
-    ) -> Option<Self> {
+    ) -> Option<Self>
+    where
+        P: Configuration,
+    {
         if !(10..=2048).contains(&n) {
             return None;
         }
         let inverse = direction == FftDirection::Inverse;
-        let job = Job::new(configure(n, inverse)?, n, n << 1, inverse);
+        let job = Job::new(configure(n, inverse)?, n, false, inverse)?;
         Some(Self { job, direction })
     }
 
@@ -310,14 +337,16 @@ impl<P> Length for RealFft<P> {
 impl<P: Copy> RealFft<P> {
     /// Pass `fm1::fft::Plan::real` as `configure`. Returns `None` unless
     /// the BSP supports both directions at this even length.
-    pub fn new(n: usize, mut configure: impl FnMut(usize, bool) -> Option<P>) -> Option<Self> {
+    pub fn new(n: usize, mut configure: impl FnMut(usize, bool) -> Option<P>) -> Option<Self>
+    where
+        P: Configuration,
+    {
         if !(20..=2048).contains(&n) || !n.is_multiple_of(2) {
             return None;
         }
-        let words = n.checked_add(2)?;
         Some(Self {
-            forward: Job::new(configure(n, false)?, n, words, false),
-            inverse: Job::new(configure(n, true)?, n, words, true),
+            forward: Job::new(configure(n, false)?, n, true, false)?,
+            inverse: Job::new(configure(n, true)?, n, true, true)?,
             n,
         })
     }
@@ -382,24 +411,44 @@ impl<P: Copy> RealFft<P> {
 }
 
 // Exercise both constructors, including missing one-way schedules. A token
-// records the request passed to the BSP without assuming a hardware table.
+// can disagree with the request in length, kind, or direction.
 #[cfg(kani)]
 #[kani::proof]
 fn hardware_plan_footprints() {
     let n: usize = kani::any();
-    let has_forward: bool = kani::any();
-    let has_inverse: bool = kani::any();
-    let configure = |size: usize, inverse: bool| {
-        let supported = if inverse { has_inverse } else { has_forward };
-        supported.then_some((size, inverse))
-    };
-
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct Command(usize, bool, bool);
+    impl Configuration for Command {
+        fn points(&self) -> usize {
+            self.0
+        }
+        fn is_real(&self) -> bool {
+            self.1
+        }
+        fn is_inverse(&self) -> bool {
+            self.2
+        }
+    }
+    // The selector may ignore every argument, including direction.
+    let arbitrary =
+        || kani::any::<bool>().then_some(Command(kani::any(), kani::any(), kani::any()));
+    let forward = arbitrary();
+    let backward = arbitrary();
+    let configure = |_: usize, inverse: bool| if inverse { backward } else { forward };
     let real = RealFft::new(n, configure);
     let valid = (20..=2048).contains(&n) && n % 2 == 0;
-    assert!(real.is_some() == (valid && has_forward && has_inverse));
+    assert!(
+        real.is_some()
+            == (valid
+                && forward == Some(Command(n, true, false))
+                && backward == Some(Command(n, true, true)))
+    );
     if let Some(plan) = real {
         assert!(plan.len() == n && plan.bins_len() == n / 2 + 1);
-        assert!(plan.forward.plan == (n, false) && plan.inverse.plan == (n, true));
+        assert!(
+            plan.forward.plan == Command(n, true, false)
+                && plan.inverse.plan == Command(n, true, true)
+        );
         assert!(plan.forward.words == n + 2 && plan.inverse.words == n + 2);
         kani::cover!(n == 2048, "largest real job");
     }
@@ -411,10 +460,10 @@ fn hardware_plan_footprints() {
         FftDirection::Forward
     };
     let complex = ComplexFft::new(n, direction, configure);
-    let available = if inverse { has_inverse } else { has_forward };
+    let available = configure(n, inverse) == Some(Command(n, false, inverse));
     assert!(complex.is_some() == ((10..=2048).contains(&n) && available));
     if let Some(plan) = complex {
-        assert!(plan.fft_direction() == direction && plan.job.plan == (n, inverse));
+        assert!(plan.fft_direction() == direction && plan.job.plan == Command(n, false, inverse));
         assert!(plan.len() == n && plan.job.words == 2 * n);
         kani::cover!(n == 2048 && inverse, "largest complex inverse");
     }

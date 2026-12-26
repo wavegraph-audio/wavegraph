@@ -13,11 +13,22 @@ use wavegraph_fft::{
     num_complex::Complex32,
 };
 
+// Only the FFT tests select real plans. DJFM shares the complex model.
+impl Config {
+    fn real(n: usize, inverse: bool) -> Option<Self> {
+        (Self::SHARED.contains(&n) && (n != 960 || inverse)).then_some(Self {
+            n,
+            real: true,
+            inverse,
+        })
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn raw_mixed_radix_gains_are_removed_once() {
     let mut engine = Mock::default();
-    for n in [10_u16, 15, 32, 128, 160, 240] {
+    for n in [15_u16, 32, 128, 160, 240] {
         let len = usize::from(n);
         let f = ComplexFft::new(len, Forward, Config::complex).expect("complex FFT");
         let i = ComplexFft::new(len, Inverse, Config::complex).expect("complex inverse");
@@ -102,7 +113,16 @@ fn sparse_frames_keep_quiet_components() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn rounding_cannot_push_real_dc_to_the_960_point_limit() {
     let mut engine = Mock::default();
-    let plan = RealFft::new(960, Config::real).expect("real FFT");
+    // Keep the historical arithmetic regression even though the BSP
+    // excludes this direction on silicon.
+    let plan = RealFft::new(960, |n, inverse| {
+        Some(Config {
+            n,
+            real: true,
+            inverse,
+        })
+    })
+    .expect("model only");
     let mut block = vec![Complex32::default(); plan.bins_len()];
 
     // With a scale of 2^18 the first 32 lanes land halfway between
@@ -351,4 +371,33 @@ fn timeout_blocks_even_a_silent_retry() {
     assert_eq!(driver.reads, 2);
     assert_eq!(driver.words, [42; 22]);
     assert_eq!(frame[10].re, 9.0);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn mismatched_commands_never_become_jobs() {
+    assert!(ComplexFft::new(10, Inverse, Config::complex).is_none());
+    assert!(ComplexFft::new(10, Forward, Config::complex).is_some());
+    assert!(RealFft::new(960, Config::real).is_none());
+    assert!(ComplexFft::new(960, Forward, Config::complex).is_some());
+    assert!(RealFft::new(64, Config::complex).is_none());
+    assert!(ComplexFft::new(64, Forward, Config::real).is_none());
+    assert!(ComplexFft::new(64, Inverse, |n, _| Config::complex(n, false)).is_none());
+    assert!(ComplexFft::new(64, Forward, |_, i| Config::complex(128, i)).is_none());
+    for wrong in [false, true] {
+        assert!(
+            RealFft::new(64, |n, i| Config::real(n, if i == wrong { !i } else { i })).is_none()
+        );
+        assert!(
+            RealFft::new(64, |n, i| Config::real(if i == wrong { 128 } else { n }, i)).is_none()
+        );
+        assert!(
+            RealFft::new(64, |n, i| if i == wrong {
+                Config::complex(n, i)
+            } else {
+                Config::real(n, i)
+            })
+            .is_none()
+        );
+    }
 }

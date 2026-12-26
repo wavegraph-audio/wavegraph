@@ -246,6 +246,12 @@ and `real.inverse_packed(&mut worker, &mut block)`. The block and the
 separate integer DMA buffer each occupy 8,200 bytes, plus the BSP
 descriptor and alignment. Place large buffers outside the audio stack.
 
+Custom engine command types must implement `ac791n::Configuration`.
+The constructors check the returned command's length, layout, and direction
+before deriving the DMA footprint. A real plan requires matching commands
+in both directions. The FM-1 adapter reads these properties directly from
+`fm1::fft::Plan`.
+
 | Transform | BSP plan | Additional complex slots for rotations and work, each |
 | --- | --- | --- |
 | Real FFT, length N | `Plan::real` at N | 0 |
