@@ -31,8 +31,12 @@ pub enum MulSliceAlgorithm {
 /// vector is one complex number and the plain `perform_fft_direct` is already a single column; for
 /// f32 a vector is two complex numbers and `perform_parallel_fft_direct` does two columns at once.
 ///
-/// Safety: every method here requires the current machine to support the backend's SIMD
-/// instruction set.
+/// # Safety
+/// Every method requires the backend's instruction set. For contiguous loads
+/// and stores, the caller supplies readable or writable complex elements
+/// with the alignment of the scalar type. Full operations access exactly
+/// `COMPLEX_PER_VECTOR` elements and single operations access exactly one.
+/// Implementations must not assume additional alignment or padding.
 #[allow(dead_code)]
 pub trait SimdVector: Copy + Send + Sync + Sized {
     const COMPLEX_PER_VECTOR: usize;

@@ -127,6 +127,21 @@ jobs:
           cargo +beta check -p wavegraph-fft --locked --lib --target aarch64-apple-darwin --features fcma
           cargo +beta check -p wavegraph-fft --locked --lib --no-default-features --target aarch64-apple-darwin --features fcma,neon
 
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-21
+          components: miri
+      # Native x86 can complete an incorrectly aligned Rust load or store.
+      - name: Check four-byte-aligned FFT buffers on SSE and AVX
+        env:
+          RUSTFLAGS: -Dwarnings -Ctarget-feature=+avx,+fma,+avx2,+sse4.1
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p wavegraph-fft --test alignment
+
   x86:
     runs-on: ubuntu-latest
     steps:

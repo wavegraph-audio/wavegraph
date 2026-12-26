@@ -69,9 +69,12 @@ pub unsafe fn transpose_small_twiddle<T: FftNum>(
 
         #[cfg(all(target_arch = "aarch64", feature = "neon"))]
         {
-            if crate::neon::neon_utils::transpose_small_twiddle(
-                width, height, input, output, twiddles,
-            ) {
+            // Scalar plans reach this path without going through the NEON planner.
+            if crate::cpu::neon()
+                && crate::neon::neon_utils::transpose_small_twiddle(
+                    width, height, input, output, twiddles,
+                )
+            {
                 return;
             }
         }
