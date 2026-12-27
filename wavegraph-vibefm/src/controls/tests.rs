@@ -620,8 +620,8 @@ fn pitches(c: &Controls, step: usize) -> [Option<(u8, u8)>; 6] {
 
 #[test]
 fn record_an_arbitrary_voicing_on_last_release_and_undo_as_one_step() {
-    use crate::instrument::Instrument::{Guitar, Hoover, Poly};
-    for instrument in [Poly, Hoover, Guitar] {
+    use crate::instrument::Instrument::{Guitar, Hoover, Poly, Supersaw};
+    for instrument in [Poly, Hoover, Guitar, Supersaw] {
         record_six(instrument);
     }
 }
@@ -791,6 +791,39 @@ fn hoover_preset_touch_pages_and_knobs_address_the_same_strip() {
 }
 
 #[test]
+fn supersaw_touch_preset_and_encoder_edits_stay_on_the_selected_strip() {
+    use crate::{instrument::Instrument, supersaw::Patch, synth::Page as Bank};
+
+    let mut c = Controls::new();
+    tap(&mut c, 16, 10);
+    tap(&mut c, 80, 266);
+    assert_eq!(c.instrument(0), Instrument::Supersaw);
+    assert_eq!(c.settings.supersaw[0], Patch::INITIAL);
+    turn(&mut c, 0, 2.);
+    assert_eq!(c.settings.supersaw[0].position(Bank::Tone, 0), (82, 127));
+    tap(&mut c, 180, 252);
+    assert_eq!(c.settings.supersaw[0].position(Bank::Tone, 1), (0, 127));
+    finger(&mut c, 0, 420, 230);
+    finger(&mut c, 1, 420, 210);
+    finger(&mut c, 2, 420, 210);
+    assert_eq!(c.settings.supersaw[0].position(Bank::Tone, 3), (44, 127));
+    tap(&mut c, 230, 150);
+    assert_eq!(c.saw_page[0], Bank::Amp);
+    let filter = c.settings.supersaw[0].envelope(Bank::Filter);
+    tap(&mut c, 300, 252);
+    assert_eq!(
+        c.settings.supersaw[0].envelope(Bank::Amp).sustain_percent,
+        0
+    );
+    assert_eq!(c.settings.supersaw[0].envelope(Bank::Filter), filter);
+    button(&mut c, 4, true);
+    assert_eq!(c.saw_page[0], Bank::Filter);
+    turn(&mut c, 5, 1.);
+    assert_eq!(c.settings.supersaw[0], Patch::PRESETS[1].1);
+    assert_eq!(c.settings.supersaw[1], Patch::INITIAL);
+}
+
+#[test]
 fn guitar_pages_share_the_next_pick_and_recall_per_strip() {
     use crate::{
         guitar::Page::{Bend, Wave},
@@ -955,4 +988,28 @@ fn only_user_gestures_request_session_changes() {
     event.value = 1.0;
     c.sdk_event(&mut session, &event, &meters);
     assert_eq!(session.tempo, Some(125.0));
+
+    // Live keys release immediately, even if the DAW keeps playing.
+    emit(&mut c, NOTE, 60, true, [0; 3], 1.);
+    assert_eq!(c.live_note(), Some((60, 127)));
+    c.patterns.recording = true;
+    let run = c.settings.transport.generation;
+    event.kind = BUTTON;
+    event.id = vibefm::Button::STOP.0;
+    event.value = 0.0;
+    event.down = 1;
+    c.sdk_event(&mut session, &event, &meters);
+    assert_eq!(session.play.take(), Some(false));
+    assert_eq!(c.live_note(), None);
+    assert_eq!(c.settings.transport.generation, run);
+    assert!(c.settings.transport.playing());
+    assert!(c.patterns.recording);
+
+    event.kind = super::TRANSPORT;
+    event.id = 0;
+    event.down = 0;
+    c.sdk_event(&mut session, &event, &meters);
+    assert!(!c.settings.transport.playing());
+    assert!(!c.patterns.recording);
+    assert_eq!(session.play, None);
 }

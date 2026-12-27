@@ -112,7 +112,7 @@ fn notes_and_record_audition_literal_keys_without_changing_an_implicit_clip() {
 #[test]
 fn six_voice_banks_ignore_parked_chord_shapes_and_stop_both_outputs_on_swap() {
     use crate::instrument::Instrument;
-    for instrument in [Instrument::Guitar, Instrument::Hoover] {
+    for instrument in [Instrument::Guitar, Instrument::Hoover, Instrument::Supersaw] {
         six_key_swap(instrument);
     }
 }

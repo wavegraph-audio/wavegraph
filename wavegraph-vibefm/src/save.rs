@@ -1,7 +1,8 @@
-//! Save the sequencer on the control flow. WGQ6 stores little-endian BPM,
-//! shuffle, four instrument tags, and 28 selected slots. Patterns and
+//! Save the sequencer on the control flow. WGQ7 stores little-endian BPM,
+//! shuffle, four instrument tags, and 32 selected slots. Patterns and
 //! slots are in strip order, then bank order (303, 808, 909, Mono, Poly,
-//! Hoover, Guitar). WGQ5 ends at Hoover and limits it to four notes.
+//! Hoover, Guitar, SuperSaw). WGQ6 ends at Guitar. WGQ5 ends at Hoover
+//! and limits it to four notes.
 //! WGQ4 ends at Poly, WGQ3 at Mono, and WGQ2 at 909. Keep writing
 //! the oldest tagged format that can represent the rack. WGQ1 has no tags
 //! and only one bank per strip in factory order.
@@ -31,6 +32,7 @@ const WGQ3: &[u8; 4] = b"WGQ3";
 const WGQ4: &[u8; 4] = b"WGQ4";
 const WGQ5: &[u8; 4] = b"WGQ5";
 const WGQ6: &[u8; 4] = b"WGQ6";
+const WGQ7: &[u8; 4] = b"WGQ7";
 // Storage order is independent of the instrument picker.
 const BANKS: [Instrument; Instrument::ALL.len()] = [
     Instrument::Tb303,
@@ -40,18 +42,20 @@ const BANKS: [Instrument; Instrument::ALL.len()] = [
     Instrument::Poly,
     Instrument::Hoover,
     Instrument::Guitar,
+    Instrument::Supersaw,
 ];
 const WGQ2_BANKS: usize = 3;
 const WGQ3_BANKS: usize = 4;
 const WGQ4_BANKS: usize = 5;
 const WGQ5_BANKS: usize = 6;
+const WGQ6_BANKS: usize = 7;
 const WGQ5_HOOVER_VOICES: usize = 4;
 const CHANNELS: usize = Bank::ACID_RACK.len();
 const LEGACY_MIN: usize = WGQ1.len() + 3 + CHANNELS + CHANNELS * SLOTS * 9 + 4;
 // Each pattern needs a length and an eight-byte mask, plus at most 64
 // edits. The first pitch fits in the edit. Budget two bytes per remaining
 // voice on every step of every bank, including inactive banks.
-const HEADER: usize = WGQ6.len() + 3 + CHANNELS + CHANNELS * BANKS.len();
+const HEADER: usize = WGQ7.len() + 3 + CHANNELS + CHANNELS * BANKS.len();
 const EXTRAS: usize = {
     let mut sum = 0;
     let mut i = 0;
@@ -98,10 +102,12 @@ fn exceeds_limit(controls: &Controls, engine: Instrument, limit: usize) -> bool 
 }
 
 fn encode(controls: &Controls, out: &mut Buffer) -> Option<()> {
-    let (magic, banks) = if !controls.patterns.can_omit_bank(Instrument::Guitar)
+    let (magic, banks) = if !controls.patterns.can_omit_bank(Instrument::Supersaw) {
+        (WGQ7, BANKS.as_slice())
+    } else if !controls.patterns.can_omit_bank(Instrument::Guitar)
         || exceeds_limit(controls, Instrument::Hoover, WGQ5_HOOVER_VOICES)
     {
-        (WGQ6, BANKS.as_slice())
+        (WGQ6, &BANKS[..WGQ6_BANKS])
     } else if !controls.patterns.can_omit_bank(Instrument::Hoover)
         || exceeds_limit(controls, Instrument::Poly, 0)
     {
@@ -228,7 +234,7 @@ fn patterns(
             let model = engine.model(ch);
             let voices = match magic {
                 WGQ5 if engine == Instrument::Hoover => WGQ5_HOOVER_VOICES,
-                WGQ5 | WGQ6 => engine.polyphony(),
+                WGQ5 | WGQ6 | WGQ7 => engine.polyphony(),
                 _ => 1,
             };
             for slot in 0..SLOTS {
@@ -277,7 +283,8 @@ fn restore(controls: &mut Controls, file: &[u8]) -> Option<()> {
         WGQ3 => Some(&BANKS[..WGQ3_BANKS]),
         WGQ4 => Some(&BANKS[..WGQ4_BANKS]),
         WGQ5 => Some(&BANKS[..WGQ5_BANKS]),
-        WGQ6 => Some(BANKS.as_slice()),
+        WGQ6 => Some(&BANKS[..WGQ6_BANKS]),
+        WGQ7 => Some(BANKS.as_slice()),
         _ => return None,
     };
     let (tempo, data) = data.split_first_chunk()?;
@@ -639,7 +646,8 @@ mod tests {
         assert_eq!(other.patterns.bank_slot(3, Poly), 15);
 
         // Loading an older project over a used rack clears omitted banks.
-        restore(&mut other, &snapshot()).expect("WGQ2");
+        encode(&Controls::new(), &mut file).expect("factory bank");
+        restore(&mut other, &file).expect("WGQ2");
         assert!(other.patterns.can_omit_bank(Poly));
         assert!(other.patterns.can_omit_bank(Mono));
     }
@@ -651,6 +659,7 @@ mod tests {
             (Instrument::Poly, WGQ4),
             (Instrument::Hoover, WGQ5),
             (Instrument::Guitar, WGQ6),
+            (Instrument::Supersaw, WGQ7),
         ] {
             validate_parked_edit(engine, magic);
         }
@@ -841,7 +850,7 @@ mod tests {
         assert_eq!(decode_edit(&mut &[80, 48, 6, 0, 0, 0][..], 0, 1), None);
         assert_eq!(decode_edit(&mut &[80, 48, 6, 0, 0, 1, 72][..], 0, 6), None);
 
-        // Only WGQ6 admits a fifth Hoover key.
+        // WGQ6 and later admit a fifth Hoover key.
         let five = [127, 0, 8, 1, 1, 4, 7, 1, 38, 85, 62, 49, 74, 111];
         assert_eq!(decode_edit(&mut &five[..], 0, WGQ5_HOOVER_VOICES), None);
         assert_eq!(
@@ -881,8 +890,8 @@ mod tests {
             }
         }
         encode(&c, &mut file).expect("dense score");
-        assert_eq!(&file[..4], WGQ6);
-        assert_eq!(file.len(), 298_987);
+        assert_eq!(&file[..4], WGQ7);
+        assert_eq!(file.len(), 365_103);
         assert_eq!(file.len(), MAX_BYTES);
         let mut other = Controls::new();
         restore(&mut other, &file).expect("maximum");
@@ -915,7 +924,8 @@ mod tests {
         // the very last 909 edit after the earlier 303 edits have parsed.
         let last = file.len().checked_sub(5).expect("last payload byte");
         for (index, value) in [
-            (3, b'7'), // unknown format
+            (3, b'8'), // unknown format
+            (3, b'7'), // mismatched format and bank count
             (3, b'6'), // mismatched format and bank count
             (3, b'5'), // mismatched format and bank count
             (3, b'4'), // mismatched format and bank count

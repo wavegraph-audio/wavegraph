@@ -4,15 +4,18 @@
 use super::{Line, Melodic, NoteChange, Strike, mono};
 use crate::{
     poly::{Chord, Key, Keys, VOICES},
+    supersaw::Patch as SawPatch,
     synth::Patch,
 };
 use wavegraph_core::{Tuning, midi::Note, sample::I24};
 use wavegraph_guitar::{GuitarVoices, Message as GuitarMessage, Params as GuitarPatch};
 use wavegraph_hoover::{HooverVoices, Message as HooverMessage, Patch as HooverPatch};
 use wavegraph_polysynth::{Message, Polysynth};
+use wavegraph_supersaw::{Message as SawMessage, SupersawVoices};
 
 pub(super) type Guitar = Option<GuitarVoices<VOICES>>;
 pub(super) type Hoover<'a> = HooverVoices<'a, VOICES>;
+pub(super) type Saw<'a> = SupersawVoices<'a, VOICES>;
 pub(super) type Synth<'a> = Polysynth<'a, VOICES>;
 
 /// Keep the instrument's allocator and signal path intact. The rack sends
@@ -51,6 +54,27 @@ impl<'a> Bank for Synth<'a> {
     }
     fn release(&mut self, pitch: u8) {
         self.apply(Message::NoteOff(pitch));
+    }
+}
+
+impl<'a> Bank for Saw<'a> {
+    type Clock = &'a Tuning;
+    type Program = SawPatch;
+
+    fn start(tuning: &'a Tuning) -> Self {
+        Self::new(tuning)
+    }
+    fn program(&mut self, old: Option<SawPatch>, new: SawPatch) {
+        new.program(old, self);
+    }
+    fn press(&mut self, note: Note) {
+        self.apply(SawMessage::NoteOn {
+            note: note.number,
+            velocity: note.velocity,
+        });
+    }
+    fn release(&mut self, pitch: u8) {
+        self.apply(SawMessage::NoteOff(pitch));
     }
 }
 
@@ -196,6 +220,17 @@ impl Poly<Synth<'_>> {
         for sample in output {
             let pcm = sample.inner();
             *sample = I24::from_pcm_i32(pcm.saturating_add(pcm >> 2));
+        }
+    }
+}
+
+impl Poly<Saw<'_>> {
+    pub(super) fn render(&mut self, output: &mut [I24]) {
+        mono(&mut self.bank, output);
+        // The bank can reach full scale. Divide by two here and by two
+        // in the mixer so four identical strips fit the output range.
+        for sample in output {
+            *sample = I24::from_pcm_i32(sample.inner() >> 1);
         }
     }
 }
@@ -581,6 +616,34 @@ mod tests {
         assert_eq!(peaks, [0; 4]);
         assert_eq!(left, [0.; 128]);
         assert_eq!(right, [0.; 128]);
+    }
+
+    #[test]
+    fn supersaw_strip_matches_six_voices_across_live_program_changes() {
+        let mut rack = Rack::new(48_000.);
+        rack.assign(1, Instrument::Supersaw, 0);
+        let tuning = Tuning::new(48_000, 1).expect("studio clock");
+        let mut bank = Saw::new(&tuning);
+        SawPatch::INITIAL.program(None, &mut bank);
+        let notes = [77, 74, 70, 67, 63, 60].map(|n| Some(key(n)));
+        rack.poly_keys(1, notes, Chord::Off, false, false);
+        for note in [60, 63, 67, 70, 74, 77] {
+            bank.apply(SawMessage::NoteOn {
+                note,
+                velocity: 112,
+            });
+        }
+        let mut last = SawPatch::INITIAL;
+        for (_, patch) in SawPatch::PRESETS {
+            rack.set_supersaw(1, patch);
+            patch.program(Some(last), &mut bank);
+            last = patch;
+            let mut expected = [I24::SILENCE; 127];
+            mono(&mut bank, &mut expected);
+            let dry = expected.map(|s| I24::from_pcm_i32(s.inner() >> 1));
+            assert!(dry.iter().any(|s| *s != I24::SILENCE));
+            rack.render_with_tap(&mut [0.; 127], 1, |stem| assert_eq!(stem, dry));
+        }
     }
 
     #[test]

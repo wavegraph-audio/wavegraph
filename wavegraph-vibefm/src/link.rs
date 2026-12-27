@@ -11,6 +11,7 @@ use crate::{
     panel::drums::DrumPanel,
     poly::{Chord, Keys, VOICES},
     rack::Rack,
+    supersaw::Patch as SawPatch,
     synth::Patch,
 };
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -76,6 +77,7 @@ pub(crate) struct Settings {
     pub(crate) poly: [Patch; 4],
     pub(crate) hoover: [HooverPatch; 4],
     pub(crate) guitar: [GuitarPatch; 4],
+    pub(crate) supersaw: [SawPatch; 4],
     pub(crate) keys: [Keys; 4],
     pub(crate) chord: [Chord; 4],
     // The channel entering literal pitches. Publishing an edit must not
@@ -100,6 +102,7 @@ impl Settings {
             poly: [Patch::poly(); 4],
             hoover: [HooverPatch::DOMINATOR; 4],
             guitar: [GuitarPatch::NINE_PM; 4],
+            supersaw: [SawPatch::INITIAL; 4],
             keys: [[None; VOICES]; 4],
             chord: [Chord::Off; 4],
             literal_keys: None,
@@ -176,6 +179,9 @@ impl Settings {
             }
             if self.guitar[ch] != before.guitar[ch] {
                 rack.set_guitar(ch, self.guitar[ch]);
+            }
+            if self.supersaw[ch] != before.supersaw[ch] {
+                rack.set_supersaw(ch, self.supersaw[ch]);
             }
             let instrument = rack.sequence.instrument(ch);
             if !instrument.is_melodic() {

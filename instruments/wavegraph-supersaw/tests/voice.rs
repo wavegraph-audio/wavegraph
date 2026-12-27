@@ -2,7 +2,7 @@
 use core::f64::consts::TAU;
 use wavegraph_core::sample::{FromSample, I24, Sample};
 use wavegraph_core::{Event, Process, ProcessContext};
-use wavegraph_supersaw::{Adsr, Message, Supersaw, Tuning};
+use wavegraph_supersaw::{Adsr, Message, Supersaw, SupersawVoices, Tuning};
 
 fn at(frame: usize, message: Message) -> Event<Message> {
     Event {
@@ -17,7 +17,7 @@ fn on(note: u8, velocity: u8) -> Message {
 }
 
 fn render<S: FromSample<f32>>(
-    voice: &mut Supersaw<'_>,
+    voice: &mut impl Process<Message, S>,
     output: &mut [S],
     events: &[Event<Message>],
 ) {
@@ -440,4 +440,26 @@ fn unison_returns_to_held_root_and_stale_off_cannot_release_stolen_voice() {
     render(&mut synth, &mut out, &[at(0, Message::NoteOff(60))]);
     render(&mut reference, &mut expected, &[]);
     assert_eq!(out, expected);
+}
+
+#[test]
+fn every_poly_key_outlives_the_other_five_and_releases_independently() {
+    let tuning = Tuning::new(48_000, 1).expect("audio clock");
+    let notes = [48, 55, 60, 64, 67, 72];
+    for held in notes {
+        let mut saw = SupersawVoices::<6>::new(&tuning);
+        let mut out = [0.0_f32; 512];
+        render(&mut saw, &mut out, &notes.map(|n| at(0, on(n, 90))));
+        for note in notes {
+            if note != held {
+                saw.apply(Message::NoteOff(note));
+            }
+        }
+        // A 2 ms release takes 96 frames. Only the held note remains.
+        render(&mut saw, &mut out, &[]);
+        assert!(out[256..].iter().any(|s| s.abs() > 0.001));
+        saw.apply(Message::NoteOff(held));
+        render(&mut saw, &mut out, &[]);
+        assert_eq!(out[256..], [0.0; 256]);
+    }
 }

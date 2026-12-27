@@ -179,12 +179,17 @@ impl SevenSaws<'_> {
 
 /// Four independent seven-saw voices sharing a tuning table and panel controls.
 #[derive(Clone, Debug)]
-pub struct Supersaw<'a> {
+pub struct Supersaw<'a>(SupersawVoices<'a, POLYPHONY>);
+
+/// A fixed bank of seven-saw voices. Poly mode allocates all N slots.
+/// The shared keyboard remembers four roots for chord and unison changes.
+#[derive(Clone, Debug)]
+pub struct SupersawVoices<'a, const N: usize> {
     tuning: &'a Tuning,
     keyboard: Keyboard,
-    voices: [Voice; POLYPHONY],
+    voices: [Voice; N],
     // Most recent strike first. Moving indices preserves the large FIR histories in place.
-    order: [usize; POLYPHONY],
+    order: [usize; N],
     params: Params,
 }
 
@@ -483,6 +488,46 @@ impl<'a> Supersaw<'a> {
     /// Create four silent voices at the tuning table's output rate.
     #[must_use]
     pub fn new(tuning: &'a Tuning) -> Self {
+        Self(SupersawVoices::new(tuning))
+    }
+
+    /// Select the paired-integer oscillator kernel for this instrument.
+    ///
+    /// # Safety
+    /// The executing core must implement the AC791N paired 32-bit saturating add.
+    #[cfg(pi32v2_simd)]
+    #[allow(unsafe_code)]
+    #[must_use]
+    pub unsafe fn with_paired_ramps(mut self) -> Self {
+        self.0.params.paired_ramps = true;
+        self
+    }
+
+    /// Apply a shared keyboard gesture at the current frame.
+    pub fn apply_key(&mut self, event: KeyEvent) {
+        self.0.apply_key(event);
+    }
+}
+
+impl<S: FromSample<f32>> Process<Message, S> for Supersaw<'_> {
+    fn inlets(&self) -> &[Port] {
+        &[Port::Message]
+    }
+    fn outlets(&self) -> &[Port] {
+        &[Port::Signal]
+    }
+
+    fn process(&mut self, cx: &mut ProcessContext<'_, '_, Message, S>) {
+        self.0.process(cx);
+    }
+}
+
+impl<'a, const N: usize> SupersawVoices<'a, N> {
+    /// Construct N silent voices at the tuning table's output rate.
+    /// Keep initialization in the FM-1 constructor for its stack profile.
+    #[inline(always)]
+    #[must_use]
+    pub fn new(tuning: &'a Tuning) -> Self {
         let period = tuning.sample_period();
         let detune = detune_amount(DEFAULT_DETUNE);
         let voice = Voice::new(tuning.phase_step(69), detune);
@@ -490,7 +535,7 @@ impl<'a> Supersaw<'a> {
             tuning,
             keyboard: Keyboard::EMPTY,
             voices: core::array::from_fn(|_| voice.clone()),
-            order: [0, 1, 2, 3],
+            order: core::array::from_fn(|i| i),
             params: Params {
                 #[cfg(pi32v2_simd)]
                 paired_ramps: false,
@@ -504,20 +549,8 @@ impl<'a> Supersaw<'a> {
         }
     }
 
-    /// Select the paired-integer oscillator kernel for this instrument.
-    ///
-    /// # Safety
-    /// The executing core must implement the AC791N paired 32-bit saturating add.
-    #[cfg(pi32v2_simd)]
-    #[allow(unsafe_code)]
-    #[must_use]
-    pub unsafe fn with_paired_ramps(mut self) -> Self {
-        self.params.paired_ramps = true;
-        self
-    }
-
     fn revoice(&mut self, retune: bool) {
-        self.order = [0, 1, 2, 3];
+        self.order = core::array::from_fn(|i| i);
         for (i, voice) in self.voices.iter_mut().enumerate() {
             // The internal oscillator halves the output step for 2x oversampling.
             if let Some((note, step)) = self.keyboard.tuned_voice(i, self.tuning)
@@ -534,7 +567,8 @@ impl<'a> Supersaw<'a> {
         }
     }
 
-    fn apply(&mut self, message: Message) {
+    /// Apply a note or parameter change at the current frame.
+    pub fn apply(&mut self, message: Message) {
         let period = self.tuning.sample_period();
         let p = &mut self.params;
         match message {
@@ -592,6 +626,9 @@ impl<'a> Supersaw<'a> {
                 }
             }
             KeyAction::Assign(key, step) => {
+                if N == 0 {
+                    return;
+                }
                 let rank = self
                     .order
                     .iter()
@@ -609,7 +646,7 @@ impl<'a> Supersaw<'a> {
                             .iter()
                             .rposition(|&i| !self.voices[i].modulation.amp_env.is_gated())
                     })
-                    .unwrap_or(POLYPHONY - 1);
+                    .unwrap_or(N.saturating_sub(1));
                 self.order[..=rank].rotate_right(1);
                 self.voices[self.order[0]].strike(key, step, p);
             }
@@ -643,7 +680,7 @@ impl<'a> Supersaw<'a> {
     }
 }
 
-impl<S: FromSample<f32>> Process<Message, S> for Supersaw<'_> {
+impl<S: FromSample<f32>, const N: usize> Process<Message, S> for SupersawVoices<'_, N> {
     fn inlets(&self) -> &[Port] {
         &[Port::Message]
     }

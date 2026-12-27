@@ -266,6 +266,25 @@ mod tests {
     }
 
     #[test]
+    fn each_loop_pass_starts_a_new_recording_visit() {
+        let mut seq = Sequence::new(3200);
+        let mut host = position(0.0, 120.0);
+        host.loop_range = Some((0.0, 0.25));
+        seq.follow(Some(host));
+        seq.tick(|_, _| {});
+        let first = seq.sounding_step();
+        assert_eq!(seq.position(0), Some((0, 0)));
+        // At 3200 Hz and 120 BPM a sixteenth spans eight 50-frame ticks.
+        for _ in 0..8 {
+            assert_eq!(seq.sounding_step(), first);
+            assert_eq!(seq.advance(64), 50);
+            seq.tick(|_, _| {});
+        }
+        assert_eq!(seq.position(0), Some((0, 0)));
+        assert_ne!(seq.sounding_step(), first);
+    }
+
+    #[test]
     fn shuffle_moves_the_offbeat_and_clock_loss_restarts_local_time() {
         let mut seq = Sequence::new(3200);
         let mut local = wavegraph_sequencer::Transport::new(120);

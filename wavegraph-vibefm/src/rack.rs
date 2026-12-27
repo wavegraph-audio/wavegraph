@@ -7,6 +7,7 @@ use crate::{
     output::{BASS_TRACKS, NoteChange, Output, Port},
     poly::{Chord, Keys, VOICES},
     sequence::Sequence,
+    supersaw::Patch as SawPatch,
     synth::Patch,
 };
 use wavegraph_303::{FactoryPreset, Message, Parameter, Performance, Program, Tb303};
@@ -272,6 +273,7 @@ struct Strip<'a> {
     poly: Line<Poly<poly::Synth<'a>>>,
     hoover: Line<Poly<poly::Hoover<'a>>>,
     guitar: Line<Poly<poly::Guitar>>,
+    supersaw: Line<Poly<poly::Saw<'a>>>,
     kit808: Tr808,
     kit909: Tr909<'static>,
 }
@@ -285,6 +287,7 @@ impl<'a> Strip<'a> {
             poly: Line::new(Poly::new(tuning, Patch::poly())),
             hoover: Line::new(Poly::new(tuning, HooverPatch::DOMINATOR)),
             guitar: Line::new(Poly::new(hz, GuitarPatch::NINE_PM)),
+            supersaw: Line::new(Poly::new(tuning, SawPatch::INITIAL)),
             kit808: Tr808::new(hz, 1).expect("valid host rate"),
             kit909: Tr909::factory_at_rate(hz).expect("valid host rate and cymbals"),
         }
@@ -297,6 +300,7 @@ impl<'a> Strip<'a> {
             Instrument::Poly => self.poly.stop(),
             Instrument::Hoover => self.hoover.stop(),
             Instrument::Guitar => self.guitar.stop(),
+            Instrument::Supersaw => self.supersaw.stop(),
             Instrument::Tr808 => self.kit808.send(wavegraph_808::Message::Stop),
             Instrument::Tr909 => self.kit909.stop(),
         }
@@ -314,7 +318,8 @@ impl<'a> Strip<'a> {
             | Instrument::Mono
             | Instrument::Poly
             | Instrument::Hoover
-            | Instrument::Guitar => {}
+            | Instrument::Guitar
+            | Instrument::Supersaw => {}
         }
     }
 
@@ -330,6 +335,7 @@ impl<'a> Strip<'a> {
             Instrument::Poly => return self.poly.voiced_event(event, voicing),
             Instrument::Hoover => return self.hoover.voiced_event(event, voicing),
             Instrument::Guitar => return self.guitar.voiced_event(event, voicing),
+            Instrument::Supersaw => return self.supersaw.voiced_event(event, voicing),
             Instrument::Tr808 | Instrument::Tr909 => {}
         }
         if let MidiMessage::On(note) = event {
@@ -344,7 +350,8 @@ impl<'a> Strip<'a> {
             | Instrument::Mono
             | Instrument::Poly
             | Instrument::Hoover
-            | Instrument::Guitar => {
+            | Instrument::Guitar
+            | Instrument::Supersaw => {
                 return 0;
             }
             Instrument::Tr808 => wavegraph_808::Voice::ALL.map(|v| self.kit808.voice_active(v)),
@@ -363,15 +370,27 @@ impl<'a> Strip<'a> {
             Instrument::Poly => self.poly.model.render(out),
             Instrument::Hoover => self.hoover.model.render_mid_side(out, side),
             Instrument::Guitar => self.guitar.model.render(out),
+            Instrument::Supersaw => self.supersaw.model.render(out),
             Instrument::Tr808 => mono(&mut self.kit808, out),
             Instrument::Tr909 => mono(&mut self.kit909, out),
         }
     }
 }
 
+// The host test harness runs on small worker stacks. Each strip includes
+// six sets of string delay lines and an ensemble, even while parked.
+// Box strips independently in tests so constructing a rack never copies an
+// entire four-strip bank through the caller's stack. Firmware stays heapless.
+#[cfg(test)]
+extern crate alloc;
+#[cfg(test)]
+type StoredStrip<'a> = alloc::boxed::Box<Strip<'a>>;
+#[cfg(not(test))]
+type StoredStrip<'a> = Strip<'a>;
+
 pub(crate) struct Rack<'a, P = ()> {
     pub(crate) sequence: Sequence,
-    strips: [Strip<'a>; 4],
+    strips: [StoredStrip<'a>; 4],
     mixer: ChannelMixer<4>,
     pub(crate) output: Output<P>,
 }
@@ -434,9 +453,9 @@ impl<'a, P: Port> Rack<'a, P> {
     }
 
     fn build(rate: f32, hz: u32, output: Output<P>, tuning: &'a Tuning) -> Self {
-        // Initialize each strip in its own destination. array::from_fn
-        // stages another complete bank of string and chorus delay lines
-        // on the stack in debug builds.
+        #[cfg(test)]
+        let strip = |ch| alloc::boxed::Box::new(Strip::new(ch, rate, hz, tuning));
+        #[cfg(not(test))]
         let strip = |ch| Strip::new(ch, rate, hz, tuning);
         Self {
             sequence: Sequence::new(hz),
@@ -477,6 +496,7 @@ impl<'a, P: Port> Rack<'a, P> {
             Instrument::Poly => self.strips[channel].poly.sounding(),
             Instrument::Hoover => self.strips[channel].hoover.sounding(),
             Instrument::Guitar => self.strips[channel].guitar.sounding(),
+            Instrument::Supersaw => self.strips[channel].supersaw.sounding(),
             Instrument::Tr808 | Instrument::Tr909 => None,
         }
     }
@@ -499,11 +519,16 @@ impl<'a, P: Port> Rack<'a, P> {
         self.strips[channel].guitar.model.set_patch(patch);
     }
 
+    pub(crate) fn set_supersaw(&mut self, channel: usize, patch: SawPatch) {
+        self.strips[channel].supersaw.model.set_patch(patch);
+    }
+
     pub(crate) fn poly_notes(&self, channel: usize) -> [Option<u8>; VOICES] {
         match self.sequence.instrument(channel) {
             Instrument::Poly => self.strips[channel].poly.model.pitches(),
             Instrument::Hoover => self.strips[channel].hoover.model.pitches(),
             Instrument::Guitar => self.strips[channel].guitar.model.pitches(),
+            Instrument::Supersaw => self.strips[channel].supersaw.model.pitches(),
             _ => [None; VOICES],
         }
     }
@@ -521,6 +546,7 @@ impl<'a, P: Port> Rack<'a, P> {
             Instrument::Poly => strip.poly.keys(keys, chord, slide, silence),
             Instrument::Hoover => strip.hoover.keys(keys, Chord::Off, slide, silence),
             Instrument::Guitar => strip.guitar.keys(keys, Chord::Off, slide, silence),
+            Instrument::Supersaw => strip.supersaw.keys(keys, Chord::Off, slide, silence),
             _ => return,
         };
         if let Some(change) = change {
@@ -577,7 +603,8 @@ impl<'a, P: Port> Rack<'a, P> {
             | Instrument::Mono
             | Instrument::Poly
             | Instrument::Hoover
-            | Instrument::Guitar => {}
+            | Instrument::Guitar
+            | Instrument::Supersaw => {}
         }
     }
 
@@ -611,6 +638,7 @@ impl<'a, P: Port> Rack<'a, P> {
             Instrument::Poly => strip.poly.live_note(note, slide),
             Instrument::Hoover => strip.hoover.live_note(note, slide),
             Instrument::Guitar => strip.guitar.live_note(note, slide),
+            Instrument::Supersaw => strip.supersaw.live_note(note, slide),
             Instrument::Tr808 | Instrument::Tr909 => return strip.drum_note(instrument, note),
         };
         self.output.send(BASS_TRACKS[channel], 0, change);
@@ -624,6 +652,7 @@ impl<'a, P: Port> Rack<'a, P> {
             Instrument::Poly => strip.poly.release_live(number, silence),
             Instrument::Hoover => strip.hoover.release_live(number, silence),
             Instrument::Guitar => strip.guitar.release_live(number, silence),
+            Instrument::Supersaw => strip.supersaw.release_live(number, silence),
             Instrument::Tr808 | Instrument::Tr909 => None,
         };
         if let Some(change) = change {
