@@ -19,8 +19,8 @@ mod player;
 pub(crate) use player::{Player, bounds, display_budget, pull, trace};
 
 #[cfg(not(target_os = "none"))]
-pub(crate) fn bounds(_: usize) -> (u32, bool) {
-    (0, false)
+pub(crate) fn bounds(_: usize, _: bool) -> (Option<u32>, bool) {
+    (Some(u32::MAX), false)
 }
 
 /// PWV3 has 150 columns/s. Pairing adjacent columns gives 75 bins/s.

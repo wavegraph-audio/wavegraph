@@ -7,6 +7,9 @@
 #[cfg(all(target_os = "none", feature = "bench", feature = "browser"))]
 compile_error!("the bench reset command requires a dedicated USB0 build");
 
+#[cfg(all(djfm_hub, not(feature = "key-lock")))]
+compile_error!("DJFM Firmware Hub packages require key lock");
+
 mod audio;
 #[cfg(all(feature = "bench", any(target_os = "none", test)))]
 mod bench;

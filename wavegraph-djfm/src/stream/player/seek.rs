@@ -172,6 +172,30 @@ struct Bookmark {
     frame: u32,
     skip: u16,
     phase: u8,
+    // Number of complete MP3 packets to decode before retaining PCM.
+    // Zero means use the conservative ten-packet restart distance.
+    mp3_warmup: u8,
+}
+
+// The extra byte uses the padding following the decimator phase.
+const _: () = assert!(size_of::<Bookmark>() <= size_of::<File>() + 8);
+
+/// ISO/IEC 11172-3, Layer III main_data_begin can reach back 511 bytes.
+/// Each admitted MPEG-1 stereo packet has a four-byte header, at most
+/// two CRC bytes, and 32 bytes of side information. Subtract all 38
+/// even on unprotected packets. The remaining bytes bound how far
+/// the reservoir has advanced since a known packet boundary.
+fn mp3_warmup(frames: u32, bytes: u64) -> Option<u8> {
+    let packet = u32::try_from(FRAME).expect("MPEG frame");
+    let count = frames / packet;
+    if !frames.is_multiple_of(packet) || !(1..=8).contains(&count) {
+        return None;
+    }
+    // Once the entire lookback fits, one more packet supplies two
+    // granules. The first rebuilds hybrid overlap and the second fills
+    // the 16 synthesis slots with 18 new subband time samples.
+    let needed = 511 + 38 * u64::from(count);
+    (bytes >= needed).then(|| u8::try_from(count + 1).expect("at most nine"))
 }
 
 // Fit as many full FAT cursors as possible into the deck's codec slot.
@@ -204,6 +228,20 @@ impl Bookmarks {
             .filter(|b| b.frame <= frame)
             .max_by_key(|b| b.frame)
             .copied()
+    }
+
+    // Use a shorter warmup only for a reverse fill. Leave cue pins and
+    // the long-range restart policy intact if no measured cursor fits.
+    fn reverse_limit(&self, first: u32, fallback: u32) -> u32 {
+        let packet = u32::try_from(FRAME).expect("MPEG frame");
+        self.entries[..NEAR]
+            .iter()
+            .flatten()
+            .filter(|b| {
+                b.mp3_warmup != 0
+                    && first.saturating_sub(b.frame) >= u32::from(b.mp3_warmup) * packet
+            })
+            .fold(fallback, |limit, b| limit.max(b.frame))
     }
 }
 
@@ -250,6 +288,22 @@ impl Reader<'_> {
         frames: usize,
     ) {
         let start = end - u32::try_from(frames).expect("one packet");
+        // Measure actual file distances, including VBR and padding.
+        // The slot for the packet start still holds the previous boundary
+        // when this packet crosses into the next bucket.
+        let cursor = self.cursor.expect("open stream");
+        let slot = usize::try_from(start / STRIDE).expect("bucket") % NEAR;
+        if self.raw.is_none()
+            && matches!(self.codec, Workspace::Mp3(_))
+            && let Some(b) = &mut self.bookmarks.entries[slot]
+            && b.mp3_warmup == 0
+            && let Some(span) = end.checked_sub(b.frame)
+            && let Some(bytes) = cursor.position().checked_sub(b.cursor.position())
+            && let Some(warmup) = mp3_warmup(span, bytes)
+        {
+            b.mp3_warmup = warmup;
+        }
+
         let bucket = end / STRIDE;
         let coarse = bucket != start / STRIDE;
         let stride = self
@@ -273,7 +327,6 @@ impl Reader<'_> {
             }
         }
 
-        let cursor = self.cursor.expect("open stream");
         let (cursor, skip) = self
             .flac
             .as_ref()
@@ -283,6 +336,7 @@ impl Reader<'_> {
             frame: end,
             skip,
             phase: self.down.phase(),
+            mp3_warmup: 0,
         });
         let near = usize::try_from(near).expect("32-bit frame");
         // Choose a slot by absolute source position. Repeated sweeps
@@ -325,7 +379,7 @@ impl Reader<'_> {
         let frame = self.restart(
             end,
             target,
-            HISTORY,
+            self.restart_limit(target),
             filling || (!self.primed && target < prior),
         );
         self.primed = false;
@@ -375,7 +429,11 @@ impl Reader<'_> {
         if history > 2 * span - reserve {
             return false;
         }
-        let next = self.restart(end, edge, reserve, true);
+        let mut limit = self.limit(edge, reserve);
+        if self.raw.is_none() && matches!(self.codec, Workspace::Mp3(_)) {
+            limit = self.bookmarks.reverse_limit(first, limit);
+        }
+        let next = self.restart(end, edge, limit, true);
         *self.estimate = Estimate::EMPTY;
         self.crossover = wavegraph_media::waveform::Crossover::ZERO;
         access(self.pipe, |q| {
@@ -388,10 +446,9 @@ impl Reader<'_> {
         true
     }
 
-    fn restart(&mut self, end: u32, target: u32, history: usize, force: bool) -> u32 {
+    fn restart(&mut self, end: u32, target: u32, limit: u32, force: bool) -> u32 {
         // A WAV or AIFF payload starts at a known FAT cursor. A distant
         // rewind can skip directly from there without decoding the prefix.
-        let limit = self.limit(target, history);
         let saved = self
             .cursors()
             .filter(|b| b.frame <= limit)
@@ -403,6 +460,7 @@ impl Reader<'_> {
                     frame: 0,
                     skip: 0,
                     phase: 0,
+                    mp3_warmup: 0,
                 })
             });
         let mut frame = end;
@@ -445,10 +503,7 @@ impl Reader<'_> {
         {
             // Skip whole decimation periods. Keep enough lead-in for
             // the filter to settle before the earliest audible frame.
-            let jump = target
-                .saturating_sub(frame)
-                .saturating_sub(u32::try_from(history + 32).expect("history"))
-                .min(raw.remaining / raw.factor);
+            let jump = limit.saturating_sub(frame).min(raw.remaining / raw.factor);
             raw.skip = jump * raw.factor;
             frame += jump;
             if jump != 0 {
@@ -456,5 +511,21 @@ impl Reader<'_> {
             }
         }
         frame
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mp3_lookback_counts_only_payload_and_includes_synthesis() {
+        let packet = u32::try_from(FRAME).expect("packet");
+        assert_eq!(mp3_warmup(packet, 548), None);
+        assert_eq!(mp3_warmup(packet, 549), Some(2));
+        assert_eq!(mp3_warmup(2 * packet, 586), None);
+        assert_eq!(mp3_warmup(2 * packet, 587), Some(3));
+        assert_eq!(mp3_warmup(8 * packet, 8 * 96), None);
+        assert_eq!(mp3_warmup(packet + 1, 1000), None);
     }
 }

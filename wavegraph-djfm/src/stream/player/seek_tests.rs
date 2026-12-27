@@ -357,6 +357,103 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
 }
 
 #[test]
+fn mp3_preroll_skips_analysis_until_the_last_complete_warmup_packet() {
+    let pipe = Mutex::new(RefCell::new(Queue::new()));
+    let packet = u32::try_from(FRAME).expect("packet");
+    access(&pipe, |q| {
+        q.decoder = Decoder::Mp3;
+        q.position(3 * packet);
+        q.backfill = Some(Backfill {
+            next: 0,
+            first: 2 * packet,
+            edge: 3 * packet,
+        });
+    });
+    let pcm = [[0; BLOCK]; 2];
+    let mut calls = 0;
+    for turn in 1..=2 {
+        publish(&pcm, FRAME, false, &pipe, 0, |_| {
+            calls += 1;
+            0
+        });
+        assert_eq!(calls > 0, turn == 2);
+        access(&pipe, |q| {
+            assert_eq!(q.decoder_end(), turn * packet);
+            assert_eq!(q.oldest(), 3 * packet);
+            assert_eq!(q.producer(), 3 * packet);
+        });
+    }
+}
+
+#[test]
+fn mp3_platter_restores_the_reservoir_before_extending_history() {
+    let data = mp3();
+    let files = [FileSpec {
+        short: "VBR     MP3",
+        name: "",
+        long: false,
+        data: &data,
+    }];
+    embassy_futures::block_on(async {
+        let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+            .await
+            .expect("mount");
+        let [mut a, mut b] = [decoder(), decoder()];
+        let pipes = [const { Mutex::new(RefCell::new(Queue::new())) }; 2];
+        let [mut first, mut second] = [const { Estimate::EMPTY }; 2];
+        let mut player = Player {
+            readers: [
+                Reader::new(&mut a, &pipes[0], &mut first),
+                Reader::new(&mut b, &pipes[1], &mut second),
+            ],
+            pcm: &mut [[0; BLOCK]; 2],
+            packet: &mut [0; LIMIT + 2],
+            next: 0,
+        };
+        let mut c = Controls::new();
+        assert!(c.load_usb(0));
+        let file = volume.open_file("VBR.MP3").await.expect("open");
+        player.install(0, file, c.decks[0].cue, [false; 2]);
+        prime(&mut player, &mut volume, &mut c, 0).await;
+
+        // The bookmark after packet 15 is followed by seven packets
+        // with at least 511 payload bytes, then one for synthesis.
+        // Put the first needed sample exactly after packet 23.
+        let packet = u32::try_from(FRAME).expect("packet");
+        let start = 23 * packet;
+        let edge = start + u32::try_from(BACK).expect("span");
+        let target = edge + u32::try_from(HISTORY).expect("history");
+        c.decks[0].jump(u64::from(target));
+        prime(&mut player, &mut volume, &mut c, 0).await;
+        let revision = c.decks[0].cue;
+        c.decks[0].playing = true;
+        let mut session = crate::session::Session::default();
+        session.receive(&mut c, crate::Status::default(), [9, 0x91, 8, 127], 10);
+        session.receive(&mut c, crate::Status::default(), [11, 0xb1, 10, 127], 10);
+        let mut out = Window::SILENT;
+        access(&pipes[0], |q| q.pull(c.decks[0], &mut out));
+        assert!(out.active());
+        let count = 8 + BACK.div_ceil(FRAME);
+        for turn in 1..=count {
+            assert!(
+                player
+                    .pump(&mut volume, &mut |f| f(&mut c))
+                    .await
+                    .expect("reverse")
+            );
+            access(&pipes[0], |q| {
+                let decoded = 15 + u32::try_from(turn).expect("turn");
+                assert_eq!(q.decoder_end(), decoded * packet);
+                assert_eq!(q.oldest(), if turn == count { start } else { edge });
+                assert_eq!(q.search_last(false), q.producer().checked_sub(1));
+            });
+            assert_eq!(c.decks[0].usb_audio, State::Ready);
+            assert_eq!(c.decks[0].cue, revision);
+        }
+    });
+}
+
+#[test]
 fn starved_mp3_restarts_before_the_next_flac_backspin_or_search() {
     let a = stepped_flac();
     let b = mp3();

@@ -10,9 +10,9 @@ publish = false
 [features]
 # Optional pad diagnostics on the actual USB player.
 led-lab = ["browser"]
-# Audible stereo phase vocoder. Reserve its workspace only in this build.
+# The USB player and Firmware Hub builds both select the stereo phase vocoder.
 key-lock = ["phase-fir", "wavegraph-fm1-core/fft", "dep:wavegraph-fft", "dep:pi32v2"]
-# The browser firmware selects this by default. Bare browser keeps linear playback.
+# The vocoder uses FIR playback. Bare browser keeps linear playback for tests.
 phase-fir = ["browser", "fm1-audio/resample", "fm1-audio/dsp"]
 # Opt into the long-block experiment separately from normal browser builds.
 fft-dct = ["wavegraph-mp3?/fft-dct"]

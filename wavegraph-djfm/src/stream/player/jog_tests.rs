@@ -256,6 +256,60 @@ fn a_late_reverse_fill_cannot_replay_a_cancelled_stroke() {
 }
 
 #[test]
+fn shifted_search_stops_at_the_playable_end_of_a_wrapped_ring() {
+    let mut q = Queue::new();
+    q.position(70_000);
+    q.first = CAPACITY - 17;
+    assert_eq!(q.search_last(false), None);
+    ramp(&mut q, PREROLL + 100);
+    let end = q.producer();
+    assert_eq!(q.search_last(false), Some(end - 1));
+    q.trace.frames = end - 10;
+    assert_eq!(q.search_last(false), Some(end - 11));
+    q.trace.frames = 0;
+    assert_eq!(q.search_last(true), Some(70_100));
+    // The last rolling target keeps a full lead for immediate playback.
+    assert!(q.recall(70_100));
+    let mut d = ready();
+    d.playing = true;
+    let mut out = Window::SILENT;
+    q.pull(d, &mut out);
+    assert!(out.active() && !out.starved);
+    assert_eq!(q.search_last(true), None);
+    assert_eq!(q.trace.frames, 0);
+    q.eof = true;
+    assert_eq!(q.search_last(true), Some(end - 1));
+    assert!(q.recall(end - 1));
+    assert_eq!(q.len, 1);
+    assert_eq!(q.producer(), end);
+}
+
+#[test]
+fn mp3_history_returns_borrowed_space_before_the_next_read() {
+    let mut q = Queue::new();
+    q.decoder = Decoder::Mp3;
+    q.history = HISTORY;
+    q.position(u32::try_from(HISTORY).expect("history"));
+    q.len = CAPACITY - HISTORY;
+    let mut d = ready();
+    d.playing = true;
+    let mut out = Window::SILENT;
+    q.pull(d, &mut out);
+    assert!(q.history > HISTORY && !q.reserve(FRAME));
+    for _ in 0..10 {
+        q.pull(d, &mut out);
+    }
+    assert!(q.reserve(FRAME));
+    assert!(q.history >= HISTORY);
+    assert_eq!(q.free(), FRAME);
+    d.hold = true;
+    d.jog = -4;
+    q.pull(d, &mut out);
+    q.append(&[[0; 2]; FRAME]);
+    assert!(q.history + q.len <= CAPACITY);
+}
+
+#[test]
 fn flac_history_borrows_only_space_waiting_for_the_next_whole_packet() {
     let mut q = Queue::new();
     q.decoder = Decoder::Flac;

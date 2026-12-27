@@ -227,7 +227,7 @@ Verify live MIDI resumes and both decks reflect the current selections.
 
 ### Controller lamp test
 
-Build with `./wavegraph-djfm/build-browser.sh --key-lock --features led-lab`.
+Build with `./wavegraph-djfm/build-browser.sh --features led-lab`.
 Connect a mapped controller and press **SAVE** on the FM-1, even from
 the USB checklist. Use stopped decks. The test ignores controller input
 but does not stop playback. HOME or SAVE restores normal operation
@@ -266,7 +266,7 @@ do not rewrite the mapping or change live playback.
 | HOT CUE pads | Set an empty pad. Hold a saved pad to preview from pause, or tap it during playback to retrigger. SHIFT + pad clears it. |
 | Platter top | Touch to stop the motor, turn to scratch, and release to resume the previous transport state. |
 | Rim | Nudge up to +/-4% while playing. While paused or held, scrub at quarter speed. |
-| SHIFT + platter | Search a USB track by about 90 seconds per revolution. Built-in records use four times the normal top speed. |
+| SHIFT + platter | Search a USB track at up to 9 seconds per turn. Forward motion stops at buffered audio. Built-in records use four times the normal top speed. |
 | Tempo | +/-8%. Move the fader to or across the current tempo to pick it up after connection or a panel edit. |
 | SYNC | Match this deck to the other BPM. Tap either SYNC to restore both tempos. |
 | Channel volume | Set gain from 0 to 100%. |
@@ -384,24 +384,24 @@ bounded by the original recovery deadline. A failed attempt returns to
 detection with the same pending read and decks. A configured computer
 retires the drive session, so returning to a drive starts a fresh library.
 
-The browser firmware uses `phase-fir` by default. Each deck keeps
-one Q16 playhead for both channels.
+The USB player and Firmware Hub builds include key lock and `phase-fir`.
+Each deck keeps one Q16 playhead for both channels.
 CPU1 reconstructs each stereo frame with a 64-tap fractional-delay FIR
 at the queue rate. The filter reads 31 extra frames on either side of
 the central pair. At incomplete edges, both channels use linear
 interpolation at the same position.
 The cutoff is fixed per rate. Fast forward and reverse strokes can alias.
 
-For a stereo linear comparison, run `./wavegraph-djfm/build-browser.sh --linear`.
-Pass `--linear` first. Both builds use the same reader and mixer.
+For a diagnostic build with linear interpolation and no key lock, run
+`./wavegraph-djfm/build-browser.sh --linear`. It uses the same reader and mixer.
 Compare CPU1 PEAK, XR, and BUF on both builds with the same two tracks,
 including a sustained backspin and +8% pitch with a forward rim bend.
 
-### Stereo key lock experiment
+### Stereo key lock
 
-Build with `./wavegraph-djfm/build-browser.sh --key-lock`. This image
-keeps the stereo FIR and adds a phase vocoder on CPU1. Each new track
-starts locked at zero semitones.
+CPU1 runs a phase vocoder alongside the stereo FIR. Each new track
+starts locked at zero semitones. Older build commands that pass
+`--key-lock` still produce the standard USB player.
 
 1. In MIX, turn PRESETS to focus A or B. Check for a bright EDIT button
    and a padlock beside the Camelot key. The offset sits above the key.
@@ -446,7 +446,8 @@ Even with both locks off this build reserves 52 KiB from the two stereo
 queues for processing. Each ring holds 11,520 frames, with a 1,920-frame
 history target and up to 9,600 ahead (200 ms at 48 kHz and
 normal tempo). A long backspin can require an earlier USB read sooner.
-The standard and linear builds retain their larger queues.
+The linear comparison build retains 18,176 frames per deck, with
+6,144 frames of history and up to 12,032 ahead.
 
 ### Startup and library
 
@@ -535,9 +536,10 @@ You can mix any two of these stereo formats. ANLZ is optional.
 | AIFF | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | 16-bit or 24-bit integer PCM, including AIFF-C `NONE`, `twos`, and `sowt` |
 
 All browser builds include [AAC playback](src/stream/player/aac.rs).
-AAC uses the CPU0 software FFT, leaving the hardware FFT to CPU1 for
-key lock. Each deck keeps its own overlap and noise history. Decoding
-borrows 5,120 float slots in the unused tails of the shared PCM planes.
+CPU0 decodes MP3 with software DCTs and AAC with a software FFT for
+the inverse MDCT. CPU1 owns the hardware FFT for key lock. Each AAC
+deck keeps its own overlap and noise history. Decoding borrows 5,120
+float slots in the unused tails of the shared PCM planes.
 
 ADTS supports one 1,024-frame block per packet and skips an optional
 CRC without checking it. The [M4A reader](src/stream/player/aac/m4a.rs)
@@ -587,11 +589,14 @@ in either direction, then release to resume. A paused deck stays paused.
 Try the outer white keys for the same back-and-forth motion on the FM-1.
 Rim messages bend a playing deck and move a paused one in smaller steps.
 The black keys still nudge. Ordinary scratch playback is limited to two
-source frames per DAC frame. SHIFT turns the wheel into a position search
-that can reach outside the decoded ring.
+source frames per DAC frame. SHIFT searches at five times normal speed.
+Forward search stops at the last decoded sample when paused. While
+playing, it leaves 3,456 frames for the motor (72 ms at 48 kHz) until
+the decoder confirms EOF. Backward search can request an earlier window.
+Hot cues and rewind still use absolute track positions.
 
-The standard build targets 6,144 frames of scratch history (139 ms at
-44.1 kHz or 128 ms at 48 kHz). Native FLAC can also reuse recently
+The USB player targets 1,920 frames of scratch history (44 ms at
+44.1 kHz or 40 ms at 48 kHz). Native FLAC and MP3 can also reuse recently
 played samples until the next packet needs their space. FLAC packet
 bookmarks use the memory that MP3 needs for its decoder on the same
 deck, leaving both PCM rings intact. Keep scrubbing backward to request an
@@ -602,6 +607,11 @@ for a new window from the same track. Release to resume
 the previous play or pause state at the new position. Reverse travel
 can still pause on slow drives, long backspins beyond the recent packet
 index, or MP3 decoder warmup. It stops at the start of the track.
+
+For an MP3 backspin, DJFM measures the bytes between packet boundaries.
+When they cover the 511-byte bit reservoir plus a full synthesis packet,
+the reader can start closer to the requested audio. Otherwise it allows
+ten warmup packets, or starts at the beginning of the track.
 
 The beat effects follow the recording BPM, adjusted by pitch and bend.
 A sync link uses its unrounded target. Until analysis finds a tempo,
@@ -751,8 +761,8 @@ speed up audio seeking or replace missing samples.
 - **Live detail** uses the actual decoded PCM when there is no usable detail
   window, even when a PWAV overview exists. Files mode always uses this
   path. The decoder keeps 256 peaks, one per 512 source frames. With full
-  scratch history in the standard build, up to 12,032 frames remain for read-ahead
-  (273 ms at 44.1 kHz or 251 ms at 48 kHz at normal speed). After a backspin,
+  scratch history in the standard build, up to 9,600 frames remain for read-ahead
+  (218 ms at 44.1 kHz or 200 ms at 48 kHz at normal speed). After a backspin,
   the display keeps peaks ahead of the returning playhead until the ring
   reuses their slots. The lower edge can still go blank for audio that has
   yet to be decoded.
@@ -879,12 +889,13 @@ DJFM uses `fm1-controls` 0.3.1 for the function buttons and `fm1` 0.3.6
 for `AsyncDisplay::write_rect_rows`. The BSP also provides
 [`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.6/fm1/cpu1/fn.start_with_timers.html)
 for starting the audio worker after radio calibration.
-From the workspace root, run `./wavegraph-djfm/build.sh`. With Cargo's default output
-directory, the application package is
+From the workspace root, run `./wavegraph-djfm/build-browser.sh` for
+the USB player or `./wavegraph-djfm/build.sh` for the standalone demo.
+With Cargo's default output directory, the application package is
 `target/pi32v2-none/firmware/wavegraph-djfm.fwsc`.
 
-Ordinary builds use `FM-1_128`. To build the FIR browser with the
-Felucca loader and installer, use a separate output directory.
+Ordinary builds use `FM-1_128`. For the same player with key lock,
+the Felucca loader, and the installer, use a separate output directory.
 
 ```sh
 CARGO_TARGET_DIR=target/hub ./wavegraph-djfm/build-browser.sh --firmware-hub
@@ -1009,8 +1020,8 @@ per plane and borrows the next 2,304 words of the left plane for both
 channels' spectral coefficients. The browser firmware selects MP3's
 `compact-pow43` table and FLAC's AC791N dot product for the 32-tap LPC
 kernel. The shorter predictors keep the coefficients in registers where
-possible. Each standard deck queues 18,176 stereo PCM16 frames, including for
-24-bit FLAC input. Both queues together occupy 142 KiB of SRAM.
+possible. Each standard deck queues 11,520 stereo PCM16 frames, including for
+24-bit FLAC input. Both queues together occupy 90 KiB of SRAM.
 The two reverb tanks use three bytes per signed Q23 sample, saving
 8,524 bytes.
 The queue refills in whole packets and can be partly full during normal

@@ -479,6 +479,10 @@ impl Queue {
             // waiting for that much space, its consumed prefix is still
             // intact. Lend this space to a possible first reverse stroke.
             HISTORY + BLOCK
+        } else if matches!(self.decoder, Decoder::Mp3) && self.backfill.is_none() {
+            // The next whole MP3 packet can reclaim these cells in
+            // reserve(). Until then a backspin can still use them.
+            HISTORY + FRAME
         } else {
             HISTORY
         };
@@ -489,6 +493,20 @@ impl Queue {
         ));
         out.frame = self.consumed;
         out.seconds = self.consumed / rate;
+    }
+
+    // The occupied ring ends just before producer(), even across wrap
+    // or while a reverse fill is decoding behind it. A paused platter
+    // can land on the last sample. A running motor needs a usable lead
+    // on release unless the decoder has confirmed the true end of file.
+    fn search_last(&self, playing: bool) -> Option<u32> {
+        let keep = if playing && !self.eof { PREROLL } else { 1 };
+        let end = match self.trace.frames {
+            0 => self.producer(),
+            frames => self.producer().min(frames),
+        };
+        let last = end.checked_sub(u32::try_from(keep).expect("preroll"))?;
+        (last >= self.consumed).then_some(last)
     }
 }
 
@@ -504,10 +522,10 @@ pub(crate) fn trace(i: usize) -> Trace {
     access(&PIPES[i], |q| q.trace)
 }
 
-/// The known source length and rate survive seeks within one track.
+/// Snapshot the forward search limit and source clock together.
 #[cfg(target_os = "none")]
-pub(crate) fn bounds(i: usize) -> (u32, bool) {
-    access(&PIPES[i], |q| (q.trace.frames, q.trace.rate48))
+pub(crate) fn bounds(i: usize, playing: bool) -> (Option<u32>, bool) {
+    access(&PIPES[i], |q| (q.search_last(playing), q.trace.rate48))
 }
 
 #[cfg(target_os = "none")]
@@ -900,7 +918,24 @@ fn publish(
     // A pull transfers samples from len to consumed. Their sum is
     // the producer's absolute sample number even if the DAC interrupts.
     // Match the saturating elapsed-time counter on very long tracks.
-    let mut pos = access(pipe, |q| q.decoder_end());
+    let Some(mut pos) = access(pipe, |q| {
+        // The MP3 decoder still consumes every warmup packet. Until
+        // the last full packet before the requested interval, feed()
+        // would only advance the private cursor. Keep that last packet
+        // for the waveform crossover and process any partial overlap.
+        let two_packets = u32::try_from(2 * FRAME).expect("two packets");
+        if frames == FRAME
+            && matches!(q.decoder, Decoder::Mp3)
+            && let Some(fill) = &mut q.backfill
+            && fill.first.saturating_sub(fill.next) >= two_packets
+        {
+            fill.next += u32::try_from(frames).expect("one packet");
+            return None;
+        }
+        Some(q.decoder_end())
+    }) else {
+        return;
+    };
     let mut at = 0;
     while at < frames {
         let offset = usize::from(pos.to_le_bytes()[0] & 63);

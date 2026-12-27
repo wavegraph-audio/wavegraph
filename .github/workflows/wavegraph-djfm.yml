@@ -65,7 +65,9 @@ jobs:
         run: cargo clippy --locked -p wavegraph-djfm --all-features --all-targets -- -D warnings
       - name: Host tests
         run: cargo test --locked -p wavegraph-djfm --all-features
-      - name: Check the standard FIR player without key lock
+      - name: Test the USB player with key lock
+        run: cargo test --locked -p wavegraph-djfm --features key-lock
+      - name: Check FIR playback without key lock
         run: cargo test --locked -p wavegraph-djfm --features phase-fir
       - name: Check linear browser playback
         run: cargo test --locked -p wavegraph-djfm --features browser
@@ -101,12 +103,12 @@ jobs:
       artifact-name: wavegraph-djfm-browser
       artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
 
-  key-lock:
+  linear:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
     with:
       script: wavegraph-djfm/tests/build-for-ci.sh
-      args: --key-lock
-      artifact-name: wavegraph-djfm-key-lock
+      args: --linear
+      artifact-name: wavegraph-djfm-linear
       artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
 
   hub:
@@ -118,10 +120,10 @@ jobs:
       artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
 
   browser-stack:
-    needs: [browser, key-lock, hub]
+    needs: [browser, linear, hub]
     strategy:
       matrix:
-        image: [browser, key-lock, hub]
+        image: [browser, linear, hub]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -222,10 +224,10 @@ jobs:
           if-no-files-found: ignore
 
   browser-boot:
-    needs: [browser, key-lock, hub]
+    needs: [browser, linear, hub]
     strategy:
       matrix:
-        image: [browser, key-lock, hub]
+        image: [browser, linear, hub]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

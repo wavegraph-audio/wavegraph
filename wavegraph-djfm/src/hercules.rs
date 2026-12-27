@@ -201,21 +201,26 @@ impl Strip {
     }
 }
 
-/// One revolution at 33 1/3 rpm takes 1.8 s. At 50x search speed,
-/// one turn spans 90 seconds of source audio. Round the signed
-/// distance once per packet and clamp it to known track boundaries.
+/// A turn at 33 1/3 rpm takes 1.8 s. At 5x, one Hercules tick
+/// spans 9 / 248 s, inside the 40 ms of retained history at 48 kHz.
+/// Round per packet. Only forward motion spends decoded read-ahead.
 #[cfg(feature = "browser")]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Signed seven-bit counts, at most 48 kHz."
 )]
-fn search(mapping: &Mapping, head: u64, ticks: i8, frames: u32, rate48: bool) -> u64 {
+fn search(mapping: &Mapping, head: u64, ticks: i8, last: Option<u32>, rate48: bool) -> u64 {
     let rate = if rate48 { 48_000 } else { 44_100 };
     let n = i64::from(mapping.jog_ticks_per_turn());
-    let distance = (i64::from(ticks.unsigned_abs()) * rate * 90 + n / 2) / n;
-    let end = frames.checked_sub(1).unwrap_or(u32::MAX);
-    head.saturating_add_signed(distance * i64::from(ticks.signum()))
-        .min(u64::from(end))
+    let distance = (i64::from(ticks.unsigned_abs()) * rate * 9 + n / 2) / n;
+    let target = head.saturating_add_signed(distance * i64::from(ticks.signum()));
+    if ticks <= 0 {
+        return target;
+    }
+    // A short queue or an earlier pending cue must never turn a
+    // forward motion into a rewind or issue another identical jump.
+    let limit = last.map_or(head, u64::from);
+    target.min(limit.max(head))
 }
 
 // Map [0, span] to [0, limit] with nearest rounding. MIDI spans are
@@ -390,8 +395,13 @@ impl Surface {
                         gesture: Jog::Ring(n) | Jog::Top(n),
                         ..
                     } if d.usb && n != 0 => {
-                        let (frames, rate48) = crate::stream::bounds(i);
-                        let target = search(self.mapping, at, n, frames, rate48);
+                        // A queue still priming a cue may contain only
+                        // decoder warmup. Wait for a playable window.
+                        if n > 0 && d.usb_audio != crate::stream::State::Ready {
+                            return true;
+                        }
+                        let (last, rate48) = crate::stream::bounds(i, d.playing);
+                        let target = search(self.mapping, at, n, last, rate48);
                         (target != at).then_some(Jump {
                             target,
                             playing: d.playing,
@@ -1312,8 +1322,8 @@ mod tests {
 
     #[cfg(feature = "browser")]
     #[test]
-    fn shifted_search_covers_ninety_seconds_and_clamps_at_both_ends() {
-        for (rate48, span) in [(false, 3_969_000), (true, 4_320_000)] {
+    fn shifted_search_spans_nine_seconds_and_stops_at_playable_audio() {
+        for (rate48, span) in [(false, 396_900), (true, 432_000)] {
             for (name, quarter) in [
                 (b"DJControl Mix Ultra".as_slice(), 62),
                 (b"DJControl Mix", 62),
@@ -1323,11 +1333,14 @@ mod tests {
                 let mapping = Mapping::from_ble_name(name).expect("controller");
                 let mut frame = 0;
                 for _ in 0..4 {
-                    frame = search(mapping, frame, quarter, 0, rate48);
+                    frame = search(mapping, frame, quarter, Some(u32::MAX), rate48);
                 }
                 assert_eq!(frame, span);
-                assert_eq!(search(mapping, 5, -1, 0, rate48), 0);
-                assert_eq!(search(mapping, 5, 1, 25, rate48), 24);
+                assert_eq!(search(mapping, 5, -1, None, rate48), 0);
+                assert_eq!(search(mapping, 5, 1, Some(24), rate48), 24);
+                assert_eq!(search(mapping, 24, 1, Some(24), rate48), 24);
+                assert_eq!(search(mapping, 25, 1, Some(24), rate48), 25);
+                assert_eq!(search(mapping, 25, 1, None, rate48), 25);
             }
         }
     }
