@@ -55,23 +55,24 @@ and hex (`0x07`) both work.
 | `[master]` | `crossfader`, `browse` | `channel`, `cc` |
 | `[master]` | `select`, `back` | `channel`, `note` |
 | `[notes]` | `play`, `cue`, `sync`, `load`, `touch`, `stutter`, `rewind`, `shift_touch`, `hot_cue_mode`, `fx_mode` | `channels`, `note` |
-| `[notes]` | `hot_cues`, `clear_cues`, `fx_pads`, `other_modes` | `channels`, `notes` |
+| `[notes]` | `hot_cues`, `clear_cues`, `fx_pads`, `fx_selectors`, `other_modes` | `channels`, `notes` |
 | `[cc]` | `volume`, `filter`, `low`, `mid`, `high`, `tempo`, `ring`, `top`, `shift_ring`, `shift_top` | `channels`, `cc`, optional `aliases` |
 
 - Bind SHIFT + Play to `stutter` and SHIFT + Cue to `rewind`. Give
   `hot_cues` and `clear_cues` up to eight notes in matching physical
-  order. Use up to four `fx_pads`. A Note Off or a zero-velocity Note On
-  releases a held cue even if SHIFT changed.
+  order. Use up to four `fx_pads` for the knob and optionally a pair of
+  `fx_selectors` for independent effect selection. A Note Off or a
+  zero-velocity Note On releases a held cue even if SHIFT changed.
 - Map just the coarse CC of a 14-bit fader. One number applies to both
   decks. A pair gives separate numbers, as in
   `filter = { channels = [7, 7], cc = [0x17, 0x18] }`. Use `aliases`
   for extra CCs with the same meaning on each deck, such as the DDJ
   rim bend with Vinyl off.
 - Enable `led = true` for a writable `play`, `cue`, `sync`, `hot_cues`,
-  `clear_cues`, or `fx_pads` binding. The lamp follows that input address.
+  `clear_cues`, `fx_pads`, or `fx_selectors` binding. The lamp follows that input address.
   Set it on both cue banks if the shifted pads need separate writes.
   Use `led_on = 126` inside a binding to override its velocity. Off
-  always sends 0. Leave mode lamps to the hardware. The limit is 30
+  always sends 0. Leave mode lamps to the hardware. The limit is 34
   writable addresses across both decks.
 
 ## Set controller options
@@ -86,8 +87,10 @@ Put these keys before the first table. Only `ble_names` is required.
 | `jog_ticks_per_turn` | `248` | Sum the decoded steps over one full turn. Each message may contain several steps. |
 | `reverse_tempo` | `false` | Enable when the fast end sends 127. |
 | `led_on` | `127` | Default lit velocity, 1 through 127. |
-| `repair_leds` | `false` | After 40 ms of quiet, resend one current lamp value to repair a missed write. |
+| `repair_interval_ms` | Off | Minimum quiet time before resending one lamp, in milliseconds (1 to 65535). DJFM polls every 20 ms and rounds up. |
 
+Replace the former `repair_leds = true` with `repair_interval_ms = 40`
+to retain its cadence. Remove `repair_leds = false` entirely.
 Changes, reconnects, packet gaps, and pad bank selection still update
 the relevant lamps with repair disabled. Other protocols, such as a
 required startup exchange or relative controls with another encoding,

@@ -1,8 +1,7 @@
 //! Fixed-size panels share one pair of clocks and one set of meter readings.
-//! In FX, the outside knobs address the two channel amounts. The inside
-//! pair and the routing display belong to a single Beat FX processor.
-//! EDIT replaces only the channel controls. The bottom six rows retain
-//! both stereo meters while the performer picks a new insert.
+//! In FX, the first pair of knobs edits the strip's two inserts. The
+//! second pair edits the selected deck or master. Both stereo meters
+//! stay visible in the bottom six rows.
 use super::*;
 #[cfg(feature = "hercules")]
 use crate::radio::LinkState;
@@ -54,7 +53,7 @@ pub(super) fn motion(d: Settings) -> &'static str {
 
 /// Leave the full title width to the track names. An active insert
 /// appears under its own meter. Show a master effect under both meters
-/// with an M prefix to distinguish it from a single routed deck.
+/// with an M prefix to distinguish it from two active deck effects.
 fn indicators(ctl: &Controls) -> [(&'static str, &'static str); 2] {
     [0, 1].map(|i| {
         let d = ctl.decks[i];
@@ -71,15 +70,18 @@ fn indicators(ctl: &Controls) -> [(&'static str, &'static str); 2] {
             (a, _) if a < 0 => "LP",
             _ => "HP",
         };
-        let beat = match (ctl.fx.enabled, ctl.fx.route, i) {
-            (true, Route::A, 0) | (true, Route::B, 1) => beat_name(ctl.fx.beat),
-            (true, Route::Master, _) => match ctl.fx.beat {
+        let unit = ctl.fx.unit(Route::DECKS[i]);
+        let beat = if ctl.fx.master() {
+            match ctl.fx.unit(Route::Master).beat {
                 Beat::Echo => "M ECHO",
                 Beat::Flanger => "M FLANGER",
                 Beat::Slicer => "M SLICER",
                 Beat::Spiral => "M SPIRAL",
-            },
-            _ => "",
+            }
+        } else if unit.enabled {
+            beat_name(unit.beat)
+        } else {
+            ""
         };
         (ch, beat)
     })
@@ -595,9 +597,15 @@ impl<P: Stored> Canvas<'_, P> {
         let _ = knob.paint(&mut Embedded::new(self));
     }
 
-    /// The three groups occupy 55 + 1 + 128 + 1 + 55 pixels. A fixed
-    /// display above K2/K3 shows the one live assignment even in EDIT.
-    pub(super) fn strip(&mut self, y: u16, ctl: &Controls, old: Option<&Controls>) -> Option<Area> {
+    /// Two 56-pixel inserts and two 64-pixel Beat FX controls follow K1-K4.
+    /// The route, algorithm, and bypass state sit above depth and interval.
+    pub(super) fn strip(
+        &mut self,
+        y: u16,
+        ctl: &Controls,
+        old: Option<&Controls>,
+        [prior, applied]: [Option<u8>; 2],
+    ) -> Option<Area> {
         if ctl.bank == Bank::Mix {
             if old.is_some_and(|p| {
                 p.decks.map(|d| d.gain) == ctl.decks.map(|d| d.gain)
@@ -626,7 +634,10 @@ impl<P: Stored> Canvas<'_, P> {
         // An assignment change must erase the old marker as well as
         // drawing the new one. Leave the meters below the knobs alone.
         #[cfg(feature = "hercules")]
-        let remapped = old.is_some_and(|p| p.fx_knobs() != ctl.fx_knobs());
+        let remapped = old.is_some_and(|p| {
+            p.fx_knobs() != ctl.fx_knobs()
+                || p.decks.map(|d| d.channel) != ctl.decks.map(|d| d.channel)
+        });
         #[cfg(not(feature = "hercules"))]
         let remapped = false;
         let mut dirty = None;
@@ -634,54 +645,68 @@ impl<P: Stored> Canvas<'_, P> {
             self.rect(0, y, 240, 50, BLACK);
             dirty = Some(Area::new(0, y, 240, 50));
         }
-        for (i, x) in [0, 185].into_iter().enumerate() {
+        let i = ctl.insert_deck();
+        for (x, channel) in [(0, Channel::Filter), (56, Channel::Reverb)] {
+            let amount = ctl.decks[i].insert_amount(channel);
             if remapped
                 || old.is_none_or(|p| {
-                    p.bank != ctl.bank
-                        || p.decks[i].channel != ctl.decks[i].channel
-                        || if ctl.bank == Bank::Edit {
-                            p.pending != ctl.pending
-                        } else {
-                            p.decks[i].amount != ctl.decks[i].amount
-                        }
+                    p.insert_deck() != i || p.decks[i].insert_amount(channel) != amount
                 })
             {
-                self.insert(x, y, i, ctl);
-                Area::new(x, y, 55, 43).include(&mut dirty);
+                self.insert(x, y, i, channel, amount);
+                Area::new(x, y, 56, 43).include(&mut dirty);
             }
         }
-        let fx = ctl.fx;
+        let fx = ctl.edited_fx();
         let display = |b: BeatFx| (b.route, b.beat, b.enabled);
-        if old.is_none_or(|p| display(p.fx) != display(fx)) {
+        if old.is_none_or(|p| display(p.edited_fx()) != display(fx)) {
             self.assignment(y, fx);
-            Area::new(56, y, 128, 13).include(&mut dirty);
+            Area::new(112, y, 128, 13).include(&mut dirty);
         }
-        if remapped || old.is_none_or(|p| p.fx.division != fx.division) {
-            // The five beat intervals are equally spaced knob detents.
-            let value = fx.division.min(4) * 25;
-            let label = crate::division(fx.division).label();
-            self.beat_control(56, y + 13, value, "BEAT", label);
-            Area::new(56, y + 13, 64, 30).include(&mut dirty);
+        let interval = |b: BeatFx, actual: Option<u8>| {
+            let audible = match b.beat {
+                Beat::Echo | Beat::Spiral if b.enabled => actual.unwrap_or(b.division),
+                _ => b.division,
+            };
+            (b.division, b.max_division(), audible)
+        };
+        let current = interval(fx, applied);
+        if remapped || old.is_none_or(|p| interval(p.edited_fx(), prior) != current) {
+            // The pointer follows the physical control. Report the actual
+            // interval when a slow track needs a shorter synchronized tap.
+            let value = if fx.max_division() == 5 {
+                fx.division.min(5) * 20
+            } else {
+                fx.division.min(4) * 25
+            };
+            let audible = current.2;
+            let name = if audible < fx.division { "FIT" } else { "BEAT" };
+            let label = crate::division(audible).label();
+            self.beat_control(176, y + 13, value, name, label);
+            Area::new(176, y + 13, 64, 30).include(&mut dirty);
         }
-        if remapped || old.is_none_or(|p| p.fx.depth != fx.depth) {
+        if remapped || old.is_none_or(|p| p.edited_fx().depth != fx.depth) {
             let label = text(format_args!("{}%", fx.depth));
-            self.beat_control(120, y + 13, fx.depth, "DEPTH", &label);
-            Area::new(120, y + 13, 64, 30).include(&mut dirty);
+            self.beat_control(112, y + 13, fx.depth, "DEPTH", &label);
+            Area::new(112, y + 13, 64, 30).include(&mut dirty);
         }
         #[cfg(feature = "hercules")]
         if dirty.is_some() {
             use crate::controls::FxKnob;
-            // The colored accent follows the current FILTER assignment.
-            // Moving the shared route restores the previous owner's insert.
+            // Each accent follows its own FILTER assignment. Both can
+            // address the same control on their respective units.
             for (i, target) in ctl.fx_knobs().into_iter().enumerate() {
                 let Some(target) = target else { continue };
                 match target {
-                    FxKnob::Insert if ctl.bank == Bank::Fx => {
-                        self.rect([2, 235][i], y + 14, 3, 15, DECK[i]);
+                    FxKnob::Insert => {
+                        let left = match ctl.decks[i].channel {
+                            Channel::Filter => 0,
+                            Channel::Reverb => 56,
+                        };
+                        self.rect(left + [2, 51][i], y + 14, 3, 15, DECK[i]);
                     }
-                    FxKnob::Insert => {}
                     FxKnob::Interval | FxKnob::Depth => {
-                        let left = if target == FxKnob::Interval { 56 } else { 120 };
+                        let left = if target == FxKnob::Interval { 176 } else { 112 };
                         self.rect(left + [2, 33][i], y + 13, 29, 2, DECK[i]);
                     }
                 }
@@ -690,44 +715,19 @@ impl<P: Stored> Canvas<'_, P> {
         dirty
     }
 
-    fn insert(&mut self, x: u16, y: u16, i: usize, ctl: &Controls) {
-        let d = ctl.decks[i];
+    fn insert(&mut self, x: u16, y: u16, i: usize, channel: Channel, amount: i8) {
         let cx = x + 27;
-        self.rect(x, y, 55, 43, PLATE);
-        if ctl.bank == Bank::Edit {
-            // Both outer encoders stage the same choice. Keep the live
-            // insert and its two independent amounts until confirmation.
-            let changed = ctl.pending != d.channel;
-            self.small(cx, y, ["K1 EDIT", "K4 EDIT"][i], DECK[i]);
-            self.rect(x + 2, y + 13, 51, 15, if changed { DELAY } else { EDGE });
-            self.bold(
-                cx,
-                y + 14,
-                channel_name(ctl.pending),
-                if changed { INK } else { WHITE },
-            );
-            self.small(
-                cx,
-                y + 31,
-                if changed { "PENDING" } else { "ACTIVE" },
-                if changed { DELAY } else { MUTED },
-            );
-            return;
-        }
-
-        let name = text(format_args!(
-            "{} {}",
-            ["A", "B"][i],
-            channel_name(d.channel)
-        ));
+        self.rect(x, y, 56, 43, PLATE);
+        self.rect(x + 55, y, 1, 43, INK);
+        let name = text(format_args!("{} {}", ["A", "B"][i], channel_name(channel)));
         self.small(cx, y, &name, DECK[i]);
-        let position = if d.channel == Channel::Filter {
-            d.amount + 50
+        let position = if channel == Channel::Filter {
+            amount + 50
         } else {
-            d.amount
+            amount
         };
         self.dial(cx, y + 21, position.unsigned_abs());
-        let label = match (d.channel, d.amount) {
+        let label = match (channel, amount) {
             (_, 0) => text(format_args!("DRY")),
             (Channel::Filter, p) => text(format_args!(
                 "{} {}%",
@@ -747,15 +747,15 @@ impl<P: Stored> Canvas<'_, P> {
             Route::B => ("B", APRICOT),
             Route::Master => ("MASTER", DELAY),
         };
-        self.rect(56, y, 128, 13, INK);
-        self.rect(57, y + 1, 40, 11, color);
-        self.small(77, y + 2, route, INK);
-        self.bold(127, y, beat_name(fx.beat), WHITE);
-        self.rect(157, y + 1, 26, 11, if fx.enabled { LIVE } else { EDGE });
+        self.rect(112, y, 128, 13, INK);
+        self.rect(113, y + 1, 40, 11, color);
+        self.small(133, y + 2, route, INK);
+        self.bold(183, y, beat_name(fx.beat), WHITE);
+        self.rect(213, y + 1, 26, 11, if fx.enabled { LIVE } else { EDGE });
         if fx.enabled {
-            self.small(170, y + 2, "ON", INK);
+            self.small(226, y + 2, "ON", INK);
         } else {
-            self.small(170, y + 2, "OFF", WHITE);
+            self.small(226, y + 2, "OFF", WHITE);
         }
     }
 
@@ -803,15 +803,15 @@ mod tests {
         let mut ctl = Controls::new();
         ctl.decks[0].amount = -15;
         ctl.decks[1].amount = 12;
-        ctl.fx.beat = Beat::Spiral;
-        ctl.fx.enabled = true;
-        ctl.fx.route = Route::A;
+        ctl.fx.unit_mut(Route::A).beat = Beat::Spiral;
+        ctl.fx.enable(Route::A, true);
         assert_eq!(indicators(&ctl), [("LP", "SPIRAL"), ("HP", "")]);
-        ctl.fx.route = Route::B;
-        assert_eq!(indicators(&ctl), [("LP", ""), ("HP", "SPIRAL")]);
-        ctl.fx.route = Route::Master;
+        ctl.fx.enable(Route::B, true);
+        assert_eq!(indicators(&ctl), [("LP", "SPIRAL"), ("HP", "ECHO")]);
+        ctl.fx.unit_mut(Route::Master).beat = Beat::Spiral;
+        ctl.fx.enable(Route::Master, true);
         assert_eq!(indicators(&ctl), [("LP", "M SPIRAL"), ("HP", "M SPIRAL")]);
-        ctl.fx.enabled = false;
+        ctl.fx.enable(Route::Master, false);
         assert_eq!(indicators(&ctl), [("LP", ""), ("HP", "")]);
         #[cfg(feature = "hercules")]
         {
@@ -830,37 +830,56 @@ mod tests {
         ctl.enter_fx(0);
         ctl.enter_fx(1);
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
-        Canvas(&mut frame).strip(56, &ctl, None);
+        Canvas(&mut frame).strip(56, &ctl, None, [None; 2]);
         assert_eq!(frame[70 * WIDTH + 2], Rgb565::from(DECK[0]));
         for (i, pad, columns) in [
-            (0, FxPad::Three, [122, 235]),
-            (1, FxPad::Four, [2, 89]),
-            (1, FxPad::One, [2, 235]),
+            (0, FxPad::Two, [58, 51]),
+            (0, FxPad::Three, [114, 51]),
+            (1, FxPad::Four, [114, 209]),
+            (1, FxPad::Three, [114, 145]),
+            (1, FxPad::One, [114, 51]),
+            (0, FxPad::One, [2, 51]),
         ] {
             let old = ctl;
             ctl.fx_pad(i, pad);
             assert_eq!(
-                Canvas(&mut frame).strip(56, &ctl, Some(&old)),
+                Canvas(&mut frame).strip(56, &ctl, Some(&old), [None; 2]),
                 Some(Area::new(0, 56, 240, 43))
             );
             for (x, ink) in columns.into_iter().zip(DECK) {
                 assert_eq!(frame[70 * WIDTH + x], Rgb565::from(ink));
             }
             let mut fresh = [Rgb565::BLACK; WIDTH * WIDTH];
-            Canvas(&mut fresh).strip(56, &ctl, None);
+            Canvas(&mut fresh).strip(56, &ctl, None, [None; 2]);
             assert!(frame == fresh);
         }
     }
 
     #[test]
-    fn route_and_inner_knobs_stay_live_while_editing_the_insert() {
+    fn fitted_interval_repaints_without_a_knob_event() {
         let mut ctl = Controls::new();
         ctl.bank = Bank::Fx;
-        ctl.fx.route = Route::A;
-        ctl.fx.enabled = true;
-        ctl.fx.beat = Beat::Echo;
-        ctl.fx.division = 2;
-        ctl.fx.depth = 35;
+        ctl.fx.enable(Route::A, true);
+        ctl.fx.unit_mut(Route::A).division = 5;
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        Canvas(&mut frame).strip(56, &ctl, None, [None, Some(5)]);
+        let original = frame;
+        for (before, after) in [(5, 4), (4, 5)] {
+            let intervals = [Some(before), Some(after)];
+            assert_eq!(
+                Canvas(&mut frame).strip(56, &ctl, Some(&ctl), intervals),
+                Some(Area::new(176, 69, 64, 30))
+            );
+            assert_eq!(frame == original, after == 5);
+        }
+        assert_eq!(ctl.edited_fx().division, 5);
+    }
+
+    #[test]
+    fn each_encoder_repaints_its_own_control_without_touching_the_meters() {
+        let mut ctl = Controls::new();
+        ctl.bank = Bank::Fx;
+        ctl.fx.enable(Route::A, true);
         let mut screen = Screen::new();
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
         let mut lcd = frame;
@@ -868,15 +887,18 @@ mod tests {
         let mut status = Status::default();
         for step in 0..10 {
             match step {
-                1 => ctl.fx.route = Route::Master,
-                2 => ctl.bank = Bank::Edit,
-                3 => ctl.pending = Channel::Reverb,
-                4 => ctl.fx.beat = Beat::Flanger,
-                5 => ctl.fx.division = 4,
-                6 => ctl.fx.depth = 100,
-                7 => ctl.fx.enabled = false,
+                1 => {
+                    ctl.editor = Route::Master;
+                    ctl.fx.enable(Route::Master, true);
+                }
+                2 => ctl.decks[0].amount = -30,
+                3 => ctl.decks[0].other_amount = 25,
+                4 => ctl.fx.unit_mut(Route::Master).beat = Beat::Flanger,
+                5 => ctl.fx.unit_mut(Route::Master).division = 4,
+                6 => ctl.fx.unit_mut(Route::Master).depth = 100,
+                7 => ctl.fx.enable(Route::Master, false),
                 8 => {
-                    ctl.fx.route = Route::B;
+                    ctl.editor = Route::B;
                     status.levels[1] = [200, 255];
                 }
                 9 => ctl.bank = Bank::Mix,
@@ -884,10 +906,12 @@ mod tests {
             }
             let areas = screen.draw(&mut frame, &ctl, status);
             if let Some(area) = match step {
-                1 | 4 | 7 => Some(Area::new(56, 56, 128, 13)),
-                2 | 3 => Some(Area::new(0, 56, 240, 43)),
-                5 => Some(Area::new(56, 69, 64, 30)),
-                6 => Some(Area::new(120, 69, 64, 30)),
+                1 | 7 => Some(Area::new(112, 56, 128, 13)),
+                2 => Some(Area::new(0, 56, 56, 43)),
+                3 => Some(Area::new(56, 56, 56, 43)),
+                4 => Some(Area::new(112, 56, 128, 43)),
+                5 => Some(Area::new(176, 69, 64, 30)),
+                6 => Some(Area::new(112, 69, 64, 30)),
                 8 => Some(Area::new(0, 56, 240, 49)),
                 _ => None,
             } {
@@ -901,15 +925,15 @@ mod tests {
                 }
             }
             if step < 9 {
-                let route = match ctl.fx.route {
+                let route = match ctl.editor {
                     Route::A => MINT,
                     Route::B => APRICOT,
                     Route::Master => DELAY,
                 };
-                assert_eq!(lcd[58 * WIDTH + 58], route);
+                assert_eq!(lcd[58 * WIDTH + 114], route);
                 assert_eq!(
-                    lcd[58 * WIDTH + 158],
-                    if ctl.fx.enabled { LIVE } else { EDGE }
+                    lcd[58 * WIDTH + 214],
+                    if ctl.edited_fx().enabled { LIVE } else { EDGE }
                 );
             }
             Screen::new().draw(&mut fresh, &ctl, status);

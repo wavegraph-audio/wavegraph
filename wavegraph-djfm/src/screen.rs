@@ -36,6 +36,8 @@ mod files;
 mod ink;
 #[cfg(feature = "browser")]
 mod intro;
+#[cfg(feature = "led-lab")]
+mod lab;
 mod panel;
 #[cfg(feature = "browser")]
 mod record;
@@ -199,6 +201,12 @@ impl Screen {
         status: Status,
     ) -> [Option<Area>; 6] {
         let mut canvas = Canvas(buffer);
+        #[cfg(feature = "led-lab")]
+        if controls.lab.open {
+            return self.lab(&mut canvas, controls, status);
+        } else if self.previous.as_ref().is_some_and(|(c, _)| c.lab.open) {
+            self.previous = None;
+        }
         #[cfg(feature = "browser")]
         if let Some(block) = status.splash
             && !controls.browser.open
@@ -264,7 +272,7 @@ impl Screen {
             }
         }
         let layout = self.previous.is_none()
-            || (old.bank == Bank::Mix) != (controls.bank == Bank::Mix)
+            || old.bank != controls.bank
             || old.overview != controls.overview
             || old.diagnostics != controls.diagnostics;
         self.previous = Some((*controls, status));
@@ -279,9 +287,16 @@ impl Screen {
             canvas.rect(119, top, 2, 240 - top, PLATE);
         }
 
-        // EDIT replaces the outer controls in place. A change to the
-        // shared effect must leave both the waveform and meter history alone.
-        dirty[1] = canvas.strip(mix, controls, (!layout).then_some(&old));
+        // Keep meter and waveform history intact across effect changes.
+        dirty[1] = canvas.strip(
+            mix,
+            controls,
+            (!layout).then_some(&old),
+            [
+                prior.intervals[usize::from(old.editor.index())],
+                status.intervals[usize::from(controls.editor.index())],
+            ],
+        );
         if layout || (!fx && dirty[1].is_some()) || prior.levels != status.levels {
             canvas
                 .meters(mix, controls, status.levels)
@@ -556,8 +571,8 @@ mod tests {
                 5 => controls.decks[1].gain = 100,
                 8 => controls.bank = Bank::Fx,
                 9 => controls.decks[0].amount = -50,
-                10 => controls.bank = Bank::Edit,
-                11 => controls.pending = Channel::Reverb,
+                10 => controls.decks[0].other_amount = 80,
+                11 => controls.editor = Route::B,
                 12 => controls.overview = false,
                 13 => controls.diagnostics = true,
                 14 => controls.diagnostics = false,
@@ -724,7 +739,7 @@ mod tests {
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
         Screen::new().draw(&mut frame, &controls, status);
         let reference = frame;
-        for bank in [Bank::Mix, Bank::Fx, Bank::Edit] {
+        for bank in [Bank::Mix, Bank::Fx] {
             for overview in [false, true] {
                 controls.bank = bank;
                 controls.overview = overview;

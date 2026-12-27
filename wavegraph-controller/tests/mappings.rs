@@ -14,6 +14,17 @@ use wavegraph_controller::{
 const ULTRA: &str = include_str!("../mappings/hercules/djcontrol-mix-ultra.toml");
 
 #[test]
+fn omitted_repair_interval_disables_only_background_writes() {
+    let mut registry = Registry::default();
+    let path = Path::new("hercules/djcontrol-mix-ultra.toml");
+    let source = ULTRA.replace("repair_interval_ms = 20", "");
+    registry.add(path, &source).expect("no interval required");
+    let generated = registry.finish().expect("full mapping");
+    assert!(generated.contains("repair_interval_ms: 0, lamps: &["));
+    assert!(generated.contains("Binding::FxSelectors("));
+}
+
+#[test]
 fn registry_rejects_ambiguous_names_across_brands() {
     let mut registry = Registry::default();
     registry
@@ -52,7 +63,8 @@ fn invalid_controls_fail_before_codegen() {
             "notes.play = { channels = [1, 2], note = 7, led = true, led_on = 128 }",
             "led_on",
         ),
-        ("repair_led = true", "unknown field"),
+        ("repair_leds = true", "unknown field"),
+        ("repair_interval_ms = 0", "must be positive"),
         ("led_on = 0", "led_on"),
         ("notes.play = { channels = [0, 2], note = 1 }", "channel"),
         ("cc.high = { channels = [1, 17], cc = 1 }", "channel"),
@@ -64,6 +76,10 @@ fn invalid_controls_fail_before_codegen() {
         ),
         (
             "notes.fx_pads = { channels = [7, 8], notes = [0,1,2,3,4] }",
+            "invalid note",
+        ),
+        (
+            "notes.fx_selectors = { channels = [7, 8], notes = [36] }",
             "invalid note",
         ),
         (
@@ -107,14 +123,18 @@ fn reject_lamp_overflow_and_numbered_alias_collisions() {
             .contains("also matches")
     );
 
-    let overflow = format!(
-        "{source}\nclear_cues = {{ channels = [3, 4], notes = [0,1,2,3,4,5,6,7], led = true }}"
+    let full = format!(
+        "{source}\nclear_cues = {{ channels = [3, 4], notes = [0,1,2,3,4,5,6,7], led = true }}\n\
+         play = {{ channels = [1, 2], note = 8, led = true }}"
     );
+    let path = Path::new("example/full.toml");
+    Registry::default().add(path, &full).expect("34 lamps");
+    let overflow = format!("{full}\ncue = {{ channels = [1, 2], note = 9, led = true }}");
     assert!(
         Registry::default()
-            .add(Path::new("example/full.toml"), &overflow)
-            .expect_err("32 lamps")
-            .contains("at most 30")
+            .add(path, &overflow)
+            .expect_err("36 lamps")
+            .contains("at most 34")
     );
 }
 
@@ -122,6 +142,7 @@ fn reject_lamp_overflow_and_numbered_alias_collisions() {
 fn ddj_decks_have_separate_pads_and_filters_and_use_only_the_coarse_cc() {
     for name in [b"DDJ-200".as_slice(), b"DDJ-FLX2"] {
         let map = Mapping::from_ble_name(name).expect("DDJ");
+        assert_eq!(map.repair_interval_ms().map(|ms| ms.get()), Some(40));
         let empty = Buttons::default();
         let mut buttons = Buttons::default();
         for (deck, status, pads, filter) in
@@ -211,10 +232,11 @@ fn advertised_mapping_drives_press_release_and_lamp() {
     let map = Mapping::from_ble_name(b"HERCULES DJControl-Mix_Ultra").expect("Ultra");
     assert_eq!(Mapping::from_ble_name(b"DJControl Mix Ultra"), Some(map));
     assert!(map.repair_leds());
+    assert_eq!(map.repair_interval_ms().map(|ms| ms.get()), Some(20));
     let mut buttons = Buttons::default();
     buttons[Deck::B].cue.register();
     let feedback = map.feedback(&buttons, 0);
-    assert_eq!(feedback.messages().len(), 30);
+    assert_eq!(feedback.messages().len(), Buttons::LAMPS);
     let cue = [0x92, 6, 127];
     assert!(feedback.messages().contains(&cue));
     assert_eq!(

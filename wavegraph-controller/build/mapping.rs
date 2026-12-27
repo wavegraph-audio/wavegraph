@@ -19,8 +19,7 @@ struct File {
     jog_encoding: JogEncoding,
     #[serde(default)]
     reverse_tempo: bool,
-    #[serde(default)]
-    repair_leds: bool,
+    repair_interval_ms: Option<u16>,
     led_on: Option<u8>,
     #[serde(default)]
     master: BTreeMap<Master, Global>,
@@ -63,6 +62,7 @@ enum Note {
     Cue,
     HotCues,
     FxPads,
+    FxSelectors,
     Sync,
     Load,
     Touch,
@@ -161,6 +161,9 @@ impl Registry {
         if ticks == 0 {
             return Err("jog_ticks_per_turn must be positive".into());
         }
+        if file.repair_interval_ms == Some(0) {
+            return Err("repair_interval_ms must be positive or omitted".into());
+        }
         let on = file.led_on.unwrap_or(127);
         if !(1..=127).contains(&on) {
             return Err("led_on must be in 1..=127".into());
@@ -223,15 +226,18 @@ impl Registry {
             }
         }
 
-        // Hot cue and FX slots follow the file's pad order. SYNC follows
-        // both strips, even when a profile omits some of the other lamps.
+        // Hot cue and FX slots follow the file's physical pad order.
         let fx_selector = file.notes.contains_key(&Note::FxMode);
         let mut lamps = BTreeMap::new();
         for (action, button) in file.notes {
-            let bank = matches!(action, Note::HotCues | Note::ClearCues | Note::FxPads);
+            let bank = matches!(
+                action,
+                Note::HotCues | Note::ClearCues | Note::FxPads | Note::FxSelectors
+            );
             let notes = match (action, button.note, button.notes) {
                 (Note::HotCues | Note::ClearCues, None, Some(v)) if (1..=8).contains(&v.len()) => v,
                 (Note::FxPads, None, Some(v)) if (1..=4).contains(&v.len()) => v,
+                (Note::FxSelectors, None, Some(v)) if v.len() == 2 => v,
                 (Note::OtherModes, None, Some(v)) if !v.is_empty() => v,
                 (_, Some(n), None) if !bank && action != Note::OtherModes => vec![n],
                 _ => return Err(format!("invalid note or notes for {action:?}")),
@@ -245,6 +251,7 @@ impl Registry {
                         | Note::HotCues
                         | Note::ClearCues
                         | Note::FxPads
+                        | Note::FxSelectors
                 )
             {
                 return Err(format!("{action:?} has no software-controlled lamp"));
@@ -265,10 +272,14 @@ impl Registry {
                     };
                     let address = bind(&mut inputs, 0x90, channel, key, binding)?;
                     if button.led {
-                        lamps.insert(
-                            (action == Note::Sync, deck, action, slot),
-                            (address, velocity),
-                        );
+                        // Append the optional selectors after both SYNC lamps.
+                        // This keeps all original lamp indexes stable.
+                        let group = match action {
+                            Note::FxSelectors => 2,
+                            Note::Sync => 1,
+                            _ => 0,
+                        };
+                        lamps.insert((group, deck, action, slot), (address, velocity));
                     }
                     // The legacy API can encode the FX selector explicitly.
                     // It must never appear in the automatic feedback list.
@@ -286,12 +297,18 @@ impl Registry {
         if inputs.is_empty() {
             return Err("expected at least one MIDI input".into());
         }
-        if lamps.len() > 30 {
-            return Err("at most 30 writable lamps per controller".into());
+        if lamps.len() > 34 {
+            return Err("at most 34 writable lamps per controller".into());
         }
         if ultra {
-            if lamps.len() != 30 || !fx_selector || lamps.keys().any(|key| key.2 == Note::ClearCues)
-            {
+            // Fixed-size callers require the original 30 lights. A
+            // controller profile can omit the extra pair on each side.
+            let fixed = lamps
+                .keys()
+                .filter(|key| key.2 != Note::FxSelectors)
+                .count();
+            let shifted = lamps.keys().any(|key| key.2 == Note::ClearCues);
+            if fixed != 30 || !fx_selector || shifted {
                 return Err("Mix Ultra API needs all 30 lamps and the FX selector".into());
             }
             self.ultra = Some(id);
@@ -299,11 +316,11 @@ impl Registry {
         writeln!(
             self.profiles,
             "Mapping {{ id: {id}, names: &{names:?}, numbered: {}, ticks: {ticks},
-             centered: {}, reverse_tempo: {}, repair_leds: {}, lamps: &[",
+             centered: {}, reverse_tempo: {}, repair_interval_ms: {}, lamps: &[",
             file.ble_unit_numbers,
             matches!(file.jog_encoding, JogEncoding::Centered),
             file.reverse_tempo,
-            file.repair_leds
+            file.repair_interval_ms.unwrap_or(0)
         )
         .map_err(|e| e.to_string())?;
         for (address, velocity) in lamps.values() {

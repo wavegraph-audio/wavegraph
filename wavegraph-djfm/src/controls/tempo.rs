@@ -9,7 +9,10 @@ use super::{Controls, Settings, SyncUnavailable};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Match {
     manual: i16,
-    tenths: u16,
+    #[cfg(feature = "browser")]
+    source: u32,
+    #[cfg(feature = "browser")]
+    target: u32,
     /// Q16 step correction for 44.1 and 48 kHz, respectively.
     fine: [i8; 2],
 }
@@ -23,12 +26,35 @@ impl Settings {
     #[cfg(feature = "browser")]
     pub(crate) fn bpm_tenths(&self, source: u32) -> u32 {
         if let Some(link) = self.sync {
-            return u32::from(link.tenths);
+            return tenths(link.target);
         }
         if !(1..100_000).contains(&source) {
             return 0;
         }
         tenths(source.saturating_mul(self.tempo_rate().unsigned_abs().into()))
+    }
+
+    /// Return recording tempo in hundredths of a BPM for platter travel
+    /// and motor tempo in hundred-thousandths of a BPM for Beat FX.
+    #[cfg(feature = "browser")]
+    pub(crate) fn fx_tempo(&self) -> (u32, i64) {
+        // A linked pair shares an unrounded target. Each rim bend still
+        // adds a fraction of that deck's original playback rate. Freeze
+        // the original BPM too, so a revised estimate cannot move a link.
+        let rate = i64::from(self.motor_rate());
+        if let Some(link) = self.sync {
+            let bend = rate.saturating_sub(i64::from(self.tempo_rate()));
+            let offset = i64::from(link.source).saturating_mul(bend);
+            return (link.source, i64::from(link.target).saturating_add(offset));
+        }
+
+        // Until the first estimate arrives, use the demo clock. Source
+        // BPM has two decimal places and the rate has three.
+        let source = match self.recording_bpm {
+            0 => 12_800,
+            bpm => bpm,
+        };
+        (source, i64::from(source).saturating_mul(rate))
     }
 
     /// Both the transport and the vocoder need the same source advance.
@@ -47,6 +73,7 @@ impl Settings {
 
 // Source BPM is in hundredths and the speed is in thousandths. Divide
 // their product by 10 * 1000 to get tenths, rounding once for the LCD.
+#[cfg(feature = "browser")]
 fn tenths(target: u32) -> u32 {
     (target.saturating_add(5000) / 10_000).clamp(10, 9999)
 }
@@ -66,10 +93,10 @@ impl Controls {
         // A failed decoder, replacement, or eject invalidates the pair.
         if !(1..100_000).contains(&bpm) {
             self.unlink();
-            self.bpm[index] = 0;
+            self.decks[index].recording_bpm = 0;
             self.supplied[index] = false;
         } else {
-            self.bpm[index] = bpm;
+            self.decks[index].recording_bpm = bpm;
             self.supplied[index] = true;
         }
     }
@@ -79,14 +106,14 @@ impl Controls {
     #[cfg(all(feature = "browser", any(target_os = "none", test)))]
     pub(crate) fn estimate_bpm(&mut self, index: usize, bpm: u32) {
         if !self.supplied[index] && (1..100_000).contains(&bpm) {
-            self.bpm[index] = bpm;
+            self.decks[index].recording_bpm = bpm;
         }
     }
 
     fn recording(&self, i: usize) -> u32 {
         #[cfg(feature = "browser")]
         if self.decks[i].usb {
-            return self.bpm[i];
+            return self.decks[i].recording_bpm;
         }
         // The two records in the non-USB preview run at 128 BPM.
         #[cfg(not(feature = "browser"))]
@@ -167,7 +194,10 @@ impl Controls {
             let fine = [0; 2];
             deck.sync = Some(Match {
                 manual: deck.pitch,
-                tenths: u16::try_from(tenths(target)).expect("four digits"),
+                #[cfg(feature = "browser")]
+                source,
+                #[cfg(feature = "browser")]
+                target,
                 fine,
             });
             deck.pitch = rate.saturating_sub(1000);

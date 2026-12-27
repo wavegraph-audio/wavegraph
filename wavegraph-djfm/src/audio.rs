@@ -1,7 +1,8 @@
 //! Each stereo strip has independent left and right filter histories.
 //! Hercules adds three bands of EQ ahead of each filter. Both sides share
-//! a fader and send their center signal to one room per strip. One Beat FX
-//! unit follows either strip after its fader or the combined stereo output.
+//! a fader and send their center signal to one room per strip. Independent
+//! Beat FX follow both faders. Master mode reuses A's unit after summing
+//! the dry strips, retiring both strip returns.
 //! Built-in records track the DAC timeline.
 //! USB strips advance only when CPU0 supplied a fresh PCM window.
 #![allow(
@@ -11,7 +12,7 @@
 
 use crate::{
     Status,
-    controls::{Beat, BeatFx, Channel, Controls, Route, Settings},
+    controls::{Beat, BeatFx, BeatRack, Channel, Controls, Route, Settings},
     tracks,
 };
 use wavegraph_core::{Event, Process, ProcessContext, sample::I24};
@@ -44,7 +45,7 @@ const EMPTY_ROOM: RoomSample = 0;
 /// position, VU peaks, and audio travel back in the same owned block.
 pub(crate) struct Block {
     pub settings: [Settings; 2],
-    pub fx: BeatFx,
+    pub fx: BeatRack,
     pub status: Status,
     #[cfg(feature = "browser")]
     pub intro: crate::startup::Intro,
@@ -61,7 +62,7 @@ impl Block {
             settings: Controls::new().decks,
             #[cfg(feature = "key-lock")]
             analysis: crate::key_lock::Input::new(),
-            fx: BeatFx::new(),
+            fx: BeatRack::new(),
             #[cfg(feature = "browser")]
             intro: if cfg!(target_os = "none") {
                 crate::startup::Intro::Pending
@@ -69,7 +70,10 @@ impl Block {
                 crate::startup::Intro::Skip
             },
             status: Status {
+                #[cfg(feature = "led-lab")]
+                lab: crate::led_lab::Report::IDLE,
                 rows: [0; 2],
+                intervals: [None; 3],
                 levels: [[0; 2]; 2],
                 xruns: 0,
                 misses: [0; 2],
@@ -127,36 +131,73 @@ impl AudioBlock for Block {
     }
 }
 
-// The slowest playing deck is 128 * (1 - .08 - .04) BPM. At 24 MHz / 544,
-// a two-beat echo needs ceil(2 * 60 * 24000000 / (544 * 112.64)) frames.
-// Keep a quarter beat at full rate for USB playback. With one extra
-// interpolation tap, the two extensions cover 6000 * 4 = 24000 and
-// 3001 * 16 = 48016 frames. Echo and Spiral take turns using this
-// single line, regardless of the selected input.
-#[cfg(feature = "browser")]
-const NATIVE: usize = 6000;
-#[cfg(not(feature = "browser"))]
-const NATIVE: usize = 48000;
+// Spiral's diffusion reads at 263 and 421 DAC frames. Keep those
+// reflections in PCM16. Both longer histories store logarithmic bytes
+// and need one additional group for interpolation between group centers.
+const NATIVE: usize = 421;
+const LINE_BYTES: usize = 9666;
+// Four beats at 90 BPM span 240 * 24000000 / (90 * 544) DAC frames.
+// Round up to whole groups of 16. The remaining bytes give 1469
+// four-frame intervals, enough for a quarter beat at 113 BPM.
+const LONG: usize = 7354;
+const MID: usize = LINE_BYTES - 2 * NATIVE - LONG;
+const HISTORY: u64 = (LONG as u64 - 1) * 16;
+const _: () = assert!(HISTORY * 90 * 544 >= 240 * 24_000_000);
+
+struct BeatLine {
+    echo: [i16; NATIVE],
+    mid: [u8; MID],
+    long: [u8; LONG],
+}
+
+impl BeatLine {
+    const fn new() -> Self {
+        Self {
+            echo: [0; NATIVE],
+            mid: [0; MID],
+            long: [0; LONG],
+        }
+    }
+
+    fn unit(&'static mut self) -> BeatUnit {
+        let echo = Delay::with_rate(&mut self.echo, fm1_audio::FRAME_RATE)
+            .expect("native line")
+            .with_long_taps(&mut self.mid, &mut self.long)
+            .expect("four beats at 90 BPM");
+        BeatUnit::new(echo)
+    }
+}
+
+const _: () = assert!(size_of::<[BeatLine; 2]>() == 19_332);
+
+/// Pick a musical subdivision before rounding the delay to whole frames.
+/// A fixed clamp at the end of the line would drift off the beat. The
+/// caller retains the requested detent so the longer tap can return.
+fn delay_tap(speed: u64, requested: u8) -> (u8, u64) {
+    // At 1/8 beat the Q32 numerator is 2^29. Each detent doubles it.
+    // Compare before dividing to do just one division on the audio core.
+    let mut division = requested.min(5);
+    let mut period = 1_u64 << (29 + division);
+    let capacity = HISTORY.saturating_mul(speed);
+    while division > 0 && period > capacity {
+        division -= 1;
+        period >>= 1;
+    }
+    (division, (period + speed / 2) / speed.max(1))
+}
+
 pub(crate) struct Storage {
     #[cfg(feature = "key-lock")]
     keys: crate::key_lock::Buffers,
-    echo: [i16; NATIVE],
-    #[cfg(feature = "browser")]
-    mid: [u8; 6001],
-    #[cfg(feature = "browser")]
-    long: [u8; 3002],
+    lines: [BeatLine; 2],
     rooms: [[RoomSample; REVERB_SAMPLES]; 2],
 }
 impl Storage {
     pub const fn new() -> Self {
         Self {
-            echo: [0; NATIVE],
             #[cfg(feature = "key-lock")]
             keys: crate::key_lock::Buffers::new(),
-            #[cfg(feature = "browser")]
-            mid: [0; 6001],
-            #[cfg(feature = "browser")]
-            long: [0; 3002],
+            lines: [const { BeatLine::new() }; 2],
             rooms: [[EMPTY_ROOM; REVERB_SAMPLES]; 2],
         }
     }
@@ -190,6 +231,8 @@ struct Clock {
 
 struct BeatUnit {
     previous: BeatFx,
+    /// Target on the last audible block, held through pause and scratch.
+    interval: Option<u8>,
     echo: Delay<'static>,
     echo_gain: i32,
     flange: Flanger,
@@ -279,7 +322,50 @@ impl Platter {
     }
 }
 
-/// One Q32 turn per quarter note. A signed speed of 1000 is unity.
+/// USB clocks have separate motion and repeat spacing. Signed hand
+/// travel moves the modulation phase, while scratching and buffering
+/// leave the last delay tap in place. The result is (Q32 beats per DAC
+/// frame, signed Q32 beats advanced by this block).
+#[cfg(feature = "browser")]
+fn usb_motion(s: &Settings, active: bool, stroke: Option<(i32, bool)>) -> (i64, i64) {
+    if !active {
+        return (0, 0);
+    }
+    // Below 3 BPM even the shortest detent cannot reliably fit.
+    // Treat implausible metadata like an unknown tempo on the FX bus.
+    let (source, tempo) = match s.fx_tempo() {
+        (_, ..300_000) => (12_800, 12_800 * i64::from(s.motor_rate())),
+        pair => pair,
+    };
+    let motor = if s.playing && !s.hold && s.scrub == 0 {
+        // tempo / 100000 gives BPM. Multiply by ticks / (60 * hz)
+        // for beats per frame and by 2^32 for the phase accumulator.
+        // Cancel 2^16 from numerator and denominator before multiplying
+        // so even 999.99 BPM at 112% stays below 4.0e15.
+        const DEN: i64 = fm1_audio::FRAME_RATE.0 as i64 * 60 * 100_000;
+        const _: () = assert!(DEN & 0xffff == 0);
+        let den = DEN >> 16;
+        let num = tempo * i64::from(fm1_audio::FRAME_RATE.1) * (1 << 16);
+        (num + den / 2) / den
+    } else {
+        0
+    };
+
+    let travel = match stroke {
+        Some((frames, rate48)) => {
+            // The FIR window reports actual travel in Q16 source frames.
+            // Convert to Q32 beats at the recording's own BPM. Cancelling
+            // 16 from 65536 / (100 * 60) keeps even i32::MIN in range.
+            let rate = if rate48 { 48_000 } else { 44_100 };
+            i64::from(frames) * i64::from(source) * 4096 / (375 * rate)
+        }
+        None => motor * 128,
+    };
+    (motor, travel)
+}
+
+/// One Q32 turn per quarter note on the 128 BPM demo records.
+/// Signed speed is in thousandths of the nominal playback rate.
 /// Multiplying by 544/24000000 seconds per frame converts turns per
 /// second to turns per frame. Round only once, before applying direction.
 fn step(s: Settings) -> i64 {
@@ -486,19 +572,9 @@ impl Deck {
             // The reader has already advanced by the PCM copied for this
             // job. Freeze the beat clock on pause or starvation. Do not
             // consume another block to compensate for a missed DAC slot.
-            let motor = if window.active() { step(s) } else { 0 };
             let start = self.position;
+            let (motor, travel) = usb_motion(&s, window.active(), window.travel());
             self.platter.motor = motor;
-            // A hand can move a stopped record, and the ring can limit
-            // the stroke. Convert actual Q16 source frames to Q32 beats
-            // at the mixer's 128 BPM. The motor still sets echo spacing.
-            let travel = match window.travel() {
-                Some((frames, rate48)) => {
-                    let rate = if rate48 { 48_000 } else { 44_100 };
-                    (i64::from(frames) << 16) * 128 / (60 * rate)
-                }
-                None => motor * 128,
-            };
             self.position = start.wrapping_add_signed(travel);
             #[cfg(feature = "key-lock")]
             key.0.render(index, s, key.1, window, self.last, samples);
@@ -641,6 +717,7 @@ impl BeatUnit {
     fn new(echo: Delay<'static>) -> Self {
         Self {
             previous: BeatFx::new(),
+            interval: None,
             echo,
             echo_gain: 0,
             flange: Flanger::new(RATE).expect("positive rate"),
@@ -670,8 +747,23 @@ impl BeatUnit {
         if active && reset {
             self.clear();
         }
+        if reset || !fx.enabled || fx.depth == 0 {
+            self.interval = None;
+        }
         self.previous = fx;
         (fx.enabled && fx.depth != 0) || (active && !reset)
+    }
+
+    /// A disconnected return cannot render its usual bypass ramp. Discard
+    /// pending feedback once, so reconnecting cannot replay old audio.
+    fn retire(&mut self) {
+        self.select(
+            BeatFx {
+                enabled: false,
+                ..self.previous
+            },
+            true,
+        );
     }
 
     #[allow(
@@ -692,9 +784,9 @@ impl BeatUnit {
         match fx.beat {
             Beat::Echo | Beat::Spiral => {
                 if depth != 0 && clock.motor != 0 {
-                    let period = 1_u64 << (29 + fx.division);
-                    let speed = clock.motor.unsigned_abs();
-                    self.echo.set_time((period + speed / 2) / speed);
+                    let (division, frames) = delay_tap(clock.motor.unsigned_abs(), fx.division);
+                    self.interval = Some(division);
+                    self.echo.set_time(frames);
                 }
                 process_center(frames, |center| {
                     if fx.beat == Beat::Spiral {
@@ -753,7 +845,7 @@ pub(crate) struct Mixer {
     decks: [Deck; 2],
     #[cfg(feature = "hercules")]
     flat_eq: ThreeBandEq,
-    beat: BeatUnit,
+    beat: [BeatUnit; 2],
     next: u64,
     #[cfg(feature = "browser")]
     next_scratch: Option<u16>,
@@ -767,11 +859,7 @@ impl Mixer {
     ) -> Self {
         #[cfg(all(feature = "key-lock", not(target_os = "none")))]
         let fft = crate::key_lock::fft::Fft::new();
-        let echo = Delay::with_rate(&mut store.echo, fm1_audio::FRAME_RATE).expect("native line");
-        #[cfg(feature = "browser")]
-        let echo = echo
-            .with_long_taps(&mut store.mid, &mut store.long)
-            .expect("two beats");
+        let beat = store.lines.each_mut().map(BeatLine::unit);
         let decks = store.rooms.each_mut().map(Deck::new);
         Self {
             // Cache a pristine EQ so a cue can discard both crossover
@@ -779,7 +867,7 @@ impl Mixer {
             #[cfg(feature = "hercules")]
             flat_eq: decks[0].eq[0],
             decks,
-            beat: BeatUnit::new(echo),
+            beat,
             #[cfg(feature = "key-lock")]
             keys: crate::key_lock::Processor::new(&mut store.keys, fft),
             next: 0,
@@ -837,18 +925,19 @@ impl Render for Mixer {
                 }
             }
         }
-        // A cue on the other strip cannot interrupt a routed return.
-        // Both strips feed the master, so a load on either invalidates it.
-        let strip = match b.fx.route {
-            Route::A => Some(0),
-            Route::B => Some(1),
-            Route::Master => None,
-        };
-        let jumped = self
-            .decks
-            .iter()
-            .enumerate()
-            .any(|(i, d)| strip.is_none_or(|target| target == i) && d.cue != b.settings[i].cue);
+        // The master borrows A's processor. A route change clears it via
+        // select(), while B has no release block on the new route. Allow
+        // the master a final bypass ramp if neither strip is taking over.
+        let old = self.beat[0].previous;
+        let master = b.fx.master()
+            || (old.route == Route::Master
+                && old.enabled
+                && !b.fx.unit(Route::A).enabled
+                && !b.fx.unit(Route::B).enabled);
+        if master {
+            self.beat[1].retire();
+        }
+        let mut master_jumped = false;
         let mut master_clock = Clock::default();
         let mut samples = [[I24::SILENCE; 2]; OUTPUT_FRAMES];
         for (i, d) in self.decks.iter_mut().enumerate() {
@@ -860,8 +949,11 @@ impl Render for Mixer {
             if i != 0 {
                 samples.fill([I24::SILENCE; 2]);
             }
+            // A cue invalidates just its own strip or the shared master.
+            let jumped = d.cue != b.settings[i].cue;
+            master_jumped |= jumped;
             #[cfg(feature = "hercules")]
-            if d.cue != b.settings[i].cue {
+            if jumped {
                 d.eq = [self.flat_eq; 2];
             }
             if let Some(clock) = d.render(
@@ -882,8 +974,8 @@ impl Render for Mixer {
                 {
                     master_clock = clock;
                 }
-                if strip == Some(i) && self.beat.select(b.fx, jumped) {
-                    self.beat.process(clock, &mut samples);
+                if !master && self.beat[i].select(b.fx.unit(Route::DECKS[i]), jumped) {
+                    self.beat[i].process(clock, &mut samples);
                 }
                 // The built-in records are mono. Only the standalone
                 // demos place A slightly left and B slightly right. For
@@ -895,17 +987,11 @@ impl Render for Mixer {
                     frame[1 - i] = I24::new_unchecked((direct * 7) >> 2);
                 }
                 d.mix(&samples, &mut b.pcm);
-            } else if strip == Some(i) {
+            } else if !master {
                 // A rejected USB stream has no release block. Retire this
                 // assignment once, even when the decoder failed without a
                 // cue change. A temporary underrun still returns a clock.
-                self.beat.select(
-                    BeatFx {
-                        enabled: false,
-                        ..b.fx
-                    },
-                    true,
-                );
+                self.beat[i].retire();
             }
             // Five fractional bits resolve 32 rows per beat. Seven more
             // bits count the 128 beats before the record loops.
@@ -929,17 +1015,22 @@ impl Render for Mixer {
             b.status.locked = self.keys.active();
             b.status.lock_us = self.keys.take_timings();
         }
-        if strip.is_none() && self.beat.select(b.fx, jumped) {
+        if master && self.beat[0].select(b.fx.unit(Route::Master), master_jumped) {
             // Both deck contributions fit Q23 by construction. Reuse
             // the idle strip buffer to process the master in the same units.
             for (frame, sum) in samples.iter_mut().zip(&b.pcm) {
                 *frame = sum.map(I24::new_unchecked);
             }
-            self.beat.process(master_clock, &mut samples);
+            self.beat[0].process(master_clock, &mut samples);
             for (sum, frame) in b.pcm.iter_mut().zip(&samples) {
                 *sum = frame.map(I24::inner);
             }
         }
+        b.status.intervals = if master {
+            [None, None, self.beat[0].interval]
+        } else {
+            [self.beat[0].interval, self.beat[1].interval, None]
+        };
         b.status.render_us = fm1::time::cycles().wrapping_sub(before).div_ceil(24);
     }
 }
@@ -1239,9 +1330,95 @@ mod tests {
     }
 
     #[test]
+    fn four_beat_impulse_survives_stop_on_both_units() {
+        let mut mixer = player();
+        // At 120 BPM a full bar takes two seconds, or 88,235 DAC
+        // frames. A short burst keeps the box-filtered return audible.
+        for (unit, beat, route) in [(0, Beat::Echo, Route::A), (1, Beat::Spiral, Route::B)] {
+            let fx = BeatFx {
+                division: 5,
+                ..full(beat, route)
+            };
+            let processor = &mut mixer.beat[unit];
+            assert!(processor.select(fx, false));
+            let mut out = [[I24::new_unchecked(1 << 20); 2]; OUTPUT_FRAMES];
+            processor.process(
+                Clock {
+                    motor: 194_705,
+                    ..Clock::default()
+                },
+                &mut out,
+            );
+            assert_eq!(processor.interval, Some(5));
+            // No more source or motor motion. The first return should
+            // still arrive at the old tap, within one filter window.
+            let mut first = None;
+            for block in 1..710 {
+                out.fill([I24::SILENCE; 2]);
+                processor.process(Clock::default(), &mut out);
+                if let Some(offset) = out.iter().position(|frame| frame[0].inner() != 0) {
+                    first = Some(block * OUTPUT_FRAMES + offset);
+                    break;
+                }
+            }
+            assert!(matches!(first, Some(88_219..=88_251)), "{beat:?} {first:?}");
+        }
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn usb_delay_uses_real_tempo_and_restores_the_requested_interval() {
+        let mut c = Controls::new();
+        assert!(c.load_usb(0));
+        c.decks[0].playing = true;
+        for (bpm, expected) in [
+            (0, (5, 82_720)),
+            (12_000, (5, 88_235)),
+            (9_000, (5, 117_647)),
+            (8_000, (4, 66_177)),
+            (14_000, (5, 75_630)),
+        ] {
+            c.set_bpm(0, bpm);
+            let (motor, travel) = usb_motion(&c.decks[0], true, None);
+            assert_eq!(travel, motor * 128);
+            assert_eq!(delay_tap(motor.unsigned_abs(), 5), expected);
+        }
+        c.set_bpm(0, 9_000);
+        c.decks[0].pitch = -1;
+        let (slow, _) = usb_motion(&c.decks[0], true, None);
+        assert_eq!(delay_tap(slow.unsigned_abs(), 5).0, 4);
+        c.decks[0].pitch = 0;
+        let (normal, _) = usb_motion(&c.decks[0], true, None);
+        assert_eq!(delay_tap(normal.unsigned_abs(), 5).0, 5);
+        assert_eq!(usb_motion(&c.decks[0], false, None), (0, 0));
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn hand_moves_phase_without_retiming_the_feedback() {
+        let mut c = Controls::new();
+        c.set_bpm(0, 12_000);
+        let deck = &mut c.decks[0];
+        deck.playing = true;
+        deck.hold = true;
+        // A hundredth of a second at 120 BPM is 1/50 of a beat.
+        let phase = (1_i64 << 32) / 50;
+        for (frames, rate48) in [(441, false), (480, true)] {
+            let reverse = Some((-frames << 16, rate48));
+            assert_eq!(usb_motion(deck, true, reverse), (0, -phase));
+            deck.hold = false;
+            deck.scrub = 1;
+            let forward = Some((frames << 16, rate48));
+            assert_eq!(usb_motion(deck, true, forward), (0, phase));
+            deck.scrub = 0;
+            deck.hold = true;
+        }
+    }
+
+    #[test]
     fn slicer_closes_the_side_signal_in_lockstep_with_the_center() {
         let mut mixer = player();
-        assert!(mixer.beat.select(full(Beat::Slicer, Route::B), false));
+        assert!(mixer.beat[1].select(full(Beat::Slicer, Route::B), false));
         let mut samples = [[1 << 20, -(1 << 20)].map(I24::new_unchecked); OUTPUT_FRAMES];
         // At division zero, 1/16 beat is halfway through a 1/8-beat cycle.
         // Freeze the clock there so the gate has time to reach silence.
@@ -1249,7 +1426,7 @@ mod tests {
             start: 1 << 28,
             ..Clock::default()
         };
-        mixer.beat.process(closed, &mut samples);
+        mixer.beat[1].process(closed, &mut samples);
         assert!(samples[0][0].inner() > 0);
         assert!(samples.iter().all(|[l, r]| l.inner() == -r.inner()));
         assert_eq!(samples[64..], [[I24::SILENCE; 2]; 64]);
@@ -1266,7 +1443,7 @@ mod tests {
                 deck.amount = [25, 74][i];
                 deck.pitch = [-50, 80][i];
             }
-            both.fx = full(Beat::Slicer, route);
+            *both.fx.unit_mut(route) = full(Beat::Slicer, route);
             one.fx = both.fx;
             one.settings[selected] = both.settings[selected];
             other.settings[1 - selected] = both.settings[1 - selected];
@@ -1297,13 +1474,89 @@ mod tests {
     }
 
     #[test]
+    fn two_feedback_returns_match_the_sum_of_independent_decks() {
+        let (mut pair, mut left, mut right) = (player(), player(), player());
+        let (mut both, mut a, mut b) = (Block::new(), Block::new(), Block::new());
+        for (i, deck) in both.settings.iter_mut().enumerate() {
+            deck.playing = true;
+            deck.pitch = [-60, 80][i];
+        }
+        *both.fx.unit_mut(Route::A) = full(Beat::Echo, Route::A);
+        *both.fx.unit_mut(Route::B) = BeatFx {
+            division: 1,
+            ..full(Beat::Spiral, Route::B)
+        };
+        *a.fx.unit_mut(Route::A) = both.fx.unit(Route::A);
+        *b.fx.unit_mut(Route::B) = both.fx.unit(Route::B);
+
+        let mut heard_a = false;
+        let mut heard_b = false;
+        for half in 0..80 {
+            // Both inputs stop before the first repeat. A's echo arrives
+            // near block 22. Cue A before B's longer repeat is due, so a
+            // shared reset would erase B's remaining feedback.
+            if half == 12 {
+                for deck in &mut both.settings {
+                    deck.gain = 0;
+                }
+            }
+            if half == 32 {
+                both.settings[0].jump(0);
+            }
+            a.settings[0] = both.settings[0];
+            b.settings[1] = both.settings[1];
+            pair.render(half * N, &mut both);
+            left.render(half * N, &mut a);
+            right.render(half * N, &mut b);
+            heard_a |= half >= 14 && a.pcm.iter().any(|x| *x != [0; 2]);
+            heard_b |= half >= 32 && b.pcm.iter().any(|x| *x != [0; 2]);
+            for (i, sample) in both.pcm.as_flattened().iter().enumerate() {
+                assert_eq!(*sample, a.pcm.as_flattened()[i] + b.pcm.as_flattened()[i]);
+            }
+        }
+        assert!(heard_a && heard_b);
+    }
+
+    #[test]
+    fn switching_to_master_and_back_discards_both_strip_tails() {
+        let mut mixer = player();
+        let mut b = Block::new();
+        for (i, route) in Route::DECKS.into_iter().enumerate() {
+            b.settings[i].playing = true;
+            *b.fx.unit_mut(route) = full(Beat::Echo, route);
+        }
+        for half in 0..80 {
+            // Fill both lines, close the faders, and borrow A's line for
+            // the master before either feedback tap has returned audio.
+            match half {
+                12 => {
+                    for deck in &mut b.settings {
+                        deck.gain = 0;
+                    }
+                }
+                14 => b.fx.enable(Route::Master, true),
+                16 => {
+                    for route in Route::DECKS {
+                        b.fx.enable(route, true);
+                    }
+                }
+                _ => {}
+            }
+            mixer.render(half * N, &mut b);
+            if half >= 14 {
+                assert_eq!(b.pcm, [[0; 2]; OUTPUT_FRAMES]);
+            }
+        }
+    }
+
+    #[test]
     fn master_gate_tracks_a_until_only_b_is_playing() {
         let mut mixer = player();
         let mut b = Block::new();
         for deck in &mut b.settings {
             deck.playing = true;
         }
-        b.fx = full(Beat::Slicer, Route::Master);
+        *b.fx.unit_mut(Route::Master) = full(Beat::Slicer, Route::Master);
         // B is half a 1/8-beat period ahead of A. The first half
         // passes audio and the second half closes both channels.
         mixer.decks[1].position = 1 << 28;
@@ -1322,7 +1575,7 @@ mod tests {
         for starved in [false, true] {
             let mut mixer = player();
             let mut b = Block::new();
-            b.fx = full(Beat::Slicer, Route::Master);
+            *b.fx.unit_mut(Route::Master) = full(Beat::Slicer, Route::Master);
             b.settings[0].playing = true;
             b.settings[1].playing = true;
             b.settings[0].hold = !starved;
@@ -1356,7 +1609,7 @@ mod tests {
             let mut mixer = player();
             let mut b = Block::new();
             b.settings[0].playing = true;
-            b.fx = full(beat, Route::A);
+            *b.fx.unit_mut(Route::A) = full(beat, Route::A);
             // Fill the line from the host record. The first return is
             // due near block 20, after the decoder failure and bypass.
             for half in 0..12 {
@@ -1367,11 +1620,13 @@ mod tests {
             b.settings[0].usb = true;
             b.settings[0].usb_audio = crate::stream::State::Failed;
             mixer.render(12 * N, &mut b);
-            b.fx.enabled = false;
+            b.fx.enable(Route::A, false);
             mixer.render(13 * N, &mut b);
 
-            // B is stopped. Any return here came from the previous strip.
-            b.fx = full(beat, Route::B);
+            // Reconnect the same processor to a stopped source. Any
+            // audible return here came from the failed decoder's line.
+            b.settings[0].usb = false;
+            b.fx.enable(Route::A, true);
             for half in 14..60 {
                 mixer.render(half * N, &mut b);
                 assert_eq!(b.pcm, [[0; 2]; OUTPUT_FRAMES], "{beat:?}");
@@ -1391,7 +1646,7 @@ mod tests {
                 delta: motor,
                 motor,
             };
-            assert!(mixer.beat.select(full(beat, Route::Master), false));
+            assert!(mixer.beat[0].select(full(beat, Route::Master), false));
             // Put one side exactly on a rail, then reverse the polarity.
             // A wet peak can only use the headroom common to both sides.
             let mut changed = false;
@@ -1403,7 +1658,7 @@ mod tests {
                     _ => [-600_000, 2_000_000],
                 };
                 let mut out = [input.map(I24::new_unchecked); OUTPUT_FRAMES];
-                mixer.beat.process(clock, &mut out);
+                mixer.beat[0].process(clock, &mut out);
                 clock.start += motor.cast_unsigned() * N;
                 for frame in out {
                     let [l, r] = frame.map(I24::inner);
@@ -1423,7 +1678,7 @@ mod tests {
                 let mut mixer = player();
                 let mut b = Block::new();
                 b.settings[0].playing = true;
-                b.fx = full(beat, Route::A);
+                *b.fx.unit_mut(Route::A) = full(beat, Route::A);
                 // The first eighth-beat repeat arrives near block 20.
                 // Cut the input at block 12, before any repeat returns.
                 let mut repeated = false;
@@ -1439,10 +1694,13 @@ mod tests {
                 // With the fader still closed the old feedback is the
                 // only possible source. None may survive these changes.
                 match change {
-                    0 => b.fx.route = Route::B,
+                    0 => {
+                        b.fx.enable(Route::Master, true);
+                        *b.fx.unit_mut(Route::Master) = full(beat, Route::Master);
+                    }
                     1 => b.settings[0].jump(0),
                     _ => {
-                        b.fx.beat = if beat == Beat::Echo {
+                        b.fx.unit_mut(Route::A).beat = if beat == Beat::Echo {
                             Beat::Spiral
                         } else {
                             Beat::Echo
@@ -1657,11 +1915,10 @@ mod tests {
                     s.amount = 70;
                 }
                 _ => {
-                    changed.fx.enabled = true;
-                    changed.fx.route = Route::A;
-                    changed.fx.beat =
-                        [Beat::Echo, Beat::Flanger, Beat::Slicer, Beat::Spiral][slot - 2];
-                    changed.fx.depth = 85;
+                    let fx = changed.fx.unit_mut(Route::A);
+                    fx.enabled = true;
+                    fx.beat = [Beat::Echo, Beat::Flanger, Beat::Slicer, Beat::Spiral][slot - 2];
+                    fx.depth = 85;
                 }
             }
             let mut audible = false;
@@ -1674,7 +1931,7 @@ mod tests {
             }
             assert!(audible, "effect {slot}");
             changed.settings = reference.settings;
-            changed.fx.enabled = false;
+            changed.fx.enable(Route::A, false);
             for _ in 0..3 {
                 dry.render(first, &mut reference);
                 effect.render(first, &mut changed);

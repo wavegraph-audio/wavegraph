@@ -3,7 +3,7 @@
 # https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-200/DDJ-200_MIDI_Message_List_E2.pdf
 ble_names = ["DDJ-200"]
 ble_unit_numbers = true
-repair_leds = true
+repair_interval_ms = 40
 reverse_tempo = true
 jog_encoding = "centered"
 # Estimate from the Mixxx scratch setup. Please measure one turn.

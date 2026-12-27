@@ -19,6 +19,8 @@ mod firmware;
 mod hercules;
 #[cfg(feature = "key-lock")]
 mod key_lock;
+#[cfg(feature = "led-lab")]
+mod led_lab;
 #[cfg(not(target_os = "none"))]
 mod preview;
 #[cfg(feature = "hercules")]
@@ -35,7 +37,11 @@ mod tracks;
 /// Display measurements published after each DAC refill attempt.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Status {
+    #[cfg(feature = "led-lab")]
+    lab: led_lab::Report,
     rows: [u16; 2],
+    /// Audible delay division for A, B, and Master on the accepted block.
+    intervals: [Option<u8>; 3],
     levels: [[u8; 2]; 2],
     xruns: u32,
     /// Last two output blocks with a dropout on the LCD's 100 Hz clock.
@@ -126,6 +132,7 @@ impl Status {
                 self.locked = done.locked;
             }
             self.rows = done.rows;
+            self.intervals = done.intervals;
             self.levels = done.levels;
             #[cfg(feature = "hercules")]
             {
@@ -142,9 +149,9 @@ impl Status {
     }
 }
 
-/// Consecutive detents double the gated interval from 1/8 to two beats.
+/// Consecutive detents double the interval from 1/8 to four beats.
 fn division(index: u8) -> wavegraph_fx::BeatDivision {
-    wavegraph_fx::BeatDivision::from_index([1, 3, 5, 8, 10][usize::from(index.min(4))])
+    wavegraph_fx::BeatDivision::from_index([1, 3, 5, 8, 10, 12][usize::from(index.min(5))])
         .expect("supported beat division")
 }
 

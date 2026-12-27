@@ -765,7 +765,7 @@ mod tests {
             },
         );
         assert!(controls.decks[0].playing);
-        assert!(!controls.fx.enabled);
+        assert!(!controls.edited_fx().enabled);
         assert_eq!(controls.decks[1].gain, 68);
         let mut surface = Surface::default();
         for p in [[11, 0xb0, 1, 127], [9, 0x92, 13, 127], [9, 0x92, 7, 127]] {
@@ -785,7 +785,7 @@ mod tests {
         assert!(!controls.browser.open);
         controls.apply(|b| b == Button::Fx, |_| false, |_| 0);
         controls.apply(|b| b == Button::Sel, |_| false, |_| 0);
-        assert!(controls.fx.enabled);
+        assert!(controls.edited_fx().enabled);
         assert!(!controls.browser.open);
     }
 
@@ -797,7 +797,7 @@ mod tests {
         c.apply(|b| b == Button::Sel, |_| false, |_| 0);
         assert!(c.browser.open);
         assert_eq!(c.browser.pop(), None);
-        assert!(!c.fx.enabled);
+        assert!(!c.edited_fx().enabled);
         c.apply(|b| b == Button::Sel, |_| false, |_| 0);
         assert_eq!(c.browser.pop(), Some(Command::choose(Deck::B, None)));
         assert_eq!(c.browser.pop(), None);

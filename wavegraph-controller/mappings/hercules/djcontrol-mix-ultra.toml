@@ -1,6 +1,6 @@
 # MIDI channels are 1-based. Pairs run left deck, right deck.
 ble_names = ["DJControl Mix Ultra", "Hercules DJControl Mix Ultra"]
-repair_leds = true
+repair_interval_ms = 20
 led_on = 127
 
 [master]
@@ -28,6 +28,8 @@ other_modes  = { channels = [2, 3], notes = [0x10, 0x12, 0x13, 0x14, 0x15, 0x16]
 hot_cues   = { channels = [7, 8], notes = [0, 1, 2, 3, 4, 5, 6, 7], led = true }
 clear_cues = { channels = [7, 8], notes = [8, 9, 10, 11, 12, 13, 14, 15] }
 fx_pads    = { channels = [7, 8], notes = [0x20, 0x21, 0x22, 0x23], led = true }
+# The first two bottom-row pads select an effect independently of the knob.
+fx_selectors = { channels = [7, 8], notes = [0x24, 0x25], led = true }
 
 # Coarse CCs only. Wheel and browser turns use signed 7-bit deltas.
 [cc]

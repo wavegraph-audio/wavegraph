@@ -1,17 +1,13 @@
-//! Two independent hardware pad banks share one routed Beat FX unit.
+//! Each hardware pad bank addresses the Beat FX unit on its own strip.
 //! Panel visibility is independent of both the routing and the audio latch.
 
-use super::{Bank, Channel, Controls, FxKnob, Route};
-use wavegraph_controller::mix_ultra::FxPad;
-
-const ROUTES: [Route; 2] = [Route::A, Route::B];
+use super::{Bank, Beat, Channel, Controls, FxKnob, Route};
+use wavegraph_controller::mix_ultra::{FxPad, FxSelector};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct FxModes {
-    active: [bool; 2],
-    /// Only the routed deck can acquire a shared parameter. Its own
-    /// insert selection survives a transfer to the opposite deck.
-    pub(super) shared: FxKnob,
+    /// A target also records that the strip is in its FX pad bank.
+    knobs: [Option<FxKnob>; 2],
     /// The last selector to leave may close only a pane we opened.
     pub(super) implicit: bool,
 }
@@ -19,38 +15,29 @@ pub(super) struct FxModes {
 impl FxModes {
     pub(super) const fn new() -> Self {
         Self {
-            active: [false; 2],
-            shared: FxKnob::Insert,
+            knobs: [None; 2],
             implicit: false,
         }
-    }
-
-    pub(super) fn any(&self) -> bool {
-        self.active[0] || self.active[1]
     }
 }
 
 impl Controls {
     /// A strip outside the FX bank always controls its filter.
     pub(crate) fn fx_knobs(&self) -> [Option<FxKnob>; 2] {
-        [0, 1].map(|i| {
-            self.modes.active[i].then_some(if self.fx.route == ROUTES[i] {
-                self.modes.shared
-            } else {
-                FxKnob::Insert
-            })
-        })
+        self.modes.knobs
     }
 
     pub(crate) fn enter_fx(&mut self, i: usize) {
-        if !self.modes.any() {
-            self.fx.route = ROUTES[i];
-        }
-        if !self.modes.active[i] {
+        self.editor = Route::DECKS[i];
+        self.fx.enable(self.editor, true);
+        if self.modes.knobs[i].is_none() {
             self.decks[i].select_insert(Channel::Filter);
-            self.modes.active[i] = true;
+            self.modes.knobs[i] = Some(FxKnob::Insert);
         }
-        self.fx.enabled = true;
+        self.show_fx();
+    }
+
+    fn show_fx(&mut self) {
         #[cfg(feature = "browser")]
         if self.browser.open {
             self.browser.home();
@@ -61,46 +48,60 @@ impl Controls {
         }
     }
 
-    pub(crate) fn fx_pad(&mut self, i: usize, pad: FxPad) {
+    fn address_fx(&mut self, i: usize) {
+        self.editor = Route::DECKS[i];
         // A reconnection may have missed the selector itself.
-        self.enter_fx(i);
-        match pad {
+        if self.modes.knobs[i].is_none() {
+            self.enter_fx(i);
+        } else {
+            // Reopen a dismissed pane without undoing a panel bypass
+            // or interrupting an active master effect.
+            self.show_fx();
+        }
+    }
+
+    pub(crate) fn select_beat(&mut self, i: usize, pad: FxSelector) {
+        self.address_fx(i);
+        self.fx.unit_mut(self.editor).beat = match pad {
+            FxSelector::Five => Beat::Echo,
+            FxSelector::Six => Beat::Spiral,
+        };
+    }
+
+    pub(crate) fn fx_pad(&mut self, i: usize, pad: FxPad) {
+        self.address_fx(i);
+        self.modes.knobs[i] = Some(match pad {
             FxPad::One | FxPad::Two => {
                 self.decks[i].select_insert(if pad == FxPad::One {
                     Channel::Filter
                 } else {
                     Channel::Reverb
                 });
-                if self.fx.route == ROUTES[i] {
-                    self.modes.shared = FxKnob::Insert;
-                }
+                FxKnob::Insert
             }
             FxPad::Three | FxPad::Four => {
-                self.fx.route = ROUTES[i];
-                self.modes.shared = if pad == FxPad::Three {
+                if pad == FxPad::Three {
                     FxKnob::Depth
                 } else {
                     FxKnob::Interval
-                };
+                }
             }
-        }
+        });
     }
 
     pub(crate) fn leave_fx(&mut self, i: usize) {
-        if !self.modes.active[i] {
+        if self.modes.knobs[i].take().is_none() {
             return;
         }
-        self.modes.active[i] = false;
+        let route = Route::DECKS[i];
+        self.fx.enable(route, false);
         self.decks[i].select_insert(Channel::Filter);
-        if !self.modes.any() {
-            self.modes.shared = FxKnob::Insert;
-            self.fx.enabled = false;
+        if self.modes.knobs == [None; 2] {
             if self.modes.implicit {
                 self.dismiss_fx();
             }
-        } else if self.fx.route == ROUTES[i] {
-            self.fx.route = if i == 0 { Route::B } else { Route::A };
-            self.modes.shared = FxKnob::Insert;
+        } else if self.editor == route {
+            self.editor = if i == 0 { Route::B } else { Route::A };
         }
     }
 

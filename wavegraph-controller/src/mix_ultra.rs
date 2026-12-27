@@ -18,7 +18,7 @@ use crate::{
 use core::fmt;
 
 mod panel;
-pub use panel::{ButtonLights, Buttons, DeckButtons, FxPad, Input};
+pub use panel::{ButtonLights, Buttons, DeckButtons, FxPad, FxSelector, Input};
 
 /// The hardware pad banks that affect the host's button layout.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

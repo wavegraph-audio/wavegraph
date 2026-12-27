@@ -2,7 +2,7 @@
 
 use crate::{
     Control, Deck, EqBand, Jog,
-    mix_ultra::{ButtonLights, Buttons, FxPad, Input, PadMode},
+    mix_ultra::{ButtonLights, Buttons, FxPad, FxSelector, Input, PadMode},
 };
 use wavegraph_core::midi::MidiMessage;
 
@@ -15,7 +15,7 @@ pub struct Mapping {
     ticks: u16,
     centered: bool,
     reverse_tempo: bool,
-    repair_leds: bool,
+    repair_interval_ms: u16,
     lamps: &'static [(Binding, [u8; 2], u8)],
 }
 
@@ -62,6 +62,7 @@ pub(crate) enum Binding {
     HotCues(Deck, u8),
     ClearCues(Deck, u8),
     FxPads(Deck, u8),
+    FxSelectors(Deck, u8),
     Volume(Deck),
     Filter(Deck),
     Low(Deck),
@@ -150,7 +151,13 @@ impl Mapping {
     /// Whether the host should revisit unchanged lamps when the link is idle.
     #[must_use]
     pub const fn repair_leds(&self) -> bool {
-        self.repair_leds
+        self.repair_interval_ms().is_some()
+    }
+
+    /// Minimum idle time between repair writes. Omission disables repair.
+    #[must_use]
+    pub const fn repair_interval_ms(&self) -> Option<core::num::NonZeroU16> {
+        core::num::NonZeroU16::new(self.repair_interval_ms)
     }
 
     // Both release encodings share the binding of the press. Setting
@@ -246,13 +253,36 @@ impl Mapping {
         Some(gesture)
     }
 
+    /// Decode a press on the optional algorithm row. Consult this when
+    /// [`Self::decode`] returns `None`. A row must be registered for both
+    /// input and feedback with [`Buttons::bind_fx_selectors`].
+    #[must_use]
+    pub fn fx_selector_press(
+        &self,
+        buttons: &Buttons,
+        message: [u8; 3],
+    ) -> Option<(Deck, FxSelector)> {
+        let (Binding::FxSelectors(deck, slot), true) = self.binding(message)? else {
+            return None;
+        };
+        buttons.fx_selectors()?;
+        buttons[deck].fx?;
+        Some((deck, FxSelector::ALL[usize::from(slot)]))
+    }
+
     /// Repaint a pad bank that may have ignored writes while hidden.
     pub fn refresh_pads(&self, lights: &mut ButtonLights, deck: Deck, mode: PadMode) {
         for (index, (key, _, _)) in self.lamps.iter().enumerate() {
-            if matches!((key, mode),
-                (Binding::HotCues(d, _) | Binding::ClearCues(d, _), PadMode::HotCue) | (Binding::FxPads(d, _), PadMode::Fx)
-                if *d == deck)
-            {
+            let repaint = match key {
+                Binding::HotCues(d, _) | Binding::ClearCues(d, _) => {
+                    *d == deck && mode == PadMode::HotCue
+                }
+                Binding::FxPads(d, _) | Binding::FxSelectors(d, _) => {
+                    *d == deck && mode == PadMode::Fx
+                }
+                _ => false,
+            };
+            if repaint {
                 lights.forget(index);
             }
         }
@@ -261,7 +291,8 @@ impl Mapping {
     /// Sample only this controller's writable lamps at the given 100 Hz tick.
     #[must_use]
     pub fn feedback(&self, buttons: &Buttons, ticks: u32) -> Feedback {
-        let mut messages = [[0; 3]; Buttons::LAMPS];
+        let mut messages = [[0; 3]; Buttons::MAX_LAMPS];
+        let mut len = self.lamps.len();
         for (i, &(key, [status, note], on)) in self.lamps.iter().enumerate() {
             let lit = match key {
                 Binding::Play(d) => buttons[d].play.lit(ticks),
@@ -271,21 +302,28 @@ impl Mapping {
                     buttons[d].hot_cues[usize::from(slot)].lit(ticks)
                 }
                 Binding::FxPads(d, slot) => buttons[d].fx == Some(FxPad::ALL[usize::from(slot)]),
+                Binding::FxSelectors(d, slot) => {
+                    // The build appends the entire optional bank, so
+                    // omitting it preserves every earlier lamp index.
+                    let Some(selected) = buttons.fx_selectors() else {
+                        len = i;
+                        break;
+                    };
+                    buttons[d].fx.is_some()
+                        && selected[d.index()] == Some(FxSelector::ALL[usize::from(slot)])
+                }
                 _ => unreachable!("validated lamp"),
             };
             messages[i] = [status, note, if lit { on } else { 0 }];
         }
-        Feedback {
-            messages,
-            len: self.lamps.len(),
-        }
+        Feedback { messages, len }
     }
 }
 
 /// One sample of a mapping's lamps, in stable order for this connection.
 #[derive(Debug, Clone, Copy)]
 pub struct Feedback {
-    pub(crate) messages: [[u8; 3]; Buttons::LAMPS],
+    pub(crate) messages: [[u8; 3]; Buttons::MAX_LAMPS],
     len: usize,
 }
 
