@@ -42,6 +42,12 @@ The synthesis filter stores the 32 independent DCT values per time
 slot and reconstructs their mirrors while applying the window. For 16
 slots and two channels this saves 4,096 bytes per stereo decoder.
 
+The hybrid filter stores nine floats and a window tag per subband.
+Long blocks mirror nine IMDCT values. Short blocks retain six samples
+where two windows overlap and three values for the last taper. Each
+of 64 channel/subband pairs uses 40 bytes instead of 72, saving
+2,048 bytes per stereo decoder without reducing sample precision.
+
 ## Smaller magnitude table
 
 The default decoder shares all 8,207 values of `q^(4/3)` with AAC.

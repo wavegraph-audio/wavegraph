@@ -161,14 +161,57 @@ pub(super) fn antialias(channel: &mut GranuleChannel, samples: &mut [f32; 576]) 
     }
 }
 
+/// The next granule needs 18 overlap samples per subband, but only nine
+/// independent values. Apply the previous window when expanding a mirror
+/// so the saved values keep their original precision and sign.
+#[derive(Clone, Copy)]
+pub(super) enum Tail {
+    Empty,
+    Long { bins: [f32; 9], start: bool },
+    Short([f32; 9]),
+}
+
+impl Tail {
+    /// Recover the windowed second half in the consumed spectrum.
+    /// See ISO/IEC 11172-3, section 2.4.3.4, hybrid synthesis.
+    fn write(&self, out: &mut [f32; 18]) {
+        match self {
+            Self::Empty => out.fill(0.0),
+            Self::Long { bins, start } => {
+                // A long or end block has the normal falling window.
+                // A start block uses a short taper after a flat section.
+                // Both multiply the same reflected DCT-IV pairs.
+                let window = &IMDCT_WINDOWS[usize::from(*start)];
+                for i in 0..9 {
+                    out[i] = bins[i] * window[18 + i];
+                    out[17 - i] = bins[i] * window[35 - i];
+                }
+            }
+            Self::Short(samples) => {
+                // The first six samples already combine two windows.
+                // Only the third window reaches samples 6..12. Its last
+                // three bins reflect into six samples, accumulated from
+                // positive zero as in the full overlap buffer.
+                out[..6].copy_from_slice(&samples[..6]);
+                let window = &IMDCT_WINDOWS[2];
+                for i in 6..9 {
+                    out[i] = 0.0 + samples[i] * window[i];
+                    out[17 - i] = 0.0 + samples[i] * window[17 - i];
+                }
+                out[12..].fill(0.0);
+            }
+        }
+    }
+}
+
 /// Performs hybrid synthesis (IMDCT and windowing).
 pub(super) fn hybrid_synthesis(
     channel: &GranuleChannel,
-    overlap: &mut [[f32; 18]; 32],
+    overlap: &mut [Tail; 32],
     samples: &mut [f32; 576],
     dct4: &mut impl FnMut(&[f32; 18], &mut [f32; 18]),
 ) {
-    // Each subband has 18 frequency lines and 18 saved time samples.
+    // Each subband has 18 frequency lines and one folded tail.
     // A partially populated band still needs a complete transform.
     let (bands, _) = samples.as_chunks_mut::<18>();
     let mut pairs = bands.iter_mut().zip(overlap);
@@ -181,30 +224,28 @@ pub(super) fn hybrid_synthesis(
         BlockType::Short { is_mixed: true } => active.min(2),
         _ => active,
     };
-    let window = match channel.block_type {
-        BlockType::Start => &IMDCT_WINDOWS[1],
-        BlockType::End => &IMDCT_WINDOWS[3],
-        _ => &IMDCT_WINDOWS[0],
-    };
     for (band, history) in pairs.by_ref().take(long) {
-        imdct36::imdct36(band, window, history, &mut *dct4);
+        imdct36::imdct36(band, &channel.block_type, history, &mut *dct4);
     }
 
     // Each remaining active band contains three six-line short windows.
     for (band, history) in pairs.by_ref().take(active - long) {
-        imdct12_win(band, &IMDCT_WINDOWS[2], history);
+        imdct12_win(band, history);
     }
 
     // Silent bands contribute only the previous granule's saved tail.
     for (band, history) in pairs {
-        *band = core::mem::take(history);
+        history.write(band);
+        *history = Tail::Empty;
     }
 }
 
 /// Performs the 12-point IMDCT, and windowing for each of the 3 short windows of a short block, and
 /// then overlap-adds the result.
-fn imdct12_win(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
-    let mut tmp = [0.0; 36];
+fn imdct12_win(x: &mut [f32; 18], overlap: &mut Tail) {
+    let window = &IMDCT_WINDOWS[2];
+    let mut tmp = [0.0; 24];
+    let mut next = [0.0; 9];
 
     // Three spectra share a subband. The six bins for window w
     // occupy every third line starting at w (ISO/IEC 11172-3,
@@ -224,16 +265,24 @@ fn imdct12_win(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
             let tail = -bins[2 - i];
             tmp[start + i] += head * window[i];
             tmp[start + 5 - i] -= head * window[5 - i];
-            tmp[start + 6 + i] += tail * window[6 + i];
-            tmp[start + 11 - i] += tail * window[11 - i];
+            if w == 2 {
+                // At position 24 the second window has ended. Save
+                // this last falling half before reflection and tapering.
+                next[6 + i] = tail;
+            } else {
+                tmp[start + 6 + i] += tail * window[6 + i];
+                tmp[start + 11 - i] += tail * window[11 - i];
+            }
         }
     }
 
-    // Overlap-add.
+    // All input bins have been read, so the old delay can expand into x.
+    overlap.write(x);
     for i in 0..18 {
-        x[i] = tmp[i] + overlap[i];
-        overlap[i] = tmp[i + 18];
+        x[i] += tmp[i];
     }
+    next[..6].copy_from_slice(&tmp[18..]);
+    *overlap = Tail::Short(next);
 }
 
 /// Inverts odd samples in odd sub-bands.
@@ -270,8 +319,94 @@ pub fn frequency_inversion(samples: &mut [f32; 576]) {
 mod tests {
     extern crate std;
     use self::std::format;
-    use super::{BlockType, GranuleChannel, IMDCT_WINDOWS, antialias, imdct12_win};
+    use super::{BlockType, GranuleChannel, IMDCT_WINDOWS, Tail, antialias, imdct12_win};
     use core::f64;
+
+    #[test]
+    fn folded_overlap_matches_full_granules() {
+        use wavegraph_fft::dct::fixed::{dct4_6, dct4_18};
+
+        assert!(size_of::<Tail>() <= 40);
+        let mut folded = [Tail::Empty; 32];
+        let mut previous = [[0.0f32; 18]; 32];
+        for (block_type, active) in [
+            (BlockType::Long, 32),
+            (BlockType::Start, 27),
+            (BlockType::Short { is_mixed: true }, 30),
+            (BlockType::Short { is_mixed: false }, 3),
+            (BlockType::End, 32),
+            (BlockType::Long, 0),
+            (BlockType::Long, 0),
+        ] {
+            let channel = GranuleChannel {
+                block_type,
+                rzero: active * 18,
+                ..Default::default()
+            };
+            let mut samples = [0.0; 576];
+            for (i, x) in samples[..channel.rzero].iter_mut().enumerate() {
+                *x = f32::from(u8::try_from((i * 37 + active) % 71).expect("reduced modulo 71"))
+                    - 35.0;
+            }
+            let input = samples;
+            super::hybrid_synthesis(&channel, &mut folded, &mut samples, &mut dct4_18);
+
+            // Materialize all 36 positions before adding the prior 18.
+            // Check exact results across mixed and changing block types,
+            // including bands whose last contribution drains into silence.
+            for (sb, history) in previous.iter_mut().enumerate() {
+                let out = &samples[18 * sb..18 * (sb + 1)];
+                if sb >= active {
+                    for i in 0..18 {
+                        assert_eq!(out[i].to_bits(), history[i].to_bits());
+                    }
+                    history.fill(0.0);
+                    continue;
+                }
+                let bins = &input.as_chunks::<18>().0[sb];
+                let mut full = [0.0; 36];
+                match channel.block_type {
+                    BlockType::Short { is_mixed } if !is_mixed || sb >= 2 => {
+                        for w in 0..3 {
+                            let mut dct = [0.0; 6];
+                            dct4_6(&core::array::from_fn(|i| bins[3 * i + w]), &mut dct);
+                            let [a, b, c, d, e, f] = dct;
+                            let raw = [d, e, f, -f, -e, -d, -c, -b, -a, -a, -b, -c];
+                            for i in 0..12 {
+                                full[6 + 6 * w + i] += raw[i] * IMDCT_WINDOWS[2][i];
+                            }
+                        }
+                    }
+                    _ => {
+                        let mut dct = [0.0; 18];
+                        dct4_18(bins, &mut dct);
+                        let window = match channel.block_type {
+                            BlockType::Start => &IMDCT_WINDOWS[1],
+                            BlockType::End => &IMDCT_WINDOWS[3],
+                            _ => &IMDCT_WINDOWS[0],
+                        };
+                        for i in 0..36 {
+                            let value = match i {
+                                0..9 => dct[9 + i],
+                                9..27 => -dct[26 - i],
+                                _ => -dct[i - 27],
+                            };
+                            full[i] = value * window[i];
+                        }
+                    }
+                }
+                for i in 0..18 {
+                    let expected = history[i] + full[i];
+                    assert_eq!(
+                        out[i].to_bits(),
+                        expected.to_bits(),
+                        "band {sb}, sample {i}"
+                    );
+                    history[i] = full[18 + i];
+                }
+            }
+        }
+    }
 
     fn antialias_inputs(rzero: usize) -> [(&'static str, [f32; 576]); 3] {
         let mut signed = [0.0; 576];
@@ -486,8 +621,10 @@ mod tests {
         let window = &IMDCT_WINDOWS[2];
 
         let mut actual = TEST_VECTOR;
+        let mut history = Tail::Empty;
+        imdct12_win(&mut actual, &mut history);
         let mut overlap = [0.0; 18];
-        imdct12_win(&mut actual, window, &mut overlap);
+        history.write(&mut overlap);
 
         // The following block performs 3 analytical 12-point IMDCTs over the test vector, and then
         // windows and overlaps the results to generate the final result.
@@ -525,6 +662,8 @@ mod tests {
 }
 
 mod imdct36 {
+    use super::{BlockType, IMDCT_WINDOWS, Tail};
+
     /// Performs an Inverse Modified Discrete Cosine Transform (IMDCT) transforming 18
     /// frequency-domain input samples, into 36 time-domain output samples.
     ///
@@ -536,35 +675,43 @@ mod imdct36 {
     /// Signal Processing, vol. 48, no. 10, pp. 990-994, 2001.
     ///
     /// https://ieeexplore.ieee.org/document/974789
-    pub fn imdct36(
+    pub(super) fn imdct36(
         x: &mut [f32; 18],
-        window: &[f32; 36],
-        overlap: &mut [f32; 18],
+        block: &BlockType,
+        overlap: &mut Tail,
         dct_iv: impl FnOnce(&[f32; 18], &mut [f32; 18]),
     ) {
         let mut dct = [0f32; 18];
 
         dct_iv(x, &mut dct);
+        overlap.write(x);
 
         // Lee's mapping reflects each DCT bin into two IMDCT positions.
         // For i = 0..=8, bin 9+i appears at i and, negated, at 17-i.
-        // Bin 8-i appears negated at both 18+i and 35-i. Pair these
-        // positions to load each bin once and finish reading both old
-        // overlap samples before saving the next granule's tail.
+        // Only the end window changes the rising half. Mixed blocks
+        // use the normal long window in the first two subbands.
+        let window = match block {
+            BlockType::End => &IMDCT_WINDOWS[3],
+            _ => &IMDCT_WINDOWS[0],
+        };
         for i in 0..9 {
             let j = 17 - i;
             let head = dct[9 + i];
-            let tail = -dct[8 - i];
-            x[i] = overlap[i] + head * window[i];
-            x[j] = overlap[j] - head * window[j];
-            overlap[i] = tail * window[18 + i];
-            overlap[j] = tail * window[18 + j];
+            x[i] += head * window[i];
+            x[j] -= head * window[j];
         }
+
+        // Bin 8-i appears negated at both 18+i and 35-i. Store it
+        // once, with the choice of falling window for the next call.
+        *overlap = Tail::Long {
+            bins: core::array::from_fn(|i| -dct[8 - i]),
+            start: matches!(block, BlockType::Start),
+        };
     }
 
     #[cfg(test)]
     mod tests {
-        use super::imdct36;
+        use super::{BlockType, IMDCT_WINDOWS, Tail, imdct36};
         use core::f64;
 
         fn imdct36_analytical(x: &[f32; 18]) -> [f32; 36] {
@@ -591,12 +738,16 @@ mod imdct36 {
         }
 
         fn check_windows(dct4: fn(&[f32; 18], &mut [f32; 18])) {
-            use super::super::IMDCT_WINDOWS;
-
             // Each impulse gives one column of the 36 x 18 IMDCT matrix.
             // Compare the windowed sum with a direct cosine evaluation,
             // carrying the second half to the next call independently.
-            for window in [&IMDCT_WINDOWS[0], &IMDCT_WINDOWS[1], &IMDCT_WINDOWS[3]] {
+            for (kind, index) in [
+                (BlockType::Long, 0),
+                (BlockType::Start, 1),
+                (BlockType::End, 3),
+            ] {
+                let window = &IMDCT_WINDOWS[index];
+                let mut history = Tail::Empty;
                 let mut overlap = [0.0; 18];
                 let mut expected_tail = [0.0; 18];
                 for impulse in 0..=18 {
@@ -606,7 +757,8 @@ mod imdct36 {
                         block[impulse] = 1.0;
                     }
                     let reference = imdct36_analytical(&block);
-                    imdct36(&mut block, window, &mut overlap, dct4);
+                    imdct36(&mut block, &kind, &mut history, dct4);
+                    history.write(&mut overlap);
 
                     for i in 0..18 {
                         let expected = expected_tail[i] + reference[i] * window[i];
@@ -633,17 +785,18 @@ mod imdct36 {
                 0.2994, 0.7157,
             ];
 
-            const WINDOW: [f32; 36] = [1.0; 36];
-
             let mut actual = TEST_VECTOR;
+            let mut history = Tail::Empty;
             let mut overlap = [0.0; 18];
-            imdct36(&mut actual, &WINDOW, &mut overlap, dct4);
+            imdct36(&mut actual, &BlockType::Long, &mut history, dct4);
+            history.write(&mut overlap);
 
             let expected = imdct36_analytical(&TEST_VECTOR);
+            let window = &IMDCT_WINDOWS[0];
 
             for i in 0..18 {
-                assert!((expected[i] - actual[i]).abs() < 0.00001);
-                assert!((expected[i + 18] - overlap[i]).abs() < 0.00001);
+                assert!((expected[i] * window[i] - actual[i]).abs() < 0.00001);
+                assert!((expected[i + 18] * window[i + 18] - overlap[i]).abs() < 0.00001);
             }
         }
     }
