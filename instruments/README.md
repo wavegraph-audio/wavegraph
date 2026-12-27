@@ -42,7 +42,7 @@ For an instrument in its own repository, use the matching release of the core cr
 
 ```toml
 [dependencies]
-wavegraph-core = "0.3.0-pre"
+wavegraph-core = "0.3.0"
 ```
 
 This click emits a one-sample pulse. Give it the following `src/lib.rs`.

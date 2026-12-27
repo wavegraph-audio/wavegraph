@@ -8230,11 +8230,11 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-core"
-version = "0.3.0-pre"
+version = "0.3.0"
 
 [[package]]
 name = "wavegraph-delay"
-version = "0.3.0-pre"
+version = "0.3.0"
 
 [[package]]
 name = "wavegraph-dj"
@@ -8336,7 +8336,7 @@ version = "0.3.0-pre"
 
 [[package]]
 name = "wavegraph-fft"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "autocfg",
  "criterion",

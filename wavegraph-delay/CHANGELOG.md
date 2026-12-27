@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
 - Add `FixedKarplusStrong::resample` for fractional playback and continuous
   pitch changes while a string rings. Share one `StringPitch` across

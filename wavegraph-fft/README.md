@@ -109,7 +109,7 @@ or pointer-width atomics. This profile exposes the fixed butterflies,
 `Radix2`, and `RealFft` for power-of-two lengths.
 
 ```toml
-wavegraph-fft = { version = "0.3.0-pre", default-features = false }
+wavegraph-fft = { version = "0.3.0", default-features = false }
 ```
 
 Prepare the table once and share it between directions. A forward and
@@ -142,7 +142,7 @@ allocator. The SIMD features also enable `alloc`. Without `std`, compile
 for a target that guarantees the required instructions.
 
 ```toml
-wavegraph-fft = { version = "0.3.0-pre", default-features = false, features = ["alloc"] }
+wavegraph-fft = { version = "0.3.0", default-features = false, features = ["alloc"] }
 ```
 
 ## Real FFTs and shared tables
