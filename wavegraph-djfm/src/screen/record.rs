@@ -1171,6 +1171,30 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_forward_packets_keep_the_lower_lane_after_a_backspin() {
+        // Stay outside the saved cue so only the live ring supplies pixels.
+        let head = 1024;
+        for rate48 in [false, true] {
+            let mut trace = Trace::EMPTY;
+            trace.rate48 = rate48;
+            trace.head = head * (LIVE_FRAMES / 64);
+            for bin in head..=head + SIDE {
+                trace.record(bin * LIVE_FRAMES, 0, 255);
+            }
+            let mut frame = blank();
+            let mut preview = CuePreview::EMPTY;
+            for offset in [24_u8, 25, 26] {
+                // A quiet first run must not erase the rest of the column
+                // or cut off the two seconds of peaks below the playhead.
+                trace.record((head + u32::from(offset)) * LIVE_FRAMES, 0, 0);
+                assert_eq!(trace.peak(i32::from(offset)), Some(255));
+                Canvas(&mut frame).live_lane(0, 86, &trace, 0, &Cues::EMPTY, &mut preview);
+                assert_eq!(Rgb565::from(frame[239 * WIDTH + 84]), FALLBACK);
+            }
+        }
+    }
+
+    #[test]
     fn live_peaks_cross_the_head_and_leave_the_neighbor_untouched() {
         let mut trace = Trace::EMPTY;
         trace.record(2 * LIVE_FRAMES, 0, 255);

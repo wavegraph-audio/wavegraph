@@ -218,10 +218,24 @@ impl Queue {
     }
 
     fn rewind(&mut self) {
-        // No need to clear the PCM ring under the interrupt mask. The length
-        // makes every old sample unreachable, including the right tap.
-        // Invalidate the detail window but retain the same track's
-        // accumulated overview across CUE and automatic return at EOF.
+        self.trace.end = 0;
+        self.trace.columns.fill(0);
+        self.trace.detail.first = 0;
+        self.trace.detail.end = 0;
+        self.trace.detail.total = 0;
+        self.restart_at(0);
+    }
+
+    fn restart_at(&mut self, frame: u32) {
+        // Export rows use absolute track positions. A same-track search
+        // can keep them even if the decoder needs a new PCM window.
+        // Live peaks describe one continuous interval, so retain them
+        // only when decoding resumes inside it or at its upper edge.
+        let adjacent = frame.div_ceil(64) == self.trace.end;
+        if !adjacent && self.trace.decoded(frame / LIVE_FRAMES).is_none() {
+            self.trace.end = 0;
+        }
+        // The empty queue makes every old PCM sample unreachable.
         self.first = 0;
         self.len = 0;
         self.history = 0;
@@ -230,17 +244,10 @@ impl Queue {
         self.phase = 0;
         self.platter = Platter::new();
         self.wheel = 0;
-        self.consumed = 0;
+        self.position(frame);
         self.supply = Supply::EMPTY;
         self.decoder = Decoder::Idle;
-        self.trace.head = 0;
-        self.trace.end = 0;
         self.trace.progress = 0;
-        self.trace.columns.fill(0);
-        self.trace.detail.first = 0;
-        self.trace.detail.head = 0;
-        self.trace.detail.end = 0;
-        self.trace.detail.total = 0;
         self.refilling = false;
         self.eof = false;
     }
@@ -1132,9 +1139,9 @@ impl Player<'_> {
         })
     }
 
-    /// A short playing queue may borrow three consecutive turns. The
-    /// fourth always goes to the waiting reader so even an unbuffered
-    /// seek can make progress. No pending cue or cursor changes here.
+    /// A short playing queue may borrow three consecutive turns. After
+    /// a missed block, finish priming a lone forward motor before the
+    /// other deck resumes a search or a reverse fill.
     /// Return the index of a waveform that can precede the next
     /// audio packet. A speculative refill must never displace an
     /// urgent one on the other deck.
@@ -1144,9 +1151,6 @@ impl Player<'_> {
     ) -> Option<usize> {
         let next = self.next;
         let other = next ^ 1;
-        if self.readers[next].deferred >= 3 {
-            return None;
-        }
         let mut rates = [0; 2];
         let mut seeking = false;
         let wheels = self
@@ -1159,6 +1163,24 @@ impl Player<'_> {
                 *rate = travel_rate(d, wheel);
             }
         });
+        // After an underrun a forward deck consumes no PCM until it has
+        // PREROLL frames. An empty reverse seam can otherwise take four
+        // turns between successive MP3 reads. Exclude backfills because
+        // decoding retained samples would not advance the queue.
+        for i in [next, other] {
+            if rates[i] > 0
+                && rates[i ^ 1] <= 0
+                && access(self.readers[i].pipe, |q| {
+                    q.refilling && q.len < PREROLL && !q.eof && q.backfill.is_none()
+                })
+            {
+                self.next = i;
+                return None;
+            }
+        }
+        if self.readers[next].deferred >= 3 {
+            return None;
+        }
         let lead = lead_ms(self.readers[other].pipe, rates[other]);
         let next_lead = lead_ms(self.readers[next].pipe, rates[next]);
         let available = lead.min(next_lead);

@@ -117,9 +117,9 @@ impl Trace {
         columns: [0; LIVE_COLUMNS],
     };
 
-    /// Merge one 64-frame run into a 512-frame column. Partial
-    /// runs occur at packet boundaries. Reset each recycled column
-    /// only on its first sample, keeping the louder run on either side.
+    /// Merge one 64-frame run into a 512-frame column. A reverse fill can
+    /// retire PCM long before the matching peaks leave this ring. Reset a
+    /// slot only when it no longer represents the same absolute column.
     #[cfg(any(target_os = "none", test))]
     pub fn record(&mut self, pos: u32, x: usize, column: u8) {
         let bin = pos / LIVE_FRAMES;
@@ -130,11 +130,13 @@ impl Trace {
         // The high bits identify the spectrum, never the amplitude.
         // Keep the winning run's height and hue together.
         let louder = |old: u8| column & 31 > old & 31;
-        if pos.is_multiple_of(LIVE_FRAMES) || louder(self.columns[index]) {
+        if self.decoded(bin).is_none_or(louder) {
             self.columns[index] = column;
         }
-        // The transport clock retains its finer 64-frame resolution.
-        self.end = pos / 64 + 1;
+        // The forward decoder can revisit the middle of the retained
+        // interval after a backspin. Only an eviction or a discontinuity
+        // can shorten it. Keep the end in 64-frame runs.
+        self.end = self.end.max(pos / 64 + 1);
         if louder(self.overview[x]) {
             self.overview[x] = column;
         }

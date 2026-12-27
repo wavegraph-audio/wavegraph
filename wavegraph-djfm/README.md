@@ -110,12 +110,16 @@ SYNC button or SEQ again to restore both original tempo settings. Move
 a displaced fader across its restored position before it takes over.
 
 Both tracks need a BPM from the export, ANLZ, or live analysis. A link
-holds those values until released. The motor must be able to reach the
-other deck's tempo within +/-8%. Both decks may be stopped. If a request
-fails, **SYNC UNAVAILABLE** explains the missing track, incomplete BPM
-analysis, or tempo limit for one second. Both tempos stay unchanged.
-The opposite direction can still be in range. Replacing
-a track or losing a source releases the pair. A cue or pause keeps it.
+holds those values until released. If the selected deck would need more
+than +/-8% and both decks are stopped, DJFM tries the opposite direction.
+For example, 120 BPM cannot reach 130 BPM at +8%, but 130 BPM can slow
+to 120 BPM at -7.69%. The tracks and focus stay in place. If either deck
+is playing, only the requested direction is allowed.
+
+If no match is possible, **SYNC UNAVAILABLE** explains the missing track,
+incomplete BPM analysis, or tempo limit for one second. Both tempos stay
+unchanged. Replacing a track or losing a source releases the pair.
+A cue or pause keeps it.
 
 ## Untested controller mappings
 
@@ -472,6 +476,8 @@ USB transfer fails, the USB task reconnects in the background. The picker
 keeps its position, and the playheads keep moving while buffered audio
 remains. When a queue runs dry, that deck waits at the same source position
 and resumes after 3,456 samples have arrived or the reader reaches EOF.
+A forward deck rebuilding that minimum after a stall gets priority over
+a reverse fill or search on the other deck.
 
 The audio reader tracks two contiguous sector ranges. It first reads a
 single sector. If the next sector follows, it reads through the next
@@ -746,8 +752,10 @@ speed up audio seeking or replace missing samples.
   window, even when a PWAV overview exists. Files mode always uses this
   path. The decoder keeps 256 peaks, one per 512 source frames. With full
   scratch history in the standard build, up to 12,032 frames remain for read-ahead
-  (273 ms at 44.1 kHz or 251 ms at 48 kHz at normal speed). The lower edge
-  can go blank until the decoder has more audio.
+  (273 ms at 44.1 kHz or 251 ms at 48 kHz at normal speed). After a backspin,
+  the display keeps peaks ahead of the returning playhead until the ring
+  reuses their slots. The lower edge can still go blank for audio that has
+  yet to be decoded.
 
 The horizontal strips show PWAV when available. Otherwise an overview
 fills as the track decodes. DJFM uses the declared frame count for
@@ -788,8 +796,9 @@ On HOME the bottom row identifies the active decoder on each deck.
 For example, **A:F+ B:M-** means FLAC with full exported detail on A
 and MP3 with live peaks on B. **A** means AAC. **P** covers WAV and AIFF. The suffix
 **+** means the visible PWV3 window is complete, **~** means partial
-or outside that window, and **-** means no rows have arrived. A saved
-USB fault takes precedence over these labels.
+or outside that window, and **-** means no rows have arrived. **LAST USB**
+reports a saved fault, including one that has already cleared. The current
+deck labels follow the message when space permits.
 
 In the browser build A and B show milliseconds of decoded audio ahead
 of each playhead, or available history while holding reverse.
