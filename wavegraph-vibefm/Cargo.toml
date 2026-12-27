@@ -9,6 +9,7 @@ description = "A four-channel acid and rhythm rack for VIBE FM"
 
 [dependencies]
 heapless.workspace = true
+vibefm.workspace = true
 wavegraph-303 = { workspace = true, features = ["ui"] }
 wavegraph-808 = { workspace = true, features = ["ui"] }
 wavegraph-909 = { workspace = true, features = ["ui", "resample"] }

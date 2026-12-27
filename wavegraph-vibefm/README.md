@@ -325,7 +325,7 @@ repository root, run the following commands.
 ```sh
 rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
 git clone https://github.com/Vibe-FM-SDK/vibe-fm-sdk.git ../vibe-fm-sdk
-git -C ../vibe-fm-sdk checkout --detach 1c7b938cc89b9ac505b376161244a4d4249eefec
+git -C ../vibe-fm-sdk checkout --detach bf4b58f8d85a8ead9baae9d456412a438deaa630
 RUSTUP_TOOLCHAIN=1.100.1 VIBE_SDK_DIR=../vibe-fm-sdk ./wavegraph-vibefm/build.sh
 ```
 
@@ -345,6 +345,10 @@ node ../vibe-fm-sdk/tools/vibe-check.mjs target/vibefm/wavegraph-vibefm.wasm \
 ```
 
 ## Implementation and credits
+
+The `vibefm` crate builds SDK 31 and owns the host callbacks. Its in-place
+startup lets the rack release existing notes before reusing its voice and
+snapshot storage. MIDI, pitch, and gate have one writer on the audio flow.
 
 The instrument crates supply the voices, parameter bindings, factory sounds,
 voice identities, and faceplate colors. VIBEFM maps its encoders, screen,
