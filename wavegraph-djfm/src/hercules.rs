@@ -34,7 +34,7 @@ struct Strip {
     fader: Option<i16>,
     /// Last physical FILTER position, independent of its selected target.
     knob: Option<u8>,
-    /// Signed travel left over after the last interval step.
+    /// Signed remainder in fiftieths of an interval step.
     beat_travel: i16,
     /// A short dark interval acknowledges a retrigger on an occupied pad.
     flash: Option<(u8, u32)>,
@@ -107,17 +107,18 @@ impl Strip {
                 unit.depth = fm1_controls::turn_bounded(unit.depth, delta, 2, 0..=100);
             }
             FxKnob::Interval => {
-                // Five steps over the same 50 counts. Carry fractional
-                // motion so ten small packets equal a single large turn.
-                const STEP: i16 = 10;
-                let travel = self.beat_travel.saturating_add(i16::from(delta));
-                let steps = i8::try_from(travel / STEP).expect("at most 13 steps");
+                // Map 50 counts to all detents, including Flanger's two
+                // extra steps. Carry the fraction across small packets.
+                const RANGE: i16 = 50;
                 let max = unit.max_division();
+                let movement = i16::from(delta).saturating_mul(i16::from(max));
+                let travel = self.beat_travel.saturating_add(movement);
+                let steps = i8::try_from(travel / RANGE).expect("at most 18 steps");
                 unit.division = fm1_controls::turn_bounded(unit.division, steps, 1, 0..=max);
                 self.beat_travel = match unit.division {
                     0 if travel < 0 => 0,
                     n if n == max && travel > 0 => 0,
-                    _ => travel % STEP,
+                    _ => travel % RANGE,
                 };
             }
         }
@@ -745,7 +746,7 @@ mod tests {
         r.status.positions[1] = marker;
         let down = [9, 0x92, 6, 127];
         let up = [8, 0x85, 6, 64];
-        r.status.ticks = 18;
+        r.status.ticks = 20;
         assert_eq!(r.leds()[STRIP_LAMPS + 1], [9, 0x92, 6, 0]);
         r.send(down);
         r.send(down);
@@ -1053,7 +1054,7 @@ mod tests {
                 _ => 0,
             },
         );
-        assert_eq!(r.controls.edited_fx().division, 4);
+        assert_eq!(r.controls.edited_fx().division, 5);
         assert_eq!(r.controls.fx_knobs(), targets);
         for value in [0, 127] {
             r.send([11, 0xb1, 1, value]);
@@ -1106,8 +1107,8 @@ mod tests {
             assert!(r.leds().contains(&message));
         }
 
-        // Panel edits use the same selector row. Shorter algorithms
-        // clamp a four-beat delay to their two-beat maximum.
+        // The selector row follows panel edits. Every algorithm can
+        // keep a four-beat setting when selected from the controller.
         r.controls.fx.unit_mut(Route::A).beat = Beat::Slicer;
         assert!(r.leds().contains(&[9, 0x96, 0x27, 127]));
         for (note, beat) in [
@@ -1120,7 +1121,7 @@ mod tests {
             r.send([9, 0x96, note, 127]);
             let fx = r.controls.edited_fx();
             assert_eq!(fx.beat, beat);
-            assert_eq!(fx.division, fx.max_division());
+            assert_eq!(fx.division, 5);
             for pad in 0x24..=0x27 {
                 let velocity = if pad == note { 127 } else { 0 };
                 assert!(r.leds().contains(&[9, 0x96, pad, velocity]));
@@ -1137,6 +1138,28 @@ mod tests {
         assert_eq!(r.controls.editor, Route::B);
         assert_eq!(r.controls.edited_fx().beat, Beat::Spiral);
         assert_eq!(r.controls.fx.unit(Route::A).beat, Beat::Echo);
+    }
+
+    #[test]
+    fn flanger_spans_sixteen_beats_in_fifty_counts_without_pickup() {
+        let mut r = Rig::new();
+        r.send([11, 0xb1, 1, 75]);
+        r.send([9, 0x96, 0x23, 127]);
+        r.send([9, 0x96, 0x25, 127]);
+        r.send([11, 0xb1, 1, 25]);
+        assert_eq!(r.controls.edited_fx().division, 0);
+        for value in 26..=74 {
+            r.send([11, 0xb1, 1, value]);
+        }
+        assert_eq!(r.controls.edited_fx().division, 6);
+        r.send([11, 0xb1, 1, 75]);
+        assert_eq!(r.controls.edited_fx().division, 7);
+        r.send([9, 0x96, 0x27, 127]);
+        assert_eq!(r.controls.edited_fx().beat, Beat::Slicer);
+        assert_eq!(r.controls.edited_fx().division, 5);
+        assert_eq!(r.controls.fx_knobs()[0], Some(FxKnob::Interval));
+        r.send([11, 0xb1, 1, 65]);
+        assert_eq!(r.controls.edited_fx().division, 4);
     }
 
     #[test]
@@ -1233,7 +1256,7 @@ mod tests {
         assert_eq!(r.controls.decks[0].seek, 123_456);
         assert!(r.controls.decks[0].playing);
         assert!(!r.controls.load_usb(0));
-        r.status.ticks = 32;
+        r.status.ticks = 40;
         assert_eq!(r.leds()[0][3], 0);
         r.send([8, 0x86, 1, 48]);
         assert!(!r.controls.decks[0].playing);
@@ -1277,12 +1300,12 @@ mod tests {
     #[test]
     fn transport_lamps_share_phase_and_follow_play_intent() {
         let mut r = Rig::new();
-        for tick in 0..100 {
+        for tick in 0..160 {
             r.status.ticks = tick;
             let lamps = r.leds();
             for i in [0, STRIP_LAMPS] {
-                assert_eq!(lamps[i][3] != 0, tick % 50 < 25);
-                assert_eq!(lamps[i + 1][3] != 0, tick % 25 < 13);
+                assert_eq!(lamps[i][3] != 0, tick % 80 < 40);
+                assert_eq!(lamps[i + 1][3] != 0, tick % 40 < 20);
             }
         }
         r.send([9, 0x91, 7, 127]);

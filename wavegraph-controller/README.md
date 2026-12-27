@@ -98,7 +98,7 @@ assert_eq!(lights.apply(&buttons, ticks, 4, |_message| true), 4);
 Return `false` from the callback if the MIDI output is full. Only accepted
 messages enter the cache. Call `invalidate` after reconnecting to restore
 all lamps, including dark pads. Each host chooses its own sending budget
-and framing. The two- and four-hertz blink rates need only on/off messages.
+and framing. Blinking at 1.25 Hz or 2.5 Hz requires only on/off messages.
 
 ### Route individual MIDI messages
 

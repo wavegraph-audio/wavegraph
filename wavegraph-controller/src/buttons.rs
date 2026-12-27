@@ -8,9 +8,9 @@
 /// Blink frequencies shared by both decks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Rate {
-    /// Two complete cycles per second.
+    /// One cycle every 800 ms (1.25 Hz).
     Slow,
-    /// Four complete cycles per second.
+    /// One cycle every 400 ms (2.5 Hz).
     Fast,
 }
 
@@ -68,14 +68,13 @@ impl Button {
     /// Sample the lamp at a shared clock in hundredths of a second.
     #[must_use]
     pub const fn lit(self, ticks: u32) -> bool {
-        // At 100 Hz the periods are 50 and 25 ticks. Give the odd
-        // tick to the lit half so the fast pattern never drifts.
+        // Both periods split evenly into lit and dark halves at 100 Hz.
         match self.0 {
             None => false,
             Some(Animation::Steady) => true,
             Some(Animation::Indicator(active)) => active,
-            Some(Animation::Blink(Rate::Slow)) => ticks % 50 < 25,
-            Some(Animation::Blink(Rate::Fast)) => ticks % 25 < 13,
+            Some(Animation::Blink(Rate::Slow)) => ticks % 80 < 40,
+            Some(Animation::Blink(Rate::Fast)) => ticks % 40 < 20,
         }
     }
 }

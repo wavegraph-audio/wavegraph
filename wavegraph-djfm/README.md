@@ -55,9 +55,11 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
   interval, and depth. Press SEL to turn the selected effect on or off,
   even with a controller attached. On the USB build SEL in MIX opens the
   library.
-- Choose Echo, Spiral, Flanger, or Slicer with ALGORITHM. K4 sets the
-  interval to 1/8, 1/4, 1/2, 1, or 2 beats. All three units start at
-  one beat. Echo and Spiral offer 4 beats down to 90 BPM. At slower
+- Choose Echo, Spiral, Flanger, or Slicer with ALGORITHM. All three units
+  start at one beat. K4 doubles the interval at each step from 1/8 up to
+  4 beats. Flanger also offers 8 and 16 beats. A longer sweep changes
+  the modulation speed without increasing the audio buffer.
+  Echo and Spiral can play a 4-beat delay down to 90 BPM. At slower
   tempos, **FIT** shows the longest subdivision that fits, up to the
   requested value. The knob retains your choice and the longer interval
   returns automatically.
@@ -310,9 +312,9 @@ An absent serial, unreadable store, or a cache full of unsaved or loaded
 records can leave edits in RAM only. Save before editing another full
 batch. Rebooting loses unsaved changes. The demo records use RAM only.
 
-PLAY blinks twice per second when paused or previewing. It stays solid
-while playing, including when your hand holds the platter still. CUE
-blinks twice as fast when paused away from the main cue or with none set.
+PLAY blinks at 1.25 Hz when paused or previewing. It stays solid while
+playing, including when your hand holds the platter still. CUE blinks at
+2.5 Hz when paused away from the main cue or with none set.
 It stays solid at the main cue. During playback it lights only if a main
 cue exists. Occupied pads light steadily and briefly go dark on recall.
 
@@ -320,12 +322,13 @@ The Mix Ultra controls its FX bank lights. Enter FX on both sides.
 Try pad 3 on A and pad 4 on B to control A's depth and B's interval.
 The top row shows the FILTER knob assignment. The bottom row shows the
 algorithm. Changing algorithms preserves the knob assignment, depth,
-and bypass state of an open bank. Flanger and Slicer cap the interval
-at two beats. A pad press brings its strip into view.
+and bypass state of an open bank. Switching from an 8- or 16-beat Flanger
+sweep to another effect sets its interval to 4 beats. A pad press brings
+its strip into view.
 
 In FX, the knob edits the saved value from wherever the knob sits.
-Filter, Reverb, and Depth cover their full range in 50 of the 127 MIDI
-counts. Beat interval changes one step per 10 counts. After connecting,
+Filter, Reverb, Depth, and Beat interval cover their full range in 50 of
+the 127 MIDI counts. Small turns add up across messages. After connecting,
 the first knob message establishes its position. Switching pads keeps
 that position.
 
@@ -863,9 +866,9 @@ ffmpeg -framerate 30 -i target/djfm-preview/frame-%04d.ppm \
 
 Follow the [FM-1 toolchain setup](../wavegraph-fm1/README.md#build-and-flash).
 Use the same target specification, compiler, LLVM tools, and `fm1-cli` 0.3.0.
-DJFM uses `fm1-controls` 0.3.1 for the function buttons. The `fm1` 0.3.5
-BSP provides
-[`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.5/fm1/cpu1/fn.start_with_timers.html)
+DJFM uses `fm1-controls` 0.3.1 for the function buttons and `fm1` 0.3.6
+for `AsyncDisplay::write_rect_rows`. The BSP also provides
+[`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.6/fm1/cpu1/fn.start_with_timers.html)
 for starting the audio worker after radio calibration.
 From the workspace root, run `./wavegraph-djfm/build.sh`. With Cargo's default output
 directory, the application package is
@@ -1024,11 +1027,12 @@ Spiral, and Flanger process the center signal and preserve the difference
 between channels. Slicer gates both sides together. Only the built-in
 mono demos use fixed panning.
 
-[CPU0](src/firmware.rs) scans the panel, submits completed audio, and sends changed rectangles
-over SPI. The USB image retains 57,600 palette indices. Each changed
-rectangle expands to its original RGB565 words in the DMA strip.
-A busy display coalesces refresh requests. Only accepted audio
-blocks advance the displayed positions.
+[CPU0](src/firmware.rs) scans the panel, submits completed audio, and
+sends one SPI window per changed rectangle. The USB image retains 57,600
+palette indices. DJFM expands each row directly into the BSP's RGB565
+DMA buffer. On large rectangles, the BSP transmits one half while DJFM
+fills the other. A busy display coalesces refresh requests. Only accepted
+audio blocks advance the displayed positions.
 
 All builds render on CPU1. The Hercules and browser builds need the BSP's
 `cpu1::start_with_timers` API. CPU0 takes the board and calibrates the

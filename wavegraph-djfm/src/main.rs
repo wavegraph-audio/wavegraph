@@ -151,10 +151,10 @@ impl Status {
     }
 }
 
-/// Consecutive detents double the interval from 1/8 to four beats.
-fn division(index: u8) -> wavegraph_fx::BeatDivision {
-    wavegraph_fx::BeatDivision::from_index([1, 3, 5, 8, 10, 12][usize::from(index.min(5))])
-        .expect("supported beat division")
+/// DJFM uses powers of two, including sweeps longer than a delay tap.
+fn division_label(index: u8) -> &'static str {
+    const LABELS: [&str; 8] = ["1/8", "1/4", "1/2", "1", "2", "4", "8", "16"];
+    LABELS[usize::from(index.min(7))]
 }
 
 #[cfg(not(target_os = "none"))]

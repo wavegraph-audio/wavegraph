@@ -229,6 +229,20 @@ struct Clock {
     motor: i64,
 }
 
+impl Clock {
+    /// A period is 2^division / 8 beats. Divide Q32 beat position and
+    /// signed travel by that period to get turns and turns per frame.
+    fn phase(self, division: u8) -> PhaseControl {
+        // Only the fractional turn survives. Shift the signed velocity
+        // before wrapping so a backspin follows the same grid in reverse.
+        let fraction = |q32: u64| u32::try_from(q32 & u64::from(u32::MAX)).expect("low word");
+        PhaseControl {
+            increment: fraction(((self.delta * 8) >> division).cast_unsigned()),
+            phase: Some(fraction(self.start.wrapping_mul(8) >> division)),
+        }
+    }
+}
+
 struct BeatUnit {
     previous: BeatFx,
     /// Target on the last audible block, held through pause and scratch.
@@ -768,21 +782,16 @@ impl BeatUnit {
 
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "The LFO wraps at one Q32 turn. Mix levels are limited to 128."
+        reason = "Flanger mix and slicer depth are Q7 levels bounded by 128."
     )]
     fn process(&mut self, clock: Clock, frames: &mut Stereo) {
         let fx = self.previous;
         let depth = if fx.enabled { fx.depth } else { 0 };
 
-        // A cycle is 2^division / 8 beats. The phase follows signed
-        // platter travel, but delay spacing follows the motor. Keep the
-        // current tap when the motor stops instead of dividing by zero.
-        let phase = PhaseControl {
-            increment: ((clock.delta * 8) >> fx.division).cast_unsigned() as u32,
-            phase: Some((clock.start.wrapping_mul(8) >> fx.division) as u32),
-        };
+        let phase = clock.phase(fx.division);
         match fx.beat {
             Beat::Echo | Beat::Spiral => {
+                // Tap spacing follows the motor. Keep the last tap on pause.
                 if depth != 0 && clock.motor != 0 {
                     let (division, frames) = delay_tap(clock.motor.unsigned_abs(), fx.division);
                     self.interval = Some(division);
@@ -1326,6 +1335,27 @@ mod tests {
             enabled: true,
             depth: 100,
             division: 0,
+        }
+    }
+
+    #[test]
+    fn long_modulation_cycles_follow_the_platter_in_both_directions() {
+        for (division, beats) in [(5, 4_i64), (6, 8), (7, 16)] {
+            let quarter = beats << 30_u32;
+            for direction in [-1_i64, 1] {
+                let clock = Clock {
+                    start: (direction * quarter).cast_unsigned(),
+                    delta: direction * (1 << 20),
+                    motor: 0,
+                };
+                let phase = clock.phase(division);
+                let expected = if direction > 0 { 1 << 30 } else { 3 << 30 };
+                assert_eq!(phase.phase, Some(expected));
+                assert_eq!(
+                    i64::from(phase.increment.cast_signed()),
+                    clock.delta / beats
+                );
+            }
         }
     }
 
