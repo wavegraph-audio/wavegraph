@@ -19,7 +19,7 @@ They also include [untested controller mappings](#untested-controller-mappings).
    push it with F#5. The two decks run independently.
 4. When A drops its kick in bars 13 through 16, let B carry the low end.
    Turn PRESETS left, press FX, and sweep K1 clockwise to take the bass
-   out of A. Press SEL to punch in a half-beat echo. Return K1 to center
+   out of A. Press SEL to punch in a one-beat echo. Return K1 to center
    when A comes back. B has its own breakdown in bars 21 through 24.
 
 ## Controls
@@ -27,7 +27,7 @@ They also include [untested controller mappings](#untested-controller-mappings).
 An illuminated function button is available on the current page.
 GLO stays available on the decks and in the library. On the USB decks,
 SEQ glows dimly once a track is assigned and brightly while linked.
-FX and EDIT blink only after you enter their respective pages.
+FX blinks while its panel is open. EDIT controls key lock in MIX.
 When SEL controls Beat FX, it glows dimly in bypass and brightly when engaged.
 PLAY/STOP shows amber when stopped and green when playing. PLAY/STOP
 and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
@@ -35,8 +35,7 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
 | Bank | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
 | MIX | Pitch A | Gain A | Gain B | Pitch B |
-| FX | Insert A | Beat interval | Beat depth | Insert B |
-| EDIT in FX | Insert type | Beat interval | Beat depth | Insert type |
+| FX | Filter | Reverb | Beat depth | Beat interval |
 
 - Turn PRESETS toward A (left) or B (right). PLAY stops or resumes the
   focused deck. REC stops it and returns to the first downbeat.
@@ -51,24 +50,34 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
   at row 118. The detail lanes keep their recorded amplitudes even
   at zero gain. The meters show each strip after gain and before MASTER.
   Elapsed is record time. Remaining accounts for pitch.
-- Press FX to reveal the shared Beat FX unit. Turn SELECT to route it to
-  A, B, or Master. Transport focus stays where you left it in MIX.
-  ALGORITHM selects Echo, Spiral, Flanger, or Slicer. Press SEL to turn
-  the effect on or off when neither Hercules side is in FX mode. On
-  the USB build SEL in MIX opens the library.
-- K2 chooses 1/8, 1/4, 1/2, 1, or 2 beats. K3 controls depth. Try
-  changing the interval during a Spiral tail. Opening up the delay lowers
-  the returning pitch. Shortening it raises the pitch. Echo crossfades
-  between taps instead. Changing routes or algorithms clears the old
-  effect history. Master follows A's clock while it plays, switching to
-  B if A stops or runs out of samples.
-- K1 and K4 set the insert amounts for A and B respectively. Filter
-  sweeps from low-pass through dry at center to high-pass. Reverb starts
-  dry at the left. In FX press EDIT, then turn either outside knob to
-  choose Filter or Reverb for both decks. EDIT commits. Each deck whose
-  insert type changes starts dry. FX cancels. Beat FX remain live
-  throughout the edit. The FM-1 FX button opens or closes the panel
-  without changing the sound, even when the Hercules opened it.
+- Press FX and turn SELECT to edit A, B, or Master. Changing the selection
+  leaves the sound and transport focus alone. Each remembers its algorithm,
+  interval, and depth. Press SEL to turn the selected effect on or off,
+  even with a controller attached. On the USB build SEL in MIX opens the
+  library.
+- Choose Echo, Spiral, Flanger, or Slicer with ALGORITHM. K4 sets the
+  interval to 1/8, 1/4, 1/2, 1, or 2 beats. All three units start at
+  one beat. Echo and Spiral offer 4 beats down to 90 BPM. At slower
+  tempos, **FIT** shows the longest subdivision that fits, up to the
+  requested value. The knob retains your choice and the longer interval
+  returns automatically.
+  K3 sets depth in 5% steps. Lengthening the delay during a
+  Spiral tail lowers the returning pitch. Shortening it raises the pitch.
+  Echo crossfades between taps instead.
+- Try a half-beat Echo on A and a quarter-beat Spiral on B. Both can run
+  at once. Cut A's gain to hear its repeats decay. A cue or algorithm
+  change on A clears its tail and leaves B running.
+- Enabling Master replaces both deck effects with one effect on the mix.
+  It follows A's clock while A plays, switching to a moving B if A stops,
+  stalls, or is held. Turning Master off leaves both deck effects off.
+  Enabling either deck effect bypasses Master. Switching between Master
+  and deck effects discards the previous tails.
+- K1 sweeps from low-pass through dry at center to high-pass. K2 sets
+  reverb from dry at the left. Both amounts stay live on each deck.
+  SELECT chooses the strip for K1 and K2. When editing Master, PRESETS
+  chooses the strip for these two knobs. The deck letter above each
+  insert shows its destination. K3 and K4 always follow SELECT.
+  Press FM-1 FX to show or hide the panel without changing the sound.
 - Hold HOME to see completed LCD updates in the last roughly one-second
   window, XR (DMA releases with a gap, miss, or late write), and the peak
   mixer time since boot. A 128-frame block allows about 2,901 us.
@@ -188,17 +197,60 @@ Save each image separately if comparing them.
    goes out a second after the latest miss. BUF counts each starved
    deck separately, even when both run dry in the same output block.
 
-A queued write can leave a pad showing an old selection. The Ultra
-mapping enables `repair_leds = true` for this reason. On quiet polls
-DJFM repeats the live lamp values, including OFF, at most once every
-40 ms. TX therefore keeps rising even when the decks are idle. Each
-repeat uses a different MIDI status from the previous queued message so
-it carries its own status byte even if the radio batches both messages.
+A queued write can leave a pad showing an old selection. The Ultra uses
+`repair_interval_ms = 20`. Other bundled mappings use 40 ms. Omit the
+field to disable periodic repair. Live changes, bank selection, and
+reconnection still repaint their lamps. A live change takes priority
+even if the outgoing queue refuses it. After the configured quiet time,
+DJFM resends one current lamp value, including OFF. These writes advance
+TX while idle. The sweep alternates MIDI status where possible so a
+batched repair carries its own status byte.
 
 On each deck select FX, tap pads 1, 3, 4, 3, and 1, then pause. Check
-that only the selected pad stays lit. Switch to HOT CUE, set and clear a
-cue, and check both banks again after power-cycling only the controller.
+that only the selected pad in the top row stays lit. Alternate 5 and 6
+and check that the bottom row follows the algorithm independently.
+Switch to HOT CUE, set and clear cue 8, and check both banks again
+after power-cycling only the controller.
 Verify live MIDI resumes and both decks reflect the current selections.
+
+### Mix Ultra lamp test
+
+Build once with `./wavegraph-djfm/build-browser.sh --key-lock --features led-lab`.
+Connect the Ultra. Press **SAVE** on the FM-1, including from the USB
+checklist. SAVE opens the tester without writing flash or the drive.
+Use stopped decks. The tester ignores Ultra input, including transport,
+but does not stop playback. HOME or SAVE restores normal operation
+and repaints the live lamps. The OCT recovery chord still works.
+
+Select **FX** on both sides of the Ultra. The LCD shows the intended
+state of the first four pads on each deck. Watch for a skipped light,
+two lit pads, or a dark bank. The hardware owns its bank selector lamps.
+Use the FM-1 FX button to switch the test between FX and HOT CUE and
+match that bank on the controller. Once both banks are visible, press
+REC to start over with pad 1 on both decks. SEL advances one step.
+Changing a knob restarts the trial.
+
+| Encoder | Choices |
+| --- | --- |
+| K1 | Grouped, alternating decks, Note Off velocity 0 or 64, new light first, or Note On velocity 1 or 126 |
+| K2 | Bursts of up to four writes, or one write every 10, 20, or 40 ms |
+| K3 | Send only changes, refresh all eight pads per step, or repeat each change after at least 40 ms |
+| K4 | Manual steps with SEL, or wait 250, 500, or 1000 ms after the last write |
+
+Start with **Grouped 127**, **Burst**, **Changes**, and **500 ms**.
+Compare **Alternate 127** with the other knobs unchanged. Grouped
+writes let the BSP omit repeated MIDI status bytes in a packet. Alternating
+between A and B forces explicit status. Both orders send the same four
+changes. Compare a 20 ms gap, then Note Off and repeated writes. Repeat
+on HOT CUE. A photo of the screen plus the actual stuck lights identifies
+the trial. Queued counts accepted messages. Busy counts refused attempts
+that will be retried. Neither measures delivery or radio packet boundaries.
+
+Background repair pauses during the test. GLO chooses the repair policy
+to use **after** leaving. Normal sweep is the default. Changed pads first
+spends the same quiet-poll budget on recently changed pads before resuming
+the sweep. Try the 1, 3, 4, 3, 1 sequence with each policy. This choice
+lasts until reset and affects only the Mix Ultra in the test build.
 
 | Mix Ultra control | DJFM action |
 | --- | --- |
@@ -215,11 +267,13 @@ Verify live MIDI resumes and both decks reflect the current selections.
 | Channel volume | Set gain from 0 to 100%. |
 | LOW, MID, HIGH | Adjust each band by +/-12 dB before the insert. The crossovers are 250 Hz and 3.2 kHz. |
 | FILTER | Adjust the parameter selected on this side. Move through its current value to take over after a reassignment. |
-| FX | Enter this deck's FX pad bank and show the panel. The first side enables and routes Beat FX. Hold for 600 ms to hide the panel and keep the sound. |
+| FX | Enable this deck's Beat FX and show its controls. Hold for 600 ms to hide the panel and keep the sound. |
 | FX pad 1 | Filter (default). Turn left for low-pass or right for high-pass. Center is dry. |
 | FX pad 2 | Reverb on this deck, from dry at the left to maximum depth at the right. |
-| FX pad 3 | Beat depth, shared with K3. |
-| FX pad 4 | Beat interval, shared with K2. |
+| FX pad 3 | Beat depth on this deck. Also selects this deck in the FX pane. |
+| FX pad 4 | Beat interval on this deck. Also selects this deck in the FX pane. |
+| FX pad 5 | Select Echo on this deck. |
+| FX pad 6 | Select Spiral on this deck. |
 | Crossfader | Both decks at full channel gain in the center. Either stop isolates one deck. |
 
 The controller leaves SELECT, the piano keys, and the panel FX bank live.
@@ -235,30 +289,32 @@ blinks twice as fast when paused away from the main cue or with none set.
 It stays solid at the main cue. During playback it lights only if a main
 cue exists. Occupied pads light steadily and briefly go dark on recall.
 
-The Mix Ultra owns each FX selector light. Tap HOT CUE or another
-bank to leave FX on that side. FILTER returns to filter. Both sides
-can use pads 1 and 2 independently. Each insert remembers its amount.
-Move the knob through the current value to pick up a parameter. For
-a dry reverb, start at the left stop.
+The Mix Ultra controls its FX bank lights. Enter FX on both sides.
+Try pad 3 on A and pad 4 on B to control A's depth and B's interval.
+The top row shows the FILTER knob assignment. On the bottom row, pad 5
+shows Echo and pad 6 shows Spiral. Both stay dark for Flanger and Slicer.
+Selecting an algorithm preserves the knob assignment, depth, beat length,
+and bypass state of an open bank. A pad press brings its strip into view.
+Move the knob through the current value to take over. Filter and Reverb
+each remember their amount. For dry reverb, start at the left stop.
 
-There is one Beat FX unit. Pressing pad 3 or 4 routes it to that side.
-The other knob returns to its last insert. Selecting pad 1 or 2 keeps
-the route. If the routed side leaves FX, the remaining side takes over.
-Leaving the last FX bank bypasses Beat FX. Read the route and ON/OFF
-on the FM-1. SELECT can override the route manually.
+Press SEL on the FM-1 to bypass the selected effect while keeping the
+knob assignment. Check ON/OFF on the FM-1 for the actual effect state.
+To leave the FX bank, tap HOT CUE or another bank on that side. This
+bypasses that deck's Beat FX and returns its knob to Filter.
 
 Press FM-1 FX to show or hide the pane independently of the sound.
 Leaving the last bank closes a pane that the controller opened.
-A manually opened pane stays visible. In MIX, active effects appear
-under the meters. Disconnecting leaves the mix intact and hands the
-Beat FX switch back to SEL on the panel.
+A manually opened pane stays visible. In MIX, each enabled effect appears
+under its deck's meter. An M prefix under both meters identifies Master.
+Disconnecting the controller leaves the mix intact.
 
 Power off the controller while holding a platter. The FM-1 should release
 touch, bend, and momentary cue previews, keep the faders in place, and
 resume scanning. In MIX turn **SELECT** left toward A or right toward B. The
 FM-1 and Hercules share a crossfader. From center, eight detents reach
-either end. SELECT navigates in the library and routes Beat FX in FX
-and EDIT. **LFO** lights off center. Tap it to
+either end. SELECT navigates in the library and chooses which Beat FX
+to edit in FX. **LFO** lights off center. Tap it to
 restore both channels to unity. Turn the controller back on to check
 reconnection and lamp refresh. If pairing fails, hold HOME to record the
 error code and tap **ENV** to retry. For **BLE FAULT**, read the stage on
@@ -274,8 +330,9 @@ partition. Hubs, GPT, and exFAT are outside this experiment. The firmware checks
 for chip ID `0x6f01` and relies on the [BSP's USB host DMA requirements][usb].
 
 USB0 detects either a powered drive or a computer. A computer connects
-over USB MIDI in the background. **USB Drive** stays unchecked because
-only a mounted drive supplies a library. DJFM answers Firmware Hub
+over USB MIDI in the background. **USB Drive** stays unchecked and
+the screen still says **Connect a powered FAT32 drive**. Only a mounted
+drive supplies a library. DJFM answers Firmware Hub
 identity queries as `FM-1_128`. It shows
 **Install request blocked** on START and never calls the installer. The
 dedicated bench's remote commands are absent. The Hercules stays on BLE.
@@ -372,7 +429,9 @@ the same space on the right for the status lights and crossfader.
   SEL also pulses on the mix screen when both decks are empty. It stays
   lit in the library and once a track is loaded.
 - **HOME** goes straight to the decks and keeps the radio active.
-  Turn PRESETS to choose the panel deck before or during browsing.
+  While a computer owns USB0, HOME can skip the intro but the checklist
+  stays up. Unplug the computer to resume drive detection. Turn PRESETS
+  to choose the panel deck before or during browsing.
 
 The file browser and both decoders use one read-only logical disk. If a
 USB transfer fails, the USB task reconnects in the background. The picker
@@ -430,17 +489,19 @@ You can mix any two of these stereo formats. ANLZ is optional.
 | File | Sample rate | Encoding |
 | --- | --- | --- |
 | MP3 | 44.1 or 48 kHz | MPEG-1 Layer III |
-| AAC | 44.1 or 48 kHz | AAC-LC in ADTS or a nonfragmented M4A file |
+| AAC | 44.1 or 48 kHz | AAC-LC in ADTS (`.aac`) or a nonfragmented `.m4a` or `.mp4` file |
 | FLAC | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | Native FLAC, up to 4608 samples per channel and 28 KiB per frame |
 | WAV | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | Packed 16-bit or 24-bit integer PCM, including extensible PCM |
 | AIFF | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | 16-bit or 24-bit integer PCM, including AIFF-C `NONE`, `twos`, and `sowt` |
 
+All browser builds include [AAC playback](src/stream/player/aac.rs).
 AAC uses the CPU0 software FFT, leaving the hardware FFT to CPU1 for
 key lock. Each deck keeps its own overlap and noise history. Decoding
-borrows 5120 float slots in the unused tails of the shared PCM planes.
+borrows 5,120 float slots in the unused tails of the shared PCM planes.
 
-ADTS supports one 1024-frame block per packet and skips an optional
-CRC without checking it. M4A expects an initial `ftyp` and a first track with one
+ADTS supports one 1,024-frame block per packet and skips an optional
+CRC without checking it. The [M4A reader](src/stream/player/aac/m4a.rs)
+expects an initial `ftyp` and a first track with one
 version-zero `mp4a` description with `esds`, one media extent,
 32-bit chunk offsets, `stsz` sizes, and at most eight `stsc` runs.
 Playback includes encoder priming and padding. Edit lists, encrypted
@@ -461,7 +522,8 @@ when you load the track. A two-second dialog names the deck and the
 reason for a rejected load. Its short label stays beside the track.
 **RATE** means an unsupported sample rate. **CHANS** requires stereo.
 **BLOCK** and **PACKET** indicate the FLAC limits above. **BITS** and
-**CODEC** flag unsupported PCM widths or encodings. **ERROR** means
+**CODEC** flag unsupported PCM widths or encodings. **AAC** indicates an
+unsupported AAC profile, packet, or container layout. **ERROR** means
 a read or decode failed. An unsupported track leaves the other deck live.
 Only a terminal USB failure or a new logical mount invalidates both assignments.
 
@@ -474,8 +536,9 @@ The [cue gestures](../wavegraph-dj-core/src/lib.rs) use the source frame
 that reached the DAC. A buffered jump moves the read position within
 that deck's ring. For longer jumps, the [reader](src/stream/player/seek.rs)
 keeps packet boundaries for saved cues, restores a FAT cursor, and decodes
-up to the requested frame. It warms up MP3's bit reservoir first. The
-two decks still take turns one packet at a time. A jump into an unvisited
+up to the requested frame. For MP3 it warms up the bit reservoir. For
+AAC it requests up to two extra packets to rebuild the overlap and window
+history. The two decks still take turns one packet at a time. A jump into an unvisited
 part of a compressed file can take time. PCM can skip directly by byte
 offset. All bookmarks stay in RAM.
 
@@ -500,8 +563,12 @@ the previous play or pause state at the new position. Reverse travel
 can still pause on slow drives, long backspins beyond the recent packet
 index, or MP3 decoder warmup. It stops at the start of the track.
 
-The beat effects use a clock of 128 BPM
-adjusted by pitch and bend. The rails show the adjusted BPM, the original
+The beat effects follow the recording BPM, adjusted by pitch and bend.
+A sync link uses its unrounded target. Until analysis finds a tempo,
+the base clock runs at 128 BPM. Implausible rates below 3 BPM use
+the same fallback. Scrubbing moves the modulation phase without
+retiming feedback. Pause keeps the last repeat spacing while the
+tail decays. The rails show the adjusted BPM, the original
 key, elapsed source time, and pitch. Changing tempo changes the pitch
 unless key lock is enabled. There is no gapless trim in this image.
 
@@ -667,8 +734,9 @@ between 60 and 200 BPM after six seconds of signal and checks again
 every two seconds. Key detection needs at least eight tonal windows
 (about two seconds of pitched audio) and scores major and minor keys.
 Silence, drums, or an ambiguous intro can leave either field blank.
-Half-time and double-time readings are possible. The estimates are for
-the display and do not change Beat FX timing.
+Half-time and double-time readings are possible. An accepted estimate
+drives Beat FX until an export supplies a more reliable tempo. A sync
+link keeps the tempo captured when engaged until you unlink the decks.
 
 CUE retains the accumulated overview and estimates. Replacing a track
 or retiring its logical mount clears them. All generated data stays in SRAM.
@@ -703,8 +771,16 @@ a retry. For a deck playing at +2.3%, multiply its IN value by 1.023
 before adding the two costs. Compare several readings over the same passage.
 
 Watch BUF while opening large directories and loading tracks with
-analysis. CPU1 PEAK excludes decoding and analysis on CPU0. Repeat with 16-bit FLAC
-on A, then a 24-bit, 48 kHz FLAC on B. Check pitch at +8% with the rim
+analysis. CPU1 PEAK excludes decoding and analysis on CPU0. Mix a stereo
+AAC-LC M4A on A with an ADTS file on B. Try a long seek on one deck
+while the other plays. Repeat with 16-bit FLAC on A and 24-bit, 48 kHz
+FLAC on B. Try a four-beat Echo on A and a four-beat Spiral on B.
+At 120 BPM the first repeat should arrive two seconds after a hit.
+Stop A before it repeats and listen for its tail. Confirm that B
+keeps running. Try 80 BPM and check that FIT shows 2. Check XR and
+BUF while changing the two intervals independently. Enable Master,
+then return to the deck effects and listen for stale repeats.
+Check pitch at +8% with the rim
 held forward. Mix a 24-bit WAV with a 24-bit AIFF and watch BUF under
 the higher USB read load. Load from Files, check each moving waveform,
 and verify that pausing freezes that deck's trace. Try an unsupported
@@ -813,7 +889,7 @@ mkdir -p work
 head -c 288 /dev/zero > djfm.xip.bin
 cat wavegraph-djfm.bin >> djfm.xip.bin
 FM1_LCD_TIMED=1 fm1-emu --bin djfm.xip.bin --entry 0x02000120 --ms 1750 \
-    --keys '90:pot:830,200-260:PLAY,310:PRESETS:+1,450-505:PLAY,575-625:GLO,690-735:FX,755-810:SEL,825:K4:-7,910:K3:+3,980:SELECT:-1,1040-1090:SEL,1100:K1:+6,1180:ALGO:-1,1210-1260:EDIT,1290:K2:+1,1400-1680:HOME' \
+    --keys '90:pot:830,200-260:PLAY,310:PRESETS:+1,450-505:PLAY,575-625:GLO,690-735:FX,755-810:SEL,825:K4:-7,910:K3:+3,980:SELECT:-1,1040-1090:SEL,1100:K1:+6,1180:ALGO:-1,1210:K2:+1,1290:K4:+1,1400-1680:HOME' \
     --wav test.wav --snap 430,550,670,960,1200,1380,1620,1730
 ```
 
@@ -885,9 +961,17 @@ playback. A full reconnect takes longer than the buffered audio lasts.
 The DAC task copies at most 320 stereo frames per strip into the next
 CPU1 block, or 258 with `--linear`. Key lock can copy an extra 1,664
 stereo frames for one deck per block. It never waits on USB.
-The first quarter beat of echo stays at full rate. Longer delays use
-lower-bandwidth history up to two beats.
 Host previews retain the demo bank for regression tests.
+
+Each deck keeps an independent feedback line for Echo and Spiral.
+The first 421 frames use PCM16 at the DAC rate for Spiral's short
+reflections. Both longer rings record the same feedback as logarithmic
+8-bit samples. The 1,470-byte ring averages groups of four frames
+(about 11 kHz). The 7,354-byte ring averages groups of sixteen
+(about 2.76 kHz), giving the longer repeats a darker sound. One
+sample in each ring provides interpolation. The two lines together
+use 19,332 bytes of SRAM. Playback queues keep their full capacity.
+Master reuses A's line.
 
 [The mixer](src/audio.rs) keeps separate EQ and filter state for left
 and right. A single gain ramp controls both channels. Reverb, Echo,

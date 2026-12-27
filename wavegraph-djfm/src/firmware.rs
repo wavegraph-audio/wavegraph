@@ -271,6 +271,9 @@ mod app {
                             }
                         }
                         let controls = self.shared().input.lock(|(c, _)| {
+                            #[cfg(feature = "led-lab")]
+                            session.tick(c, now);
+                            #[cfg(not(feature = "led-lab"))]
                             session.surface.tick(c, now);
                             *c
                         });

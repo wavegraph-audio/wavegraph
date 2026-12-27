@@ -3,7 +3,7 @@
 # https://assets.pioneerdjhub.com/DDJ-FLX2_MIDI_Message_List_E1.pdf
 ble_names = ["DDJ-FLX2"]
 ble_unit_numbers = true
-repair_leds = true
+repair_interval_ms = 40
 reverse_tempo = true
 jog_encoding = "centered"
 # Assume the DDJ-200 resolution until someone measures a turn over BLE.

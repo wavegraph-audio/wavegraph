@@ -22,6 +22,19 @@ impl FxPad {
     pub const ALL: [Self; 4] = [Self::One, Self::Two, Self::Three, Self::Four];
 }
 
+/// Independent effect selection on the bottom row of the FX bank.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FxSelector {
+    /// First pad on the bottom row.
+    Five,
+    /// Second pad on the bottom row.
+    Six,
+}
+
+impl FxSelector {
+    pub(crate) const ALL: [Self; 2] = [Self::Five, Self::Six];
+}
+
 /// An input accepted by a Mix Ultra button layout.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Input {
@@ -45,14 +58,14 @@ pub struct DeckButtons {
     pub sync: Button,
     /// HOT CUE A through H, including the shifted layer.
     pub hot_cues: [Button; HOT_CUES],
-    /// Select one pad and enable all four choices. `None` unbinds the row.
+    /// Select a knob assignment. `None` unbinds both FX rows.
     pub fx: Option<FxPad>,
 }
 
 /// The current bindings. Index by [`Deck`] to configure one strip.
 /// Build from the same player state on input and on each feedback tick.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Buttons([DeckButtons; 2]);
+pub struct Buttons([DeckButtons; 2], Option<[Option<FxSelector>; 2]>);
 
 impl Index<Deck> for Buttons {
     type Output = DeckButtons;
@@ -68,14 +81,28 @@ impl IndexMut<Deck> for Buttons {
     }
 }
 
-// Each strip starts with PLAY and CUE. SYNC lamps follow both strips.
+// The fixed prefix ends with both SYNC lamps. Optional selectors come last.
 const TRANSPORT: usize = 2;
 const HOT_CUES: usize = 8;
 const STRIP: usize = TRANSPORT + HOT_CUES + FxPad::ALL.len();
 
 impl Buttons {
-    /// Number of addressable lamps across both strips, including SYNC.
+    /// Size of the original Mix Ultra layout, including SYNC.
     pub const LAMPS: usize = 2 * STRIP + 2;
+
+    /// Maximum number of lamp addresses with both selector pairs.
+    pub const MAX_LAMPS: usize = Self::LAMPS + 2 * FxSelector::ALL.len();
+
+    /// Register the bottom-row selectors alongside each bound FX row.
+    /// A deck with an unlisted algorithm uses `None` to darken both pads.
+    /// Call on each snapshot for the lifetime of the connection.
+    pub fn bind_fx_selectors(&mut self, selected: [Option<FxSelector>; 2]) {
+        self.1 = Some(selected);
+    }
+
+    pub(crate) fn fx_selectors(&self) -> Option<[Option<FxSelector>; 2]> {
+        self.1
+    }
 
     /// Filter presses using the binding that supplies each lamp.
     /// Always forward releases in case a preview outlived its binding.
@@ -102,11 +129,12 @@ impl Buttons {
         available.then_some(input)
     }
 
-    /// Complete MIDI feedback at the given 100 Hz tick. For a slow link,
-    /// keep [`ButtonLights`] across ticks to send only changed values.
+    /// The original 30 lamps at the given 100 Hz tick. Use
+    /// [`crate::Mapping::feedback`] to include optional FX selectors.
     #[must_use]
     pub fn messages(&self, ticks: u32) -> [[u8; 3]; Self::LAMPS] {
-        ULTRA.feedback(self, ticks).messages
+        let frame = ULTRA.feedback(self, ticks);
+        core::array::from_fn(|i| frame.messages[i])
     }
 }
 
@@ -118,11 +146,11 @@ impl Buttons {
     reason = "accepted writes belong to one live connection"
 )]
 pub struct ButtonLights {
-    known: u32,
-    lit: u32,
+    known: u64,
+    lit: u64,
 }
 
-const _: () = assert!(Buttons::LAMPS <= u32::BITS as usize);
+const _: () = assert!(Buttons::MAX_LAMPS <= u64::BITS as usize);
 
 impl ButtonLights {
     /// Refresh every lamp after connection loss, including dark pads.
@@ -138,7 +166,7 @@ impl ButtonLights {
     }
 
     pub(crate) fn forget(&mut self, index: usize) {
-        self.known &= !(1_u32 << index);
+        self.known &= !(1_u64 << index);
     }
 
     /// Send up to `budget` changed messages and return the accepted count.
@@ -166,7 +194,7 @@ impl ButtonLights {
             if count == budget {
                 break;
             }
-            let bit = 1_u32 << i;
+            let bit = 1_u64 << i;
             let value = if message[2] == 0 { 0 } else { bit };
             if self.known & bit != 0 && self.lit & bit == value {
                 continue;
@@ -255,6 +283,59 @@ mod tests {
                 assert!(messages.contains(&[0x97, note, if pad == selected { 127 } else { 0 }]));
             }
             assert!(!messages.iter().any(|m| m[1] == 0x11));
+        }
+    }
+
+    #[test]
+    fn effect_selection_is_independent_of_the_knob_and_requires_the_fx_bank() {
+        let mut buttons = Buttons::default();
+        let deck = Deck::B;
+        let status = [0x97, 0x25, 127];
+        buttons[deck].fx = Some(FxPad::Two);
+        assert_eq!(ULTRA.fx_selector_press(&buttons, status), None);
+        assert_eq!(ULTRA.feedback(&buttons, 0).messages().len(), 30);
+        buttons.bind_fx_selectors([None, Some(FxSelector::Six)]);
+        for (note, pad) in [(0x24, FxSelector::Five), (0x25, FxSelector::Six)] {
+            assert_eq!(
+                ULTRA.fx_selector_press(&buttons, [0x97, note, 127]),
+                Some((deck, pad))
+            );
+            assert_eq!(ULTRA.fx_selector_press(&buttons, [0x97, note, 0]), None);
+            assert_eq!(ULTRA.fx_selector_press(&buttons, [0x87, note, 64]), None);
+        }
+        let full = ULTRA.feedback(&buttons, 0);
+        let messages = full.messages();
+        assert_eq!(messages.len(), Buttons::MAX_LAMPS);
+        assert_eq!(&messages[..Buttons::LAMPS], &buttons.messages(0));
+        assert!(messages.contains(&[0x97, 0x21, 127]));
+        assert!(messages.contains(&[0x97, 0x24, 0]));
+        assert!(messages.contains(&status));
+        buttons[deck].fx = None;
+        assert_eq!(ULTRA.fx_selector_press(&buttons, status), None);
+        let dark = ULTRA.feedback(&buttons, 0);
+        assert!(dark.messages().contains(&[0x97, 0x25, 0]));
+    }
+
+    #[test]
+    fn both_fx_rows_leave_all_eight_hot_cues_available_on_each_deck() {
+        let mut buttons = Buttons::default();
+        buttons.bind_fx_selectors([Some(FxSelector::Five), Some(FxSelector::Six)]);
+        for (deck, ch) in [(Deck::A, 0x96), (Deck::B, 0x97)] {
+            buttons[deck].fx = Some(FxPad::Three);
+            for slot in 0..8_u8 {
+                buttons[deck].hot_cues[usize::from(slot)].register();
+                let press = [ch, slot, 127];
+                assert_eq!(ULTRA.fx_selector_press(&buttons, press), None);
+                assert_eq!(
+                    buttons.decode(press),
+                    Some(Input::Control(Control::HotCue {
+                        deck,
+                        slot,
+                        clear: false
+                    }))
+                );
+                assert!(ULTRA.feedback(&buttons, 0).messages().contains(&press));
+            }
         }
     }
 

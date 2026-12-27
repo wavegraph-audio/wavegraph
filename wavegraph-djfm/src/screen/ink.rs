@@ -281,7 +281,7 @@ mod tests {
                 1 => status.splash = None,
                 2 => status.levels = [[127, 255], [9, 200]],
                 3 => controls.bank = Bank::Fx,
-                4 => controls.bank = Bank::Edit,
+                4 => controls.decks[0].other_amount = 70,
                 5 => controls.overview = false,
                 6 => controls.browser.browse(1),
                 7 => controls.browser.open = false,

@@ -2,7 +2,7 @@
 # https://github.com/mixxxdj/mixxx/blob/8ec883803fe6848ca14da39681cda8ebc57e8e13/res/controllers/Hercules%20DJControl%20MIX.midi.xml
 # https://github.com/mixxxdj/mixxx/blob/8ec883803fe6848ca14da39681cda8ebc57e8e13/res/controllers/Hercules-DJControl-MIX-scripts.js
 ble_names = ["DJControl Mix", "Hercules DJControl Mix"]
-repair_leds = true
+repair_interval_ms = 40
 jog_ticks_per_turn = 248
 
 [master]

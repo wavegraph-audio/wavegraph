@@ -30,7 +30,7 @@ const STILLS: [usize; 5] = [120, 195, 285, 442, 550];
 /// Sample the performance at eight panel sweeps per quarter note. Pair
 /// each simulated switch snapshot with the detents from that same sweep.
 fn perform(controls: &mut Controls, tick: usize) {
-    use Button::{Edit, Fx, Glo, Play, Rec, Sel};
+    use Button::{Fx, Glo, Play, Rec, Sel};
     use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Presets, Select};
 
     let beat = tick / 8;
@@ -42,7 +42,6 @@ fn perform(controls: &mut Controls, tick: usize) {
         (16, 0) => &[Fx, Sel],
         (24 | 25 | 34 | 46, 0) => &[Sel],
         (28, 0) => &[Sel, Glo],
-        (29 | 33, 0) => &[Edit],
         (48, 0) => &[Fx],
         _ => &[],
     };
@@ -63,22 +62,21 @@ fn perform(controls: &mut Controls, tick: usize) {
         |switch| key.is_some_and(|k| switch == Switch::Piano(k)),
         |encoder| match (encoder, beat, sub) {
             // Lower B for the scratch, launch on bar three, and blend.
-            (Presets, 4 | 56, 0) | (Select, 25, 0) => 1,
-            (Presets, 54, 0) | (Select, 16 | 34, 0) => -1,
+            (Presets, 4 | 56, 0) | (Select, 25 | 35, 0) => 1,
+            (Presets, 54, 0) | (Select, 16 | 34 | 46, 0) => -1,
             (Knob3, 4, 0) => -23,
             (Knob3, 8..12, 0 | 2 | 4 | 6) => 1,
             (Knob2, 8..12, 0 | 4) => -1,
 
             // Sweep A's high-pass through a half-beat echo. Follow with
-            // an accelerating slicer fill on B before opening EDIT.
+            // an accelerating slicer fill on B.
             (Knob1, 16..20, 0 | 2 | 4 | 6) => 1,
-            (Knob1, 20..24, 0 | 2 | 4 | 6) | (Knob2, 26 | 27, 0) | (Algorithm, 25, 0) => -1,
-            (Knob2, 30, 0) | (Knob4, 31, 0) => 1,
-            (Algorithm, 34, 0) => -1,
+            (Knob1, 20..24, 0 | 2 | 4 | 6) | (Knob4, 16 | 25..=27, 0) | (Algorithm, 25, 0) => -1,
+            (Algorithm, 34, 0) => 2,
 
-            // Bring up B's new reverb while A's flanger is engaged.
-            (Knob4, 34..40, 0 | 2 | 4 | 6) => 1,
-            (Knob4, 40..46, 0 | 2 | 4 | 6) => -1,
+            // Bring up B's reverb while A's flanger is engaged.
+            (Knob2, 35..40, 0 | 2 | 4 | 6) => 1,
+            (Knob2, 40..45, 0 | 2 | 4 | 6) => -1,
 
             // A drops its kick at bar thirteen. Pull its remaining 27
             // detents out, lift B to its starting gain, then pitch up
@@ -399,10 +397,10 @@ pub(crate) fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controls::{Bank, Beat, Channel};
+    use crate::controls::{Bank, Beat, Channel, Route};
 
     #[test]
-    fn performance_stages_effects_before_applying_them() {
+    fn performance_edits_one_strip_while_the_other_is_live() {
         let mut controls = Controls::new();
         for tick in 0..512 {
             perform(&mut controls, tick);
@@ -415,21 +413,17 @@ mod tests {
                 5 => assert_eq!(b.scrub, 1),
                 6 => assert_eq!(b.scrub, -1),
                 8 => assert!(a.playing && b.playing && b.scrub == 0),
-                20 => assert!(controls.fx.enabled && a.amount > 0),
-                27 => assert!(controls.fx.enabled && controls.fx.division == 0),
+                20 => assert!(controls.edited_fx().enabled && a.amount > 0),
+                27 => assert!(controls.edited_fx().enabled && controls.edited_fx().division == 0),
                 32 => {
-                    assert_eq!(controls.bank, Bank::Edit);
-                    assert_eq!(
-                        (controls.fx.beat, b.channel),
-                        (Beat::Slicer, Channel::Filter)
-                    );
-                }
-                34 => {
                     assert_eq!(controls.bank, Bank::Fx);
-                    assert_eq!(
-                        (controls.fx.beat, b.channel),
-                        (Beat::Flanger, Channel::Reverb)
-                    );
+                    assert_eq!(controls.edited_fx().beat, Beat::Slicer);
+                }
+                34 => assert_eq!(controls.edited_fx().beat, Beat::Flanger),
+                38 => {
+                    assert!(controls.fx.unit(Route::A).enabled);
+                    assert!(b.insert_amount(Channel::Reverb) > 0);
+                    assert_eq!(a.insert_amount(Channel::Reverb), 0);
                 }
                 56 => assert!(!a.playing && b.playing),
                 _ => {}

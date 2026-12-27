@@ -199,7 +199,7 @@ mod tests {
         }
 
         press(&mut c, Button::Sel);
-        assert!(c.fx.enabled);
+        assert!(c.edited_fx().enabled);
         assert_eq!(c.buttons()[Id::Sel].animation(), Some(Animation::Steady));
         for _ in 0..12 {
             assert!(c.leds(&mut lights, 0).is_on(Button::Sel));
@@ -287,7 +287,7 @@ mod tests {
         assert!(!c.browser.open);
         assert_eq!(c.browser.pop(), None);
         assert_eq!(c.focus, 0);
-        assert!(!c.fx.enabled);
+        assert!(!c.edited_fx().enabled);
         press(&mut c, Button::Home);
         c.clear_usb();
         c.startup.mount(true);
