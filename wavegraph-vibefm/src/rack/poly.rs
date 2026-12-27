@@ -319,6 +319,7 @@ mod tests {
     use crate::{
         edit::{BassEdit, Edit, Voicing},
         instrument::Instrument,
+        output::Output,
         rack::Rack,
     };
     use wavegraph_core::{midi::MidiMessage, sample::FromSample};
@@ -586,7 +587,7 @@ mod tests {
     fn six_gates_match_the_bank_through_restrikes_release_and_stealing() {
         for (rate, hz) in [(44_100., 44_100), (48_000., 48_000), (96_000., 96_000)] {
             let mut storage = None;
-            let mut rack = Rack::with_tuning(rate, (), &mut storage);
+            let mut rack = Rack::with_output(rate, Output::new(()), &mut storage);
             rack.assign(1, Instrument::Poly, 0);
             let clock = Tuning::new(hz, 1).expect("test clock");
             let mut bank = Polysynth::new_with_idle_suspension(&clock);

@@ -4,23 +4,15 @@ use crate::{
     instrument::Instrument,
     link::{Meters, Reader, Settings, Snapshots, Writer},
     output::Port,
-    panel::{self, Display},
+    panel::Display,
     rack::Rack,
     scope::{Capture, FLAT, Published, Trace},
 };
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use vibefm::{
+    AudioBlock, AudioOut, Button, ControlHost, Encoder, Framebuffer, InPlace, NoteMode, Transport,
+};
 use wavegraph_core::sample::FromSample;
-
-unsafe extern "C" {
-    fn vibe_notes(flags: i32);
-    fn vibe_cv_out(volts: f32);
-    fn vibe_gate_out(on: i32);
-    fn vibe_midi_send_at(status: u8, key: u8, value: u8, frame: i32) -> i32;
-    fn vibe_led_ring(encoder: i32, value: f32, bipolar: i32);
-    fn vibe_led_pad(pad: i32, rgb: u32, level: f32);
-    fn vibe_led_button(button: i32, rgb: u32, level: f32);
-    fn vibe_label(button: i32, text: *const core::ffi::c_char);
-}
 
 struct ControlFlow {
     controls: Controls,
@@ -31,24 +23,22 @@ struct ControlFlow {
 
 // The SDK's MIDI queue has one producer. After initialization the audio
 // callback owns MIDI, pitch, and gate, including front-panel notes.
-struct SdkPort;
-impl Port for SdkPort {
-    fn midi(&mut self, frame: usize, [status, key, value]: [u8; 3]) -> bool {
-        let frame = i32::try_from(frame).expect("bounded VIBE audio block");
-        // SAFETY: scalar arguments, called on the sole writer.
-        unsafe { vibe_midi_send_at(status, key, value, frame) == 0 }
+impl Port for AudioOut {
+    fn midi(&mut self, frame: usize, bytes: [u8; 3]) -> bool {
+        self.send_at(frame, bytes)
     }
+
     fn pitch(&mut self, volts: f32) {
-        // SAFETY: scalar SDK setter on the sole writer.
-        unsafe { vibe_cv_out(volts) }
+        self.set_cv(volts);
     }
+
     fn gate(&mut self, high: bool) {
-        // SAFETY: scalar SDK setter on the sole writer.
-        unsafe { vibe_gate_out(i32::from(high)) }
+        self.set_gate(high);
     }
 }
+
 struct AudioFlow {
-    rack: Rack<'static, SdkPort>,
+    rack: Rack<'static, AudioOut>,
     reader: Reader<'static>,
     last: Settings,
     scope: Capture,
@@ -56,8 +46,6 @@ struct AudioFlow {
 }
 static mut SNAPSHOTS: Option<Snapshots> = None;
 static mut TUNING: Option<wavegraph_core::Tuning> = None;
-static mut CONTROL: Option<ControlFlow> = None;
-static mut AUDIO: Option<AudioFlow> = None;
 static SCOPES: [Published; 4] = [const { Published::new() }; 4];
 static SCOPE_CHANNEL: AtomicU32 = AtomicU32::new(0);
 static STOPPED: AtomicU32 = AtomicU32::new(0);
@@ -93,11 +81,11 @@ impl ControlFlow {
             self.controls.automation = [[u8::MAX; 10]; 4];
         }
     }
-    fn event(&mut self, event: &Event) {
+    fn event(&mut self, host: &mut impl ControlHost, event: &Event) {
         self.sync_automation();
         self.controls.event_at(event, &METERS);
         if self.controls.take_save_request() {
-            let saved = crate::save::save(&self.controls);
+            let saved = crate::save::save(host, &self.controls);
             self.controls
                 .patterns
                 .notice(if saved { "SAVED" } else { "SAVE FAILED" });
@@ -106,7 +94,7 @@ impl ControlFlow {
         self.controls.settings.revision = self.controls.settings.revision.wrapping_add(1);
         self.writer.publish(&self.controls);
     }
-    fn rings(&self, sounding: &[[u8; 10]; 4]) {
+    fn rings(&self, host: &mut impl ControlHost, sounding: &[[u8; 10]; 4]) {
         let c = &self.controls;
         let ch = c.channel;
         let mut rings = [None; 7];
@@ -213,15 +201,12 @@ impl ControlFlow {
         }
         for (i, value) in (0..7).zip(rings) {
             if let Some(v) = value {
-                // SAFETY: display flow publishes scalar encoder positions.
-                unsafe {
-                    vibe_led_ring(i, v, 0);
-                }
+                host.set_encoder(Encoder(i), v, false);
             }
         }
     }
 
-    fn lights(&self, meters: &Meters) {
+    fn lights(&self, host: &mut impl ControlHost, meters: &Meters) {
         let c = &self.controls;
         let head = meters.record_step(
             c.channel,
@@ -231,43 +216,54 @@ impl ControlFlow {
         );
         for pad in 0..16 {
             let (rgb, level) = c.pad_light(pad, head.map(|(step, _)| step));
-            // SAFETY: the control flow owns the SDK's display and lights.
-            unsafe { vibe_led_pad(i32::from(pad), rgb, level) }
+            host.set_pad(pad, rgb, level);
         }
-        // SAFETY: VB_REC is button 21 in the pinned SDK.
-        unsafe {
-            vibe_led_button(
-                21,
-                wavegraph_ui::palette::rack::PEAK,
-                f32::from(u8::from(c.patterns.recording)),
-            )
-        }
+        host.set_button(
+            Button::REC,
+            wavegraph_ui::palette::rack::PEAK,
+            f32::from(u8::from(c.patterns.recording)),
+        );
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn vibe_on_flows() -> i32 {
-    2
-}
+struct InstrumentRack;
 
-#[unsafe(no_mangle)]
-extern "C" fn vibe_on_init(rate: f32) {
-    // SAFETY: the SDK stops both flows before initialization. Drop the old
-    // endpoints before replacing their backing storage. Taking AUDIO drops
-    // all voices borrowing TUNING before start_audio replaces the table.
-    // Afterwards only the audio flow reads the shared tuning table.
-    unsafe {
-        CONTROL = None;
-        let audio = &raw mut AUDIO;
-        let control = &raw mut CONTROL;
-        let previous = (*audio).take().map(|a| a.rack.output);
+vibefm::firmware!(in_place InstrumentRack);
+
+impl InPlace for InstrumentRack {
+    type Control = ControlFlow;
+    type Audio = AudioFlow;
+    const NOTES: NoteMode = NoteMode::Notes {
+        pads: true,
+        own_octave: false,
+    };
+
+    unsafe fn start(
+        rate: f32,
+        host: &mut impl ControlHost,
+        control: &mut Option<ControlFlow>,
+        audio: &mut Option<AudioFlow>,
+    ) {
+        // Drop both endpoints and the voices borrowing TUNING before
+        // reusing either static. Keep the old writer for pending note-offs.
+        *control = None;
+        let previous = audio.take().map(|a| a.rack.output);
+        // SAFETY: the SDK has stopped both flows, and the previous owners
+        // of the snapshots and tuning table are gone.
         let storage = &raw mut SNAPSHOTS;
         let tuning = &raw mut TUNING;
-        let (writer, reader) = exchange(&mut *storage);
-        start_audio(&mut *audio, rate, previous, reader, &mut *tuning);
-        start_controls(&mut *control, writer);
-        if let Some(c) = (*control).as_mut()
-            && let Some(ok) = crate::save::load(&mut c.controls)
+        let (writer, reader) = unsafe { exchange(&mut *storage) };
+        let mut output = previous.unwrap_or_else(|| {
+            // SAFETY: only the first startup claims a writer. Subsequent
+            // initializations transfer it with the previous output state.
+            crate::output::Output::new(unsafe { AudioOut::claim() })
+        });
+        output.reset();
+        // SAFETY: the old voices have released the tuning table.
+        start_audio(audio, rate, output, reader, unsafe { &mut *tuning });
+        start_controls(control, writer);
+        if let Some(c) = control.as_mut()
+            && let Some(ok) = crate::save::load(host, &mut c.controls)
         {
             c.controls
                 .patterns
@@ -282,12 +278,87 @@ extern "C" fn vibe_on_init(rate: f32) {
         STOPPED.store(0, Relaxed);
         APPLIED.store(0, Relaxed);
         METERS.clear();
-        vibe_notes(1 | 4); // SDK notes and pad notes
-        if let Some(c) = (*control).as_ref() {
+        if let Some(c) = control.as_ref() {
             for (i, label) in (0..6).zip(c.controls.labels()) {
-                vibe_label(i, label.as_ptr());
+                host.label(Button(i), label);
             }
         }
+    }
+
+    fn on_event(c: &mut ControlFlow, host: &mut impl ControlHost, event: Event) {
+        let old = c.controls.channel;
+        let labels = c.controls.labels();
+        let old_instrument = c.controls.instrument(old);
+        c.event(host, &event);
+        if old != c.controls.channel || old_instrument != c.controls.instrument(old) {
+            SCOPE_CHANNEL.store(
+                u32::try_from(c.controls.channel).expect("rack channel"),
+                Relaxed,
+            );
+            c.trace = FLAT;
+        }
+        for (i, label) in c.controls.labels().into_iter().enumerate() {
+            if label != labels[i] {
+                host.label(Button(u8::try_from(i).expect("softkey")), label);
+            }
+        }
+    }
+
+    fn on_draw(c: &mut ControlFlow, host: &mut impl ControlHost, mut frame: Framebuffer<'_>) {
+        let pixels = frame.pixels_mut();
+        let stopped = STOPPED.load(core::sync::atomic::Ordering::Acquire);
+        let waiting_for_stop = stopped != c.controls.settings.panic;
+        c.sync_automation();
+        let values = c.controls.automation;
+        c.rings(host, &values);
+        if waiting_for_stop {
+            c.trace = FLAT;
+        } else if let Some(scope) = SCOPES.get(c.controls.channel) {
+            scope.read_into(&mut c.trace);
+        }
+        let meters = if waiting_for_stop { &QUIET } else { &METERS };
+        c.lights(host, meters);
+        c.display
+            .draw(pixels, &mut c.controls, meters, &c.trace, values);
+    }
+
+    fn render(a: &mut AudioFlow, block: AudioBlock<'_>, _: Option<Transport>) {
+        a.rack.output.port.begin_block(&block);
+        let AudioBlock { left, right, .. } = block;
+        let old = a.reader.assignments()[a.channel];
+        if let Some(settings) = a.reader.receive(&mut a.rack) {
+            if settings.panic != a.last.panic {
+                a.scope.reset();
+                for scope in &SCOPES {
+                    scope.publish(&FLAT);
+                }
+                METERS.take_peaks();
+            }
+            settings.apply(&a.last, &mut a.rack);
+            a.last = *settings;
+        }
+        let channel = usize::try_from(SCOPE_CHANNEL.load(Relaxed)).expect("rack channel");
+        if channel != a.channel || old != a.reader.assignments()[channel] {
+            a.scope.reset();
+            if let Some(scope) = SCOPES.get(channel) {
+                scope.publish(&FLAT);
+            }
+            a.channel = channel;
+        }
+        let peaks = a
+            .rack
+            .render_stereo_with_tap(left, right, channel, |samples| {
+                if let Some(scope) = SCOPES.get(channel) {
+                    a.scope
+                        .push(samples.iter().copied().map(f32::from_sample), scope);
+                }
+            });
+        METERS.publish(&a.rack, peaks, a.reader.assignments());
+        for ch in 0..4 {
+            publish_sound(ch, a.rack.automation(ch));
+        }
+        STOPPED.store(a.last.panic, core::sync::atomic::Ordering::Release);
+        APPLIED.store(a.last.revision, core::sync::atomic::Ordering::Release);
     }
 }
 
@@ -302,15 +373,11 @@ fn exchange(storage: &'static mut Option<Snapshots>) -> (Writer<'static>, Reader
 fn start_audio(
     audio: &mut Option<AudioFlow>,
     rate: f32,
-    previous: Option<crate::output::Output<SdkPort>>,
+    output: crate::output::Output<AudioOut>,
     reader: Reader<'static>,
     tuning: &'static mut Option<wavegraph_core::Tuning>,
 ) {
-    let mut rack = Rack::with_tuning(rate, SdkPort, tuning);
-    if let Some(output) = previous {
-        rack.output = output;
-    }
-    rack.output.reset();
+    let rack = Rack::with_output(rate, output, tuning);
     *audio = Some(AudioFlow {
         rack,
         reader,
@@ -328,117 +395,4 @@ fn start_controls(control: &mut Option<ControlFlow>, writer: Writer<'static>) {
         display: Display::new(),
         trace: FLAT,
     });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn vibe_on_event(event: *const Event) {
-    // SAFETY: events and draw are serialized by the SDK and this event is live.
-    unsafe {
-        let control = &raw mut CONTROL;
-        if let (Some(c), Some(ev)) = ((*control).as_mut(), event.as_ref()) {
-            let old = c.controls.channel;
-            let labels = c.controls.labels();
-            let old_instrument = c.controls.instrument(old);
-            c.event(ev);
-            if old != c.controls.channel || old_instrument != c.controls.instrument(old) {
-                SCOPE_CHANNEL.store(
-                    u32::try_from(c.controls.channel).expect("rack channel"),
-                    Relaxed,
-                );
-                c.trace = FLAT;
-            }
-            for (i, label) in c.controls.labels().into_iter().enumerate() {
-                if label != labels[i] {
-                    vibe_label(i32::try_from(i).expect("softkey"), label.as_ptr());
-                }
-            }
-        }
-    }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn vibe_on_draw(buffer: *mut u16) {
-    // SAFETY: the SDK gives the display flow exclusive access to its entire
-    // row-major 480 x 320 framebuffer until this callback returns.
-    unsafe {
-        let control = &raw mut CONTROL;
-        if let (Some(c), Some(pixels)) = (
-            (*control).as_mut(),
-            buffer.cast::<[u16; panel::PIXELS]>().as_mut(),
-        ) {
-            let waiting_for_stop =
-                STOPPED.load(core::sync::atomic::Ordering::Acquire) != c.controls.settings.panic;
-            c.sync_automation();
-            let values = c.controls.automation;
-            c.rings(&values);
-            if waiting_for_stop {
-                c.trace = FLAT;
-            } else if let Some(scope) = SCOPES.get(c.controls.channel) {
-                scope.read_into(&mut c.trace);
-            }
-            let meters = if waiting_for_stop { &QUIET } else { &METERS };
-            c.lights(meters);
-            c.display
-                .draw(pixels, &mut c.controls, meters, &c.trace, values);
-        }
-    }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn vibe_on_audio(
-    _input: *const f32,
-    left: *mut f32,
-    right: *mut f32,
-    frames: i32,
-) {
-    let Ok(n @ 1..=256) = usize::try_from(frames) else {
-        return;
-    };
-    if left.is_null() || right.is_null() {
-        return;
-    }
-    // SAFETY: the SDK's stereo outputs are distinct, aligned arrays, borrowed
-    // exclusively here. Only the audio flow accesses the graph and reader.
-    unsafe {
-        let left = core::slice::from_raw_parts_mut(left, n);
-        let right = core::slice::from_raw_parts_mut(right, n);
-        let audio = &raw mut AUDIO;
-        if let Some(a) = (*audio).as_mut() {
-            let old = a.reader.assignments()[a.channel];
-            if let Some(settings) = a.reader.receive(&mut a.rack) {
-                if settings.panic != a.last.panic {
-                    a.scope.reset();
-                    for scope in &SCOPES {
-                        scope.publish(&FLAT);
-                    }
-                    METERS.take_peaks();
-                }
-                settings.apply(&a.last, &mut a.rack);
-                a.last = *settings;
-            }
-            let channel = usize::try_from(SCOPE_CHANNEL.load(Relaxed)).expect("rack channel");
-            if channel != a.channel || old != a.reader.assignments()[channel] {
-                a.scope.reset();
-                if let Some(scope) = SCOPES.get(channel) {
-                    scope.publish(&FLAT);
-                }
-                a.channel = channel;
-            }
-            let peaks = a
-                .rack
-                .render_stereo_with_tap(left, right, channel, |samples| {
-                    if let Some(scope) = SCOPES.get(channel) {
-                        a.scope
-                            .push(samples.iter().copied().map(f32::from_sample), scope);
-                    }
-                });
-            METERS.publish(&a.rack, peaks, a.reader.assignments());
-            for ch in 0..4 {
-                publish_sound(ch, a.rack.automation(ch));
-            }
-            STOPPED.store(a.last.panic, core::sync::atomic::Ordering::Release);
-            APPLIED.store(a.last.revision, core::sync::atomic::Ordering::Release);
-        } else {
-            left.fill(0.);
-            right.fill(0.);
-        }
-    }
 }

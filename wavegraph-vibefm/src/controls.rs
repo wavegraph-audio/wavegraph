@@ -52,15 +52,7 @@ enum Drag {
     Guitar(GuitarDrag),
 }
 
-#[repr(C)]
-pub(crate) struct Event {
-    pub(crate) kind: u8,
-    pub(crate) id: u8,
-    pub(crate) down: u8,
-    pub(crate) midi: [u8; 3],
-    pub(crate) value: f32,
-}
-const _: () = assert!(size_of::<Event>() == 12 && core::mem::offset_of!(Event, value) == 8);
+pub(crate) use vibefm::RawEvent as Event;
 const NOTE: u8 = 9;
 const BUTTON: u8 = 3;
 const ENCODER: u8 = 4;

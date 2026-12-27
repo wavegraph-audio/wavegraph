@@ -318,53 +318,30 @@ fn restore(controls: &mut Controls, file: &[u8]) -> Option<()> {
 #[cfg(target_arch = "wasm32")]
 pub(crate) use storage::{load, save};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 mod storage {
     use super::*;
-    use core::ffi::{CStr, c_char};
+    use core::ffi::CStr;
+    use vibefm::ControlHost;
 
     const NAME: &CStr = c"sequencer.bin";
 
-    unsafe extern "C" {
-        fn vibe_store_size(name: *const c_char) -> i32;
-        fn vibe_store_read(name: *const c_char, data: *mut u8, max_bytes: i32) -> i32;
-        fn vibe_store_write(name: *const c_char, data: *const u8, bytes: i32) -> i32;
-    }
-
-    /// Called during initialization. A missing save is the normal first boot.
+    /// A missing save is a normal first boot. Decode only complete reads.
     #[inline(never)]
-    pub(crate) fn load(controls: &mut Controls) -> Option<bool> {
-        // SAFETY: the name is a static, nul-terminated string.
-        let size = unsafe { vibe_store_size(NAME.as_ptr()) };
-        if size == -1 {
-            return None;
+    pub(crate) fn load(host: &mut impl ControlHost, controls: &mut Controls) -> Option<bool> {
+        let size = host.size(NAME)?;
+        if !(LEGACY_MIN..=MAX_BYTES).contains(&size) {
+            return Some(false);
         }
         let mut buffer = [0; MAX_BYTES];
-        let Some(file) = usize::try_from(size)
-            .ok()
-            .filter(|&n| n >= LEGACY_MIN)
-            .and_then(|n| buffer.get_mut(..n))
-        else {
-            return Some(false);
-        };
-        // SAFETY: SDK storage is synchronous. The exclusive output slice has
-        // exactly the checked capacity passed to the SDK.
-        let read = unsafe { vibe_store_read(NAME.as_ptr(), file.as_mut_ptr(), size) };
-        Some(read == size && restore(controls, file).is_some())
+        let file = &mut buffer[..size];
+        Some(host.read(NAME, file) == Some(size) && restore(controls, file).is_some())
     }
 
     #[inline(never)]
-    pub(crate) fn save(controls: &Controls) -> bool {
+    pub(crate) fn save(host: &mut impl ControlHost, controls: &Controls) -> bool {
         let mut buffer = Buffer::new();
-        if encode(controls, &mut buffer).is_none() {
-            return false;
-        }
-        let Ok(size) = i32::try_from(buffer.len()) else {
-            return false;
-        };
-        // SAFETY: the static name and all initialized bytes stay live for the
-        // complete synchronous write. The SDK retains neither pointer.
-        unsafe { vibe_store_write(NAME.as_ptr(), buffer.as_ptr(), size) == 0 }
+        encode(controls, &mut buffer).is_some() && host.write(NAME, &buffer)
     }
 }
 
@@ -374,6 +351,51 @@ mod tests {
 
     const WGQ2_HEADER: usize = WGQ2.len() + 3 + CHANNELS + CHANNELS * WGQ2_BANKS;
     const WGQ2_MIN: usize = WGQ2_HEADER + CHANNELS * WGQ2_BANKS * SLOTS * 9 + 4;
+
+    #[derive(Default)]
+    struct Memory {
+        bytes: Buffer,
+        short: bool,
+    }
+
+    impl vibefm::ControlHost for Memory {
+        fn set_gate(&mut self, _: bool) {}
+        fn set_cv(&mut self, _: f32) {}
+        fn set_encoder(&mut self, _: vibefm::Encoder, _: f32, _: bool) {}
+
+        fn size(&mut self, _: &core::ffi::CStr) -> Option<usize> {
+            (!self.bytes.is_empty()).then_some(self.bytes.len())
+        }
+
+        fn read(&mut self, _: &core::ffi::CStr, buffer: &mut [u8]) -> Option<usize> {
+            let count = self.bytes.len().saturating_sub(usize::from(self.short));
+            let written = buffer.get_mut(..count)?;
+            written.copy_from_slice(&self.bytes[..count]);
+            Some(count)
+        }
+
+        fn write(&mut self, name: &core::ffi::CStr, bytes: &[u8]) -> bool {
+            assert_eq!(name, c"sequencer.bin");
+            self.bytes.clear();
+            self.bytes.extend_from_slice(bytes).is_ok()
+        }
+    }
+
+    #[test]
+    fn storage_requires_the_complete_snapshot() {
+        let mut host = Memory::default();
+        let mut controls = Controls::new();
+        assert_eq!(storage::load(&mut host, &mut controls), None);
+        controls.settings.transport.bpm = 137;
+        assert!(storage::save(&mut host, &controls));
+        controls.settings.transport.bpm = 99;
+        host.short = true;
+        assert_eq!(storage::load(&mut host, &mut controls), Some(false));
+        assert_eq!(controls.settings.transport.bpm, 99);
+        host.short = false;
+        assert_eq!(storage::load(&mut host, &mut controls), Some(true));
+        assert_eq!(controls.settings.transport.bpm, 137);
+    }
 
     fn snapshot() -> Buffer {
         let mut c = Controls::new();

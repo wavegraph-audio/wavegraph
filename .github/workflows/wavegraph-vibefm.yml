@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: Vibe-FM-SDK/vibe-fm-sdk
-          ref: 1c7b938cc89b9ac505b376161244a4d4249eefec
+          ref: bf4b58f8d85a8ead9baae9d456412a438deaa630
           path: vibe-fm-sdk
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown

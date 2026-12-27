@@ -7928,6 +7928,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vibefm"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aec77d83c610a9d7723972c806d31b77499b87b4b2179c6e10aa8695c89f914c"
+
+[[package]]
 name = "visibility"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8632,6 +8638,7 @@ name = "wavegraph-vibefm"
 version = "0.3.0-pre"
 dependencies = [
  "heapless",
+ "vibefm",
  "wavegraph-303",
  "wavegraph-808",
  "wavegraph-909",

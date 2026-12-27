@@ -7,31 +7,21 @@ sdk=$(cd "$VIBE_SDK_DIR" && pwd)
 cd "$(dirname "$0")/.."
 target_dir=${CARGO_TARGET_DIR:-"$PWD/target"}
 out="$target_dir/vibefm"
-mkdir -p "$out/obj"
-zig=${ZIG:-zig}
+mkdir -p "$out"
 
-for name in vibe_sdk vibe_font; do
-    "$zig" cc -target wasm32-freestanding -O2 -ffast-math -fno-builtin-memset \
-        -matomics -mbulk-memory -I"$sdk/sdk/include" -I"$sdk/sdk/src" \
-        -c "$sdk/sdk/src/$name.c" -o "$out/obj/$name.o"
-done
-
+# vibefm's build script compiles and links the SDK and fonts once. Cargo
+# runs it in the dependency directory, so give it an absolute checkout.
+export VIBE_SDK_DIR="$sdk"
 target=wasm32-unknown-unknown
+# Keep the larger rack stack for the six-voice banks and project decoder.
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Ctarget-feature=+atomics,+bulk-memory,+mutable-globals,-reference-types" \
     cargo rustc --locked --lib -p wavegraph-vibefm --target "$target" \
-        --target-dir "$target_dir" --profile firmware --crate-type staticlib
-
-# Match the linker to Rust's LLVM. Short relocations keep indirect calls
-# readable by VIBE hosts that implement the earlier Wasm instruction set.
-rust_host=$(rustc -vV | sed -n 's/^host: //p')
-linker="$(rustc --print sysroot)/lib/rustlib/$rust_host/bin/rust-lld"
-# Leave space for four six-voice string banks and stereo chorus buffers.
-# Project loading and audio startup use this same stack at different times.
-"$linker" -flavor wasm --no-entry --export-dynamic --shared-memory \
-    --max-memory=67108864 -z stack-size=786432 --export=__heap_base \
-    --export=__data_end --compress-relocations --strip-debug \
-    "$out/obj/vibe_sdk.o" "$out/obj/vibe_font.o" \
-    "$target_dir/$target/firmware/libwavegraph_vibefm.a" -o "$out/wavegraph-vibefm.wasm"
+        --target-dir "$target_dir" --profile firmware --crate-type cdylib -- \
+        -Clink-arg=--shared-memory -Clink-arg=--max-memory=67108864 \
+        -Clink-arg=-z -Clink-arg=stack-size=786432 \
+        -Clink-arg=--export=__heap_base -Clink-arg=--export=__data_end \
+        -Clink-arg=--compress-relocations -Clink-arg=--strip-debug
+cp "$target_dir/$target/firmware/wavegraph_vibefm.wasm" "$out/wavegraph-vibefm.wasm"
 
 cp wavegraph-vibefm/firmware.json "$out/wavegraph-vibefm.json"
 cp wavegraph-vibefm/NOTICES "$out/NOTICES"

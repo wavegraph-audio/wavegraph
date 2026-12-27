@@ -411,10 +411,14 @@ impl<'a, P: Port> Rack<'a, P> {
 
     /// The host keeps one tuning table alive for the whole session. A
     /// mutable slot prevents replacing it while any voice still borrows it.
-    pub(crate) fn with_tuning(rate: f32, port: P, storage: &'a mut Option<Tuning>) -> Self {
+    pub(crate) fn with_output(
+        rate: f32,
+        output: Output<P>,
+        storage: &'a mut Option<Tuning>,
+    ) -> Self {
         let (rate, hz) = Self::host_rate(rate);
         let tuning = storage.insert(Tuning::new(hz, 1).expect("valid host clock"));
-        Self::build(rate, hz, port, tuning)
+        Self::build(rate, hz, output, tuning)
     }
 
     #[cfg(test)]
@@ -424,12 +428,12 @@ impl<'a, P: Port> Rack<'a, P> {
             3200 => &const { Tuning::new(3200, 1).expect("sequencer test clock") },
             44100 => &const { Tuning::new(44100, 1).expect("CD clock") },
             48000 => &const { Tuning::new(48000, 1).expect("studio clock") },
-            _ => unreachable!("use with_tuning for other test clocks"),
+            _ => unreachable!("use with_output for other test clocks"),
         };
-        Self::build(rate, hz, port, tuning)
+        Self::build(rate, hz, Output::new(port), tuning)
     }
 
-    fn build(rate: f32, hz: u32, port: P, tuning: &'a Tuning) -> Self {
+    fn build(rate: f32, hz: u32, output: Output<P>, tuning: &'a Tuning) -> Self {
         // Initialize each strip in its own destination. array::from_fn
         // stages another complete bank of string and chorus delay lines
         // on the stack in debug builds.
@@ -438,7 +442,7 @@ impl<'a, P: Port> Rack<'a, P> {
             sequence: Sequence::new(hz),
             strips: [strip(0), strip(1), strip(2), strip(3)],
             mixer: ChannelMixer::new().with_dry_headroom(1),
-            output: Output::new(port),
+            output,
         }
     }
 
@@ -761,7 +765,7 @@ mod tests {
     fn mono_tracks_the_shared_voice_across_clocks_legato_and_release() {
         for (rate, hz) in [(44_100., 44_100), (48_000., 48_000), (96_000., 96_000)] {
             let mut storage = None;
-            let mut rack = Rack::with_tuning(rate, (), &mut storage);
+            let mut rack = Rack::with_output(rate, Output::new(()), &mut storage);
             rack.assign(3, Instrument::Mono, 0);
             let tuning = Tuning::new(hz, 1).expect("test clock");
             let mut reference = SubtractiveVoice::new(&tuning);
