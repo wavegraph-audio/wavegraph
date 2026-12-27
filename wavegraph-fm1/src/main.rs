@@ -57,6 +57,9 @@ mod parameter;
 mod quick_mix;
 #[cfg(any(target_os = "none", test))]
 mod remote;
+#[cfg(all(test, not(target_os = "none")))]
+#[path = "screen/reveal.rs"]
+mod reveal;
 #[cfg(any(target_os = "none", test))]
 mod sampler;
 #[cfg(any(target_os = "none", test))]
