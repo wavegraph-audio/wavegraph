@@ -105,7 +105,7 @@ pub struct RadersAvx2<A: AvxNum, T> {
     output_index_mapping: Box<[__m128i]>,
     twiddles: Box<[A::VectorType]>,
 
-    inner_fft: Arc<dyn Fft<T>>,
+    inner_fft: Arc<dyn Fft<T> + Send + Sync>,
 
     len: usize,
 
@@ -125,7 +125,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
     /// # Panics
     /// Panics if the supported length (inner FFT length plus one) is not an odd prime.
     #[inline]
-    pub fn new(inner_fft: Arc<dyn Fft<T>>) -> Result<Self, ()> {
+    pub fn new(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Result<Self, ()> {
         // Internal sanity check: Make sure that A == T.
         // This struct has two generic parameters A and T, but they must always be the same, and are only kept separate to help work around the lack of specialization.
         // It would be cool if we could do this as a static_assert instead
@@ -155,7 +155,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
         clippy::arithmetic_side_effects,
         reason = "Products of two 31-bit indices fit x86_64 usize. Twiddle scaling and conjugation use floating point."
     )]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>, inner_fft_len: usize) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>, inner_fft_len: usize) -> Self {
         unsafe {
             // The gather bound keeps products of indices within 62 bits.
             let len = inner_fft_len
@@ -202,7 +202,9 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
 
             //precompute a FFT of our reordered twiddle factors
             let mut inner_fft_scratch = vec![Zero::zero(); required_inner_scratch];
-            inner_fft.process_with_scratch(&mut inner_fft_input, &mut inner_fft_scratch);
+            inner_fft
+                .process_with_scratch(&mut inner_fft_input, &mut inner_fft_scratch)
+                .expect("internal AVX plan and exact scratch");
 
             // When computing the FFT, we'll want this array to be pre-conjugated, so conjugate it. at the same time, convert it to vectors for convenient use later.
             let conjugation_mask =
@@ -405,7 +407,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         unsafe {
             // Specialization workaround: See the comments in FftPlannerAvx::new() for why these calls to array_utils::workaround_transmute are necessary
             let transmuted_input: &[Complex<A>] = array_utils::workaround_transmute(input);
@@ -425,7 +427,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
         // len - 1 elements in scratch hold the convolution between them
         // and can be too short for the inner plan's own scratch space.
         self.inner_fft
-            .process_with_scratch(inner_output, extra_scratch);
+            .process_with_scratch(inner_output, extra_scratch)?;
 
         // inner_output[0] now contains the sum of elements 1..n. we want the sum of all inputs, so all we need to do is add the first input
         *first_output = inner_output[0] + *first_input;
@@ -450,7 +452,8 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
         // Of course, we have to conjugate it, just like we conjugated the complex multiplied above
         scratch[0] = scratch[0] + first_input.conj();
 
-        self.inner_fft.process_with_scratch(scratch, extra_scratch);
+        self.inner_fft
+            .process_with_scratch(scratch, extra_scratch)?;
         scratch2[0] = *first_input;
 
         // copy the final values into the output, reordering as we go
@@ -462,6 +465,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
                 array_utils::workaround_transmute_mut(output);
             self.finalize_raders(transmuted_input, transmuted_output);
         }
+        Ok(())
     }
 
     #[allow(
@@ -473,7 +477,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
         input: &mut [Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         unsafe {
             // Specialization workaround: See the comments in FftPlannerAvx::new() for why these calls to array_utils::workaround_transmute are necessary
             let transmuted_input: &mut [Complex<A>] = array_utils::workaround_transmute_mut(input);
@@ -496,7 +500,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
             &mut inner_input[..]
         };
         self.inner_fft
-            .process_with_scratch(inner_output, inner_scratch);
+            .process_with_scratch(inner_output, inner_scratch)?;
 
         // inner_output[0] now contains the sum of elements 1..n. we want the sum of all inputs, so all we need to do is add the first input
         *first_output = inner_output[0] + *first_input;
@@ -528,7 +532,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
             &mut inner_output[..]
         };
         self.inner_fft
-            .process_with_scratch(inner_input, inner_scratch);
+            .process_with_scratch(inner_input, inner_scratch)?;
 
         // copy the final values into the output, reordering as we go
         unsafe {
@@ -538,12 +542,17 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
                 array_utils::workaround_transmute_mut(output);
             self.finalize_raders(transmuted_input, transmuted_output);
         }
+        Ok(())
     }
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "Adding the first sample to the DC term uses complex floating-point arithmetic."
     )]
-    fn perform_fft_inplace(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+    fn perform_fft_inplace(
+        &self,
+        buffer: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         let (scratch, extra_scratch) = scratch.split_at_mut(self.len());
         unsafe {
             // Specialization workaround: See the comments in FftPlannerAvx::new() for why these calls to array_utils::workaround_transmute are necessary
@@ -565,7 +574,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
             &mut buffer[..]
         };
         self.inner_fft
-            .process_with_scratch(truncated_scratch, inner_scratch);
+            .process_with_scratch(truncated_scratch, inner_scratch)?;
 
         // truncated_scratch[0] now contains the sum of elements 1..n. we want the sum of all inputs, so all we need to do is add the first input
         let first_output = first_input + truncated_scratch[0];
@@ -586,7 +595,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
 
         // execute the second FFT
         self.inner_fft
-            .process_with_scratch(truncated_scratch, inner_scratch);
+            .process_with_scratch(truncated_scratch, inner_scratch)?;
 
         // copy the final values into the output, reordering as we go
         buffer[0] = first_output;
@@ -598,6 +607,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
                 array_utils::workaround_transmute_mut(buffer);
             self.finalize_raders(transmuted_scratch, transmuted_buffer);
         }
+        Ok(())
     }
 }
 boilerplate_avx_fft!(
@@ -638,7 +648,7 @@ mod unit_tests {
         // A length-7 transform uses a length-6 convolution. Bluestein's
         // method needs at least 11 lags, rounded up to 12 for AVX f32.
         let direction = FftDirection::Forward;
-        let dft = Arc::new(Dft::new(12, direction));
+        let dft = Arc::new(Dft::new(12, direction).expect("valid transform"));
         let inner = BluesteinsAvx::<f32, f32>::new(6, dft).expect("AVX and FMA required");
         assert!(inner.get_inplace_scratch_len() > inner.len());
         let fft = RadersAvx2::<f32, f32>::new(Arc::new(inner)).expect("AVX2 and FMA required");
@@ -669,10 +679,10 @@ mod unit_tests {
         len: usize,
         direction: FftDirection,
     ) {
-        let inner_fft = Arc::new(Dft::new(
-            len.checked_sub(1).expect("Prime length"),
-            direction,
-        ));
+        let inner_fft = Arc::new(
+            Dft::new(len.checked_sub(1).expect("Prime length"), direction)
+                .expect("valid transform"),
+        );
         let fft = RadersAvx2::<T, T>::new(inner_fft).expect("AVX2 and FMA required");
 
         check_fft_algorithm::<T>(&fft, len, direction);

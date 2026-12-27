@@ -39,49 +39,56 @@ macro_rules! boilerplate_fft_butterfly {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 crate::fft_helper::fft_helper_immut(
                     input,
                     output,
                     &mut [],
                     self.len(),
                     0,
-                    |in_chunk, out_chunk, _| unsafe {
-                        self.perform_fft_butterfly(DoubleBuf {
-                            input: in_chunk,
-                            output: out_chunk,
-                        })
+                    |in_chunk, out_chunk, _| {
+                        unsafe {
+                            self.perform_fft_butterfly(DoubleBuf {
+                                input: in_chunk,
+                                output: out_chunk,
+                            })
+                        };
+                        Ok(())
                     },
-                );
+                )
             }
             fn process_outofplace_with_scratch(
                 &self,
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 crate::fft_helper::fft_helper_outofplace(
                     input,
                     output,
                     &mut [],
                     self.len(),
                     0,
-                    |in_chunk, out_chunk, _| unsafe {
-                        self.perform_fft_butterfly(DoubleBuf {
-                            input: in_chunk,
-                            output: out_chunk,
-                        })
+                    |in_chunk, out_chunk, _| {
+                        unsafe {
+                            self.perform_fft_butterfly(DoubleBuf {
+                                input: in_chunk,
+                                output: out_chunk,
+                            })
+                        };
+                        Ok(())
                     },
-                );
+                )
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], _scratch: &mut [Complex<T>]) {
-                crate::fft_helper::fft_helper_inplace(
-                    buffer,
-                    &mut [],
-                    self.len(),
-                    0,
-                    |chunk, _| unsafe { self.perform_fft_butterfly(chunk) },
-                );
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                _scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
+                crate::fft_helper::fft_helper_inplace(buffer, &mut [], self.len(), 0, |chunk, _| {
+                    unsafe { self.perform_fft_butterfly(chunk) };
+                    Ok(())
+                })
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {
@@ -134,8 +141,12 @@ impl<T: FftNum> Fft<T> for Butterfly1<T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         _scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
+        if input.len() != output.len() {
+            return Err(crate::TransformError::LengthMismatch);
+        }
         output.copy_from_slice(input);
+        Ok(())
     }
 
     fn process_outofplace_with_scratch(
@@ -143,11 +154,21 @@ impl<T: FftNum> Fft<T> for Butterfly1<T> {
         input: &mut [Complex<T>],
         output: &mut [Complex<T>],
         _scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
+        if input.len() != output.len() {
+            return Err(crate::TransformError::LengthMismatch);
+        }
         output.copy_from_slice(input);
+        Ok(())
     }
 
-    fn process_with_scratch(&self, _buffer: &mut [Complex<T>], _scratch: &mut [Complex<T>]) {}
+    fn process_with_scratch(
+        &self,
+        _buffer: &mut [Complex<T>],
+        _scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
+        Ok(())
+    }
 
     fn get_inplace_scratch_len(&self) -> usize {
         0

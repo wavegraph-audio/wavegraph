@@ -96,3 +96,47 @@ fn short_or_inconsistent_headers() -> Result<()> {
     assert!(VorbisBook::storage_requirements(&setup[..16]).is_err());
     Ok(())
 }
+
+#[test]
+fn failed_fft_does_not_advance_either_overlap() -> Result<()> {
+    use wavegraph_codec::dsp::{ForwardFft, TransformError, mdct::DecodeError};
+
+    struct FailRight(u8);
+    impl ForwardFft for FailRight {
+        type Error = u8;
+
+        fn supports(&self, len: usize) -> bool {
+            matches!(len, 64 | 512)
+        }
+
+        fn forward(&mut self, block: &mut [Complex<f32>]) -> core::result::Result<(), u8> {
+            self.0 += 1;
+            block.fill(Complex::new(1.0, 0.5));
+            if self.0 == 2 { Err(self.0) } else { Ok(()) }
+        }
+    }
+
+    let mut data = include_bytes!("data/impulses.bin").as_slice();
+    let ident = packet(&mut data)?;
+    let setup = packet(&mut data)?;
+    let sizes = VorbisBufferSizes::parse(ident)?;
+    let (books, nodes) = VorbisBook::storage_requirements(setup)?;
+    let work = VorbisWorkspace {
+        setup: &mut VorbisSetupStorage::<4>::new(),
+        books: &mut vec![VorbisBook::EMPTY; books],
+        nodes: &mut vec![[0; 2]; nodes],
+        samples: &mut vec![0.; sizes.samples],
+        transform: &mut vec![Complex::default(); sizes.transform],
+        partitions: &mut vec![0; sizes.partitions],
+    };
+    let mut decoder = VorbisFrameDecoder::try_new(ident, setup, work)?;
+    let [mut left, mut right] = [[1.; 128]; 2];
+    let mut stream = data;
+    let first = packet(&mut stream)?;
+    assert_eq!(
+        decoder.decode_into_with_fft(first, &mut [&mut left, &mut right], &mut FailRight(0)),
+        Err(DecodeError::Transform(TransformError::Backend(2)))
+    );
+    assert_eq!([left, right], [[1.; 128]; 2]);
+    compare(&mut decoder, data)
+}

@@ -28,7 +28,7 @@ use crate::{Fft, FftDirection, twiddles};
 /// This is designed to be embedded into a feature-specific struct (such as `SseBluesteins` or
 /// `NeonBluesteins`), and not created directly.
 pub struct SimdBluesteins<V: SimdVector, T> {
-    inner_fft: Arc<dyn Fft<T>>,
+    inner_fft: Arc<dyn Fft<T> + Send + Sync>,
 
     /// The FFT of the Bluestein's twiddles, conjugated. The conjugation is what turns the
     /// `(x * multiplier).conj()` between the two inner FFTs into a single
@@ -50,33 +50,42 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
     /// Creates a FFT instance which will process inputs/outputs of size `len`.
     /// `inner_fft.len()` must be >= `len * 2 - 1`.
     ///
-    /// # Panics
-    /// Panics if `inner_fft.len() < len * 2 - 1`.
+    /// # Errors
+    /// Returns an error if `inner_fft.len() < len * 2 - 1`.
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "the checked convolution length bounds the mirror index and the nonzero FFT scale"
     )]
-    pub fn new(len: usize, inner_fft: Arc<dyn Fft<T>>) -> Self {
+    pub fn new(
+        len: usize,
+        inner_fft: Arc<dyn Fft<T> + Send + Sync>,
+    ) -> Result<Self, crate::TransformError> {
         // Internal sanity check: Make sure that the vector's scalar type is T.
         // This struct has two generic parameters V and T, but T must always be V's scalar type,
         // and they are only kept separate to help work around the lack of specialization.
         assert_eq!(TypeId::of::<V::ScalarType>(), TypeId::of::<T>());
 
         let inner_fft_len = inner_fft.len();
-        let (minimum, _) = crate::plan::bluestein_bounds(len);
-        assert!(
-            minimum <= inner_fft_len,
-            "Bluestein's algorithm requires inner_fft.len() >= self.len() * 2 - 1. Expected >= {}, got {}",
-            minimum,
-            inner_fft_len
-        );
+        if len == 0 {
+            return Err(crate::TransformError::InvalidLength);
+        }
+        let (minimum, _) = crate::plan::bluestein_bounds(len)?;
+        if minimum > inner_fft_len {
+            return Err(crate::TransformError::LengthMismatch);
+        }
+        crate::plan::check_len::<T>(inner_fft_len)?;
 
+        let work = inner_fft_len
+            .checked_add(inner_fft.get_inplace_scratch_len())
+            .ok_or(crate::TransformError::SizeOverflow)?;
+        core::alloc::Layout::array::<Complex<T>>(work)
+            .map_err(|_| crate::TransformError::SizeOverflow)?;
         let direction = inner_fft.fft_direction();
 
         // when computing FFTs, we're going to run our inner multiply pairwise by some precomputed
         // data, then run an inverse inner FFT. We need to precompute that inner data here
-        let inner_fft_scale =
-            T::one() / T::from_usize(inner_fft_len).expect("FFT length fits the scalar range");
+        let inner_fft_scale = T::one()
+            / T::from_usize(inner_fft_len).ok_or(crate::TransformError::UnsupportedLength)?;
 
         // Compute twiddle factors that we'll run our inner FFT on
         let mut inner_fft_input = vec![Complex::zero(); inner_fft_len];
@@ -98,14 +107,14 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
 
         //Compute the inner fft
         let mut inner_fft_scratch = vec![Complex::zero(); inner_fft.get_inplace_scratch_len()];
-        inner_fft.process_with_scratch(&mut inner_fft_input, &mut inner_fft_scratch);
+        inner_fft.process_with_scratch(&mut inner_fft_input, &mut inner_fft_scratch)?;
 
         // When computing the FFT we want this array conjugated, so conjugate it now
         for multiplier in inner_fft_input.iter_mut() {
             *multiplier = multiplier.conj();
         }
 
-        Self {
+        Ok(Self {
             inner_fft,
 
             inner_fft_multiplier: inner_fft_input.into_boxed_slice(),
@@ -115,12 +124,10 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
             len,
             direction,
 
-            scratch_len: inner_fft_len
-                .checked_add(inner_fft_scratch.len())
-                .expect("Bluestein scratch length fits usize"),
+            scratch_len: work,
 
             _phantom: PhantomData,
-        }
+        })
     }
 
     /// Copy the input into the inner FFT's buffer, applying the twiddles and zeroing the rest.
@@ -158,10 +165,14 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
 
     /// The two inner FFTs, with the multiply by the precomputed data in between.
     #[inline(always)]
-    fn transform_inner(&self, inner_input: &mut [Complex<T>], inner_scratch: &mut [Complex<T>]) {
+    fn transform_inner(
+        &self,
+        inner_input: &mut [Complex<T>],
+        inner_scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         // run our inner forward FFT
         self.inner_fft
-            .process_with_scratch(inner_input, inner_scratch);
+            .process_with_scratch(inner_input, inner_scratch)?;
 
         // Multiply by the precomputed data, and conjugate the result to set up for an inverse FFT.
         // The multiplier is stored pre-conjugated, so one conjugating multiply does both.
@@ -175,7 +186,8 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
         // inverse FFT. we're computing a forward but we're massaging it into an inverse by
         // conjugating the inputs and outputs
         self.inner_fft
-            .process_with_scratch(inner_input, inner_scratch);
+            .process_with_scratch(inner_input, inner_scratch)?;
+        Ok(())
     }
 
     #[inline(always)]
@@ -184,12 +196,13 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         let (inner_input, inner_scratch) = scratch.split_at_mut(self.inner_fft_len);
 
         self.prepare(input, inner_input);
-        self.transform_inner(inner_input, inner_scratch);
+        self.transform_inner(inner_input, inner_scratch)?;
         self.finalize(inner_input, output);
+        Ok(())
     }
 
     #[inline(always)]
@@ -198,20 +211,26 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
         input: &mut [Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
-        self.process_single_immutable(input, output, scratch);
+    ) -> Result<(), crate::TransformError> {
+        self.process_single_immutable(input, output, scratch)?;
+        Ok(())
     }
 
     /// The in-place case is the out-of-place one with the input and the output being the same
     /// buffer: the inner FFT runs entirely within the scratch, `prepare` only reads the buffer and
     /// `finalize` only writes it, with both inner FFTs in between.
     #[inline(always)]
-    pub fn process_single(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+    pub fn process_single(
+        &self,
+        buffer: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         let (inner_input, inner_scratch) = scratch.split_at_mut(self.inner_fft_len);
 
         self.prepare(buffer, inner_input);
-        self.transform_inner(inner_input, inner_scratch);
+        self.transform_inner(inner_input, inner_scratch)?;
         self.finalize(inner_input, buffer);
+        Ok(())
     }
 
     #[inline(always)]
@@ -246,7 +265,7 @@ pub mod test_bodies {
     use num_traits::Float;
     use rand::distr::uniform::SampleUniform;
 
-    type NewFn<T> = dyn Fn(usize, Arc<dyn Fft<T>>) -> Arc<dyn Fft<T>>;
+    type NewFn<T> = dyn Fn(usize, Arc<dyn Fft<T> + Send + Sync>) -> Arc<dyn Fft<T> + Send + Sync>;
 
     /// Every inner length from the smallest legal one up past the next power of two, for a range of
     /// FFT lengths. Covers both parities of the inner length, so for the f32 vectors it covers the
@@ -257,11 +276,13 @@ pub mod test_bodies {
         V::ScalarType: Float + SampleUniform,
     {
         for len in 1..16 {
-            let (min_inner, max_inner) = crate::plan::bluestein_bounds(len);
+            let (min_inner, max_inner) =
+                crate::plan::bluestein_bounds(len).expect("valid transform");
 
             for inner_len in min_inner..=max_inner {
                 for direction in [FftDirection::Forward, FftDirection::Inverse] {
-                    let inner_fft = Arc::new(Dft::new(inner_len, direction));
+                    let inner_fft =
+                        Arc::new(Dft::new(inner_len, direction).expect("valid transform"));
                     let fft = new_fn(len, inner_fft);
                     check_fft_algorithm::<V::ScalarType>(fft.as_ref(), len, direction);
                 }

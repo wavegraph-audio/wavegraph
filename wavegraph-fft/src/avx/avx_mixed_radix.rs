@@ -17,7 +17,7 @@ macro_rules! boilerplate_mixedradix {
         /// Preallocates necessary arrays and precomputes necessary data to efficiently compute the FFT
         /// Returns Ok() if this machine has the required instruction sets, Err() if some instruction sets are missing
         #[inline]
-        pub fn new(inner_fft: Arc<dyn Fft<T>>) -> Result<Self, ()> {
+        pub fn new(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Result<Self, ()> {
             // Internal sanity check: Make sure that A == T.
             // This struct has two generic parameters A and T, but they must always be the same, and are only kept separate to help work around the lack of specialization.
             // It would be cool if we could do this as a static_assert instead
@@ -38,7 +38,7 @@ macro_rules! boilerplate_mixedradix {
             &self,
             buffer: &mut [Complex<T>],
             scratch: &mut [Complex<T>],
-        ) {
+        ) -> Result<(), crate::TransformError> {
             // Perform the column FFTs
             // Safety: self.perform_column_butterflies() requires the "avx" and "fma" instruction sets, and we return Err() in our constructor if the instructions aren't available
             unsafe {
@@ -55,7 +55,7 @@ macro_rules! boilerplate_mixedradix {
                 buffer,
                 scratch,
                 inner_scratch,
-            );
+            )?;
 
             // Transpose
             // Safety: self.transpose() requires the "avx" instruction set, and we return Err() in our constructor if the instructions aren't available
@@ -68,6 +68,7 @@ macro_rules! boilerplate_mixedradix {
 
                 self.transpose(transmuted_scratch, transmuted_buffer)
             }
+            Ok(())
         }
 
         #[target_feature(enable = "avx", enable = "fma")]
@@ -76,7 +77,7 @@ macro_rules! boilerplate_mixedradix {
             input: &[Complex<T>],
             output: &mut [Complex<T>],
             scratch: &mut [Complex<T>],
-        ) {
+        ) -> Result<(), crate::TransformError> {
             unsafe {
                 // Perform the column FFTs
                 let (scratch, inner_scratch) = scratch.split_at_mut(input.len());
@@ -92,7 +93,7 @@ macro_rules! boilerplate_mixedradix {
                 // process the row FFTs. If extra scratch was provided, pass it in. Otherwise, use the output.
                 self.common_data
                     .inner_fft
-                    .process_with_scratch(scratch, inner_scratch);
+                    .process_with_scratch(scratch, inner_scratch)?;
 
                 // Transpose
                 {
@@ -105,6 +106,7 @@ macro_rules! boilerplate_mixedradix {
                     self.transpose(transmuted_input, transmuted_output)
                 }
             }
+            Ok(())
         }
 
         #[target_feature(enable = "avx", enable = "fma")]
@@ -113,7 +115,7 @@ macro_rules! boilerplate_mixedradix {
             input: &mut [Complex<T>],
             output: &mut [Complex<T>],
             scratch: &mut [Complex<T>],
-        ) {
+        ) -> Result<(), crate::TransformError> {
             unsafe {
                 // Perform the column FFTs
                 {
@@ -131,7 +133,7 @@ macro_rules! boilerplate_mixedradix {
                 };
                 self.common_data
                     .inner_fft
-                    .process_with_scratch(input, inner_scratch);
+                    .process_with_scratch(input, inner_scratch)?;
 
                 // Transpose
                 {
@@ -144,6 +146,7 @@ macro_rules! boilerplate_mixedradix {
                     self.transpose(transmuted_input, transmuted_output)
                 }
             }
+            Ok(())
         }
     };
 }
@@ -572,7 +575,7 @@ boilerplate_avx_fft_commondata!(MixedRadix2xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix2xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             Self {
                 common_data: mixedradix_gen_data!(2, inner_fft),
@@ -602,7 +605,7 @@ boilerplate_avx_fft_commondata!(MixedRadix3xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix3xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             Self {
                 twiddles_butterfly3: AvxVector::broadcast_twiddle(1, 3, inner_fft.fft_direction()),
@@ -633,7 +636,7 @@ boilerplate_avx_fft_commondata!(MixedRadix4xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix4xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             Self {
                 twiddles_butterfly4: AvxVector::make_rotation90(inner_fft.fft_direction()),
@@ -664,7 +667,7 @@ boilerplate_avx_fft_commondata!(MixedRadix5xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix5xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             Self {
                 twiddles_butterfly5: [
@@ -704,7 +707,7 @@ boilerplate_avx_fft_commondata!(MixedRadix6xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix6xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             Self {
                 twiddles_butterfly3: AvxVector::broadcast_twiddle(1, 3, inner_fft.fft_direction()),
@@ -735,7 +738,7 @@ boilerplate_avx_fft_commondata!(MixedRadix7xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix7xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             Self {
                 twiddles_butterfly7: [
@@ -777,7 +780,7 @@ boilerplate_avx_fft_commondata!(MixedRadix8xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix8xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             Self {
                 twiddles_butterfly4: AvxVector::make_rotation90(inner_fft.fft_direction()),
@@ -811,7 +814,7 @@ boilerplate_avx_fft_commondata!(MixedRadix9xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix9xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             let inverse = inner_fft.fft_direction();
 
@@ -866,7 +869,7 @@ boilerplate_avx_fft_commondata!(MixedRadix11xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix11xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             Self {
                 twiddles_butterfly11: [
@@ -913,7 +916,7 @@ boilerplate_avx_fft_commondata!(MixedRadix12xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix12xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             let inverse = inner_fft.fft_direction();
             Self {
@@ -956,7 +959,7 @@ boilerplate_avx_fft_commondata!(MixedRadix16xnAvx);
 
 impl<A: AvxNum, T: FftNum> MixedRadix16xnAvx<A, T> {
     #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             let inverse = inner_fft.fft_direction();
             Self {
@@ -1249,11 +1252,11 @@ mod unit_tests {
                 for inner_fft_len in 1..32 {
                     let len = inner_fft_len * $inner_count;
 
-                    let inner_fft_forward: Arc<dyn Fft<f32>> = Arc::new(Dft::new(inner_fft_len, FftDirection::Forward));
+                    let inner_fft_forward: Arc<dyn Fft<f32> + Send + Sync> = Arc::new(Dft::new(inner_fft_len, FftDirection::Forward).expect("valid transform dimensions"));
                     let fft_forward = $struct_name::<f32, f32>::new(inner_fft_forward).expect("Can't run test because this machine doesn't have the required instruction sets");
                     check_fft_algorithm(&fft_forward, len, FftDirection::Forward);
 
-                    let inner_fft_inverse: Arc<dyn Fft<f32>> = Arc::new(Dft::new(inner_fft_len, FftDirection::Inverse));
+                    let inner_fft_inverse: Arc<dyn Fft<f32> + Send + Sync> = Arc::new(Dft::new(inner_fft_len, FftDirection::Inverse).expect("valid transform dimensions"));
                     let fft_inverse = $struct_name::<f32, f32>::new(inner_fft_inverse).expect("Can't run test because this machine doesn't have the required instruction sets");
                     check_fft_algorithm(&fft_inverse, len, FftDirection::Inverse);
                 }
@@ -1263,11 +1266,11 @@ mod unit_tests {
                 for inner_fft_len in 1..32 {
                     let len = inner_fft_len * $inner_count;
 
-                    let inner_fft_forward: Arc<dyn Fft<f64>> = Arc::new(Dft::new(inner_fft_len, FftDirection::Forward));
+                    let inner_fft_forward: Arc<dyn Fft<f64> + Send + Sync> = Arc::new(Dft::new(inner_fft_len, FftDirection::Forward).expect("valid transform dimensions"));
                     let fft_forward = $struct_name::<f64, f64>::new(inner_fft_forward).expect("Can't run test because this machine doesn't have the required instruction sets");
                     check_fft_algorithm(&fft_forward, len, FftDirection::Forward);
 
-                    let inner_fft_inverse: Arc<dyn Fft<f64>> = Arc::new(Dft::new(inner_fft_len, FftDirection::Inverse));
+                    let inner_fft_inverse: Arc<dyn Fft<f64> + Send + Sync> = Arc::new(Dft::new(inner_fft_len, FftDirection::Inverse).expect("valid transform dimensions"));
                     let fft_inverse = $struct_name::<f64, f64>::new(inner_fft_inverse).expect("Can't run test because this machine doesn't have the required instruction sets");
                     check_fft_algorithm(&fft_inverse, len, FftDirection::Inverse);
                 }

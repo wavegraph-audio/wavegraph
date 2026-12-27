@@ -32,6 +32,8 @@
 //! This crate connects them to the renderer. Your app chooses its instruments,
 //! input mappings, and user interface.
 
+#[cfg(feature = "fft")]
+pub mod fft;
 pub mod guide;
 
 pub use fm1_audio::{OUTPUT_FRAMES, OutputBlock, OutputHealth};

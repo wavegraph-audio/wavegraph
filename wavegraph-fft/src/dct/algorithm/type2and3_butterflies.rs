@@ -12,8 +12,8 @@ use core::marker::PhantomData;
 
 use num_complex::Complex;
 
-use crate::Length;
 use crate::dct::{Dct2, Dct3, DctNum, Dst2, Dst3, RequiredScratch, TransformType2And3, twiddles};
+use crate::{Length, TransformError};
 
 // For theta_j = (j + 1/2) pi/N, write the DST-II kernel as
 // sin((k+1) theta_j) = (-1)^j cos((N-1-k) theta_j).
@@ -51,32 +51,64 @@ macro_rules! butterfly {
         }
 
         impl<T: DctNum> Dct2<T> for $name<T> {
-            fn process_dct2_with_scratch(&self, buffer: &mut [T], _: &mut [T]) {
-                self.dct2(buffer.try_into().expect("one complete DCT-II block"));
+            fn process_dct2_with_scratch(
+                &self,
+                buffer: &mut [T],
+                _: &mut [T],
+            ) -> Result<(), TransformError> {
+                self.dct2(
+                    buffer
+                        .try_into()
+                        .map_err(|_| TransformError::LengthMismatch)?,
+                );
+                Ok(())
             }
         }
 
         impl<T: DctNum> Dct3<T> for $name<T> {
-            fn process_dct3_with_scratch(&self, buffer: &mut [T], _: &mut [T]) {
-                self.dct3(buffer.try_into().expect("one complete DCT-III block"));
+            fn process_dct3_with_scratch(
+                &self,
+                buffer: &mut [T],
+                _: &mut [T],
+            ) -> Result<(), TransformError> {
+                self.dct3(
+                    buffer
+                        .try_into()
+                        .map_err(|_| TransformError::LengthMismatch)?,
+                );
+                Ok(())
             }
         }
 
         impl<T: DctNum> Dst2<T> for $name<T> {
-            fn process_dst2_with_scratch(&self, buffer: &mut [T], _: &mut [T]) {
-                let block: &mut [T; $len] = buffer.try_into().expect("one complete DST-II block");
+            fn process_dst2_with_scratch(
+                &self,
+                buffer: &mut [T],
+                _: &mut [T],
+            ) -> Result<(), TransformError> {
+                let block: &mut [T; $len] = buffer
+                    .try_into()
+                    .map_err(|_| TransformError::LengthMismatch)?;
                 negate_odd(block);
                 self.dct2(block);
                 block.reverse();
+                Ok(())
             }
         }
 
         impl<T: DctNum> Dst3<T> for $name<T> {
-            fn process_dst3_with_scratch(&self, buffer: &mut [T], _: &mut [T]) {
-                let block: &mut [T; $len] = buffer.try_into().expect("one complete DST-III block");
+            fn process_dst3_with_scratch(
+                &self,
+                buffer: &mut [T],
+                _: &mut [T],
+            ) -> Result<(), TransformError> {
+                let block: &mut [T; $len] = buffer
+                    .try_into()
+                    .map_err(|_| TransformError::LengthMismatch)?;
                 block.reverse();
                 self.dct3(block);
                 negate_odd(block);
+                Ok(())
             }
         }
 
@@ -267,7 +299,9 @@ macro_rules! split_radix {
                     (cosine[j], sine[j]) = project(a, b, root);
                 }
                 self.quarter.dct2(&mut cosine);
-                self.quarter.process_dst2_with_scratch(&mut sine, &mut []);
+                negate_odd(&mut sine);
+                self.quarter.dct2(&mut sine);
+                sine.reverse();
 
                 // DCT-II starts at r = 0 and DST-II starts at r = 1.
                 // Only one term survives at each end of the odd spectrum.
@@ -305,7 +339,9 @@ macro_rules! split_radix {
                 }
                 sine[Q - 1] = block[$n - 1] * T::two();
                 self.quarter.dct3(&mut cosine);
-                self.quarter.process_dst3_with_scratch(&mut sine, &mut []);
+                sine.reverse();
+                self.quarter.dct3(&mut sine);
+                negate_odd(&mut sine);
 
                 // The odd contribution changes sign across each reflected
                 // pair. Write both members while their even part is live.

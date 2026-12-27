@@ -11,7 +11,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use wavegraph_codec::Result;
+use wavegraph_codec::dsp::TransformError;
 use wavegraph_codec::dsp::{
     complex::Complex,
     mdct::{imdct_with_scratch, try_imdct_with_fft},
@@ -23,30 +23,29 @@ use crate::tables::*;
 const SHORT_WIN_POINT0: usize = 512 - 64;
 const SHORT_WIN_POINT1: usize = 512 + 64;
 
-// Borrow a plan dispatcher only while decoding a packet. Both channels
-// retain their own history, even when two decks share one accelerator.
-type Forward<'a> = dyn FnMut(&mut [Complex<f32>]) -> Result<()> + 'a;
+// Borrow the external dispatcher only for this packet. Sharing the
+// synthesis loop keeps the long and short overlap code in flash once
+// even when the program uses both software and hardware.
+type Forward<'a, E> = dyn FnMut(&mut [Complex<f32>]) -> Result<(), E> + 'a;
 
-pub enum Fft<'a> {
+pub enum Fft<'a, E> {
     Software,
-    External(&'a mut Forward<'a>),
+    External(&'a mut Forward<'a, E>),
 }
 
-impl Fft<'_> {
+impl<E> Fft<'_, E> {
     fn inverse(
         &mut self,
         bins: &[f32],
         pcm: &mut [f32],
         work: &mut [Complex<f32>],
         rotations: &[Complex<f32>],
-    ) -> Result<()> {
-        // Keep the codec's existing gain and rotations on both paths.
-        // Only the N/2 complex forward transform changes.
+    ) -> Result<(), TransformError<E>> {
+        // Both paths keep the same gain and rotations. Only the N/2
+        // complex forward transform changes.
         match self {
-            Self::Software => {
-                imdct_with_scratch(bins, pcm, work, rotations, &FFT_ROOTS);
-                Ok(())
-            }
+            Self::Software => imdct_with_scratch(bins, pcm, work, rotations, &FFT_ROOTS)
+                .map_err(|error| error.map_backend(|never| match never {})),
             Self::External(fft) => try_imdct_with_fft(bins, pcm, work, rotations, fft),
         }
     }
@@ -66,7 +65,7 @@ impl Dsp {
     }
 
     #[allow(clippy::cognitive_complexity, clippy::too_many_arguments)]
-    pub fn synth(
+    pub fn synth<E>(
         &mut self,
         coeffs: &[f32; 1024],
         delay: &mut [f32; 1024],
@@ -74,8 +73,8 @@ impl Dsp {
         window_shape: bool,
         prev_window_shape: bool,
         dst: &mut [f32],
-        fft: &mut Fft<'_>,
-    ) -> Result<()> {
+        fft: &mut Fft<'_, E>,
+    ) -> Result<(), TransformError<E>> {
         let (long_win, short_win) = match window_shape {
             true => (&KBD_LONG, &KBD_SHORT),
             false => (&SINE_LONG, &SINE_SHORT),
@@ -175,9 +174,10 @@ impl Dsp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wavegraph_codec::Error;
 
     #[test]
-    fn short_windows_match_separate_buffers() -> Result<()> {
+    fn short_windows_match_separate_buffers() -> Result<(), TransformError<Error>> {
         // Only a 512-point complex FFT and one long output fit this budget.
         assert_eq!(size_of::<Dsp>(), (512 * 2 + 2048) * size_of::<f32>());
 
@@ -190,7 +190,8 @@ mod tests {
             let bins = &mut coeffs[w * 128..][..128];
             bins[w * 13] = 17.0;
             bins[127 - w] = -9.0;
-            imdct_with_scratch(bins, block, &mut scratch, &ROTATIONS_SHORT, &FFT_ROOTS);
+            imdct_with_scratch(bins, block, &mut scratch, &ROTATIONS_SHORT, &FFT_ROOTS)
+                .map_err(|e| e.map_backend(|never| match never {}))?;
         }
 
         let mut dsp = Dsp::new();

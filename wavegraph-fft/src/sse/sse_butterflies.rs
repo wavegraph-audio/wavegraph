@@ -40,7 +40,7 @@ macro_rules! boilerplate_fft_sse_f32_butterfly {
                 &self,
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_input = crate::array_utils::workaround_transmute(input);
                     let simd_output = crate::array_utils::workaround_transmute_mut(output);
@@ -56,7 +56,10 @@ macro_rules! boilerplate_fft_sse_f32_butterfly {
                 }
             }
             #[target_feature(enable = "sse4.1")]
-            fn process_inplace_with_target_feature(&self, buffer: &mut [Complex<T>]) {
+            fn process_inplace_with_target_feature(
+                &self,
+                buffer: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_buffer = crate::array_utils::workaround_transmute_mut(buffer);
                     fft_helper_inplace_unroll2x(
@@ -74,22 +77,26 @@ macro_rules! boilerplate_fft_sse_f32_butterfly {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the sse4.1 target feature. The planner can't be created unless the feature is present.
-                unsafe { self.process_immutable_with_target_feature(input, output) };
+                unsafe { self.process_immutable_with_target_feature(input, output) }
             }
             fn process_outofplace_with_scratch(
                 &self,
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the sse4.1 target feature. The planner can't be created unless the feature is present.
-                unsafe { self.process_immutable_with_target_feature(input, output) };
+                unsafe { self.process_immutable_with_target_feature(input, output) }
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], _scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                _scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the sse4.1 target feature. The planner can't be created unless the feature is present.
-                unsafe { self.process_inplace_with_target_feature(buffer) };
+                unsafe { self.process_inplace_with_target_feature(buffer) }
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {
@@ -127,7 +134,7 @@ macro_rules! boilerplate_fft_sse_f32_butterfly_noparallel {
                 &self,
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_input = crate::array_utils::workaround_transmute(input);
                     let simd_output = crate::array_utils::workaround_transmute_mut(output);
@@ -137,16 +144,23 @@ macro_rules! boilerplate_fft_sse_f32_butterfly_noparallel {
                         &mut [],
                         self.len(),
                         0,
-                        |input, output, _| self.perform_fft_contiguous(DoubleBuf { input, output }),
+                        |input, output, _| {
+                            self.perform_fft_contiguous(DoubleBuf { input, output });
+                            Ok(())
+                        },
                     )
                 }
             }
             #[target_feature(enable = "sse4.1")]
-            fn process_inplace_with_target_feature(&self, buffer: &mut [Complex<T>]) {
+            fn process_inplace_with_target_feature(
+                &self,
+                buffer: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_buffer = crate::array_utils::workaround_transmute_mut(buffer);
                     fft_helper_inplace(simd_buffer, &mut [], self.len(), 0, |chunk, _| {
-                        self.perform_fft_contiguous(chunk)
+                        self.perform_fft_contiguous(chunk);
+                        Ok(())
                     })
                 }
             }
@@ -157,22 +171,26 @@ macro_rules! boilerplate_fft_sse_f32_butterfly_noparallel {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the sse4.1 target feature. The planner can't be created unless the feature is present.
-                unsafe { self.process_immutable_with_target_feature(input, output) };
+                unsafe { self.process_immutable_with_target_feature(input, output) }
             }
             fn process_outofplace_with_scratch(
                 &self,
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the sse4.1 target feature. The planner can't be created unless the feature is present.
-                unsafe { self.process_immutable_with_target_feature(input, output) };
+                unsafe { self.process_immutable_with_target_feature(input, output) }
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], _scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                _scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the sse4.1 target feature. The planner can't be created unless the feature is present.
-                unsafe { self.process_inplace_with_target_feature(buffer) };
+                unsafe { self.process_inplace_with_target_feature(buffer) }
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {
@@ -210,7 +228,7 @@ macro_rules! boilerplate_fft_sse_f64_butterfly {
                 &self,
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_input = crate::array_utils::workaround_transmute(input);
                     let simd_output = crate::array_utils::workaround_transmute_mut(output);
@@ -220,12 +238,18 @@ macro_rules! boilerplate_fft_sse_f64_butterfly {
                         &mut [],
                         self.len(),
                         0,
-                        |input, output, _| self.perform_fft_contiguous(DoubleBuf { input, output }),
+                        |input, output, _| {
+                            self.perform_fft_contiguous(DoubleBuf { input, output });
+                            Ok(())
+                        },
                     )
                 }
             }
             #[target_feature(enable = "sse4.1")]
-            fn process_inplace_with_target_feature(&self, buffer: &mut [Complex<T>]) {
+            fn process_inplace_with_target_feature(
+                &self,
+                buffer: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_buffer = crate::array_utils::workaround_transmute_mut(buffer);
                     fft_helper_inplace(
@@ -233,7 +257,10 @@ macro_rules! boilerplate_fft_sse_f64_butterfly {
                         &mut [],
                         self.len(),
                         0,
-                        |chunk: &mut [Complex<f64>], _| self.perform_fft_contiguous(chunk),
+                        |chunk: &mut [Complex<f64>], _| {
+                            self.perform_fft_contiguous(chunk);
+                            Ok(())
+                        },
                     )
                 }
             }
@@ -244,22 +271,26 @@ macro_rules! boilerplate_fft_sse_f64_butterfly {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the sse4.1 target feature. The planner can't be created unless the feature is present.
-                unsafe { self.process_immutable_with_target_feature(input, output) };
+                unsafe { self.process_immutable_with_target_feature(input, output) }
             }
             fn process_outofplace_with_scratch(
                 &self,
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the sse4.1 target feature. The planner can't be created unless the feature is present.
-                unsafe { self.process_immutable_with_target_feature(input, output) };
+                unsafe { self.process_immutable_with_target_feature(input, output) }
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], _scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                _scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the sse4.1 target feature. The planner can't be created unless the feature is present.
-                unsafe { self.process_inplace_with_target_feature(buffer) };
+                unsafe { self.process_inplace_with_target_feature(buffer) }
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {
@@ -4017,12 +4048,12 @@ mod unit_tests {
             let mut val_a = vec![val_a1, val_a2, val_a3, val_a4];
             let mut val_b = vec![val_b1, val_b2, val_b3, val_b4];
 
-            let dft = Dft::new(4, FftDirection::Forward);
+            let dft = Dft::new(4, FftDirection::Forward).expect("valid transform");
 
             let bf4 = SseF32Butterfly4::<f32>::new(FftDirection::Forward);
 
-            dft.process(&mut val_a);
-            dft.process(&mut val_b);
+            dft.process(&mut val_a).expect("valid transform dimensions");
+            dft.process(&mut val_b).expect("valid transform dimensions");
             let res_both = bf4.perform_parallel_fft_direct([p1, p2, p3, p4]);
 
             let res = core::mem::transmute::<[__m128; 4], [Complex<f32>; 8]>(res_both);

@@ -112,7 +112,7 @@ fn scatter<T: FftNum, I: PermutationIndex>(
 /// This is designed to be embedded into a feature-specific struct (such as `SseRaders` or
 /// `NeonRaders`), and not created directly.
 pub struct SimdRaders<V: SimdVector, T> {
-    inner_fft: Arc<dyn Fft<T>>,
+    inner_fft: Arc<dyn Fft<T> + Send + Sync>,
 
     /// The FFT of the reordered twiddles, conjugated. The conjugation is what turns the
     /// `(x * twiddle).conj()` between the two inner FFTs into a single `mul_complex_conjugated`.
@@ -138,13 +138,13 @@ pub struct SimdRaders<V: SimdVector, T> {
 impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
     /// Creates a FFT instance which will process inputs/outputs of size `inner_fft.len() + 1`.
     ///
-    /// # Panics
-    /// Panics if `inner_fft.len() + 1` is not an odd prime or the scratch size overflows.
+    /// # Errors
+    /// Returns an error if `inner_fft.len() + 1` is not an odd prime or the scratch size overflows.
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "nonzero FFT scale, complex products, and widened residues modulo a checked odd prime"
     )]
-    pub fn new(inner_fft: Arc<dyn Fft<T>>) -> Self {
+    pub fn new(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Result<Self, crate::TransformError> {
         // Internal sanity check: Make sure that the vector's scalar type is T.
         // This struct has two generic parameters V and T, but T must always be V's scalar type,
         // and they are only kept separate to help work around the lack of specialization.
@@ -153,14 +153,17 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
         let inner_fft_len = inner_fft.len();
         let len = inner_fft_len
             .checked_add(1)
-            .expect("Rader length fits usize");
-        assert!(
-            math_utils::is_prime(len),
-            "For raders algorithm, inner_fft.len() + 1 must be prime. Expected prime number, got {} + 1 = {}",
-            inner_fft_len,
-            len
-        );
+            .ok_or(crate::TransformError::SizeOverflow)?;
+        crate::plan::check_len::<T>(len)?;
+        if len < 3 || !math_utils::is_prime(len) {
+            return Err(crate::TransformError::InvalidLength);
+        }
 
+        let work = inner_fft_len
+            .checked_add(inner_fft.get_inplace_scratch_len())
+            .ok_or(crate::TransformError::SizeOverflow)?;
+        core::alloc::Layout::array::<Complex<T>>(work)
+            .map_err(|_| crate::TransformError::SizeOverflow)?;
         let direction = inner_fft.fft_direction();
         let reduced_len = StrengthReducedU64::new(len as u64);
 
@@ -168,11 +171,11 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
         // Reducing x modulo len therefore gives the inverse permutation step.
         // Widen first so every usize length fits the signed coefficient type.
         let primitive_root =
-            math_utils::primitive_root(len as u64).expect("Rader requires an odd prime");
+            math_utils::primitive_root(len as u64).ok_or(crate::TransformError::InvalidLength)?;
         let modulus = i128::from(len as u64);
         let gcd_data = i128::extended_gcd(&i128::from(primitive_root), &modulus);
-        let primitive_root_inverse =
-            u64::try_from(gcd_data.x.rem_euclid(modulus)).expect("inverse is a residue modulo len");
+        let primitive_root_inverse = u64::try_from(gcd_data.x.rem_euclid(modulus))
+            .map_err(|_| crate::TransformError::SizeOverflow)?;
 
         // Most plans fit two residues in a single u64 product. Only very
         // large transforms need a wider intermediate to avoid wrapping.
@@ -186,8 +189,8 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
         };
 
         // precompute the coefficients to use inside the process method
-        let inner_fft_scale =
-            T::one() / T::from_usize(inner_fft_len).expect("FFT length fits the scalar range");
+        let inner_fft_scale = T::one()
+            / T::from_usize(inner_fft_len).ok_or(crate::TransformError::UnsupportedLength)?;
         let mut inner_fft_input = vec![Complex::zero(); inner_fft_len];
 
         // primitive_root() above only returns Some for len > 2, so len is an odd prime here and
@@ -208,7 +211,7 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
             *conjugate_input_cell = input_cell.conj();
 
             twiddle_input = usize::try_from(advance(twiddle_input as u64, primitive_root_inverse))
-                .expect("twiddle index is below len");
+                .map_err(|_| crate::TransformError::SizeOverflow)?;
         }
 
         // Precompute the input reordering. Stored already offset by one so the hot loops are a
@@ -235,21 +238,19 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
         };
         let inplace_scratch_len = inner_fft_len
             .checked_add(extra_inner_scratch)
-            .expect("Rader scratch length fits usize");
-        let immut_scratch_len = inner_fft_len
-            .checked_add(required_inner_scratch)
-            .expect("immutable Rader scratch length fits usize");
+            .ok_or(crate::TransformError::SizeOverflow)?;
+        let immut_scratch_len = work;
 
         //precompute a FFT of our reordered twiddle factors
         let mut inner_fft_scratch = vec![Zero::zero(); required_inner_scratch];
-        inner_fft.process_with_scratch(&mut inner_fft_input, &mut inner_fft_scratch);
+        inner_fft.process_with_scratch(&mut inner_fft_input, &mut inner_fft_scratch)?;
 
         // When computing the FFT we want this array conjugated, so conjugate it now
         for twiddle in inner_fft_input.iter_mut() {
             *twiddle = twiddle.conj();
         }
 
-        Self {
+        Ok(Self {
             inner_fft,
             inner_fft_data: inner_fft_input.into_boxed_slice(),
 
@@ -262,7 +263,7 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
             direction,
 
             _phantom: PhantomData,
-        }
+        })
     }
 
     /// Copies `src` into `dest`, applying the input reordering.
@@ -335,7 +336,7 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
         inner_scratch: Option<&mut [Complex<T>]>,
         output_first: &mut Complex<T>,
         output: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         let inner_scratch = match inner_scratch {
             Some(inner_scratch) => inner_scratch,
             None => &mut *output,
@@ -343,7 +344,7 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
 
         // perform the first of two inner FFTs
         self.inner_fft
-            .process_with_scratch(scratch, &mut inner_scratch[..]);
+            .process_with_scratch(scratch, &mut inner_scratch[..])?;
 
         // scratch[0] now contains the sum of elements 1..len. We need the sum of all elements, so all we have to do is add the first input
         *output_first = first_input + scratch[0];
@@ -356,10 +357,11 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
 
         // execute the second FFT
         self.inner_fft
-            .process_with_scratch(scratch, &mut inner_scratch[..]);
+            .process_with_scratch(scratch, &mut inner_scratch[..])?;
 
         // copy the final values into the output, reordering as we go
         self.scatter_output(scratch, output);
+        Ok(())
     }
 
     #[inline(always)]
@@ -368,7 +370,7 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         // The first output element is just the sum of all the input elements, and we need to store off the first input value
         let (output_first, output) = output
             .split_first_mut()
@@ -387,7 +389,8 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
             Some(extra_scratch),
             output_first,
             output,
-        );
+        )?;
+        Ok(())
     }
 
     #[inline(always)]
@@ -400,7 +403,7 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
         input: &mut [Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         // The first output element is just the sum of all the input elements, and we need to store off the first input value
         let (output_first, output) = output
             .split_first_mut()
@@ -418,7 +421,7 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
         } else {
             &mut input[..]
         };
-        self.inner_fft.process_with_scratch(output, inner_scratch);
+        self.inner_fft.process_with_scratch(output, inner_scratch)?;
 
         // output[0] now contains the sum of elements 1..len. We need the sum of all elements, so all we have to do is add the first input
         *output_first = *input_first + output[0];
@@ -437,14 +440,19 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
         } else {
             &mut output[..]
         };
-        self.inner_fft.process_with_scratch(input, inner_scratch);
+        self.inner_fft.process_with_scratch(input, inner_scratch)?;
 
         // copy the final values into the output, reordering as we go
         self.scatter_output(input, output);
+        Ok(())
     }
 
     #[inline(always)]
-    pub fn process_single(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+    pub fn process_single(
+        &self,
+        buffer: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         // The first output element is just the sum of all the input elements, and we need to store off the first input value
         let (buffer_first, buffer) = buffer
             .split_first_mut()
@@ -469,7 +477,8 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
             inner_scratch,
             buffer_first,
             buffer,
-        );
+        )?;
+        Ok(())
     }
 
     #[inline(always)]
@@ -514,7 +523,12 @@ mod unit_tests {
         let direction = FftDirection::Forward;
         let mut planner = FftPlannerScalar::<f64>::new();
         for (len, expect_u16) in [(65537, true), (65539, false)] {
-            let raders = SimdRaders::<Complex<f64>, f64>::new(planner.plan_fft(len - 1, direction));
+            let raders = SimdRaders::<Complex<f64>, f64>::new(
+                planner
+                    .plan_fft(len - 1, direction)
+                    .expect("valid transform"),
+            )
+            .expect("valid transform");
             assert!(
                 matches!(
                     (&raders.permutation, expect_u16),
@@ -523,13 +537,23 @@ mod unit_tests {
                 "incorrect permutation index width for length {len}"
             );
 
-            let bluesteins = BluesteinsAlgorithm::new(len, planner.plan_fft(1 << 18, direction));
+            let bluesteins = BluesteinsAlgorithm::new(
+                len,
+                planner
+                    .plan_fft(1 << 18, direction)
+                    .expect("valid transform"),
+            )
+            .expect("valid transform");
             let mut expected = random_signal::<f64>(len);
             let mut actual = expected.clone();
-            bluesteins.process(&mut expected);
+            bluesteins
+                .process(&mut expected)
+                .expect("valid transform dimensions");
 
             let mut scratch = vec![Complex::zero(); raders.get_inplace_scratch_len()];
-            raders.process_single(&mut actual, &mut scratch);
+            raders
+                .process_single(&mut actual, &mut scratch)
+                .expect("valid transform dimensions");
             assert!(compare_vectors(&expected, &actual), "len {len} is wrong");
         }
     }
@@ -545,7 +569,7 @@ pub mod test_bodies {
     use num_traits::Float;
     use rand::distr::uniform::SampleUniform;
 
-    type NewFn<T> = dyn Fn(Arc<dyn Fft<T>>) -> Arc<dyn Fft<T>>;
+    type NewFn<T> = dyn Fn(Arc<dyn Fft<T> + Send + Sync>) -> Arc<dyn Fft<T> + Send + Sync>;
 
     /// Every prime length up to 100, both directions. The inner length is one less than a prime, so
     /// it is always even and never exercises the partial load and store in the multiply loop; the
@@ -562,7 +586,8 @@ pub mod test_bodies {
         for len in 3..100 {
             if math_utils::is_prime(len) {
                 for direction in [FftDirection::Forward, FftDirection::Inverse] {
-                    let inner_fft = Arc::new(Dft::new(len - 1, direction));
+                    let inner_fft =
+                        Arc::new(Dft::new(len - 1, direction).expect("valid transform"));
                     let fft = new_fn(inner_fft);
                     check_fft_algorithm::<V::ScalarType>(fft.as_ref(), len, direction);
                 }

@@ -10,7 +10,7 @@ use super::{
     Dct4, DctNum, Dst4, RequiredScratch, TransformType4, array_utils::into_complex_mut,
     checked_scratch, twiddles::single_twiddle,
 };
-use crate::{Fft, FftDirection, Length, algorithm::butterflies::Butterfly9};
+use crate::{Fft, FftDirection, Length, TransformError, algorithm::butterflies::Butterfly9};
 
 /// A length-`N` DCT-IV or DST-IV built from a borrowed forward FFT of
 /// length `M = N/2`. Supply `M` complex rotations once, then reserve `N`
@@ -27,13 +27,14 @@ use crate::{Fft, FftDirection, Length, algorithm::butterflies::Butterfly9};
 ///
 /// let fft = Butterfly9::new(FftDirection::Forward);
 /// let mut rotations = [Complex32::default(); 9];
-/// let plan = Dct4ViaFft::new(&fft, &mut rotations);
+/// let plan = Dct4ViaFft::new(&fft, &mut rotations)?;
 /// let mut samples = [0.0; 18];
 /// samples[3] = 1.0;
 /// let mut work = [0.0; 18];
-/// plan.process_dct4_with_scratch(&mut samples, &mut work);
-/// plan.process_dct4_with_scratch(&mut samples, &mut work);
+/// plan.process_dct4_with_scratch(&mut samples, &mut work)?;
+/// plan.process_dct4_with_scratch(&mut samples, &mut work)?;
 /// assert!((samples[3] / 9.0 - 1.0).abs() < 1e-5);
+/// # Ok::<(), wavegraph_fft::TransformError>(())
 /// ```
 pub struct Dct4ViaFft<'a, T, F: ?Sized> {
     fft: &'a F,
@@ -102,7 +103,7 @@ impl<T: DctNum> Dct4ViaFft<'_, T, Butterfly9<T>> {
         macro_rules! pairs {
             ($($i:literal),+) => {{
                 let mut packed = [$(pack($i)),+];
-                self.fft.process_with_scratch(&mut packed, &mut []);
+                self.fft.process_with_scratch(&mut packed, &mut []).expect("exactly one nine-point block with zero scratch");
                 $(unpack($i, packed[$i]);)+
             }};
         }
@@ -113,50 +114,50 @@ impl<T: DctNum> Dct4ViaFft<'_, T, Butterfly9<T>> {
 impl<'a, T: DctNum, F: Fft<T> + ?Sized> Dct4ViaFft<'a, T, F> {
     /// Fills the first `fft.len()` rotations. Trigonometry runs only here.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics on an inverse or empty FFT, insufficient rotation space,
+    /// Returns an error on an inverse or empty FFT, insufficient rotation space,
     /// or a transform whose rotation period or scratch size overflows.
-    #[must_use]
-    pub fn new(fft: &'a F, rotations: &'a mut [Complex<T>]) -> Self {
-        assert_eq!(fft.fft_direction(), FftDirection::Forward);
+    pub fn new(fft: &'a F, rotations: &'a mut [Complex<T>]) -> Result<Self, TransformError> {
+        if fft.fft_direction() != FftDirection::Forward {
+            return Err(TransformError::InvalidDirection);
+        }
         let m = fft.len();
-        assert_ne!(m, 0, "type IV needs a nonempty FFT");
-        let scratch_len = m
-            .checked_add(fft.get_inplace_scratch_len())
-            .and_then(|n| n.checked_mul(2))
-            .expect("scratch length fits usize");
-        let rotations = &mut rotations[..m];
+        let scratch_len = super::fft_storage::<T>(m, fft.get_inplace_scratch_len())?;
+        let rotations = rotations
+            .get_mut(..m)
+            .ok_or(TransformError::LengthMismatch)?;
 
-        fill_rotations(rotations);
-        Self {
+        fill_rotations(rotations)?;
+        Ok(Self {
             fft,
             rotations,
             scratch_len,
-        }
+        })
     }
 
-    fn transform(&self, buffer: &mut [T], scratch: &mut [T]) {
+    fn transform(&self, buffer: &mut [T], scratch: &mut [T]) -> Result<(), TransformError> {
         let (packed, work) = into_complex_mut(scratch).split_at_mut(self.rotations.len());
         pack(self.rotations, buffer, packed);
-        self.fft.process_with_scratch(packed, work);
+        self.fft.process_with_scratch(packed, work)?;
         unpack(self.rotations, packed, buffer);
+        Ok(())
     }
 }
 
-pub(crate) fn fill_rotations<T: DctNum>(rotations: &mut [Complex<T>]) {
+pub(crate) fn fill_rotations<T: DctNum>(
+    rotations: &mut [Complex<T>],
+) -> Result<(), TransformError> {
     // For even sample 2j and even bin 2k, expand the DCT-IV angle
     // pi (2j + 1/2)(2k + 1/2) / N
     // = 2 pi jk / M + pi (j + k + 1/4) / N.
     // The FFT supplies the first term. Split 1/4 equally between
     // the j and k rotations. In turns, (j + 1/8)/(2N) = (8j+1)/(32M).
-    let period = rotations
-        .len()
-        .checked_mul(32)
-        .expect("rotation period fits usize");
+    let period = super::period(rotations.len(), 32)?;
     for (j, w) in rotations.iter_mut().enumerate() {
         *w = single_twiddle((j << 3) | 1, period);
     }
+    Ok(())
 }
 
 #[allow(
@@ -203,9 +204,13 @@ impl<T, F: ?Sized> RequiredScratch for Dct4ViaFft<'_, T, F> {
 }
 
 impl<T: DctNum, F: Fft<T> + ?Sized> Dct4<T> for Dct4ViaFft<'_, T, F> {
-    fn process_dct4_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        let work = checked_scratch(self.len(), self.scratch_len, buffer, scratch);
-        self.transform(buffer, work);
+    fn process_dct4_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        let work = checked_scratch(self.len(), self.scratch_len, buffer, scratch)?;
+        self.transform(buffer, work)
     }
 }
 
@@ -214,16 +219,60 @@ impl<T: DctNum, F: Fft<T> + ?Sized> Dst4<T> for Dct4ViaFft<'_, T, F> {
         clippy::arithmetic_side_effects,
         reason = "negation of odd floating-point bins"
     )]
-    fn process_dst4_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        let work = checked_scratch(self.len(), self.scratch_len, buffer, scratch);
+    fn process_dst4_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        let work = checked_scratch(self.len(), self.scratch_len, buffer, scratch)?;
         // cos((k + 1/2) pi - theta) = (-1)^k sin(theta).
         // Reverse the samples to reflect the angle, then remove that sign.
         buffer.reverse();
-        self.transform(buffer, work);
+        self.transform(buffer, work)?;
         for x in buffer.iter_mut().skip(1).step_by(2) {
             *x = -*x;
         }
+        Ok(())
     }
 }
 
 impl<T: DctNum, F: Fft<T> + ?Sized> TransformType4<T> for Dct4ViaFft<'_, T, F> {}
+
+// DST-IV would reverse its argument before processing the DCT. Even
+// that permutation must wait for validation of *both* caller slices.
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(7)]
+fn dst4_rejection_before_reversal() {
+    use crate::algorithm::butterflies::Butterfly2;
+
+    // Coefficients are immaterial. No multiply should run on rejection.
+    let fft = Butterfly2::new(FftDirection::Forward);
+    let plan = Dct4ViaFft {
+        fft: &fft,
+        rotations: &[Complex::new(1.0, 0.0); 2],
+        scratch_len: 4,
+    };
+
+    let n = usize::from(kani::any::<u8>());
+    let work = usize::from(kani::any::<u8>());
+    kani::assume(n <= 5 && work <= 5);
+    kani::assume(n != 4 || work < 4);
+
+    let mut input: [f32; 5] = kani::any();
+    let mut scratch: [f32; 5] = kani::any();
+    let watch = usize::from(kani::any::<u8>());
+    kani::assume(watch < 5);
+    let before = (input[watch].to_bits(), scratch[watch].to_bits());
+
+    let result = plan.process_dst4_with_scratch(&mut input[..n], &mut scratch[..work]);
+    let error = if n == 4 {
+        TransformError::InsufficientScratch
+    } else {
+        TransformError::LengthMismatch
+    };
+    assert!(result == Err(error));
+    assert!(before == (input[watch].to_bits(), scratch[watch].to_bits()));
+    kani::cover!(n == 4 && work == 3 && watch == 0, "short by one sample");
+    kani::cover!(n == 5 && work == 5, "extra input sample");
+}

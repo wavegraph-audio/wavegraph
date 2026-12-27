@@ -58,18 +58,26 @@ fn compare_planners<T: FftNum + Float + SampleUniform>(
     let mut fcma_planner = FftPlannerFcma::new().expect("this comparison requires FCMA");
     let mut neon_planner = FftPlannerNeon::new().expect("this comparison requires Neon");
 
-    let fcma_fft = fcma_planner.plan_fft(len, direction);
-    let neon_fft = neon_planner.plan_fft(len, direction);
+    let fcma_fft = fcma_planner
+        .plan_fft(len, direction)
+        .expect("valid transform");
+    let neon_fft = neon_planner
+        .plan_fft(len, direction)
+        .expect("valid transform");
 
     let signal = random_signal::<T>(len);
 
     let mut fcma_buffer = signal.clone();
     let mut fcma_scratch = vec![Complex::zero(); fcma_fft.get_inplace_scratch_len()];
-    fcma_fft.process_with_scratch(&mut fcma_buffer, &mut fcma_scratch);
+    fcma_fft
+        .process_with_scratch(&mut fcma_buffer, &mut fcma_scratch)
+        .expect("valid transform dimensions");
 
     let mut neon_buffer = signal;
     let mut neon_scratch = vec![Complex::zero(); neon_fft.get_inplace_scratch_len()];
-    neon_fft.process_with_scratch(&mut neon_buffer, &mut neon_scratch);
+    neon_fft
+        .process_with_scratch(&mut neon_buffer, &mut neon_scratch)
+        .expect("valid transform dimensions");
 
     let error = relative_error(&fcma_buffer, &neon_buffer);
     assert!(

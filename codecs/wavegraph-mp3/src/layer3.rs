@@ -341,6 +341,7 @@ impl Frame<'_> {
         buf: &[u8],
         header: &FrameHeader,
         out: &mut [&mut [f32]],
+        mut dct4: impl FnMut(&[f32; 18], &mut [f32; 18]),
     ) -> Result<()> {
         let mut frame_data = FrameData::default();
         let mut bs = BitReader::new(buf);
@@ -391,6 +392,7 @@ impl Frame<'_> {
                     &granule.channels[ch],
                     &mut self.state.overlap[ch],
                     samples,
+                    &mut dct4,
                 );
 
                 // Invert every second sample in every second sub-band to negate the frequency

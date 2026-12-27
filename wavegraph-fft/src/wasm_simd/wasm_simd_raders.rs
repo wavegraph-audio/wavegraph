@@ -14,8 +14,8 @@ use crate::{
 pub struct WasmSimdRaders<V: SimdVector, T: FftNum>(SimdRaders<V, T>);
 
 impl<V: SimdVector, T: FftNum> WasmSimdRaders<V, T> {
-    pub fn new(inner_fft: Arc<dyn Fft<T>>) -> Self {
-        Self(SimdRaders::new(inner_fft))
+    pub fn new(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Result<Self, crate::TransformError> {
+        SimdRaders::new(inner_fft).map(Self)
     }
 }
 boilerplate_simd_fft!(WasmSimdRaders, #[target_feature(enable = "simd128")]);
@@ -29,9 +29,9 @@ mod unit_tests {
     use super::*;
 
     fn new_fn<V: SimdVector + 'static>(
-        inner_fft: Arc<dyn Fft<V::ScalarType>>,
-    ) -> Arc<dyn Fft<V::ScalarType>> {
-        Arc::new(WasmSimdRaders::<V, V::ScalarType>::new(inner_fft))
+        inner_fft: Arc<dyn Fft<V::ScalarType> + Send + Sync>,
+    ) -> Arc<dyn Fft<V::ScalarType> + Send + Sync> {
+        Arc::new(WasmSimdRaders::<V, V::ScalarType>::new(inner_fft).expect("valid test plan"))
     }
 
     #[wasm_bindgen_test]

@@ -8,7 +8,11 @@ license.workspace = true
 repository.workspace = true
 categories = ["embedded", "multimedia::audio", "no-std"]
 
+[features]
+fft = ["dep:wavegraph-fft", "fm1/fft"]
+
 [dependencies]
+wavegraph-fft = { workspace = true, features = ["ac791n"], optional = true }
 # Rustdoc on the host also needs the public firmware types. Keep the
 # RTICX code generator and asset linker out of ordinary host builds.
 fm1 = { workspace = true, features = ["flash-storage", "cpu1-probe"] }

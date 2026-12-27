@@ -17,13 +17,9 @@
 
 #![forbid(unsafe_code)]
 
-use crate::{Direction, FftDirection, Length};
+use crate::{Direction, FftDirection, ForwardFft, Length};
+use core::fmt;
 use num_complex::Complex32;
-
-#[cfg(all(feature = "fm1", target_arch = "pi32v2"))]
-mod board;
-#[cfg(all(feature = "fm1", target_arch = "pi32v2"))]
-pub use board::{Fm1Engine, PlanError};
 
 #[cfg(feature = "dct")]
 mod cosine;
@@ -72,8 +68,12 @@ pub trait Engine<P> {
 /// A rejected block or a failure reported by the board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error<E> {
-    /// The sample, bin, or scratch count does not match the plan.
+    /// The sample or bin count does not match the plan.
     Length,
+    /// A forward-only resource was given an inverse plan.
+    InvalidDirection,
+    /// The caller's work buffer is too short.
+    InsufficientScratch,
     /// The board's DMA buffer is too short for this transform.
     Storage,
     /// A contributing sample is infinite or NaN.
@@ -83,6 +83,22 @@ pub enum Error<E> {
     /// The BSP rejected the job or could not complete it.
     Engine(E),
 }
+
+impl<E: fmt::Debug> fmt::Display for Error<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Length => "incorrect transform dimensions",
+            Self::InvalidDirection => "expected a forward FFT plan",
+            Self::InsufficientScratch => "insufficient transform scratch",
+            Self::Storage => "insufficient FFT DMA storage",
+            Self::NonFinite => "non-finite transform input",
+            Self::Underflow => "transform input too small to scale",
+            Self::Engine(error) => return write!(f, "FFT engine failure ({error:?})"),
+        })
+    }
+}
+
+impl<E: fmt::Debug> core::error::Error for Error<E> {}
 
 /// A prepared hardware command and the exponents needed for its scale.
 #[derive(Clone, Copy, Debug)]
@@ -278,7 +294,7 @@ impl<P> Direction for ComplexFft<P> {
 }
 
 impl<P: Copy> ComplexFft<P> {
-    /// Pass `fm1::fft::Plan::complex` as `configure`. Returns `None` if
+    /// Pass a checked complex command selector. Returns `None` if
     /// the board has no matching schedule for this length and direction.
     pub fn new(
         n: usize,
@@ -294,6 +310,12 @@ impl<P: Copy> ComplexFft<P> {
         let inverse = direction == FftDirection::Inverse;
         let job = Job::new(configure(n, inverse)?, n, false, inverse)?;
         Some(Self { job, direction })
+    }
+
+    /// Whether the engine has room for both words of every complex sample.
+    #[must_use]
+    pub fn fits_storage(&self, words: usize) -> bool {
+        self.len() <= words / 2
     }
 
     /// Replace one block with its unnormalized transform.
@@ -317,6 +339,55 @@ impl<P: Copy> ComplexFft<P> {
     }
 }
 
+/// A set of prepared forward plans sharing one exclusive execution resource.
+///
+/// Bind the plans once at decoder setup. Only a length lookup is needed
+/// per block. For instance, AAC-LC switches between 512 and 64 points
+/// without rebuilding commands or allocating separate DMA buffers.
+#[derive(Debug)]
+pub struct ForwardEngine<'a, P, E> {
+    plans: &'a [ComplexFft<P>],
+    engine: &'a mut E,
+}
+
+impl<'a, P: Copy, E: Engine<P>> ForwardEngine<'a, P, E> {
+    /// Check the schedules and the storage of this particular engine.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inverse plans, insufficient DMA capacity, and a driver
+    /// that cannot currently lend its storage. No job is started.
+    pub fn new(plans: &'a [ComplexFft<P>], engine: &'a mut E) -> Result<Self, Error<E::Error>> {
+        let words = engine.words().map_err(Error::Engine)?.len();
+        for plan in plans {
+            if plan.fft_direction() != FftDirection::Forward {
+                return Err(Error::InvalidDirection);
+            }
+            if !plan.fits_storage(words) {
+                return Err(Error::Storage);
+            }
+        }
+        Ok(Self { plans, engine })
+    }
+}
+
+impl<P: Copy, E: Engine<P>> ForwardFft for ForwardEngine<'_, P, E> {
+    type Error = Error<E::Error>;
+
+    fn supports(&self, len: usize) -> bool {
+        self.plans.iter().any(|plan| plan.len() == len)
+    }
+
+    fn forward(&mut self, block: &mut [Complex32]) -> Result<(), Self::Error> {
+        let plan = self
+            .plans
+            .iter()
+            .find(|plan| plan.len() == block.len())
+            .ok_or(Error::Length)?;
+        plan.process(self.engine, block)
+    }
+}
+
 /// A bidirectional real FFT using the engine's native half spectrum.
 ///
 /// The first and last bins represent DC and Nyquist. Both are real.
@@ -335,7 +406,7 @@ impl<P> Length for RealFft<P> {
 }
 
 impl<P: Copy> RealFft<P> {
-    /// Pass `fm1::fft::Plan::real` as `configure`. Returns `None` unless
+    /// Pass a checked real command selector. Returns `None` unless
     /// the BSP supports both directions at this even length.
     pub fn new(n: usize, mut configure: impl FnMut(usize, bool) -> Option<P>) -> Option<Self>
     where
@@ -355,6 +426,12 @@ impl<P: Copy> RealFft<P> {
     #[must_use]
     pub fn bins_len(&self) -> usize {
         self.forward.words / 2
+    }
+
+    /// Whether every complex bin, including Nyquist, fits in the engine.
+    #[must_use]
+    pub fn fits_storage(&self, words: usize) -> bool {
+        self.bins_len() <= words / 2
     }
 
     /// Analyze adjacent real pairs in the layout of [`crate::RealFft::forward_packed`].
@@ -435,6 +512,7 @@ fn hardware_plan_footprints() {
     let forward = arbitrary();
     let backward = arbitrary();
     let configure = |_: usize, inverse: bool| if inverse { backward } else { forward };
+    let words: usize = kani::any();
     let real = RealFft::new(n, configure);
     let valid = (20..=2048).contains(&n) && n % 2 == 0;
     assert!(
@@ -450,6 +528,9 @@ fn hardware_plan_footprints() {
                 && plan.inverse.plan == Command(n, true, true)
         );
         assert!(plan.forward.words == n + 2 && plan.inverse.words == n + 2);
+        assert!(plan.fits_storage(words) == (words >= n + 2));
+        kani::cover!(words == n + 2, "exact real storage");
+        kani::cover!(words == n + 1, "one lane short of Nyquist");
         kani::cover!(n == 2048, "largest real job");
     }
 
@@ -465,8 +546,32 @@ fn hardware_plan_footprints() {
     if let Some(plan) = complex {
         assert!(plan.fft_direction() == direction && plan.job.plan == Command(n, false, inverse));
         assert!(plan.len() == n && plan.job.words == 2 * n);
+        assert!(plan.fits_storage(words) == (words >= 2 * n));
+        kani::cover!(words == 2 * n, "exact complex storage");
+        kani::cover!(words == 2 * n - 1, "last imaginary lane missing");
+        kani::cover!(words == 2 * n + 1, "odd capacity with one spare lane");
         kani::cover!(n == 2048 && inverse, "largest complex inverse");
     }
+    kani::cover!(
+        n == usize::MAX && real.is_none() && complex.is_none(),
+        "unrepresentable footprints"
+    );
+    kani::cover!(
+        n == 960 && forward.is_none() && backward == Some(Command(n, true, true)),
+        "one-way real schedule"
+    );
+    kani::cover!(
+        n == 10 && inverse && backward.is_none(),
+        "missing complex inverse"
+    );
+    kani::cover!(
+        valid && forward == Some(Command(n, false, false)),
+        "complex command for real request"
+    );
+    kani::cover!(
+        valid && backward == Some(Command(n, true, false)),
+        "forward command for inverse request"
+    );
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@ use fm1::{Board, display::SpiClock, enter_download_mode, entry, fft::Storage, ti
 use fm1_graphics::{TextGrid, palette};
 use static_cell::ConstStaticCell;
 use wavegraph_aac::AacFrameDecoder;
-use wavegraph_fft::{FftDirection, ac791n::Fm1Engine};
-use wavegraph_fm1_core::{OUTPUT_FRAMES, Render, dsp_worker};
+use wavegraph_fft::FftDirection;
+use wavegraph_fm1_core::{OUTPUT_FRAMES, Render, dsp_worker, fft::Fm1Engine};
 
 // The shared runtime links a CPU1 entry even though this CPU0-only
 // benchmark never releases the worker or starts the DAC.

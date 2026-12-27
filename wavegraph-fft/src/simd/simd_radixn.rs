@@ -34,38 +34,44 @@ pub(super) fn plan_layers<V: SimdVector>(
     base_len: usize,
     radices: impl Iterator<Item = usize> + Clone,
     direction: FftDirection,
-) -> (usize, Box<[V]>) {
+) -> Result<(usize, Box<[V]>), crate::TransformError> {
     let lanes = V::COMPLEX_PER_VECTOR;
     let mut len = base_len;
     let mut twiddle_count = 0usize;
     for radix in radices.clone() {
-        assert!(len != 0, "a radix layer requires a nonempty base FFT");
+        if len == 0 {
+            return Err(crate::TransformError::InvalidLength);
+        }
         let columns = len;
         len = columns
             .checked_mul(radix)
-            .expect("radix FFT length overflow");
+            .ok_or(crate::TransformError::SizeOverflow)?;
 
         // Row zero has weight one, leaving R - 1 twiddles per vector
         // column. A partial final column still occupies one full vector.
-        let rows = radix.checked_sub(1).expect("positive radix");
+        let rows = radix
+            .checked_sub(1)
+            .ok_or(crate::TransformError::SizeOverflow)?;
         let layer_count = columns
             .div_ceil(lanes)
             .checked_mul(rows)
-            .expect("radix layer twiddle count overflow");
+            .ok_or(crate::TransformError::SizeOverflow)?;
         twiddle_count = twiddle_count
             .checked_add(layer_count)
-            .expect("radix FFT twiddle count overflow");
+            .ok_or(crate::TransformError::SizeOverflow)?;
     }
 
     // For column x and row r the phase is x * r / (C * R) turns.
     // Each chunk contains the weights for consecutive columns starting
     // at x. The butterfly only uses the valid lanes of the final chunk.
+    core::alloc::Layout::array::<V>(twiddle_count)
+        .map_err(|_| crate::TransformError::SizeOverflow)?;
     let mut twiddles = Vec::with_capacity(twiddle_count);
     let mut columns = base_len;
     for radix in radices {
         let layer_len = columns
             .checked_mul(radix)
-            .expect("validated radix layer length");
+            .ok_or(crate::TransformError::SizeOverflow)?;
         for x in (0..columns).step_by(lanes) {
             for r in 1..radix {
                 twiddles
@@ -75,7 +81,7 @@ pub(super) fn plan_layers<V: SimdVector>(
         columns = layer_len;
     }
     debug_assert_eq!(twiddles.len(), twiddle_count);
-    (len, twiddles.into_boxed_slice())
+    Ok((len, twiddles.into_boxed_slice()))
 }
 
 /// The per-layer cross-FFT kernels, holding whatever precomputed state each radix needs.
@@ -107,7 +113,7 @@ impl<V: SimdVector> InternalRadixFactor<V> {
 pub struct SimdRadixN<V: SimdVector, T> {
     twiddles: Box<[V]>,
 
-    base_fft: Arc<dyn Fft<T>>,
+    base_fft: Arc<dyn Fft<T> + Send + Sync>,
     base_len: usize,
 
     transpose_algorithm: TransposeAlgorithm,
@@ -123,7 +129,7 @@ pub struct SimdRadixN<V: SimdVector, T> {
 
 impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
     /// Constructs a SimdRadixN which computes FFTs of length `factor_product * base_fft.len()`.
-    pub fn new(factors: &[RadixFactor], base_fft: Arc<dyn Fft<T>>) -> Self {
+    pub fn new(factors: &[RadixFactor], base_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         // Internal sanity check: Make sure that the vector's scalar type is T.
         // This struct has two generic parameters V and T, but T must always be V's scalar type,
         // and they are only kept separate to help work around the lack of specialization.
@@ -132,7 +138,8 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
         let base_len = base_fft.len();
         let direction = base_fft.fft_direction();
         let (len, twiddles) =
-            plan_layers::<V>(base_len, factors.iter().map(RadixFactor::radix), direction);
+            plan_layers::<V>(base_len, factors.iter().map(RadixFactor::radix), direction)
+                .expect("bounded radix plan");
 
         let mut butterflies = Vec::with_capacity(factors.len());
         for factor in factors {
@@ -343,10 +350,11 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         self.transpose(input, output);
-        self.base_fft.process_with_scratch(output, scratch);
+        self.base_fft.process_with_scratch(output, scratch)?;
         unsafe { self.cross_ffts(output) };
+        Ok(())
     }
 
     #[inline(always)]
@@ -355,25 +363,31 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
         input: &mut [Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         self.transpose(input, output);
         // the input is free once the transpose is done, so use it as base scratch
         // when we weren't handed any of our own
         let base_scratch = if !scratch.is_empty() { scratch } else { input };
-        self.base_fft.process_with_scratch(output, base_scratch);
+        self.base_fft.process_with_scratch(output, base_scratch)?;
         unsafe { self.cross_ffts(output) };
+        Ok(())
     }
 
     #[inline(always)]
-    pub fn process_single(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+    pub fn process_single(
+        &self,
+        buffer: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         let (transposed, inner_scratch) = scratch.split_at_mut(self.len());
         self.transpose(buffer, transposed);
         // Run the base out of place, from the scratch back into the caller's chunk.
         // The cross layers are then in place on the chunk, and the whole thing ends
         // where the caller wants it without a final copy.
         self.base_fft
-            .process_outofplace_with_scratch(transposed, buffer, inner_scratch);
+            .process_outofplace_with_scratch(transposed, buffer, inner_scratch)?;
         unsafe { self.cross_ffts(buffer) };
+        Ok(())
     }
     #[inline(always)]
     pub fn get_inplace_scratch_len(&self) -> usize {
@@ -575,20 +589,25 @@ pub mod test_bodies {
     use num_traits::Float;
     use rand::distr::uniform::SampleUniform;
 
-    type NewFn<T> = dyn Fn(&[RadixFactor], Arc<dyn Fft<T>>) -> Arc<dyn Fft<T>>;
+    type NewFn<T> =
+        dyn Fn(&[RadixFactor], Arc<dyn Fft<T> + Send + Sync>) -> Arc<dyn Fft<T> + Send + Sync>;
 
     #[test]
-    #[should_panic(expected = "radix FFT length overflow")]
     fn rejects_length_overflow_before_allocating_twiddles() {
         // Only the second layer overflows. Both lengths must be checked
         // before allocating the large table for the first layer.
-        plan_layers::<Complex<f32>>(usize::MAX / 2, [2, 3].into_iter(), FftDirection::Forward);
+        assert_eq!(
+            plan_layers::<Complex<f32>>(usize::MAX / 2, [2, 3].into_iter(), FftDirection::Forward),
+            Err(crate::TransformError::SizeOverflow)
+        );
     }
 
     #[test]
-    #[should_panic(expected = "nonempty base FFT")]
     fn rejects_zero_column_layer() {
-        plan_layers::<Complex<f32>>(0, [2].into_iter(), FftDirection::Forward);
+        assert_eq!(
+            plan_layers::<Complex<f32>>(0, [2].into_iter(), FftDirection::Forward),
+            Err(crate::TransformError::InvalidLength)
+        );
     }
 
     const FACTOR_LIST: &[RadixFactor] = &[
@@ -642,7 +661,9 @@ pub mod test_bodies {
         for direction in [FftDirection::Forward, FftDirection::Inverse] {
             // odd base, so f32 runs its partial column path with a composite base too
             for base_len in [143, 55, 65] {
-                let base = planner64.plan_fft(base_len, direction);
+                let base = planner64
+                    .plan_fft(base_len, direction)
+                    .expect("valid transform");
                 assert!(
                     base.get_inplace_scratch_len() > 0,
                     "base {} was expected to need scratch",
@@ -654,7 +675,9 @@ pub mod test_bodies {
                     new_fn64,
                 );
 
-                let base = planner32.plan_fft(base_len, direction);
+                let base = planner32
+                    .plan_fft(base_len, direction)
+                    .expect("valid transform");
                 check::<V32>(
                     &[RadixFactor::Factor6, RadixFactor::Factor4],
                     base,
@@ -664,7 +687,9 @@ pub mod test_bodies {
 
             // even base
             for base_len in [22, 26, 110] {
-                let base = planner32.plan_fft(base_len, direction);
+                let base = planner32
+                    .plan_fft(base_len, direction)
+                    .expect("valid transform");
                 assert!(
                     base.get_inplace_scratch_len() > 0,
                     "base {} was expected to need scratch",
@@ -676,7 +701,9 @@ pub mod test_bodies {
                     new_fn32,
                 );
 
-                let base = planner64.plan_fft(base_len, direction);
+                let base = planner64
+                    .plan_fft(base_len, direction)
+                    .expect("valid transform");
                 check::<V64>(
                     &[RadixFactor::Factor3, RadixFactor::Factor4],
                     base,
@@ -749,7 +776,7 @@ pub mod test_bodies {
 
     fn check<V>(
         factors: &[RadixFactor],
-        base_fft: Arc<dyn Fft<V::ScalarType>>,
+        base_fft: Arc<dyn Fft<V::ScalarType> + Send + Sync>,
         new_fn: &NewFn<V::ScalarType>,
     ) where
         V: SimdVector,

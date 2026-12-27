@@ -4,15 +4,15 @@ use alloc::{boxed::Box, sync::Arc};
 use core::fmt;
 use num_complex::Complex;
 
-use crate::Length;
 use crate::dct::{
     Dct4, DctNum, Dst4, RequiredScratch, TransformType2And3, TransformType4, checked_scratch,
     twiddles,
 };
+use crate::{Length, TransformError};
 
 /// DCT-IV and DST-IV via one DCT-III and one DST-III of half the length.
 pub struct Type4ConvertToType3Even<T> {
-    inner: Arc<dyn TransformType2And3<T>>,
+    inner: Arc<dyn TransformType2And3<T> + Send + Sync>,
     twiddles: Box<[Complex<T>]>,
     scratch_len: usize,
 }
@@ -28,51 +28,54 @@ impl<T> fmt::Debug for Type4ConvertToType3Even<T> {
 
 /// The outer plan writes N real values before running any inner transform.
 /// Reuse the original block unless the largest inner plan needs more space.
-pub(super) fn recursive_scratch_len(n: usize, largest: usize) -> usize {
-    if largest <= n {
-        n
-    } else {
-        n.checked_add(largest)
-            .expect("recursive DCT scratch fits usize")
-    }
+pub(super) fn recursive_scratch_len<T>(n: usize, largest: usize) -> Result<usize, TransformError> {
+    let extra = if largest <= n { 0 } else { largest };
+    crate::dct::storage::<T>(n.checked_add(extra).ok_or(TransformError::SizeOverflow)?)
 }
 
 impl<T: DctNum> Type4ConvertToType3Even<T> {
     /// Builds a plan of length `2 * inner.len()`.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the inner plan is empty, or the length calculations
+    /// Returns an error if the inner plan is empty, or the length calculations
     /// exceed the target's address space.
-    #[must_use]
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "the checked period bounds every twiddle index and block length"
     )]
-    pub fn new(inner: Arc<dyn TransformType2And3<T>>) -> Self {
+    pub fn new(
+        inner: Arc<dyn TransformType2And3<T> + Send + Sync>,
+    ) -> Result<Self, TransformError> {
         let half = inner.len();
-        assert!(half > 0, "the inner transform must have positive length");
-        let period = half.checked_mul(16).expect("DCT-IV period fits usize");
+        if half == 0 {
+            return Err(TransformError::InvalidLength);
+        }
+        let period = crate::dct::period(half, 16)?;
+        let scratch_len = recursive_scratch_len::<T>(half * 2, inner.get_scratch_len())?;
 
         // With N = 2 * half, the phase between an input pair and its
         // midpoint is pi (k+1/2)/(2N) = 2 pi (2k+1)/(8N).
         let twiddles = (0..half)
             .map(|k| twiddles::single_twiddle(2 * k + 1, period).conj())
             .collect();
-        let scratch_len = recursive_scratch_len(half * 2, inner.get_scratch_len());
-        Self {
+        Ok(Self {
             inner,
             twiddles,
             scratch_len,
-        }
+        })
     }
 
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "even nonzero length bounds the pair indices and rotations are floating point"
     )]
-    fn transform<const SINE: bool>(&self, buffer: &mut [T], scratch: &mut [T]) {
-        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch);
+    fn transform<const SINE: bool>(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch)?;
         let n = self.len();
         let half = n / 2;
         let (data, extra) = scratch.split_at_mut(n);
@@ -103,8 +106,8 @@ impl<T: DctNum> Type4ConvertToType3Even<T> {
         } else {
             extra
         };
-        self.inner.process_dct3_with_scratch(cosine, work);
-        self.inner.process_dst3_with_scratch(sine, work);
+        self.inner.process_dct3_with_scratch(cosine, work)?;
+        self.inner.process_dst3_with_scratch(sine, work)?;
 
         // At the reflected bin N-1-k, theta becomes pi-theta. This
         // preserves cos(2j theta) and negates sin(2j theta), while the
@@ -119,18 +122,27 @@ impl<T: DctNum> Type4ConvertToType3Even<T> {
             let reflected = a * w.im - b * w.re;
             buffer[n - 1 - k] = if SINE { -reflected } else { reflected };
         }
+        Ok(())
     }
 }
 
 impl<T: DctNum> Dct4<T> for Type4ConvertToType3Even<T> {
-    fn process_dct4_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        self.transform::<false>(buffer, scratch);
+    fn process_dct4_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        self.transform::<false>(buffer, scratch)
     }
 }
 
 impl<T: DctNum> Dst4<T> for Type4ConvertToType3Even<T> {
-    fn process_dst4_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        self.transform::<true>(buffer, scratch);
+    fn process_dst4_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        self.transform::<true>(buffer, scratch)
     }
 }
 

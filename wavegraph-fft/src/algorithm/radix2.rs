@@ -61,9 +61,9 @@ impl core::error::Error for Radix2Error {}
 ///
 /// // A constant signal contributes only to bin zero.
 /// let mut block = [Complex32::new(0.25, 0.0); 8];
-/// forward.process(&mut block);
+/// forward.process(&mut block).expect("valid transform dimensions");
 /// assert_eq!(block[0].re, 2.0);
-/// inverse.process(&mut block);
+/// inverse.process(&mut block).expect("valid transform dimensions");
 /// assert!(block.iter().all(|x| x.re / 8.0 == 0.25));
 /// # Ok::<(), wavegraph_fft::algorithm::Radix2Error>(())
 /// ```
@@ -168,11 +168,11 @@ impl<'a, T: FftNum + Float> Radix2<'a, T> {
 
     /// Transforms consecutive blocks in place without any scratch buffer.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the buffer ends with an incomplete block.
-    pub fn process(&self, buffer: &mut [Complex<T>]) {
-        self.process_with_scratch(buffer, &mut []);
+    /// Returns an error if the buffer ends with an incomplete block.
+    pub fn process(&self, buffer: &mut [Complex<T>]) -> Result<(), crate::TransformError> {
+        self.process_with_scratch(buffer, &mut [])
     }
 }
 
@@ -255,10 +255,15 @@ impl<T> Direction for Radix2<'_, T> {
 }
 
 impl<T: FftNum + Float> Fft<T> for Radix2<'_, T> {
-    fn process_with_scratch(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+    fn process_with_scratch(
+        &self,
+        buffer: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         fft_helper::fft_helper_inplace(buffer, scratch, self.len(), 0, |block, _| {
             self.transform(block);
-        });
+            Ok(())
+        })
     }
 
     fn process_outofplace_with_scratch(
@@ -266,8 +271,8 @@ impl<T: FftNum + Float> Fft<T> for Radix2<'_, T> {
         input: &mut [Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
-        self.process_immutable_with_scratch(input, output, scratch);
+    ) -> Result<(), crate::TransformError> {
+        self.process_immutable_with_scratch(input, output, scratch)
     }
 
     fn process_immutable_with_scratch(
@@ -275,11 +280,12 @@ impl<T: FftNum + Float> Fft<T> for Radix2<'_, T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         fft_helper::fft_helper_immut(input, output, scratch, self.len(), 0, |src, dst, _| {
             dst.copy_from_slice(src);
             self.transform(dst);
-        });
+            Ok(())
+        })
     }
 
     fn get_inplace_scratch_len(&self) -> usize {
@@ -327,7 +333,8 @@ mod tests {
     fn one_point_blocks_are_identities() {
         let plan = Radix2::new(1, FftDirection::Inverse, &mut []).expect("no roots");
         let mut block = [Complex32::new(3.0, -4.0); 2];
-        plan.process(&mut block);
+        plan.process(&mut block)
+            .expect("valid transform dimensions");
         assert_eq!(block, [Complex32::new(3.0, -4.0); 2]);
     }
 }

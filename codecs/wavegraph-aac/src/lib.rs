@@ -23,7 +23,7 @@
 )]
 
 use core::fmt;
-use wavegraph_codec::dsp::complex::Complex;
+use wavegraph_codec::dsp::{ForwardFft, complex::Complex, mdct::DecodeError};
 use wavegraph_codec::{AudioSpec, BitReader, Error, Result, decode_error, unsupported_error};
 
 mod codebooks;
@@ -167,6 +167,7 @@ impl AacFrameDecoder {
     /// Malformed or unsupported elements return an error and reset history.
     pub fn decode_into(&mut self, frame: &[u8], output: &mut [&mut [f32]]) -> Result<usize> {
         self.decode(frame, output, dsp::Fft::Software)
+            .map_err(DecodeError::into_codec_error)
     }
 
     /// Decode one raw access unit with an unnormalized, in-place forward
@@ -185,14 +186,39 @@ impl AacFrameDecoder {
         mut forward: impl FnMut(&mut [Complex<f32>]) -> Result<()>,
     ) -> Result<usize> {
         self.decode(frame, output, dsp::Fft::External(&mut forward))
+            .map_err(DecodeError::into_codec_error)
     }
 
-    fn decode(
+    /// Attach an owned or exclusively borrowed forward transform. The
+    /// decoder keeps its existing stream state. No hardware is selected
+    /// by enabling a Cargo feature.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an engine missing either the long or short window size. The
+    /// [`AttachError`] returns this decoder, so the stream can continue
+    /// without losing its overlap history. The engine is dropped. Pass
+    /// `&mut engine` to keep it.
+    #[allow(
+        clippy::result_large_err,
+        reason = "Return the inline decoder by value without allocating."
+    )]
+    pub fn with_fft<F: ForwardFft>(
+        self,
+        fft: F,
+    ) -> core::result::Result<AacWithFft<F>, AttachError> {
+        if !fft.supports(512) || !fft.supports(64) {
+            return Err(AttachError { decoder: self });
+        }
+        Ok(AacWithFft { decoder: self, fft })
+    }
+
+    fn decode<E>(
         &mut self,
         frame: &[u8],
         output: &mut [&mut [f32]],
-        mut fft: dsp::Fft<'_>,
-    ) -> Result<usize> {
+        mut fft: dsp::Fft<'_, E>,
+    ) -> core::result::Result<usize, DecodeError<E>> {
         let mut slots: [&mut [f32]; 2] = Default::default();
         let planes = &mut slots[..self.spec.channels];
         let mut available = output.iter_mut();
@@ -202,19 +228,25 @@ impl AacFrameDecoder {
                 .and_then(|plane| plane.get_mut(..1024))
                 .ok_or(Error::LimitError("aac: insufficient output space"))?;
         }
-        if let Err(error) = self.decode_ga(&mut BitReader::new(frame), planes, &mut fft) {
+        if let Err(error) = self.decode_ga(&mut BitReader::new(frame), planes.len()) {
             self.reset();
-            return Err(error);
+            return Err(error.into());
+        }
+        // Failure on the right can follow an updated left-channel delay.
+        // Reset both before exposing either decoder to the next packet.
+        if let Err(error) = self.pair.synth_audio(
+            &mut self.dsp,
+            planes,
+            GASubbandInfo::find_idx(self.spec.rate),
+            &mut fft,
+        ) {
+            self.reset();
+            return Err(error.into());
         }
         Ok(1024)
     }
 
-    fn decode_ga(
-        &mut self,
-        bs: &mut BitReader<'_>,
-        planes: &mut [&mut [f32]],
-        fft: &mut dsp::Fft<'_>,
-    ) -> Result<()> {
+    fn decode_ga(&mut self, bs: &mut BitReader<'_>, channels: usize) -> Result<()> {
         let mut cur_ch = 0;
         let mut stereo_element = false;
         loop {
@@ -224,16 +256,14 @@ impl AacFrameDecoder {
                 0 | 3 => {
                     // ID_SCE or ID_LFE
                     let _tag = bs.read_bits_leq32(4)?;
-                    validate!(cur_ch < planes.len() && self.stereo_element != Some(true));
+                    validate!(cur_ch < channels && self.stereo_element != Some(true));
                     self.pair.decode_ga_sce(bs, cur_ch)?;
                     cur_ch += 1;
                 }
                 1 => {
                     // ID_CPE
                     let _tag = bs.read_bits_leq32(4)?;
-                    validate!(
-                        cur_ch == 0 && planes.len() == 2 && self.stereo_element != Some(false)
-                    );
+                    validate!(cur_ch == 0 && channels == 2 && self.stereo_element != Some(false));
                     stereo_element = true;
                     self.pair.decode_ga_cpe(bs)?;
                     cur_ch += 2;
@@ -277,13 +307,95 @@ impl AacFrameDecoder {
                 _ => unreachable!(),
             };
         }
-        validate!(cur_ch == planes.len());
+        validate!(cur_ch == channels);
         self.stereo_element = Some(stereo_element);
-        self.pair.synth_audio(
-            &mut self.dsp,
-            planes,
-            GASubbandInfo::find_idx(self.spec.rate),
-            fft,
+        Ok(())
+    }
+}
+
+const MISSING_LENGTHS: Error = Error::Unsupported("aac: need 512- and 64-point forward FFTs");
+
+/// A transform rejected by [`AacFrameDecoder::with_fft`]. It holds the
+/// decoder, unchanged. Converting into [`Error`] drops the decoder.
+pub struct AttachError {
+    decoder: AacFrameDecoder,
+}
+
+impl AttachError {
+    /// Recover the decoder and its stream state.
+    #[must_use]
+    pub fn into_decoder(self) -> AacFrameDecoder {
+        self.decoder
+    }
+}
+
+impl fmt::Debug for AttachError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AttachError").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for AttachError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        MISSING_LENGTHS.fmt(f)
+    }
+}
+
+impl core::error::Error for AttachError {}
+
+impl From<AttachError> for Error {
+    fn from(_: AttachError) -> Self {
+        MISSING_LENGTHS
+    }
+}
+
+/// A decoder paired with an explicit execution resource. Only the resource
+/// is additional storage. Both channels still reuse the decoder's scratch.
+#[derive(Debug)]
+pub struct AacWithFft<F> {
+    decoder: AacFrameDecoder,
+    fft: F,
+}
+
+impl<F: ForwardFft> AacWithFft<F> {
+    /// Return the sample rate and channel count of the decoded PCM.
+    #[must_use]
+    pub fn spec(&self) -> AudioSpec {
+        self.decoder.spec()
+    }
+
+    /// Return the number of samples per channel in one access unit.
+    #[must_use]
+    pub fn max_frames(&self) -> usize {
+        self.decoder.max_frames()
+    }
+
+    /// Clear stream history while retaining the selected transform.
+    pub fn reset(&mut self) {
+        self.decoder.reset();
+    }
+
+    /// Decode an access unit with the configured forward FFT.
+    ///
+    /// # Errors
+    ///
+    /// Returns packet errors as in [`AacFrameDecoder::decode_into`]. A
+    /// transform failure preserves its cause and resets both channels.
+    /// Discard the partial output and recover the engine before retrying.
+    pub fn decode_into(
+        &mut self,
+        frame: &[u8],
+        output: &mut [&mut [f32]],
+    ) -> core::result::Result<usize, DecodeError<F::Error>> {
+        self.decoder.decode(
+            frame,
+            output,
+            dsp::Fft::External(&mut |block| self.fft.forward(block)),
         )
+    }
+
+    /// Release the resource without discarding the current overlap history.
+    pub fn into_parts(self) -> (AacFrameDecoder, F) {
+        (self.decoder, self.fft)
     }
 }

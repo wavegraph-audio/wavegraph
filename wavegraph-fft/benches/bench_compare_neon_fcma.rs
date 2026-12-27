@@ -14,12 +14,15 @@ use criterion::{Bencher, Criterion, criterion_group, criterion_main};
 fn bench_neon_32(b: &mut Bencher, len: usize) {
     let mut planner =
         wavegraph_fft::FftPlannerNeon::new().expect("Neon was checked before registration");
-    let fft: Arc<dyn Fft<f32>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f32> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer: Vec<Complex<f32>> = vec![Complex::zero(); len];
     let mut scratch: Vec<Complex<f32>> = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -27,12 +30,15 @@ fn bench_neon_32(b: &mut Bencher, len: usize) {
 fn bench_neon_64(b: &mut Bencher, len: usize) {
     let mut planner =
         wavegraph_fft::FftPlannerNeon::new().expect("Neon was checked before registration");
-    let fft: Arc<dyn Fft<f64>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f64> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer: Vec<Complex<f64>> = vec![Complex::zero(); len];
     let mut scratch: Vec<Complex<f64>> = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -40,12 +46,15 @@ fn bench_neon_64(b: &mut Bencher, len: usize) {
 fn bench_fcma_32(b: &mut Bencher, len: usize) {
     let mut planner =
         wavegraph_fft::FftPlannerFcma::new().expect("FCMA was checked before registration");
-    let fft: Arc<dyn Fft<f32>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f32> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer: Vec<Complex<f32>> = vec![Complex::zero(); len];
     let mut scratch: Vec<Complex<f32>> = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -53,12 +62,15 @@ fn bench_fcma_32(b: &mut Bencher, len: usize) {
 fn bench_fcma_64(b: &mut Bencher, len: usize) {
     let mut planner =
         wavegraph_fft::FftPlannerFcma::new().expect("FCMA was checked before registration");
-    let fft: Arc<dyn Fft<f64>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f64> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer: Vec<Complex<f64>> = vec![Complex::zero(); len];
     let mut scratch: Vec<Complex<f64>> = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 

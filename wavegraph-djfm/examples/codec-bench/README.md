@@ -17,7 +17,9 @@ fixtures for each candidate. Flash the regular browser firmware to resume DJFM.
 ## Compare the long-block transforms
 
 Save the B image before building C. The following command overwrites the
-same file. The label identifies the photo. The feature selects the kernel.
+same file. The label identifies the photo. The DJFM feature makes the
+benchmark pass `wavegraph_mp3::fft_dct4` to `decode_with_dct4`. Enabling
+only the codec feature leaves the ordinary decoder on the scaled DCT.
 
 ```sh
 CODEC_LABEL="C DCT" wavegraph-djfm/build-codec-bench.sh --features fft-dct

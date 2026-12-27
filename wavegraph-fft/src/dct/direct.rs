@@ -11,7 +11,7 @@ use super::{
     Dct1, Dct4, Dct5, Dct6, Dct6And7, Dct7, Dct8, DctNum, Dst1, Dst4, Dst5, Dst6, Dst6And7, Dst7,
     Dst8, RequiredScratch, TransformType4, checked_scratch, twiddles::single_twiddle_re,
 };
-use crate::Length;
+use crate::{Length, TransformError};
 
 pub(super) struct Direct<T, const SHIFT: isize> {
     len: usize,
@@ -34,25 +34,29 @@ impl<T: DctNum, const SHIFT: isize> Direct<T, SHIFT> {
     // Write the angle as pi (j + a/2) (k + b/2) / L. Both half offsets
     // disappear on the integer grid (2j + a)(2k + b) with period 8L.
     // L differs from N by at most one. Store q = 2L steps per quadrant.
-    pub(super) fn new(len: usize) -> Self {
+    pub(super) fn new(len: usize) -> Result<Self, TransformError> {
         let q = len
             .checked_mul(2)
             .and_then(|n| n.checked_add_signed(SHIFT))
-            .expect("twice the effective length fits usize");
-        assert!(q > 0 && q <= usize::MAX / 8, "invalid transform period");
+            .ok_or(TransformError::SizeOverflow)?;
+        // Leave room for the last phase increment as well as the period.
+        if q == 0 || q > usize::MAX / 8 {
+            return Err(TransformError::SizeOverflow);
+        }
+        super::storage::<T>(q.checked_add(1).ok_or(TransformError::SizeOverflow)?)?;
         let period = q << 2;
         let mut cosine: Box<[T]> = (0..=q).map(|i| single_twiddle_re(i, period)).collect();
         // Represent the quarter turn exactly even when cos(pi/2) rounds up.
         cosine[q] = T::zero();
-        Self { len, cosine }
+        Ok(Self { len, cosine })
     }
 
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "the validated period leaves room for one extra stride. Weights and products use floating-point samples."
     )]
-    fn sum(&self, buffer: &mut [T], scratch: &mut [T], grid: Grid) {
-        let input = checked_scratch(self.len, self.len, buffer, scratch);
+    fn sum(&self, buffer: &mut [T], scratch: &mut [T], grid: Grid) -> Result<(), TransformError> {
+        let input = checked_scratch(self.len, self.len, buffer, scratch)?;
         input.copy_from_slice(buffer);
 
         // A sample exactly on a reflection boundary contributes once
@@ -98,6 +102,7 @@ impl<T: DctNum, const SHIFT: isize> Direct<T, SHIFT> {
             }
             *out = sum;
         }
+        Ok(())
     }
 }
 
@@ -118,7 +123,7 @@ struct Grid {
 macro_rules! direct {
     ($trait:ident, $method:ident, $shift:expr, $basis:ident, $a:literal, $b:literal) => {
         impl<T: DctNum> $trait<T> for Direct<T, $shift> {
-            fn $method(&self, buffer: &mut [T], scratch: &mut [T]) {
+            fn $method(&self, buffer: &mut [T], scratch: &mut [T]) -> Result<(), TransformError> {
                 self.sum(
                     buffer,
                     scratch,
@@ -127,7 +132,7 @@ macro_rules! direct {
                         b: $b,
                         basis: Basis::$basis,
                     },
-                );
+                )
             }
         }
     };

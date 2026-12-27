@@ -59,8 +59,10 @@ table.
 DCT-IV kernels and the 32-point synthesis DCT-II. The decoder keeps
 the MPEG windows, overlap history, and polyphase synthesis filter.
 
-The optional `fft-dct` feature replaces the default scaled 18-point
-transform with a nine-point complex FFT for 36-sample IMDCT windows.
+The ordinary `decode_with_scratch` path always uses the scaled 18-point
+transform. Pass a custom 18-point DCT-IV to `decode_with_dct4` for a
+single frame. With `fft-dct` enabled, pass `wavegraph_mp3::fft_dct4`
+explicitly to use the nine-point complex FFT for 36-sample IMDCT windows.
 It packs nine complex pairs on the stack and shares a read-only plan.
 The transform normalization and overlap rule are unchanged. Floating-point
 rounding can change the low bits of the PCM. The feature is independent

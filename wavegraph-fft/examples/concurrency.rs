@@ -14,14 +14,18 @@ fn main() {
         val
     }
     let mut planner = test_sync(FftPlanner::new());
-    let fft = planner.plan_fft_forward(100);
+    let fft = planner
+        .plan_fft_forward(100)
+        .expect("valid transform dimensions");
 
     let threads: Vec<thread::JoinHandle<_>> = (0..2)
         .map(|_| {
             let fft_copy = Arc::clone(&fft);
             thread::spawn(move || {
                 let mut buffer = vec![Complex32::new(0.0, 0.0); 100];
-                fft_copy.process(&mut buffer);
+                fft_copy
+                    .process(&mut buffer)
+                    .expect("valid transform dimensions");
             })
         })
         .collect();

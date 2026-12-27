@@ -177,3 +177,204 @@ fn failed_second_channel_discards_both_histories() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn configured_software_matches_long_and_short_windows() {
+    use core::cell::Cell;
+    use wavegraph_fft::{
+        FftDirection, ForwardFft, ForwardPlans, TransformError, algorithm::Radix2,
+        num_complex::Complex32,
+    };
+
+    // A borrowed Cell makes this local resource neither Send nor Sync.
+    struct Counted<'a, F> {
+        calls: &'a Cell<[usize; 2]>,
+        plans: F,
+    }
+
+    impl<F: ForwardFft> ForwardFft for Counted<'_, F> {
+        type Error = F::Error;
+
+        fn supports(&self, len: usize) -> bool {
+            self.plans.supports(len)
+        }
+
+        fn forward(&mut self, work: &mut [Complex32]) -> core::result::Result<(), Self::Error> {
+            let mut count = self.calls.get();
+            count[usize::from(work.len() == 64)] += 1;
+            self.calls.set(count);
+            self.plans.forward(work)
+        }
+    }
+
+    let mut long = [Complex32::default(); 256];
+    let mut short = [Complex32::default(); 32];
+    let plans = [
+        Radix2::new(512, FftDirection::Forward, &mut long).expect("long plan"),
+        Radix2::new(64, FftDirection::Forward, &mut short).expect("short plan"),
+    ];
+    let decoder = || AacFrameDecoder::from_adts(44_100, 2).expect("valid configuration");
+    for plan in &plans {
+        let single = ForwardPlans::new(core::slice::from_ref(plan), &mut []).expect("forward");
+        assert!(matches!(
+            decoder().with_fft(single).map_err(Error::from),
+            Err(Error::Unsupported(_))
+        ));
+    }
+    let inverse = [plans[0].with_direction(FftDirection::Inverse)];
+    assert!(matches!(
+        ForwardPlans::new(&inverse, &mut []),
+        Err(TransformError::InvalidDirection)
+    ));
+
+    let calls = Cell::new([0; 2]);
+    let mut fft = Counted {
+        calls: &calls,
+        plans: ForwardPlans::new(&plans, &mut []).expect("supported lengths"),
+    };
+    let mut custom = decoder().with_fft(&mut fft).expect("AAC plans");
+    let mut software = decoder();
+    assert_eq!(custom.spec(), software.spec());
+    assert_eq!(custom.max_frames(), software.max_frames());
+    let mut stream = STEREO;
+    for expected in [[2, 0], [2, 16]] {
+        let packet = next_unit(&mut stream);
+        let mut pcm = [[0.; 1024]; 2];
+        let [l, r] = &mut pcm;
+        let mut reference = [[0.; 1024]; 2];
+        let [a, b] = &mut reference;
+        custom.decode_into(packet, &mut [l, r]).expect("custom FFT");
+        software.decode_into(packet, &mut [a, b]).expect("software");
+        assert_eq!(calls.get(), expected);
+        for (x, y) in pcm.as_flattened().iter().zip(reference.as_flattened()) {
+            assert!((x - y).abs() < 1e-6);
+        }
+    }
+    let (_, resource) = custom.into_parts();
+    let mut batch = [Complex32::new(1., 1.); 128];
+    assert_eq!(
+        resource.forward(&mut batch),
+        Err(TransformError::UnsupportedLength)
+    );
+    assert_eq!(batch, [Complex32::new(1., 1.); 128]);
+}
+
+#[test]
+fn configured_engine_preserves_typed_failure_and_resets_history() {
+    use wavegraph_codec::dsp::{ForwardFft, TransformError, complex::Complex32, mdct::DecodeError};
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct Timeout(u32);
+
+    struct Engine(u32);
+    impl ForwardFft for Engine {
+        type Error = Timeout;
+
+        fn supports(&self, n: usize) -> bool {
+            matches!(n, 64 | 512)
+        }
+
+        fn forward(&mut self, block: &mut [Complex32]) -> core::result::Result<(), Timeout> {
+            self.0 += 1;
+            block.fill(Complex32::new(1., 1.));
+            if self.0 == 2 {
+                return Err(Timeout(self.0));
+            }
+            Ok(())
+        }
+    }
+
+    let packet = next_unit(&mut &STEREO[..]);
+    let new = || AacFrameDecoder::from_adts(44_100, 2).expect("configuration");
+    let mut configured = new().with_fft(Engine(0)).expect("both plans available");
+    let [mut l, mut r] = [[0.; 1024]; 2];
+    assert_eq!(
+        configured.decode_into(packet, &mut [&mut l, &mut r]),
+        Err(DecodeError::Transform(TransformError::Backend(Timeout(2))))
+    );
+    let (mut decoder, engine) = configured.into_parts();
+    assert_eq!(engine.0, 2);
+    decoder
+        .decode_into(packet, &mut [&mut l, &mut r])
+        .expect("software retry");
+    let [mut a, mut b] = [[0.; 1024]; 2];
+    new()
+        .decode_into(packet, &mut [&mut a, &mut b])
+        .expect("fresh");
+    assert_eq!([l, r], [a, b]);
+}
+
+#[test]
+fn planner_plans_drive_long_and_short_windows() {
+    use wavegraph_fft::{FftPlanner, ForwardPlans, num_complex::Complex32};
+
+    let mut planner = FftPlanner::<f32>::new();
+    let plans = [512, 64].map(|n| planner.plan_fft_forward(n).expect("planned FFT"));
+    let work = plans.iter().map(|p| p.get_inplace_scratch_len()).max();
+    let mut scratch = vec![Complex32::default(); work.unwrap_or(0)];
+    let fft = ForwardPlans::new(&plans, &mut scratch).expect("shared plans");
+
+    let decoder = || AacFrameDecoder::from_adts(44_100, 2).expect("valid configuration");
+    let mut planned = decoder().with_fft(fft).expect("both lengths");
+    let mut software = decoder();
+    let mut stream = STEREO;
+    // A long window, then eight short windows.
+    for _ in 0..2 {
+        let packet = next_unit(&mut stream);
+        let [mut l, mut r] = [[0.; 1024]; 2];
+        let [mut a, mut b] = [[0.; 1024]; 2];
+        planned
+            .decode_into(packet, &mut [&mut l, &mut r])
+            .expect("planned FFT");
+        software
+            .decode_into(packet, &mut [&mut a, &mut b])
+            .expect("software");
+        for (x, y) in l.iter().chain(&r).zip(a.iter().chain(&b)) {
+            assert!((x - y).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn rejected_transform_returns_the_decoder_mid_stream() {
+    use wavegraph_fft::{FftDirection, ForwardPlans, algorithm::Radix2, num_complex::Complex32};
+
+    let decoder = || AacFrameDecoder::from_adts(44_100, 2).expect("valid configuration");
+    let mut stream = STEREO;
+    let [first, second] = [next_unit(&mut stream), next_unit(&mut stream)];
+    let [mut l, mut r] = [[0.; 1024]; 2];
+    let [mut a, mut b] = [[0.; 1024]; 2];
+    let mut used = decoder();
+    let mut uninterrupted = decoder();
+    used.decode_into(first, &mut [&mut l, &mut r])
+        .expect("first unit");
+    uninterrupted
+        .decode_into(first, &mut [&mut a, &mut b])
+        .expect("first unit");
+
+    // Only the long length is available, so attachment fails.
+    let mut roots = [Complex32::default(); 256];
+    let plans = [Radix2::new(512, FftDirection::Forward, &mut roots).expect("long plan")];
+    let fft = ForwardPlans::new(&plans, &mut []).expect("forward");
+    let rejected = used.with_fft(fft).expect_err("no short transform");
+    let mut used = rejected.into_decoder();
+
+    used.decode_into(second, &mut [&mut l, &mut r])
+        .expect("second unit");
+    uninterrupted
+        .decode_into(second, &mut [&mut a, &mut b])
+        .expect("second unit");
+    assert!(
+        l.iter()
+            .chain(&r)
+            .zip(a.iter().chain(&b))
+            .all(|(x, y)| x.to_bits() == y.to_bits())
+    );
+    // A reset decoder would differ here, so the history did survive.
+    let mut fresh = decoder();
+    let [mut c, mut d] = [[0.; 1024]; 2];
+    fresh
+        .decode_into(second, &mut [&mut c, &mut d])
+        .expect("second unit alone");
+    assert_ne!((c, d), (a, b));
+}

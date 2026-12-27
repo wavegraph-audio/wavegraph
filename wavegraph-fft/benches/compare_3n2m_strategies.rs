@@ -327,24 +327,30 @@ fn generate_raders_benchmarks(_: &mut Bencher) {
 // passes the given FFT length directly to the FFT planner
 fn bench_planned_fft_f32(b: &mut Bencher, len: usize) {
     let mut planner: FftPlanner<f32> = FftPlanner::new();
-    let fft = planner.plan_fft_forward(len);
+    let fft = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer = vec![Complex::zero(); fft.len()];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
 // passes the given FFT length directly to the FFT planner
 fn bench_planned_fft_f64(b: &mut Bencher, len: usize) {
     let mut planner: FftPlanner<f64> = FftPlanner::new();
-    let fft = planner.plan_fft_forward(len);
+    let fft = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer = vec![Complex::zero(); fft.len()];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -352,42 +358,42 @@ fn bench_planned_fft_f64(b: &mut Bencher, len: usize) {
 
 // Computes the given FFT length using Bluestein's Algorithm, using the planner to plan the inner FFT
 fn bench_planned_bluesteins_f32(b: &mut Bencher, len: usize) {
-    let mut planner : FftPlannerAvx<f32> = FftPlannerAvx::new(false).unwrap();
+    let mut planner : FftPlannerAvx<f32> = FftPlannerAvx::new(false).expect("valid transform");
     let fft = planner.construct_bluesteins(len);
 
     let mut buffer = vec![Complex::zero(); fft.len()];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
-    b.iter(|| { fft.process_with_scratch(&mut buffer, &mut scratch); });
+    b.iter(|| { fft.process_with_scratch(&mut buffer, &mut scratch).expect("valid transform dimensions"); });
 }
 
 // Computes the given FFT length using Rader's Algorithm, using the planner to plan the inner FFT
 fn bench_planned_raders_f32(b: &mut Bencher, len: usize) {
-    let mut planner : FftPlannerAvx<f32> = FftPlannerAvx::new(false).unwrap();
+    let mut planner : FftPlannerAvx<f32> = FftPlannerAvx::new(false).expect("valid transform");
     let fft = planner.construct_raders(len);
 
     let mut buffer = vec![Complex::zero(); fft.len()];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
-    b.iter(|| { fft.process_with_scratch(&mut buffer, &mut scratch); });
+    b.iter(|| { fft.process_with_scratch(&mut buffer, &mut scratch).expect("valid transform dimensions"); });
 }
 
 // Computes the given FFT length using Bluestein's Algorithm, using the planner to plan the inner FFT
 fn bench_planned_bluesteins_f64(b: &mut Bencher, len: usize) {
-    let mut planner : FftPlannerAvx<f64> = FftPlannerAvx::new(false).unwrap();
+    let mut planner : FftPlannerAvx<f64> = FftPlannerAvx::new(false).expect("valid transform");
     let fft = planner.construct_bluesteins(len);
 
     let mut buffer = vec![Complex::zero(); fft.len()];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
-    b.iter(|| { fft.process_with_scratch(&mut buffer, &mut scratch); });
+    b.iter(|| { fft.process_with_scratch(&mut buffer, &mut scratch).expect("valid transform dimensions"); });
 }
 
 // Computes the given FFT length using Rader's Algorithm, using the planner to plan the inner FFT
 fn bench_planned_raders_f64(b: &mut Bencher, len: usize) {
-    let mut planner : FftPlannerAvx<f64> = FftPlannerAvx::new(false).unwrap();
+    let mut planner : FftPlannerAvx<f64> = FftPlannerAvx::new(false).expect("valid transform");
     let fft = planner.construct_raders(len);
 
     let mut buffer = vec![Complex::zero(); fft.len()];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
-    b.iter(|| { fft.process_with_scratch(&mut buffer, &mut scratch); });
+    b.iter(|| { fft.process_with_scratch(&mut buffer, &mut scratch).expect("valid transform dimensions"); });
 }
 
 fn comparef64_len0000023_11p01_bluesteins(b: &mut Bencher) { bench_planned_bluesteins_f64(b, 23); }

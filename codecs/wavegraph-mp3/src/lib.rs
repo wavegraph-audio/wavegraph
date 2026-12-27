@@ -55,6 +55,18 @@ impl Mp3FrameInfo {
     }
 }
 
+/// Evaluate the unnormalized DCT-IV for a long subband with one complex FFT.
+#[cfg(feature = "fft-dct")]
+pub fn fft_dct4(x: &[f32; 18], y: &mut [f32; 18]) {
+    use wavegraph_fft::dct::Dct4ViaFft;
+
+    // For bin k, both kernels sum x[j] * cos(pi (j+1/2)(k+1/2) / 18).
+    // Pairing x[2j] with x[17-2j] packs all 18 inputs into nine
+    // complex samples. The plan supplies the rotations and returns
+    // the bins in natural order, with no gain correction before windowing.
+    Dct4ViaFft::F32_18.process_dct4_immutable(x, y);
+}
+
 /// Persistent state for one Layer III stream, independent of packet buffers.
 pub struct Mp3FrameDecoder {
     spec: Option<AudioSpec>,
@@ -136,6 +148,25 @@ impl Mp3FrameDecoder {
         output: &mut [&mut [f32]],
         scratch: &mut [f32],
     ) -> Result<usize> {
+        self.decode_with_dct4(frame, output, scratch, wavegraph_fft::dct::fixed::dct4_18)
+    }
+
+    /// Decode with an explicit unnormalized 18-point DCT-IV for long
+    /// subbands. The fixed arrays establish the complete kernel shape.
+    /// The `fft-dct` feature provides `fft_dct4` for this argument.
+    /// Short windows and the synthesis filter keep their fixed kernels.
+    ///
+    /// # Errors
+    ///
+    /// The same packet and buffer checks as [`Self::decode_with_scratch`]
+    /// apply before the first transform.
+    pub fn decode_with_dct4(
+        &mut self,
+        frame: &[u8],
+        output: &mut [&mut [f32]],
+        scratch: &mut [f32],
+        dct4: impl FnMut(&[f32; 18], &mut [f32; 18]),
+    ) -> Result<usize> {
         let (bytes, body) = frame.split_first_chunk::<4>().ok_or(Error::UnexpectedEof)?;
         let header = FrameHeader::parse(*bytes)?;
         let Mp3FrameInfo {
@@ -169,7 +200,7 @@ impl Mp3FrameDecoder {
             .ok_or(Error::UnexpectedEof)?;
         self.layer
             .with_scratch(scratch)
-            .decode(payload, &header, planes)?;
+            .decode(payload, &header, planes, dct4)?;
         self.spec = Some(spec);
         Ok(frames)
     }

@@ -13,11 +13,8 @@ codebooks, scales, and the stereo mask in coded order. One long window
 or eight short windows can use at most 120 group-band entries and eight
 temporal noise shaping filters per channel.
 
-For an external FFT, pass an in-place, unnormalized forward complex
-transform to `decode_into_with_fft`. Plan for lengths 512 and 64 before
-decoding. A failure resets both channels, including any overlap already
-written for the left channel. Discard the output and resume from a clean
-stream boundary. The default `decode_into` uses the software transform.
+The default `decode_into` uses software regardless of which features are
+enabled elsewhere in the program.
 
 Keep one decoder per stream so successive frames share overlap history.
 For 44.1 kHz stereo, the two-byte AudioSpecificConfig selects both the
@@ -39,6 +36,52 @@ fn decode_track(packets: &[&[u8]]) -> Result<()> {
     Ok(())
 }
 ```
+
+## Select a transform
+
+Use `with_fft` to bind an owned or exclusively borrowed `ForwardFft` to
+one decoder. A long window needs one 512-point transform per channel.
+A short sequence needs eight 64-point transforms. Setup checks support for
+both lengths. Each call must return an unnormalized forward complex FFT
+in natural order. A rejected resource leaves the stream usable:
+`AttachError::into_decoder` returns the decoder with its overlap history.
+`ForwardPlans` also accepts the shared plans returned by `FftPlanner`.
+
+For example, this decoder uses two immutable software plans and one
+caller-owned scratch area. Both radix-2 plans require zero scratch.
+The plan adapter also accepts a local implementation with no thread
+safety guarantees.
+
+```rust
+use wavegraph_aac::AacFrameDecoder;
+use wavegraph_fft::{FftDirection, ForwardPlans, algorithm::Radix2, num_complex::Complex32};
+
+fn play(packet: &[u8]) -> Result<(), Box<dyn core::error::Error>> {
+    let mut long = [Complex32::default(); 256];
+    let mut short = [Complex32::default(); 32];
+    let plans = [
+        Radix2::new(512, FftDirection::Forward, &mut long)?,
+        Radix2::new(64, FftDirection::Forward, &mut short)?,
+    ];
+    let mut fft = ForwardPlans::new(&plans, &mut [])?;
+    let mut decoder = AacFrameDecoder::from_adts(44_100, 2)?.with_fft(&mut fft)?;
+    let mut left = [0.; 1024];
+    let mut right = [0.; 1024];
+    decoder.decode_into(packet, &mut [&mut left, &mut right])?;
+    Ok(())
+}
+```
+
+Use `decode_into_with_fft` on an ordinary decoder to borrow an accelerator
+for just one packet, for example when alternating two decoders in static
+storage. Its callback returns `wavegraph_codec::Result<()>`. A configured
+decoder preserves the engine's typed failure in
+`DecodeError::Transform(TransformError::Backend(error))`. Use
+`into_parts` to recover the decoder and engine. An FFT failure resets
+both channels, including any overlap already written for the left.
+Discard the output and resume from a clean stream boundary.
+
+## Memory and stream support
 
 The decoder keeps transform scratch inline. The host build script generates
 read-only windows, scale factors, and transform coefficients. Two tables

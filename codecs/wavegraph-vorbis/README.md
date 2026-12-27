@@ -20,6 +20,13 @@ seeds the overlap and produces zero frames. Supply planes of at least
 `max_frames()` samples even for this first packet. The caller applies
 container end trimming.
 
+Both constructors use software by default. To borrow a custom
+`wavegraph_codec::dsp::ForwardFft` for one packet, pass it as the last
+argument to `decode_into_with_fft`. It must accept both Vorbis window
+lengths divided by four. A failed transform preserves both channels'
+overlap and the caller's output, so `decode_into` can retry the same
+packet in software. Each channel retains its existing IMDCT workspace.
+
 Adapted from the WaveGraph Symphonia fork under the
 [Mozilla Public License 2.0](LICENSE).
 Copyright (c) 2019-2026 The Project Symphonia Developers.

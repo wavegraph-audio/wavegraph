@@ -25,25 +25,31 @@ use criterion::{Bencher, Criterion, criterion_group, criterion_main};
 fn bench_planned_f32(b: &mut Bencher, len: usize) {
     let mut planner = wavegraph_fft::FftPlannerWasmSimd::new()
         .expect("WebAssembly SIMD was checked before registration");
-    let fft: Arc<dyn Fft<f32>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f32> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
     assert_eq!(fft.len(), len);
 
     let mut buffer = vec![Complex::zero(); len];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 fn bench_planned_f64(b: &mut Bencher, len: usize) {
     let mut planner = wavegraph_fft::FftPlannerWasmSimd::new()
         .expect("WebAssembly SIMD was checked before registration");
-    let fft: Arc<dyn Fft<f64>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f64> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
     assert_eq!(fft.len(), len);
 
     let mut buffer = vec![Complex::zero(); len];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -53,7 +59,9 @@ fn bench_planned_f64(b: &mut Bencher, len: usize) {
 fn bench_planned_multi_f32(b: &mut Bencher, len: usize) {
     let mut planner = wavegraph_fft::FftPlannerWasmSimd::new()
         .expect("WebAssembly SIMD was checked before registration");
-    let fft: Arc<dyn Fft<f32>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f32> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer = vec![
         Complex::zero();
@@ -62,13 +70,16 @@ fn bench_planned_multi_f32(b: &mut Bencher, len: usize) {
     ];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 fn bench_planned_multi_f64(b: &mut Bencher, len: usize) {
     let mut planner = wavegraph_fft::FftPlannerWasmSimd::new()
         .expect("WebAssembly SIMD was checked before registration");
-    let fft: Arc<dyn Fft<f64>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f64> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer = vec![
         Complex::zero();
@@ -77,7 +88,8 @@ fn bench_planned_multi_f64(b: &mut Bencher, len: usize) {
     ];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 

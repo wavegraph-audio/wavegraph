@@ -23,7 +23,8 @@ fn check_fourier_sums(plan: &RealFft<'_, f64>, n: u16) {
     let poison = Complex64::new(f64::NAN, f64::NAN);
     let mut scratch = vec![poison; plan.get_scratch_len()];
     let mut bins = vec![poison; plan.bins_len()];
-    plan.forward(&input, &mut bins, &mut scratch);
+    plan.forward(&input, &mut bins, &mut scratch)
+        .expect("valid transform dimensions");
     assert_eq!(bins[0].im, 0.0);
     assert_eq!(bins[len / 2].im, 0.0);
 
@@ -34,10 +35,12 @@ fn check_fourier_sums(plan: &RealFft<'_, f64>, n: u16) {
         *z = Complex64::new(even, odd);
     }
     scratch.fill(poison);
-    plan.forward_packed(&mut packed, &mut scratch);
+    plan.forward_packed(&mut packed, &mut scratch)
+        .expect("valid transform dimensions");
     assert_eq!(packed, bins);
     scratch.fill(poison);
-    plan.inverse_packed(&mut packed, &mut scratch);
+    plan.inverse_packed(&mut packed, &mut scratch)
+        .expect("valid transform dimensions");
     assert_eq!(packed[len / 2], Complex64::default());
     for (z, &[even, odd]) in packed.iter().zip(input.as_chunks::<2>().0) {
         assert!((z.re / f64::from(n) - even).abs() < 1e-10);
@@ -69,7 +72,8 @@ fn check_fourier_sums(plan: &RealFft<'_, f64>, n: u16) {
     bins[len / 2].im = f64::NAN;
     let mut output = vec![f64::NAN; len];
     scratch.fill(poison);
-    plan.inverse(&bins, &mut output, &mut scratch);
+    plan.inverse(&bins, &mut output, &mut scratch)
+        .expect("valid transform dimensions");
 
     // Each interior bin contributes twice its real projection because
     // the negative frequency is its complex conjugate. DC is constant,
@@ -166,7 +170,8 @@ fn one_static_table_serves_both_audio_block_sizes() {
         // frequencies. A sine has negative imaginary weight at +k.
         let mut bins = [Complex32::default(); 1025];
         let bins = &mut bins[..plan.bins_len()];
-        plan.forward(input, bins, &mut []);
+        plan.forward(input, bins, &mut [])
+            .expect("valid transform dimensions");
         for (k, bin) in (0..=n / 2).zip(bins.iter()) {
             let (re, im) = match k {
                 0 | 3 => (0.25, 0.0),
@@ -181,7 +186,8 @@ fn one_static_table_serves_both_audio_block_sizes() {
         // The round-trip gain is N even though the complex FFT has
         // length N/2. Normalize exactly once after the inverse.
         let mut output = [0.0; 2048];
-        plan.inverse(bins, &mut output[..plan.len()], &mut []);
+        plan.inverse(bins, &mut output[..plan.len()], &mut [])
+            .expect("valid transform dimensions");
         for (x, y) in input.iter().zip(output) {
             assert!((x - y / scale).abs() < 1e-5);
         }

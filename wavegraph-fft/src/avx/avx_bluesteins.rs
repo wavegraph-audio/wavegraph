@@ -55,7 +55,7 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
     /// Preallocates necessary arrays and precomputes necessary data to efficiently compute the FFT
     /// Returns Ok() if this machine has the required instruction sets, Err() if some instruction sets are missing
     #[inline]
-    pub fn new(len: usize, inner_fft: Arc<dyn Fft<T>>) -> Result<Self, ()> {
+    pub fn new(len: usize, inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Result<Self, ()> {
         // Internal sanity check: Make sure that A == T.
         // This struct has two generic parameters A and T, but they must always be the same, and are only kept separate to help work around the lack of specialization.
         // It would be cool if we could do this as a static_assert instead
@@ -76,7 +76,7 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
         clippy::arithmetic_side_effects,
         reason = "The inner FFT covers both chirp tails and is a multiple of the vector width. Scaling uses floating point."
     )]
-    unsafe fn new_with_avx(len: usize, inner_fft: Arc<dyn Fft<T>>) -> Self {
+    unsafe fn new_with_avx(len: usize, inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         unsafe {
             let inner_fft_len = inner_fft.len();
             // For samples and bins in 0..len, their differences run from
@@ -126,7 +126,9 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
                 let transmuted_input: &mut [Complex<T>] =
                     array_utils::workaround_transmute_mut(&mut inner_fft_input);
 
-                inner_fft.process_with_scratch(transmuted_input, &mut inner_fft_scratch);
+                inner_fft
+                    .process_with_scratch(transmuted_input, &mut inner_fft_scratch)
+                    .expect("internal AVX plan and exact scratch");
             }
 
             // When computing the FFT, we'll want this array to be pre-conjugated, so conjugate it now
@@ -312,7 +314,11 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
         self.inner_fft_multiplier.len() * A::VectorType::COMPLEX_PER_VECTOR
     }
 
-    fn perform_fft_inplace(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+    fn perform_fft_inplace(
+        &self,
+        buffer: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         let (inner_input, inner_scratch) = scratch.split_at_mut(self.inner_len());
 
         // do the necessary setup for bluestein's algorithm: copy the data to the inner buffers, apply some twiddle factors, zero out the rest of the inner buffer
@@ -329,7 +335,7 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
         // run our inner forward FFT
         self.common_data
             .inner_fft
-            .process_with_scratch(inner_input, inner_scratch);
+            .process_with_scratch(inner_input, inner_scratch)?;
 
         // Multiply our inner FFT output by our precomputed data. Then, conjugate the result to set up for an inverse FFT.
         // We can conjugate the result of multiplication by conjugating both inputs. We pre-conjugated the multiplier array,
@@ -348,7 +354,7 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
         // inverse FFT. we're computing a forward but we're massaging it into an inverse by conjugating the inputs and outputs
         self.common_data
             .inner_fft
-            .process_with_scratch(inner_input, inner_scratch);
+            .process_with_scratch(inner_input, inner_scratch)?;
 
         // finalize the result
         unsafe {
@@ -360,6 +366,7 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
 
             self.finalize_bluesteins(transmuted_inner_input, transmuted_buffer);
         }
+        Ok(())
     }
 
     fn perform_fft_immut(
@@ -367,7 +374,7 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         let (inner_input, inner_scratch) = scratch.split_at_mut(self.inner_len());
 
         // do the necessary setup for bluestein's algorithm: copy the data to the inner buffers, apply some twiddle factors, zero out the rest of the inner buffer
@@ -383,7 +390,7 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
         // run our inner forward FFT
         self.common_data
             .inner_fft
-            .process_with_scratch(inner_input, inner_scratch);
+            .process_with_scratch(inner_input, inner_scratch)?;
 
         // Multiply our inner FFT output by our precomputed data. Then, conjugate the result to set up for an inverse FFT.
         // We can conjugate the result of multiplication by conjugating both inputs. We pre-conjugated the multiplier array,
@@ -402,7 +409,7 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
         // inverse FFT. we're computing a forward but we're massaging it into an inverse by conjugating the inputs and outputs
         self.common_data
             .inner_fft
-            .process_with_scratch(inner_input, inner_scratch);
+            .process_with_scratch(inner_input, inner_scratch)?;
 
         // finalize the result
         unsafe {
@@ -414,6 +421,7 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
 
             self.finalize_bluesteins(transmuted_inner_input, transmuted_output)
         }
+        Ok(())
     }
 
     fn perform_fft_out_of_place(
@@ -421,8 +429,9 @@ impl<A: AvxNum, T: FftNum> BluesteinsAvx<A, T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
-        self.perform_fft_immut(input, output, scratch);
+    ) -> Result<(), crate::TransformError> {
+        self.perform_fft_immut(input, output, scratch)?;
+        Ok(())
     }
 }
 
@@ -480,7 +489,7 @@ mod unit_tests {
         inner_len: usize,
         direction: FftDirection,
     ) {
-        let inner_fft = Arc::new(Dft::new(inner_len, direction));
+        let inner_fft = Arc::new(Dft::new(inner_len, direction).expect("valid transform"));
         let fft: BluesteinsAvx<T, T> = BluesteinsAvx::new(len, inner_fft).expect(
             "Can't run test because this machine doesn't have the required instruction sets",
         );

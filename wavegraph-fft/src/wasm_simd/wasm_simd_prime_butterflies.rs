@@ -39,7 +39,7 @@ pub const fn prime_butterfly_lens() -> &'static [usize] {
 
 /// Safety: The current machine must support the simd128 target feature
 #[target_feature(enable = "simd128")]
-pub unsafe fn construct_prime_butterfly<T: FftNum>(len: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+pub unsafe fn construct_prime_butterfly<T: FftNum>(len: usize, direction: FftDirection) -> Arc<dyn Fft<T> + Send + Sync> {
     let id_f32 = TypeId::of::<f32>();
     let id_f64 = TypeId::of::<f64>();
     let id_t = TypeId::of::<T>();

@@ -16,8 +16,11 @@ use wavegraph_fft::num_complex::Complex32;
 fn main() {
     let mut planner =
         FftPlannerSse::new().expect("this example requires the SSE backend and SSE4.1");
-    let fft = planner.plan_fft_forward(4);
+    let fft = planner
+        .plan_fft_forward(4)
+        .expect("valid transform dimensions");
 
     let mut buffer = vec![Complex32::new(0.0, 0.0); 100];
-    fft.process(&mut buffer);
+    fft.process(&mut buffer)
+        .expect("valid transform dimensions");
 }

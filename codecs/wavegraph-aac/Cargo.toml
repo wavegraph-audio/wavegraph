@@ -17,5 +17,9 @@ libm = "0.2"
 wavegraph-codec = { workspace = true, features = ["dsp"] }
 libm = "0.2"
 
+[dev-dependencies]
+# The tests attach the desktop planner's shared plans.
+wavegraph-fft = { workspace = true, features = ["std", "avx", "sse", "neon"] }
+
 [lints]
 workspace = true

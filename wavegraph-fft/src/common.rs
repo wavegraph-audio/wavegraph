@@ -10,7 +10,7 @@ macro_rules! boilerplate_fft_oop {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 crate::fft_helper::fft_helper_immut(
                     input,
                     output,
@@ -20,14 +20,14 @@ macro_rules! boilerplate_fft_oop {
                     |in_chunk, out_chunk, scratch| {
                         self.perform_fft_immut(in_chunk, out_chunk, scratch)
                     },
-                );
+                )
             }
             fn process_outofplace_with_scratch(
                 &self,
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 crate::fft_helper::fft_helper_outofplace(
                     input,
                     output,
@@ -37,9 +37,13 @@ macro_rules! boilerplate_fft_oop {
                     |in_chunk, out_chunk, scratch| {
                         self.perform_fft_out_of_place(in_chunk, out_chunk, scratch)
                     },
-                );
+                )
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 crate::fft_helper::fft_helper_inplace(
                     buffer,
                     scratch,
@@ -47,10 +51,11 @@ macro_rules! boilerplate_fft_oop {
                     self.get_inplace_scratch_len(),
                     |chunk, scratch| {
                         let (self_scratch, inner_scratch) = scratch.split_at_mut(self.len());
-                        self.perform_fft_out_of_place(chunk, self_scratch, inner_scratch);
+                        self.perform_fft_out_of_place(chunk, self_scratch, inner_scratch)?;
                         chunk.copy_from_slice(self_scratch);
+                        Ok(())
                     },
-                );
+                )
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {
@@ -88,7 +93,7 @@ macro_rules! boilerplate_fft {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 crate::fft_helper::fft_helper_immut(
                     input,
                     output,
@@ -98,7 +103,7 @@ macro_rules! boilerplate_fft {
                     |in_chunk, out_chunk, scratch| {
                         self.perform_fft_immut(in_chunk, out_chunk, scratch)
                     },
-                );
+                )
             }
 
             fn process_outofplace_with_scratch(
@@ -106,7 +111,7 @@ macro_rules! boilerplate_fft {
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 crate::fft_helper::fft_helper_outofplace(
                     input,
                     output,
@@ -116,18 +121,20 @@ macro_rules! boilerplate_fft {
                     |in_chunk, out_chunk, scratch| {
                         self.perform_fft_out_of_place(in_chunk, out_chunk, scratch)
                     },
-                );
+                )
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 crate::fft_helper::fft_helper_inplace(
                     buffer,
                     scratch,
                     self.len(),
                     self.get_inplace_scratch_len(),
-                    |chunk, scratch| {
-                        self.perform_fft_inplace(chunk, scratch);
-                    },
-                );
+                    |chunk, scratch| self.perform_fft_inplace(chunk, scratch),
+                )
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {
@@ -165,7 +172,7 @@ macro_rules! boilerplate_scalar_fft {
     ($struct_name:ident, $(#[$attr:meta])*) => {
         impl<T: FftNum> $struct_name<T> {
             $(#[$attr])*
-            fn process_with_target_feature(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+            fn process_with_target_feature(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) -> Result<(), crate::TransformError> {
                 use crate::Length;
                 crate::fft_helper::fft_helper_inplace(
                     buffer,
@@ -173,7 +180,7 @@ macro_rules! boilerplate_scalar_fft {
                     self.len(),
                     self.get_inplace_scratch_len(),
                     |buffer, scratch| self.0.process_single(buffer, scratch),
-                );
+                )
             }
             $(#[$attr])*
             fn process_immutable_with_target_feature(
@@ -181,7 +188,7 @@ macro_rules! boilerplate_scalar_fft {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 use crate::Length;
                 crate::fft_helper::fft_helper_immut(
                     input,
@@ -190,7 +197,7 @@ macro_rules! boilerplate_scalar_fft {
                     self.len(),
                     self.get_immutable_scratch_len(),
                     |input, output, scratch|self.0.process_single_immutable(input, output, scratch),
-                );
+                )
             }
             $(#[$attr])*
             fn process_outofplace_with_target_feature(
@@ -198,7 +205,7 @@ macro_rules! boilerplate_scalar_fft {
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 use crate::Length;
                 crate::fft_helper::fft_helper_outofplace(
                     input,
@@ -207,7 +214,7 @@ macro_rules! boilerplate_scalar_fft {
                     self.len(),
                     self.get_outofplace_scratch_len(),
                     |input, output, scratch| self.0.process_single_outofplace(input, output, scratch),
-                );
+                )
             }
         }
         impl<T: FftNum> Fft<T> for $struct_name<T> {
@@ -216,8 +223,8 @@ macro_rules! boilerplate_scalar_fft {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
-                self.process_immutable_with_target_feature(input, output, scratch);
+            ) -> Result<(), crate::TransformError> {
+                self.process_immutable_with_target_feature(input, output, scratch)
             }
 
             fn process_outofplace_with_scratch(
@@ -225,11 +232,11 @@ macro_rules! boilerplate_scalar_fft {
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
-                self.process_outofplace_with_target_feature(input, output, scratch);
+            ) -> Result<(), crate::TransformError> {
+                self.process_outofplace_with_target_feature(input, output, scratch)
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
-                self.process_with_target_feature(buffer, scratch);
+            fn process_with_scratch(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) -> Result<(), crate::TransformError> {
+                self.process_with_target_feature(buffer, scratch)
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {
@@ -270,7 +277,7 @@ macro_rules! boilerplate_simd_fft {
     ($struct_name:ident, $(#[$attr:meta])*) => {
         impl<V: SimdVector, T: FftNum> $struct_name<V, T> {
             $(#[$attr])*
-            fn process_with_target_feature(&self, buffer: &mut [num_complex::Complex<T>], scratch: &mut [num_complex::Complex<T>]) {
+            fn process_with_target_feature(&self, buffer: &mut [num_complex::Complex<T>], scratch: &mut [num_complex::Complex<T>]) -> Result<(), crate::TransformError> {
                 use crate::Length;
                 crate::fft_helper::fft_helper_inplace(
                     buffer,
@@ -278,7 +285,7 @@ macro_rules! boilerplate_simd_fft {
                     self.len(),
                     self.get_inplace_scratch_len(),
                     |buffer, scratch| self.0.process_single(buffer, scratch),
-                );
+                )
             }
             $(#[$attr])*
             fn process_immutable_with_target_feature(
@@ -286,7 +293,7 @@ macro_rules! boilerplate_simd_fft {
                 input: &[num_complex::Complex<T>],
                 output: &mut [num_complex::Complex<T>],
                 scratch: &mut [num_complex::Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 use crate::Length;
                 crate::fft_helper::fft_helper_immut(
                     input,
@@ -295,7 +302,7 @@ macro_rules! boilerplate_simd_fft {
                     self.len(),
                     self.get_immutable_scratch_len(),
                     |input, output, scratch|self.0.process_single_immutable(input, output, scratch),
-                );
+                )
             }
             $(#[$attr])*
             fn process_outofplace_with_target_feature(
@@ -303,7 +310,7 @@ macro_rules! boilerplate_simd_fft {
                 input: &mut [num_complex::Complex<T>],
                 output: &mut [num_complex::Complex<T>],
                 scratch: &mut [num_complex::Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 use crate::Length;
                 crate::fft_helper::fft_helper_outofplace(
                     input,
@@ -312,7 +319,7 @@ macro_rules! boilerplate_simd_fft {
                     self.len(),
                     self.get_outofplace_scratch_len(),
                     |input, output, scratch| self.0.process_single_outofplace(input, output, scratch),
-                );
+                )
             }
         }
         impl<V: SimdVector, T: FftNum> Fft<T> for $struct_name<V, T> {
@@ -321,9 +328,9 @@ macro_rules! boilerplate_simd_fft {
                 input: &[num_complex::Complex<T>],
                 output: &mut [num_complex::Complex<T>],
                 scratch: &mut [num_complex::Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 #[allow(unused_unsafe)]
-                unsafe { self.process_immutable_with_target_feature(input, output, scratch) };
+                unsafe { self.process_immutable_with_target_feature(input, output, scratch) }
             }
 
             fn process_outofplace_with_scratch(
@@ -331,13 +338,13 @@ macro_rules! boilerplate_simd_fft {
                 input: &mut [num_complex::Complex<T>],
                 output: &mut [num_complex::Complex<T>],
                 scratch: &mut [num_complex::Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 #[allow(unused_unsafe)]
-                unsafe { self.process_outofplace_with_target_feature(input, output, scratch) };
+                unsafe { self.process_outofplace_with_target_feature(input, output, scratch) }
             }
-            fn process_with_scratch(&self, buffer: &mut [num_complex::Complex<T>], scratch: &mut [num_complex::Complex<T>]) {
+            fn process_with_scratch(&self, buffer: &mut [num_complex::Complex<T>], scratch: &mut [num_complex::Complex<T>]) -> Result<(), crate::TransformError> {
                 #[allow(unused_unsafe)]
-                unsafe { self.process_with_target_feature(buffer, scratch) };
+                unsafe { self.process_with_target_feature(buffer, scratch) }
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {

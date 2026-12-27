@@ -35,7 +35,8 @@ fn short_and_long_blocks_share_a_root_grid() {
             fill_imdct_rotations(&mut rotations, gain);
             work.fill(poison);
             out.fill(f32::NAN);
-            imdct_with_scratch(&bins, &mut out, &mut work, &rotations, &roots);
+            imdct_with_scratch(&bins, &mut out, &mut work, &rotations, &roots)
+                .expect("valid dimensions");
 
             // Only the two end bins contribute to the defining sum.
             for (t, &value) in (0..2 * size).zip(&out) {
@@ -62,7 +63,7 @@ fn failed_fft_can_overwrite_scratch_before_retry() {
 
     let mut work = [Complex32::default(); 4];
     let mut clean = [0.0; 16];
-    imdct_with_scratch(&bins, &mut clean, &mut work, &rotations, &roots);
+    imdct_with_scratch(&bins, &mut clean, &mut work, &rotations, &roots).expect("valid dimensions");
 
     // An unchanged NaN compares unequal, while signed zeros compare equal.
     let mut out = [f32::from_bits(0x7fc0_1234); 16];
@@ -74,11 +75,63 @@ fn failed_fft_can_overwrite_scratch_before_retry() {
         block.fill(Complex32::new(f32::NAN, f32::INFINITY));
         Err(17_u8)
     });
-    assert_eq!(result, Err(17));
+    assert_eq!(result, Err(wavegraph_fft::TransformError::Backend(17)));
     assert_eq!(out.map(f32::to_bits), saved);
 
     // Retry on the same storage, without reinitializing either buffer.
-    imdct_with_scratch(&bins, &mut out, &mut work, &rotations, &roots);
+    imdct_with_scratch(&bins, &mut out, &mut work, &rotations, &roots).expect("valid dimensions");
     assert!(out.iter().all(|x| x.is_finite()));
     assert_eq!(out.map(f32::to_bits), clean.map(f32::to_bits));
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn validates_all_inverse_inputs_before_packing() {
+    use wavegraph_fft::{TransformError, mdct::try_imdct_with_fft};
+    let sentinel = Complex32::new(-1.0, 2.0);
+    let mut scratch = [sentinel; 5];
+    let mut output = [7.0; 17];
+    for (n, samples, work, rotations, error) in [
+        (0, 0, 0, 0, TransformError::InvalidLength),
+        (6, 12, 3, 3, TransformError::InvalidLength),
+        (8, 15, 4, 4, TransformError::LengthMismatch),
+        (8, 17, 4, 4, TransformError::LengthMismatch),
+        (8, 16, 3, 4, TransformError::InsufficientScratch),
+        (8, 16, 5, 4, TransformError::LengthMismatch),
+        (8, 16, 4, 3, TransformError::LengthMismatch),
+        (8, 16, 4, 5, TransformError::LengthMismatch),
+    ] {
+        let mut called = false;
+        let result = try_imdct_with_fft(
+            &[1.0; 8][..n],
+            &mut output[..samples],
+            &mut scratch[..work],
+            &[sentinel; 5][..rotations],
+            |_| {
+                called = true;
+                Ok::<(), ()>(())
+            },
+        );
+        assert_eq!(result, Err(error));
+        assert!(!called);
+    }
+    for roots in [0, 1, 3] {
+        let error = if roots == 1 {
+            TransformError::LengthMismatch
+        } else {
+            TransformError::InvalidLength
+        };
+        assert_eq!(
+            imdct_with_scratch(
+                &[1.0; 8],
+                &mut output[..16],
+                &mut scratch[..4],
+                &[sentinel; 4],
+                &[sentinel; 3][..roots],
+            ),
+            Err(error)
+        );
+    }
+    assert_eq!(output, [7.0; 17]);
+    assert_eq!(scratch, [sentinel; 5]);
 }

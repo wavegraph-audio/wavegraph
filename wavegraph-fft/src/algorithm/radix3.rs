@@ -19,25 +19,24 @@ use crate::{FftDirection, common::FftNum};
 ///
 /// let mut buffer = vec![Complex{ re: 0.0f32, im: 0.0f32 }; 2187];
 ///
-/// let fft = Radix3::new(2187, FftDirection::Forward);
-/// fft.process(&mut buffer);
+/// let fft = Radix3::new(2187, FftDirection::Forward).expect("valid plan");
+/// fft.process(&mut buffer).expect("valid transform dimensions");
 /// ~~~
 pub struct Radix3<T: FftNum>(SimdRadixN<Complex<T>, T>);
 
 impl<T: FftNum> Radix3<T> {
     /// Plans a power-of-three transform.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `len` is not a power of three.
-    #[must_use]
-    pub fn new(len: usize, direction: FftDirection) -> Self {
+    /// Returns an error if `len` is not a power of three.
+    pub fn new(len: usize, direction: FftDirection) -> Result<Self, crate::TransformError> {
         // Factor the length as 3^exponent before selecting the base butterfly.
-        let exponent =
-            compute_logarithm::<3>(len).expect("Radix3 requires a power-of-three input size");
+        let exponent = compute_logarithm::<3>(len).ok_or(crate::TransformError::InvalidLength)?;
+        crate::plan::check_len::<T>(len)?;
 
         // figure out which base length we're going to use
-        let (base_exponent, base_fft): (u32, Arc<dyn Fft<T>>) = match exponent {
+        let (base_exponent, base_fft): (u32, Arc<dyn Fft<T> + Send + Sync>) = match exponent {
             0 => (0, Arc::new(Butterfly1::new(direction))),
             1 => (1, Arc::new(Butterfly3::new(direction))),
             2 => (2, Arc::new(Butterfly9::new(direction))),
@@ -47,12 +46,12 @@ impl<T: FftNum> Radix3<T> {
         // Each remaining radix-3 stage contributes one factor of three.
         let remaining = exponent
             .checked_sub(base_exponent)
-            .expect("the butterfly fits the transform");
-        Self::new_with_base(remaining, base_fft)
+            .ok_or(crate::TransformError::InvalidLength)?;
+        Ok(Self::new_with_base(remaining, base_fft))
     }
 
     /// Constructs a Radix3 instance which computes FFTs of length `3^k * base_fft.len()`
-    fn new_with_base(k: u32, base_fft: Arc<dyn Fft<T>>) -> Self {
+    fn new_with_base(k: u32, base_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         let factors = core::iter::repeat_n(RadixFactor::Factor3, k as usize).collect::<Vec<_>>();
         Self(SimdRadixN::new(&factors, base_fft))
     }
@@ -69,10 +68,12 @@ mod unit_tests {
         for pow in 0..5 {
             let len = 3usize.pow(pow);
 
-            let forward_fft = Radix3::new(len, FftDirection::Forward);
+            let forward_fft =
+                Radix3::new(len, FftDirection::Forward).expect("valid transform dimensions");
             check_fft_algorithm::<f32>(&forward_fft, len, FftDirection::Forward);
 
-            let inverse_fft = Radix3::new(len, FftDirection::Inverse);
+            let inverse_fft =
+                Radix3::new(len, FftDirection::Inverse).expect("valid transform dimensions");
             check_fft_algorithm::<f32>(&inverse_fft, len, FftDirection::Inverse);
         }
     }
@@ -90,7 +91,7 @@ mod unit_tests {
         }
     }
 
-    fn test_radix3(k: u32, base_fft: Arc<dyn Fft<f32>>) {
+    fn test_radix3(k: u32, base_fft: Arc<dyn Fft<f32> + Send + Sync>) {
         let len = base_fft
             .len()
             .checked_mul(3usize.pow(k))

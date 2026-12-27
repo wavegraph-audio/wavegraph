@@ -6,7 +6,6 @@ use crate::common::RadixFactor;
 use crate::fft_cache::{FftCache, PlanMap};
 use crate::{FftDirection, common::FftNum};
 
-use crate::Fft;
 use crate::algorithm::butterflies::*;
 use crate::algorithm::*;
 
@@ -53,17 +52,17 @@ enum ChosenFftPlanner<T: FftNum> {
 /// # Reuse scratch space
 ///
 /// Use one planner to build the transforms before audio starts. A
-/// plan owns its tables and can outlive the planner. [`Fft::process`] makes
+/// plan owns its tables and can outlive the planner. [`crate::Fft::process`] makes
 /// its own scratch buffer. For repeated transforms, ask each plan how many
-/// complex values it needs and call [`Fft::process_with_scratch`] instead.
+/// complex values it needs and call [`crate::Fft::process_with_scratch`] instead.
 ///
 /// ```
 /// use wavegraph_fft::{FftPlanner, num_complex::Complex};
 ///
 /// const N: usize = 1024;
 /// let mut planner = FftPlanner::<f32>::new();
-/// let forward = planner.plan_fft_forward(N);
-/// let inverse = planner.plan_fft_inverse(N);
+/// let forward = planner.plan_fft_forward(N).expect("valid transform dimensions");
+/// let inverse = planner.plan_fft_inverse(N).expect("valid transform dimensions");
 ///
 /// // The plans run one at a time, so a single scratch buffer can serve
 /// // both. The lengths count complex values, even for a real input signal.
@@ -74,7 +73,7 @@ enum ChosenFftPlanner<T: FftNum> {
 /// // The block contains N / 4 cycles, so the tone falls in bin N / 4.
 /// let cycle = [0.0, 1.0, 0.0, -1.0];
 /// let mut block: [_; N] = core::array::from_fn(|i| Complex::new(cycle[i % 4], 0.0));
-/// forward.process_with_scratch(&mut block, &mut scratch);
+/// forward.process_with_scratch(&mut block, &mut scratch).expect("valid transform dimensions");
 ///
 /// // A sine is the difference of two complex exponentials divided by 2i.
 /// // Each matching exponential sums to N, giving -iN/2 and +iN/2.
@@ -85,7 +84,7 @@ enum ChosenFftPlanner<T: FftNum> {
 ///
 /// // Neither direction applies a scale factor. Divide by N once after
 /// // the inverse to get back the original samples.
-/// inverse.process_with_scratch(&mut block, &mut scratch);
+/// inverse.process_with_scratch(&mut block, &mut scratch).expect("valid transform dimensions");
 /// for (i, sample) in block.iter_mut().enumerate() {
 ///     *sample /= N as f32;
 ///     assert!((sample.re - cycle[i % 4]).abs() < 1e-5);
@@ -94,8 +93,8 @@ enum ChosenFftPlanner<T: FftNum> {
 /// ```
 ///
 /// To write the result to a separate buffer, use
-/// [`Fft::process_outofplace_with_scratch`] if the plan may overwrite the
-/// input, or [`Fft::process_immutable_with_scratch`] to preserve it. Each
+/// [`crate::Fft::process_outofplace_with_scratch`] if the plan may overwrite the
+/// input, or [`crate::Fft::process_immutable_with_scratch`] to preserve it. Each
 /// operation has its own scratch length query.
 ///
 /// The constructor tries each enabled SIMD planner in order and uses the first
@@ -147,7 +146,14 @@ impl<T: FftNum> FftPlanner<T> {
     /// If the provided `direction` is `FftDirection::Forward`, the returned instance will compute forward FFTs. If it's `FftDirection::Inverse`, it will compute inverse FFTs.
     ///
     /// If this is called multiple times, the planner will attempt to re-use internal data between calls, reducing memory usage and FFT initialization time.
-    pub fn plan_fft(&mut self, len: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+    ///
+    /// # Errors
+    /// Returns an error for an unrepresentable plan size.
+    pub fn plan_fft(
+        &mut self,
+        len: usize,
+        direction: FftDirection,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
         match &mut self.chosen_planner {
             ChosenFftPlanner::Scalar(scalar_planner) => scalar_planner.plan_fft(len, direction),
             ChosenFftPlanner::Avx(avx_planner) => avx_planner.plan_fft(len, direction),
@@ -163,14 +169,26 @@ impl<T: FftNum> FftPlanner<T> {
     /// Returns a `Fft` instance which computes forward FFTs of size `len`
     ///
     /// If this is called multiple times, the planner will attempt to re-use internal data between calls, reducing memory usage and FFT initialization time.
-    pub fn plan_fft_forward(&mut self, len: usize) -> Arc<dyn Fft<T>> {
+    ///
+    /// # Errors
+    /// Returns an error for an unrepresentable plan size.
+    pub fn plan_fft_forward(
+        &mut self,
+        len: usize,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
         self.plan_fft(len, FftDirection::Forward)
     }
 
     /// Returns a `Fft` instance which computes inverse FFTs of size `len`
     ///
     /// If this is called multiple times, the planner will attempt to re-use internal data between calls, reducing memory usage and FFT initialization time.
-    pub fn plan_fft_inverse(&mut self, len: usize) -> Arc<dyn Fft<T>> {
+    ///
+    /// # Errors
+    /// Returns an error for an unrepresentable plan size.
+    pub fn plan_fft_inverse(
+        &mut self,
+        len: usize,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
         self.plan_fft(len, FftDirection::Inverse)
     }
 }
@@ -178,26 +196,39 @@ impl<T: FftNum> FftPlanner<T> {
 const MAX_RADIXN_FACTOR: usize = 7; // The largest butterfly factor that RadixN can handle
 const MAX_RADER_PRIME_FACTOR: usize = 23; // don't use Raders if the inner fft length has prime factor larger than this
 
+/// Reserve room for Bluestein padding (strictly below 4N), paired
+/// index tables and a second pass of scratch. Bound bytes before any
+/// factorization or allocation, even on a narrow target.
+pub(crate) fn check_len<T>(len: usize) -> Result<(), crate::TransformError> {
+    let padded = len
+        .checked_mul(8)
+        .ok_or(crate::TransformError::SizeOverflow)?;
+    core::alloc::Layout::array::<num_complex::Complex<T>>(padded)
+        .and_then(|_| core::alloc::Layout::array::<usize>(padded))
+        .map(|_| ())
+        .map_err(|_| crate::TransformError::SizeOverflow)
+}
+
 /// Return the minimum convolution length for Bluestein's algorithm and
 /// the smallest power of two that can hold that convolution.
-pub(crate) fn bluestein_bounds(len: usize) -> (usize, usize) {
+pub(crate) fn bluestein_bounds(len: usize) -> Result<(usize, usize), crate::TransformError> {
     // The difference of two indices in 0..len ranges from 1 - len to
     // len - 1. The cyclic convolution must keep all 2 * len - 1 lags
     // distinct. Check the padding before using it as a buffer length.
     let minimum = len
         .checked_mul(2)
         .and_then(|twice| twice.checked_sub(1))
-        .expect("Bluestein convolution length must fit in usize");
+        .ok_or(crate::TransformError::SizeOverflow)?;
     let power_of_two = minimum
         .checked_next_power_of_two()
-        .expect("padded Bluestein convolution length must fit in usize");
-    (minimum, power_of_two)
+        .ok_or(crate::TransformError::SizeOverflow)?;
+    Ok((minimum, power_of_two))
 }
 
 /// Pick the shorter of the two candidate sizes used by the scalar,
 /// SSE, Neon, FCMA, and WebAssembly planners when both cover the lags.
 pub(crate) fn bluestein_len(len: usize) -> usize {
-    let (minimum, power_of_two) = bluestein_bounds(len);
+    let (minimum, power_of_two) = bluestein_bounds(len).expect("bounded planner length");
 
     // A prime length is at least two, so power_of_two is divisible by
     // four. Replace one radix-4 stage with radix 3 to shorten the FFT
@@ -335,12 +366,12 @@ impl Recipe {
 /// use wavegraph_fft::{FftPlannerScalar, num_complex::Complex};
 ///
 /// let mut planner = FftPlannerScalar::new();
-/// let fft = planner.plan_fft_forward(1234);
+/// let fft = planner.plan_fft_forward(1234).expect("valid transform dimensions");
 ///
 /// let mut buffer = vec![Complex{ re: 0.0f32, im: 0.0f32 }; 1234];
-/// fft.process(&mut buffer);
+/// fft.process(&mut buffer).expect("valid transform dimensions");
 ///
-/// // The FFT instance returned by the planner has the type `Arc<dyn Fft<T>>`,
+/// // The FFT instance returned by the planner has the type `crate::SharedFft<T>`,
 /// // where T is the numeric type, ie f32 or f64, so it's cheap to clone
 /// let fft_clone = Arc::clone(&fft);
 /// ~~~
@@ -373,7 +404,15 @@ impl<T: FftNum> FftPlannerScalar<T> {
     /// If the provided `direction` is `FftDirection::Forward`, the returned instance will compute forward FFTs. If it's `FftDirection::Inverse`, it will compute inverse FFTs.
     ///
     /// If this is called multiple times, the planner will attempt to re-use internal data between calls, reducing memory usage and FFT initialization time.
-    pub fn plan_fft(&mut self, len: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+    ///
+    /// # Errors
+    /// Returns an error for an unrepresentable plan size.
+    pub fn plan_fft(
+        &mut self,
+        len: usize,
+        direction: FftDirection,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
+        check_len::<T>(len)?;
         // Step 1: Create a "recipe" for this FFT, which will tell us exactly which combination of algorithms to use
         let recipe = self.design_fft_for_len(len);
 
@@ -384,14 +423,26 @@ impl<T: FftNum> FftPlannerScalar<T> {
     /// Returns a `Fft` instance which computes forward FFTs of size `len`
     ///
     /// If this is called multiple times, the planner will attempt to re-use internal data between calls, reducing memory usage and FFT initialization time.
-    pub fn plan_fft_forward(&mut self, len: usize) -> Arc<dyn Fft<T>> {
+    ///
+    /// # Errors
+    /// Returns an error for an unrepresentable plan size.
+    pub fn plan_fft_forward(
+        &mut self,
+        len: usize,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
         self.plan_fft(len, FftDirection::Forward)
     }
 
     /// Returns a `Fft` instance which computes inverse FFTs of size `len`
     ///
     /// If this is called multiple times, the planner will attempt to re-use internal data between calls, reducing memory usage and FFT initialization time.
-    pub fn plan_fft_inverse(&mut self, len: usize) -> Arc<dyn Fft<T>> {
+    ///
+    /// # Errors
+    /// Returns an error for an unrepresentable plan size.
+    pub fn plan_fft_inverse(
+        &mut self,
+        len: usize,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
         self.plan_fft(len, FftDirection::Inverse)
     }
 
@@ -410,29 +461,37 @@ impl<T: FftNum> FftPlannerScalar<T> {
     }
 
     // Create the fft from a recipe, take from cache if possible
-    fn build_fft(&mut self, recipe: &Recipe, direction: FftDirection) -> Arc<dyn Fft<T>> {
+    fn build_fft(
+        &mut self,
+        recipe: &Recipe,
+        direction: FftDirection,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
         let len = recipe.len();
         match self.algorithm_cache.get(len, direction) {
-            Some(instance) => instance,
+            Some(instance) => Ok(instance),
             _ => {
-                let fft = self.build_new_fft(recipe, direction);
+                let fft = self.build_new_fft(recipe, direction)?;
                 self.algorithm_cache.insert(&fft);
-                fft
+                Ok(fft)
             }
         }
     }
 
     // Create a new fft from a recipe
-    fn build_new_fft(&mut self, recipe: &Recipe, direction: FftDirection) -> Arc<dyn Fft<T>> {
-        match recipe {
-            Recipe::Dft(len) => Arc::new(Dft::new(*len, direction)),
+    fn build_new_fft(
+        &mut self,
+        recipe: &Recipe,
+        direction: FftDirection,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
+        Ok(match recipe {
+            Recipe::Dft(len) => Arc::new(Dft::new(*len, direction)?),
             Recipe::RadixN { factors, base_fft } => {
-                let base_fft = self.build_fft(base_fft, direction);
+                let base_fft = self.build_fft(base_fft, direction)?;
                 Arc::new(RadixN::new(factors, base_fft))
             }
             Recipe::Radix4 { k, base_fft } => {
-                let base_fft = self.build_fft(base_fft, direction);
-                Arc::new(Radix4::new_with_base(*k, base_fft))
+                let base_fft = self.build_fft(base_fft, direction)?;
+                Arc::new(Radix4::new_with_base(*k, base_fft)?)
             }
             Recipe::Butterfly2 => Arc::new(Butterfly2::new(direction)),
             Recipe::Butterfly3 => Arc::new(Butterfly3::new(direction)),
@@ -458,43 +517,43 @@ impl<T: FftNum> FftPlannerScalar<T> {
                 left_fft,
                 right_fft,
             } => {
-                let left_fft = self.build_fft(left_fft, direction);
-                let right_fft = self.build_fft(right_fft, direction);
-                Arc::new(MixedRadix::new(left_fft, right_fft))
+                let left_fft = self.build_fft(left_fft, direction)?;
+                let right_fft = self.build_fft(right_fft, direction)?;
+                Arc::new(MixedRadix::new(left_fft, right_fft)?)
             }
             Recipe::GoodThomasAlgorithm {
                 left_fft,
                 right_fft,
             } => {
-                let left_fft = self.build_fft(left_fft, direction);
-                let right_fft = self.build_fft(right_fft, direction);
-                Arc::new(GoodThomasAlgorithm::new(left_fft, right_fft))
+                let left_fft = self.build_fft(left_fft, direction)?;
+                let right_fft = self.build_fft(right_fft, direction)?;
+                Arc::new(GoodThomasAlgorithm::new(left_fft, right_fft)?)
             }
             Recipe::MixedRadixSmall {
                 left_fft,
                 right_fft,
             } => {
-                let left_fft = self.build_fft(left_fft, direction);
-                let right_fft = self.build_fft(right_fft, direction);
-                Arc::new(MixedRadixSmall::new(left_fft, right_fft))
+                let left_fft = self.build_fft(left_fft, direction)?;
+                let right_fft = self.build_fft(right_fft, direction)?;
+                Arc::new(MixedRadixSmall::new(left_fft, right_fft)?)
             }
             Recipe::GoodThomasAlgorithmSmall {
                 left_fft,
                 right_fft,
             } => {
-                let left_fft = self.build_fft(left_fft, direction);
-                let right_fft = self.build_fft(right_fft, direction);
-                Arc::new(GoodThomasAlgorithmSmall::new(left_fft, right_fft))
+                let left_fft = self.build_fft(left_fft, direction)?;
+                let right_fft = self.build_fft(right_fft, direction)?;
+                Arc::new(GoodThomasAlgorithmSmall::new(left_fft, right_fft)?)
             }
             Recipe::RadersAlgorithm { inner_fft } => {
-                let inner_fft = self.build_fft(inner_fft, direction);
-                Arc::new(RadersAlgorithm::new(inner_fft))
+                let inner_fft = self.build_fft(inner_fft, direction)?;
+                Arc::new(RadersAlgorithm::new(inner_fft)?)
             }
             Recipe::BluesteinsAlgorithm { len, inner_fft } => {
-                let inner_fft = self.build_fft(inner_fft, direction);
-                Arc::new(BluesteinsAlgorithm::new(*len, inner_fft))
+                let inner_fft = self.build_fft(inner_fft, direction)?;
+                Arc::new(BluesteinsAlgorithm::new(*len, inner_fft)?)
             }
-        }
+        })
     }
 
     fn design_fft_with_factors(&mut self, len: usize, factors: PrimeFactors) -> Arc<Recipe> {
@@ -840,9 +899,15 @@ mod unit_tests {
     fn bluestein_padding_covers_every_lag() {
         // Both primes round up to 256. The shorter length 192 holds all
         // 177 lags for 89 points but would lose one of the 193 for 97.
-        assert_eq!(bluestein_bounds(89), (177, 256));
+        assert_eq!(
+            bluestein_bounds(89).expect("bounded planner length"),
+            (177, 256)
+        );
         assert_eq!(bluestein_len(89), 192);
-        assert_eq!(bluestein_bounds(97), (193, 256));
+        assert_eq!(
+            bluestein_bounds(97).expect("bounded planner length"),
+            (193, 256)
+        );
         assert_eq!(bluestein_len(97), 256);
     }
 
@@ -876,22 +941,34 @@ mod unit_tests {
         {
             // Check that FFTs are reused if they're both forward
             let mut planner = FftPlannerScalar::<f64>::new();
-            let fft_a = planner.plan_fft(1234, FftDirection::Forward);
-            let fft_b = planner.plan_fft(1234, FftDirection::Forward);
+            let fft_a = planner
+                .plan_fft(1234, FftDirection::Forward)
+                .expect("valid transform");
+            let fft_b = planner
+                .plan_fft(1234, FftDirection::Forward)
+                .expect("valid transform");
             assert!(Arc::ptr_eq(&fft_a, &fft_b), "Existing fft was not reused");
         }
         {
             // Check that FFTs are reused if they're both inverse
             let mut planner = FftPlannerScalar::<f64>::new();
-            let fft_a = planner.plan_fft(1234, FftDirection::Inverse);
-            let fft_b = planner.plan_fft(1234, FftDirection::Inverse);
+            let fft_a = planner
+                .plan_fft(1234, FftDirection::Inverse)
+                .expect("valid transform");
+            let fft_b = planner
+                .plan_fft(1234, FftDirection::Inverse)
+                .expect("valid transform");
             assert!(Arc::ptr_eq(&fft_a, &fft_b), "Existing fft was not reused");
         }
         {
             // Forward and inverse transforms of the same length need separate plans.
             let mut planner = FftPlannerScalar::<f64>::new();
-            let fft_a = planner.plan_fft(1234, FftDirection::Forward);
-            let fft_b = planner.plan_fft(1234, FftDirection::Inverse);
+            let fft_a = planner
+                .plan_fft(1234, FftDirection::Forward)
+                .expect("valid transform");
+            let fft_b = planner
+                .plan_fft(1234, FftDirection::Inverse)
+                .expect("valid transform");
             assert!(
                 !Arc::ptr_eq(&fft_a, &fft_b),
                 "Existing fft was reused, even though directions don't match"
@@ -915,22 +992,35 @@ mod unit_tests {
     #[test]
     fn test_plan_zero_scalar() {
         let mut planner32 = FftPlannerScalar::<f32>::new();
-        let fft_zero32 = planner32.plan_fft_forward(0);
-        fft_zero32.process(&mut []);
+        let fft_zero32 = planner32
+            .plan_fft_forward(0)
+            .expect("valid transform dimensions");
+        fft_zero32
+            .process(&mut [])
+            .expect("valid transform dimensions");
 
         let mut planner64 = FftPlannerScalar::<f64>::new();
-        let fft_zero64 = planner64.plan_fft_forward(0);
-        fft_zero64.process(&mut []);
+        let fft_zero64 = planner64
+            .plan_fft_forward(0)
+            .expect("valid transform dimensions");
+        fft_zero64
+            .process(&mut [])
+            .expect("valid transform dimensions");
     }
 
     // This test is not designed to be run, only to compile.
     // We cannot make it #[test] since there is a generic parameter.
     #[allow(dead_code)]
     fn test_impl_fft_planner_send<T: FftNum>() {
-        fn is_send<T: Send>() {}
-        is_send::<FftPlanner<T>>();
-        is_send::<FftPlannerScalar<T>>();
-        is_send::<FftPlannerSse<T>>();
-        is_send::<FftPlannerAvx<T>>();
+        fn shared<T: Send + Sync>() {}
+        shared::<crate::SharedFft<T>>();
+        shared::<crate::RealFft<'static, T>>();
+        shared::<FftPlanner<T>>();
+        shared::<FftPlannerScalar<T>>();
+        shared::<FftPlannerSse<T>>();
+        shared::<FftPlannerAvx<T>>();
+        shared::<FftPlannerNeon<T>>();
+        shared::<FftPlannerFcma<T>>();
+        shared::<FftPlannerWasmSimd<T>>();
     }
 }
