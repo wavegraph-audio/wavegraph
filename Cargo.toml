@@ -64,7 +64,7 @@ heapless = { version = "0.9.4", default-features = false }
 wavegraph = { version = "0.3.0-pre", path = "wavegraph", default-features = false }
 wavegraph-arp = { version = "0.3.0-pre", path = "wavegraph-arp" }
 wavegraph-audio = { version = "0.3.0-pre", path = "wavegraph-audio" }
-wavegraph-codec = { version = "0.3.0-pre", path = "wavegraph-codec", default-features = false }
+wavegraph-codec = { version = "0.3.0", path = "wavegraph-codec", default-features = false }
 wavegraph-aac = { version = "0.3.0-pre", path = "codecs/wavegraph-aac", default-features = false }
 wavegraph-alac = { version = "0.3.0-pre", path = "codecs/wavegraph-alac", default-features = false }
 wavegraph-flac = { version = "0.3.0-pre", path = "codecs/wavegraph-flac", default-features = false }
@@ -89,7 +89,7 @@ wavegraph-rbox = { version = "0.3.0-pre", path = "wavegraph-rbox", default-featu
 wavegraph-remote = { version = "0.3.0-pre", path = "wavegraph-remote", default-features = false }
 wavegraph-sequencer = { version = "0.3.0-pre", path = "wavegraph-sequencer" }
 wavegraph-ui = { version = "0.3.0-pre", path = "wavegraph-ui" }
-wavegraph-vm = { version = "0.3.0-pre", path = "wavegraph-vm" }
+wavegraph-vm = { version = "0.3.0", path = "wavegraph-vm" }
 wavegraph-voices = { version = "0.3.0-pre", path = "wavegraph-voices" }
 wavegraph-303 = { version = "0.3.0-pre", path = "instruments/wavegraph-303" }
 wavegraph-808 = { version = "0.3.0-pre", path = "instruments/wavegraph-808" }

@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-vm"
 description = "Bounded verifier and block interpreter for WaveGraph signal bytecode"
-version.workspace = true
+version = "0.3.0"
 license.workspace = true
 repository.workspace = true
 categories = ["embedded", "multimedia::audio", "no-std"]

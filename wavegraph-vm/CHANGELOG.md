@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
 - Preserve intermediate sums and amplified signals in the standard
   floating-point and Q23 backends. Clip at host taps and PCM ports.
