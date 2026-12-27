@@ -17,14 +17,14 @@ fn event(kind: u8, id: u8, value: f32) -> Event {
 
 fn send(c: &mut Controls, writer: &mut Writer<'_>, e: Event) {
     c.event(&e);
-    writer.publish(&c.settings);
+    writer.publish(c);
 }
 
 fn accept(reader: &mut Reader<'_>, last: &mut Settings, rack: &mut Rack) {
-    let snapshot = reader.receive().expect("fresh control publication");
+    let snapshot = reader.receive(rack).expect("fresh control publication");
     snapshot.apply(last, rack);
     *last = *snapshot;
-    assert!(reader.receive().is_none());
+    assert!(reader.receive(rack).is_none());
 }
 
 #[test]
@@ -95,11 +95,11 @@ fn a_recalled_preset_replaces_earlier_edits_and_keeps_later_edits() {
     rack.render(&mut [0.0; 1]);
     assert_ne!(rack.automation(0)[Parameter::Cutoff as usize], u8::MAX);
     c.settings.bass[0].set(Parameter::Cutoff, 127);
-    writer.publish(&c.settings);
+    writer.publish(&c);
     c.settings.bass[0].recall(1);
-    writer.publish(&c.settings);
+    writer.publish(&c);
     c.settings.bass[0].set(Parameter::Resonance, 9);
-    writer.publish(&c.settings);
+    writer.publish(&c);
     accept(&mut reader, &mut last, &mut rack);
 
     let mut expected = Program::from(FactoryPreset::ALL[1]);
@@ -133,4 +133,36 @@ fn midi_all_sound_off_silences_the_last_live_voice_at_the_block_boundary() {
     accept(&mut reader, &mut last, &mut rack);
     rack.render(&mut block);
     assert!(block.iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn coalesced_writes_keep_edits_to_a_slot_that_was_switched_away_from() {
+    use crate::sequence::page::Tool;
+    let mut c = Controls::new();
+    let mut rack = Rack::new(48_000.);
+    let mut last = c.settings;
+    let mut snapshots = Snapshots::new();
+    let (mut writer, mut reader) = snapshots.split();
+
+    // Clear a track, change slots and add another edit before the audio
+    // thread ever sees the first one. Two publishes can reuse a stale slot.
+    c.patterns.tool(0, Tool::New);
+    c.patterns.tool(0, Tool::New);
+    writer.publish(&c);
+    c.patterns.select(0, 1);
+    writer.publish(&c);
+    c.patterns.tool(0, Tool::Clear);
+    writer.publish(&c);
+    accept(&mut reader, &mut last, &mut rack);
+    c.patterns.select(0, 0);
+    send(&mut c, &mut writer, event(3, 23, 0.));
+    accept(&mut reader, &mut last, &mut rack);
+    let levels = rack.render(&mut [0.; 256]);
+    assert_eq!(levels[0], 0);
+    assert!(levels[3] > 0);
+    c.patterns.tool(0, Tool::Restore);
+    send(&mut c, &mut writer, event(3, 22, 0.));
+    send(&mut c, &mut writer, event(3, 23, 0.));
+    accept(&mut reader, &mut last, &mut rack);
+    assert!(rack.render(&mut [0.; 256])[0] > 0);
 }

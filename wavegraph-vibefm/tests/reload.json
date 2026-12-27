@@ -1,0 +1,9 @@
+{
+  "seconds": 1.4,
+  "store": "project",
+  "float": true,
+  "steps": [
+    { "t": 0.10, "ev": [3, 0, 1] },
+    { "t": 0.12, "ev": [3, 23, 1] }
+  ]
+}

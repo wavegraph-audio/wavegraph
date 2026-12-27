@@ -11,11 +11,13 @@
 #[cfg(target_arch = "wasm32")]
 mod abi;
 mod controls;
+mod edit;
 mod held;
 mod link;
 mod output;
 mod panel;
 mod rack;
+mod save;
 mod scope;
 mod sequence;
 

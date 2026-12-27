@@ -25,9 +25,9 @@ The bundle includes the touch manifest for direct fader and dial drags.
 | F2 / K1 / RETURN | Open the selected instrument's sound panel. |
 | F3 / K5 | Open the mixer. Encoders 1 through 4 set the four channel levels. Tap a fader to set it or drag it to ride the level. |
 | F4 | Mute or unmute the selected channel. Each mixer strip also has its own mute button. The fader setting survives mute. |
-| F6 / K6 | Open the selected channel's pattern editor. |
-| DATA | Select one of the channel's 16 factory patterns. During playback the change takes effect at the next bar. |
-| HOME | Open the control guide. |
+| F6 / K6 | Open the selected channel's sequencer. F5 switches between steps and tools. |
+| DATA | Turn to select one of the channel's 16 editable patterns. A playing track switches at the next shared bar. |
+| HOME | Open the control guide. Press it from SEQ for sequencer shortcuts. |
 
 ### Bass lines
 
@@ -73,18 +73,76 @@ display. The 808 has kick tone and decay, plus snare tone and snappy on
 encoders 1 through 4. The 909 has kick, snare, and clap decay on encoders
 1 through 3 and the selected voice's gain on encoder 4.
 
-### Patterns
+### Write a pattern
 
-The grid shows one bar of sixteenths. Each row is a beat. Turn **1** to
-move the edit cursor, **2** to select a bar, **3** to disable or enable
-the step, and **4** to change tempo. Push **DATA** to toggle the selected
-step. On the display, tap a bar tab, then tap an occupied step to mute
-or restore all strikes beginning on it.
+On the first 303, press **F6 SEQ**, then **F5 TOOLS**. Tap **NEW** twice
+to start an empty 16-step loop in the current slot. Press **REC** while
+stopped and play a few keys. Each note advances one sixteenth. Turn **1**
+to skip a rest. Press **REC** again to finish, then **PLAY**.
 
-The edit cursor and playback indicator move independently. Step mutes
-leave the factory notes and controller data intact. Empty cells remain
-rests. Each channel remembers its edits to all 16 patterns for the
-current session.
+Hold **SHIFT** and tap the first note to select it. Tap **ACCENT** and
+**SLIDE** to emphasize the attack and glide into the next step. Try
+**SHIFT+3** one click left for a 15-step bass line against the drums.
+Turn **A** to channel 4, tap the closed hat row (**CH**), and drag a
+hit up or down to change its velocity. The rest of the kit keeps playing.
+
+| In SEQ | Action |
+| --- | --- |
+| 1 or left/right | Move the cursor independently of playback. |
+| 2 or a bar tab | Show another bar. Each bar has 16 steps. The 303 grid reads left to right, one beat per row. Each drum row is a separate voice. |
+| B | Change the 303 pitch, or choose the pitch for the next empty step. On a kit, select a voice. |
+| Pads 1-16 or tap a cell | Add or remove a hit. Pads use strike velocity. Hold SHIFT to select without toggling. Press DATA or ENTER to toggle at the cursor. |
+| 3 | Set velocity. Hold a pad and turn 3, or drag a cell vertically, for a single undoable gesture. |
+| K2 / K3 | Toggle 303 accent or slide. Velocities of 100 and up are accented. A slide holds through to the next step. |
+| SHIFT+2 | Set a 303 gate from 1 to 8 ticks per step. Moving the gate turns off slide. |
+| SHIFT+3 | Set this pattern's loop length in sixteenths, from 1 to the original slot length (up to 64). SHIFT+tap a bar tab to end the loop at that bar. |
+| 4 / SHIFT+4 | Set tempo (30-300 BPM) or global shuffle (0% straight to 100% triplet swing). |
+| K4 | Undo the most recent edit on this channel while its slot is selected. |
+
+**LEN** shows the step count. Shortening a loop leaves the later notes
+available for editing. Extend it to hear them again. Pattern changes
+show **QUEUED** until the next shared downbeat, even with different loop
+lengths. Edits take effect when playback next reaches the step.
+
+### Record and overdub
+
+Press **REC** or tap its indicator in SEQ. While stopped, keys and MIDI
+write at the cursor and advance. During playback, each attack sounds live
+and writes its velocity to the sixteenth most recently reported by audio.
+The edit plays on the next pass. New 303 notes start with a 6/8 gate.
+Set the gate and slide separately after recording. Held duration and
+timing within a step are not recorded.
+
+While overdubbing a kit, pads 1-6 play its six voices. If a new pattern
+is queued, you can audition notes while you wait for the bar. Recording
+resumes when that pattern starts. **STOP**, leaving SEQ, or changing
+channel disarms recording.
+
+### Edit a range
+
+Tap **MARK** at one end and turn **1** or **SHIFT+tap** the other end.
+The highlighted range is inclusive. Tap **MARK** again to deselect.
+Without a mark, lane operations cover the selected voice in the visible
+bar. **SHIFT+1** rotates it, and **SHIFT+B** transposes a 303 line.
+
+Open **F5 TOOLS** and tap a tool, or turn **1** and press **DATA**.
+
+| Tool | Action |
+| --- | --- |
+| COPY / PASTE | Copy the range or lane, then fill only gaps from the destination cursor to the bar edge. Copy between drum voices or between 303s. |
+| SHIFT+PASTE | Transfer accent and slide between existing 303 notes, keeping destination pitches, gates, and rests. |
+| RAMP | Interpolate velocity between the first and last hit. Rests count toward the distance and stay silent. |
+| CLEAR / RESTORE | Clear the range or lane, or return just the selected cell to the factory performance. |
+| DUPLICATE | Copy the entire bar of notes, including all drum voices, over the next bar. Extend the loop if needed and move to that bar. |
+| NEW / RESET | Press twice to blank this slot, including 303 automation, or restore its original performance and length. Both actions support undo. |
+
+### Save
+
+Stop playback and press **SHIFT+REC** in SEQ. Look for **SAVED**. The
+host's save event also writes `sequencer.bin`. The next startup restores
+all 64 patterns, their loop lengths, each channel's selected slot, tempo,
+and shuffle. Playback starts stopped. Mixer levels, sounds, output routing,
+undo, and the clipboard are outside the sequencer save.
 
 ## Build
 
@@ -118,8 +176,9 @@ node ../vibe-fm-sdk/tools/vibe-check.mjs target/vibefm/wavegraph-vibefm.wasm \
 The instrument crates supply the voices, parameter bindings, factory sounds,
 voice identities, and faceplate colors. VIBEFM maps its encoders, screen,
 and SDK events onto those controls. The audio callback renders the four
-voices through `wavegraph-fx`'s channel mixer. It schedules the original
-factory MIDI with `wavegraph-sequencer` and `wavegraph-patterns`.
+voices through `wavegraph-fx`'s channel mixer. The `wavegraph-sequencer`
+clip cursor merges edits with the original `wavegraph-patterns` MIDI.
+Untouched steps retain their factory event timing and controller changes.
 
 The 303 descends from theotherson's CHOMPI x0x. The 909's closed hi-hat,
 open hi-hat, and ride are CC0 samples by Kevin B. (Fugue State Audio).

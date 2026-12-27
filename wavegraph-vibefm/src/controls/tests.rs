@@ -1,5 +1,5 @@
 //! Drive the panel through the same events delivered by the VIBE SDK.
-use super::{BUTTON, Controls, ENCODER, Event, MIDI, NOTE, Page, TOUCH};
+use super::{BUTTON, Controls, ENCODER, Event, MIDI, NOTE, Page, TOUCH, Tool};
 use wavegraph_303::Parameter;
 
 fn emit(c: &mut Controls, kind: u8, id: u8, down: bool, midi: [u8; 3], value: f32) {
@@ -173,16 +173,241 @@ fn factory_patterns_keep_independent_channels_and_slots() {
     assert!(matches!(c.page, Page::Seq));
     assert!(!c.settings.transport.playing());
     button(&mut c, 24, true);
-    assert_eq!(c.settings.masks[3][0], 1);
+    assert_eq!(c.patterns.cell(3, 0, 0), None);
     turn(&mut c, 6, 1.);
-    assert_eq!(c.settings.slots, [0, 0, 0, 1]);
-    assert_eq!(c.settings.masks[3][1], 0);
+    assert_eq!(c.patterns.slots(), [0, 0, 0, 1]);
+    assert_eq!(
+        c.patterns.score.get(3, 1).cells,
+        [crate::edit::Edit::INHERIT; 64]
+    );
     turn(&mut c, 6, -1.);
-    assert_eq!(c.settings.masks[3][0], 1);
+    assert_eq!(c.patterns.cell(3, 0, 0), None);
     finger(&mut c, 0, 70, 120);
-    assert_eq!(c.settings.masks[3][0], 0);
+    finger(&mut c, 2, 70, 120);
+    assert!(c.patterns.cell(3, 0, 0).is_some());
     button(&mut c, 23, true);
     assert!(c.settings.transport.playing());
     button(&mut c, 22, true);
     assert!(!c.settings.transport.playing());
+}
+
+fn tap(c: &mut Controls, x: u16, y: u16) {
+    finger(c, 0, x, y);
+    finger(c, 2, x, y);
+}
+
+fn pad(c: &mut Controls, step: u8, velocity: u8) {
+    emit(
+        c,
+        NOTE,
+        36_u8.checked_add(step).expect("pad"),
+        velocity != 0,
+        [9, 1, 0],
+        f32::from(velocity) / 127.,
+    );
+}
+
+#[test]
+fn a_new_bass_line_supports_step_entry_gates_accents_and_slides() {
+    let mut c = Controls::new();
+    button(&mut c, 5, true);
+    let original = c.patterns.cell(0, 0, 0);
+    assert!(original.is_some());
+    button(&mut c, 4, true);
+    // Turn to New in Tools. The first press only confirms the target.
+    turn(&mut c, 0, 10.);
+    button(&mut c, 24, true);
+    assert_eq!(c.patterns.cell(0, 0, 0), original);
+    button(&mut c, 24, true);
+    assert!(!c.patterns.tools);
+    assert!((0..64).all(|step| c.patterns.cell(0, step, 0).is_none()));
+    assert!(c.patterns.score.get(0, 0).cells[0].blank());
+
+    button(&mut c, 21, true);
+    for note in [36, 43] {
+        emit(&mut c, NOTE, note, true, [0, 0, 0], 0.5);
+        emit(&mut c, NOTE, note, false, [0, 0, 0], 0.);
+    }
+    assert_eq!(c.patterns.cursor(0), 2);
+    turn(&mut c, 0, -2.);
+    button(&mut c, 6, true);
+    turn(&mut c, 1, -2.);
+    turn(&mut c, 3, 44.);
+    button(&mut c, 6, false);
+    assert_eq!(c.patterns.shuffle.amount(), 44);
+    button(&mut c, 11, true);
+    button(&mut c, 12, true);
+    let cell = c.patterns.cell(0, 0, 0).expect("first note");
+    assert!(cell.slide);
+    assert_eq!(
+        (cell.note.number, cell.note.velocity, cell.gate),
+        (36, 116, 4)
+    );
+    assert_eq!(c.patterns.cell(0, 1, 0).expect("next note").note.number, 43);
+    assert!(c.patterns.score.get(0, 0).cells[0].blank());
+
+    button(&mut c, 13, true);
+    let undone = c.patterns.cell(0, 0, 0).expect("first note");
+    assert!(!undone.slide);
+    assert_eq!(undone.note, cell.note);
+    assert_eq!(undone.gate, 4);
+    assert!(!c.patterns.can_undo(0));
+    button(&mut c, 22, true);
+    assert!(!c.patterns.recording);
+}
+
+#[test]
+fn holding_a_step_groups_velocity_changes_and_clamping_cannot_erase_a_hit() {
+    let mut c = Controls::new();
+    turn(&mut c, 4, 3.);
+    button(&mut c, 5, true);
+    let kick = c.patterns.cell(3, 0, 0).expect("kick");
+    pad(&mut c, 0, 92);
+    turn(&mut c, 2, 100.);
+    pad(&mut c, 0, 0);
+    assert_eq!(c.patterns.cell(3, 0, 0), Some(kick));
+
+    assert!(c.patterns.cell(3, 1, 0).is_none());
+    pad(&mut c, 1, 103);
+    turn(&mut c, 2, -7.);
+    turn(&mut c, 2, -14.);
+    pad(&mut c, 1, 0);
+    assert_eq!(
+        c.patterns.cell(3, 1, 0).expect("new kick").note.velocity,
+        82
+    );
+    assert!(c.pad_light(1, None).1 > 0.);
+    button(&mut c, 13, true);
+    assert!(c.patterns.cell(3, 1, 0).is_none());
+
+    // Dragging away from the snare still adjusts the captured snare.
+    finger(&mut c, 0, 72, 150);
+    finger(&mut c, 1, 310, 130);
+    finger(&mut c, 2, 310, 130);
+    assert_eq!(
+        c.patterns.cell(3, 0, 1).expect("added snare").note.velocity,
+        108
+    );
+    assert_eq!(c.patterns.cell(3, 0, 0), Some(kick));
+    assert_ne!(c.pad_light(0, Some(0)), c.pad_light(0, None));
+
+    // Switching instruments cancels a pending tap including the release.
+    pad(&mut c, 0, 90);
+    turn(&mut c, 4, -1.);
+    pad(&mut c, 0, 0);
+    assert!(c.patterns.cell(3, 0, 1).is_some());
+}
+
+#[test]
+fn recording_uses_the_sounding_slot_and_rejects_an_old_run() {
+    let mut c = Controls::new();
+    let meters = super::Meters::new();
+    let mut rack = crate::rack::Rack::new(48_000.);
+    button(&mut c, 5, true);
+    button(&mut c, 23, true);
+    rack.sequence.transport(c.settings.transport);
+    rack.render(&mut [0.; 128]);
+    meters.publish(&rack, [0; 4]);
+    button(&mut c, 21, true);
+    let hit = Event {
+        kind: NOTE,
+        id: 55,
+        down: 1,
+        midi: [2, 2, 0],
+        value: 1.,
+    };
+    c.event_at(&hit, &meters);
+    assert_eq!(c.patterns.cell(0, 0, 0).expect("overdub").note.number, 55);
+    turn(&mut c, 6, 1.);
+    let before = c.patterns.score.get(0, 1).cells;
+    c.event_at(&hit, &meters);
+    assert_eq!(c.patterns.score.get(0, 1).cells, before);
+    assert_eq!(c.patterns.status(0), "WAIT FOR BAR");
+    assert_eq!(c.live_note(), Some((55, 127)));
+
+    turn(&mut c, 6, -1.);
+    button(&mut c, 22, true);
+    button(&mut c, 23, true);
+    button(&mut c, 21, true);
+    c.event_at(&Event { id: 67, ..hit }, &meters);
+    assert_eq!(c.patterns.cell(0, 0, 0).expect("unchanged").note.number, 55);
+    turn(&mut c, 4, 3.);
+    assert!(!c.patterns.recording);
+    button(&mut c, 21, true);
+    assert_eq!(c.pad_light(6, None).1, 0.);
+    assert!(c.pad_light(5, None).1 > 0.);
+}
+
+#[test]
+fn loop_end_grows_with_duplicate_and_shortening_preserves_the_tail() {
+    let mut c = Controls::new();
+    button(&mut c, 5, true);
+    c.patterns.tool(0, Tool::New);
+    c.patterns.tool(0, Tool::New);
+    assert_eq!(c.patterns.length(0), 16);
+    pad(&mut c, 0, 75);
+    pad(&mut c, 0, 0);
+    c.patterns.tool(0, Tool::Duplicate);
+    assert_eq!(c.patterns.length(0), 32);
+    assert_eq!(c.patterns.cell(0, 16, 0).expect("copied").note.velocity, 75);
+    button(&mut c, 6, true);
+    tap(&mut c, 330, 45);
+    assert_eq!(c.patterns.length(0), 16);
+    turn(&mut c, 2, -1.);
+    assert_eq!(c.patterns.length(0), 15);
+    button(&mut c, 6, false);
+    assert_eq!(c.patterns.cell(0, 16, 0).expect("kept").note.velocity, 75);
+    button(&mut c, 13, true);
+    assert_eq!(c.patterns.length(0), 16);
+    tap(&mut c, 330, 45);
+    turn(&mut c, 0, 15.);
+    tap(&mut c, 290, 45);
+    emit(&mut c, NOTE, 40, true, [0, 0, 0], 1.);
+    assert_eq!(c.patterns.cursor(0), 0);
+    assert_eq!(c.patterns.cell(0, 15, 0).expect("entry").note.number, 40);
+}
+
+#[test]
+fn physical_and_touch_record_share_save_and_transport_rules() {
+    let mut c = Controls::new();
+    button(&mut c, 5, true);
+    button(&mut c, 6, true);
+    tap(&mut c, 296, 47);
+    assert!(c.take_save_request());
+    assert!(!c.take_save_request());
+    button(&mut c, 21, true);
+    assert!(c.take_save_request());
+    button(&mut c, 23, true);
+    tap(&mut c, 296, 47);
+    assert!(!c.take_save_request());
+    assert!(!c.patterns.recording);
+    assert_eq!(c.patterns.status(0), "STOP TO SAVE");
+    emit(&mut c, super::SAVE, 0, false, [0; 3], 0.);
+    assert!(c.take_save_request());
+}
+
+#[test]
+fn row_rotation_is_local_and_undo_restores_inheritance() {
+    let mut c = Controls::new();
+    turn(&mut c, 4, 3.);
+    button(&mut c, 5, true);
+    let before = c.patterns.score.get(3, 0).cells;
+    let kick = c.patterns.cell(3, 0, 0);
+    // Mark the first beat and rotate the kick row by one sixteenth.
+    tap(&mut c, 210, 75);
+    turn(&mut c, 0, 3.);
+    button(&mut c, 6, true);
+    turn(&mut c, 0, 1.);
+    button(&mut c, 6, false);
+    assert_eq!(c.patterns.cell(3, 1, 0), kick);
+    assert!(c.patterns.cell(3, 0, 0).is_none());
+    let after = c.patterns.score.get(3, 0).cells;
+    assert_eq!(after[4..], before[4..]);
+    for edit in &after[..4] {
+        for v in 1..6 {
+            assert_eq!(edit.drum(v), None);
+        }
+    }
+    tap(&mut c, 430, 74);
+    assert_eq!(c.patterns.score.get(3, 0).cells, before);
 }

@@ -1,101 +1,100 @@
-//! Sample-clocked playback of the original 303/303/808/909 factory MIDI.
-//! The control flow edits the gate mask. The audio flow latches it once per
-//! sixteenth, preserving the original timing of every enabled note and CC.
+//! One sample clock for four independent clips. Edits latch on sixteenths,
+//! shuffle on eighths, and new clips on the shared bar boundary.
 
-use core::convert::Infallible;
+use crate::edit::{Edit, Pattern};
 use wavegraph_core::midi::MidiMessage;
 use wavegraph_patterns::{Bank, Clip, SLOTS};
-use wavegraph_sequencer::{
-    Clock, TICKS_PER_BAR, Transport,
-    clip::{self, Cursor, Playback, Position, Source, Suppressed},
-};
+use wavegraph_sequencer::{Clock, Shuffle, TICKS_PER_BAR, TICKS_PER_STEP, Transport, clip::Cursor};
 
-mod page;
+pub(crate) mod page;
+mod playback;
 pub(crate) use page::PatternPage;
-
-struct Steps<'a> {
-    clip: Clip<'a>,
-    muted: u64,
-}
-
-impl Source for Steps<'_> {
-    type Edit = bool;
-
-    fn event(&self, index: usize) -> Option<clip::Event> {
-        let event = self.clip.events.get(index)?;
-        Some(clip::Event {
-            tick: event.tick(),
-            message: event.message(),
-        })
-    }
-
-    fn edit(&self, step: u16) -> bool {
-        self.muted & (1 << step) != 0
-    }
-}
-
-struct Gate<'a, F> {
-    suppressed: &'a mut Suppressed,
-    deliver: &'a mut F,
-    channel: usize,
-}
-
-impl<F: FnMut(usize, MidiMessage)> Playback<bool> for Gate<'_, F> {
-    type Error = Infallible;
-
-    fn begin_step(&mut self, _: Position, _: &bool, _: &bool) -> Result<(), Infallible> {
-        Ok(())
-    }
-
-    fn original(
-        &mut self,
-        _: Position,
-        muted: &bool,
-        message: MidiMessage,
-    ) -> Result<(), Infallible> {
-        if self.suppressed.permits(message, *muted, false) {
-            (self.deliver)(self.channel, message);
-        }
-        Ok(())
-    }
-
-    fn edited(&mut self, _: Position, _: &bool) -> Result<(), Infallible> {
-        Ok(())
-    }
-}
 
 struct Lane {
     // Validate the compiled clips only at init, outside the audio callback.
     clips: [Clip<'static>; SLOTS],
-    muted: [u64; SLOTS],
+    patterns: [Pattern; SLOTS],
+    lengths: [u8; SLOTS],
     slot: u8,
     requested: u8,
-    cursor: Cursor<bool>,
-    suppressed: Suppressed,
+    cursor: Cursor<Edit>,
+    notes: playback::Notes,
 }
 
 impl Lane {
     fn new(bank: Bank) -> Self {
         Self {
             clips: core::array::from_fn(|slot| bank.clip(slot).expect("factory slot")),
-            muted: [0; SLOTS],
+            patterns: [[Edit::INHERIT; 64]; SLOTS],
+            lengths: [0; SLOTS],
             slot: 0,
             requested: 0,
-            cursor: Cursor::new(false),
-            suppressed: Suppressed::EMPTY,
+            cursor: Cursor::new(Edit::INHERIT),
+            notes: playback::Notes::default(),
         }
     }
 
     fn restart(&mut self) {
         self.slot = self.requested;
-        self.cursor = Cursor::new(false);
-        self.suppressed = Suppressed::EMPTY;
+        self.cursor = Cursor::new(Edit::INHERIT);
+        self.notes = playback::Notes::default();
+    }
+}
+
+/// The straight clock divides each eighth into sixteen ticks. Shuffle moves
+/// the interior ticks, leaving both ends fixed. Changing the ratio inside
+/// a pair could cross an already played tick, so both sixteenths share
+/// the value captured at the first onset.
+#[derive(Default)]
+struct Groove {
+    requested: Shuffle,
+    active: Shuffle,
+    straight: u8,
+    next: u8,
+}
+
+impl Groove {
+    fn restart(&mut self) {
+        // The restarted clock has a pending downbeat at the first sample.
+        self.straight = 15;
+    }
+
+    fn wait(&self, clock: &Clock) -> Option<usize> {
+        if self.active.amount() == 0 {
+            return None;
+        }
+        self.active.frames_until(clock, self.straight, self.next)
+    }
+
+    fn take_tick(&mut self, clock: &mut Clock) -> bool {
+        let edge = clock.take_tick();
+        if edge {
+            self.straight = self.straight.wrapping_add(1) % 16;
+            if self.straight == 0 {
+                self.active = self.requested;
+                self.next = 1;
+                return true;
+            }
+        }
+        if self.active.amount() == 0 {
+            return edge;
+        }
+
+        // Even at 300 BPM and the minimum 1 kHz sample rate, the short half
+        // of a triplet spans 1000 * 60 / (300 * 32) * 2/3 > 4 frames per tick.
+        // At most one shuffled tick can therefore fall on this frame.
+        if self.wait(clock) == Some(0) {
+            self.next = self.next.saturating_add(1);
+            return true;
+        }
+        false
     }
 }
 
 pub(crate) struct Sequence {
     lanes: [Lane; 4],
     clock: Clock,
+    groove: Groove,
     transport: Transport,
     bar_tick: u16,
     restart: bool,
@@ -106,6 +105,7 @@ impl Sequence {
         Self {
             lanes: Bank::ACID_RACK.map(Lane::new),
             clock: Clock::new(rate, 1),
+            groove: Groove::default(),
             transport: Transport::INITIAL,
             bar_tick: 0,
             restart: false,
@@ -117,9 +117,18 @@ impl Sequence {
             self.restart = true;
             self.bar_tick = 0;
             self.clock.restart();
+            self.groove.restart();
         }
         self.clock.set_tempo(transport.bpm);
         self.transport = transport;
+    }
+
+    pub(crate) fn generation(&self) -> u32 {
+        self.transport.generation
+    }
+
+    pub(crate) fn set_shuffle(&mut self, shuffle: Shuffle) {
+        self.groove.requested = shuffle;
     }
 
     pub(crate) fn select(&mut self, channel: usize, slot: u8) {
@@ -130,13 +139,25 @@ impl Sequence {
         }
     }
 
-    pub(crate) fn set_muted_steps(&mut self, channel: usize, slot: u8, mask: u64) {
+    pub(crate) fn set_pattern(&mut self, channel: usize, slot: u8, pattern: &Pattern) {
         if let Some(dest) = self
             .lanes
             .get_mut(channel)
-            .and_then(|lane| lane.muted.get_mut(usize::from(slot)))
+            .and_then(|lane| lane.patterns.get_mut(usize::from(slot)))
         {
-            *dest = mask;
+            *dest = *pattern;
+        }
+    }
+
+    /// Limit a single slot to its first `steps` sixteenths. Zero restores
+    /// the source length. The shared bar clock keeps running independently.
+    pub(crate) fn set_length(&mut self, channel: usize, slot: u8, steps: u8) {
+        let index = usize::from(slot);
+        if let Some(lane) = self.lanes.get_mut(channel)
+            && let Some(clip) = lane.clips.get(index)
+            && u16::from(steps) <= clip.length() / TICKS_PER_STEP
+        {
+            lane.lengths[index] = steps;
         }
     }
 
@@ -152,7 +173,7 @@ impl Sequence {
 
     pub(crate) fn tick(&mut self, mut deliver: impl FnMut(usize, MidiMessage)) {
         let reset = core::mem::take(&mut self.restart);
-        let playing_tick = self.transport.playing() && self.clock.take_tick();
+        let playing_tick = self.transport.playing() && self.groove.take_tick(&mut self.clock);
         if !reset && !playing_tick {
             return;
         }
@@ -162,21 +183,7 @@ impl Sequence {
                 lane.restart();
             }
             if playing_tick {
-                let slot = usize::from(lane.slot);
-                let steps = Steps {
-                    clip: lane.clips[slot],
-                    muted: lane.muted[slot],
-                };
-                let mut gate = Gate {
-                    suppressed: &mut lane.suppressed,
-                    deliver: &mut deliver,
-                    channel,
-                };
-                if lane.cursor.tick() == steps.clip.length() {
-                    let Ok(()) = lane.cursor.read(&steps, &mut gate);
-                    lane.cursor.rewind();
-                }
-                let Ok(()) = lane.cursor.advance(&steps, &mut gate);
+                lane.advance(channel, &mut deliver);
             }
         }
         if playing_tick {
@@ -186,7 +193,10 @@ impl Sequence {
 
     pub(crate) fn advance(&mut self, frames: usize) -> usize {
         if self.transport.playing() {
-            self.clock.advance(frames)
+            // Stop at the earlier of a straight tick and a fractional clip
+            // tick, even when neither coincides with a host block boundary.
+            let wait = self.groove.wait(&self.clock).unwrap_or(frames);
+            self.clock.advance(frames.min(wait))
         } else {
             frames
         }
@@ -197,7 +207,9 @@ impl Sequence {
 mod tests {
     extern crate alloc;
     use super::*;
+    use crate::edit::{BassEdit, drum_lane};
     use alloc::vec::Vec;
+    use wavegraph_core::midi::Note;
 
     /// At 3200 Hz and 120 BPM, each 32-PPQN tick spans exactly 50 frames.
     fn running() -> (Sequence, Transport) {
@@ -225,12 +237,23 @@ mod tests {
 
     #[test]
     fn arbitrary_buffers_keep_the_factory_performance_and_boundary_releases() {
+        for slot in 0..SLOTS {
+            let slot = u8::try_from(slot).expect("factory slot");
+            check_factory_slot(slot);
+        }
+    }
+
+    fn check_factory_slot(slot: u8) {
         let (mut seq, _) = running();
-        let events = collect(&mut seq, 25_601, 117);
         let (mut other, _) = running();
+        for channel in 0..4 {
+            seq.select(channel, slot);
+            other.select(channel, slot);
+        }
+        let events = collect(&mut seq, 25_601, 117);
         assert_eq!(events, collect(&mut other, 25_601, 256));
         for (channel, bank) in Bank::ACID_RACK.into_iter().enumerate() {
-            let clip = bank.clip(0).expect("factory bank");
+            let clip = bank.clip(usize::from(slot)).expect("factory bank");
             let original: Vec<_> = clip
                 .events
                 .iter()
@@ -247,9 +270,261 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_moves_both_gates_and_hits_and_changes_only_on_eighths() {
+        let perform = |block| {
+            let (mut seq, _) = running();
+            let pulse = Edit::SILENT_KIT.with_drum(0, Some(95));
+            seq.set_pattern(2, 0, &[pulse; 64]);
+            seq.set_shuffle(Shuffle::new(100).expect("full shuffle"));
+            let mut events = collect(&mut seq, 123, block);
+            seq.set_shuffle(Shuffle::default());
+            events.extend(
+                collect(&mut seq, 1_478, block)
+                    .into_iter()
+                    .map(|(at, ch, m)| (at.saturating_add(123), ch, m)),
+            );
+            events
+        };
+        let events = perform(251);
+        assert_eq!(events, perform(1));
+        let drum: Vec<_> = events
+            .iter()
+            .filter_map(|&(frame, ch, event)| {
+                (ch == 2 && !matches!(event, MidiMessage::Control(..))).then_some(frame)
+            })
+            .collect();
+        // One eighth lasts 800 frames. The first long step is 2/3 of
+        // that, rounded up to frame 534. Its two-tick gate lasts 1/4
+        // of that step. The second pair is straight again.
+        assert_eq!(drum, [0, 134, 534, 600, 800, 900, 1200, 1300, 1600]);
+    }
+
+    #[test]
+    fn editing_velocity_keeps_the_original_drum_order_and_gates() {
+        let (mut base, _) = running();
+        let (mut edited, _) = running();
+        let mut expected = collect(&mut base, 25_600, 117);
+        for channel in [2, 3] {
+            let mut pattern = [Edit::INHERIT; 64];
+            for (frame, ch, msg) in &mut expected {
+                if *ch == channel
+                    && let MidiMessage::On(note) = msg
+                {
+                    let voice = drum_lane(channel, note.number).expect("known drum voice");
+                    let index = *frame / 400;
+                    note.velocity = 54;
+                    pattern[index] = pattern[index].with_drum(voice, Some(note.velocity));
+                }
+            }
+            edited.set_pattern(channel, 0, &pattern);
+        }
+        assert_eq!(collect(&mut edited, 25_600, 256), expected);
+    }
+
+    #[test]
+    fn replacing_one_drum_row_does_not_move_or_erase_the_other_voices() {
+        for channel in [2, 3] {
+            let (mut base, _) = running();
+            let (mut edited, _) = running();
+            let mut row = [Edit::INHERIT.with_drum(0, Some(0)); 64];
+            row[1] = row[1].with_drum(0, Some(85));
+            edited.set_pattern(channel, 0, &row);
+
+            let mut kicks = Vec::new();
+            let untouched = |(_, ch, msg): &(usize, usize, MidiMessage)| {
+                let number = match msg {
+                    MidiMessage::On(note) => note.number,
+                    MidiMessage::Off(number) => *number,
+                    MidiMessage::Control(..) => return true,
+                };
+                *ch != channel || drum_lane(*ch, number) != Some(0)
+            };
+            let mut got = collect(&mut edited, 6400, 67);
+            got.retain(|event| {
+                if untouched(event) {
+                    return true;
+                }
+                kicks.push((event.0, event.2));
+                false
+            });
+            let expected: Vec<_> = collect(&mut base, 6400, 128)
+                .into_iter()
+                .filter(untouched)
+                .collect();
+            assert_eq!(got, expected);
+            let number = crate::link::drum_note(channel, 0);
+            assert_eq!(
+                kicks,
+                [
+                    (
+                        400,
+                        MidiMessage::On(Note {
+                            number,
+                            velocity: 85
+                        })
+                    ),
+                    (500, MidiMessage::Off(number)),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn replacing_a_running_pattern_finishes_the_latched_gate_and_drops_automation() {
+        let (mut seq, _) = running();
+        let mut pattern = [Edit::SILENT_BASS; 64];
+        let note = Note {
+            number: 51,
+            velocity: 123,
+        };
+        pattern[0] = Edit::SILENT_BASS.with_bass(BassEdit::Play {
+            note,
+            gate: 3,
+            slide: false,
+        });
+        seq.set_pattern(0, 0, &pattern);
+        let first = collect(&mut seq, 1, 1);
+        assert!(first.contains(&(0, 0, MidiMessage::On(note))));
+        assert!(first.contains(&(0, 0, MidiMessage::Control(121, 0))));
+        assert!(
+            !first
+                .iter()
+                .any(|(_, ch, msg)| *ch == 0 && matches!(msg, MidiMessage::Control(74, _)))
+        );
+        seq.set_pattern(0, 0, &[Edit::SILENT_BASS; 64]);
+        let rest: Vec<_> = collect(&mut seq, 25_600, 127)
+            .into_iter()
+            .filter(|&(_, ch, _)| ch == 0)
+            .collect();
+        assert_eq!(rest, [(149, 0, MidiMessage::Off(note.number))]);
+    }
+
+    #[test]
+    fn a_loop_boundary_keeps_the_captured_slide_until_the_new_first_step() {
+        check_slide_boundary(3);
+        check_slide_boundary(64);
+    }
+
+    fn check_slide_boundary(steps: u8) {
+        let (mut seq, _) = running();
+        seq.set_length(0, 0, steps);
+        let tail = usize::from(steps).checked_sub(1).expect("nonempty loop");
+        let boundary = usize::from(steps).saturating_mul(400);
+        let mut pattern = [Edit::SILENT_BASS; 64];
+        let last = Note {
+            number: 52,
+            velocity: 88,
+        };
+        let first = Note {
+            number: 61,
+            velocity: 115,
+        };
+        pattern[tail] = Edit::SILENT_BASS.with_bass(BassEdit::Play {
+            note: last,
+            gate: 1,
+            slide: true,
+        });
+        seq.set_pattern(0, 0, &pattern);
+        let events = collect(&mut seq, boundary.saturating_sub(1), 257);
+        assert!(events.contains(&(tail.saturating_mul(400), 0, MidiMessage::On(last))));
+        assert!(
+            !events
+                .iter()
+                .any(|&(_, ch, msg)| ch == 0 && msg == MidiMessage::Off(last.number))
+        );
+
+        // The outgoing slide is already latched, but we can still change
+        // the destination until the very last sample before the loop.
+        pattern[tail] = Edit::SILENT_BASS;
+        pattern[0] = Edit::SILENT_BASS.with_bass(BassEdit::Play {
+            note: first,
+            gate: 1,
+            slide: false,
+        });
+        seq.set_pattern(0, 0, &pattern);
+        let seam: Vec<_> = collect(&mut seq, 52, 51)
+            .into_iter()
+            .filter(|&(_, ch, _)| ch == 0)
+            .collect();
+        assert_eq!(
+            seam,
+            [
+                (1, 0, MidiMessage::On(first)),
+                (1, 0, MidiMessage::Off(last.number)),
+                (51, 0, MidiMessage::Off(first.number)),
+            ]
+        );
+    }
+
+    #[test]
+    fn three_and_five_step_loops_launch_new_slots_on_the_same_bar() {
+        let (mut seq, _) = running();
+        let mut pattern = [Edit::SILENT_KIT; 64];
+        pattern[0] = Edit::SILENT_KIT.with_drum(0, Some(96));
+        for (ch, steps, next) in [(2, 3, 2), (3, 5, 7)] {
+            seq.set_pattern(ch, 0, &pattern);
+            seq.set_length(ch, 0, steps);
+            seq.set_length(ch, 1, next);
+        }
+        let _ = collect(&mut seq, 1, 1);
+        seq.select(2, 1);
+        seq.select(3, 1);
+        let bar = collect(&mut seq, 6399, 117);
+        let attacks = |channel| {
+            bar.iter()
+                .filter_map(|&(frame, ch, msg)| {
+                    (ch == channel && matches!(msg, MidiMessage::On(_)))
+                        .then_some(frame.saturating_add(1))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(attacks(2), [1200, 2400, 3600, 4800, 6000]);
+        assert_eq!(attacks(3), [2000, 4000, 6000]);
+        for ch in [2, 3] {
+            assert_eq!(seq.position(ch), Some((0, 0)));
+        }
+        let boundary = collect(&mut seq, 1, 1);
+        for ch in [2, 3] {
+            assert!(boundary.contains(&(0, ch, MidiMessage::Control(123, 0))));
+            assert_eq!(seq.position(ch), Some((1, 0)));
+        }
+        let _ = collect(&mut seq, 800, 251);
+        assert_eq!(seq.position(2), Some((1, 0)));
+        assert_eq!(seq.position(3), Some((1, 2)));
+    }
+
+    #[test]
+    fn shortening_behind_the_cursor_finishes_the_current_sixteenth() {
+        let (mut seq, _) = running();
+        let note = Note {
+            number: 62,
+            velocity: 95,
+        };
+        let mut pattern = [Edit::SILENT_BASS; 64];
+        pattern[3] = Edit::SILENT_BASS.with_bass(BassEdit::Play {
+            note,
+            gate: 6,
+            slide: false,
+        });
+        seq.set_pattern(0, 0, &pattern);
+        let _ = collect(&mut seq, 1210, 113);
+        seq.set_length(0, 0, 2);
+        let tail = collect(&mut seq, 390, 128);
+        assert!(tail.contains(&(290, 0, MidiMessage::Off(note.number))));
+        assert_eq!(seq.position(0), Some((0, 3)));
+        let _ = collect(&mut seq, 1, 1);
+        assert_eq!(seq.position(0), Some((0, 0)));
+        seq.set_length(0, 0, 0);
+        let _ = collect(&mut seq, 800, 257);
+        assert_eq!(seq.position(0), Some((0, 2)));
+    }
+
+    #[test]
     fn step_gates_latch_and_pending_patterns_start_together_at_the_next_bar() {
         let (mut seq, mut transport) = running();
-        seq.set_muted_steps(0, 0, 1);
+        let mut pattern = [Edit::INHERIT; 64];
+        pattern[0] = Edit::INHERIT.with_bass(BassEdit::Rest);
+        seq.set_pattern(0, 0, &pattern);
         let first = collect(&mut seq, 1, 1);
         assert!(
             !first

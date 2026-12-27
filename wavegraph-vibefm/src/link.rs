@@ -4,6 +4,8 @@
     reason = "Snapshot values are bounded MIDI bytes, faders, and four rack channels"
 )]
 use crate::{
+    controls::Controls,
+    edit::{INITIAL, Score, Versions},
     output::{DISCONNECTED, Port},
     panel::drums::DrumPanel,
     rack::Rack,
@@ -11,8 +13,7 @@ use crate::{
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use wavegraph_303::{FactoryPreset, Message, Parameter, Program};
 use wavegraph_core::midi::Note;
-use wavegraph_patterns::SLOTS;
-use wavegraph_sequencer::{Transport, track::NoteRoute};
+use wavegraph_sequencer::{Shuffle, Transport, track::NoteRoute};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Bass {
@@ -69,8 +70,6 @@ pub(crate) struct Settings {
     pub(crate) levels: [u8; 4],
     pub(crate) muted: [bool; 4],
     pub(crate) kits: [DrumPanel; 2],
-    pub(crate) slots: [u8; 4],
-    pub(crate) masks: [[u64; SLOTS]; 4],
     pub(crate) transport: Transport,
     pub(crate) panic: u32,
     pub(crate) notes: [LiveGate; 2],
@@ -86,8 +85,6 @@ impl Settings {
             levels: [127; 4],
             muted: [false; 4],
             kits: [DrumPanel::initial(2), DrumPanel::initial(3)],
-            slots: [0; 4],
-            masks: [[0; SLOTS]; 4],
             transport: Transport::INITIAL,
             panic: 0,
             notes: [LiveGate::default(); 2],
@@ -108,18 +105,6 @@ impl Settings {
             if (level, mute) != (before.levels[ch], before.muted[ch]) {
                 let gain = u8::try_from((u16::from(level) * 128 + 63) / 127).expect("unity gain");
                 rack.gain(ch, if mute { 0 } else { gain });
-            }
-            if self.slots[ch] != before.slots[ch] {
-                rack.sequence.select(ch, self.slots[ch]);
-            }
-            for (slot, (&mask, &old)) in self.masks[ch].iter().zip(&before.masks[ch]).enumerate() {
-                if mask != old {
-                    rack.sequence.set_muted_steps(
-                        ch,
-                        u8::try_from(slot).expect("factory slot"),
-                        mask,
-                    );
-                }
             }
         }
         for (ch, bass) in self.bass.iter().enumerate() {
@@ -196,23 +181,40 @@ pub(crate) fn drum_note(channel: usize, voice: usize) -> u8 {
     }
 }
 
+struct Snapshot {
+    settings: Settings,
+    selected: [u8; 4],
+    score: Score,
+    shuffle: Shuffle,
+}
+
 /// Three snapshots allow a producer to replace a pending state even when the
 /// consumer is suspended. Each slot has exactly one owner. A swap releases the
 /// caller's previous slot and acquires the one previously in the middle.
 pub(crate) struct Snapshots {
-    slots: [core::cell::UnsafeCell<Settings>; 3],
+    slots: [core::cell::UnsafeCell<Snapshot>; 3],
     middle: core::sync::atomic::AtomicUsize,
 }
 impl Snapshots {
     pub(crate) fn new() -> Self {
         Self {
-            slots: core::array::from_fn(|_| core::cell::UnsafeCell::new(Settings::new())),
+            slots: core::array::from_fn(|_| {
+                core::cell::UnsafeCell::new(Snapshot {
+                    settings: Settings::new(),
+                    selected: [0; 4],
+                    score: Score::EMPTY,
+                    shuffle: Shuffle::default(),
+                })
+            }),
             middle: core::sync::atomic::AtomicUsize::new(1),
         }
     }
     pub(crate) fn split(&mut self) -> (Writer<'_>, Reader<'_>) {
         // Re-splitting after a previous pair was dropped starts a fresh session.
         self.middle.store(1, Relaxed);
+        for slot in &mut self.slots {
+            slot.get_mut().score = Score::EMPTY;
+        }
         (
             Writer {
                 shared: self,
@@ -221,6 +223,7 @@ impl Snapshots {
             Reader {
                 shared: self,
                 slot: 2,
+                applied: INITIAL,
             },
         )
     }
@@ -236,13 +239,16 @@ pub(crate) struct Writer<'a> {
 pub(crate) struct Reader<'a> {
     shared: &'a Snapshots,
     slot: usize,
+    applied: Versions,
 }
 impl Writer<'_> {
-    pub(crate) fn publish(&mut self, settings: &Settings) {
+    pub(crate) fn publish(&mut self, controls: &Controls) {
         // SAFETY: only this endpoint owns its slot until the exchange.
-        unsafe {
-            self.shared.slots[self.slot].get().write(*settings);
-        }
+        let target = unsafe { &mut *self.shared.slots[self.slot].get() };
+        target.settings = controls.settings;
+        target.selected = controls.patterns.slots();
+        target.shuffle = controls.patterns.shuffle;
+        target.score.sync_from(&controls.patterns.score);
         self.slot = self
             .shared
             .middle
@@ -251,7 +257,7 @@ impl Writer<'_> {
     }
 }
 impl Reader<'_> {
-    pub(crate) fn receive(&mut self) -> Option<&Settings> {
+    pub(crate) fn receive(&mut self, rack: &mut Rack<impl Port>) -> Option<&Settings> {
         if self.shared.middle.load(Relaxed) & NEW == 0 {
             return None;
         }
@@ -261,7 +267,18 @@ impl Reader<'_> {
             .swap(self.slot, core::sync::atomic::Ordering::AcqRel)
             & !NEW;
         // SAFETY: the reader owns this slot until the next mutable borrow.
-        Some(unsafe { &*self.shared.slots[self.slot].get() })
+        let snapshot = unsafe { &*self.shared.slots[self.slot].get() };
+        rack.sequence.set_shuffle(snapshot.shuffle);
+        for (ch, slot) in snapshot.selected.into_iter().enumerate() {
+            rack.sequence.select(ch, slot);
+        }
+        snapshot
+            .score
+            .changed(&mut self.applied, |ch, slot, phrase| {
+                rack.sequence.set_pattern(ch, slot, &phrase.cells);
+                rack.sequence.set_length(ch, slot, phrase.steps);
+            });
+        Some(&snapshot.settings)
     }
 }
 pub(crate) struct Meters {
@@ -287,7 +304,8 @@ impl Meters {
         self.active.store(u32::from_le_bytes([a, b, 0, 0]), Relaxed);
         for (i, meter) in self.steps.iter().enumerate() {
             let (slot, step) = rack.sequence.position(i).unwrap_or((255, 255));
-            meter.store(u32::from_le_bytes([slot, step, 0, 0]), Relaxed);
+            let [lo, hi, ..] = rack.sequence.generation().to_le_bytes();
+            meter.store(u32::from_le_bytes([slot, step, lo, hi]), Relaxed);
         }
     }
     pub(crate) fn clear(&self) {
@@ -297,9 +315,21 @@ impl Meters {
             step.store(u32::MAX, Relaxed);
         }
     }
-    pub(crate) fn position(&self, channel: usize) -> Option<(u8, u8)> {
-        let [slot, step, _, _] = self.steps[channel].load(Relaxed).to_le_bytes();
-        (step < 64).then_some((slot, step))
+    /// A stopped/started transport can still have a previous block on
+    /// display. Only use playheads from the current run.
+    pub(crate) fn position(&self, channel: usize, transport: Transport) -> Option<(u8, u8)> {
+        let [slot, step, lo, hi] = self.steps[channel].load(Relaxed).to_le_bytes();
+        let [a, b, ..] = transport.generation.to_le_bytes();
+        (transport.playing() && (lo, hi) == (a, b) && step < 64).then_some((slot, step))
+    }
+    pub(crate) fn record_step(
+        &self,
+        channel: usize,
+        transport: Transport,
+        wanted: u8,
+    ) -> Option<u8> {
+        let (slot, step) = self.position(channel, transport)?;
+        (slot == wanted).then_some(step)
     }
     pub(crate) fn take_peaks(&self) -> [u8; 4] {
         core::array::from_fn(|i| self.peaks[i].swap(0, Relaxed).to_le_bytes()[0])

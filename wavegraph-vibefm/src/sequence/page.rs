@@ -1,456 +1,788 @@
-//! A sixteenth-note pad grid. Every row is a beat, every tab is a bar.
-//! Keep the edit cursor independent of the playhead on the audio thread.
+//! The panel edits one clip per instrument. Each voice reads through to
+//! its own factory strike until the player explicitly replaces or erases it.
+//! Tracker operations use the same effective cells as the visible grid.
 #![allow(
     clippy::arithmetic_side_effects,
-    reason = "A factory phrase has at most four bars, and all fixed grid coordinates fit the panel."
+    reason = "The catalog has 16 slots, 1-4 bars per phrase, six voices and 7-bit notes."
 )]
 
-use crate::panel::{Frame, ink, note_name, scheme};
-use heapless::String;
-use wavegraph_core::midi::MidiMessage;
-use wavegraph_patterns::{Bank, SLOT_NAMES, SLOTS};
-use wavegraph_sequencer::TICKS_PER_STEP;
-use wavegraph_ui::{
-    Embedded, Led, Paint,
-    embedded::rgb565,
-    embedded_graphics::prelude::Point,
-    lettering::{GRID, HEADING, LEGEND},
-    palette::rack,
+mod grid;
+use crate::{
+    edit::{BassEdit, Edit, Pattern, Phrase, Score, drum_lane},
+    link::drum_note,
 };
+pub(crate) use grid::Hit;
+use wavegraph_core::midi::{MidiMessage, Note};
+use wavegraph_patterns::{Bank, SLOTS};
+use wavegraph_sequencer::{Shuffle, TICKS_PER_STEP, block::Span, drum::DrumEdit};
 
 const BAR: u8 = 16;
-const TAB_X: i32 = 128;
-const TAB_Y: i32 = 68;
-const TAB_WIDTH: i32 = 85;
-const LEFT: i32 = 37;
-const TOP: i32 = 104;
-const COLUMN: i32 = 109;
-const ROW: i32 = 43;
+const NORMAL: u8 = 88;
+const ACCENT: u8 = 116;
+const GATE: u8 = 6;
 
-#[derive(Clone, Copy, Default)]
-struct Step {
-    first: Option<u8>,
-    drums: u8,
-    velocity: u8,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Tool {
+    Mark,
+    Copy,
+    Paste,
+    Ramp,
+    Undo,
+    Restore,
+    Clear,
+    Slide,
+    Accent,
+    Duplicate,
+    New,
+    Reset,
 }
 
-struct Phrase {
-    slot: u8,
-    bars: u8,
-    cursor: u8,
-    steps: [Step; 64],
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Cell {
+    pub(crate) note: Note,
+    pub(crate) gate: u8,
+    pub(crate) slide: bool,
 }
 
-impl Phrase {
-    fn load(bank: Bank, slot: u8) -> Self {
-        let clip = bank.clip(usize::from(slot)).expect("factory slot");
-        let mut result = Self {
-            slot,
-            bars: clip.bars,
-            cursor: 0,
-            steps: [Step::default(); 64],
-        };
-        for &event in clip.events {
-            if let MidiMessage::On(hit) = event.message() {
-                let step = &mut result.steps[usize::from(event.tick() / TICKS_PER_STEP)];
-                step.first.get_or_insert(hit.number);
-                step.velocity = step.velocity.max(hit.velocity);
-                let voice = match bank {
-                    Bank::Tr808 => {
-                        wavegraph_808::Voice::from_midi_note(hit.number).map(|v| v as u8)
-                    }
-                    Bank::Tr909 => {
-                        wavegraph_909::Voice::from_midi_note(hit.number).map(|v| v as u8)
-                    }
-                    _ => None,
-                };
-                if let Some(voice) = voice {
-                    step.drums |= 1 << voice;
-                }
-            }
+impl Cell {
+    fn strike(number: u8, velocity: u8) -> Self {
+        Self {
+            note: Note { number, velocity },
+            gate: GATE,
+            slide: false,
         }
-        result
     }
 }
 
+type Row = [Option<Cell>; 16];
+
+struct Track {
+    slot: u8,
+    bars: u8,
+    cursor: u8,
+    voice: usize,
+    pitch: u8,
+    anchor: Option<u8>,
+    factory: Pattern,
+}
+
+impl Track {
+    /// Project only the visible attacks. The audio cursor still reads
+    /// original controller events and releases at their exact ticks.
+    fn load(ch: usize, slot: u8) -> Self {
+        let clip = Bank::ACID_RACK[ch]
+            .clip(usize::from(slot))
+            .expect("factory slot");
+        let mut factory = [Edit::INHERIT; 64];
+        let mut active = [None; 128];
+        for event in clip.events {
+            let tick = event.tick();
+            let i = usize::from(tick / TICKS_PER_STEP);
+            match event.message() {
+                MidiMessage::On(note) if ch < 2 => {
+                    active[usize::from(note.number)] = Some(tick);
+                    factory[i] = Edit::INHERIT.with_bass(BassEdit::Play {
+                        note,
+                        gate: GATE,
+                        slide: false,
+                    });
+                }
+                MidiMessage::Off(pitch) if ch < 2 => {
+                    // A factory slide releases the old pitch one tick after
+                    // the next attack. Associate that overlap with its source.
+                    if let Some(start) = active[usize::from(pitch)].take() {
+                        let cell = &mut factory[usize::from(start / TICKS_PER_STEP)];
+                        if let BassEdit::Play { note, .. } = cell.bass() {
+                            let ticks = tick - start;
+                            *cell = cell.with_bass(BassEdit::Play {
+                                note,
+                                gate: u8::try_from(ticks.clamp(1, TICKS_PER_STEP))
+                                    .expect("one step"),
+                                slide: ticks > TICKS_PER_STEP,
+                            });
+                        }
+                    }
+                }
+                MidiMessage::On(note) => {
+                    if let Some(v) = drum_lane(ch, note.number) {
+                        factory[i] = factory[i].with_drum(v, Some(note.velocity));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self {
+            slot,
+            bars: clip.bars,
+            cursor: 0,
+            voice: 0,
+            anchor: None,
+            factory,
+            pitch: if ch == 0 { 36 } else { 48 },
+        }
+    }
+
+    fn first(&self) -> u8 {
+        self.cursor / BAR * BAR
+    }
+
+    fn span(&self) -> Option<Span> {
+        let start = self.anchor?;
+        let end = self.cursor % BAR;
+        Span::new(start.min(end), start.abs_diff(end) + 1)
+    }
+}
+
+struct Clipboard {
+    bass: bool,
+    row: Row,
+    span: Span,
+}
+
+struct Undo {
+    slot: u8,
+    before: Phrase,
+}
+
 pub(crate) struct PatternPage {
-    phrases: [Phrase; 4],
-    muted: [[u64; SLOTS]; 4],
+    tracks: [Track; 4],
+    pub(crate) score: Score,
+    undo: [Option<Undo>; 4],
+    clipboard: Option<Clipboard>,
+    pub(crate) tools: bool,
+    pub(crate) focus: Tool,
+    pub(crate) recording: bool,
+    pub(crate) shuffle: Shuffle,
+    confirm: Option<Tool>,
+    message: &'static str,
+    // Multiple detents during one held pad or touch make one undo unit.
+    held: Option<u8>,
+    erase_on_release: bool,
+    changed: bool,
 }
 
 impl Default for PatternPage {
     fn default() -> Self {
         Self {
-            phrases: Bank::ACID_RACK.map(|bank| Phrase::load(bank, 0)),
-            muted: [[0; SLOTS]; 4],
+            tracks: core::array::from_fn(|ch| Track::load(ch, 0)),
+            score: Score::EMPTY,
+            undo: core::array::from_fn(|_| None),
+            clipboard: None,
+            tools: false,
+            focus: Tool::Mark,
+            recording: false,
+            shuffle: Shuffle::default(),
+            confirm: None,
+            message: "",
+            held: None,
+            erase_on_release: false,
+            changed: false,
         }
     }
 }
 
 impl PatternPage {
-    pub(crate) fn rings(&self, channel: usize) -> [f32; 3] {
-        let phrase = &self.phrases[channel];
-        let enabled = phrase.steps[usize::from(phrase.cursor)].first.is_some()
-            && self.mask(channel, phrase.slot) & (1 << phrase.cursor) == 0;
-        [
-            f32::from(phrase.cursor) / f32::from(phrase.bars * BAR - 1),
-            f32::from(phrase.cursor / BAR) / f32::from((phrase.bars - 1).max(1)),
-            f32::from(u8::from(enabled)),
-        ]
+    pub(crate) fn slots(&self) -> [u8; 4] {
+        self.tracks.each_ref().map(|t| t.slot)
+    }
+    pub(crate) fn slot(&self, ch: usize) -> u8 {
+        self.tracks[ch].slot
+    }
+    pub(crate) fn bars(&self, ch: usize) -> u8 {
+        self.tracks[ch].bars
+    }
+    pub(crate) fn voice(&self, ch: usize) -> usize {
+        self.tracks[ch].voice
+    }
+    pub(crate) fn cursor(&self, ch: usize) -> u8 {
+        self.tracks[ch].cursor
+    }
+    pub(crate) fn span(&self, ch: usize) -> Option<Span> {
+        self.tracks[ch].span()
+    }
+    pub(crate) fn pitch(&self, ch: usize) -> u8 {
+        self.current(ch)
+            .map_or(self.tracks[ch].pitch, |c| c.note.number)
+    }
+    pub(crate) fn can_undo(&self, ch: usize) -> bool {
+        self.undo[ch]
+            .as_ref()
+            .is_some_and(|u| u.slot == self.slot(ch))
+    }
+    pub(crate) fn can_paste(&self, ch: usize) -> bool {
+        self.clipboard.as_ref().is_some_and(|c| c.bass == (ch < 2))
+    }
+    pub(crate) fn status(&self, ch: usize) -> &'static str {
+        if self.message.is_empty() && !self.tools && self.cursor(ch) >= self.length(ch) {
+            "PAST LOOP   SHIFT+3"
+        } else {
+            self.message
+        }
+    }
+    pub(crate) fn notice(&mut self, message: &'static str) {
+        self.confirm = None;
+        self.message = message;
     }
 
-    pub(crate) fn slot(&self, channel: usize) -> u8 {
-        self.phrases[channel].slot
+    fn phrase(&self, ch: usize) -> &Phrase {
+        self.score.get(ch, self.slot(ch))
+    }
+    fn pattern(&self, ch: usize) -> &Pattern {
+        &self.phrase(ch).cells
+    }
+    pub(crate) fn length(&self, ch: usize) -> u8 {
+        match self.phrase(ch).steps {
+            0 => self.bars(ch) * BAR,
+            steps => steps,
+        }
+    }
+    pub(crate) fn turn_length(&mut self, ch: usize, delta: i8) {
+        let steps = self
+            .length(ch)
+            .saturating_add_signed(delta)
+            .clamp(1, self.bars(ch) * BAR);
+        self.set_length(ch, steps);
+    }
+    fn set_length(&mut self, ch: usize, steps: u8) {
+        self.end();
+        self.replace(ch, *self.pattern(ch), steps);
+        self.notice("LOOP LENGTH");
     }
 
-    pub(crate) fn select(&mut self, channel: usize, slot: u8) {
-        if usize::from(slot) < SLOTS && slot != self.slot(channel) {
-            self.phrases[channel] = Phrase::load(Bank::ACID_RACK[channel], slot);
+    pub(crate) fn cell(&self, ch: usize, step: u8, voice: usize) -> Option<Cell> {
+        let i = usize::from(step);
+        let edit = self.pattern(ch)[i];
+        let base = self.tracks[ch].factory[i];
+        if ch < 2 {
+            let source = match edit.bass() {
+                BassEdit::Inherit => base.bass(),
+                other => other,
+            };
+            if let BassEdit::Play { note, gate, slide } = source {
+                return Some(Cell { note, gate, slide });
+            }
+            None
+        } else {
+            let velocity = edit.drum(voice).or_else(|| base.drum(voice))?;
+            (velocity != 0).then(|| Cell::strike(drum_note(ch, voice), velocity))
         }
     }
 
-    pub(crate) fn mask(&self, channel: usize, slot: u8) -> u64 {
-        self.muted[channel][usize::from(slot)]
+    fn current(&self, ch: usize) -> Option<Cell> {
+        self.cell(ch, self.cursor(ch), self.voice(ch))
     }
 
-    pub(crate) fn turn_step(&mut self, channel: usize, delta: i8) {
-        let phrase = &mut self.phrases[channel];
-        phrase.cursor = phrase
-            .cursor
-            .saturating_add_signed(delta)
-            .min(phrase.bars * BAR - 1);
+    fn row(&self, ch: usize, voice: usize) -> Row {
+        let first = self.tracks[ch].first();
+        core::array::from_fn(|i| self.cell(ch, first + u8::try_from(i).expect("step"), voice))
     }
 
-    pub(crate) fn turn_bar(&mut self, channel: usize, delta: i8) {
-        let phrase = &mut self.phrases[channel];
-        let bar = (phrase.cursor / BAR)
-            .saturating_add_signed(delta)
-            .min(phrase.bars - 1);
-        phrase.cursor = bar * BAR + phrase.cursor % BAR;
+    fn put(edit: Edit, ch: usize, voice: usize, cell: Option<Cell>) -> Edit {
+        if ch < 2 {
+            edit.with_bass(cell.map_or(BassEdit::Rest, |c| BassEdit::Play {
+                note: c.note,
+                gate: c.gate,
+                slide: c.slide,
+            }))
+        } else {
+            edit.with_drum(voice, Some(cell.map_or(0, |c| c.note.velocity)))
+        }
     }
 
-    pub(crate) fn enable(&mut self, channel: usize, on: bool) {
-        let phrase = &self.phrases[channel];
-        let mask = &mut self.muted[channel][usize::from(phrase.slot)];
-        if phrase.steps[usize::from(phrase.cursor)].first.is_some() {
-            let bit = 1_u64 << phrase.cursor;
-            if on {
-                *mask &= !bit;
+    fn commit(&mut self, ch: usize, after: Pattern) {
+        self.replace(ch, after, self.length(ch));
+    }
+
+    fn replace(&mut self, ch: usize, cells: Pattern, steps: u8) {
+        let after = Phrase {
+            cells,
+            steps: if steps == self.bars(ch) * BAR {
+                0
             } else {
-                *mask |= bit;
+                steps
+            },
+        };
+        let slot = self.slot(ch);
+        if self.phrase(ch) != &after {
+            if !self.changed {
+                self.undo[ch] = Some(Undo {
+                    slot,
+                    before: *self.phrase(ch),
+                });
+            }
+            self.changed = self.held.is_some();
+            self.score.replace(ch, slot, after);
+        }
+    }
+
+    fn write(&mut self, ch: usize, step: u8, voice: usize, cell: Option<Cell>) {
+        let mut next = *self.pattern(ch);
+        let edit = &mut next[usize::from(step)];
+        *edit = Self::put(*edit, ch, voice, cell);
+        self.commit(ch, next);
+    }
+
+    fn change(&mut self, ch: usize, mut f: impl FnMut(&mut Cell)) {
+        // Turning against a limit still counts as editing a held hit.
+        // Its release must never be misinterpreted as an erase gesture.
+        self.erase_on_release = false;
+        if let Some(mut cell) = self.current(ch) {
+            let before = cell;
+            f(&mut cell);
+            if before != cell {
+                self.write(ch, self.cursor(ch), self.voice(ch), Some(cell));
+            }
+        } else {
+            self.notice("EMPTY STEP");
+        }
+    }
+
+    fn edit_row(&mut self, ch: usize, f: impl FnOnce(Span, &mut Row)) {
+        let first = self.tracks[ch].first();
+        let voice = self.voice(ch);
+        let before = self.row(ch, voice);
+        let mut after = before;
+        f(self.span(ch).unwrap_or(Span::BAR), &mut after);
+        let mut next = *self.pattern(ch);
+        for (i, cell) in after.into_iter().enumerate() {
+            if cell != before[i] {
+                let target = &mut next[usize::from(first) + i];
+                *target = Self::put(*target, ch, voice, cell);
+            }
+        }
+        self.commit(ch, next);
+    }
+
+    pub(crate) fn select(&mut self, ch: usize, slot: u8) {
+        if usize::from(slot) < SLOTS && slot != self.slot(ch) {
+            self.end();
+            let t = &mut self.tracks[ch];
+            *t = Track {
+                voice: t.voice,
+                pitch: t.pitch,
+                ..Track::load(ch, slot)
+            };
+        }
+    }
+
+    pub(crate) fn end(&mut self) {
+        self.held = None;
+        self.erase_on_release = false;
+        self.changed = false;
+        self.notice("");
+    }
+
+    pub(crate) fn channel_changed(&mut self) {
+        self.end();
+        self.focus = Tool::Mark;
+    }
+
+    pub(crate) fn turn_step(&mut self, ch: usize, delta: i8) {
+        self.end();
+        if self.tools {
+            let list = grid::tools(ch);
+            let i = list.iter().position(|&t| t == self.focus).unwrap_or(0);
+            self.focus = list[i
+                .saturating_add_signed(isize::from(delta))
+                .min(list.len() - 1)];
+        } else {
+            let t = &mut self.tracks[ch];
+            let limit = t.bars * BAR - 1;
+            let next = t.cursor.saturating_add_signed(delta);
+            t.cursor = if t.anchor.is_some() {
+                next.clamp(t.first(), t.first() + BAR - 1)
+            } else {
+                next.min(limit)
+            };
+        }
+    }
+
+    pub(crate) fn turn_bar(&mut self, ch: usize, delta: i8) {
+        let bar = (self.cursor(ch) / BAR)
+            .saturating_add_signed(delta)
+            .min(self.bars(ch) - 1);
+        self.bar(ch, bar);
+    }
+
+    fn bar(&mut self, ch: usize, bar: u8) {
+        self.end();
+        let t = &mut self.tracks[ch];
+        t.cursor = bar * BAR + t.cursor % BAR;
+        t.anchor = None;
+    }
+
+    pub(crate) fn turn_b(&mut self, ch: usize, delta: i8) {
+        if ch < 2 {
+            self.notice("");
+            let pitch = self.pitch(ch).saturating_add_signed(delta).min(127);
+            self.tracks[ch].pitch = pitch;
+            if self.current(ch).is_some() {
+                self.change(ch, |c| c.note.number = pitch);
+            }
+        } else {
+            self.end();
+            let voice = u8::try_from(self.voice(ch)).expect("kit voice");
+            self.tracks[ch].voice = usize::from(voice.saturating_add_signed(delta).min(5));
+        }
+    }
+
+    pub(crate) fn velocity(&mut self, ch: usize, delta: i8) {
+        self.notice("");
+        self.change(ch, |c| {
+            c.note.velocity = c.note.velocity.saturating_add_signed(delta).clamp(1, 127)
+        });
+    }
+
+    pub(crate) fn gate(&mut self, ch: usize, delta: i8) {
+        self.notice("");
+        if ch < 2 {
+            self.change(ch, |c| {
+                c.gate = c.gate.saturating_add_signed(delta).clamp(1, 8);
+                c.slide = false;
+            });
+        }
+    }
+
+    pub(crate) fn rotate(&mut self, ch: usize, delta: i8) {
+        self.end();
+        self.edit_row(ch, |span, row| span.rotate(row, delta));
+        self.notice("ROTATED");
+    }
+
+    pub(crate) fn transpose(&mut self, ch: usize, delta: i8) {
+        self.end();
+        // Shift the whole phrase by the same interval. Clamping each pitch
+        // independently would flatten intervals against the MIDI limits.
+        self.edit_row(ch, |span, row| {
+            let mut amount = delta;
+            for i in span.indices() {
+                if let Some(cell) = row[usize::from(i)] {
+                    let pitch = i8::try_from(cell.note.number).expect("MIDI pitch");
+                    amount = amount.clamp(-pitch, 127 - pitch);
+                }
+            }
+            for i in span.indices() {
+                if let Some(cell) = &mut row[usize::from(i)] {
+                    cell.note.number = cell.note.number.saturating_add_signed(amount);
+                }
+            }
+        });
+        self.notice("TRANSPOSED");
+    }
+
+    pub(crate) fn toggle(&mut self, ch: usize, velocity: u8) {
+        let voice = self.voice(ch);
+        let hit = self.current(ch).is_some();
+        let cell = if ch < 2 {
+            (!hit).then(|| Cell::strike(self.pitch(ch), velocity))
+        } else {
+            let note = Note {
+                number: drum_note(ch, voice),
+                velocity,
+            };
+            DrumEdit::toggle(hit, note)
+                .hit()
+                .map(|n| Cell::strike(n.number, n.velocity))
+        };
+        self.write(ch, self.cursor(ch), voice, cell);
+    }
+
+    /// Arm a tap on down, but don't erase a sounding hit until release.
+    /// A held edit can then change its velocity without losing its gate.
+    pub(crate) fn press(&mut self, ch: usize, step: u8, id: u8, velocity: u8, select: bool) {
+        if let Some(old) = self.held {
+            self.release(ch, old);
+        }
+        self.end();
+        self.tools = false;
+        let t = &mut self.tracks[ch];
+        t.cursor = t.first() + step;
+        if !select {
+            self.held = Some(id);
+            self.erase_on_release = self.current(ch).is_some();
+            if !self.erase_on_release {
+                self.toggle(ch, velocity);
             }
         }
     }
 
-    pub(crate) fn toggle(&mut self, channel: usize) {
-        let phrase = &self.phrases[channel];
-        self.enable(
-            channel,
-            self.mask(channel, phrase.slot) & (1 << phrase.cursor) != 0,
-        );
+    pub(crate) fn release(&mut self, ch: usize, id: u8) {
+        if self.held == Some(id) {
+            if self.erase_on_release {
+                self.write(ch, self.cursor(ch), self.voice(ch), None);
+            }
+            self.end();
+        }
     }
 
-    pub(crate) fn touch(&mut self, channel: usize, x: i32, y: i32) -> bool {
-        let phrase = &mut self.phrases[channel];
-        if (TAB_Y..TAB_Y + 28).contains(&y)
-            && (TAB_X..TAB_X + TAB_WIDTH * i32::from(phrase.bars)).contains(&x)
-            && (x - TAB_X) % TAB_WIDTH < TAB_WIDTH - 4
-        {
-            let bar = u8::try_from((x - TAB_X) / TAB_WIDTH).expect("bar tab");
-            phrase.cursor = bar * BAR + phrase.cursor % BAR;
-            return true;
-        }
-        if !(LEFT..LEFT + 4 * COLUMN).contains(&x)
-            || !(TOP..TOP + 4 * ROW).contains(&y)
-            || (x - LEFT) % COLUMN >= COLUMN - 4
-            || (y - TOP) % ROW >= ROW - 4
-        {
+    pub(crate) fn drag(&mut self, ch: usize, delta: i32) -> bool {
+        if self.held != Some(u8::MAX) || delta == 0 {
             return false;
         }
-        let index = (y - TOP) / ROW * 4 + (x - LEFT) / COLUMN;
-        phrase.cursor = phrase.cursor / BAR * BAR + u8::try_from(index).expect("step pad");
-        self.toggle(channel);
+        self.velocity(
+            ch,
+            i8::try_from(delta.clamp(-127, 127)).expect("velocity delta"),
+        );
         true
     }
 
-    pub(crate) fn draw(&self, frame: &mut Frame<'_>, channel: usize, playhead: Option<u8>) {
-        let phrase = &self.phrases[channel];
-        let color = scheme(channel);
-        let back = rgb565(rack::BACK);
-        let trace = rgb565(color.scope.trace);
-        frame.rect(0, 32, 480, 250, back);
-        frame.text(Point::new(10, 40), "PATTERN", HEADING, 1, ink(back, trace));
-        frame.text(
-            Point::new(68, 37),
-            &number(phrase.slot + 1),
-            GRID,
-            1,
-            ink(back, trace),
-        );
-        let mut name = String::<40>::new();
-        for ch in SLOT_NAMES[usize::from(phrase.slot)].chars() {
-            name.push(if ch.is_ascii() { ch } else { '-' })
-                .expect("factory name");
+    pub(crate) fn press_data(&mut self, ch: usize, shift: bool) {
+        if self.tools {
+            self.invoke(ch, self.focus, shift);
+        } else {
+            self.end();
+            self.toggle(ch, NORMAL);
         }
-        frame.text(
-            Point::new(128, 37),
-            &name,
-            GRID,
-            1,
-            ink(back, rgb565(rack::TEXT)),
-        );
-        frame.text(
-            Point::new(12, 76),
-            "EDIT BAR",
-            HEADING,
-            1,
-            ink(back, rgb565(rack::MUTED)),
-        );
-        for bar in 0..phrase.bars {
-            let x = TAB_X + i32::from(bar) * TAB_WIDTH;
-            let fill = rgb565(if bar == phrase.cursor / BAR {
-                rack::SELECTED_PLATE
-            } else {
-                rack::PLATE
-            });
-            frame.rect(x, TAB_Y, 81, 28, fill);
-            frame.text(
-                Point::new(x + 13, TAB_Y + 6),
-                "BAR",
-                HEADING,
-                1,
-                ink(fill, rgb565(rack::TEXT)),
-            );
-            frame.text(
-                Point::new(x + 48, TAB_Y + 6),
-                &number(bar + 1),
-                HEADING,
-                1,
-                ink(fill, rgb565(rack::TEXT)),
-            );
-            if bar == phrase.cursor / BAR {
-                frame.rect(x, TAB_Y, 3, 28, trace);
-            }
-        }
-        let first = phrase.cursor / BAR * BAR;
-        let mask = self.mask(channel, phrase.slot);
-        for i in first..first + BAR {
-            let (x, y) = cell(i);
-            let step = phrase.steps[usize::from(i)];
-            let muted = mask & (1 << i) != 0;
-            let active = step.first.is_some() && !muted;
-            let fill = rgb565(if active { color.surface } else { rack::PLATE });
-            if i % 4 == 0 {
-                frame.text(
-                    Point::new(7, y + 10),
-                    &number(i % BAR / 4 + 1),
-                    HEADING,
-                    1,
-                    ink(back, rgb565(rack::MUTED)),
-                );
-            }
-            frame.rect(x, y, 105, 39, fill);
-            if i == phrase.cursor {
-                frame.rect(
-                    x,
-                    y,
-                    3,
-                    39,
-                    rgb565(if active {
-                        color.accent
-                    } else {
-                        color.scope.trace
-                    }),
-                );
-            }
-            frame.text(
-                Point::new(x + 7, y + 4),
-                &number(i % BAR + 1),
-                GRID,
-                1,
-                ink(fill, rgb565(if active { color.ink } else { rack::MUTED })),
-            );
-            if muted {
-                frame.text(
-                    Point::new(x + 68, y + 5),
-                    "MUTE",
-                    LEGEND,
-                    1,
-                    ink(fill, rgb565(rack::MUTED)),
-                );
-            } else {
-                let lens = if !active {
-                    color.scope.grid
-                } else if channel == 2 {
-                    wavegraph_ui::palette::TR808_KEYS[usize::from(i % BAR / 4)]
-                } else {
-                    color.scope.trace
-                };
-                let lamp = Led {
-                    origin: wavegraph_ui::Point::new(x + 73, y + 7),
-                    width: 23,
-                    rim: rgb565(rack::INK),
-                    lens: rgb565(lens),
-                    core: (active && step.velocity >= 100).then_some(rgb565(color.scope_peak)),
-                };
-                let Ok(()) = lamp.paint(&mut Embedded::new(&mut *frame));
-            }
-            let mut note = [0; 4];
-            if let Some(pitch) = step.first {
-                let ink_color = rgb565(if active { color.accent } else { rack::MUTED });
-                if channel < 2 {
-                    frame.text(
-                        Point::new(x + 8, y + 20),
-                        note_name(Some(pitch), &mut note),
-                        HEADING,
-                        1,
-                        ink(fill, ink_color),
-                    );
-                } else {
-                    let lanes = if channel == 2 {
-                        &wavegraph_808::Voice::LANES
-                    } else {
-                        &wavegraph_909::Voice::LANES
-                    };
-                    let mut line = String::<16>::new();
-                    for (v, (_, label)) in lanes.iter().enumerate() {
-                        if step.drums & (1 << v) == 0 {
-                            continue;
-                        }
-                        if line.len() + label.len() + 1 > 15 {
-                            let _ = line.push('+');
-                            break;
-                        }
-                        if !line.is_empty() {
-                            let _ = line.push(' ');
-                        }
-                        let _ = line.push_str(label);
-                    }
-                    frame.text(
-                        Point::new(x + 7, y + 21),
-                        &line,
-                        if line.len() < 14 { HEADING } else { LEGEND },
-                        1,
-                        ink(fill, ink_color),
-                    );
-                }
-            } else {
-                frame.text(
-                    Point::new(x + 8, y + 21),
-                    "REST",
-                    LEGEND,
-                    1,
-                    ink(fill, rgb565(rack::MUTED)),
-                );
-            }
-        }
-        self.draw_playhead(frame, channel, None, playhead);
     }
 
-    /// The edit cursor stays put while playback updates just two strips per step.
-    pub(crate) fn draw_playhead(
-        &self,
-        frame: &mut Frame<'_>,
-        channel: usize,
-        previous: Option<u8>,
-        next: Option<u8>,
-    ) {
-        if previous == next {
+    pub(crate) fn touch(&mut self, ch: usize, hit: Hit, shift: bool) {
+        match hit {
+            Hit::Record => self.toggle_record(),
+            Hit::Bar(i) if shift => self.set_length(ch, (i + 1) * BAR),
+            Hit::Bar(i) => self.bar(ch, i),
+            Hit::Step { step, voice } => {
+                if let Some(old) = self.held {
+                    self.release(ch, old);
+                }
+                if let Some(v) = voice {
+                    self.tracks[ch].voice = v;
+                }
+                self.press(ch, step, u8::MAX, NORMAL, shift);
+            }
+            Hit::Voice(v) => {
+                self.end();
+                self.tracks[ch].voice = v;
+            }
+            Hit::Tool(tool) => self.invoke(ch, tool, shift),
+        }
+    }
+
+    pub(crate) fn enter(&mut self, ch: usize, note: Note, voice: usize, position: Option<u8>) {
+        self.end();
+        self.tools = false;
+        let length = self.length(ch);
+        let t = &mut self.tracks[ch];
+        let step = position.unwrap_or(t.cursor);
+        if step >= length && position.is_some() {
             return;
         }
-        let phrase = &self.phrases[channel];
-        for (step, lit) in [(previous, false), (next, true)] {
-            let Some(step) = step.filter(|&s| s < phrase.bars * BAR) else {
-                continue;
-            };
-            let bar = step / BAR;
-            let selected = bar == phrase.cursor / BAR;
-            let tab = if lit {
-                rack::LEVEL
-            } else if selected {
-                rack::SELECTED_PLATE
-            } else {
-                rack::PLATE
-            };
-            frame.rect(
-                TAB_X + i32::from(bar) * TAB_WIDTH + 5,
-                TAB_Y + 24,
-                72,
-                3,
-                rgb565(tab),
-            );
-            if selected {
-                let (x, y) = cell(step);
-                let fill = if lit {
-                    rack::LEVEL
-                } else if phrase.steps[usize::from(step)].first.is_some()
-                    && self.mask(channel, phrase.slot) & (1 << step) == 0
+        t.voice = voice;
+        t.pitch = note.number;
+        if position.is_none() {
+            t.anchor = None;
+            // Normally wrap at the audible loop. If the cursor was put
+            // beyond it deliberately, allow preparing the following bars.
+            let end = if step < length { length } else { t.bars * BAR };
+            t.cursor = (step + 1) % end;
+        }
+        self.write(
+            ch,
+            step,
+            voice,
+            Some(Cell::strike(note.number, note.velocity)),
+        );
+    }
+
+    pub(crate) fn toggle_record(&mut self) {
+        self.end();
+        self.tools = false;
+        self.recording = !self.recording;
+    }
+
+    pub(crate) fn tools(&mut self) {
+        self.end();
+        self.tools = !self.tools;
+    }
+
+    pub(crate) fn tool(&mut self, ch: usize, action: Tool) {
+        self.invoke(ch, action, false);
+    }
+
+    fn invoke(&mut self, ch: usize, action: Tool, shift: bool) {
+        let confirmed = self.confirm == Some(action);
+        self.end();
+        self.focus = action;
+        if matches!(action, Tool::New | Tool::Reset) && !confirmed {
+            self.confirm = Some(action);
+            self.message = "PRESS AGAIN";
+            return;
+        }
+        match action {
+            Tool::Mark => {
+                let t = &mut self.tracks[ch];
+                t.anchor = t.anchor.is_none().then_some(t.cursor % BAR);
+                self.tools = false;
+            }
+            Tool::Copy => {
+                self.clipboard = Some(Clipboard {
+                    bass: ch < 2,
+                    row: self.row(ch, self.voice(ch)),
+                    span: self.span(ch).unwrap_or(Span::BAR),
+                });
+                self.tracks[ch].anchor = None;
+                self.notice("COPIED");
+            }
+            Tool::Paste => {
+                if let Some(clip) = &self.clipboard
+                    && self.can_paste(ch)
                 {
-                    scheme(channel).surface
+                    let dest = usize::from(self.cursor(ch) % BAR);
+                    let span = clip.span;
+                    let copied = clip.row;
+                    let articulation = ch < 2 && shift;
+                    self.edit_row(ch, |_, row| {
+                        for (i, src) in span.indices().enumerate() {
+                            let Some(dst) = row.get_mut(dest + i) else {
+                                break;
+                            };
+                            let Some(src) = copied[usize::from(src)] else {
+                                continue;
+                            };
+                            if articulation {
+                                if let Some(hit) = dst {
+                                    hit.slide = src.slide;
+                                    if (hit.note.velocity >= 100) != (src.note.velocity >= 100) {
+                                        hit.note.velocity = if src.note.velocity >= 100 {
+                                            ACCENT
+                                        } else {
+                                            NORMAL
+                                        };
+                                    }
+                                }
+                            } else if dst.is_none() {
+                                *dst = Some(src);
+                            }
+                        }
+                    });
+                    self.notice(if articulation {
+                        "ACC + SLIDE"
+                    } else {
+                        "MIX PASTED"
+                    });
                 } else {
-                    rack::PLATE
+                    self.notice("COPY A ROW");
+                }
+            }
+            Tool::Ramp => {
+                let mut changed = false;
+                self.edit_row(ch, |span, row| changed = ramp(span, row));
+                self.notice(if changed { "RAMP" } else { "NEED TWO HITS" });
+            }
+            Tool::Undo if self.can_undo(ch) => {
+                let undo = self.undo[ch].take().expect("undo available");
+                self.score.replace(ch, undo.slot, undo.before);
+                self.notice("UNDONE");
+            }
+            Tool::Undo => self.notice("NO UNDO"),
+            Tool::Restore => {
+                let mut after = *self.pattern(ch);
+                let cell = &mut after[usize::from(self.cursor(ch))];
+                *cell = if ch < 2 {
+                    Edit::INHERIT
+                } else {
+                    cell.with_drum(self.voice(ch), None)
                 };
-                frame.rect(x + 5, y + 35, 97, 3, rgb565(fill));
+                self.commit(ch, after);
+                self.notice("RESTORED");
+            }
+            Tool::Clear => {
+                self.edit_row(ch, |span, row| {
+                    for i in span.indices() {
+                        row[usize::from(i)] = None;
+                    }
+                });
+                self.notice("CLEARED");
+            }
+            Tool::Slide => self.change(ch, |c| c.slide = !c.slide),
+            Tool::Accent => self.change(ch, |c| {
+                c.note.velocity = if c.note.velocity >= 100 {
+                    NORMAL
+                } else {
+                    ACCENT
+                };
+            }),
+            Tool::Duplicate => {
+                let dest = self.cursor(ch) / BAR + 1;
+                if dest >= self.bars(ch) {
+                    self.notice("LAST BAR");
+                    return;
+                }
+                let mut after = *self.pattern(ch);
+                let first = usize::from(dest * BAR);
+                for voice in 0..if ch < 2 { 1 } else { 6 } {
+                    for (i, c) in self.row(ch, voice).into_iter().enumerate() {
+                        after[first + i] = Self::put(after[first + i], ch, voice, c);
+                    }
+                }
+                self.replace(ch, after, self.length(ch).max((dest + 1) * BAR));
+                self.bar(ch, dest);
+                self.notice("DUPLICATED");
+            }
+            Tool::New | Tool::Reset => {
+                let value = if action == Tool::Reset {
+                    Edit::INHERIT
+                } else if ch < 2 {
+                    Edit::SILENT_BASS
+                } else {
+                    Edit::SILENT_KIT
+                };
+                let length = if action == Tool::New {
+                    BAR
+                } else {
+                    self.bars(ch) * BAR
+                };
+                self.replace(ch, [value; 64], length);
+                self.bar(ch, 0);
+                self.tracks[ch].cursor = 0;
+                self.tools = false;
+                self.notice(if action == Tool::New {
+                    "NEW PATTERN"
+                } else {
+                    "FACTORY"
+                });
             }
         }
     }
 
-    pub(crate) fn draw_queued(frame: &mut Frame<'_>, queued: bool) {
-        let back = rgb565(rack::BACK);
-        frame.rect(416, 36, 58, 24, back);
-        if queued {
-            frame.text(
-                Point::new(420, 40),
-                "QUEUED",
-                HEADING,
-                1,
-                ink(back, rgb565(rack::HOT)),
-            );
-        }
+    pub(crate) fn rings(&self, ch: usize) -> [f32; 3] {
+        let bars = self.bars(ch);
+        let position = if self.tools {
+            let list = grid::tools(ch);
+            let i = list.iter().position(|&v| v == self.focus).unwrap_or(0);
+            f32::from(u8::try_from(i).expect("tool"))
+                / f32::from(u8::try_from(list.len() - 1).expect("tools"))
+        } else {
+            f32::from(self.cursor(ch)) / f32::from(bars * BAR - 1)
+        };
+        [
+            position,
+            f32::from(self.cursor(ch) / BAR) / f32::from((bars - 1).max(1)),
+            f32::from(self.current(ch).map_or(0, |c| c.note.velocity)) / 127.,
+        ]
     }
 }
 
-fn cell(step: u8) -> (i32, i32) {
-    (
-        LEFT + i32::from(step % 4) * COLUMN,
-        TOP + i32::from(step % BAR / 4) * ROW,
-    )
-}
-
-fn number(value: u8) -> String<2> {
-    let mut digits = String::new();
-    digits
-        .push(char::from(b'0' + value / 10))
-        .expect("two digits");
-    digits
-        .push(char::from(b'0' + value % 10))
-        .expect("two digits");
-    digits
+/// Interpolate velocity between the first and last sounding cells. Distance
+/// is measured in sixteenths, including intervening rests. For distance d
+/// along a span of length n, the two endpoint weights are n-d and d. Adding
+/// half the denominator before division rounds to the nearest MIDI velocity.
+fn ramp(span: Span, row: &mut Row) -> bool {
+    let mut hits = span.indices().filter(|&i| row[usize::from(i)].is_some());
+    let (Some(first), Some(last)) = (hits.next(), hits.next_back()) else {
+        return false;
+    };
+    let a = u16::from(row[usize::from(first)].expect("first hit").note.velocity);
+    let b = u16::from(row[usize::from(last)].expect("last hit").note.velocity);
+    let n = u16::from(last - first);
+    for i in first + 1..last {
+        if let Some(cell) = &mut row[usize::from(i)] {
+            let d = u16::from(i - first);
+            cell.note.velocity =
+                u8::try_from(((n - d) * a + d * b + n / 2) / n).expect("weighted velocity");
+        }
+    }
+    true
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn step_mutes_are_per_channel_per_clip_and_rests_stay_empty() {
-        let mut page = PatternPage::default();
-        page.toggle(0);
-        assert_eq!(page.mask(0, 0), 1);
-        page.toggle(1);
-        assert_eq!(page.mask(1, 0), 0);
-        page.select(0, 1);
-        assert_eq!(page.mask(0, 1), 0);
-        page.select(0, 0);
-        assert_eq!(page.mask(0, 0), 1);
-        assert!(page.touch(0, LEFT + 4, TOP + 4));
-        assert_eq!(page.mask(0, 0), 0);
-        assert!(!page.touch(0, LEFT + COLUMN - 1, TOP + 6));
-        assert!(page.touch(0, TAB_X + TAB_WIDTH + 4, TAB_Y + 4));
-        assert_eq!(page.phrases[0].cursor, 16);
-        page.turn_step(0, i8::MAX);
-        assert_eq!(page.phrases[0].cursor, 63);
-        page.turn_bar(0, i8::MIN);
-        assert_eq!(page.phrases[0].cursor, 15);
-    }
-}
+mod tests;

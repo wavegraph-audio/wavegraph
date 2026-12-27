@@ -265,7 +265,7 @@ struct Footer {
     page: Page,
     muted: bool,
     note_source: Option<wavegraph_sequencer::track::TrackId>,
-    bass: bool,
+    fifth: &'static core::ffi::CStr,
 }
 
 impl Footer {
@@ -281,7 +281,7 @@ impl Footer {
             "SOUND",
             "MIX",
             "MUTE",
-            if self.bass { "ROW" } else { "HIT" },
+            self.fifth.to_str().expect("ASCII softkey"),
             "SEQ",
         ];
         let lit = [
@@ -349,23 +349,35 @@ fn scope(frame: &mut Frame<'_>, trace: &Trace, ch: usize) {
     );
 }
 
-fn help(frame: &mut Frame<'_>) {
+fn help(frame: &mut Frame<'_>, sequencer: bool) {
     let bg = rgb565(rack::PLATE);
     frame.rect(0, 32, 480, 250, bg);
-    for (row, (key, action)) in [
-        ("A / CHANNEL", "Select one of the four instruments"),
-        ("B / SOUND", "303 preset or drum voice; SHIFT+B sets gain"),
-        ("DATA / PATTERN", "Choose a pattern on the current channel"),
-        ("1-4 / SOUND", "Edit dials; F5 selects the 303 row"),
-        ("1-4 / MIX", "Set levels; tap a channel's mute switch"),
-        ("1-4 / SEQ", "Step, bar, gate, and tempo"),
-        ("PLAY / STOP", "Start or stop the four patterns"),
-        ("F1 / OUT", "Route this bass to MIDI and CV/gate"),
-        ("HOME", "Return to the previous page"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let guide = if sequencer {
+        [
+            ("PADS / TAP", "Toggle step. Hold + turn 3 for velocity"),
+            ("1 / 2 / B", "Step, bar, and pitch or drum voice"),
+            ("3 / 4", "Velocity and tempo. SHIFT + 4 shuffle"),
+            ("SHIFT + 1-3", "Rotate lane, set gate, set loop length"),
+            ("F5 TOOLS", "1 selects. DATA applies. K4 undoes"),
+            ("MARK", "Move to extend. Tap MARK to deselect"),
+            ("REC", "Keys write steps. During play, overdub"),
+            ("SHIFT + REC", "Save patterns while stopped"),
+            ("HOME", "Return to the sequencer"),
+        ]
+    } else {
+        [
+            ("A / CHANNEL", "Select one of the four instruments"),
+            ("B / SOUND", "303 preset or drum voice; SHIFT+B sets gain"),
+            ("DATA / PATTERN", "Choose a pattern on the current channel"),
+            ("1-4 / SOUND", "Edit dials; F5 selects the 303 row"),
+            ("1-4 / MIX", "Set levels; tap a channel's mute switch"),
+            ("F6 / SEQ", "Edit patterns. HOME there for help"),
+            ("PLAY / STOP", "Start or stop the four patterns"),
+            ("F1 / OUT", "Route this bass to MIDI and CV/gate"),
+            ("HOME", "Return to the previous page"),
+        ]
+    };
+    for (row, (key, action)) in guide.into_iter().enumerate() {
         let y = 42 + i32::try_from(row).expect("nine help rows") * 26;
         frame.text(
             Point::new(10, y),
@@ -445,11 +457,13 @@ impl Display {
             channel: ch,
             title: if ch < 2 {
                 FactoryPreset::ALL[usize::from(state.bass[ch].preset)].name()
+            } else if controls.page == Page::Seq {
+                drums::voice_label(ch, controls.patterns.voice(ch))
             } else {
                 drums::voice_label(ch, state.kits[ch - 2].voice)
             },
             bpm: state.transport.bpm,
-            slot: state.slots[ch],
+            slot: controls.patterns.slot(ch),
             playing: state.transport.playing(),
             note: controls.live_note().map(|n| n.0),
         };
@@ -457,7 +471,7 @@ impl Display {
             page: controls.page,
             muted: state.muted[ch],
             note_source: state.note_route.source(),
-            bass: ch < 2,
+            fifth: controls.fifth_label(),
         };
         let overlay = controls.overlay > 0;
         controls.overlay = controls.overlay.saturating_sub(1);
@@ -490,8 +504,8 @@ impl Display {
                 channel: ch,
             }),
             Page::Seq => {
-                let position = meters.position(ch).filter(|_| state.transport.playing());
-                let wanted = state.slots[ch];
+                let position = meters.position(ch, state.transport);
+                let wanted = controls.patterns.slot(ch);
                 let head = position.and_then(|(slot, step)| (slot == wanted).then_some(step));
                 Body::Sequence {
                     revision: controls.edit_revision,
@@ -549,16 +563,16 @@ impl Display {
                     {
                         controls.patterns.draw_playhead(&mut frame, ch, h, head);
                         if was_queued != queued {
-                            crate::sequence::PatternPage::draw_queued(&mut frame, queued);
+                            controls.patterns.draw_length(&mut frame, ch, queued);
                         }
                     } else {
                         controls.patterns.draw(&mut frame, ch, head);
                         if queued {
-                            crate::sequence::PatternPage::draw_queued(&mut frame, true);
+                            controls.patterns.draw_length(&mut frame, ch, true);
                         }
                     }
                 }
-                Body::Help => help(&mut frame),
+                Body::Help => help(&mut frame, controls.before_help == Page::Seq),
             }
         }
         if matches!(body, Body::Bass(..))
