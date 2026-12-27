@@ -233,6 +233,119 @@ mod tests {
     use wavegraph_controller::mix_ultra::Buttons;
 
     #[test]
+    fn original_mix_paints_both_layers_and_ignores_ultra_only_buttons() {
+        let mut s = Session::default();
+        let mut c = Controls::new();
+        let status = Status::default();
+        let peer = Peer::from_report(b"DJControl Mix").expect("original Mix");
+        s.transition(LinkState::Ready(true), peer, 0);
+        for packet in [
+            [9, 0x90, 0, 127],
+            [9, 0x91, 0x0d, 127],
+            [9, 0x91, 0x11, 127],
+            [9, 0x96, 4, 127],
+            [9, 0x97, 0x22, 127],
+        ] {
+            s.receive(&mut c, status, packet, 0);
+        }
+        assert_eq!(c, Controls::new());
+        for packet in [[9, 0x96, 3, 127], [8, 0x86, 11, 0], [9, 0x92, 7, 127]] {
+            s.receive(&mut c, status, packet, 0);
+        }
+        assert_eq!(c.cues[0].hot(3), Some(0));
+        assert!(c.decks[1].playing);
+        let mut sent = heapless::Vec::<_, 22>::new();
+        for now in (0..=10).step_by(2) {
+            s.feedback(&c, status, now, |packet| sent.push(packet).is_ok());
+        }
+        assert_eq!(sent.len(), 22);
+        for note in [3, 11] {
+            assert!(sent.contains(&[9, 0x96, note, 126]));
+        }
+        s.receive(&mut c, status, [9, 0x96, 3, 127], 11);
+        assert!(c.cues[0].previewing());
+        s.gap(&mut c);
+        assert_eq!(c.decks.map(|d| d.playing), [false, true]);
+    }
+
+    #[test]
+    fn ddj_refresh_revisits_all_22_lamps_and_retries_the_live_pad() {
+        let mut s = Session::default();
+        let mut c = Controls::new();
+        let status = Status::default();
+        let peer = Peer::from_report(b"DDJ-200_3").expect("DDJ");
+        s.transition(LinkState::Ready(true), peer, 0);
+        for packet in [
+            [9, 0x90, 11, 127],
+            [9, 0x91, 11, 127],
+            [9, 0x99, 7, 127],
+            [8, 0x8a, 7, 5],
+        ] {
+            s.receive(&mut c, status, packet, 0);
+        }
+        assert_eq!(c.cues[1].hot(7), Some(0));
+        let mut initial = heapless::Vec::<_, 22>::new();
+        for now in (0..=10).step_by(2) {
+            s.feedback(&c, status, now, |packet| initial.push(packet).is_ok());
+        }
+        assert_eq!(initial.len(), 22);
+        assert!(initial.contains(&[9, 0x99, 7, 127]));
+        assert!(initial.contains(&[9, 0x97, 7, 0]));
+        // Two sweeps catch a bitmap that still expects 30 lamps and
+        // would keep repeating just two slots after its first pass.
+        let mut seen = [0_u32; 22];
+        for now in 11..=300 {
+            s.feedback(&c, status, now, |packet| {
+                let i = initial.iter().position(|p| *p == packet).expect("DDJ lamp");
+                seen[i] = seen[i].saturating_add(1);
+                true
+            });
+        }
+        assert!(seen.iter().all(|&n| n >= 2));
+        s.receive(&mut c, status, [9, 0x9a, 7, 127], 301);
+        assert_eq!(c.cues[1].hot(7), None);
+        let mut attempts = heapless::Vec::<_, 2>::new();
+        for now in [302, 304] {
+            s.feedback(&c, status, now, |packet| {
+                attempts.push(packet).expect("one message per poll");
+                now == 304
+            });
+        }
+        assert_eq!(&attempts[..], &[[9, 0x99, 7, 0]; 2]);
+    }
+
+    #[test]
+    fn reconnect_switches_both_the_decoder_and_the_lamp_cache() {
+        let mut s = Session::default();
+        let mut c = Controls::new();
+        let status = Status::default();
+        let ddj = Peer::from_report(b"DDJ-FLX2_16").expect("numbered DDJ");
+        s.transition(LinkState::Ready(false), ddj, 0);
+        // On a DDJ, master CC 0 is deck A's tempo. Ignore the fine byte.
+        for packet in [[11, 0xb0, 0, 64], [11, 0xb0, 0, 127], [11, 0xb0, 32, 0]] {
+            s.receive(&mut c, status, packet, 1);
+        }
+        assert_eq!((c.decks[0].pitch, c.crossfader), (80, 64));
+        s.receive(&mut c, status, [9, 0x91, 11, 127], 2);
+        assert_eq!(c.decks.map(|d| d.playing), [false, true]);
+        let mut burst = heapless::Vec::<_, 4>::new();
+        s.feedback(&c, status, 2, |packet| burst.push(packet).is_ok());
+        assert_eq!(burst[0], [9, 0x90, 11, 127]);
+        assert!(s.transition(LinkState::Scanning, ddj, 3));
+        s.surface.release(&mut c);
+
+        // On the Ultra those bytes move the crossfader. Even unchanged
+        // values must be sent to the new addresses on the first poll.
+        let ultra = Peer::from_report(b"DJControl Mix Ultra").expect("Ultra");
+        s.transition(LinkState::Ready(true), ultra, 4);
+        s.receive(&mut c, status, [11, 0xb0, 0, 127], 4);
+        assert_eq!(c.crossfader, 127);
+        burst.clear();
+        s.feedback(&c, status, 4, |packet| burst.push(packet).is_ok());
+        assert_eq!(burst[0], [9, 0x91, 7, 127]);
+    }
+
+    #[test]
     fn idle_repair_is_optional_and_cycles_only_mapped_lamps() {
         let mut refresh = Refresh::default();
         let lamps = [[0x91, 6, 127], [0x91, 7, 0]];

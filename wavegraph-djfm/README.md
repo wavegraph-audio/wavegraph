@@ -5,8 +5,8 @@ transport, effects, and stereo mix run on the board. The standalone and
 Hercules images loop two built-in records after 32 bars at 128 BPM in C
 minor. The [USB browser](#usb-file-browser) image starts with two empty
 decks and streams MP3, FLAC, WAV, and AIFF from a FAT32 drive. The Hercules
-and USB images can connect directly to a DJControl Mix Ultra over Bluetooth
-LE MIDI.
+and USB images support the DJControl Mix Ultra over Bluetooth LE MIDI.
+They also include [untested controller mappings](#untested-controller-mappings).
 
 ## First mix with the built-in records
 
@@ -106,10 +106,53 @@ analysis, or tempo limit for one second. Both tempos stay unchanged.
 The opposite direction can still be in range. Replacing
 a track or losing a source releases the pair. A cue or pause keeps it.
 
+## Untested controller mappings
+
+The [mapping directory](../wavegraph-controller/mappings/README.md)
+contains one TOML file per controller and instructions for adding a
+model. The following three mappings need hardware reports. Use the
+FM-1 for audio output, the master level, loading tracks, and effects.
+
+| Controller | What to check |
+| --- | --- |
+| [Pioneer DJ DDJ-200](../wavegraph-controller/mappings/pioneer-dj/ddj-200.toml) | Eight hot cues per side, three-band EQ, filter, and SHIFT + platter search. Transition FX is unmapped. |
+| [AlphaTheta DDJ-FLX2](../wavegraph-controller/mappings/alphatheta/ddj-flx2.toml) | Press SHIFT + BEAT SYNC, then pad 1 on each deck to select Hot Cue mode. Try the same controls as the DDJ-200. Other pad modes and Smart Fader are unmapped. |
+| [Hercules DJControl Mix](../wavegraph-controller/mappings/hercules/djcontrol-mix.toml) | Select Hot Cue mode. Try all four pads per side, including their lights with SHIFT held. Check the Filter/Bass switch. |
+
+The DDJ mappings assume 128 ticks per turn. The original Mix assumes
+the same MIDI addresses over Bluetooth as over USB. A shortened Ultra
+name can look like a Mix. DJFM waits at least half a second for a repeat
+from the same controller before accepting the shorter name.
+
+### Test on an FM-1
+
+Use the [build and flash instructions](#build-and-flash) with
+`./wavegraph-djfm/build-hercules.sh` for two built-in records.
+No USB drive is needed. Start with MASTER low. Disconnect other
+Bluetooth hosts, power the controller separately, and wait for the
+green MIDI light on the FM-1.
+
+1. Start B, then A. Move both tempo faders through center, check that
+   plus speeds up, then return to center. Tap SYNC to link and again
+   to unlink. Check the PLAY lamps and hold and release CUE.
+2. Try the channel levels, EQ, filters, and crossfader. Nudge the rims
+   while playing. Touch, turn, and release both platters. In Vinyl mode,
+   pause the deck and turn the top one full revolution without SHIFT.
+   Does the track move about 1.8 seconds?
+3. On each deck, try the first and last hot cues. Set a cue, check its
+   lamp, hold to preview from pause, release, and clear with SHIFT + pad.
+4. Leave a cue set and power-cycle just the controller. Note the name in
+   the **Connection lost** dialog. Check the cue light and both decks
+   after reconnection.
+
+Please post the model, revision, displayed Bluetooth name, FM-1 firmware
+filename, and what worked or failed in [#515](https://github.com/wavegraph-audio/wavegraph/issues/515).
+For a connection failure, a photo of the HOME diagnostics helps.
+
 ## Hercules DJControl Mix Ultra
 
 DJFM selects the [Mix Ultra mapping](../wavegraph-controller/mappings/hercules/djcontrol-mix-ultra.toml)
-by its advertised Bluetooth name. See [controller mappings](../wavegraph-controller/README.md#add-a-djfm-controller)
+by its advertised Bluetooth name. See [controller mappings](../wavegraph-controller/mappings/README.md)
 for the file format and build-time checks.
 
 Use `./wavegraph-djfm/build-hercules.sh` for the controller firmware.

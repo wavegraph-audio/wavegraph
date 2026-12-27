@@ -13,51 +13,10 @@ allocator. The optional `midir` feature opens native desktop MIDI ports.
 
 ## Add a DJFM controller
 
-Create one file per model in `wavegraph-controller/mappings/<brand>/<model>.toml`.
-Start with [the Mix Ultra file](mappings/hercules/djcontrol-mix-ultra.toml),
-replace the advertised names, and keep only the controls you can map.
-Cargo discovers the files and compiles them into the firmware. There is
-no registration list. Rebuild and flash DJFM after editing a mapping.
-
-This example maps the left and right Play buttons and their lamps.
-On MIDI channel 2, note 7 arrives as `91 07 7F` in hexadecimal. The same
-address lights the left Play button when the player starts deck A.
-
-```toml
-ble_names = ["Example Controller"]
-repair_leds = true
-
-[notes]
-play = { channels = [2, 3], note = 7, led = true }
-```
-
-- Give each BLE name once. DJFM compares the whole name, ignoring
-  punctuation, spaces, and ASCII case. Give aliases in the same file.
-- Use channels 1 through 16, left deck first. Note and CC numbers run
-  from 0 through 127. Decimal and hexadecimal (`0x07`) both work.
-- Under `[master]`, use one `channel` with `note` for `select` or `back`,
-  or `cc` for `browse` or `crossfader`. Under `[cc]`, use a pair of
-  `channels` and a single `cc`. Map only coarse values on 14-bit faders.
-- Under `[notes]`, map shifted actions separately. Give `hot_cues` and
-  `clear_cues` up to eight `notes` in the same physical order, and
-  `fx_pads` up to four. Both MIDI release encodings work on either layer.
-- Set `led = true` only for writable Play, Cue, Sync, hot cue, and FX pad
-  lamps. Off sends velocity 0. The optional top-level `led_on` defaults
-  to 127. Keep hardware mode lamps under the controller's control.
-- Set `repair_leds = true` if a controller can miss a write. DJFM then
-  resends one current lamp value after 40 ms of quiet. The default is
-  false. Changes, reconnects, packet gaps, and selecting a pad bank
-  still refresh the relevant lamps with repair disabled.
-
-The current vocabulary assumes two decks with matching note and CC
-numbers on distinct channels, seven-bit absolute controls, signed
-seven-bit wheel and browser deltas, and the Mix Ultra's jog resolution
-(248 ticks per turn). Other encodings need a decoder change first.
-
-Run `cargo test --locked -p wavegraph-controller` from the workspace
-root. The build rejects conflicting names and addresses. Verify the
-controls, releases, and LEDs on both decks before reporting a model as
-working.
+DJFM discovers one TOML file per model under `mappings/<brand>/<model>.toml`.
+See the [mapping directory and authoring guide](mappings/README.md)
+for a minimal example, supported controls, and hardware test steps.
+The desktop MIDI monitor still looks for the Mix Ultra.
 
 ## Monitor a Hercules over USB
 

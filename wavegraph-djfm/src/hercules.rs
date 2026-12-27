@@ -1,4 +1,4 @@
-//! DJControl Mix Ultra gestures for the two decks.
+//! External controller gestures for the two decks.
 //!
 //! CPU0 applies packets in arrival order, independent of the panel's focus
 //! and effect bank. Markers use the last audible source positions. Wheel
@@ -26,6 +26,8 @@ pub(crate) struct Surface {
 struct Strip {
     fx_down: Option<u32>,
     rim_at: u32,
+    /// Fraction of a player quarter tick, in units of 1 / ticks per turn.
+    remainder: i32,
     /// Last physical tempo value, in the same units as Settings.pitch.
     fader: Option<i16>,
     /// Last physical FILTER position, independent of its selected target.
@@ -119,7 +121,7 @@ impl Strip {
         }
     }
 
-    fn jog(&mut self, d: &mut Settings, shifted: bool, gesture: Jog, now: u32) {
+    fn jog(&mut self, d: &mut Settings, mapping: &Mapping, shifted: bool, gesture: Jog, now: u32) {
         // Count quarter ticks so a paused rim has four times the top's
         // resolution. Shift searches at four times normal top speed.
         let (ticks, scale) = match gesture {
@@ -147,7 +149,24 @@ impl Strip {
             }
         };
         d.bend = 0;
-        d.jog = d.jog.wrapping_add(i32::from(ticks).saturating_mul(scale));
+        let delta = i32::from(ticks).saturating_mul(scale);
+        d.jog = d.jog.wrapping_add(self.displacement(mapping, delta));
+    }
+
+    // The player measures one turn in 248 * 4 quarter ticks. A controller
+    // with N ticks per turn contributes 248/N player units per scaled
+    // controller unit. Round to the nearest quarter tick and carry the
+    // signed error so a burst travels as far as the same individual steps.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "At most 64 * 16 steps, nonzero u16 resolution, and at most half a tick carried."
+    )]
+    fn displacement(&mut self, mapping: &Mapping, delta: i32) -> i32 {
+        let n = i32::from(mapping.jog_ticks_per_turn());
+        let total = delta * 248 + self.remainder;
+        let whole = (total + n / 2).div_euclid(n);
+        self.remainder = total - whole * n;
+        whole
     }
 
     fn tick(&mut self, d: &mut Settings, now: u32) {
@@ -166,16 +185,17 @@ impl Strip {
 }
 
 /// One revolution at 33 1/3 rpm takes 1.8 s. At 50x search speed,
-/// 248 signed ticks span 90 seconds of source audio. Round the signed
+/// one turn spans 90 seconds of source audio. Round the signed
 /// distance once per packet and clamp it to known track boundaries.
 #[cfg(feature = "browser")]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Signed seven-bit counts, at most 48 kHz."
 )]
-fn search(head: u64, ticks: i8, frames: u32, rate48: bool) -> u64 {
+fn search(mapping: &Mapping, head: u64, ticks: i8, frames: u32, rate48: bool) -> u64 {
     let rate = if rate48 { 48_000 } else { 44_100 };
-    let distance = (i64::from(ticks.unsigned_abs()) * rate * 90 + 124) / 248;
+    let n = i64::from(mapping.jog_ticks_per_turn());
+    let distance = (i64::from(ticks.unsigned_abs()) * rate * 90 + n / 2) / n;
     let end = frames.checked_sub(1).unwrap_or(u32::MAX);
     head.saturating_add_signed(distance * i64::from(ticks.signum()))
         .min(u64::from(end))
@@ -342,7 +362,7 @@ impl Surface {
                         ..
                     } if d.usb && n != 0 => {
                         let (frames, rate48) = crate::stream::bounds(i);
-                        let target = search(at, n, frames, rate48);
+                        let target = search(self.mapping, at, n, frames, rate48);
                         (target != at).then_some(Jump {
                             target,
                             playing: d.playing,
@@ -351,7 +371,7 @@ impl Surface {
                     Control::Jog {
                         gesture, shifted, ..
                     } => {
-                        strip.jog(d, shifted, gesture, now);
+                        strip.jog(d, self.mapping, shifted, gesture, now);
                         None
                     }
                     _ => unreachable!(),
@@ -535,6 +555,21 @@ mod tests {
             assert!(!r.surface.apply(&mut r.controls, r.status, packet, 0));
         }
         assert_eq!(r.controls, Controls::new());
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn ddj_pad_selection_cannot_open_the_ultra_browser() {
+        for name in [b"DDJ-200".as_slice(), b"DDJ-FLX2"] {
+            let mut r = Rig::new();
+            r.surface.mapping = Mapping::from_ble_name(name).expect("DDJ");
+            // The FLX2 selects Hot Cue with SHIFT + BEAT SYNC and pad 1.
+            // The second press has the same address as the Ultra browser.
+            for packet in [[9, 0x90, 0x5c, 127], [9, 0x90, 0, 127]] {
+                assert!(!r.surface.apply(&mut r.controls, r.status, packet, 0));
+            }
+            assert_eq!(r.controls, Controls::new());
+        }
     }
 
     #[cfg(feature = "browser")]
@@ -726,6 +761,27 @@ mod tests {
         assert!(r.controls.decks[0].playing);
         assert_eq!(r.leds()[9], [9, 0x96, 7, 0]);
         assert_eq!(r.leds()[STRIP_LAMPS + 2], [9, 0x97, 0, 127]);
+    }
+
+    #[test]
+    fn ddj_turns_preserve_fractional_motion_per_deck_across_reversals() {
+        for name in [b"DDJ-200".as_slice(), b"DDJ-FLX2"] {
+            let mut r = Rig::new();
+            r.surface.mapping = Mapping::from_ble_name(name).expect("DDJ");
+            // A single top step is 7.75 quarter ticks. The two strips
+            // carry independent rounding errors for opposite directions.
+            for _ in 0..128 {
+                r.send([11, 0xb0, 0x22, 65]);
+                r.send([11, 0xb1, 0x22, 63]);
+            }
+            assert_eq!(r.controls.decks.map(|d| d.jog), [248 * 4, -248 * 4]);
+            for _ in 0..2 {
+                r.send([11, 0xb0, 0x22, 0]);
+                r.send([11, 0xb1, 0x22, 127]);
+                r.send([11, 0xb1, 0x22, 65]);
+            }
+            assert_eq!(r.controls.decks.map(|d| d.jog), [0, 0]);
+        }
     }
 
     #[test]
@@ -1053,13 +1109,21 @@ mod tests {
     #[test]
     fn shifted_search_covers_ninety_seconds_and_clamps_at_both_ends() {
         for (rate48, span) in [(false, 3_969_000), (true, 4_320_000)] {
-            let mut frame = 0;
-            for _ in 0..4 {
-                frame = search(frame, 62, 0, rate48);
+            for (name, quarter) in [
+                (b"DJControl Mix Ultra".as_slice(), 62),
+                (b"DJControl Mix", 62),
+                (b"DDJ-200", 32),
+                (b"DDJ-FLX2", 32),
+            ] {
+                let mapping = Mapping::from_ble_name(name).expect("controller");
+                let mut frame = 0;
+                for _ in 0..4 {
+                    frame = search(mapping, frame, quarter, 0, rate48);
+                }
+                assert_eq!(frame, span);
+                assert_eq!(search(mapping, 5, -1, 0, rate48), 0);
+                assert_eq!(search(mapping, 5, 1, 25, rate48), 24);
             }
-            assert_eq!(frame, span);
-            assert_eq!(search(5, -1, 0, rate48), 0);
-            assert_eq!(search(5, 1, 25, rate48), 24);
         }
     }
 

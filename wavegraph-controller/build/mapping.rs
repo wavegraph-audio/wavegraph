@@ -13,6 +13,13 @@ use std::path::Path;
 struct File {
     ble_names: Vec<String>,
     #[serde(default)]
+    ble_unit_numbers: bool,
+    jog_ticks_per_turn: Option<u16>,
+    #[serde(default)]
+    jog_encoding: JogEncoding,
+    #[serde(default)]
+    reverse_tempo: bool,
+    #[serde(default)]
     repair_leds: bool,
     led_on: Option<u8>,
     #[serde(default)]
@@ -21,6 +28,14 @@ struct File {
     notes: BTreeMap<Note, Button>,
     #[serde(default)]
     cc: BTreeMap<Cc, Knob>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum JogEncoding {
+    #[default]
+    TwosComplement,
+    Centered,
 }
 
 #[derive(Deserialize, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -68,6 +83,7 @@ struct Button {
     notes: Option<Vec<u8>>,
     #[serde(default)]
     led: bool,
+    led_on: Option<u8>,
 }
 
 #[derive(Deserialize, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -89,7 +105,17 @@ enum Cc {
 #[serde(deny_unknown_fields)]
 struct Knob {
     channels: [u8; 2],
-    cc: u8,
+    cc: Number,
+    #[serde(default)]
+    aliases: Vec<u8>,
+}
+
+// Mixer controls on a shared channel use a distinct number per deck.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Number {
+    Both(u8),
+    Pair([u8; 2]),
 }
 
 type Address = [u8; 2];
@@ -131,6 +157,10 @@ impl Registry {
         let file: File = toml::from_str(source).map_err(|e| e.to_string())?;
         let id = self.count;
         let ultra = path.ends_with("hercules/djcontrol-mix-ultra.toml");
+        let ticks = file.jog_ticks_per_turn.unwrap_or(248);
+        if ticks == 0 {
+            return Err("jog_ticks_per_turn must be positive".into());
+        }
         let on = file.led_on.unwrap_or(127);
         if !(1..=127).contains(&on) {
             return Err("led_on must be in 1..=127".into());
@@ -150,11 +180,18 @@ impl Registry {
                     "expected an ASCII BLE name with letters or digits, got {name:?}"
                 ));
             }
-            if let Some(previous) = self
-                .names
-                .insert(compact.clone(), path.display().to_string())
-            {
-                return Err(format!("BLE name {name:?} also matches {previous}"));
+            // Reserve every accepted spelling, but keep just the base
+            // name in flash. A numbered unit must include the underscore.
+            let last = if file.ble_unit_numbers { 16 } else { 0 };
+            for unit in 0..=last {
+                let alias = if unit == 0 {
+                    compact.clone()
+                } else {
+                    format!("{compact}{unit}")
+                };
+                if let Some(previous) = self.names.insert(alias, path.display().to_string()) {
+                    return Err(format!("BLE name {name:?} also matches {previous}"));
+                }
             }
             names.push(compact);
         }
@@ -169,14 +206,20 @@ impl Registry {
             bind(&mut inputs, kind, g.channel, key, format!("{action:?}"))?;
         }
         for (action, knob) in file.cc {
-            for (deck, channel) in ["A", "B"].into_iter().zip(knob.channels) {
-                bind(
-                    &mut inputs,
-                    0xb0,
-                    channel,
-                    knob.cc,
-                    format!("{action:?}(Deck::{deck})"),
-                )?;
+            let numbers = match knob.cc {
+                Number::Both(n) => [n, n],
+                Number::Pair(pair) => pair,
+            };
+            for (i, deck) in ["A", "B"].into_iter().enumerate() {
+                for cc in core::iter::once(numbers[i]).chain(knob.aliases.iter().copied()) {
+                    bind(
+                        &mut inputs,
+                        0xb0,
+                        knob.channels[i],
+                        cc,
+                        format!("{action:?}(Deck::{deck})"),
+                    )?;
+                }
             }
         }
 
@@ -196,10 +239,22 @@ impl Registry {
             if button.led
                 && !matches!(
                     action,
-                    Note::Play | Note::Cue | Note::Sync | Note::HotCues | Note::FxPads
+                    Note::Play
+                        | Note::Cue
+                        | Note::Sync
+                        | Note::HotCues
+                        | Note::ClearCues
+                        | Note::FxPads
                 )
             {
                 return Err(format!("{action:?} has no software-controlled lamp"));
+            }
+            if button.led_on.is_some() && !button.led {
+                return Err(format!("{action:?}: led_on requires led = true"));
+            }
+            let velocity = button.led_on.unwrap_or(on);
+            if !(1..=127).contains(&velocity) {
+                return Err(format!("{action:?}: led_on must be in 1..=127"));
             }
             for (deck, channel) in ["A", "B"].into_iter().zip(button.channels) {
                 for (slot, &key) in notes.iter().enumerate() {
@@ -210,14 +265,17 @@ impl Registry {
                     };
                     let address = bind(&mut inputs, 0x90, channel, key, binding)?;
                     if button.led {
-                        lamps.insert((action == Note::Sync, deck, action, slot), address);
+                        lamps.insert(
+                            (action == Note::Sync, deck, action, slot),
+                            (address, velocity),
+                        );
                     }
                     // The legacy API can encode the FX selector explicitly.
                     // It must never appear in the automatic feedback list.
                     if ultra && (button.led || action == Note::FxMode) {
                         writeln!(
                             self.ultra_leds,
-                            "Binding::{} => {address:?},",
+                            "Binding::{} => ({address:?}, {velocity}),",
                             inputs[&address]
                         )
                         .map_err(|e| e.to_string())?;
@@ -228,22 +286,30 @@ impl Registry {
         if inputs.is_empty() {
             return Err("expected at least one MIDI input".into());
         }
+        if lamps.len() > 30 {
+            return Err("at most 30 writable lamps per controller".into());
+        }
         if ultra {
-            if lamps.len() != 30 || !fx_selector {
+            if lamps.len() != 30 || !fx_selector || lamps.keys().any(|key| key.2 == Note::ClearCues)
+            {
                 return Err("Mix Ultra API needs all 30 lamps and the FX selector".into());
             }
             self.ultra = Some(id);
         }
         writeln!(
             self.profiles,
-            "Mapping {{ id: {id}, names: &{names:?}, repair_leds: {}, on: {on}, lamps: &[",
+            "Mapping {{ id: {id}, names: &{names:?}, numbered: {}, ticks: {ticks},
+             centered: {}, reverse_tempo: {}, repair_leds: {}, lamps: &[",
+            file.ble_unit_numbers,
+            matches!(file.jog_encoding, JogEncoding::Centered),
+            file.reverse_tempo,
             file.repair_leds
         )
         .map_err(|e| e.to_string())?;
-        for address in lamps.values() {
+        for (address, velocity) in lamps.values() {
             writeln!(
                 self.profiles,
-                "(Binding::{}, {address:?}),",
+                "(Binding::{}, {address:?}, {velocity}),",
                 inputs[address]
             )
             .map_err(|e| e.to_string())?;
@@ -271,8 +337,8 @@ impl Registry {
                  match (id, address) {{ {} _ => None }}
              }}
              pub(crate) const fn ultra_led(key: Binding, lit: bool) -> [u8; 3] {{
-                 let [status, note] = match key {{ {} _ => unreachable!() }};
-                 [status, note, if lit {{ ULTRA.on }} else {{ 0 }}]
+                 let ([status, note], velocity) = match key {{ {} _ => unreachable!() }};
+                 [status, note, if lit {{ velocity }} else {{ 0 }}]
              }}",
             self.profiles, self.inputs, self.ultra_leds
         ))

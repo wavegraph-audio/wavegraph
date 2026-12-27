@@ -1,0 +1,31 @@
+# Original four-pad Mix. Untested on an FM-1. Assume the USB map holds over BLE.
+# https://github.com/mixxxdj/mixxx/blob/8ec883803fe6848ca14da39681cda8ebc57e8e13/res/controllers/Hercules%20DJControl%20MIX.midi.xml
+# https://github.com/mixxxdj/mixxx/blob/8ec883803fe6848ca14da39681cda8ebc57e8e13/res/controllers/Hercules-DJControl-MIX-scripts.js
+ble_names = ["DJControl Mix", "Hercules DJControl Mix"]
+repair_leds = true
+jog_ticks_per_turn = 248
+
+[master]
+crossfader = { channel = 1, cc = 0 }
+
+[notes]
+play        = { channels = [2, 3], note = 0x07, led = true }
+cue         = { channels = [2, 3], note = 0x06, led = true }
+sync        = { channels = [2, 3], note = 0x05, led = true }
+touch       = { channels = [2, 3], note = 0x08 }
+stutter     = { channels = [5, 6], note = 0x07 }
+rewind      = { channels = [5, 6], note = 0x06 }
+shift_touch = { channels = [5, 6], note = 0x08 }
+
+# Light both layers of an occupied pad. Transport lamps still use 127.
+hot_cues   = { channels = [7, 8], notes = [0, 1, 2, 3], led = true, led_on = 126 }
+clear_cues = { channels = [7, 8], notes = [8, 9, 10, 11], led = true, led_on = 126 }
+
+[cc]
+volume    = { channels = [2, 3], cc = 0 }
+filter    = { channels = [2, 3], cc = 1 }
+low       = { channels = [2, 3], cc = 2 }
+tempo     = { channels = [2, 3], cc = 8 }
+ring      = { channels = [2, 3], cc = 9 }
+top       = { channels = [2, 3], cc = 10 }
+shift_top = { channels = [5, 6], cc = 10 }
