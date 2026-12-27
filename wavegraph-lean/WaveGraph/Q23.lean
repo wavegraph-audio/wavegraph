@@ -1,14 +1,13 @@
 import Init
 
 /-!
-# Gain, mixing, and the Q23 rails
+# Standalone gain and mixing at the Q23 output rails
 
-The half route appends two GAIN instructions at level 64, one per channel.
-Moving that gain across a MIX can change the result by a single count
-near silence or by millions of counts near full scale. Model the I24
-backend in `wavegraph-dsp/src/dsp.rs` with a clip after each operation,
-then prove when the backend can omit that clip. The equations apply
-independently to each frame.
+The I24 kernels in `wavegraph-dsp/src/dsp.rs` return a PCM sample on
+each call. Chaining two such calls can discard a peak before a later
+gain brings it back in range. The proofs here characterize the rounding
+and clipping of those kernels. `Headroom.lean` models the wider counts
+passed between bytecode instructions and proves when the two agree.
 -/
 
 namespace WaveGraph.Q23
@@ -44,7 +43,7 @@ def pcm (word : Int32) : Int32 :=
   else word
 
 /-- For every signed 32-bit accumulator, the constructor implements
-the same mathematical clamp used after GAIN and MIX. -/
+the same mathematical clamp used by the standalone kernels. -/
 theorem pcm_eq_clip (word : Int32) : pcm word = clip word.toInt := by
   -- Read the two machine constants and both comparisons as signed
   -- integers so each branch can be compared directly with the clamp.
@@ -156,7 +155,8 @@ theorem attenuate_valid (x level : Int32) (hx : Valid x) : Valid (attenuate x le
   rw [attenuate_eq x level hx]
   omega
 
-/-- At or below unity, GAIN needs neither a saturating product nor a final clip. -/
+/-- At or below unity, gain on a PCM sample needs neither a saturating
+product nor a final clip. -/
 theorem attenuate_eq_gain (x : Int32) (level : UInt8) (hx : Valid x) (h : level ≤ 128) :
     attenuate x (Int32.ofNat level.toNat) = gain x level := by
   -- Widening a byte preserves its value, and the fader passes this level unchanged.
@@ -178,7 +178,7 @@ private theorem shift_half (x : Int32) : (x >>> 1).toInt = x.toInt / 2 := by
   rw [BitVec.toInt_sshiftRight, Int32.toInt_toBitVec, Int.shiftRight_eq_div_pow]
   rfl
 
-/-- Replacing GAIN 64 by a single arithmetic right shift preserves every
+/-- Replacing half gain by a single arithmetic right shift preserves every
 bit of the output word, even when the input is negative and odd. -/
 theorem gain64 (x : Int32) (hx : Valid x) : gain x 64 = x >>> 1 := by
   -- Cancelling 64 in floor(64 * x / 128) gives floor(x / 2). Halving
@@ -219,7 +219,7 @@ theorem sum_eq_saturating (x y : Int32) (hx : Valid x) (hy : Valid y) :
   · rw [Int32.toInt_maxValue]
     omega
 
-/-- MIX adds signals in the same units, without a scaling shift. -/
+/-- The standalone mixer adds counts without rescaling, then clips to I24. -/
 def mix (x y : Int32) : Int32 :=
   clip (sum x y).toInt
 
@@ -251,7 +251,7 @@ theorem mix_high (x y : Int32) (hx : Valid x) (hy : Valid y)
   rw [mix_eq x y hx hy]
   omega
 
-/-- Reassociating MIX changes the audio. Take x = 3/4 of full scale.
+/-- Regrouping clipped kernel calls can change the audio. Take x = 3/4 of full scale.
 Mixing x with itself first clips at 2^23 - 1, so subtracting x leaves
 2^21 - 1. Mixing x with its opposite first cancels exactly. -/
 theorem mix_not_associative :
@@ -268,7 +268,7 @@ theorem mix_halves (x y : Int32) (hx : Valid x) (hy : Valid y) :
   unfold Valid at hx hy
   omega
 
-/-- Exactly when can a backend distribute half gain across MIX?
+/-- Exactly when can a standalone PCM mixer distribute half gain?
 For an unclipped sum the two discarded low bits contribute an extra
 count precisely when both inputs are odd. A positive overload of one
 count with two odd inputs is the sole exception outside the rails. -/

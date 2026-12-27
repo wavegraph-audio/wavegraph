@@ -35,12 +35,9 @@ Its inputs must be below B. If it writes N results, they occupy the range
   fill its declared outputs. Blocks and processor state are arbitrary.
   [`run_total`](WaveGraph/Render.lean) also proves that executing a suffix
   preserves the entire prefix of stored signals.
-* [`Q23.gain64`](WaveGraph/Q23.lean) proves the shift rule for every
-  signed 24-bit sample stored in an `Int32`. Even the largest gain byte
-  gives a product of magnitude at most 2^23 x 255, below 2^31. The
-  [software backend](../wavegraph-dsp/src/dsp.rs) shifts the product
-  right by seven bits, then clips. At level 64 the result is floor(x / 2),
-  which already fits Q23. In particular, -1 stays -1 and 1 becomes 0.
+* [`Q23.wideGain64`](WaveGraph/Headroom.lean) proves that GAIN 64 on
+  any signed 32-bit bus count `x` gives floor(x / 2), exactly a one-bit
+  arithmetic right shift. In particular, -1 stays -1 and 1 becomes 0.
 
 ### From cables to a stereo block
 
@@ -55,8 +52,10 @@ The [source interpreter](WaveGraph/Translation.lean) looks up blocks by
 those names. The compiler allocates a bus per outlet in execution order,
 so the first insert output becomes bus 8. Pairing the allocated names
 with the current bus table recovers the source environment after each
-instruction. `simulate` proves that this relation survives a step and
-the final selection of taps. [Encoder.lean](WaveGraph/Encoder.lean)
+instruction. Both interpreters pass signed 24-bit samples to native
+processors and widen their outputs without changing scale. `simulate`
+proves that this relation survives a step and the final projection of
+the selected taps to PCM. [Encoder.lean](WaveGraph/Encoder.lean)
 proves both v1 round trips, including the 255-input CALL limit.
 
 `Graph.translation_correct` proves that whenever `Graph.validates` accepts
@@ -65,35 +64,57 @@ ordered blocks, processor state, and call and event traces. The validator
 requires this compiler's exact translation. An alternative schedule
 could sound identical and still fail the check.
 
-[FM1.routes](WaveGraph/FM1.lean) applies this to both resolved racks.
-[Rack.full_half](WaveGraph/Equivalence.lean) proves the underlying
-bytecode result for any accepted stereo prefix with two spare buses.
-The half route preserves every earlier block. The same native bank,
-initial state, and input events produce the same next state and trace,
-so the argument applies again at the next boundary. An instantaneous
-level change can still produce a discontinuity.
+[Rack.full_half](WaveGraph/Equivalence.lean) proves that appending two
+half gains to an accepted stereo prefix with two spare buses shifts the
+two **wide** signals and preserves every earlier block. In general,
+halving an already clipped tap would lose the peak.
+[FM1.routes](WaveGraph/FM1.lean) proves the shift law even for the observed
+PCM outputs because the FM-1 master is a native CALL whose outputs already
+fit I24. Both routes reach the same next state and trace, so the argument
+applies again at the next boundary. An instantaneous level change can
+still produce a discontinuity.
 
-### Clipping and edits
+### Internal headroom and PCM outputs
+
+A Q23 count `x` represents amplitude `x / 2^23`.
+[Headroom.lean](WaveGraph/Headroom.lean) keeps the same scale in a
+signed 32-bit bus, leaving eight extra bits above the 24-bit PCM rails.
+MIX adds counts. GAIN multiplies by the
+unsigned level byte, then shifts right by seven bits. `wideProduct_exact`
+proves the product fits in 64 bits even at a bus rail. Each operation
+saturates at the 32-bit limits, so repeated doubling can still exhaust
+the headroom.
+
+At three quarters of full scale, `x = 6291456`. A tap on `x + x` sees
+8388607, but another arithmetic reader still sees 12582912. Subtracting
+`x` or halving this sum recovers 6291456 exactly. `wideMix_assoc` proves
+that either grouping of three valid PCM inputs gives their sum clipped
+once at the output. `wideGain64_double` proves exact recovery after
+doubling and halving every PCM input, including both rails.
+
+The [standalone I24 kernels](../wavegraph-dsp/src/dsp.rs) return PCM
+directly. `pcm_wideMix` and `pcm_wideGain` prove that observing a single
+bytecode operation on PCM inputs agrees with those kernels. Chaining
+clipped kernels can change the result. Clipping `x + x` before subtracting
+`x` leaves only 2097151, as `mix_not_associative` illustrates.
 
 [Q23.lean](WaveGraph/Q23.lean) proves that the integer PCM constructor
 clips to the rails and preserves every valid count. Two operations can
 construct a sample directly because their results stay within the rails.
 For a fader from 0 to 128, the signed product fits in 31 bits and
-shifting by seven gives exactly the GAIN result. For [PCM16 interpolation](WaveGraph/Interpolation.lean),
+shifting by seven gives exactly the standalone gain result.
+For [PCM16 interpolation](WaveGraph/Interpolation.lean),
 rounding the displacement toward zero keeps the result between the
 two endpoints after scaling each by 256.
 
-Adding two valid counts needs at most 25 signed bits. MIX clips this
-exact sum immediately.
-At three quarters of full scale, `x = 6291456`. Mixing `x` with itself
-and then adding `-x` leaves 2097151. Cancelling the second pair first
-leaves 6291456. A compiler must preserve the grouping.
-
 Even in range, half gain need not distribute over MIX. Halving two odd
 counts separately loses one count. `gain64_mix_iff` proves the exact
-condition for equality. An in-range sum needs at least one even input.
-The only other case is a sum of 8388608 with both inputs odd, where
-clipping first and rounding twice give the same result.
+condition for equality of the standalone kernels. An in-range sum needs
+at least one even input. The only other case is a sum of 8388608 with
+both inputs odd, where clipping first and rounding twice give the same
+result.
+
+### Live edits
 
 [Routing.lean](WaveGraph/Routing.lean) proves that every nonempty batch
 is either kept intact or returned intact to the host. Routing preserves
@@ -104,8 +125,8 @@ retains the old schedule and therefore retires nobody.
 
 These theorems assume total native processors producing valid Q23 blocks
 and a common event source. The Rust VM still checks bindings, capacities,
-and event validity. The proofs exclude WGL parsing, native DSP internals,
-host reset policy, and real-time deadlines.
+and event validity. The proofs exclude floating-point arithmetic, WGL
+parsing, native DSP internals, host reset policy, and real-time deadlines.
 
 ## Check locally
 
@@ -125,7 +146,10 @@ LEAN_ABORT_ON_PANIC=1 lake env leanexport WaveGraph -- \
   WaveGraph.Q23.interpolate_numerator WaveGraph.Q23.interpolate_valid \
   WaveGraph.Q23.sum_eq_saturating WaveGraph.Q23.mix_low WaveGraph.Q23.mix_in_range WaveGraph.Q23.mix_high \
   WaveGraph.Q23.mix_not_associative WaveGraph.Q23.gain64_mix_iff \
-  WaveGraph.Rack.run_mix WaveGraph.Rack.run_routed \
+  WaveGraph.Q23.wideProduct_exact WaveGraph.Q23.wideGain_eq WaveGraph.Q23.wideGain64 \
+  WaveGraph.Q23.wideMix_exact WaveGraph.Q23.pcm_wideMix WaveGraph.Q23.pcm_wideGain \
+  WaveGraph.Q23.wideMix_assoc WaveGraph.Q23.wideMix_cancel WaveGraph.Q23.wideGain64_double \
+  WaveGraph.Rack.run_gain WaveGraph.Rack.run_mix WaveGraph.Rack.full_half WaveGraph.Rack.run_routed \
   WaveGraph.Rack.partition_events WaveGraph.Rack.delivery_order WaveGraph.Rack.retired_self \
   WaveGraph.Rack.routeEvents_active WaveGraph.Rack.routeEvents_inactive \
   WaveGraph.Rack.mem_retired WaveGraph.Rack.retired_nodup \
@@ -149,6 +173,12 @@ repeated taps, the last addressable bus, zero-output calls, PCM clipping,
 interpolation, signed gains, and both orders of half gain and mix. The
 two unchanged images must also match the independently specified rack
 graphs. Swapping their taps can leave all seven counts intact.
+
+Each pair of mixer inputs also drives a bytecode program with a shared
+sum. One branch copies it through a native PCM relay before halving.
+Another halves it directly. A third amplifies it by 255/128 before a
+quarter gain. Lean decodes the program and compares all four taps,
+including the sum itself, with the Rust render.
 
 The [edit test](../wavegraph-vm/tests/edits.rs) calls `replace_with`,
 `route_events`, and `render` through plain `bind`. Three independent

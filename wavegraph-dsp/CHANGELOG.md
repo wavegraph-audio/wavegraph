@@ -10,10 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Demonstrate retirement, event recovery, and reconnection with two
   one-shot voices in the `live_edit` example.
 
-- Apply Q23 gains up to unity without a redundant output clip. Higher
-  gains still clip after the signed shift.
-- Use the exact 25-bit sum of two signed PCM counts and clip once to
-  the original Q23 rails at each MIX.
+- Preserve headroom across bytecode gain and mix operations. Existing
+  graphs can sound different when an intermediate signal exceeds full
+  scale. Direct `Software::gain` and `Software::mix` calls still saturate.
+- Apply standalone Q23 gains up to unity without a redundant output clip.
+  Higher gains clip after the signed shift. Standalone PCM mixing computes
+  the exact 25-bit sum before clipping.
 
 - Re-export the interpreter and optional async edit queue from
   `wavegraph-vm`. Load and replace a program together with its output

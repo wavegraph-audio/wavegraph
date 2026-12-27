@@ -10,6 +10,9 @@ also match the source graphs. PCM, gain, and mix rows use
 signed PCM counts. Mix rows include the sum and the results of applying
 half gain after or before mixing, in that order.
 
+Chain rows exercise the interpreter itself. Two signed PCM sources
+precede the code and taps. Four observed PCM counts follow them.
+
 `wavegraph-vm/tests/edits.rs` records a replacement and the next render.
 Compare the observed callbacks with the schedules decoded here, including
 the old schedule when replacement fails.
@@ -141,7 +144,7 @@ private def checkGain (x level y : String) : Option Bool := do
   let actual := Q23.gain sample (UInt8.ofNat scale)
   return actual.toInt == (← y.toInt?)
 
-/-- Clipping and flooring occur at each operation. Replay each order
+/-- Standalone kernels clip each result. Replay each order
 separately so, for example, two one-count inputs yield 1 and 0. -/
 private def checkMix (x y sum post pre : String) : Option Bool := do
   let a ← pcm x
@@ -151,6 +154,25 @@ private def checkMix (x y sum post pre : String) : Option Bool := do
   let gainBefore := Q23.mix (Q23.gain a 64) (Q23.gain b 64)
   return mixed.toInt == (← sum.toInt?) && gainAfter.toInt == (← post.toInt?) &&
     gainBefore.toInt == (← pre.toInt?)
+
+/-- Slots 0 and 1 supply a single frame. Slot 2 copies its first PCM
+inlet. The graph, including the second read of the original sum, comes
+from the same bytes Rust executed. Compare all four projected outputs. -/
+private def checkChain (x y : String) (fields : List String) : Option Bool := do
+  let a ← pcm x
+  let b ← pcm y
+  let (image, actual) := fields.splitAt (fields.length - 4)
+  let (code, tail) ← bytes (← image.mapM String.toNat?)
+  let (taps, []) ← bytes tail | none
+  guard ((verify code taps).isSome && taps.length == 4)
+  let ops ← decode code
+  let source := fun n => Rack.project (frames := 1) (fun _ => n)
+  let native : Rack.Native 1 Unit Unit := fun id outputs inputs _ state =>
+    let signal := if id == 0 then source a else if id == 1 then source b
+      else inputs.getD 0 (source 0)
+    (state, Vector.replicate outputs.toNat signal, [])
+  let (_, rendered) ← Graph.render native (fun _ => []) ⟨(), []⟩ [] taps ops
+  return rendered.map (fun block => (block 0).val.toInt) == (← actual.mapM String.toInt?)
 
 def main : IO Unit := do
   let input ← IO.getStdin
@@ -163,6 +185,7 @@ def main : IO Unit := do
   let mut edits := 0
   let mut gains := 0
   let mut mixes := 0
+  let mut chains := 0
   repeat
     let line ← input.getLine
     if line.isEmpty then break
@@ -189,6 +212,9 @@ def main : IO Unit := do
       | ["mix", x, y, sum, post, pre] => do
         mixes := mixes + 1
         pure (checkMix x y sum post pre)
+      | "chain" :: x :: y :: fields => do
+        chains := chains + 1
+        pure (checkChain x y fields)
       | fields => do
         programs := programs + 1
         pure (checkProgram fields)
@@ -197,7 +223,9 @@ def main : IO Unit := do
       throw (IO.userError s!"{reason} at line {lineNo}: {line}")
   if edits == 0 then
     throw (IO.userError "Expected live edit cases from wavegraph-vm/tests/edits.rs")
+  if chains != mixes then
+    throw (IO.userError "Expected one VM headroom case per standalone mix")
   if !full || !half || programs == 0 || words == 0 || ramps == 0 || gains == 0 || mixes == 0 then
     throw (IO.userError "Expected both racks, verifier reports, PCM words, ramps, gains, and mixes")
   IO.println s!"Both racks agree, along with {programs} programs, {edits} edits, {words} PCM words, \
-    {ramps} ramps, {gains} gains, and {mixes} mixes."
+    {ramps} ramps, {gains} gains, {mixes} mixes, and {chains} headroom cases."

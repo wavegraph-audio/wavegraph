@@ -81,7 +81,7 @@ expose only their declared inlets and outlets. Hosts can use
 | `node NAME TYPE [KEY=VALUE ...]` | Declare a native object. The caller interprets its constructor options. |
 | `connect SOURCE.OUTLET DESTINATION.INLET` | Connect a named signal outlet to a named signal inlet. Each inlet takes one source. An outlet can feed several inlets. |
 | `gain NAME SOURCE.OUTLET LEVEL` | Scale a signal by LEVEL/128 (0–255). The result is `NAME.out`. |
-| `mix NAME A.OUTLET B.OUTLET` | Sum two signals with saturation. The result is `NAME.out`. |
+| `mix NAME A.OUTLET B.OUTLET` | Sum two signals with [internal headroom](../wavegraph-vm/README.md#headroom). The result is `NAME.out`. |
 | `output left SOURCE.OUTLET`, `output right SOURCE.OUTLET` | Bind the two physical outputs. Both can use the same bus. |
 | `patch TYPE` … `end` | Define a reusable patch at file scope. Instantiate it with `node NAME TYPE`. |
 | `inlet NAME` | Receive a cable from the parent. Use `NAME.out` inside the patch. |

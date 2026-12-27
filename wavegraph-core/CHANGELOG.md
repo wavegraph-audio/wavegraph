@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Describe internal signal arithmetic with `Dsp::bus_format`. Existing
+  implementations default to their own block kernels.
+
 - Add `Process::try_reset` for hosts retiring a processor between blocks.
   The default reports unsupported and preserves state.
 

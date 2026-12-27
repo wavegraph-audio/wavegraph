@@ -75,7 +75,7 @@ pub enum Kind {
     Call(NodeId),
     /// Scale the input by the given level in units of 1/128.
     Gain(u8),
-    /// Add two inputs with saturation.
+    /// Add two inputs in the backend's internal signal format.
     Mix,
 }
 

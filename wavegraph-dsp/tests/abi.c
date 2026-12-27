@@ -340,6 +340,32 @@ int main(void)
     CHECK(memcmp(session.samples, session.samples + 4, 4 * sizeof(float)) == 0);
     CHECK(wg_dsp_program_deinit(session.program) == WG_DSP_STATUS_OK);
 
+    /* Double a signal, copy it through the C processor, then halve the copy.
+     * Both the callback and the trim must receive +/-1.5 on their inputs.
+     * Clipping on either side of the callback would leave only +/-0.5.
+     * The host sees the clipped mix and the unmodified callback output. */
+    static const uint8_t headroom[] = {
+        1,
+        1, 0, 0, 1,    /* source -> bus 0 */
+        3, 0, 0,       /* mix -> bus 1 */
+        1, 1, 1, 1, 1, /* copy_signal -> bus 2 */
+        2, 2, 64       /* half gain -> bus 3 */
+    };
+    CHECK(wg_dsp_program_init(session.storage, wg_dsp_program_size(), headroom, sizeof(headroom),
+                              &session.program) == WG_DSP_STATUS_OK);
+    for (int sign = -1; sign <= 1; sign += 2) {
+        const float source = sign * 0.75f;
+        session.states[0].level = source;
+        CHECK(wg_dsp_render_f32(session.program, &session.render) == WG_DSP_STATUS_OK);
+        for (size_t i = 0; i < 4; ++i) {
+            CHECK(session.samples[i] == source);
+            CHECK(session.samples[4 + i] == sign);
+            CHECK(session.samples[8 + i] == 2.0f * source);
+            CHECK(session.samples[12 + i] == source);
+        }
+    }
+    CHECK(wg_dsp_program_deinit(session.program) == WG_DSP_STATUS_OK);
+
     /* Storage can be reused; an empty graph accepts null, zero-length tables. */
     static const uint8_t empty[] = {1};
     CHECK(wg_dsp_program_init(session.storage, wg_dsp_program_size(), empty, sizeof(empty),

@@ -65,7 +65,10 @@ jobs:
             WaveGraph.Q23.interpolate_numerator WaveGraph.Q23.interpolate_valid \
             WaveGraph.Q23.sum_eq_saturating WaveGraph.Q23.mix_low WaveGraph.Q23.mix_in_range WaveGraph.Q23.mix_high \
             WaveGraph.Q23.mix_not_associative WaveGraph.Q23.gain64_mix_iff \
-            WaveGraph.Rack.run_mix WaveGraph.Rack.run_routed \
+            WaveGraph.Q23.wideProduct_exact WaveGraph.Q23.wideGain_eq WaveGraph.Q23.wideGain64 \
+            WaveGraph.Q23.wideMix_exact WaveGraph.Q23.pcm_wideMix WaveGraph.Q23.pcm_wideGain \
+            WaveGraph.Q23.wideMix_assoc WaveGraph.Q23.wideMix_cancel WaveGraph.Q23.wideGain64_double \
+            WaveGraph.Rack.run_gain WaveGraph.Rack.run_mix WaveGraph.Rack.full_half WaveGraph.Rack.run_routed \
             WaveGraph.Rack.partition_events WaveGraph.Rack.delivery_order WaveGraph.Rack.retired_self \
             WaveGraph.Rack.routeEvents_active WaveGraph.Rack.routeEvents_inactive \
             WaveGraph.Rack.mem_retired WaveGraph.Rack.retired_nodup \

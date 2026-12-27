@@ -80,22 +80,65 @@ private theorem follows_graph (start : Runtime State Event) {graph : Wiring}
   cases Option.some.inj (dec.symm.trans decoded)
   exact source.trans target.symm
 
+/-- A schedule of native calls can only append valid PCM blocks. In
+particular, the FM-1 master is a native stereo processor. Neither of
+its outlets can use the extra bits available on arithmetic buses. -/
+private theorem calls_valid (start : Runtime State Event) (buses : List (Block frames))
+    (ops : List Op) {final : Runtime State Event} {result : List (Block frames)}
+    (calls : ops.all (fun op => op.object.isSome) = true)
+    (valid : ∀ b ∈ buses, ∀ t, Q23.Valid (b t))
+    (done : run (step native events) start buses ops = some (final, result)) :
+    ∀ b ∈ result, ∀ t, Q23.Valid (b t) := by
+  induction ops generalizing start buses with
+  | nil =>
+    cases done
+    exact valid
+  | cons op rest ih =>
+    -- A successful read supplies the arguments. Every newly appended
+    -- word comes from widening a processor's typed PCM output.
+    rw [List.all_cons, Bool.and_eq_true] at calls
+    rw [run] at done
+    obtain ⟨inputs, _, tail⟩ := Option.bind_eq_some_iff.mp done
+    cases op with
+    | gain | mix => simp [Op.object] at calls
+    | call id args n =>
+      simp only [step, Op.writes, Vector.toList_map] at tail
+      apply ih _ _ calls.2 _ tail
+      refine List.forall_mem_append.mpr ⟨valid, ?_⟩
+      rw [List.forall_mem_map]
+      exact fun block _ t => (block t).property
+
+/-- Projecting a master output before halving it preserves every bit
+because the master writes PCM. This would fail for a hot MIX tap. -/
+private theorem master_shift (x : Block frames) (t : Fin frames) (hx : Q23.Valid (x t)) :
+    (project (gain x 64) t).val = (project x t).val >>> 1 := by
+  change Q23.pcm (Q23.wideGain (x t) 64) = Q23.pcm (x t) >>> 1
+  rw [Q23.pcm_wideGain _ _ hx, Q23.gain64 _ hx, Q23.pcm_of_valid _ hx]
+
 /-- Transfer the bytecode result back to the source graphs. Whichever
 route the host chooses, the next block starts with the same state and
-trace. Neither direction of this edit retires any processor. -/
+trace. The two selected PCM outputs differ by exactly one arithmetic
+shift. Neither direction of this edit retires any processor. -/
 theorem routes (start : Runtime State Event) :
-    ∃ final l r,
+    ∃ final l r l' r',
       interpret native events start full = some (final, [l, r]) ∧
-      interpret native events start half = some (final, [gain l 64, gain r 64]) ∧
+      interpret native events start half = some (final, [l', r']) ∧
+      (∀ t, (l' t).val = (l t).val >>> 1 ∧ (r' t).val = (r t).val >>> 1) ∧
       retired fullOps halfOps = [] ∧ retired halfOps fullOps = [] := by
   obtain ⟨a, b, da, db, _⟩ := images
   obtain ⟨final, buses, l, r, ran, _, taps, trimmed, _, selected, _⟩ :=
     full_half native events start
-  refine ⟨final, l, r, ?_, ?_, by decide +kernel, by decide +kernel⟩
+  refine ⟨final, project l, project r, project (gain l 64), project (gain r 64),
+          ?_, ?_, ?_, by decide +kernel, by decide +kernel⟩
   · rw [follows_graph native events start a da]
     simp [render, ran, taps]
   · rw [follows_graph native events start b db]
     simp [render, trimmed, selected]
+  · have valid := calls_valid native events start [] fullOps (by decide +kernel) (by simp) ran
+    simp [gather, List.mapM_cons, Option.bind_eq_some_iff] at taps
+    intro t
+    exact ⟨master_shift _ t (valid _ (List.mem_of_getElem? taps.1) t),
+           master_shift _ t (valid _ (List.mem_of_getElem? taps.2) t)⟩
 
 -- The verifier accepts swapped channels and a repeated dry tap. The
 -- graph validator rejects both even though the resource counts match.

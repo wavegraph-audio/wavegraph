@@ -116,9 +116,15 @@ The [two-thread test][handoff] exercises this exchange.
 
 ## Platform DSP
 
-`dsp::Software` provides gain and saturating mix for `f32` and signed 24-bit
-PCM (`I24`). For optimized block operations, implement `wavegraph_core::Dsp`
-and pass that backend to `render`. Instruments and board adapters can depend
+`dsp::Software` keeps headroom between bytecode operations. A signal at
+0.8 mixed with itself reaches 1.6. Adding -0.8 brings it back to 0.8.
+A tap on the sum returns 1.0 without affecting that cancellation.
+Standalone block kernels still return saturated samples. See the
+[VM arithmetic rules](../wavegraph-vm/README.md#headroom) for native
+ports, floating-point outputs, and fixed-point limits.
+
+For optimized block operations, implement `wavegraph_core::Dsp` and pass
+that backend to `render`. Instruments and board adapters can depend
 directly on [`wavegraph-core`][core]. This crate re-exports its `Event`, `Op`,
 `Port`, `Process`, and `ProcessContext` types.
 

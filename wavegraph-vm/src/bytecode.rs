@@ -27,7 +27,7 @@
 //! | Bytes | Operation | Bus written at frame `t` |
 //! | --- | --- | --- |
 //! | `1, 0, 0, 1` | Call object 0 with no signal inlets and one signal outlet | Bus 0 gets the source sample `x[t]`. |
-//! | `2, 0, 64` | Apply gain 64 to bus 0 | Bus 1 gets `x[t] * 64 / 128`, rounded and clipped by [`Dsp::gain`]. |
+//! | `2, 0, 64` | Apply gain 64 to bus 0 | Bus 1 gets `x[t] * 64 / 128`, rounded down for Q23. |
 //!
 //! Load `bytecode` and `outputs` once with [`Program::load`]. Create a [`Process`]
 //! for each entry in `nodes` and pass the instances to [`Program::bind`] in
@@ -46,9 +46,9 @@
 //! its inputs must all be below `B[i]`, its outputs occupy the half-open
 //! range `B[i]..B[i] + n`, and the next count is `B[i + 1] = B[i] + n`.
 //!
-//! The decoder checks this rule once. The renderer then splits the buffer
-//! table at the same count for each instruction. The prefix can be shared
-//! freely, even by both inputs of a mix. Only the suffix can be written.
+//! The decoder checks this rule once. Every instruction reads a prefix
+//! and writes only its own new outputs. This also holds when recomputing
+//! wide counts for a later mix. Both inputs can share the same bus.
 //! A feedback loop that needs an earlier sample must keep that history
 //! inside a processor because the bus table starts over every block.
 //!
@@ -60,6 +60,9 @@
 use crate::{Dsp, Event, Port, Process, ProcessContext};
 use core::{fmt, marker::PhantomData};
 use heapless::Vec;
+use wavegraph_core::BusFormat;
+
+mod arithmetic;
 
 pub use wavegraph_core::bytecode::{DecodeError, Op, Resources, VERSION};
 
@@ -189,13 +192,12 @@ impl<'code, const OPS: usize, const PORTS: usize> Program<'code, OPS, PORTS> {
     }
 }
 
-// One bit per object covers the whole byte address space. Reuse the
-// verifier's representation when routing pending events across an edit.
+// One bit per wire index covers either the object table or the bus table.
 // Keep the 32 bytes temporary so resident patches need no extra storage.
-#[derive(Default)]
-struct Calls([u32; 8]);
+#[derive(Clone, Copy, Default)]
+struct Indices([u32; 8]);
 
-impl Calls {
+impl Indices {
     // The high three bits select a word, the low five its bit.
     fn position(id: u8) -> (usize, u32) {
         (usize::from(id >> 5), 1_u32 << (id & 31))
@@ -213,7 +215,16 @@ impl Calls {
         self.0[word] & bit != 0
     }
 
-    fn of(ops: &[Op<'_>]) -> Self {
+    fn remove(&mut self, id: u8) {
+        let (word, bit) = Self::position(id);
+        self.0[word] &= !bit;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0 == [0; 8]
+    }
+
+    fn calls(ops: &[Op<'_>]) -> Self {
         let mut calls = Self::default();
         for op in ops {
             if let Op::Call { object, .. } = op {
@@ -239,7 +250,7 @@ fn scan<'code>(
 
     // Before the first instruction no bus is readable and no object has run.
     let mut buses = 0_usize;
-    let mut called = Calls::default();
+    let mut called = Indices::default();
 
     while !code.is_empty() {
         let (op, next) = Op::decode(code).map_err(Error::Instruction)?;
@@ -467,7 +478,7 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
         // The difference of the two call sets is exactly the set of
         // removed processors. Scanning the old instructions preserves
         // call order, and verification rules out a second visit.
-        let active = Calls::of(self.ops);
+        let active = Indices::calls(self.ops);
         for op in old {
             if let Op::Call { object, .. } = *op
                 && !active.contains(object)
@@ -501,7 +512,7 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
 
         // Only CALL reads events. Keep empty slots in place so later
         // batches still index the same processors after a sparse edit.
-        let active = Calls::of(self.ops);
+        let active = Indices::calls(self.ops);
         for (id, batch) in (0..=u8::MAX).zip(events) {
             if !batch.is_empty() && !active.contains(id) {
                 inactive(id, core::mem::take(batch));
@@ -512,6 +523,13 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
 
     /// Render one block into caller-owned mono buses. The host chooses
     /// which bus to send to each physical output.
+    ///
+    /// [Bus format](Dsp::bus_format) determines how much headroom flows
+    /// between instructions. Float buses carry over-range samples until
+    /// the last reader finishes. The VM then clips the [taps](Self::taps)
+    /// to `[-1, 1]`. Without taps it clips all arithmetic buses and leaves
+    /// native outlets alone. Q23 arithmetic keeps eight extra integer bits
+    /// even when a native inlet or host buffer sees clipped 24-bit PCM.
     ///
     /// `events[i]` belongs to object `i`. Omitted trailing lists are empty.
     /// Each list is in frame order. At offset `t`, the processor applies
@@ -550,7 +568,7 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
     /// with varying callback sizes to reuse a decoded program and its objects
     /// without allocating or fixing a block size at compile time.
     ///
-    /// Events and their sink have the same semantics as [`Self::render`]. A
+    /// Buses, events, and their sink behave as in [`Self::render`]. A
     /// zero-frame block delivers events at offset zero without advancing audio.
     /// The explicit frame count also supports programs with no signal buses.
     ///
@@ -574,9 +592,9 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
         self.render_buffers(dsp, buffers, frames, events, emit)
     }
 
-    fn render_buffers<B: AsRef<[S]> + AsMut<[S]>>(
+    fn render_buffers<B: AsRef<[S]> + AsMut<[S]>, D: Dsp<S>>(
         &mut self,
-        dsp: &mut impl Dsp<S>,
+        dsp: &mut D,
         buffers: &mut [B],
         frames: usize,
         events: &[&[Event<M>]],
@@ -586,61 +604,93 @@ impl<'run, M, S, const PORTS: usize, P: Process<M, S> + ?Sized> Patch<'run, '_, 
         // object advances its phase or writes into a caller's buffer.
         self.check_events(frames, events)?;
 
-        // Replay the decoder's count B[i] as used. All inputs are in
-        // ready, and free has room for this and every later result.
+        // Replay the decoder's count B[i] as used. A Q23 result has a
+        // reserved plane but can wait until its first PCM reader. Wide
+        // counts that are still needed are cached between calls.
         let mut used = 0;
-        for op in self.ops {
+        let mut store = arithmetic::Store::new();
+        let format = D::bus_format();
+        let q23 = matches!(format, BusFormat::Q23 { .. });
+        let mut deferred = arithmetic::Deferred::new(self.ops, &mut store, frames, format);
+        for (at, &op) in self.ops.iter().enumerate() {
+            let Op::Call {
+                object,
+                inputs,
+                outputs,
+            } = op
+            else {
+                if q23 {
+                    deferred.push(used);
+                } else {
+                    // Float planes already carry the full amplitude.
+                    // Custom kernels can observe their invocation order.
+                    arithmetic::block(dsp, op, buffers, used, &deferred.format);
+                }
+                used = used.saturating_add(1);
+                continue;
+            };
+            if q23 {
+                deferred.before_call(dsp, &self.ops[..at], used, buffers, inputs);
+            }
             let (ready, free) = buffers.split_at_mut(used);
-            let produced = match *op {
-                Op::Call {
-                    object,
-                    inputs,
-                    outputs,
-                } => {
-                    // Gather references in signal inlet order. Reading one
-                    // bus twice costs one more reference, regardless of the
-                    // block length. Decode already checked both PORTS limits.
-                    let inputs: Vec<_, PORTS> = inputs
-                        .iter()
-                        .map(|&bus| ready[usize::from(bus)].as_ref())
-                        .collect();
+            // Gather references in signal inlet order. Reading one
+            // bus twice costs one more reference, regardless of the
+            // block length. Decode already checked both PORTS limits.
+            let inputs: Vec<_, PORTS> = inputs
+                .iter()
+                .map(|&bus| ready[usize::from(bus)].as_ref())
+                .collect();
 
-                    // Each outlet gets a different writable bus. Processors
-                    // overwrite their whole block, so old samples in these
-                    // buffers need no clearing pass.
-                    let count = usize::from(outputs);
-                    let mut outputs: Vec<_, PORTS> =
-                        free[..count].iter_mut().map(AsMut::as_mut).collect();
+            // Each outlet gets a different writable bus. Processors
+            // overwrite their whole block, so old samples in these
+            // buffers need no clearing pass.
+            let count = usize::from(outputs);
+            let mut outputs: Vec<_, PORTS> = free[..count].iter_mut().map(AsMut::as_mut).collect();
 
-                    // Signal ports use the compact slice tables above.
-                    // Events keep their local port numbers in both directions.
-                    // Add the object index at the boundary with the host.
-                    let index = usize::from(object);
-                    self.objects[index].process(&mut ProcessContext {
-                        frames,
-                        inputs: &inputs,
-                        outputs: &mut outputs,
-                        events: events.get(index).copied().unwrap_or_default(),
-                        emit: &mut |event| emit(object, event),
-                    });
-                    count
-                }
-                Op::Gain { input, level } => {
-                    dsp.gain(ready[usize::from(input)].as_ref(), level, free[0].as_mut());
-                    1
-                }
-                Op::Mix { left, right } => {
-                    dsp.mix(
-                        ready[usize::from(left)].as_ref(),
-                        ready[usize::from(right)].as_ref(),
-                        free[0].as_mut(),
-                    );
-                    1
+            // Signal ports use the compact slice tables above.
+            // Events keep their local port numbers in both directions.
+            // Add the object index at the boundary with the host.
+            let index = usize::from(object);
+            self.objects[index].process(&mut ProcessContext {
+                frames,
+                inputs: &inputs,
+                outputs: &mut outputs,
+                events: events.get(index).copied().unwrap_or_default(),
+                emit: &mut |event| emit(object, event),
+            });
+            used = used.saturating_add(count);
+        }
+
+        if q23 {
+            deferred.finish(dsp, self.ops, used, buffers);
+        }
+
+        // A tapped intermediate can still feed another operation. Wait
+        // until every reader has seen the full floating-point amplitude.
+        if let BusFormat::Float { read, write } = deferred.format {
+            let clip = |bus: &mut B| {
+                for sample in bus.as_mut() {
+                    *sample = write(read(sample).clamp(-1.0, 1.0));
                 }
             };
-
-            // Only completed outputs join the readable prefix.
-            used = used.saturating_add(produced);
+            if self.taps.is_empty() {
+                // With decode the host chooses its own outputs. Preserve
+                // the old public views of arithmetic results and leave
+                // native planes raw for hosts inspecting a hot voice.
+                let mut bus = 0_usize;
+                for op in self.ops {
+                    if let Op::Call { outputs, .. } = op {
+                        bus = bus.saturating_add(usize::from(*outputs));
+                    } else {
+                        clip(&mut buffers[bus]);
+                        bus = bus.saturating_add(1);
+                    }
+                }
+            } else {
+                for &tap in self.taps {
+                    clip(&mut buffers[usize::from(tap)]);
+                }
+            }
         }
         Ok(())
     }

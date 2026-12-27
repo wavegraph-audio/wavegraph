@@ -115,31 +115,33 @@ variable {frames : Nat} {State Event : Type}
 variable (native : Native frames State Event) (events : UInt8 → List Event)
 
 /-- A source node acts on named inputs, with no knowledge of bus numbers
-or instruction encoding. Calls alone can change state and emit events. -/
+or instruction encoding. Calls alone project inputs to PCM, enter a
+native processor, and widen the results for the remaining graph. -/
 def evalNode (node : Node) (inputs : List (Block frames)) (start : Runtime State Event) :
     Runtime State Event × List (Block frames) :=
   match node with
   | .call id _ n =>
-    let (next, outputs, emitted) := native id n inputs (events id) start.state
-    (⟨next, start.trace ++ [⟨id, events id, emitted⟩]⟩, outputs.toList)
+    let (next, outputs, emitted) := native id n (inputs.map project) (events id) start.state
+    (⟨next, start.trace ++ [⟨id, events id, emitted⟩]⟩, (outputs.map widen).toList)
   | .gain _ level => (start, [gain (signal inputs 0) level])
   | .mix .. => (start, [mix (signal inputs 0) (signal inputs 1)])
 
-/-- Evaluate declarations in the chosen order. Store each result under
-its original declaration number and outlet, then follow the export cables. -/
+/-- Evaluate declarations in the chosen order. Store wide results under
+the original declaration and outlet. Project exports only after selecting
+the complete ordered tap list, including any duplicate selections. -/
 def evaluate (start : Runtime State Event) (env : List (Port × Block frames))
-    (taps : List Port) : List Vertex → Option (Runtime State Event × List (Block frames))
-  | [] => do return (start, ← readPorts env taps)
+    (taps : List Port) : List Vertex → Option (Runtime State Event × List (PcmBlock frames))
+  | [] => do return (start, (← readPorts env taps).map project)
   | v :: rest => do
     let inputs ← readPorts env v.1.inputs
     let (next, outputs) := evalNode native events v.1 inputs start
     evaluate next (env ++ (pins v).zip outputs) taps rest
 
-/-- Run a decoded suffix and return just its state, trace, and tap blocks. -/
+/-- Run a decoded suffix and project the selected wide buses to PCM. -/
 def render (start : Runtime State Event) (buses : List (Block frames))
-    (taps : List UInt8) (ops : List Op) : Option (Runtime State Event × List (Block frames)) := do
+    (taps : List UInt8) (ops : List Op) : Option (Runtime State Event × List (PcmBlock frames)) := do
   let result ← run (step native events) start buses ops
-  return (result.1, ← gather result.2 taps)
+  return (result.1, (← gather result.2 taps).map project)
 
 private theorem instruction_sound {node : Node} {args : List UInt8} {op : Op}
     (ok : instruction node args = some op) :
@@ -191,13 +193,13 @@ theorem simulate (start : Runtime State Event) {layout taps : List Port}
 
 /-- Execute the graph without building or reading a byte stream. -/
 def interpret (start : Runtime State Event) (graph : Wiring) :
-    Option (Runtime State Event × List (Block frames)) := do
+    Option (Runtime State Event × List (PcmBlock frames)) := do
   let plan ← order graph.nodes
   evaluate native events start [] graph.taps plan
 
 /-- For every accepted translation, each declaration is scheduled once.
 Both executions finish, agree on the entire native state and event trace,
-and produce the same ordered list of blocks. The witness of successful
+and produce the same ordered list of PCM blocks. The witness of successful
 execution rules out a vacuous equality between two failures. -/
 theorem translation_correct (start : Runtime State Event)
     {graph : Wiring} {code taps : List UInt8}
@@ -221,11 +223,12 @@ theorem translation_correct (start : Runtime State Event)
   obtain ⟨_, final, buses, out, dec, ran, _, selected, _⟩ :=
     render_total (step native events) start accepted
   cases Option.some.inj (dec.symm.trans decoded)
-  have rendered : render native events start [] indices ops = some (final, out) := by
+  have rendered : render native events start [] indices ops = some (final, out.map project) := by
     simp [render, ran, selected]
 
   -- The empty environment starts the induction with no live signals.
-  refine ⟨plan, ops, r, final, out, sorted, perm_order sorted, decoded, accepted, ?_, rendered⟩
+  refine ⟨plan, ops, r, final, out.map project, sorted, perm_order sorted, decoded, accepted,
+          ?_, rendered⟩
   rw [interpret, sorted]
   exact (simulate native events start [] rfl lowered).trans rendered
 

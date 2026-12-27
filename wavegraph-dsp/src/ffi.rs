@@ -336,12 +336,16 @@ pub unsafe extern "C" fn wg_dsp_program_buses(
     }
 }
 
-/// Render normalized f32 audio through the prepared graph. Gains and mixes
-/// saturate to [-1, 1]. No allocation, locks, logging or background work occurs
-/// in the wrapper. All input validation finishes before a processor/sink call
-/// or sample write. On validation failure, samples and processor state are
-/// unchanged; internal scratch may change. Processor and sink work must meet
-/// the application's audio deadline.
+/// Render f32 audio through the prepared graph. Gains and mixes preserve
+/// headroom, so processor inputs can exceed [-1, 1]. After the last reader,
+/// the VM clips gain and mix results to [-1, 1] for the host. Native
+/// processor outputs retain the amplitudes written by the callback.
+///
+/// The wrapper uses no allocation, locks, logging, or background work.
+/// All input validation finishes before a processor or sink call or sample
+/// write. On validation failure, samples and processor state are unchanged.
+/// Internal scratch may change. Processor and sink work must meet the
+/// application's audio deadline.
 ///
 /// # Safety
 /// `program` must be a live, exclusively accessible handle. `render`, its
