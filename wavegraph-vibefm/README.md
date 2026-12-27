@@ -7,8 +7,9 @@
 Start with two 303 bass lines, an 808, and a 909 on a four-channel mixer
 and sample-clocked sequencer. Press **PLAY** to hear the factory rack.
 Turn **A** to select a channel and **SHIFT+A** to change its instrument.
-Each channel can run a TB-303, TR-808, TR-909, Monosynth, or six-voice
-Polysynth. You can load four copies of the same instrument.
+Each channel can run a TB-303, TR-808, TR-909, Monosynth, six-voice
+Polysynth, or four-voice Hoover. You can load four copies of the same
+instrument.
 
 ## Play
 
@@ -24,11 +25,11 @@ The bundle includes the touch manifest for direct fader and dial drags.
 | SHIFT+A | Browse instruments on this channel. Release SHIFT to load, or press F2 to cancel. |
 | Selected channel tab or MENU | Open the instrument picker without holding SHIFT. |
 | PLAY / STOP | Start the rack from the beginning or stop playback and silence held notes. The rack starts stopped. |
-| F1 OUT | Connect a melodic track to MIDI and CV/gate. Polysynth sends the root only. Press again on that track, or press on a drum track, to disconnect. |
+| F1 OUT | Connect a melodic track to MIDI and CV/gate. A chord sends its lowest recorded pitch or the most recent live key. Press again on that track, or press on a drum track, to disconnect. |
 | F2 / K1 / RETURN | Open the selected instrument's sound panel. |
 | F3 / K5 | Open the mixer. Encoders 1 through 4 set the four channel levels. Tap a fader to set it or drag it to ride the level. |
 | F4 | Mute or unmute the selected channel. Each mixer strip also has its own mute button. The fader setting survives mute. |
-| F6 / K6 | Open the selected channel's sequencer. F5 switches between steps and tools. |
+| F6 / K6 | Open the selected channel's sequencer. Press again on Polysynth or Hoover to switch between GRID and NOTES. F5 switches between steps and tools. |
 | DATA | Turn to select one of the channel's 16 editable patterns. A playing track switches at the next shared bar. |
 | HOME | Open the control guide. Press it from SEQ for sequencer shortcuts. |
 
@@ -122,11 +123,30 @@ Try a C to hear C, E-flat, G, B-flat, D, and F. Turn **SHIFT+B** right one
 click to get back to independent keys. You can also tap the mode display
 to cycle through POLY, MAJ, MIN, MAJ7, MIN7, 7, and MIN11.
 
-In **F6 SEQ**, each step still records one root. Chord mode harmonizes that
-root at playback, so a single turn on SOUND changes the whole pattern.
-Ties keep common tones sounding. In POLY, play live chords over the other
-tracks. The selected track's sequencer takes over again when you release
-the last live key. **F1 OUT** follows the root or most recent live key.
+Chord mode harmonizes factory notes, older single-note patterns, and
+roots toggled on the grid. **REC** and **NOTES** audition and store the
+exact keys you play, including single notes. Turning **SHIFT+B** leaves
+these voicings intact. The selected track's sequencer takes over again
+when you release the last live key.
+
+### Hoover
+
+From a 303, turn **SHIFT+A** five clicks right and release **SHIFT**.
+Play up to four notes. Try a low octave and raise **PITCH ENV** for
+a wider sweep. Turn **B** or tap a numbered button to recall DOMINATOR,
+FAST HOOVER, WHAT THE, or TWIN PEAK. The four red lamps show open gates.
+The chorus spreads the sound across the stereo outputs.
+
+Tap a tab or press **F5 PAGE** to change banks. Drag a fader or use its
+numbered encoder. The envelope pages replace the scope with the contour.
+
+| Page | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| MAIN | Cutoff | Pitch envelope | PWM | Chorus |
+| ENV TIME | T1 | T2 | T3 | T4 |
+| ENV LEVEL | L1 | L2 | L3 | Resonance |
+| DCO | Pulse | Saw | Sub wave | Sub level |
+| MOD | High-pass filter | Filter envelope | PWM rate | Noise |
 
 ### MIDI and CV/gate
 
@@ -200,6 +220,35 @@ is queued, you can audition notes while you wait for the bar. Recording
 resumes when that pattern starts. **STOP**, leaving SEQ, or changing
 channel disarms recording.
 
+### Record and edit a chord
+
+On Polysynth or Hoover, open **F6 SEQ** and arm **REC**. While stopped,
+hold one key and add the others in any order. Release the last key to
+advance one step. During playback, all attacks in the same sixteenth
+form one chord, even if you release a key before pressing the next.
+The first attack on a new pass replaces the old chord. **K4** undoes
+the whole take on that step.
+
+The grid shows the lowest pitch and a count of additional notes. Select
+a step with **1** or **SHIFT+tap**, then press **F6 NOTES**. Recording
+disarms so you can edit one step at a time.
+
+| In NOTES | Action |
+| --- | --- |
+| Pads, step ribbon, or 1 | Move to a step without erasing it. |
+| Keyboard or MIDI | Add a pitch or replace its velocity. **SHIFT+key** removes just that pitch. |
+| 2 or tap a note | Select a pitch. The cards run from low to high. |
+| B | Move the selected pitch. The selection follows it across other notes. |
+| 3 or vertical drag | Adjust the selected velocity. |
+| DATA or ENTER | Remove the selected pitch or add a note in the first empty position. You can also tap **ADD** or **REMOVE**. |
+| SHIFT+2 / K3 | Set the shared gate or toggle a tie. Ties hold common pitches into the next step. |
+| F6 GRID | Return to the grid. B now transposes the whole voicing and 3 changes its velocities together. |
+
+Polysynth stores up to six distinct pitches per step and Hoover stores
+four. **CHORD FULL** leaves the recorded notes intact. Copy, paste,
+rotate, duplicate, and transpose keep pitches and velocities together.
+If the destination has too few voices, paste leaves it unchanged.
+
 ### Edit a range
 
 Tap **MARK** at one end and turn **1** or **SHIFT+tap** the other end.
@@ -222,16 +271,17 @@ Open **F5 TOOLS** and tap a tool, or turn **1** and press **DATA**.
 
 Stop playback and press **SHIFT+REC** in SEQ. Look for **SAVED**. The
 host's save event also writes `sequencer.bin`. The next startup restores
-the four instrument assignments, up to 320 patterns and loop lengths,
+the four instrument assignments, up to 384 patterns and loop lengths,
 the selected slot for each bank, tempo, and shuffle. Playback starts
 stopped. Mixer levels, sounds, chord modes, output routing, undo, and the clipboard
 are outside the sequencer save.
 
-WGQ1, WGQ2, and WGQ3 projects still load. WGQ1 restores its original 64
+WGQ1 through WGQ4 projects still load. WGQ1 restores its original 64
 patterns on the factory rack. A bank needs saving when assigned, edited,
-or set to a nondefault slot. Saves use WGQ4 if a Polysynth bank needs
-saving, WGQ3 if only Monosynth needs the extra space, and WGQ2 otherwise.
-Earlier firmware cannot open WGQ4. Keep a copy before switching versions.
+or set to a nondefault slot. Saves use WGQ5 for Hoover banks or explicitly
+voiced steps, WGQ4 for other Polysynth banks, WGQ3 for Monosynth, and WGQ2
+otherwise. Earlier firmware cannot open WGQ5. Keep a copy of your project
+before saving it in the new version.
 
 ## Build
 
@@ -265,12 +315,14 @@ node ../vibe-fm-sdk/tools/vibe-check.mjs target/vibefm/wavegraph-vibefm.wasm \
 The instrument crates supply the voices, parameter bindings, factory sounds,
 voice identities, and faceplate colors. VIBEFM maps its encoders, screen,
 and SDK events onto those controls. The audio callback renders the four
-voices through `wavegraph-fx`'s channel mixer. The `wavegraph-sequencer`
+strips through `wavegraph-fx`'s channel mixer. The `wavegraph-sequencer`
 clip cursor merges edits with the original `wavegraph-patterns` MIDI.
 Untouched steps retain their factory event timing and controller changes.
 
 The 303 descends from theotherson's CHOMPI x0x. The 909's closed hi-hat,
 open hi-hat, and ride are CC0 samples by Kevin B. (Fugue State Audio).
+The [upright vacuum](assets/upright.svg) is a CC0 Pinhead silhouette.
+VIBEFM uses square 56- and 28-pixel coverage masks and adds panel colors.
 The factory banks include arrangements of *Acid Trip* and *Devil Fish*
 by verytired. The ZIP includes the [notices](NOTICES), cymbal dedication,
 SDK license, and font licenses.

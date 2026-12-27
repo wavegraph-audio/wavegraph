@@ -4,7 +4,7 @@
 
 use super::{Clip, Cursor, Edit, Instrument, Lane, MidiMessage, Pattern, TICKS_PER_STEP};
 use crate::{
-    edit::{BassEdit, drum_lane},
+    edit::{BassEdit, EMPTY, Voicing, drum_lane},
     link::drum_note,
 };
 use core::convert::Infallible;
@@ -50,7 +50,7 @@ impl Lane {
         channel: usize,
         clip: Clip<'static>,
         next_tick: u32,
-        deliver: &mut impl FnMut(usize, MidiMessage),
+        deliver: &mut impl FnMut(usize, MidiMessage, Voicing),
     ) {
         let slot = usize::from(self.slot);
         let steps = Steps {
@@ -105,9 +105,9 @@ struct Gate<'a, F> {
     slide_from: Option<u8>,
 }
 
-impl<F: FnMut(usize, MidiMessage)> Gate<'_, F> {
+impl<F: FnMut(usize, MidiMessage, Voicing)> Gate<'_, F> {
     fn send(&mut self, message: MidiMessage) {
-        (self.deliver)(self.channel, message);
+        (self.deliver)(self.channel, message, EMPTY);
     }
 
     /// Seek a newly assigned strip without retriggering skipped notes.
@@ -182,6 +182,10 @@ impl<F: FnMut(usize, MidiMessage)> Gate<'_, F> {
     }
 
     fn bass(&mut self, message: MidiMessage) {
+        self.melodic(message, EMPTY);
+    }
+
+    fn melodic(&mut self, message: MidiMessage, voicing: Voicing) {
         match message {
             MidiMessage::On(note) => {
                 // The factory clip may have a glide programmed into this
@@ -192,7 +196,7 @@ impl<F: FnMut(usize, MidiMessage)> Gate<'_, F> {
                 if retrigger {
                     self.send(MidiMessage::Control(SLIDE_CC, 0));
                 }
-                self.send(message);
+                (self.deliver)(self.channel, message, voicing);
                 if retrigger {
                     self.send(MidiMessage::Control(SLIDE_CC, self.notes.slide_cc));
                 }
@@ -253,7 +257,7 @@ impl<F: FnMut(usize, MidiMessage)> Gate<'_, F> {
     }
 }
 
-impl<F: FnMut(usize, MidiMessage)> Playback<Edit> for Gate<'_, F> {
+impl<F: FnMut(usize, MidiMessage, Voicing)> Playback<Edit> for Gate<'_, F> {
     type Error = Infallible;
 
     fn begin_step(&mut self, _: Position, previous: &Edit, next: &Edit) -> Result<(), Infallible> {
@@ -314,7 +318,7 @@ impl<F: FnMut(usize, MidiMessage)> Playback<Edit> for Gate<'_, F> {
         }
         if let BassEdit::Play { note, gate, slide } = edit.bass() {
             if at.phase == 0 {
-                self.bass(MidiMessage::On(note));
+                self.melodic(MidiMessage::On(note), edit.voicing());
             } else if !slide && at.phase == u16::from(gate) {
                 self.bass(MidiMessage::Off(note.number));
             }
@@ -417,7 +421,7 @@ mod tests {
             lane.patterns[0][1] = Edit::INHERIT.with_bass(outgoing);
             let mut events = Vec::new();
             for tick in 0..=22 {
-                lane.advance(0, clip, tick, &mut |_, msg| {
+                lane.advance(0, clip, tick, &mut |_, msg, _| {
                     if tick >= 16 {
                         events.push((tick, msg));
                     }
@@ -449,7 +453,7 @@ mod tests {
         let mut slide = 0;
         let mut attacks = Vec::new();
         for tick in 0..=8 {
-            lane.advance(0, SOURCE, tick, &mut |_, msg| match msg {
+            lane.advance(0, SOURCE, tick, &mut |_, msg, _| match msg {
                 MidiMessage::Control(SLIDE_CC, value) => slide = value,
                 MidiMessage::On(note) => attacks.push((note, slide)),
                 _ => {}
@@ -479,7 +483,7 @@ mod tests {
         lane.joining = true;
         let mut events = Vec::new();
         for tick in 3..=14 {
-            lane.advance(2, clip, tick, &mut |ch, m| {
+            lane.advance(2, clip, tick, &mut |ch, m, _| {
                 assert_eq!(ch, 2);
                 events.push((tick, m));
             });

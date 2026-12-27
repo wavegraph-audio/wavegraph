@@ -1,10 +1,14 @@
 //! A VIBE pattern stores only deviations from a timed factory performance.
-//! The pattern bank determines the instrument, so a six-byte cell can describe
-//! either six independent drum lanes or one articulated bass note.
+//! The first six bytes describe six drum lanes or an articulated root.
+//! Polyphonic steps can add five pitch/velocity pairs to the root. The
+//! cursor latches the entire chord so edits cannot change an open gate.
+use crate::poly::VOICES;
 use wavegraph_core::midi::Note;
 use wavegraph_patterns::SLOTS;
 
 pub(crate) type Pattern = [Edit; 64];
+pub(crate) type Voicing = [Option<Note>; VOICES];
+pub(crate) const EMPTY: Voicing = [None; VOICES];
 pub(crate) type Versions = [[u32; SLOTS]; 4];
 pub(crate) const INITIAL: Versions = [[0; SLOTS]; 4];
 
@@ -34,12 +38,17 @@ pub(crate) enum BassEdit {
 const ORIGINAL: u8 = u8::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Edit([u8; 6]);
+pub(crate) struct Edit([u8; 6], [[u8; 2]; VOICES - 1]);
+
+const NO_EXTRA: [[u8; 2]; VOICES - 1] = [[0; 2]; VOICES - 1];
+// A pitch outside MIDI with zero velocity distinguishes a literal single
+// key from an old root that still follows the one-finger chord setting.
+const SINGLE: [u8; 2] = [ORIGINAL, 0];
 
 impl Edit {
-    pub(crate) const INHERIT: Self = Self([ORIGINAL; 6]);
-    pub(crate) const SILENT_KIT: Self = Self([0; 6]);
-    pub(crate) const SILENT_BASS: Self = Self([0, 0, 0, 0, 1, ORIGINAL]);
+    pub(crate) const INHERIT: Self = Self([ORIGINAL; 6], NO_EXTRA);
+    pub(crate) const SILENT_KIT: Self = Self([0; 6], NO_EXTRA);
+    pub(crate) const SILENT_BASS: Self = Self([0, 0, 0, 0, 1, ORIGINAL], NO_EXTRA);
 
     pub(crate) fn drum(self, voice: usize) -> Option<u8> {
         let v = self.0[voice];
@@ -74,16 +83,68 @@ impl Edit {
         let blank = u8::from(self.blank());
         match edit {
             BassEdit::Inherit => Self::INHERIT,
-            BassEdit::Rest => Self([0, 0, 0, 0, blank, ORIGINAL]),
-            BassEdit::Play { note, gate, slide } => Self([
-                note.velocity,
-                note.number,
-                gate,
-                u8::from(slide),
-                blank,
-                ORIGINAL,
-            ]),
+            BassEdit::Rest => Self([0, 0, 0, 0, blank, ORIGINAL], NO_EXTRA),
+            BassEdit::Play { note, gate, slide } => Self(
+                [
+                    note.velocity,
+                    note.number,
+                    gate,
+                    u8::from(slide),
+                    blank,
+                    ORIGINAL,
+                ],
+                NO_EXTRA,
+            ),
         }
+    }
+
+    /// An empty voicing keeps one-key harmonization available on old
+    /// patterns. Explicit chords always include the lowest pitch as root.
+    pub(crate) fn voicing(self) -> Voicing {
+        if !self.has_chord() {
+            return EMPTY;
+        }
+        let mut notes = EMPTY;
+        if let BassEdit::Play { note, .. } = self.bass() {
+            notes[0] = Some(note);
+            for (i, [number, velocity]) in self.1.into_iter().enumerate() {
+                if velocity == 0 {
+                    break;
+                }
+                notes[i.saturating_add(1)] = Some(Note { number, velocity });
+            }
+        }
+        notes
+    }
+
+    pub(crate) fn has_chord(self) -> bool {
+        self.1[0] != [0, 0]
+    }
+
+    /// The editor supplies a packed set in ascending pitch order.
+    /// Keep the gate and tie when an edit changes the lowest note.
+    pub(crate) fn with_voicing(self, notes: Voicing) -> Self {
+        let Some(root) = notes[0] else {
+            return self.with_bass(BassEdit::Rest);
+        };
+        let BassEdit::Play { gate, slide, .. } = self.bass() else {
+            return self;
+        };
+        let mut edit = self.with_bass(BassEdit::Play {
+            note: root,
+            gate,
+            slide,
+        });
+        edit.1[0] = SINGLE;
+        let mut previous = root.number;
+        for (i, note) in notes.into_iter().skip(1).flatten().enumerate() {
+            debug_assert!(
+                note.number > previous && note.number <= 127 && (1..=127).contains(&note.velocity)
+            );
+            edit.1[i] = [note.number, note.velocity];
+            previous = note.number;
+        }
+        edit
     }
 
     pub(crate) fn bytes(self) -> [u8; 6] {
@@ -103,7 +164,7 @@ impl Edit {
             2 | 3 => bytes.into_iter().all(|v| v <= 127 || v == ORIGINAL),
             _ => false,
         };
-        valid.then_some(Self(bytes))
+        valid.then_some(Self(bytes, NO_EXTRA))
     }
 }
 

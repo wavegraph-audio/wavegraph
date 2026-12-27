@@ -8,15 +8,17 @@ pub(crate) enum Instrument {
     Tr909,
     Mono,
     Poly,
+    Hoover,
 }
 
 impl Instrument {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Tb303,
         Self::Tr808,
         Self::Tr909,
         Self::Mono,
         Self::Poly,
+        Self::Hoover,
     ];
     pub(crate) const DEFAULTS: [Self; 4] = [Self::Tb303, Self::Tb303, Self::Tr808, Self::Tr909];
 
@@ -25,16 +27,30 @@ impl Instrument {
         matches!(self, Self::Mono | Self::Poly)
     }
 
-    /// Pitched voices share the single-root grid and external note bus.
+    /// Each drum lane has a single velocity. Only polyphonic instruments
+    /// can store multiple independent pitches on one step.
+    pub(crate) const fn polyphony(self) -> usize {
+        match self {
+            Self::Poly => crate::poly::VOICES,
+            Self::Hoover => wavegraph_hoover::POLYPHONY,
+            _ => 1,
+        }
+    }
+
+    pub(crate) const fn is_polyphonic(self) -> bool {
+        self.polyphony() > 1
+    }
+
+    /// Pitched voices share the melodic grid and external root output.
     pub(crate) const fn is_melodic(self) -> bool {
-        matches!(self, Self::Tb303) || self.is_synth()
+        matches!(self, Self::Tb303 | Self::Hoover) || self.is_synth()
     }
 
     /// Odd-numbered strips start with the low bass line, even ones with
     /// the high answer. Kit identity never depends on the strip number.
     pub(crate) const fn model(self, ch: usize) -> usize {
         match self {
-            Self::Tb303 | Self::Mono | Self::Poly => ch % 2,
+            Self::Tb303 | Self::Mono | Self::Poly | Self::Hoover => ch % 2,
             Self::Tr808 => 2,
             Self::Tr909 => 3,
         }
@@ -47,6 +63,7 @@ impl Instrument {
             Self::Tr909 => "TR-909",
             Self::Mono => "MONOSYNTH",
             Self::Poly => "POLYSYNTH",
+            Self::Hoover => "HOOVER",
         }
     }
 
@@ -68,6 +85,7 @@ impl Instrument {
             Self::Tr909 => 2,
             Self::Mono => 3,
             Self::Poly => 4,
+            Self::Hoover => 5,
         }
     }
 

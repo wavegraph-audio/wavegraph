@@ -8,6 +8,7 @@ on:
       - 'instruments/wavegraph-303/**'
       - 'instruments/wavegraph-808/**'
       - 'instruments/wavegraph-909/**'
+      - 'instruments/wavegraph-hoover/**'
       - 'instruments/wavegraph-monosynth/**'
       - 'instruments/wavegraph-polysynth/**'
       - 'wavegraph-compiler/**'
@@ -77,6 +78,17 @@ jobs:
           module=target/vibefm/wavegraph-vibefm.wasm
           node "$VIBE_SDK_DIR/tools/wasmtest.mjs" "$module" "$dir/save.json" "$dir/before"
           test "$(head -c 4 "$dir/project/sequencer.bin")" = WGQ4
+          node "$VIBE_SDK_DIR/tools/wasmtest.mjs" "$module" "$dir/reload.json" "$dir/after"
+          cmp "$dir/before/audio.wav" "$dir/after/audio.wav"
+          cmp "$dir/before/midi.json" "$dir/after/midi.json"
+      - name: Reload a four-note Hoover and six-note Polysynth performance
+        run: |
+          dir=$(mktemp -d)
+          cp wavegraph-vibefm/tests/{chords,reload}.json "$dir/"
+          mkdir "$dir/before" "$dir/after"
+          module=target/vibefm/wavegraph-vibefm.wasm
+          node "$VIBE_SDK_DIR/tools/wasmtest.mjs" "$module" "$dir/chords.json" "$dir/before"
+          test "$(head -c 4 "$dir/project/sequencer.bin")" = WGQ5
           node "$VIBE_SDK_DIR/tools/wasmtest.mjs" "$module" "$dir/reload.json" "$dir/after"
           cmp "$dir/before/audio.wav" "$dir/after/audio.wav"
           cmp "$dir/before/midi.json" "$dir/after/midi.json"

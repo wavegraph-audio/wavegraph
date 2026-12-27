@@ -3,7 +3,7 @@
 //! Reassigned instruments join on the next shared sixteenth.
 
 use crate::{
-    edit::{Edit, Pattern},
+    edit::{EMPTY, Edit, Pattern, Voicing},
     instrument::Instrument,
 };
 use wavegraph_core::midi::MidiMessage;
@@ -200,6 +200,15 @@ impl Sequence {
         }
     }
 
+    /// Count elapsed sixteenths independently of loop length. A one-step
+    /// loop visits the same grid cell on every tick of the step clock.
+    pub(crate) fn sounding_step(&self) -> u32 {
+        self.next_tick
+            .saturating_sub(1)
+            .checked_div(u32::from(TICKS_PER_STEP))
+            .expect("eight ticks per step")
+    }
+
     pub(crate) fn position(&self, channel: usize) -> Option<(u8, u8)> {
         let lane = self.lanes.get(channel)?;
         (self.transport.playing() && !lane.joining).then(|| {
@@ -210,7 +219,12 @@ impl Sequence {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn tick(&mut self, mut deliver: impl FnMut(usize, MidiMessage)) {
+        self.tick_voiced(|ch, message, _| deliver(ch, message));
+    }
+
+    pub(crate) fn tick_voiced(&mut self, mut deliver: impl FnMut(usize, MidiMessage, Voicing)) {
         let reset = core::mem::take(&mut self.restart);
         let playing_tick = self.transport.playing() && self.groove.take_tick(&mut self.clock);
         if !reset && !playing_tick {
@@ -219,7 +233,7 @@ impl Sequence {
         let downbeat = self.next_tick.is_multiple_of(u32::from(TICKS_PER_BAR));
         for (channel, lane) in self.lanes.iter_mut().enumerate() {
             if reset || (downbeat && lane.requested != lane.slot) {
-                deliver(channel, MidiMessage::Control(123, 0));
+                deliver(channel, MidiMessage::Control(123, 0), EMPTY);
                 lane.restart();
             }
             if playing_tick {

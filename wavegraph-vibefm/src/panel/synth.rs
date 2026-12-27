@@ -2,7 +2,7 @@
 //! the post-amplifier sweep. Both envelope pages plot the contour being
 //! edited, including the amp contour when the filter follows it. Polysynth
 //! reserves the left column of the scope for six lamps and its chord switch.
-use super::{Frame, ink, note_name};
+use super::{Frame, note_name};
 use crate::{
     instrument::Instrument,
     poly::VOICES,
@@ -21,7 +21,7 @@ use wavegraph_ui::{
         prelude::{Drawable, Point as Pixel, Primitive},
         primitives::{Line, PrimitiveStyle},
     },
-    lettering::{AsciiFont, GRID, HEADING, LEGEND},
+    lettering::{GRID, HEADING, LEGEND},
     palette::rack,
 };
 
@@ -47,7 +47,7 @@ const FADER_TOP: i32 = 202;
 const FADER_BOTTOM: i32 = 252;
 const TRAVEL: i32 = FADER_BOTTOM - FADER_TOP;
 
-fn num(i: usize) -> i32 {
+pub(super) fn num(i: usize) -> i32 {
     i32::try_from(i).expect("panel coordinate")
 }
 
@@ -59,7 +59,7 @@ pub(crate) enum Hit {
     Chord,
 }
 
-fn bounds(x: i32, y: i32, width: u32, height: u32) -> Rect {
+pub(super) fn bounds(x: i32, y: i32, width: u32, height: u32) -> Rect {
     Rect {
         origin: Point::new(x, y),
         width,
@@ -110,12 +110,14 @@ pub(crate) fn hit(x: i32, y: i32, page: Page, poly: bool) -> Option<Hit> {
             return Some(Hit::Page(target));
         }
     }
+    fader_hit(x, y).map(Hit::Fader)
+}
+
+pub(super) fn fader_hit(x: i32, y: i32) -> Option<usize> {
     // Include the cap at either end of its travel, but leave the printed
     // name and numeric readout outside the active area.
     if (FADER_TOP - 7..=FADER_BOTTOM + 7).contains(&y) {
-        return (0..4)
-            .find(|&i| x.abs_diff(fader_center(i)) < 30)
-            .map(Hit::Fader);
+        return (0..4).find(|&i| x.abs_diff(fader_center(i)) < 30);
     }
     None
 }
@@ -128,22 +130,7 @@ pub(crate) fn fader_at(y: i32, max: u8) -> u8 {
 }
 
 impl Frame<'_> {
-    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, col: u32) {
-        self.rect(
-            x,
-            y,
-            u32::try_from(w).expect("width"),
-            u32::try_from(h).expect("height"),
-            rgb565(col),
-        );
-    }
-    fn label(&mut self, x: i32, y: i32, s: &str, font: AsciiFont<'_>, bg: u32, fg: u32) {
-        self.text(Pixel::new(x, y), s, font, 1, ink(rgb565(bg), rgb565(fg)));
-    }
-    fn center(&mut self, x: i32, y: i32, s: &str, font: AsciiFont<'_>, bg: u32, fg: u32) {
-        self.label(x - num(font.width() * s.len()) / 2, y, s, font, bg, fg);
-    }
-    fn stroke(&mut self, x: i32, y: i32, x2: i32, y2: i32, color: u32) {
+    pub(super) fn stroke(&mut self, x: i32, y: i32, x2: i32, y2: i32, color: u32) {
         let Ok(()) = Line::new(Pixel::new(x, y), Pixel::new(x2, y2))
             .into_styled(PrimitiveStyle::with_stroke(rgb565(color), 2))
             .draw(self);
@@ -435,8 +422,6 @@ impl View {
     }
 
     fn fader(self, f: &mut Frame<'_>, i: usize) {
-        let c = fader_center(i);
-        let x = c - 60;
         let theme = self.theme();
         let (filter, oscillator) = self.tints();
         let pos = self.patch.position(self.page, i);
@@ -447,45 +432,61 @@ impl View {
             Page::Filter if !self.patch.shared => filter,
             _ => theme.selected.fill,
         };
-        f.fill(x + 2, 171, 116, 110, theme.surface);
-        f.fill(x + 2, 171, 116, 2, fg);
-        f.fill(x + 7, 177, 15, 15, fg);
-        f.center(x + 15, 178, ["1", "2", "3", "4"][i], HEADING, fg, DARK);
-        f.center(
-            c + 10,
-            178,
+        let minor = if self.poly.is_some() {
+            0x877E77
+        } else {
+            0x738782
+        };
+        draw_fader(
+            f,
+            i,
+            theme,
+            fg,
+            minor,
             self.patch.label(self.page, i),
-            HEADING,
-            theme.surface,
-            theme.ink,
+            pos,
+            &self.patch.value(self.page, i),
         );
-        f.fill(c - 5, FADER_TOP - 5, 10, TRAVEL + 10, DARK);
-        for t in 0..=10 {
-            let w = if t % 5 == 0 { 14 } else { 8 };
-            let col = if t % 5 == 0 {
-                theme.muted
-            } else if self.poly.is_some() {
-                0x877E77
-            } else {
-                0x738782
-            };
-            let y = FADER_TOP + TRAVEL * t / 10;
-            f.fill(c - 12 - w, y, w, 1, col);
-            f.fill(c + 12, y, w, 1, col);
-        }
-        if let Some((value, max)) = pos {
-            let range = i32::from(max);
-            let y = FADER_BOTTOM - (TRAVEL * i32::from(value) + range / 2) / range;
-            f.fill(c - 1, y, 2, FADER_BOTTOM + 1 - y, fg);
-            f.fill(c - 19, y - 7, 38, 15, 0x0A1011);
-            f.fill(c - 17, y - 5, 34, 11, 0x424C4C);
-            f.fill(c - 17, y - 5, 34, 2, 0xB6C0BC);
-            f.fill(c - 17, y - 1, 34, 3, fg);
-            f.fill(c - 17, y + 4, 34, 2, 0x252B2B);
-        }
-        let value = self.patch.value(self.page, i);
-        f.center(c, 262, &value, GRID, theme.surface, fg);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_fader(
+    f: &mut Frame<'_>,
+    i: usize,
+    theme: ColorScheme,
+    fg: u32,
+    minor: u32,
+    label: &str,
+    pos: Option<(u8, u8)>,
+    value: &str,
+) {
+    let c = fader_center(i);
+    let x = c - 60;
+    f.fill(x + 2, 171, 116, 110, theme.surface);
+    f.fill(x + 2, 171, 116, 2, fg);
+    f.fill(x + 7, 177, 15, 15, fg);
+    f.center(x + 15, 178, ["1", "2", "3", "4"][i], HEADING, fg, DARK);
+    f.center(c + 10, 178, label, HEADING, theme.surface, theme.ink);
+    f.fill(c - 5, FADER_TOP - 5, 10, TRAVEL + 10, DARK);
+    for t in 0..=10 {
+        let w = if t % 5 == 0 { 14 } else { 8 };
+        let col = if t % 5 == 0 { theme.muted } else { minor };
+        let y = FADER_TOP + TRAVEL * t / 10;
+        f.fill(c - 12 - w, y, w, 1, col);
+        f.fill(c + 12, y, w, 1, col);
+    }
+    if let Some((value, max)) = pos {
+        let range = i32::from(max);
+        let y = FADER_BOTTOM - (TRAVEL * i32::from(value) + range / 2) / range;
+        f.fill(c - 1, y, 2, FADER_BOTTOM + 1 - y, fg);
+        f.fill(c - 19, y - 7, 38, 15, 0x0A1011);
+        f.fill(c - 17, y - 5, 34, 11, 0x424C4C);
+        f.fill(c - 17, y - 5, 34, 2, 0xB6C0BC);
+        f.fill(c - 17, y - 1, 34, 3, fg);
+        f.fill(c - 17, y + 4, 34, 2, 0x252B2B);
+    }
+    f.center(c, 262, value, GRID, theme.surface, fg);
 }
 
 /// Match the FM-1 envelope preview. The horizontal scale counts encoder

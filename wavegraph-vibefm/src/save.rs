@@ -1,12 +1,15 @@
-//! Save the sequencer on the control flow. WGQ4 stores little-endian BPM,
-//! shuffle, four instrument tags, and twenty selected slots. Patterns and
-//! slots are in strip order, then bank order (303, 808, 909, Mono, Poly).
-//! WGQ3 omits Poly and WGQ2 omits both synths. Keep writing the oldest
-//! tagged format that can represent the rack. WGQ1 has no tags and only
-//! one bank per strip in factory order.
+//! Save the sequencer on the control flow. WGQ5 stores little-endian BPM,
+//! shuffle, four instrument tags, and 24 selected slots. Patterns and
+//! slots are in strip order, then bank order (303, 808, 909, Mono, Poly,
+//! Hoover). WGQ4 ends at Poly, WGQ3 at Mono, and WGQ2 at 909. Keep writing
+//! the oldest tagged format that can represent the rack. WGQ1 has no tags
+//! and only one bank per strip in factory order.
 //! Each pattern starts with the loop length in sixteenths
 //! (one byte, zero for full length) and a 64-bit mask of edited steps.
 //! Each set bit, lowest first, contributes one six-byte instrument edit.
+//! For WGQ5 Poly and Hoover, byte six of a pitched step can hold a count
+//! of extra (pitch, velocity) pairs following the edit in ascending pitch
+//! order. Zero means one literal key, 255 means legacy chord-mode playback.
 //! The trailing Adler-32 covers everything including the version tag.
 //!
 //! Factory events stay in the firmware. Changing the bank order, the meaning
@@ -14,9 +17,10 @@
 
 use crate::{
     controls::Controls,
-    edit::{Edit, Phrase},
+    edit::{BassEdit, EMPTY, Edit, Phrase},
     instrument::Instrument,
 };
+use wavegraph_core::midi::Note;
 use wavegraph_patterns::{Bank, SLOTS};
 use wavegraph_sequencer::Shuffle;
 
@@ -24,6 +28,7 @@ const WGQ1: &[u8; 4] = b"WGQ1";
 const WGQ2: &[u8; 4] = b"WGQ2";
 const WGQ3: &[u8; 4] = b"WGQ3";
 const WGQ4: &[u8; 4] = b"WGQ4";
+const WGQ5: &[u8; 4] = b"WGQ5";
 // Storage order is independent of the instrument picker.
 const BANKS: [Instrument; Instrument::ALL.len()] = [
     Instrument::Tb303,
@@ -31,14 +36,20 @@ const BANKS: [Instrument; Instrument::ALL.len()] = [
     Instrument::Tr909,
     Instrument::Mono,
     Instrument::Poly,
+    Instrument::Hoover,
 ];
 const WGQ2_BANKS: usize = 3;
 const WGQ3_BANKS: usize = 4;
+const WGQ4_BANKS: usize = 5;
 const CHANNELS: usize = Bank::ACID_RACK.len();
 const LEGACY_MIN: usize = WGQ1.len() + 3 + CHANNELS + CHANNELS * SLOTS * 9 + 4;
-// Each pattern needs a length and an eight-byte mask, plus at most 64 edits.
-const HEADER: usize = WGQ4.len() + 3 + CHANNELS + CHANNELS * BANKS.len();
-const MAX_BYTES: usize = HEADER + CHANNELS * BANKS.len() * SLOTS * (9 + 64 * 6) + 4;
+// Each pattern needs a length and an eight-byte mask, plus at most 64
+// edits. The first pitch fits in the edit. Budget two bytes per remaining
+// voice on every step of both polyphonic banks, including inactive banks.
+const HEADER: usize = WGQ5.len() + 3 + CHANNELS + CHANNELS * BANKS.len();
+const EXTRAS: usize = (Instrument::Poly.polyphony() - 1) + (Instrument::Hoover.polyphony() - 1);
+const MAX_BYTES: usize =
+    HEADER + CHANNELS * SLOTS * (BANKS.len() * (9 + 64 * 6) + 64 * EXTRAS * 2) + 4;
 type Buffer = heapless::Vec<u8, MAX_BYTES>;
 
 /// RFC 1950, section 2.2. The running sum detects changed bytes and its
@@ -57,9 +68,28 @@ fn checksum(data: &[u8]) -> [u8; 4] {
     ((b << 16) | a).to_le_bytes()
 }
 
+// Even an inactive Poly slot can hold literal keys. Writing it as WGQ4
+// would lose upper notes and re-enable chord mode for single keys.
+fn has_literal_poly_steps(controls: &Controls) -> bool {
+    (0..CHANNELS).any(|ch| {
+        (0..SLOTS).any(|slot| {
+            controls
+                .patterns
+                .bank_phrase(ch, Instrument::Poly, u8::try_from(slot).expect("16 slots"))
+                .cells
+                .iter()
+                .any(|edit| edit.has_chord())
+        })
+    })
+}
+
 fn encode(controls: &Controls, out: &mut Buffer) -> Option<()> {
-    let (magic, banks) = if !controls.patterns.can_omit_bank(Instrument::Poly) {
-        (WGQ4, BANKS.as_slice())
+    let (magic, banks) = if !controls.patterns.can_omit_bank(Instrument::Hoover)
+        || has_literal_poly_steps(controls)
+    {
+        (WGQ5, BANKS.as_slice())
+    } else if !controls.patterns.can_omit_bank(Instrument::Poly) {
+        (WGQ4, &BANKS[..WGQ4_BANKS])
     } else if !controls.patterns.can_omit_bank(Instrument::Mono) {
         (WGQ3, &BANKS[..WGQ3_BANKS])
     } else {
@@ -84,7 +114,7 @@ fn encode(controls: &Controls, out: &mut Buffer) -> Option<()> {
                 let phrase = controls
                     .patterns
                     .bank_phrase(ch, engine, u8::try_from(slot).ok()?);
-                encode_phrase(out, phrase)?;
+                encode_phrase(out, phrase, engine)?;
             }
         }
     }
@@ -92,7 +122,7 @@ fn encode(controls: &Controls, out: &mut Buffer) -> Option<()> {
     out.extend_from_slice(&sum).ok()
 }
 
-fn encode_phrase(out: &mut Buffer, phrase: &Phrase) -> Option<()> {
+fn encode_phrase(out: &mut Buffer, phrase: &Phrase, engine: Instrument) -> Option<()> {
     out.push(phrase.steps).ok()?;
     let pattern = &phrase.cells;
     let mut mask = 0_u64;
@@ -103,16 +133,67 @@ fn encode_phrase(out: &mut Buffer, phrase: &Phrase) -> Option<()> {
     }
     out.extend_from_slice(&mask.to_le_bytes()).ok()?;
     for &edit in pattern {
-        if edit != Edit::INHERIT {
-            out.extend_from_slice(&edit.bytes()).ok()?;
+        if edit == Edit::INHERIT {
+            continue;
+        }
+        let mut bytes = edit.bytes();
+        if engine.is_polyphonic() && edit.has_chord() {
+            let [Some(_), upper @ ..] = edit.voicing() else {
+                return None;
+            };
+            let count = upper.iter().flatten().count();
+            if count >= engine.polyphony() {
+                return None;
+            }
+            bytes[5] = u8::try_from(count).ok()?;
+            out.extend_from_slice(&bytes).ok()?;
+            for note in upper.into_iter().flatten() {
+                out.extend_from_slice(&[note.number, note.velocity]).ok()?;
+            }
+        } else {
+            out.extend_from_slice(&bytes).ok()?;
         }
     }
     Some(())
 }
 
+fn decode_edit(data: &mut &[u8], model: usize, voices: usize) -> Option<Edit> {
+    let (bytes, rest) = data.split_first_chunk::<6>()?;
+    *data = rest;
+    // Kits use the entire sixth byte for velocity. WGQ1..4 and the
+    // monophonic banks must pass their original validation unchanged.
+    if voices == 1 || bytes[5] == u8::MAX {
+        return Edit::decode(model, *bytes).filter(|e| *e != Edit::INHERIT);
+    }
+
+    let mut base = *bytes;
+    let extra = usize::from(core::mem::replace(&mut base[5], u8::MAX));
+    if extra >= voices {
+        return None;
+    }
+    let edit = Edit::decode(model, base)?;
+    let BassEdit::Play { note, .. } = edit.bass() else {
+        return None;
+    };
+    let mut notes = EMPTY;
+    notes[0] = Some(note);
+    let mut previous = note.number;
+    for dest in notes[1..].get_mut(..extra)? {
+        let (&[number, velocity], rest) = data.split_first_chunk()?;
+        if number <= previous || number > 127 || !(1..=127).contains(&velocity) {
+            return None;
+        }
+        *dest = Some(Note { number, velocity });
+        previous = number;
+        *data = rest;
+    }
+    Some(edit.with_voicing(notes))
+}
+
 fn patterns(
     mut data: &[u8],
     banks: Option<&[Instrument]>,
+    literal_steps: bool,
     mut visit: impl FnMut(usize, Instrument, u8, u8, Phrase),
 ) -> Option<()> {
     // WGQ1 stores only the default instrument's slot and bank for each strip.
@@ -127,6 +208,7 @@ fn patterns(
                 return None;
             }
             let model = engine.model(ch);
+            let voices = if literal_steps { engine.polyphony() } else { 1 };
             for slot in 0..SLOTS {
                 let (&steps, rest) = data.split_first()?;
                 if steps != 0 && steps >= Bank::ACID_RACK[model].clip(slot)?.bars.checked_mul(16)? {
@@ -139,9 +221,7 @@ fn patterns(
                 let mut pattern = [Edit::INHERIT; 64];
                 for (i, edit) in pattern.iter_mut().enumerate() {
                     if mask & (1 << i) != 0 {
-                        let (bytes, rest) = data.split_first_chunk()?;
-                        *edit = Edit::decode(model, *bytes).filter(|e| *e != Edit::INHERIT)?;
-                        data = rest;
+                        *edit = decode_edit(&mut data, model, voices)?;
                     }
                 }
                 visit(
@@ -173,7 +253,8 @@ fn restore(controls: &mut Controls, file: &[u8]) -> Option<()> {
         WGQ1 => None,
         WGQ2 => Some(&BANKS[..WGQ2_BANKS]),
         WGQ3 => Some(&BANKS[..WGQ3_BANKS]),
-        WGQ4 => Some(BANKS.as_slice()),
+        WGQ4 => Some(&BANKS[..WGQ4_BANKS]),
+        WGQ5 => Some(BANKS.as_slice()),
         _ => return None,
     };
     let (tempo, data) = data.split_first_chunk()?;
@@ -196,16 +277,21 @@ fn restore(controls: &mut Controls, file: &[u8]) -> Option<()> {
     // Validate the complete immutable payload before changing even the first
     // pattern. Replaying that parse needs only one pattern of working space
     // instead of a second set of banks on the Wasm stack.
-    patterns(data, banks, |_, _, _, _, _| {})?;
+    patterns(data, banks, magic == WGQ5, |_, _, _, _, _| {})?;
     for (ch, engine) in instruments.into_iter().enumerate() {
         controls.assign(ch, engine);
     }
     controls.patterns.clear_inactive();
-    patterns(data, banks, |ch, engine, selected, slot, phrase| {
-        controls
-            .patterns
-            .restore_phrase(ch, engine, selected, slot, phrase);
-    })?;
+    patterns(
+        data,
+        banks,
+        magic == WGQ5,
+        |ch, engine, selected, slot, phrase| {
+            controls
+                .patterns
+                .restore_phrase(ch, engine, selected, slot, phrase);
+        },
+    )?;
     controls.settings.transport.bpm = bpm;
     controls.patterns.shuffle = shuffle;
     Some(())
@@ -267,8 +353,6 @@ mod storage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::BassEdit;
-    use wavegraph_core::midi::Note;
 
     const WGQ2_HEADER: usize = WGQ2.len() + 3 + CHANNELS + CHANNELS * WGQ2_BANKS;
     const WGQ2_MIN: usize = WGQ2_HEADER + CHANNELS * WGQ2_BANKS * SLOTS * 9 + 4;
@@ -522,7 +606,11 @@ mod tests {
 
     #[test]
     fn validate_the_last_parked_synth_edit_before_switching_any_strip() {
-        for (engine, magic) in [(Instrument::Mono, WGQ3), (Instrument::Poly, WGQ4)] {
+        for (engine, magic) in [
+            (Instrument::Mono, WGQ3),
+            (Instrument::Poly, WGQ4),
+            (Instrument::Hoover, WGQ5),
+        ] {
             validate_parked_edit(engine, magic);
         }
     }
@@ -561,6 +649,115 @@ mod tests {
         assert_eq!(other.patterns.bank_phrase(3, engine, 15), &phrase);
     }
 
+    fn literal(count: usize) -> Edit {
+        let mut notes = EMPTY;
+        for (i, (number, velocity)) in [(0, 127), (7, 1), (38, 85), (62, 49), (74, 111), (127, 2)]
+            .into_iter()
+            .take(count)
+            .enumerate()
+        {
+            notes[i] = Some(Note { number, velocity });
+        }
+        Edit::SILENT_BASS
+            .with_bass(BassEdit::Play {
+                note: notes[0].expect("root"),
+                gate: 8,
+                slide: true,
+            })
+            .with_voicing(notes)
+    }
+
+    #[test]
+    fn wgq5_distinguishes_single_keys_from_legacy_notes_in_a_parked_bank() {
+        let mut c = Controls::new();
+        let mut phrase = Phrase::FACTORY;
+        phrase.cells[0] = literal(1);
+        phrase.cells[1] = Edit::SILENT_BASS.with_bass(phrase.cells[0].bass());
+        c.patterns.restore_phrase(0, Instrument::Poly, 0, 0, phrase);
+        let mut file = Buffer::new();
+        encode(&c, &mut file).expect("single literal");
+        assert_eq!(&file[..4], WGQ5);
+        assert_eq!(
+            file.len(),
+            HEADER + CHANNELS * BANKS.len() * SLOTS * 9 + 12 + 4
+        );
+        let offset = HEADER + WGQ3_BANKS * SLOTS * 9 + 9;
+        assert_eq!(
+            &file[offset..offset + 12],
+            &[127, 0, 8, 1, 1, 0, 127, 0, 8, 1, 1, 255]
+        );
+        let mut other = Controls::new();
+        restore(&mut other, &file).expect("unselected bank");
+        other.assign(0, Instrument::Poly);
+        assert_eq!(other.patterns.score.get(0, 0), &phrase);
+        assert!(other.patterns.score.get(0, 0).cells[0].has_chord());
+        assert!(!other.patterns.score.get(0, 0).cells[1].has_chord());
+
+        phrase.cells[0] = literal(6);
+        other.patterns.score.replace(0, 0, phrase);
+        other.assign(2, Instrument::Hoover);
+        encode(&other, &mut file).expect("six keys and Hoover");
+        assert_eq!(&file[7..11], &[4, 0, 5, 2]);
+        restore(&mut c, &file).expect("WGQ5");
+        assert_eq!(c.instrument(2), Instrument::Hoover);
+        assert_eq!(c.patterns.score.get(0, 0), &phrase);
+    }
+
+    #[test]
+    fn malformed_final_chord_never_applies_the_earlier_banks() {
+        let mut c = Controls::new();
+        let mut phrase = Phrase::FACTORY;
+        phrase.cells[63] = literal(4);
+        c.patterns
+            .restore_phrase(3, Instrument::Hoover, 15, 15, phrase);
+        let mut file = Buffer::new();
+        encode(&c, &mut file).expect("last Hoover step");
+        let (payload, _) = file.split_last_chunk_mut::<4>().expect("checksum");
+        payload[7] = Instrument::Hoover.tag();
+        let (_, last) = payload.split_last_chunk_mut::<12>().expect("last chord");
+        assert_eq!(*last, [127, 0, 8, 1, 1, 3, 7, 1, 38, 85, 62, 49]);
+        let mut other = Controls::new();
+        for (i, value) in [
+            (5, 4), // missing pair
+            (5, 2), // trailing pair
+            (6, 0), // repeated root
+            (7, 0), // silent upper note
+            (8, 6), // out of order
+            (10, 128),
+            (11, 128),
+        ] {
+            let (payload, sum) = file.split_last_chunk_mut::<4>().expect("checksum");
+            let (_, last) = payload.split_last_chunk_mut::<12>().expect("last chord");
+            let original = core::mem::replace(&mut last[i], value);
+            *sum = checksum(payload);
+            assert_eq!(restore(&mut other, &file), None);
+            assert_eq!(other.instrument(0), Instrument::Tb303);
+            assert!(other.patterns.can_omit_bank(Instrument::Hoover));
+            let (_, tail) = file
+                .split_last_chunk_mut::<16>()
+                .expect("last chord and checksum");
+            tail[i] = original;
+        }
+    }
+
+    #[test]
+    fn reject_counts_on_rests_and_legacy_notes_or_missing_pairs() {
+        assert_eq!(decode_edit(&mut &[0, 0, 0, 0, 0, 0][..], 0, 6), None);
+        assert_eq!(decode_edit(&mut &[80, 48, 6, 0, 0, 0][..], 0, 1), None);
+        assert_eq!(decode_edit(&mut &[80, 48, 6, 0, 0, 1, 72][..], 0, 6), None);
+
+        // The same complete five-key chord is valid only on Polysynth.
+        let five = [127, 0, 8, 1, 1, 4, 7, 1, 38, 85, 62, 49, 74, 111];
+        assert_eq!(
+            decode_edit(&mut &five[..], 0, Instrument::Hoover.polyphony()),
+            None
+        );
+        assert_eq!(
+            decode_edit(&mut &five[..], 0, Instrument::Poly.polyphony()),
+            Some(literal(5))
+        );
+    }
+
     #[test]
     fn empty_and_dense_scores_reach_the_file_size_bounds() {
         let mut c = Controls::new();
@@ -570,7 +767,9 @@ mod tests {
         restore(&mut c, &file).expect("minimum");
         for ch in 0..CHANNELS {
             for engine in BANKS {
-                let silent = if engine.is_melodic() {
+                let edit = if engine.is_polyphonic() {
+                    literal(engine.polyphony())
+                } else if engine.is_melodic() {
                     Edit::SILENT_BASS
                 } else {
                     Edit::SILENT_KIT
@@ -582,7 +781,7 @@ mod tests {
                         0,
                         u8::try_from(slot).expect("slot"),
                         Phrase {
-                            cells: [silent; 64],
+                            cells: [edit; 64],
                             steps: 1,
                         },
                     );
@@ -622,7 +821,8 @@ mod tests {
         // the very last 909 edit after the earlier 303 edits have parsed.
         let (payload, _) = file.split_last_chunk::<4>().expect("checksum");
         for (index, value) in [
-            (3, b'5'), // unknown format
+            (3, b'6'), // unknown format
+            (3, b'5'), // mismatched format and bank count
             (3, b'4'), // mismatched format and bank count
             (3, b'3'), // mismatched format and bank count
             (4, 45),   // 301 BPM

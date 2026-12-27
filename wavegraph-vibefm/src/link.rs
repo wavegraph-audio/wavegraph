@@ -4,7 +4,7 @@
     reason = "Snapshot values are bounded MIDI bytes, faders, and four rack channels"
 )]
 use crate::{
-    controls::Controls,
+    controls::{Controls, Page},
     edit::{INITIAL, Score, Versions},
     instrument::{Assignment, Instrument},
     output::{DISCONNECTED, Port},
@@ -16,6 +16,7 @@ use crate::{
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use wavegraph_303::{FactoryPreset, Message, Parameter, Program};
 use wavegraph_core::midi::Note;
+use wavegraph_hoover::Patch as HooverPatch;
 use wavegraph_sequencer::{Shuffle, Transport, track::NoteRoute};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,8 +73,12 @@ pub(crate) struct Settings {
     pub(crate) bass: [Bass; 4],
     pub(crate) synth: [Patch; 4],
     pub(crate) poly: [Patch; 4],
+    pub(crate) hoover: [HooverPatch; 4],
     pub(crate) keys: [Keys; 4],
     pub(crate) chord: [Chord; 4],
+    // The channel entering literal pitches. Publishing an edit must not
+    // overwrite the one-key shape selected on the sound panel.
+    literal_keys: Option<usize>,
     pub(crate) levels: [u8; 4],
     pub(crate) muted: [bool; 4],
     pub(crate) kits: [DrumPanel; 4],
@@ -91,8 +96,10 @@ impl Settings {
             }),
             synth: [Patch::initial(); 4],
             poly: [Patch::poly(); 4],
+            hoover: [HooverPatch::DOMINATOR; 4],
             keys: [[None; VOICES]; 4],
             chord: [Chord::Off; 4],
+            literal_keys: None,
             revision: 0,
             note_route: DISCONNECTED,
             levels: [127; 4],
@@ -161,6 +168,9 @@ impl Settings {
             if self.poly[ch] != before.poly[ch] {
                 rack.set_poly(ch, self.poly[ch]);
             }
+            if self.hoover[ch] != before.hoover[ch] {
+                rack.set_hoover(ch, self.hoover[ch]);
+            }
             let instrument = rack.sequence.instrument(ch);
             if !instrument.is_melodic() {
                 continue;
@@ -168,10 +178,18 @@ impl Settings {
             let gate = self.notes[ch];
             let previous = before.notes[ch];
             let slide = !stopped && previous.note.is_some() && previous.phrase == gate.phrase;
-            if instrument == Instrument::Poly {
+            if instrument.is_polyphonic() {
                 // The most recent key alone cannot reveal a lower key-up,
                 // a new chord shape, or a retrigger on another voice.
-                rack.poly_keys(ch, self.keys[ch], self.chord[ch], slide, gate.silence);
+                // During entry audition exactly the notes to be stored.
+                // Reinstall the shape before the last key-up restores the
+                // underlying clip, even if NOTES or REC is still active.
+                let shape = if self.literal_keys == Some(ch) && self.keys[ch][0].is_some() {
+                    Chord::Off
+                } else {
+                    self.chord[ch]
+                };
+                rack.poly_keys(ch, self.keys[ch], shape, slide, gate.silence);
             } else if gate != previous || stopped {
                 if let Some(note) = gate.note {
                     rack.live_note(ch, note.number, note.velocity, slide);
@@ -294,6 +312,10 @@ impl Writer<'_> {
         // SAFETY: only this endpoint owns its slot until the exchange.
         let target = unsafe { &mut *self.shared.slots[self.slot].get() };
         target.settings = controls.settings;
+        target.settings.literal_keys = (controls.page == Page::Seq
+            && controls.picker.is_none()
+            && (controls.patterns.recording || controls.patterns.editing_notes()))
+        .then_some(controls.channel);
         target.assignments = controls.patterns.assignments();
         target.selected = controls.patterns.slots();
         target.shuffle = controls.patterns.shuffle;
@@ -350,7 +372,7 @@ pub(crate) struct Meters {
     assignments: [AtomicU32; 4],
     // Each playhead carries the sounding slot, even before the audio thread
     // has received a newly selected one from the UI.
-    steps: [AtomicU32; 4],
+    steps: [AtomicU64; 4],
 }
 impl Meters {
     pub(crate) const fn new() -> Self {
@@ -359,7 +381,7 @@ impl Meters {
             active: AtomicU32::new(0),
             gates: [const { AtomicU64::new(0) }; 4],
             assignments: [const { AtomicU32::new(0) }; 4],
-            steps: [const { AtomicU32::new(u32::MAX) }; 4],
+            steps: [const { AtomicU64::new(u64::MAX) }; 4],
         }
     }
     pub(crate) fn publish(
@@ -380,7 +402,7 @@ impl Meters {
             if let Some(note) = rack.gate(i) {
                 gate[0] = note.number;
                 gate[1] = note.velocity;
-                if assignments[i].instrument == Instrument::Poly {
+                if assignments[i].instrument.is_polyphonic() {
                     let pitches = rack.poly_notes(i).map(|n| n.map_or(0, |p| p | 0x80));
                     gate[2..].copy_from_slice(&pitches);
                 }
@@ -388,7 +410,13 @@ impl Meters {
             self.gates[i].store(u64::from_le_bytes(gate), Relaxed);
             let (slot, step) = rack.sequence.position(i).unwrap_or((255, 255));
             let [lo, hi, ..] = rack.sequence.generation().to_le_bytes();
-            meter.store(u32::from_le_bytes([slot, step, lo, hi]), Relaxed);
+            // Keep the loop visit and the cursor in the same observation.
+            // Otherwise two attacks across a wrap can become a single chord.
+            let [a, b, c, d] = rack.sequence.sounding_step().to_le_bytes();
+            meter.store(
+                u64::from_le_bytes([slot, step, lo, hi, a, b, c, d]),
+                Relaxed,
+            );
             // Publish after the playhead and voice lamps. A fast round
             // trip to the same engine and slot still invalidates both.
             self.assignments[i].store(
@@ -420,7 +448,7 @@ impl Meters {
         channel: usize,
         assignment: Assignment,
     ) -> [Option<u8>; VOICES] {
-        if assignment.instrument != Instrument::Poly || !self.current(channel, assignment) {
+        if !assignment.instrument.is_polyphonic() || !self.current(channel, assignment) {
             return [None; VOICES];
         }
         let bytes = self.gates[channel].load(Relaxed).to_le_bytes();
@@ -439,7 +467,7 @@ impl Meters {
             generation.store(0, Relaxed);
         }
         for step in &self.steps {
-            step.store(u32::MAX, Relaxed);
+            step.store(u64::MAX, Relaxed);
         }
     }
     /// A stopped/started transport can still have a previous block on
@@ -450,12 +478,25 @@ impl Meters {
         transport: Transport,
         assignment: Assignment,
     ) -> Option<(u8, u8)> {
+        self.playhead(channel, transport, assignment)
+            .map(|(slot, step, _)| (slot, step))
+    }
+    fn playhead(
+        &self,
+        channel: usize,
+        transport: Transport,
+        assignment: Assignment,
+    ) -> Option<(u8, u8, u32)> {
         if !self.current(channel, assignment) {
             return None;
         }
-        let [slot, step, lo, hi] = self.steps[channel].load(Relaxed).to_le_bytes();
+        let [slot, step, lo, hi, s0, s1, s2, s3] = self.steps[channel].load(Relaxed).to_le_bytes();
         let [a, b, ..] = transport.generation.to_le_bytes();
-        (transport.playing() && (lo, hi) == (a, b) && step < 64).then_some((slot, step))
+        (transport.playing() && (lo, hi) == (a, b) && step < 64).then_some((
+            slot,
+            step,
+            u32::from_le_bytes([s0, s1, s2, s3]),
+        ))
     }
     pub(crate) fn record_step(
         &self,
@@ -463,9 +504,9 @@ impl Meters {
         transport: Transport,
         wanted: u8,
         assignment: Assignment,
-    ) -> Option<u8> {
-        let (slot, step) = self.position(channel, transport, assignment)?;
-        (slot == wanted).then_some(step)
+    ) -> Option<(u8, u32)> {
+        let (slot, step, elapsed) = self.playhead(channel, transport, assignment)?;
+        (slot == wanted).then_some((step, elapsed))
     }
     pub(crate) fn take_peaks(&self) -> [u8; 4] {
         core::array::from_fn(|i| self.peaks[i].swap(0, Relaxed).to_le_bytes()[0])

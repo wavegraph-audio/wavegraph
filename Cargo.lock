@@ -8638,6 +8638,7 @@ dependencies = [
  "wavegraph-core",
  "wavegraph-envelopes",
  "wavegraph-fx",
+ "wavegraph-hoover",
  "wavegraph-monosynth",
  "wavegraph-patterns",
  "wavegraph-polysynth",

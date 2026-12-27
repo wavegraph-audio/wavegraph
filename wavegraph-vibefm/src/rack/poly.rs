@@ -1,26 +1,80 @@
-//! The sequencer and external port follow a single root. The internal bank
-//! hears either all held pitches or a chord built on that root. Reconcile
-//! by pitch before the next span so a reassigned key cannot strand a gate.
-use super::{Line, Melodic, NoteChange, mono};
+//! The external MIDI and CV port follows the root. The internal bank
+//! plays literal sequencer voicings, held keys, or a one-key chord.
+//! Reconcile by pitch before the next span to avoid stranded gates.
+use super::{Line, Melodic, NoteChange, Strike, mono};
 use crate::{
     poly::{Chord, Key, Keys, VOICES},
     synth::Patch,
 };
 use wavegraph_core::{Tuning, midi::Note, sample::I24};
+use wavegraph_hoover::{Hoover, Message as HooverMessage, Patch as HooverPatch};
 use wavegraph_polysynth::{Message, Polysynth};
 
-pub(super) struct Poly<'a> {
+/// Keep the instrument's allocator and signal path intact. The rack sends
+/// gate changes by pitch and leaves assignment and release tails to the bank.
+pub(super) trait Bank<'a>: Sized {
+    type Program: Copy;
+    const LIMIT: usize;
+    fn start(tuning: &'a Tuning) -> Self;
+    fn program(&mut self, old: Option<Self::Program>, new: Self::Program);
+    fn press(&mut self, note: Note);
+    fn release(&mut self, pitch: u8);
+}
+
+impl<'a> Bank<'a> for Polysynth<'a, VOICES> {
+    type Program = Patch;
+    const LIMIT: usize = VOICES;
+
+    fn start(tuning: &'a Tuning) -> Self {
+        Self::new_with_idle_suspension(tuning)
+    }
+    fn program(&mut self, old: Option<Patch>, new: Patch) {
+        new.apply_poly(old, self);
+    }
+    fn press(&mut self, note: Note) {
+        self.apply(Message::NoteOn {
+            note: note.number,
+            velocity: note.velocity,
+        });
+    }
+    fn release(&mut self, pitch: u8) {
+        self.apply(Message::NoteOff(pitch));
+    }
+}
+
+impl<'a> Bank<'a> for Hoover<'a> {
+    type Program = HooverPatch;
+    const LIMIT: usize = wavegraph_hoover::POLYPHONY;
+
+    fn start(tuning: &'a Tuning) -> Self {
+        Self::new(tuning)
+    }
+    fn program(&mut self, _: Option<HooverPatch>, new: HooverPatch) {
+        self.apply(HooverMessage::Patch(new));
+    }
+    fn press(&mut self, note: Note) {
+        self.apply(HooverMessage::NoteOn {
+            note: note.number,
+            velocity: note.velocity,
+        });
+    }
+    fn release(&mut self, pitch: u8) {
+        self.apply(HooverMessage::NoteOff(pitch));
+    }
+}
+
+pub(super) struct Poly<'a, B: Bank<'a> = Polysynth<'a, VOICES>> {
     tuning: &'a Tuning,
-    bank: Polysynth<'a, VOICES>,
-    patch: Patch,
+    bank: B,
+    patch: B::Program,
     chord: Chord,
     gates: Keys,
 }
 
-impl<'a> Poly<'a> {
-    pub(super) fn new(tuning: &'a Tuning, patch: Patch) -> Self {
-        let mut bank = Polysynth::new_with_idle_suspension(tuning);
-        patch.apply_poly(None, &mut bank);
+impl<'a, B: Bank<'a>> Poly<'a, B> {
+    pub(super) fn new(tuning: &'a Tuning, patch: B::Program) -> Self {
+        let mut bank = B::start(tuning);
+        bank.program(None, patch);
         Self {
             tuning,
             bank,
@@ -30,8 +84,8 @@ impl<'a> Poly<'a> {
         }
     }
 
-    pub(super) fn set_patch(&mut self, patch: Patch) {
-        patch.apply_poly(Some(self.patch), &mut self.bank);
+    pub(super) fn set_patch(&mut self, patch: B::Program) {
+        self.bank.program(Some(self.patch), patch);
         self.patch = patch;
     }
 
@@ -39,18 +93,10 @@ impl<'a> Poly<'a> {
         self.gates.map(|key| key.map(|k| k.note.number))
     }
 
-    pub(super) fn render(&mut self, output: &mut [I24]) {
-        mono(&mut self.bank, output);
-        // At full velocity the voice peaks below 1/16. Four six-note
-        // chords with aligned peaks reach 24/16 before the mixer's one-bit
-        // pad, or 3/4 after it. A 5/4 boost keeps the sum below 15/16.
-        for sample in output {
-            let pcm = sample.inner();
-            *sample = I24::from_pcm_i32(pcm.saturating_add(pcm >> 2));
-        }
-    }
-
-    fn reconcile(&mut self, next: Keys, retrigger: impl Fn(Key, Key) -> bool) {
+    fn reconcile(&mut self, mut next: Keys, retrigger: impl Fn(Key, Key) -> bool) {
+        // The shared live history is newest-first. Exclude stolen keys
+        // from both the sounding set and the lamps until they return.
+        next[B::LIMIT..].fill(None);
         // Release departed pitches first. This makes their slots available
         // for the incoming notes without stealing a still-held common tone.
         for old in self.gates.into_iter().flatten() {
@@ -59,7 +105,7 @@ impl<'a> Poly<'a> {
                 .flatten()
                 .any(|k| k.note.number == old.note.number)
             {
-                self.bank.apply(Message::NoteOff(old.note.number));
+                self.bank.release(old.note.number);
             }
         }
 
@@ -72,10 +118,7 @@ impl<'a> Poly<'a> {
                 .flatten()
                 .find(|k| k.note.number == key.note.number);
             if old.is_none_or(|prev| retrigger(*prev, key)) {
-                self.bank.apply(Message::NoteOn {
-                    note: key.note.number,
-                    velocity: key.note.velocity,
-                });
+                self.bank.press(key.note);
             }
         }
         self.gates = next;
@@ -89,9 +132,49 @@ impl<'a> Poly<'a> {
     }
 }
 
-impl Melodic for Poly<'_> {
-    fn strike(&mut self, note: Note, slide: bool, _: Option<Note>) {
-        self.harmonize(Key { note, attack: 0 }, slide);
+impl Poly<'_> {
+    pub(super) fn render(&mut self, output: &mut [I24]) {
+        mono(&mut self.bank, output);
+        // At full velocity the voice peaks below 1/16. Four six-note
+        // chords with aligned peaks reach 24/16 before the mixer's one-bit
+        // pad, or 3/4 after it. A 5/4 boost keeps the sum below 15/16.
+        for sample in output {
+            let pcm = sample.inner();
+            *sample = I24::from_pcm_i32(pcm.saturating_add(pcm >> 2));
+        }
+    }
+}
+
+impl<'a> Poly<'a, Hoover<'a>> {
+    pub(super) fn render_mid_side(&mut self, mid: &mut [I24], side: &mut [I24]) {
+        self.bank.process_mid_side(mid, side, &[]);
+        // The ensemble already limits L and R to unity. Four aligned
+        // strips can reach 4 before the mixer's one-bit pad. Take one
+        // more bit here, identically on both paths, to preserve width.
+        for sample in mid.iter_mut().chain(side) {
+            *sample = I24::from_pcm_i32(sample.inner() >> 1);
+        }
+    }
+}
+
+impl<'a, B: Bank<'a>> Melodic for Poly<'a, B> {
+    fn strike(&mut self, attack: Strike, slide: bool, _: Option<Note>) {
+        if attack.voicing[0].is_some() {
+            // Literal pitches already include the bass and each velocity.
+            // Reapplying a one-key shape would lose inversions and voicings.
+            let keys = attack
+                .voicing
+                .map(|n| n.map(|note| Key { note, attack: 0 }));
+            self.reconcile(keys, |_, _| !slide);
+        } else {
+            self.harmonize(
+                Key {
+                    note: attack.root,
+                    attack: 0,
+                },
+                slide,
+            );
+        }
     }
 
     fn release(&mut self, _: u8) {
@@ -107,7 +190,7 @@ impl Melodic for Poly<'_> {
     }
 }
 
-impl Line<Poly<'_>> {
+impl<'a, B: Bank<'a>> Line<Poly<'a, B>> {
     pub(super) fn keys(
         &mut self,
         keys: Keys,
@@ -121,9 +204,9 @@ impl Line<Poly<'_>> {
                 return self.release_live(old.number, silence);
             }
             if chord != old_mode
-                && let Some(note) = self.clip
+                && let Some(attack) = self.clip
             {
-                self.model.strike(note, true, Some(note));
+                self.model.strike(attack, true, Some(attack.root));
             }
             return None;
         };
@@ -154,8 +237,13 @@ impl Line<Poly<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{instrument::Instrument, rack::Rack};
+    use crate::{
+        edit::{BassEdit, Edit, Voicing},
+        instrument::Instrument,
+        rack::Rack,
+    };
     use wavegraph_core::{midi::MidiMessage, sample::FromSample};
+    use wavegraph_sequencer::Transport;
 
     fn key(number: u8) -> Key {
         Key {
@@ -165,6 +253,154 @@ mod tests {
             },
             attack: 1,
         }
+    }
+
+    fn chord<const N: usize>(pitches: [(u8, u8); N], gate: u8, slide: bool) -> Edit {
+        assert!((1..=VOICES).contains(&N));
+        let notes: Voicing = core::array::from_fn(|i| {
+            pitches
+                .get(i)
+                .map(|&(number, velocity)| Note { number, velocity })
+        });
+        Edit::SILENT_BASS
+            .with_bass(BassEdit::Play {
+                note: notes[0].expect("root"),
+                gate,
+                slide,
+            })
+            .with_voicing(notes)
+    }
+
+    #[test]
+    fn explicit_steps_ignore_shape_and_restore_the_latched_chord_after_live_keys() {
+        let mut rack = Rack::new(48_000.);
+        rack.assign(0, Instrument::Poly, 0);
+        let mut pattern = [Edit::SILENT_BASS; 64];
+        pattern[0] = chord(
+            [
+                (35, 110),
+                (45, 64),
+                (57, 71),
+                (68, 101),
+                (79, 88),
+                (97, 125),
+            ],
+            8,
+            true,
+        );
+        pattern[1] = chord([(53, 97)], 2, false);
+        rack.sequence.set_pattern(0, 0, &pattern);
+        rack.poly_keys(0, [None; VOICES], Chord::Minor11, false, false);
+        let mut transport = Transport::new(120);
+        transport.toggle();
+        rack.sequence.transport(transport);
+        rack.render(&mut [0.; 128]);
+        let literal = [35, 45, 57, 68, 79, 97].map(Some);
+        assert_eq!(rack.poly_notes(0), literal);
+        let mut live = [None; VOICES];
+        live[0] = Some(key(72));
+        rack.poly_keys(0, live, Chord::Major, false, false);
+        assert_eq!(
+            rack.poly_notes(0),
+            [Some(72), Some(76), Some(79), None, None, None]
+        );
+
+        // An edit during this gate only takes effect on the next visit.
+        pattern[0] = Edit::SILENT_BASS;
+        rack.sequence.set_pattern(0, 0, &pattern);
+        rack.poly_keys(0, [None; VOICES], Chord::Major, false, false);
+        assert_eq!(rack.poly_notes(0), literal);
+
+        // At 120 BPM a sixteenth spans 6000 frames. The single note on
+        // step two is an explicit voicing even when MAJ is selected.
+        rack.render(&mut [0.; 6000 - 128]);
+        assert_eq!(rack.poly_notes(0), literal);
+        rack.render(&mut [0.; 1500]);
+        assert_eq!(rack.poly_notes(0), [Some(53), None, None, None, None, None]);
+        rack.render(&mut [0.; 1]);
+        assert_eq!(rack.poly_notes(0), [None; VOICES]);
+    }
+
+    #[test]
+    fn hoover_tied_chords_match_a_stereo_reference_through_gate_off_and_mute() {
+        let mut rack = Rack::new(48_000.);
+        rack.assign(0, Instrument::Hoover, 0);
+        for ch in 1..4 {
+            rack.gain(ch, 0);
+        }
+        let mut pattern = [Edit::SILENT_BASS; 64];
+        pattern[0] = chord([(41, 115), (47, 66), (60, 92), (78, 80)], 8, true);
+        pattern[1] = chord([(47, 66), (51, 91), (78, 80), (80, 106)], 3, false);
+        rack.sequence.set_pattern(0, 0, &pattern);
+        let mut transport = Transport::new(120);
+        transport.toggle();
+        rack.sequence.transport(transport);
+
+        let tuning = Tuning::new(48_000, 1).expect("test clock");
+        let mut reference = Hoover::new(&tuning);
+        // The lowest note takes priority and enters the bank last.
+        for (note, velocity) in [(78, 80), (60, 92), (47, 66), (41, 115)] {
+            reference.apply(HooverMessage::NoteOn { note, velocity });
+        }
+        let mut wide = false;
+        let mut frame = 0;
+        // Both the tie at 6000 frames and the next gate-off three ticks
+        // later (3 * 750) fall inside one of these odd-length blocks.
+        for _ in 0..72 {
+            let mut left = [0.; 127];
+            let mut right = [0.; 127];
+            let mut stem = [I24::SILENCE; 127];
+            let mut pos = 0_usize;
+            rack.render_stereo_with_tap(&mut left, &mut right, 0, |mid| {
+                let end = pos.checked_add(mid.len()).expect("one host callback");
+                stem[pos..end].copy_from_slice(mid);
+                pos = end;
+            });
+            assert_eq!(pos, left.len());
+            for i in 0..left.len() {
+                if frame == 6000 {
+                    // Keep both common tones running across the tie.
+                    for note in [41, 60] {
+                        reference.apply(HooverMessage::NoteOff(note));
+                    }
+                    for (note, velocity) in [(80, 106), (51, 91)] {
+                        reference.apply(HooverMessage::NoteOn { note, velocity });
+                    }
+                } else if frame == 8250 {
+                    for note in [47, 51, 78, 80] {
+                        reference.apply(HooverMessage::NoteOff(note));
+                    }
+                }
+                let [l, r] = reference.stereo_frame();
+                let mid = I24::from_sample((l + r) * 0.5).inner() >> 1;
+                assert_eq!(stem[i].inner(), mid, "frame {frame}");
+                // One bit of headroom on the strip and one on the bus.
+                // Allow the Q23 rounding of mid, side, and the dry bus.
+                assert!(
+                    (left[i] - l * 0.25).abs() <= 3. / 8_388_608.,
+                    "left frame {frame}"
+                );
+                assert!(
+                    (right[i] - r * 0.25).abs() <= 3. / 8_388_608.,
+                    "right frame {frame}"
+                );
+                wide |= (left[i] - right[i]).abs() > 0.001;
+                frame += 1;
+            }
+        }
+        assert!(wide);
+        assert_eq!(rack.poly_notes(0), [None; VOICES]);
+        rack.gain(0, 0);
+        let mut left = [1.; 128];
+        let mut right = [1.; 128];
+        let mut tail = false;
+        let peaks = rack.render_stereo_with_tap(&mut left, &mut right, 0, |stem| {
+            tail |= stem.iter().any(|s| *s != I24::SILENCE);
+        });
+        assert!(tail);
+        assert_eq!(peaks, [0; 4]);
+        assert_eq!(left, [0.; 128]);
+        assert_eq!(right, [0.; 128]);
     }
 
     #[test]
@@ -268,7 +504,7 @@ mod tests {
     #[test]
     fn a_tied_pattern_can_be_revoiced_while_keys_override_it() {
         let tuning = Tuning::new(48_000, 1).expect("test clock");
-        let mut line = Line::new(Poly::new(&tuning, Patch::poly()));
+        let mut line = Line::new(Poly::<Polysynth<'_, VOICES>>::new(&tuning, Patch::poly()));
         let empty = [None; VOICES];
         line.keys(empty, Chord::Minor11, false, false);
         line.clip_event(MidiMessage::On(key(60).note));

@@ -71,6 +71,13 @@ The panel uses WaveGraph’s rasterization of Orbitron Bold.
 Copyright (c) 2009, Matt McInerney, with Reserved Font Name "Orbitron".
 See WAVEGRAPH-FONT-LICENSE for the SIL Open Font License 1.1.
 
+HOOVER upright vacuum
+
+The silhouette is from Pinhead v12.0.0, CC0 1.0 Universal.
+https://github.com/waysidemapping/pinhead/blob/v12.0.0/icons/hand_tools/vacuum_cleaner.svg
+https://creativecommons.org/publicdomain/zero/1.0/
+WaveGraph adds the color bands and wheel details.
+
 909 cymbals
 
 The closed hi-hat, open hi-hat, and ride use the x0xproc1 kit created by

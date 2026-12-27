@@ -260,7 +260,7 @@ fn poly_tracks_non_priority_releases_duplicate_owners_and_seventh_note() {
     use crate::instrument::Instrument;
     let mut c = Controls::new();
     tap(&mut c, 16, 10);
-    tap(&mut c, 80, 240);
+    tap(&mut c, 80, 212);
     assert_eq!(c.instrument(0), Instrument::Poly);
     let held = |c: &Controls| c.settings.keys[0].map(|key| key.map(|k| k.note.number));
     for pitch in 60..=66 {
@@ -357,7 +357,7 @@ fn mono_touch_gestures_cannot_leak_between_controls_or_copies() {
 
     let mut c = Controls::new();
     tap(&mut c, 16, 10);
-    tap(&mut c, 80, 200);
+    tap(&mut c, 80, 178);
     assert_eq!(c.instrument(0), Instrument::Mono);
     let factory = c.settings.synth[0];
     finger(&mut c, 0, 180, 227);
@@ -603,4 +603,197 @@ fn row_rotation_is_local_and_undo_restores_inheritance() {
     }
     tap(&mut c, 430, 74);
     assert_eq!(c.patterns.score.get(3, 0).cells, before);
+}
+
+fn blank_poly(c: &mut Controls, instrument: crate::instrument::Instrument) {
+    c.assign(0, instrument);
+    button(c, 5, true);
+    c.patterns.tool(0, Tool::New);
+    c.patterns.tool(0, Tool::New);
+}
+
+fn pitches(c: &Controls, step: usize) -> [Option<(u8, u8)>; 6] {
+    c.patterns.score.get(0, 0).cells[step]
+        .voicing()
+        .map(|n| n.map(|n| (n.number, n.velocity)))
+}
+
+#[test]
+fn record_an_arbitrary_voicing_on_last_release_and_undo_as_one_step() {
+    let mut c = Controls::new();
+    blank_poly(&mut c, crate::instrument::Instrument::Poly);
+    button(&mut c, 21, true);
+    for (pitch, velocity) in [(69, 43u8), (74, 50), (37, 56), (54, 99), (45, 88), (53, 91)] {
+        emit(
+            &mut c,
+            NOTE,
+            pitch,
+            true,
+            [2, 2, 0],
+            f32::from(velocity) / 127.,
+        );
+    }
+    emit(&mut c, NOTE, 81, true, [0; 3], 0.75);
+    assert_eq!(c.patterns.status(0), "CHORD FULL");
+    emit(&mut c, NOTE, 54, true, [0; 3], 1.);
+    assert_eq!(
+        pitches(&c, 0),
+        [(37, 56), (45, 88), (53, 91), (54, 127), (69, 43), (74, 50)].map(Some)
+    );
+    emit(&mut c, MIDI, 0, false, [0xb2, 123, 0], 0.);
+    emit(&mut c, NOTE, 81, false, [0; 3], 0.);
+    assert_eq!(c.patterns.cursor(0), 0);
+    emit(&mut c, NOTE, 54, false, [0; 3], 0.);
+    assert_eq!(c.patterns.cursor(0), 1);
+    assert_eq!(pitches(&c, 1), [None; 6]);
+    button(&mut c, 13, true);
+    assert!(c.patterns.cell(0, 0, 0).is_none());
+}
+
+#[test]
+fn editing_one_note_can_cross_a_neighbor_without_losing_gate_velocity_or_tie() {
+    let mut c = Controls::new();
+    blank_poly(&mut c, crate::instrument::Instrument::Hoover);
+    assert_eq!(c.labels()[5], c"NOTES");
+    button(&mut c, 5, true);
+    assert_eq!(c.labels()[5], c"GRID");
+    for pitch in [55, 43, 59, 91] {
+        emit(&mut c, NOTE, pitch, true, [0; 3], 0.5);
+        emit(&mut c, NOTE, pitch, false, [0; 3], 0.);
+    }
+    emit(&mut c, NOTE, 60, true, [0; 3], 0.5);
+    assert_eq!(c.patterns.status(0), "CHORD FULL");
+    emit(&mut c, NOTE, 60, false, [0; 3], 0.);
+    button(&mut c, 6, true);
+    turn(&mut c, 1, -3.);
+    button(&mut c, 6, false);
+    button(&mut c, 12, true);
+    turn(&mut c, 1, -2.);
+    turn(&mut c, 5, 4.);
+    turn(&mut c, 2, 17.);
+    assert_eq!(
+        pitches(&c, 0),
+        [
+            Some((43, 64)),
+            Some((59, 64)),
+            Some((60, 81)),
+            Some((91, 64)),
+            None,
+            None
+        ]
+    );
+    button(&mut c, 6, true);
+    emit(&mut c, NOTE, 43, true, [0; 3], 1.);
+    button(&mut c, 6, false);
+    assert_eq!(c.live_note(), None);
+    let step = c.patterns.cell(0, 0, 0).expect("other three pitches");
+    assert_eq!((step.note.number, step.gate, step.slide), (59, 3, true));
+    assert_eq!(c.patterns.pitch(0), 60);
+    tap(&mut c, 164, 135);
+    tap(&mut c, 440, 225);
+    assert_eq!(
+        pitches(&c, 0),
+        [Some((59, 64)), Some((91, 64)), None, None, None, None]
+    );
+    tap(&mut c, 43, 264);
+    assert_eq!(c.patterns.cursor(0), 1);
+    pad(&mut c, 0, 100);
+    pad(&mut c, 0, 0);
+    assert_eq!(c.patterns.cursor(0), 0);
+    assert_eq!(pitches(&c, 0)[1], Some((91, 64)));
+    button(&mut c, 5, true);
+    assert_eq!(c.labels()[5], c"NOTES");
+}
+
+#[test]
+fn live_sixteenths_group_released_keys_but_not_the_next_trip_around_a_one_step_loop() {
+    use crate::instrument::Instrument;
+    let mut c = Controls::new();
+    blank_poly(&mut c, Instrument::Poly);
+    c.patterns.turn_length(0, -15);
+    let mut rack = crate::rack::Rack::new(48_000.);
+    rack.assign(0, Instrument::Poly, 0);
+    rack.sequence.set_length(0, 0, 1);
+    let meters = super::Meters::new();
+    button(&mut c, 23, true);
+    button(&mut c, 21, true);
+    rack.sequence.transport(c.settings.transport);
+    let hit = |c: &mut Controls, id| {
+        let ev = Event {
+            kind: NOTE,
+            id,
+            down: 1,
+            midi: [0; 3],
+            value: 1.,
+        };
+        c.event_at(&ev, &meters);
+        c.event_at(&Event { down: 0, ..ev }, &meters);
+    };
+    rack.render(&mut [0.; 128]);
+    meters.publish(&rack, [0; 4], c.patterns.assignments());
+    hit(&mut c, 65);
+    hit(&mut c, 51);
+    assert_eq!(
+        pitches(&c, 0),
+        [Some((51, 127)), Some((65, 127)), None, None, None, None]
+    );
+    rack.render(&mut [0.; 6000]);
+    meters.publish(&rack, [0; 4], c.patterns.assignments());
+    hit(&mut c, 75);
+    assert_eq!(
+        pitches(&c, 0),
+        [Some((75, 127)), None, None, None, None, None]
+    );
+    button(&mut c, 13, true);
+    assert_eq!(pitches(&c, 0)[1], Some((65, 127)));
+}
+
+#[test]
+fn hoover_preset_touch_pages_and_knobs_address_the_same_strip() {
+    use crate::instrument::Instrument;
+    let mut c = Controls::new();
+    tap(&mut c, 16, 10);
+    tap(&mut c, 80, 246);
+    assert_eq!(c.instrument(0), Instrument::Hoover);
+    let original = c.settings.hoover[0];
+    assert_eq!(original, wavegraph_hoover::Patch::PRESETS[0].1);
+    tap(&mut c, 422, 52);
+    assert_eq!(c.settings.hoover[0], wavegraph_hoover::Patch::PRESETS[2].1);
+    button(&mut c, 4, true);
+    turn(&mut c, 1, -3.);
+    assert_eq!(c.settings.hoover[0].times[1], 75);
+    tap(&mut c, 336, 151);
+    finger(&mut c, 0, 60, 252);
+    finger(&mut c, 1, 174, 202);
+    assert_eq!(c.settings.hoover[0].pulse_wave, 3);
+    turn(&mut c, 5, -2.);
+    finger(&mut c, 1, 100, 220);
+    assert_eq!(c.settings.hoover[0], original);
+    assert_eq!(c.settings.hoover[1], original);
+}
+
+#[test]
+fn articulation_during_step_record_preserves_the_chord_and_its_undo() {
+    let mut c = Controls::new();
+    blank_poly(&mut c, crate::instrument::Instrument::Poly);
+    button(&mut c, 21, true);
+    emit(&mut c, NOTE, 48, true, [0; 3], 0.5);
+    button(&mut c, 11, true);
+    turn(&mut c, 2, -3.);
+    button(&mut c, 6, true);
+    turn(&mut c, 1, -1.);
+    button(&mut c, 6, false);
+    button(&mut c, 12, true);
+    emit(&mut c, NOTE, 55, true, [0; 3], 0.5);
+    emit(&mut c, NOTE, 55, false, [0; 3], 0.);
+    emit(&mut c, NOTE, 48, false, [0; 3], 0.);
+    assert_eq!(c.patterns.cursor(0), 1);
+    let hit = c.patterns.cell(0, 0, 0).expect("articulated chord");
+    assert_eq!((hit.gate, hit.slide), (5, true));
+    assert_eq!(
+        pitches(&c, 0),
+        [Some((48, 113)), Some((55, 64)), None, None, None, None]
+    );
+    button(&mut c, 13, true);
+    assert!(c.patterns.cell(0, 0, 0).is_none());
 }
