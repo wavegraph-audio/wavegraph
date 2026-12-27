@@ -2,7 +2,7 @@
 //! other deck's persistent speed. Neither needle moves, and temporary
 //! nudges and scratches never become part of the target.
 
-use super::{Controls, Settings};
+use super::{Controls, Settings, SyncUnavailable};
 
 /// A snapshot lasts until either side disengages. Keep the original
 /// fader setting even when a controller moves while both tempos are held.
@@ -94,20 +94,38 @@ impl Controls {
         12_800
     }
 
-    /// Eligibility is checked on every panel sweep. Use cross products
-    /// so the LED can be derived without a divide. The shared FIR and
-    /// key-lock window allow +/-8% plus a separate +/-4% momentary bend.
-    pub(crate) fn match_target(&self, follower: usize) -> Option<u32> {
+    /// Once the first track is assigned, either surface can request a
+    /// match and get feedback even while the second track is loading.
+    pub(crate) fn can_request_sync(&self) -> bool {
+        #[cfg(feature = "browser")]
+        {
+            self.decks
+                .iter()
+                .any(|d| !d.usb || d.usb_audio != crate::stream::State::Empty)
+        }
+        #[cfg(not(feature = "browser"))]
+        {
+            true
+        }
+    }
+
+    fn match_target(&self, follower: usize) -> Result<u32, SyncUnavailable> {
         if !self.decks.iter().all(Settings::loaded) {
-            return None;
+            return Err(SyncUnavailable::Tracks);
         }
         let leader = follower ^ 1;
         let source = self.recording(follower);
         let rate = self.decks[leader].tempo_rate().unsigned_abs();
         let target = self.recording(leader).saturating_mul(u32::from(rate));
-        (source != 0
-            && (source.saturating_mul(920)..=source.saturating_mul(1080)).contains(&target))
-        .then_some(target)
+        if source == 0 || target == 0 {
+            return Err(SyncUnavailable::Analysis);
+        }
+        // The shared FIR and key-lock window allow +/-8% plus a separate
+        // +/-4% momentary bend. Compare before rounding the follower rate.
+        if !(source.saturating_mul(920)..=source.saturating_mul(1080)).contains(&target) {
+            return Err(SyncUnavailable::Range);
+        }
+        Ok(target)
     }
 
     #[allow(
@@ -119,7 +137,12 @@ impl Controls {
             self.unlink();
             return;
         }
-        let Some(target) = self.match_target(follower) else {
+        let target = self.match_target(follower);
+        #[cfg(feature = "browser")]
+        {
+            self.sync_notice = (self.sync_notice.0.wrapping_add(1), target.err());
+        }
+        let Ok(target) = target else {
             return;
         };
         // Derive both snapshots from the same unrounded tempo. Subsequent

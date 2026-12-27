@@ -56,6 +56,10 @@ fn focus_only_changes_on_a_transition_to_one_running_deck() {
     }
 }
 
+/// RGB888 for peaks awaiting spectral analysis on either deck. Analyzed
+/// silence still has its own neutral color in [`band_color`].
+pub const WAVEFORM_FALLBACK: u32 = 0x68d84a;
+
 /// Map rectified bass, midrange, and treble to the shared DJ palette.
 /// Height carries amplitude, so uniform gain leaves the hue unchanged.
 #[must_use]

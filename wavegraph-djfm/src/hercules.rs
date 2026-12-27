@@ -435,7 +435,7 @@ impl Surface {
                 Some(FxKnob::Depth) => DEPTH,
                 Some(FxKnob::Interval) => INTERVAL,
             });
-            if linked || controls.match_target(i).is_some() {
+            if controls.can_request_sync() {
                 row.sync.indicate(linked);
             }
             if !d.loaded() {
@@ -811,6 +811,36 @@ mod tests {
         r.surface.release(&mut r.controls);
         r.send([11, 0xb1, 8, 127]);
         assert_eq!(r.controls.decks[0].pitch, 11);
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn sync_lights_only_after_both_stopped_tracks_have_tempos() {
+        let mut r = Rig::new();
+        for i in 0..2 {
+            assert!(r.controls.load_usb(i));
+            r.controls.decks[i].usb_audio = crate::stream::State::Ready;
+        }
+        r.controls.set_bpm(0, 12_720);
+        let before = r.controls.decks;
+        r.send([9, 0x92, 5, 127]);
+        assert_eq!(
+            r.controls.sync_notice.1,
+            Some(crate::controls::SyncUnavailable::Analysis)
+        );
+        assert_eq!(r.controls.decks, before);
+        for ch in [0x91, 0x92] {
+            assert!(r.leds().contains(&[9, ch, 5, 0]));
+        }
+
+        r.controls.estimate_bpm(1, 12_000);
+        r.send([9, 0x92, 5, 127]);
+        assert_eq!(r.controls.sync_notice.1, None);
+        assert_eq!(r.controls.decks.map(|d| d.playing), [false; 2]);
+        assert_eq!(r.controls.decks.map(|d| d.pitch), [0, 60]);
+        for ch in [0x91, 0x92] {
+            assert!(r.leds().contains(&[9, ch, 5, 127]));
+        }
     }
 
     #[test]

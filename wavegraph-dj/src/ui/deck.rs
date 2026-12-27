@@ -508,7 +508,7 @@ impl Deck {
                     .active
                     .as_ref()
                     .and_then(|load| load.waveform().cloned()),
-                color: COLORS[self.index],
+                color: wavegraph_dj_core::WAVEFORM_FALLBACK,
                 ..Trace::default()
             })
         });

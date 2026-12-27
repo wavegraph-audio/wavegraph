@@ -1,4 +1,4 @@
-//! Boot the linked browser image with USB host initialization enabled.
+//! Boot the linked browser image with automatic USB detection enabled.
 //! A zero chip ID bypasses both decoders and can hide a SOFT0 stack overflow.
 //! This checks startup without media. It does not exercise transfers or BLE.
 
@@ -18,10 +18,10 @@ fn main() {
     };
     let mut machine = Machine::from_image(xip, fm1_soc::XIP_BASE + 0x120, &options);
 
-    // The two descending CPU0 stacks end at 0x01c7c000 and share 88 KiB.
+    // The two descending CPU0 stacks end at 0x01c7c000 and share 84 KiB.
     // A sampled SP below their floor is a definite failure. Sampling cannot
     // prove a bound for shorter calls or for every interrupt interleaving.
-    const FLOOR: u32 = 0x01c7_c000 - 88 * 1024;
+    const FLOOR: u32 = 0x01c7_c000 - 84 * 1024;
     let mut lowest = u32::MAX;
     let mut qualified = false;
     let mut splash = None;
@@ -46,7 +46,12 @@ fn main() {
             splash = Some(machine.soc.lcd.fb.to_vec());
         }
     }
-    assert!(qualified, "storage host qualification skipped");
+    assert!(qualified, "USB qualification skipped");
+    assert!(
+        machine.soc.usb.probe_reads > 100,
+        "USB probe did not stay active"
+    );
+    assert_eq!(machine.soc.usb.sie_accesses, 0, "SIE active on empty port");
     assert!(lowest < 0x01c7_c000, "no supervisor stack samples");
     assert!(
         splash.unwrap() != machine.soc.lcd.fb[..],

@@ -242,7 +242,7 @@ impl Stack {
                                     backdrop(area, i, |rect, ink| {
                                         window.paint_quad(fill(rect, rgb(ink)))
                                     });
-                                    lane.paint(area, COLORS[i], window);
+                                    lane.paint(area, wavegraph_dj_core::WAVEFORM_FALLBACK, window);
                                 }
                                 overlay(&lanes, bounds, |rect, ink| {
                                     window.paint_quad(fill(rect, rgb(ink)))

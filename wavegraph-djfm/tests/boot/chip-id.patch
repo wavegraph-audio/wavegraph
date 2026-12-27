@@ -11,3 +11,25 @@
 +        }
          match self.region(addr) {
              Region::Xip => {
+--- a/crates/fm1-soc/src/usb.rs
++++ b/crates/fm1-soc/src/usb.rs
+@@ -276,2 +276,4 @@
+     pub sie_accesses: u64,
++    /// Samples taken in passive detection mode with the SIE in reset.
++    pub probe_reads: u64,
+     /// Packets each way on the MIDI endpoints.
+@@ -334,6 +336,14 @@
+     pub fn read(&mut self, addr: u32, now: u64) -> u32 {
+         let i = ((addr - USB_LO) / 4) as usize;
+         match i {
++            // During passive detection the PHY is on, SIE is in reset,
++            // and bit 9 enables the D+ pull-down detector. Its read-only
++            // result CHKDPO (bit 15) is active low. A plain register
++            // readback would incorrectly attach a host with no cable.
++            0 if self.con0() & 0x205 == 0x201 => {
++                self.probe_reads += 1;
++                (self.con0() & !(1 << 15)) | (u32::from(!self.cable) << 15)
++            }
+             0 => self.con0() | if self.sie_pending() { SIE_PND } else { 0 },
+             1 => {
+                 let done = self.sie_on() && now >= self.sie_done_at;

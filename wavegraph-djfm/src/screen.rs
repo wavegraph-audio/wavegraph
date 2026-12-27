@@ -390,7 +390,7 @@ impl Screen {
                     } else {
                         &track.overview[..]
                     };
-                    canvas.usb_overview(i, y + 18, peaks, live.cursor, track.overview.is_empty());
+                    canvas.usb_overview(y + 18, peaks, live.cursor, track.overview.is_empty());
                     dirty[4 + i] = Some(if dirty[4 + i].is_some() {
                         Area::new(0, y, 240, 28)
                     } else {

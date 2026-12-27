@@ -16,7 +16,7 @@ impl PixelColor for Ink {
 
 /// Keep the index and the corresponding display word in the same table.
 /// Counting entries at compile time keeps a new color from silently
-/// overlapping the range reserved for the two waveform ramps.
+/// overlapping the range reserved for waveforms.
 macro_rules! colors {
     ($($(#[$attr:meta])* $name:ident = $value:expr),* $(,)?) => {
         #[repr(u8)]
@@ -77,16 +77,17 @@ colors! {
 
 pub(super) const DECK: [Ink; 2] = [MINT, APRICOT];
 
-// The last 34 slots hold two banks of 17 colors. Eight levels are
-// required for PWV3's three intensity bits, another eight for the dim
-// side of the overview cursor, and one for the demo's played section.
-const RAMP: u8 = u8::MAX - (2 * 17 - 1);
+// The demo keeps its two played colors. USB uses one green ramp
+// with eight PWAV intensities and another eight behind the cursor.
+const PLAYED: u8 = u8::MAX - 1;
+#[cfg(feature = "browser")]
+const RAMP: u8 = PLAYED - 16;
 #[cfg(feature = "browser")]
 const SPECTRUM: u8 = RAMP - 14;
 #[cfg(feature = "browser")]
 const _: () = assert!(SOLID.len() <= SPECTRUM as usize);
 #[cfg(not(feature = "browser"))]
-const _: () = assert!(SOLID.len() <= RAMP as usize);
+const _: () = assert!(SOLID.len() <= PLAYED as usize);
 
 const fn colors() -> [Rgb565; 256] {
     let mut table = [Rgb565::BLACK; 256];
@@ -110,16 +111,11 @@ const fn colors() -> [Rgb565; 256] {
             table[index + 7] = Rgb565::new(r >> 4, g >> 3, b >> 4);
             mask += 1;
         }
-    }
 
-    // Quantize first, then attenuate the individual 5/6/5 channels.
-    // At level j, brightness is (7 + j) / 14. All products fit usize.
-    let mut deck = 0;
-    while deck < 2 {
-        let [_, r, g, b] = BASE[deck].to_be_bytes();
+        // Quantize first, then attenuate the individual 5/6/5 channels.
+        // At level j, brightness is (7 + j) / 14. All products fit usize.
+        let [_, r, g, b] = wavegraph_dj_core::WAVEFORM_FALLBACK.to_be_bytes();
         let (r, g, b) = (r >> 3, g >> 2, b >> 3);
-        let first = RAMP as usize + 17 * deck;
-        table[first + 16] = Rgb565::new(r / 3, g / 3, b / 3);
         let mut j = 0;
         while j < 8 {
             #[allow(
@@ -130,10 +126,15 @@ const fn colors() -> [Rgb565; 256] {
                 ((v as usize * (7 + j)) / 14) as u8
             }
             let (r, g, b) = (scale(r, j), scale(g, j), scale(b, j));
-            table[first + j] = Rgb565::new(r, g, b);
-            table[first + 8 + j] = Rgb565::new(r / 2, g / 2, b / 2);
+            table[RAMP as usize + j] = Rgb565::new(r, g, b);
+            table[RAMP as usize + 8 + j] = Rgb565::new(r / 2, g / 2, b / 2);
             j += 1;
         }
+    }
+    let mut deck = 0;
+    while deck < 2 {
+        let [_, r, g, b] = BASE[deck].to_be_bytes();
+        table[PLAYED as usize + deck] = Rgb565::new((r >> 3) / 3, (g >> 2) / 3, (b >> 3) / 3);
         deck += 1;
     }
     table
@@ -143,22 +144,22 @@ static COLORS: [Rgb565; 256] = colors();
 
 impl Ink {
     #[cfg(feature = "browser")]
-    pub(super) fn tint(deck: usize, column: u8, dim: bool) -> Self {
-        Self([RAMP, RAMP + 17][deck] + (column >> 5) + 8 * u8::from(dim))
+    pub(super) fn tint(column: u8, dim: bool) -> Self {
+        Self(RAMP + (column >> 5) + 8 * u8::from(dim))
     }
 
     #[cfg(feature = "browser")]
-    pub(super) fn analyzed(deck: usize, column: u8, dim: bool) -> Self {
+    pub(super) fn analyzed(column: u8, dim: bool) -> Self {
         let hue = column >> 5;
         if hue == 7 {
-            Self::tint(deck, column, dim)
+            Self::tint(column, dim)
         } else {
             Self(SPECTRUM + hue + 7 * u8::from(dim))
         }
     }
 
     pub(super) fn played(deck: usize) -> Self {
-        Self([RAMP + 16, RAMP + 33][deck])
+        Self([PLAYED, PLAYED + 1][deck])
     }
 }
 
@@ -170,7 +171,7 @@ impl From<Ink> for Rgb565 {
 }
 
 /// Only the demo needs arbitrary RGB565 values. USB uses the spectral
-/// palette and two deck ramps, including for unanalyzed export peaks.
+/// palette and a shared green ramp for unanalyzed export peaks.
 pub(crate) trait Stored: Copy + From<Ink> {
     fn peak(deck: usize, row: u16) -> (u8, u8, Self);
 }
@@ -215,14 +216,32 @@ mod tests {
                 Ink::played(deck),
                 Rgb565::new(base.r() / 3, base.g() / 3, base.b() / 3),
             );
-            for column in 0..=u8::MAX {
-                let intensity = 7 + u16::from(column >> 5);
-                let scale = |v| u8::try_from(u16::from(v) * intensity / 14).expect("attenuation");
-                let [r, g, b] = [base.r(), base.g(), base.b()].map(scale);
-                check(Ink::tint(deck, column, false), Rgb565::new(r, g, b));
+        }
+        let base = rgb565(0x68d84a);
+        for column in 0..=u8::MAX {
+            let intensity = 7 + u16::from(column >> 5);
+            let scale = |v| u8::try_from(u16::from(v) * intensity / 14).expect("attenuation");
+            let [r, g, b] = [base.r(), base.g(), base.b()].map(scale);
+            check(Ink::tint(column, false), Rgb565::new(r, g, b));
+            check(Ink::tint(column, true), Rgb565::new(r / 2, g / 2, b / 2));
+
+            let mask = u16::from(column >> 5) + 1;
+            if mask == 8 {
+                check(Ink::analyzed(column, false), base);
                 check(
-                    Ink::tint(deck, column, true),
-                    Rgb565::new(r / 2, g / 2, b / 2),
+                    Ink::analyzed(column, true),
+                    Rgb565::new(base.r() / 2, base.g() / 2, base.b() / 2),
+                );
+            } else {
+                let [r, g, b] =
+                    wavegraph_dj_core::band_color([mask & 1, (mask >> 1) & 1, mask >> 2]);
+                check(
+                    Ink::analyzed(column, false),
+                    Rgb565::new(r >> 3, g >> 2, b >> 3),
+                );
+                check(
+                    Ink::analyzed(column, true),
+                    Rgb565::new(r >> 4, g >> 3, b >> 4),
                 );
             }
         }

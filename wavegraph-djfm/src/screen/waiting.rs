@@ -2,7 +2,10 @@
 //! selection. The USB task keeps ownership of the catalog and its cursor.
 
 use super::*;
-use crate::{radio::LinkState, startup::Startup};
+use crate::{
+    radio::LinkState,
+    startup::{Midi, Startup},
+};
 
 impl Screen {
     pub(super) fn waiting(
@@ -45,10 +48,16 @@ impl Screen {
             let ready = matches!(controls.startup, Startup::Ready(_));
             canvas.0.fill(INK.into());
             canvas.wordmark(16);
+            let computer = match controls.startup {
+                Startup::Computer(state) => Some(state),
+                _ => None,
+            };
             canvas.bold(
                 120,
                 100,
-                if ready {
+                if computer.is_some() {
+                    "USB MIDI"
+                } else if ready {
                     "USB+Bluetooth Ready"
                 } else {
                     "Waiting for USB+Bluetooth"
@@ -56,7 +65,11 @@ impl Screen {
                 WHITE,
             );
 
-            canvas.check(122, mounted, volume);
+            match computer {
+                Some(Midi::Suspended) => canvas.check(122, true, "Computer asleep"),
+                Some(_) => canvas.check(122, true, "Computer"),
+                None => canvas.check(122, mounted, volume),
+            }
             canvas.check(
                 151,
                 peer.is_some(),
@@ -71,6 +84,7 @@ impl Screen {
                     let (line, color) = panel::link_label(status.link);
                     canvas.small(120, 186, &line, color);
                 }
+                _ if computer.is_some() => canvas.small(120, 186, "Firmware Hub   FM-1_128", MUTED),
                 _ if !mounted => {
                     if let Some((title, _)) = page.and_then(|p| p.offline)
                         && title != "Waiting for USB"
@@ -81,17 +95,28 @@ impl Screen {
                 _ => {}
             }
             canvas.rect(0, 207, 240, 33, PLATE);
-            if ready {
+            if let Some(state) = computer {
+                canvas.bold(
+                    120,
+                    217,
+                    if state == Midi::Blocked {
+                        "Install request blocked"
+                    } else {
+                        "Updates disabled"
+                    },
+                    WHITE,
+                );
+            } else if ready {
                 canvas.bold(120, 217, "Let's go!", MINT);
             } else if controls.startup.offers_sel() {
                 canvas.bold(120, 217, "SEL to continue without Bluetooth", WHITE);
             } else if !mounted {
-                canvas.small(120, 219, "Connect a powered FAT32 drive", MUTED);
+                canvas.small(120, 219, "Powered FAT32 drive or computer", MUTED);
             }
             let lamps = canvas.lights(true, INK, &status);
             // The logo never changes on this page. After the first frame
             // send only the checklist and, if necessary, the two dots.
-            if let Some((_, prior)) = old {
+            if let Some((_, prior)) = old.filter(|(c, _)| c.startup.waiting()) {
                 dirty[0] = Some(Area::new(0, 96, 240, 144));
                 if panel::lights(&prior) != panel::lights(&status) {
                     dirty[1] = Some(lamps);
@@ -166,6 +191,37 @@ mod tests {
         assert!(panel[217 * WIDTH..].contains(&Rgb565::from(WHITE)));
         screen.set_page(page);
         assert_eq!(screen.draw(&mut panel, &c, status), [None; 6]);
+    }
+
+    #[test]
+    fn computer_overwrites_the_decks_and_refreshes_only_when_state_changes() {
+        let mut screen = Screen::new();
+        let mut lcd = [Rgb565::BLACK; WIDTH * WIDTH];
+        let mut controls = Controls::boot();
+        controls.startup = Startup::Running;
+        let status = Status {
+            peer: Some(PeerName::from_report(b"DJControl Mix Ultra")),
+            link: LinkState::Ready(true),
+            ..Status::default()
+        };
+        screen.draw(&mut lcd, &controls, status);
+        let decks = lcd;
+        controls.startup = Startup::Computer(Midi::Ready);
+        let dirty = screen.draw(&mut lcd, &controls, status);
+        assert_eq!(dirty[0], Some(Area::new(0, 0, 240, 240)));
+        let ready = lcd;
+        for state in [Midi::Blocked, Midi::Suspended, Midi::Ready] {
+            controls.startup = Startup::Computer(state);
+            let dirty = screen.draw(&mut lcd, &controls, status);
+            assert_eq!(dirty[0], Some(Area::new(0, 96, 240, 144)));
+            assert_eq!(screen.draw(&mut lcd, &controls, status), [None; 6]);
+            assert_eq!(lcd[128 * WIDTH + 17], MINT);
+            assert_eq!(lcd[157 * WIDTH + 17], MINT);
+            assert_eq!(lcd == ready, state == Midi::Ready);
+        }
+        controls.startup = Startup::Running;
+        screen.draw(&mut lcd, &controls, status);
+        assert!(lcd == decks);
     }
 
     #[test]

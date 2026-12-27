@@ -7,7 +7,7 @@ use fm1::usb_midi::{EventPacket, SysEx};
 #[cfg(target_os = "none")]
 use fm1::{
     Board,
-    usb_midi::{self, Identity, MidiDevice, PacketBuffer},
+    usb_midi::{Identity, MidiDevice, PacketBuffer},
 };
 
 // M-Flasher's src/midi.rs calls this SOFT_KEY. The similar 0x7f command
@@ -115,27 +115,6 @@ impl Bench {
             wavegraph_fm1_core::peer::download();
         }
         session.and_then(|_| Transport::last(events))
-    }
-}
-
-/// Called only on the terminal panic path. A failed DMA job may still
-/// access its buffers. Keep them reserved until a clean completion or power-off.
-#[cfg(target_os = "none")]
-pub(crate) fn quiesce_on_fault() {
-    if fm1::identity::core_id() != Some(0) || usb_midi::copy_fault().is_none() {
-        return;
-    }
-    unsafe extern "C" {
-        fn fm1_cli();
-    }
-    // SAFETY: CPU0 owns terminal shutdown. The BSP has detached USB and
-    // quarantined the engine. No worker storage is reused during the wait.
-    unsafe {
-        fm1_cli();
-        fm1::cpu1::stop();
-    }
-    while !usb_midi::copy_fault_status().is_some_and(|status| status.completed) {
-        core::hint::spin_loop();
     }
 }
 

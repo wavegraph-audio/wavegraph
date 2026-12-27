@@ -290,14 +290,7 @@ impl CuePreview {
 }
 
 impl<P: Stored> Canvas<'_, P> {
-    pub(super) fn usb_overview(
-        &mut self,
-        i: usize,
-        y: u16,
-        overview: &[u8],
-        cursor: u8,
-        decoded: bool,
-    ) {
+    pub(super) fn usb_overview(&mut self, y: u16, overview: &[u8], cursor: u8, decoded: bool) {
         self.rect(0, y, 240, 10, BLACK);
         for x in 0_u16..234 {
             let column = peak(overview, usize::from(x), 234);
@@ -306,9 +299,9 @@ impl<P: Stored> Canvas<'_, P> {
                 let half = (4 * level + 15) / 31;
                 let dim = x < u16::from(cursor);
                 let ink = if decoded {
-                    Ink::analyzed(i, column, dim)
+                    Ink::analyzed(column, dim)
                 } else {
-                    Ink::tint(i, column, dim)
+                    Ink::tint(column, dim)
                 };
                 self.rect(3 + x, y + 4 - half, 1, 1 + 2 * half, ink);
             }
@@ -380,7 +373,7 @@ impl<P: Stored> Canvas<'_, P> {
         self.rect(axis - 35, end, 71, 240 - end, OUTSIDE);
         for y in top..240 {
             if (begin..end).contains(&y) {
-                self.usb_column(i, axis, y, rows[usize::from(y)]);
+                self.usb_column(axis, y, rows[usize::from(y)]);
             }
             self.0[usize::from(y) * WIDTH + usize::from(axis)] = AXIS.into();
         }
@@ -423,7 +416,7 @@ impl<P: Stored> Canvas<'_, P> {
         }
     }
 
-    fn usb_column(&mut self, i: usize, axis: u16, y: u16, column: u8) {
+    fn usb_column(&mut self, axis: u16, y: u16, column: u8) {
         // Five bits map 0..31 to a radius of 0..34 pixels. Add 15
         // before division for nearest rounding.
         let radius = (34 * u16::from(column & 31) + 15) / 31;
@@ -433,7 +426,7 @@ impl<P: Stored> Canvas<'_, P> {
                 y,
                 1 + 2 * radius,
                 1,
-                Ink::analyzed(i, column, false),
+                Ink::analyzed(column, false),
             );
         }
     }
@@ -562,6 +555,8 @@ impl<P: Stored> Canvas<'_, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FALLBACK: Rgb565 = rgb565(wavegraph_dj_core::WAVEFORM_FALLBACK);
 
     #[test]
     fn deck_rails_show_camelot_for_both_tags_and_estimates() {
@@ -808,7 +803,7 @@ mod tests {
             trace.record(trace.head * 64, 3, 0);
             assert_eq!(draw(&mut frame, trace), Some(Area::new(48, 86, 72, 154)));
             let peak = (86_usize.midpoint(240) + 8) * WIDTH + 84;
-            assert_eq!(Rgb565::from(saved[peak]), Rgb565::from(MINT));
+            assert_eq!(Rgb565::from(saved[peak]), FALLBACK);
             assert_eq!(frame[peak], BLACK, "a silent recording is valid data");
         }
     }
@@ -842,28 +837,28 @@ mod tests {
             trace.head = center / 64;
             let peak = center + 18 * LIVE_FRAMES;
             trace.record(peak, 5, 255);
-            assert_eq!(draw(&controls, trace), MINT);
+            assert_eq!(draw(&controls, trace), FALLBACK);
 
             // The rolling trace has long since evicted this cue.
             let mut empty = Trace::EMPTY;
             empty.generation = 1;
             empty.head = (center + 441_000) / 64;
-            assert_eq!(draw(&controls, empty), MINT, "wait for a replacement");
+            assert_eq!(draw(&controls, empty), FALLBACK, "wait for a replacement");
             empty.record(center + 441_000, 90, 0);
             assert_eq!(draw(&controls, empty), Rgb565::BLACK, "real silence");
             empty.end = 0;
             controls.decks[0].jump(origin);
-            assert_eq!(draw(&controls, empty), MINT, "during decoder restart");
+            assert_eq!(draw(&controls, empty), FALLBACK, "during decoder restart");
             empty.head = center / 64;
             controls.decks[0].usb_audio = State::Ready;
             empty.record(center, 0, 0);
-            assert_eq!(draw(&controls, empty), MINT, "short preroll");
+            assert_eq!(draw(&controls, empty), FALLBACK, "short preroll");
 
             empty.record(peak + 64, 5, 0);
             assert_eq!(draw(&controls, empty), Rgb565::BLACK, "decoded silence");
             // A louder run completes the next part of the same bin.
             trace.record(peak + 128, 5, 255);
-            assert_eq!(draw(&controls, trace), MINT);
+            assert_eq!(draw(&controls, trace), FALLBACK);
             empty.generation += 1;
             empty.end = 0;
             assert_eq!(
@@ -898,11 +893,11 @@ mod tests {
         screen.content(&mut Canvas(&mut frame), &controls, Status::default(), |i| {
             traces[i]
         });
-        assert_eq!(frame[22 * WIDTH + 10], MINT, "preview is immediate");
+        assert_eq!(frame[22 * WIDTH + 10], FALLBACK, "preview is immediate");
         assert_eq!(screen.live[0].remaining, Some(1));
         assert_eq!(frame[row(8) + 83], AXIS);
         assert_eq!(frame[row(8) + 84], Rgb565::BLACK, "no PCM flash");
-        assert_eq!(frame[row(8) + 157], APRICOT, "raw file is immediate");
+        assert_eq!(frame[row(8) + 157], FALLBACK, "raw file is immediate");
 
         let mut rows = [0; 256];
         rows[4] = 255;
@@ -911,7 +906,7 @@ mod tests {
             traces[i]
         });
         assert_eq!(updates[0], Some(Area::new(RAIL, 86, 72, 154)));
-        assert_eq!(frame[row(2) + 84], MINT);
+        assert_eq!(frame[row(2) + 84], FALLBACK);
         assert_eq!(frame[row(8) + 84], Rgb565::BLACK);
     }
 
@@ -1067,11 +1062,11 @@ mod tests {
                 + if controls.bank == Bank::Mix { 0 } else { 20 };
             let head = top.midpoint(240) * WIDTH;
             if step == 0 {
-                assert_eq!(lcd[head + 3 * WIDTH + 84], MINT);
-                assert_eq!(lcd[head + 3 * WIDTH + 157], APRICOT);
+                assert_eq!(lcd[head + 3 * WIDTH + 84], FALLBACK);
+                assert_eq!(lcd[head + 3 * WIDTH + 157], FALLBACK);
             } else if step == 1 {
-                assert_eq!(lcd[head - 2 * WIDTH + 84], MINT);
-                assert_eq!(lcd[head - WIDTH + 157], APRICOT);
+                assert_eq!(lcd[head - 2 * WIDTH + 84], FALLBACK);
+                assert_eq!(lcd[head - WIDTH + 157], FALLBACK);
                 assert_eq!(lcd[head + 3 * WIDTH + 84], Rgb565::BLACK);
                 assert_eq!(lcd[head + 3 * WIDTH + 157], Rgb565::BLACK);
             }
@@ -1133,11 +1128,15 @@ mod tests {
                 let left = [RAIL, 120][refilled - 1];
                 assert_eq!(dirty[0], Some(Area::new(left, 86, 72, 154)));
             }
-            for (i, (x, ink)) in [(84, MINT), (157, APRICOT)].into_iter().enumerate() {
-                assert_eq!(frame[(head + 20) * WIDTH + x], ink);
+            for (i, x) in [84, 157].into_iter().enumerate() {
+                assert_eq!(frame[(head + 20) * WIDTH + x], FALLBACK);
                 assert_eq!(
                     frame[239 * WIDTH + x],
-                    if i < refilled { ink } else { BLACK }
+                    if i < refilled {
+                        FALLBACK
+                    } else {
+                        Rgb565::BLACK
+                    }
                 );
             }
             // The transport can stand still as each detail sector arrives.
@@ -1179,10 +1178,10 @@ mod tests {
         let head = 68_usize.midpoint(240) * WIDTH;
         frame[head + 156] = APRICOT.into();
         Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY, &mut { CuePreview::EMPTY });
-        assert_eq!(frame[head + 84 + WIDTH], MINT);
+        assert_eq!(frame[head + 84 + WIDTH], FALLBACK);
         trace.head = 4 * LIVE_FRAMES / 64;
         Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY, &mut { CuePreview::EMPTY });
-        assert_eq!(frame[head + 84 - WIDTH], MINT);
+        assert_eq!(frame[head + 84 - WIDTH], FALLBACK);
         assert_eq!(frame[head + 83], LOGO_EDGE);
         assert_eq!(frame[head + 84 + WIDTH], Rgb565::BLACK);
         assert_eq!(frame[head + 83 + WIDTH], AXIS);
@@ -1236,7 +1235,7 @@ mod tests {
                         assert!(y.abs_diff(head).abs_diff((240 - top) / 4) <= 1);
                         let start = usize::from(y) * WIDTH;
                         assert_eq!(frame[start + 117], ink);
-                        assert_eq!(Rgb565::from(frame[start + 84]), MINT);
+                        assert_eq!(Rgb565::from(frame[start + 84]), FALLBACK);
                     }
                 }
             }
