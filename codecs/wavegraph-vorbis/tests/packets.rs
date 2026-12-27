@@ -7,9 +7,13 @@
     reason = "Compare normalized samples in PCM16 units."
 )]
 
-use wavegraph_codec::{Error, Result, dsp::complex::Complex};
+use wavegraph_codec::{
+    Error, Result,
+    dsp::{ForwardFft, TransformError, complex::Complex, mdct::DecodeError},
+};
 use wavegraph_vorbis::{
-    VorbisBook, VorbisBufferSizes, VorbisFrameDecoder, VorbisSetupStorage, VorbisWorkspace,
+    VorbisBook, VorbisBufferSizes, VorbisFrameDecoder, VorbisScratch, VorbisSetupStorage,
+    VorbisStreamDecoder, VorbisWorkspace,
 };
 
 fn packet<'a>(data: &mut &'a [u8]) -> Result<&'a [u8]> {
@@ -69,7 +73,7 @@ fn caller_owned_storage_and_seek() -> Result<()> {
         setup: &mut VorbisSetupStorage::<4>::new(),
         books: &mut vec![VorbisBook::EMPTY; books],
         nodes: &mut vec![[0; 2]; nodes],
-        samples: &mut vec![0.; sizes.samples],
+        samples: &mut vec![f32::NAN; sizes.samples],
         transform: &mut vec![Complex::default(); sizes.transform],
         partitions: &mut vec![0; sizes.partitions],
     };
@@ -97,25 +101,23 @@ fn short_or_inconsistent_headers() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn failed_fft_does_not_advance_either_overlap() -> Result<()> {
-    use wavegraph_codec::dsp::{ForwardFft, TransformError, mdct::DecodeError};
+struct FailRight(u8);
+impl ForwardFft for FailRight {
+    type Error = u8;
 
-    struct FailRight(u8);
-    impl ForwardFft for FailRight {
-        type Error = u8;
-
-        fn supports(&self, len: usize) -> bool {
-            matches!(len, 64 | 512)
-        }
-
-        fn forward(&mut self, block: &mut [Complex<f32>]) -> core::result::Result<(), u8> {
-            self.0 += 1;
-            block.fill(Complex::new(1.0, 0.5));
-            if self.0 == 2 { Err(self.0) } else { Ok(()) }
-        }
+    fn supports(&self, len: usize) -> bool {
+        matches!(len, 64 | 512)
     }
 
+    fn forward(&mut self, block: &mut [Complex<f32>]) -> core::result::Result<(), u8> {
+        self.0 += 1;
+        block.fill(Complex::new(1.0, 0.5));
+        if self.0 == 2 { Err(self.0) } else { Ok(()) }
+    }
+}
+
+#[test]
+fn failed_fft_does_not_advance_either_overlap() -> Result<()> {
     let mut data = include_bytes!("data/impulses.bin").as_slice();
     let ident = packet(&mut data)?;
     let setup = packet(&mut data)?;
@@ -125,7 +127,7 @@ fn failed_fft_does_not_advance_either_overlap() -> Result<()> {
         setup: &mut VorbisSetupStorage::<4>::new(),
         books: &mut vec![VorbisBook::EMPTY; books],
         nodes: &mut vec![[0; 2]; nodes],
-        samples: &mut vec![0.; sizes.samples],
+        samples: &mut vec![f32::NAN; sizes.samples],
         transform: &mut vec![Complex::default(); sizes.transform],
         partitions: &mut vec![0; sizes.partitions],
     };
@@ -138,5 +140,164 @@ fn failed_fft_does_not_advance_either_overlap() -> Result<()> {
         Err(DecodeError::Transform(TransformError::Backend(2)))
     );
     assert_eq!([left, right], [[1.; 128]; 2]);
-    compare(&mut decoder, data)
+    compare(&mut decoder, data)?;
+
+    // Repeat after a successful seed. A failed right transform must
+    // leave the live left overlap intact for a software retry.
+    decoder.reset();
+    decoder.decode_into(first, &mut [&mut left, &mut right])?;
+    let second = packet(&mut stream)?;
+    left.fill(1.0);
+    right.fill(-1.0);
+    assert_eq!(
+        decoder.decode_into_with_fft(second, &mut [&mut left, &mut right], &mut FailRight(0)),
+        Err(DecodeError::Transform(TransformError::Backend(2)))
+    );
+    assert_eq!(left, [1.0; 128]);
+    assert_eq!(right, [-1.0; 128]);
+    decoder.decode_into(second, &mut [&mut left, &mut right])?;
+    decoder.reset();
+    let [mut l, mut r] = [[0.0; 128]; 2];
+    decoder.decode_into(first, &mut [&mut l, &mut r])?;
+    decoder.decode_into(second, &mut [&mut l, &mut r])?;
+    assert_eq!(left.map(f32::to_bits), l.map(f32::to_bits));
+    assert_eq!(right.map(f32::to_bits), r.map(f32::to_bits));
+    Ok(())
+}
+
+#[test]
+fn exact_workspace_budget() -> Result<()> {
+    let mut data = include_bytes!("data/impulses.bin").as_slice();
+    let mut ident = packet(&mut data)?.to_vec();
+    let setup = packet(&mut data)?;
+    let sizes = VorbisBufferSizes::parse(&ident)?;
+    // Stereo, 256/2048. The window, sample, transform, and partition
+    // arrays together fit in 45 KiB, independent of the codebooks.
+    assert_eq!(sizes.samples, 8320);
+    assert_eq!(
+        sizes.samples * 4 + sizes.transform * 8 + sizes.partitions,
+        45 * 1024
+    );
+
+    let (books, nodes) = VorbisBook::storage_requirements(setup)?;
+    let mut samples = vec![f32::NAN; sizes.samples + 1];
+    for len in [sizes.samples - 1, sizes.samples + 1] {
+        let work = VorbisWorkspace {
+            setup: &mut VorbisSetupStorage::<4>::new(),
+            books: &mut vec![VorbisBook::EMPTY; books],
+            nodes: &mut vec![[0; 2]; nodes],
+            samples: &mut samples[..len],
+            transform: &mut vec![Complex::default(); sizes.transform],
+            partitions: &mut vec![0; sizes.partitions],
+        };
+        let decoder = VorbisFrameDecoder::try_new(&ident, setup, work);
+        if len < sizes.samples {
+            assert!(matches!(decoder, Err(Error::LimitError(_))));
+        } else {
+            let mut decoder = decoder?;
+            decoder.reset();
+            compare(&mut decoder, data)?;
+        }
+    }
+    assert!(samples[sizes.samples].is_nan());
+
+    // One maximum-sized mono block, with equal window sizes.
+    ident[11] = 1;
+    ident[28] = 0xdd;
+    assert_eq!(VorbisBufferSizes::parse(&ident)?.samples, 8192 + 7 * 2048);
+    Ok(())
+}
+
+#[test]
+fn two_decks_share_dirty_scratch() -> Result<()> {
+    fn traits<T: Send + Sync>() {}
+    traits::<VorbisStreamDecoder<'static, 4>>();
+    traits::<VorbisFrameDecoder<'static, 4>>();
+
+    let mut data = include_bytes!("data/impulses.bin").as_slice();
+    let id = packet(&mut data)?;
+    let headers = packet(&mut data)?;
+    let (resident, temp) = VorbisBufferSizes::parse_split(id)?;
+    let bytes = |s: VorbisBufferSizes| 4 * s.samples + 8 * s.transform + s.partitions;
+    assert_eq!((bytes(resident), bytes(temp)), (15 * 1024, 30 * 1024));
+    let (books, nodes) = VorbisBook::storage_requirements(headers)?;
+    let mut storage = [(); 2].map(|_| {
+        (
+            VorbisSetupStorage::<4>::new(),
+            vec![VorbisBook::EMPTY; books],
+            vec![[0; 2]; nodes],
+            vec![f32::NAN; resident.samples],
+            vec![Complex::default(); resident.transform],
+        )
+    });
+    let [one, two] = storage
+        .each_mut()
+        .map(|(setup, books, nodes, samples, transform)| {
+            VorbisStreamDecoder::try_new(
+                id,
+                headers,
+                VorbisWorkspace {
+                    setup,
+                    books,
+                    nodes,
+                    samples,
+                    transform,
+                    partitions: &mut [],
+                },
+            )
+        });
+    let (mut a, mut b) = (one?, two?);
+    assert_eq!(a.spec().channels, 2);
+    assert_eq!(a.max_frames(), resident.frames);
+    let mut scratch = VorbisScratch {
+        samples: &mut vec![f32::NAN; temp.samples],
+        transform: &mut vec![Complex::new(f32::NAN, f32::NAN); temp.transform],
+        partitions: &mut vec![255; temp.partitions],
+    };
+    let [mut l, mut r] = [[0.0; 128]; 2];
+    let first = packet(&mut data)?;
+    let next = packet(&mut data)?;
+    assert_eq!(a.block_size(first[0])?, 256);
+    assert_eq!(
+        a.decode_with_scratch(first, &mut [&mut l, &mut r], &mut scratch)?,
+        0
+    );
+
+    // Stagger the streams. B has already decoded the second packet
+    // when A retries it after a capacity error and a right FFT failure.
+    b.decode_with_scratch(first, &mut [&mut l, &mut r], &mut scratch)?;
+    let [mut x, mut y] = [[0.0; 128]; 2];
+    assert_eq!(
+        b.decode_with_scratch(next, &mut [&mut x, &mut y], &mut scratch)?,
+        128
+    );
+    l.fill(1.0);
+    r.fill(2.0);
+    for (s, t, p) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+        let mut short = VorbisScratch {
+            samples: &mut scratch.samples[s..],
+            transform: &mut scratch.transform[t..],
+            partitions: &mut scratch.partitions[p..],
+        };
+        assert!(matches!(
+            a.decode_with_scratch(next, &mut [&mut l, &mut r], &mut short),
+            Err(Error::LimitError(_))
+        ));
+    }
+    assert_eq!(
+        a.decode_with_scratch_and_fft(next, &mut [&mut l, &mut r], &mut scratch, &mut FailRight(0)),
+        Err(DecodeError::Transform(TransformError::Backend(2)))
+    );
+    assert_eq!([l, r], [[1.0; 128], [2.0; 128]]);
+    b.reset();
+    scratch.samples.fill(f32::NAN);
+    scratch.transform.fill(Complex::new(f32::NAN, f32::NAN));
+    scratch.partitions.fill(255);
+    assert_eq!(
+        a.decode_with_scratch(next, &mut [&mut l, &mut r], &mut scratch)?,
+        128
+    );
+    assert_eq!(l.map(f32::to_bits), x.map(f32::to_bits));
+    assert_eq!(r.map(f32::to_bits), y.map(f32::to_bits));
+    Ok(())
 }

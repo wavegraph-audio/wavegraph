@@ -25,7 +25,30 @@ Both constructors use software by default. To borrow a custom
 argument to `decode_into_with_fft`. It must accept both Vorbis window
 lengths divided by four. A failed transform preserves both channels'
 overlap and the caller's output, so `decode_into` can retry the same
-packet in software. Each channel retains its existing IMDCT workspace.
+packet in software.
+
+## Workspace
+
+For a long block of L samples, each channel keeps L/4 samples of
+overlap. The remaining L/4 samples of the falling half are a mirror
+image. The decoder finishes both channels' spectra before reusing
+the residue and interleave buffers for the two inverse MDCT outputs.
+It updates overlap only after both transforms succeed.
+
+For stereo blocks of 256 and 2,048 samples, the sample, transform, and
+partition buffers together use 45 KiB. Setup storage, codebooks, and
+caller output planes are separate. The same sizes apply to borrowed
+and owned storage. Previously allocated larger buffers remain valid.
+
+To alternate streams, call `VorbisBufferSizes::parse_split` for each
+identification packet. The first result sizes each stream's
+`VorbisWorkspace` for `VorbisStreamDecoder::try_new`. Its partition
+slice can be empty. Take the maximum of each length in the second
+results for a single `VorbisScratch`. Lend it to `decode_with_scratch`
+or `decode_with_scratch_and_fft` for the duration of one packet.
+
+With the stereo sizes above, two streams use 15 KiB each plus 30 KiB
+of shared scratch. Concurrent decoding requires separate scratch.
 
 Adapted from the WaveGraph Symphonia fork under the
 [Mozilla Public License 2.0](LICENSE).

@@ -29,7 +29,10 @@ mod residue;
 mod window;
 
 pub use compact::VorbisBook;
-pub use frame::{VorbisBufferSizes, VorbisFrameDecoder, VorbisSetupStorage, VorbisWorkspace};
+pub use frame::{
+    VorbisBufferSizes, VorbisFrameDecoder, VorbisScratch, VorbisSetupStorage, VorbisStreamDecoder,
+    VorbisWorkspace,
+};
 
 use wavegraph_codec::{Error, Result};
 
