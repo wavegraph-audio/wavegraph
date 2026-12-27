@@ -22,6 +22,10 @@ Shorter valid fields are left-aligned in the container, as in WAV
 and AIFF. Floating-point samples use 32 or 64 bits. All multibyte
 formats support both byte orders. A-law and mu-law use one byte each.
 
+The decoder stores the sample rate, format, and checked frame width in
+12 bytes on 32-bit targets. It derives the channel count from the frame
+width and the number of bytes per sample when queried.
+
 Adapted from [Symphonia](https://github.com/pdeljanov/Symphonia)
 under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/).
 The Sun Microsystems notice for the G.711 routines is in the source.

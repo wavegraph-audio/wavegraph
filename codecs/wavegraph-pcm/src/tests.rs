@@ -135,6 +135,40 @@ fn g711_segment_boundaries_and_signs() -> Result<()> {
 }
 
 #[test]
+fn frame_stride_recovers_channel_count_without_narrowing() -> Result<()> {
+    assert!(size_of::<PcmFrameDecoder>() <= size_of::<usize>() + 8);
+    for (format, width) in [(U8, 1), (S16Le, 2), (S24Be, 3), (F32Le, 4), (F64Be, 8)] {
+        let spec = AudioSpec {
+            channels: usize::MAX / width,
+            ..STEREO
+        };
+        let mut decoder = PcmFrameDecoder::try_new(format, spec, None)?;
+        assert_eq!(decoder.spec(), spec);
+        assert_eq!(
+            decoder.frame_bytes().get(),
+            spec.channels.checked_mul(width).expect("fits")
+        );
+        assert_eq!(decoder.decode_into(&[], &mut [])?, 0);
+    }
+    for format in [ALaw, MuLaw] {
+        for bits in [8, 16] {
+            let decoder = PcmFrameDecoder::try_new(format, STEREO, Some(bits))?;
+            assert_eq!(decoder.spec(), STEREO);
+            assert_eq!(decoder.frame_bytes().get(), 2);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn float_overflow_saturates_at_both_extremes() {
+    assert_eq!(from_f32(f32::MAX), i16::MAX);
+    assert_eq!(from_f32(f32::MIN), i16::MIN);
+    assert_eq!(from_f64(f64::MAX), i16::MAX);
+    assert_eq!(from_f64(f64::MIN), i16::MIN);
+}
+
+#[test]
 fn rejects_bad_metadata_and_incomplete_buffers_before_writing() -> Result<()> {
     for (format, bits) in [(S8, 0), (S24Le, 25), (F32Be, 16), (F64Le, 32), (ALaw, 9)] {
         assert!(PcmFrameDecoder::try_new(format, STEREO, Some(bits)).is_err());
