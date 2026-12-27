@@ -8199,7 +8199,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-codec"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "libm",
  "wavegraph-fft",
@@ -8650,7 +8650,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-vm"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "critical-section",
  "heapless",

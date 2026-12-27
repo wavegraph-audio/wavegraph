@@ -19,7 +19,7 @@ See the [codec guide](https://github.com/wavegraph-audio/wavegraph/tree/main/cod
 for the packet and PCM layout of each decoder.
 
 The `dsp::mdct` entry points re-export the unwindowed inverse from
-[`wavegraph-fft`](../wavegraph-fft). AAC and Vorbis choose the gain,
+[`wavegraph-fft`](https://docs.rs/wavegraph-fft/0.3.0/). AAC and Vorbis choose the gain,
 window transitions, and overlap. Both inverse entry points now return
 `Result`. A layout error leaves every buffer unchanged. After a backend
 failure the scratch may have changed, while output remains ready for
