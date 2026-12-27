@@ -1,6 +1,6 @@
 use alloc::sync::Arc;
 
-use crate::{Fft, FftDirection};
+use crate::FftDirection;
 
 // Only planning needs a map. Keep the host's hash table and use ordered
 // length keys on targets without a system source of hash seeds.
@@ -10,8 +10,8 @@ pub(crate) use alloc::collections::BTreeMap as PlanMap;
 pub(crate) use std::collections::HashMap as PlanMap;
 
 pub(crate) struct FftCache<T> {
-    forward_cache: PlanMap<usize, Arc<dyn Fft<T>>>,
-    inverse_cache: PlanMap<usize, Arc<dyn Fft<T>>>,
+    forward_cache: PlanMap<usize, crate::SharedFft<T>>,
+    inverse_cache: PlanMap<usize, crate::SharedFft<T>>,
 }
 impl<T> FftCache<T> {
     pub fn new() -> Self {
@@ -27,14 +27,14 @@ impl<T> FftCache<T> {
             FftDirection::Inverse => self.inverse_cache.contains_key(&len),
         }
     }
-    pub fn get(&self, len: usize, direction: FftDirection) -> Option<Arc<dyn Fft<T>>> {
+    pub fn get(&self, len: usize, direction: FftDirection) -> Option<crate::SharedFft<T>> {
         match direction {
             FftDirection::Forward => self.forward_cache.get(&len),
             FftDirection::Inverse => self.inverse_cache.get(&len),
         }
         .map(Arc::clone)
     }
-    pub fn insert(&mut self, fft: &Arc<dyn Fft<T>>) {
+    pub fn insert(&mut self, fft: &crate::SharedFft<T>) {
         let cloned = Arc::clone(fft);
         let len = cloned.len();
 

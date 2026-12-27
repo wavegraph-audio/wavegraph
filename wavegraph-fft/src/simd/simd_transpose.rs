@@ -8,12 +8,19 @@ use crate::simd::simd_vector::SimdVector;
 // A wrapped product could otherwise pass a buffer length check before an
 // unchecked load or store. Validate both dimensions before entering a loop.
 #[inline(always)]
-fn check_shape(width: usize, height: usize, input_len: usize, output_len: usize) {
+fn check_shape(
+    width: usize,
+    height: usize,
+    input_len: usize,
+    output_len: usize,
+) -> Result<(), crate::TransformError> {
     let len = width
         .checked_mul(height)
-        .expect("transpose dimensions overflow");
-    assert_eq!(input_len, len);
-    assert_eq!(output_len, len);
+        .ok_or(crate::TransformError::SizeOverflow)?;
+    if input_len != len || output_len != len {
+        return Err(crate::TransformError::LengthMismatch);
+    }
+    Ok(())
 }
 
 /// Specifies which algorithm RadixN should use to reorder its data before computing child FFTs.
@@ -93,7 +100,7 @@ unsafe fn table_transpose_1complex<V: SimdVector, const D: usize>(
 ) {
     let width = reversed_columns.len();
     assert!(width.is_multiple_of(D));
-    check_shape(width, height, input.len(), output.len());
+    check_shape(width, height, input.len(), output.len()).expect("validated transpose plan");
 
     for (group, rev) in reversed_columns.as_chunks::<D>().0.iter().enumerate() {
         let x = group * D;
@@ -143,7 +150,7 @@ unsafe fn table_transpose_2complex<V: SimdVector, const EXTERNAL_UNROLL_FACTOR: 
     output: &mut [Complex<V::ScalarType>],
 ) {
     let width = reversed_columns.len();
-    check_shape(width, height, input.len(), output.len());
+    check_shape(width, height, input.len(), output.len()).expect("validated transpose plan");
 
     const UNROLL_X: usize = 4;
     let (reverse_chunks, reverse_remainder) = reversed_columns.as_chunks::<UNROLL_X>();
@@ -346,7 +353,7 @@ fn unrolled_transpose_1complex<V: SimdVector, const WIDTH: usize>(
     input: &[Complex<V::ScalarType>],
     output: &mut [Complex<V::ScalarType>],
 ) {
-    check_shape(WIDTH, height, input.len(), output.len());
+    check_shape(WIDTH, height, input.len(), output.len()).expect("validated transpose plan");
 
     // In the 1 complex per vector case there's no hand-unrolling to do, so the loop is way easier to analyze
     // We expect that the compiler will auto-unroll the inner WIDTH loop.
@@ -375,7 +382,7 @@ unsafe fn unrolled_transpose_2complex<V: SimdVector, const WIDTH: usize>(
     input: &[Complex<V::ScalarType>],
     mut output: &mut [Complex<V::ScalarType>],
 ) {
-    check_shape(WIDTH, height, input.len(), output.len());
+    check_shape(WIDTH, height, input.len(), output.len()).expect("validated transpose plan");
 
     // Transpose complete 2 x 2 blocks first. Odd dimensions leave
     // a final column or row that requires a partial load or store.
@@ -443,9 +450,11 @@ unsafe fn unrolled_transpose_2complex<V: SimdVector, const WIDTH: usize>(
 }
 
 #[test]
-#[should_panic(expected = "transpose dimensions overflow")]
 fn rejects_wrapped_matrix_area() {
     // The product is one more than usize::MAX. A wrapping multiplication
     // would incorrectly accept a pair of empty slices.
-    check_shape(2, usize::MAX.div_ceil(2), 0, 0);
+    assert_eq!(
+        check_shape(2, usize::MAX.div_ceil(2), 0, 0),
+        Err(crate::TransformError::SizeOverflow)
+    );
 }

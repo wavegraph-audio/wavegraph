@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Breaking** — return typed errors from variable-size planning and
+  execution. Reject malformed batches before changing any buffer.
+- Allow thread-local plans while keeping planner results shareable.
+  Add `ForwardFft` for exclusive engines and `ForwardPlans` for borrowed
+  software plans with reusable scratch.
+- Implement `Length`, `Direction` and `Fft` for `Arc<F>`, so planner
+  results compose with `ForwardPlans`.
+- Replace the `fm1` feature with the optional `fft` adapter in
+  `wavegraph-fm1-core`. Generic chip algorithms remain under `ac791n`.
+- Extend the Kani checks to shape errors, buffer preservation, real and
+  lapped layouts, hardware configurations and DMA capacity.
 - Add fixed f32 DCT-II and DCT-IV kernels for MP3 and an unwindowed
   inverse MDCT for AAC and Vorbis. All accept caller-owned storage.
 - Add an opt-in `ac791n` backend for real and complex `f32` FFTs. Pair

@@ -75,17 +75,19 @@ macro_rules! table {
         impl<const HALF: usize> TwiddleTable<$sample, HALF> {
             /// Generates forward roots for an FFT of length `2 * HALF`.
             ///
-            /// # Panics
+            /// The table size is checked at compile time.
             ///
-            /// Panics unless `HALF` is a positive power of two and twice
-            /// that length fits in `usize`.
+            /// ```compile_fail
+            /// const BAD: wavegraph_fft::TwiddleTable<f32, 3> =
+            ///     wavegraph_fft::TwiddleTable::<f32, 3>::new();
+            /// ```
             #[must_use]
             #[allow(
                 clippy::arithmetic_side_effects,
                 reason = "k is in 1..=HALF/4 and all reflected indices are below HALF"
             )]
             pub const fn new() -> Self {
-                assert!(HALF.is_power_of_two() && HALF <= usize::MAX / 2);
+                const { assert!(HALF.is_power_of_two() && HALF <= usize::MAX / 2) }
 
                 // The two-point transform needs only the root at zero.
                 // Larger transforms also include a negative quarter turn.
@@ -151,11 +153,5 @@ mod tests {
             assert!((f64::from(a.re) - cos).abs() < 3e-8);
             assert!((f64::from(a.im) - sin).abs() < 3e-8);
         }
-    }
-
-    #[test]
-    #[should_panic]
-    fn rejects_a_non_power_of_two() {
-        let _ = TwiddleTable::<f32, 3>::new();
     }
 }

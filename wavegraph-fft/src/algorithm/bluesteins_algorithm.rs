@@ -24,10 +24,10 @@ use crate::{Fft, FftNum, simd::simd_bluesteins::SimdBluesteins};
 /// // We need to find an inner FFT whose size is greater than 1201*2 - 1.
 /// // The size 2401 (7^4) satisfies this requirement, while also being relatively fast.
 /// let mut planner = FftPlanner::new();
-/// let inner_fft = planner.plan_fft_forward(2401);
+/// let inner_fft = planner.plan_fft_forward(2401).expect("valid transform dimensions");
 ///
-/// let fft = BluesteinsAlgorithm::new(1201, inner_fft);
-/// fft.process(&mut buffer);
+/// let fft = BluesteinsAlgorithm::new(1201, inner_fft).expect("valid plan");
+/// fft.process(&mut buffer).expect("valid transform dimensions");
 /// ~~~
 ///
 /// Bluesteins's Algorithm is relatively expensive compared to other FFT algorithms. Benchmarking shows that it is up to
@@ -42,10 +42,13 @@ impl<T: FftNum> BluesteinsAlgorithm<T> {
     /// constructor. This further underlines the fact that Bluesteins Algorithm is more expensive to run than other
     /// FFT algorithms
     ///
-    /// # Panics
-    /// Panics if `inner_fft.len() < len * 2 - 1`.
-    pub fn new(len: usize, inner_fft: Arc<dyn Fft<T>>) -> Self {
-        Self(SimdBluesteins::new(len, inner_fft))
+    /// # Errors
+    /// Returns an error if `inner_fft.len() < len * 2 - 1`.
+    pub fn new(
+        len: usize,
+        inner_fft: Arc<dyn Fft<T> + Send + Sync>,
+    ) -> Result<Self, crate::TransformError> {
+        SimdBluesteins::new(len, inner_fft).map(Self)
     }
 }
 boilerplate_scalar_fft!(BluesteinsAlgorithm, #[inline(always)]);
@@ -55,8 +58,11 @@ mod unit_tests {
     use super::*;
     use crate::simd::simd_bluesteins::test_bodies;
 
-    fn new_fn<T: FftNum>(len: usize, inner_fft: Arc<dyn Fft<T>>) -> Arc<dyn Fft<T>> {
-        Arc::new(BluesteinsAlgorithm::new(len, inner_fft))
+    fn new_fn<T: FftNum>(
+        len: usize,
+        inner_fft: Arc<dyn Fft<T> + Send + Sync>,
+    ) -> Arc<dyn Fft<T> + Send + Sync> {
+        Arc::new(BluesteinsAlgorithm::new(len, inner_fft).expect("valid transform"))
     }
 
     #[test]

@@ -60,7 +60,7 @@ fn planned_transforms_match_definitions() {
 
         macro_rules! check {
             ($plan:ident, $process:ident, $basis:ident, $grid:expr) => {{
-                let plan = planner.$plan(input.len());
+                let plan = planner.$plan(input.len()).expect("valid plan");
                 assert_eq!(plan.len(), input.len());
 
                 // Check the advertised minimum with NaN-filled
@@ -69,13 +69,15 @@ fn planned_transforms_match_definitions() {
                 // to complex pairs before trimming the unused tail.
                 let mut scratch = vec![f64::NAN; plan.get_scratch_len()];
                 let mut result = input.clone();
-                plan.$process(&mut result, &mut scratch);
+                plan.$process(&mut result, &mut scratch)
+                    .expect("valid dimensions");
                 check_bins(stringify!($plan), &input, &result, f64::$basis, $grid);
 
                 scratch.fill(f64::NAN);
                 scratch.push(1234.5);
                 let mut repeated = input.clone();
-                plan.$process(&mut repeated, &mut scratch);
+                plan.$process(&mut repeated, &mut scratch)
+                    .expect("valid dimensions");
                 assert_eq!(scratch.last(), Some(&1234.5));
                 assert_eq!(repeated, result);
             }};
@@ -110,9 +112,55 @@ fn planned_transforms_match_definitions() {
 fn related_transforms_share_cached_plans() {
     let mut planner = DctPlanner::<f64>::new();
     for n in [3, 8, 17, 32] {
-        let cosine = planner.plan_dct2(n);
-        assert!(Arc::ptr_eq(&cosine, &planner.plan_dst3(n)));
-        let fourth = planner.plan_dct4(n);
-        assert!(Arc::ptr_eq(&fourth, &planner.plan_dst4(n)));
+        let cosine = planner.plan_dct2(n).expect("valid plan");
+        assert!(Arc::ptr_eq(
+            &cosine,
+            &planner.plan_dst3(n).expect("cached plan")
+        ));
+        let fourth = planner.plan_dct4(n).expect("valid plan");
+        assert!(Arc::ptr_eq(
+            &fourth,
+            &planner.plan_dst4(n).expect("cached plan")
+        ));
     }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn shared_plans_reject_invalid_dimensions() {
+    use wavegraph_fft::TransformError;
+    fn shareable(_: &(impl Send + Sync)) {}
+    let mut planner = DctPlanner::<f64>::new();
+    shareable(&planner);
+    assert_eq!(
+        planner.plan_dct1(1).err(),
+        Some(TransformError::InvalidLength)
+    );
+    assert_eq!(
+        planner.plan_dst3(0).err(),
+        Some(TransformError::InvalidLength)
+    );
+    assert_eq!(
+        planner.plan_dct4(usize::MAX).err(),
+        Some(TransformError::SizeOverflow)
+    );
+    assert_eq!(
+        planner.plan_dst5(usize::MAX).err(),
+        Some(TransformError::SizeOverflow)
+    );
+
+    let plan = planner.plan_dct2(32).expect("split radix");
+    shareable(&plan);
+    let mut input = [1.0; 33];
+    let mut work = [2.0; 32];
+    assert_eq!(
+        plan.process_dst2_with_scratch(&mut input, &mut work),
+        Err(TransformError::LengthMismatch)
+    );
+    assert_eq!(
+        plan.process_dst3_with_scratch(&mut input[..32], &mut work[..31]),
+        Err(TransformError::InsufficientScratch)
+    );
+    assert_eq!(input, [1.0; 33]);
+    assert_eq!(work, [2.0; 32]);
 }

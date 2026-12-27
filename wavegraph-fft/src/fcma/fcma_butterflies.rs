@@ -42,7 +42,7 @@ macro_rules! boilerplate_fft_fcma_f32_butterfly {
                 &self,
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_input = crate::array_utils::workaround_transmute(input);
                     let simd_output = crate::array_utils::workaround_transmute_mut(output);
@@ -58,7 +58,10 @@ macro_rules! boilerplate_fft_fcma_f32_butterfly {
                 }
             }
             #[target_feature(enable = "neon,fcma")]
-            fn process_inplace_with_target_feature(&self, buffer: &mut [Complex<T>]) {
+            fn process_inplace_with_target_feature(
+                &self,
+                buffer: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_buffer = crate::array_utils::workaround_transmute_mut(buffer);
                     fft_helper_inplace_unroll2x(
@@ -76,22 +79,26 @@ macro_rules! boilerplate_fft_fcma_f32_butterfly {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the neon and fcma target features. The planner can't be created unless the features are present.
-                unsafe { self.process_immutable_with_target_feature(input, output) };
+                unsafe { self.process_immutable_with_target_feature(input, output) }
             }
             fn process_outofplace_with_scratch(
                 &self,
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the neon and fcma target features. The planner can't be created unless the features are present.
-                unsafe { self.process_immutable_with_target_feature(input, output) };
+                unsafe { self.process_immutable_with_target_feature(input, output) }
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], _scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                _scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the neon and fcma target features. The planner can't be created unless the features are present.
-                unsafe { self.process_inplace_with_target_feature(buffer) };
+                unsafe { self.process_inplace_with_target_feature(buffer) }
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {
@@ -129,7 +136,7 @@ macro_rules! boilerplate_fft_fcma_f64_butterfly {
                 &self,
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_input = crate::array_utils::workaround_transmute(input);
                     let simd_output = crate::array_utils::workaround_transmute_mut(output);
@@ -139,16 +146,23 @@ macro_rules! boilerplate_fft_fcma_f64_butterfly {
                         &mut [],
                         self.len(),
                         0,
-                        |input, output, _| self.perform_fft_contiguous(DoubleBuf { input, output }),
+                        |input, output, _| {
+                            self.perform_fft_contiguous(DoubleBuf { input, output });
+                            Ok(())
+                        },
                     )
                 }
             }
             #[target_feature(enable = "neon,fcma")]
-            fn process_inplace_with_target_feature(&self, buffer: &mut [Complex<T>]) {
+            fn process_inplace_with_target_feature(
+                &self,
+                buffer: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_buffer = crate::array_utils::workaround_transmute_mut(buffer);
                     fft_helper_inplace(simd_buffer, &mut [], self.len(), 0, |chunk, _| {
-                        self.perform_fft_contiguous(chunk)
+                        self.perform_fft_contiguous(chunk);
+                        Ok(())
                     })
                 }
             }
@@ -159,22 +173,26 @@ macro_rules! boilerplate_fft_fcma_f64_butterfly {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the neon and fcma target features. The planner can't be created unless the features are present.
-                unsafe { self.process_immutable_with_target_feature(input, output) };
+                unsafe { self.process_immutable_with_target_feature(input, output) }
             }
             fn process_outofplace_with_scratch(
                 &self,
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the neon and fcma target features. The planner can't be created unless the features are present.
-                unsafe { self.process_immutable_with_target_feature(input, output) };
+                unsafe { self.process_immutable_with_target_feature(input, output) }
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], _scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                _scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 // Safety: This function requires the neon and fcma target features. The planner can't be created unless the features are present.
-                unsafe { self.process_inplace_with_target_feature(buffer) };
+                unsafe { self.process_inplace_with_target_feature(buffer) }
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {
@@ -3953,11 +3971,11 @@ mod unit_tests {
 
             let in_packed = FcmaVector32(vld1q_f32(val.as_ptr() as *const f32));
 
-            let dft = Dft::new(2, FftDirection::Forward);
+            let dft = Dft::new(2, FftDirection::Forward).expect("valid transform");
 
             let bf2 = FcmaF32Butterfly2::<f32>::new(FftDirection::Forward);
 
-            dft.process(&mut val);
+            dft.process(&mut val).expect("valid transform dimensions");
             let res_packed = bf2.perform_fft_direct(in_packed);
 
             let res = core::mem::transmute::<FcmaVector32, [Complex<f32>; 2]>(res_packed);
@@ -3981,12 +3999,12 @@ mod unit_tests {
             let p1 = FcmaVector32(vld1q_f32(val_a.as_ptr() as *const f32));
             let p2 = FcmaVector32(vld1q_f32(val_b.as_ptr() as *const f32));
 
-            let dft = Dft::new(2, FftDirection::Forward);
+            let dft = Dft::new(2, FftDirection::Forward).expect("valid transform");
 
             let bf2 = FcmaF32Butterfly2::<f32>::new(FftDirection::Forward);
 
-            dft.process(&mut val_a);
-            dft.process(&mut val_b);
+            dft.process(&mut val_a).expect("valid transform dimensions");
+            dft.process(&mut val_b).expect("valid transform dimensions");
             let res_both = bf2.perform_parallel_fft_direct(p1, p2);
 
             let res = core::mem::transmute::<[FcmaVector32; 2], [Complex<f32>; 4]>(res_both);

@@ -258,7 +258,7 @@ macro_rules! simd_planner {
         use alloc::sync::Arc;
         use core::any::TypeId;
         use crate::{
-            Fft, FftDirection, FftNum,
+            FftDirection, FftNum,
             algorithm::{Dft, GoodThomasAlgorithmSmall, MixedRadix, MixedRadixSmall},
             fft_cache::FftCache,
             simd::planner::{Butterflies, Recipe, Recipes},
@@ -294,29 +294,39 @@ macro_rules! simd_planner {
             }
 
             /// Returns the cached plan for this length and direction or builds it once.
-            pub fn plan_fft(&mut self, len: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+            ///
+            /// # Errors
+            /// Returns an error for an unrepresentable plan size.
+            pub fn plan_fft(&mut self, len: usize, direction: FftDirection) -> Result<crate::SharedFft<T>, crate::TransformError> {
+                crate::plan::check_len::<T>(len)?;
                 let recipe = self.recipes.for_len(len);
                 self.build(&recipe, direction)
             }
 
             /// Plans an unnormalized forward transform.
-            pub fn plan_fft_forward(&mut self, len: usize) -> Arc<dyn Fft<T>> {
+            ///
+            /// # Errors
+            /// Returns an error for an unrepresentable plan size.
+            pub fn plan_fft_forward(&mut self, len: usize) -> Result<crate::SharedFft<T>, crate::TransformError> {
                 self.plan_fft(len, FftDirection::Forward)
             }
 
             /// Plans an unnormalized inverse transform.
-            pub fn plan_fft_inverse(&mut self, len: usize) -> Arc<dyn Fft<T>> {
+            ///
+            /// # Errors
+            /// Returns an error for an unrepresentable plan size.
+            pub fn plan_fft_inverse(&mut self, len: usize) -> Result<crate::SharedFft<T>, crate::TransformError> {
                 self.plan_fft(len, FftDirection::Inverse)
             }
 
-            fn build(&mut self, recipe: &Recipe, dir: FftDirection) -> Arc<dyn Fft<T>> {
+            fn build(&mut self, recipe: &Recipe, dir: FftDirection) -> Result<crate::SharedFft<T>, crate::TransformError> {
                 if let Some(fft) = self.cache.get(recipe.len(), dir) {
-                    return fft;
+                    return Ok(fft);
                 }
 
                 let single = TypeId::of::<T>() == TypeId::of::<f32>();
-                let fft: Arc<dyn Fft<T>> = match recipe {
-                    Recipe::Empty => Arc::new(Dft::new(0, dir)),
+                let fft: crate::SharedFft<T> = match recipe {
+                    Recipe::Empty => Arc::new(Dft::new(0, dir)?),
                     Recipe::Butterfly(n) => match *n {
                         $($len => if single { Arc::new($f32::new(dir)) } else { Arc::new($f64::new(dir)) },)+
                         // SAFETY: new checked the backend and precision. Only
@@ -324,31 +334,31 @@ macro_rules! simd_planner {
                         _ => unsafe { $primes::construct_prime_butterfly(*n, dir) },
                     },
                     Recipe::Radix4 { k, base } => {
-                        let base = self.build(base, dir);
+                        let base = self.build(base, dir)?;
                         if single { Arc::new($radix4::<$v32, T>::new(*k, base)) }
                         else { Arc::new($radix4::<$v64, T>::new(*k, base)) }
                     }
                     Recipe::RadixN { factors, base } => {
-                        let base = self.build(base, dir);
+                        let base = self.build(base, dir)?;
                         if single { Arc::new($radixn::<$v32, T>::new(factors, base)) }
                         else { Arc::new($radixn::<$v64, T>::new(factors, base)) }
                     }
                     Recipe::Rader(inner) => {
-                        let inner = self.build(inner, dir);
-                        if single { Arc::new($rader::<$v32, T>::new(inner)) }
-                        else { Arc::new($rader::<$v64, T>::new(inner)) }
+                        let inner = self.build(inner, dir)?;
+                        if single { Arc::new($rader::<$v32, T>::new(inner)?) }
+                        else { Arc::new($rader::<$v64, T>::new(inner)?) }
                     }
                     Recipe::Bluestein { len, inner } => {
-                        let inner = self.build(inner, dir);
-                        if single { Arc::new($bluestein::<$v32, T>::new(*len, inner)) }
-                        else { Arc::new($bluestein::<$v64, T>::new(*len, inner)) }
+                        let inner = self.build(inner, dir)?;
+                        if single { Arc::new($bluestein::<$v32, T>::new(*len, inner)?) }
+                        else { Arc::new($bluestein::<$v64, T>::new(*len, inner)?) }
                     }
-                    Recipe::MixedRadix(a, b) => Arc::new(MixedRadix::new(self.build(a, dir), self.build(b, dir))),
-                    Recipe::MixedRadixSmall(a, b) => Arc::new(MixedRadixSmall::new(self.build(a, dir), self.build(b, dir))),
-                    Recipe::GoodThomasSmall(a, b) => Arc::new(GoodThomasAlgorithmSmall::new(self.build(a, dir), self.build(b, dir))),
+                    Recipe::MixedRadix(a, b) => Arc::new(MixedRadix::new(self.build(a, dir)?, self.build(b, dir)?)?),
+                    Recipe::MixedRadixSmall(a, b) => Arc::new(MixedRadixSmall::new(self.build(a, dir)?, self.build(b, dir)?)?),
+                    Recipe::GoodThomasSmall(a, b) => Arc::new(GoodThomasAlgorithmSmall::new(self.build(a, dir)?, self.build(b, dir)?)?),
                 };
                 self.cache.insert(&fft);
-                fft
+                Ok(fft)
             }
         }
 
@@ -363,15 +373,15 @@ macro_rules! simd_planner {
 
                 let mut planner = $name::<f64>::new().expect("backend available for kernel tests");
                 for len in [$($len,)*].into_iter().chain($primes::prime_butterfly_lens().iter().copied()) {
-                    assert_eq!(planner.plan_fft_forward(len).len(), len);
+                    assert_eq!(planner.plan_fft_forward(len).expect("valid transform dimensions").len(), len);
                 }
 
                 // Direction changes the kernels but preserves the recipe.
-                let forward = planner.plan_fft_forward(1234);
-                let inverse = planner.plan_fft_inverse(1234);
+                let forward = planner.plan_fft_forward(1234).expect("valid transform dimensions");
+                let inverse = planner.plan_fft_inverse(1234).expect("valid transform dimensions");
                 assert!(!Arc::ptr_eq(&forward, &inverse));
-                assert!(Arc::ptr_eq(&forward, &planner.plan_fft_forward(1234)));
-                assert!(Arc::ptr_eq(&inverse, &planner.plan_fft_inverse(1234)));
+                assert!(Arc::ptr_eq(&forward, &planner.plan_fft_forward(1234).expect("valid transform dimensions")));
+                assert!(Arc::ptr_eq(&inverse, &planner.plan_fft_inverse(1234).expect("valid transform dimensions")));
             }
         }
     };

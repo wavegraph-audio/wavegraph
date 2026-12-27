@@ -8164,6 +8164,7 @@ version = "0.3.0-pre"
 dependencies = [
  "libm",
  "wavegraph-codec",
+ "wavegraph-fft",
 ]
 
 [[package]]
@@ -8335,7 +8336,6 @@ version = "0.3.0-pre"
 dependencies = [
  "autocfg",
  "criterion",
- "fm1",
  "num-complex",
  "num-integer",
  "num-traits",
@@ -8422,6 +8422,7 @@ dependencies = [
  "wavegraph-audio",
  "wavegraph-core",
  "wavegraph-dsp",
+ "wavegraph-fft",
  "wavegraph-voices",
 ]
 

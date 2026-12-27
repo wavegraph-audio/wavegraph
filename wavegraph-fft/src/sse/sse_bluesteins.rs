@@ -14,8 +14,11 @@ use crate::{
 pub struct SseBluesteins<V: SimdVector, T: FftNum>(SimdBluesteins<V, T>);
 
 impl<V: SimdVector, T: FftNum> SseBluesteins<V, T> {
-    pub fn new(len: usize, inner_fft: Arc<dyn Fft<T>>) -> Self {
-        Self(SimdBluesteins::new(len, inner_fft))
+    pub fn new(
+        len: usize,
+        inner_fft: Arc<dyn Fft<T> + Send + Sync>,
+    ) -> Result<Self, crate::TransformError> {
+        SimdBluesteins::new(len, inner_fft).map(Self)
     }
 }
 boilerplate_simd_fft!(SseBluesteins, #[target_feature(enable = "sse4.1")]);
@@ -29,9 +32,9 @@ mod unit_tests {
 
     fn new_fn<V: SimdVector + 'static>(
         len: usize,
-        inner_fft: Arc<dyn Fft<V::ScalarType>>,
-    ) -> Arc<dyn Fft<V::ScalarType>> {
-        Arc::new(SseBluesteins::<V, V::ScalarType>::new(len, inner_fft))
+        inner_fft: Arc<dyn Fft<V::ScalarType> + Send + Sync>,
+    ) -> Arc<dyn Fft<V::ScalarType> + Send + Sync> {
+        Arc::new(SseBluesteins::<V, V::ScalarType>::new(len, inner_fft).expect("valid test plan"))
     }
 
     #[test]

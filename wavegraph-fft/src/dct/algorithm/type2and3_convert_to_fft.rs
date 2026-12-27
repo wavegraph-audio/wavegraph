@@ -2,14 +2,14 @@
 //! The permutation and phase correction follow J. Makhoul, "A Fast
 //! Cosine Transform in One and Two Dimensions" (1980), section II.
 
-use alloc::{boxed::Box, sync::Arc};
+use alloc::boxed::Box;
 use num_complex::Complex;
 
 use super::type1_convert_to_fft::InnerFft;
 use crate::dct::{
     Dct2, Dct3, DctNum, Dst2, Dst3, RequiredScratch, TransformType2And3, checked_scratch, twiddles,
 };
-use crate::{Fft, Length};
+use crate::{Length, SharedFft, TransformError};
 
 /// DCT-II, DST-II, DCT-III, and DST-III via a forward FFT of the same length.
 #[derive(Debug)]
@@ -21,28 +21,31 @@ pub struct Type2And3ConvertToFft<T> {
 impl<T: DctNum> Type2And3ConvertToFft<T> {
     /// Precomputes a half-sample delay for each frequency.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the FFT is empty or inverse, or the length calculations
+    /// Returns an error if the FFT is empty or inverse, or the length calculations
     /// exceed the target's address space.
-    #[must_use]
-    pub fn new(fft: Arc<dyn Fft<T>>) -> Self {
-        let inner = InnerFft::new(fft);
+    pub fn new(fft: SharedFft<T>) -> Result<Self, TransformError> {
+        let inner = InnerFft::new(fft)?;
         // In the DCT-II basis cos(pi (j + 1/2) k/N), the half-sample
         // term corresponds to a rotation by -2 pi k/(4N).
-        let period = inner.len.checked_mul(4).expect("DCT-II period fits usize");
+        let period = crate::dct::period(inner.len, 4)?;
         let twiddles = (0..inner.len)
             .map(|k| twiddles::single_twiddle(k, period))
             .collect();
-        Self { inner, twiddles }
+        Ok(Self { inner, twiddles })
     }
 
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "phase rotations and signs use floating-point samples"
     )]
-    fn type2<const SINE: bool>(&self, buffer: &mut [T], scratch: &mut [T]) {
-        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch);
+    fn type2<const SINE: bool>(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch)?;
         let (block, work) = self.inner.split(scratch);
 
         // In the FFT, j=2m maps to m and j=2m+1 maps to N-1-m.
@@ -57,7 +60,7 @@ impl<T: DctNum> Type2And3ConvertToFft<T> {
         for (cell, &x) in odds.iter_mut().rev().zip(buffer.iter().skip(1).step_by(2)) {
             *cell = Complex::from(if SINE { -x } else { x });
         }
-        self.inner.fft.process_with_scratch(block, work);
+        self.inner.fft.process_with_scratch(block, work)?;
 
         // Multiplying by the delay before taking the real part includes
         // the sine component of each uncorrected FFT bin.
@@ -74,14 +77,19 @@ impl<T: DctNum> Type2And3ConvertToFft<T> {
                 *out = sample;
             }
         }
+        Ok(())
     }
 
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "paired bin indices lie in 1..N and remaining arithmetic is floating point"
     )]
-    fn type3<const SINE: bool>(&self, buffer: &mut [T], scratch: &mut [T]) {
-        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch);
+    fn type3<const SINE: bool>(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch)?;
         let (block, work) = self.inner.split(scratch);
 
         // Transpose the type-II permutation and rotation. For the sine
@@ -97,7 +105,7 @@ impl<T: DctNum> Type2And3ConvertToFft<T> {
             let pair = Complex::new(coefficient(k), coefficient(n - k));
             *cell = pair * w * T::half();
         }
-        self.inner.fft.process_with_scratch(block, work);
+        self.inner.fft.process_with_scratch(block, work)?;
 
         // Undo the even/odd permutation, including the signs for DST-III.
         let (evens, odds) = block.split_at(n.div_ceil(2));
@@ -107,30 +115,47 @@ impl<T: DctNum> Type2And3ConvertToFft<T> {
         for (out, bin) in buffer.iter_mut().skip(1).step_by(2).zip(odds.iter().rev()) {
             *out = if SINE { -bin.re } else { bin.re };
         }
+        Ok(())
     }
 }
 
 impl<T: DctNum> Dct2<T> for Type2And3ConvertToFft<T> {
-    fn process_dct2_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        self.type2::<false>(buffer, scratch);
+    fn process_dct2_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        self.type2::<false>(buffer, scratch)
     }
 }
 
 impl<T: DctNum> Dst2<T> for Type2And3ConvertToFft<T> {
-    fn process_dst2_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        self.type2::<true>(buffer, scratch);
+    fn process_dst2_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        self.type2::<true>(buffer, scratch)
     }
 }
 
 impl<T: DctNum> Dct3<T> for Type2And3ConvertToFft<T> {
-    fn process_dct3_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        self.type3::<false>(buffer, scratch);
+    fn process_dct3_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        self.type3::<false>(buffer, scratch)
     }
 }
 
 impl<T: DctNum> Dst3<T> for Type2And3ConvertToFft<T> {
-    fn process_dst3_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        self.type3::<true>(buffer, scratch);
+    fn process_dst3_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        self.type3::<true>(buffer, scratch)
     }
 }
 

@@ -9,7 +9,7 @@ publish = false
 
 [features]
 # Audible stereo phase vocoder. Reserve its workspace only in this build.
-key-lock = ["phase-fir", "dep:wavegraph-fft", "dep:pi32v2"]
+key-lock = ["phase-fir", "wavegraph-fm1-core/fft", "dep:wavegraph-fft", "dep:pi32v2"]
 # The browser firmware selects this by default. Bare browser keeps linear playback.
 phase-fir = ["browser", "fm1-audio/resample", "fm1-audio/dsp"]
 # Opt into the long-block experiment separately from normal browser builds.
@@ -40,7 +40,7 @@ fm1-audio.workspace = true
 fm1-bluetooth = { workspace = true, optional = true }
 fm1-controls.workspace = true
 pi32v2 = { workspace = true, optional = true }
-wavegraph-fft = { workspace = true, features = ["fm1"], optional = true }
+wavegraph-fft = { workspace = true, features = ["ac791n"], optional = true }
 heapless.workspace = true
 wavegraph-flac = { workspace = true, optional = true }
 wavegraph-mp3 = { workspace = true, optional = true }
@@ -79,10 +79,12 @@ wavegraph-voices.workspace = true
 workspace = true
 
 [dev-dependencies]
+# The standalone AAC benchmark owns its own engine even without key lock.
+wavegraph-fm1-core = { workspace = true, features = ["fft"] }
 fm1-graphics.workspace = true
 wavegraph-aac.workspace = true
 wavegraph-codec.workspace = true
-wavegraph-fft = { workspace = true, features = ["fm1"] }
+wavegraph-fft = { workspace = true, features = ["ac791n"] }
 
 [[example]]
 name = "codec-bench"

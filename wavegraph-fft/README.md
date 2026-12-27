@@ -24,8 +24,8 @@ use wavegraph_fft::{FftPlanner, num_complex::Complex};
 
 const N: usize = 48;
 let mut planner = FftPlanner::<f32>::new();
-let forward = planner.plan_fft_forward(N);
-let inverse = planner.plan_fft_inverse(N);
+let forward = planner.plan_fft_forward(N)?;
+let inverse = planner.plan_fft_inverse(N)?;
 
 // Add an offset of 0.25 to a cosine with peak amplitude 0.5.
 let mut block: [_; N] = std::array::from_fn(|i| {
@@ -35,13 +35,13 @@ let mut block: [_; N] = std::array::from_fn(|i| {
 
 // At zero frequency all samples add with the same sign. The cosine
 // sums to zero over one cycle, leaving 48 * 0.25 = 12.
-forward.process(&mut block);
+forward.process(&mut block)?;
 assert!((block[0].re - 12.0).abs() < 1e-4);
 block[0] = Complex::default();
 
 // The two transforms together multiply each sample by N. Undo that
 // gain to recover the original peak at the start of the cycle.
-inverse.process(&mut block);
+inverse.process(&mut block)?;
 for sample in &mut block {
     *sample /= N as f32;
 }
@@ -61,6 +61,46 @@ can fall back to scalar code. See the [feature guide][features] for
 optional AArch64 and WebAssembly instructions.
 The optional `fcma` backend requires Rust 1.102 and a compatible CPU.
 Earlier compilers skip it, including in `--all-features` builds.
+
+## Migrating a transform
+
+Return or handle the `Result` from planning and execution. For example,
+this callback uses the scalar software backend explicitly. Allocate its
+workspace at setup and keep separate buffers per concurrent caller.
+
+```rust
+use wavegraph_fft::{FftPlannerScalar, TransformError, num_complex::Complex32};
+
+fn process_pair() -> Result<(), TransformError> {
+    let mut planner = FftPlannerScalar::<f32>::new();
+    let plan = planner.plan_fft_forward(128)?;
+    let mut work = vec![Complex32::default(); plan.get_inplace_scratch_len()];
+    let mut blocks = [Complex32::default(); 256];
+    plan.process_with_scratch(&mut blocks, &mut work)
+}
+```
+
+`Fft`, DCT, DST and MDCT implementations can be thread-local. Use
+`SharedFft<T>` for the planner's `Arc<dyn Fft<T> + Send + Sync>`. Sharing
+a borrowed plan across threads requires the underlying plan to be `Sync`.
+A custom implementation must report stable lengths and scratch sizes.
+Fixed-size array kernels keep their statically checked APIs.
+
+A zero-width complex plan ignores all slices. Otherwise, an empty batch
+still needs sufficient scratch. Invalid dimensions, a partial final block
+or short scratch reject the entire call before any kernel runs. Input,
+output and work buffers retain their contents. A failure during execution
+can leave partial results. Unwindowed IMDCT makes a stronger guarantee
+for retries, described below. `TransformError<E>` distinguishes these
+validation errors from an external `Backend(E)` failure.
+
+For mutable execution, implement `ForwardFft` or adapt a slice of
+immutable plans and one scratch area with `ForwardPlans::new`. Pass the
+resource by value or `&mut` to the decoder's `with_fft` method. AAC needs
+both 512 and 64 points, in natural order with no forward gain. To share a
+single resource between streams sequentially, use the per-call callback.
+The [codec guide](../wavegraph-codec/README.md) shows how to choose a
+backend. Enabling acceleration features keeps the default codec on software.
 
 ## Embedded builds
 
@@ -86,8 +126,8 @@ let inverse = forward.with_direction(FftDirection::Inverse);
 
 let mut block = [Complex32::default(); N];
 block[1].re = 1.0;
-forward.process(&mut block);
-inverse.process(&mut block);
+forward.process(&mut block)?;
+inverse.process(&mut block)?;
 assert!((block[1].re / N as f32 - 1.0).abs() < 1e-5);
 ```
 
@@ -126,10 +166,10 @@ let mut block = [Complex32::default(); 1025];
 block[0] = Complex32::new(1.0, -1.0);
 
 // The two samples cancel at DC and add at Nyquist.
-plan.forward_packed(&mut block, &mut []);
+plan.forward_packed(&mut block, &mut [])?;
 assert_eq!(block[0].re, 0.0);
 assert_eq!(block[1024].re, 2.0);
-plan.inverse_packed(&mut block, &mut []);
+plan.inverse_packed(&mut block, &mut [])?;
 assert!((block[0].im / 2048.0 + 1.0).abs() < 1e-5);
 ```
 
@@ -169,7 +209,7 @@ the butterfly stages independently of Rust's in-place updates.
 
 See [Checking kernel preconditions](#checking-kernel-preconditions)
 to run Kani. The index proofs assume valid plans and complete blocks.
-A partial block still panics by contract.
+The batch validator rejects a partial final block with `IncompleteBlock`.
 
 ## Cosine, sine, and lapped transforms
 
@@ -217,20 +257,17 @@ direct sums through reflection symmetry.
 
 ## FM-1 hardware transforms
 
-On pi32v2, enable `fm1` with default features disabled. This includes
-`ac791n` and enables the BSP's `fft` feature. The software planner
-remains available with `alloc`. Claim the engine once at startup.
-Plans share its DMA buffer and borrow the engine only during execution.
-
-Outside the WaveGraph workspace, Cargo ignores this repository's
-`[patch.crates-io]`. Until the published `fm1` provides `fft`, copy
-the BSP patch from the WaveGraph root into the application's workspace
-manifest. Use the same BSP instance to claim and operate the device.
+The `ac791n` feature supplies the chip-level algorithms without a
+board dependency. For FM-1, enable `fft` on `wavegraph-fm1-core` and
+import its `fft` module. Claim the device once with stable DMA storage.
+Move the owning engine to the audio worker. Each plan borrows it
+exclusively for a job. After timeout the driver denies further DMA
+access. Keep a software path available for recovery.
 
 ```rust,ignore
 use core::num::NonZeroU32;
 use fm1::fft::Storage;
-use wavegraph_fft::ac791n::Fm1Engine;
+use wavegraph_fm1_core::fft::Fm1Engine;
 
 static STORAGE: Storage<2050> = Storage::new();
 let driver = board.take_fft(&STORAGE).expect("claim FFT at startup");
@@ -312,7 +349,15 @@ cargo +nightly-2026-11-21 miri test --locked -p wavegraph-fft --no-default-featu
 cargo kani -p wavegraph-fft --lib --no-default-features --features ac791n,mdct --output-format terse
 ```
 
-The Kani harnesses in `src/proofs.rs` call the production helpers.
+The Kani harnesses call the production batch, real, cosine and lapped
+transform validators. Full-width arithmetic checks cover length errors,
+overflow, scratch requirements, packed bin counts and window sizes.
+The execution harnesses use small buffers and check rejection before
+writes independently of numerical accuracy. They exclude allocator
+exhaustion and arbitrary user arithmetic, trait implementations or
+callbacks. They do not prove panic freedom of the whole library.
+
+The coverage harnesses in `src/proofs.rs` call the production helpers.
 They bound whole batches to eight elements and scratch to four, check
 two real pairs by bit pattern, and check an eight-bin inverse with
 finite bins and identity rotations. The empty-batch proof also covers

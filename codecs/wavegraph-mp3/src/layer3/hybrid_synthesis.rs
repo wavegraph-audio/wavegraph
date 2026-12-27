@@ -166,6 +166,7 @@ pub(super) fn hybrid_synthesis(
     channel: &GranuleChannel,
     overlap: &mut [[f32; 18]; 32],
     samples: &mut [f32; 576],
+    dct4: &mut impl FnMut(&[f32; 18], &mut [f32; 18]),
 ) {
     // Each subband has 18 frequency lines and 18 saved time samples.
     // A partially populated band still needs a complete transform.
@@ -186,7 +187,7 @@ pub(super) fn hybrid_synthesis(
         _ => &IMDCT_WINDOWS[0],
     };
     for (band, history) in pairs.by_ref().take(long) {
-        imdct36::imdct36(band, window, history);
+        imdct36::imdct36(band, window, history, &mut *dct4);
     }
 
     // Each remaining active band contains three six-line short windows.
@@ -528,15 +529,19 @@ mod imdct36 {
     /// frequency-domain input samples, into 36 time-domain output samples.
     ///
     /// Both kernels use Szu-Wei Lee's mapping from the DCT-IV to the IMDCT
-    /// [1]. The default also uses Lee's scaled cosine transforms. The
-    /// `fft-dct` feature changes only the 18-point DCT-IV.
+    /// [1]. The default also uses Lee's scaled cosine transforms.
     ///
     /// [1] Szu-Wei Lee, "Improved algorithm for efficient computation of the forward and backward
     /// MDCT in MPEG audio coder", IEEE Transactions on Circuits and Systems II: Analog and Digital
     /// Signal Processing, vol. 48, no. 10, pp. 990-994, 2001.
     ///
     /// https://ieeexplore.ieee.org/document/974789
-    pub fn imdct36(x: &mut [f32; 18], window: &[f32; 36], overlap: &mut [f32; 18]) {
+    pub fn imdct36(
+        x: &mut [f32; 18],
+        window: &[f32; 36],
+        overlap: &mut [f32; 18],
+        dct_iv: impl FnOnce(&[f32; 18], &mut [f32; 18]),
+    ) {
         let mut dct = [0f32; 18];
 
         dct_iv(x, &mut dct);
@@ -556,21 +561,6 @@ mod imdct36 {
             overlap[j] = tail * window[18 + j];
         }
     }
-
-    /// Evaluate the unnormalized DCT-IV for a long subband with one complex FFT.
-    #[cfg(feature = "fft-dct")]
-    fn dct_iv(x: &[f32; 18], y: &mut [f32; 18]) {
-        use wavegraph_fft::dct::Dct4ViaFft;
-
-        // For bin k, both kernels sum x[j] * cos(pi (j+1/2)(k+1/2) / 18).
-        // Pairing x[2j] with x[17-2j] packs all 18 inputs into nine
-        // complex samples. The plan supplies the rotations and returns
-        // the bins in natural order, with no gain correction before windowing.
-        Dct4ViaFft::F32_18.process_dct4_immutable(x, y);
-    }
-
-    #[cfg(not(feature = "fft-dct"))]
-    use wavegraph_fft::dct::fixed::dct4_18 as dct_iv;
 
     #[cfg(test)]
     mod tests {
@@ -595,6 +585,12 @@ mod imdct36 {
 
         #[test]
         fn long_windows_preserve_overlap() {
+            check_windows(wavegraph_fft::dct::fixed::dct4_18);
+            #[cfg(feature = "fft-dct")]
+            check_windows(crate::fft_dct4);
+        }
+
+        fn check_windows(dct4: fn(&[f32; 18], &mut [f32; 18])) {
             use super::super::IMDCT_WINDOWS;
 
             // Each impulse gives one column of the 36 x 18 IMDCT matrix.
@@ -610,7 +606,7 @@ mod imdct36 {
                         block[impulse] = 1.0;
                     }
                     let reference = imdct36_analytical(&block);
-                    imdct36(&mut block, window, &mut overlap);
+                    imdct36(&mut block, window, &mut overlap, dct4);
 
                     for i in 0..18 {
                         let expected = expected_tail[i] + reference[i] * window[i];
@@ -625,6 +621,12 @@ mod imdct36 {
 
         #[test]
         fn verify_imdct36() {
+            check_imdct36(wavegraph_fft::dct::fixed::dct4_18);
+            #[cfg(feature = "fft-dct")]
+            check_imdct36(crate::fft_dct4);
+        }
+
+        fn check_imdct36(dct4: fn(&[f32; 18], &mut [f32; 18])) {
             const TEST_VECTOR: [f32; 18] = [
                 0.0976, 0.9321, 0.6138, 0.0857, 0.0433, 0.4855, 0.2144, 0.8488, //
                 0.6889, 0.2983, 0.1957, 0.7037, 0.0052, 0.0197, 0.3188, 0.5123, //
@@ -635,7 +637,7 @@ mod imdct36 {
 
             let mut actual = TEST_VECTOR;
             let mut overlap = [0.0; 18];
-            imdct36(&mut actual, &WINDOW, &mut overlap);
+            imdct36(&mut actual, &WINDOW, &mut overlap, dct4);
 
             let expected = imdct36_analytical(&TEST_VECTOR);
 

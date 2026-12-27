@@ -268,3 +268,41 @@ fn failed_job_stops_the_run() {
     };
     assert!(matches!(simulate(engine), Err("HW DECODE")));
 }
+
+#[cfg(all(test, not(target_os = "none")))]
+#[test]
+fn configured_engine_follows_long_and_short_windows() {
+    use wavegraph_fft::{FftDirection::Forward, ac791n::ForwardEngine};
+
+    let mut engine = model::Mock::default();
+    let plans =
+        [512, 64].map(|n| ComplexFft::new(n, Forward, model::Config::complex).expect("plan"));
+    let fft = ForwardEngine::new(&plans, &mut engine).expect("prepared engine");
+    let mut software = AacFrameDecoder::from_adts(44_100, 2).expect("AAC");
+    let mut hardware = AacFrameDecoder::from_adts(44_100, 2)
+        .expect("AAC")
+        .with_fft(fft)
+        .expect("both schedules");
+    let mut stream = INPUT.as_slice();
+    for _ in LENGTHS {
+        let packet = next_packet(&mut stream).expect("fixture");
+        let mut expected = [[0.0; 1024]; 2];
+        let mut actual = [[0.0; 1024]; 2];
+        software
+            .decode_into(
+                packet,
+                &mut expected.each_mut().map(|channel| &mut channel[..]),
+            )
+            .expect("software decode");
+        hardware
+            .decode_into(
+                packet,
+                &mut actual.each_mut().map(|channel| &mut channel[..]),
+            )
+            .expect("hardware model");
+        for (a, b) in expected.as_flattened().iter().zip(actual.as_flattened()) {
+            assert!((a - b).abs() <= TOLERANCE);
+        }
+    }
+    assert!(engine.calls > 0);
+}

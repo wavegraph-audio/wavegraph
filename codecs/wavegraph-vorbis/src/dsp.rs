@@ -28,14 +28,10 @@ impl<S: core::ops::DerefMut<Target = [f32]>> DspChannel<S> {
         block_flag: bool,
         prev_block_flag: bool,
         windows: [&[f32]; 2],
-        imdct: impl FnOnce(&[f32], &mut [f32]),
         buf: &mut [f32],
     ) {
         // Block size of the current block.
         let bs = if block_flag { self.bs1 } else { self.bs0 };
-
-        // Perform the inverse MDCT on the audio spectrum.
-        imdct(&self.floor[..bs / 2], &mut self.imdct[..bs]);
 
         // Overlap-add and windowing with the previous buffer.
         let win = windows[usize::from(block_flag && prev_block_flag)];

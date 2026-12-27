@@ -26,6 +26,43 @@ impl Config {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn forward_engine_reuses_commands_for_codec_windows() {
+    use wavegraph_fft::{ForwardFft, ac791n::ForwardEngine};
+
+    let mut device = Mock::default();
+    let plan = |n, direction| ComplexFft::new(n, direction, Config::complex).expect("supported");
+    let plans = [plan(512, Forward), plan(64, Forward)];
+    assert_eq!(
+        ForwardEngine::new(&[plan(64, Inverse)], &mut device).err(),
+        Some(Error::InvalidDirection)
+    );
+    device.words.truncate(1023);
+    assert_eq!(
+        ForwardEngine::new(&plans, &mut device).err(),
+        Some(Error::Storage)
+    );
+    device.words.push(0);
+    let mut fft = ForwardEngine::new(&plans, &mut device).expect("exact capacity");
+    assert!(fft.supports(512) && fft.supports(64) && !fft.supports(128));
+    let mut data = [Complex32::from(1.0); 512];
+    assert_eq!(fft.forward(&mut data[..128]), Err(Error::Length));
+    assert_eq!(data, [Complex32::from(1.0); 512]);
+    for n in [64, 512] {
+        data.fill(Complex32::default());
+        data[0].re = 1.0;
+        fft.forward(&mut data[..n]).expect("forward impulse");
+        assert!(data[..n].iter().all(|&bin| bin == Complex32::from(1.0)));
+    }
+    assert_eq!(device.calls, 2);
+    device.fail = true;
+    let mut fft = ForwardEngine::new(&plans, &mut device).expect("reborrow");
+    let before = data;
+    assert_eq!(fft.forward(&mut data), Err(Error::Engine(())));
+    assert_eq!(data, before);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn raw_mixed_radix_gains_are_removed_once() {
     let mut engine = Mock::default();
     for n in [15_u16, 32, 128, 160, 240] {
@@ -208,7 +245,10 @@ fn type_four_uses_a_half_length_forward_fft() {
         let m = usize::from(n) / 2;
         let mut roots = vec![Complex32::default(); m];
         let inverse = ComplexFft::new(m, Inverse, Config::complex).expect("inverse");
-        assert!(Dct4::new(inverse, &mut roots).is_none());
+        assert_eq!(
+            Dct4::new(inverse, &mut roots).err(),
+            Some(wavegraph_fft::TransformError::InvalidDirection)
+        );
         let fft = ComplexFft::new(m, Forward, Config::complex).expect("forward");
         let plan = Dct4::new(fft, &mut roots).expect("DCT-IV");
         let mut work = vec![Complex32::default(); plan.get_scratch_len()];
@@ -245,6 +285,19 @@ fn overlap_reconstructs_the_middle_block() {
     let input: Vec<_> = (0..480_u16).map(|j| (f32::from(j) * 0.13).sin()).collect();
     let mut output = [0.0; 480];
     let mut engine = Mock::default();
+    // Reject short scratch before the fold writes to the coefficient buffer.
+    assert_eq!(
+        plan.mdct(
+            &mut engine,
+            &window,
+            &input[..320],
+            &mut bins,
+            &mut work[..79]
+        ),
+        Err(Error::InsufficientScratch)
+    );
+    assert_eq!(bins, [0.0; 160]);
+    assert_eq!(engine.calls, 0);
     for range in [0..320, 160..480] {
         plan.mdct(
             &mut engine,
@@ -294,13 +347,16 @@ fn unwindowed_inverse_can_retry_after_engine_failure() {
     let result = try_imdct_with_fft(&bins, &mut out, &mut work, &phases, |z| {
         plan.process(&mut engine, z)
     });
-    assert_eq!(result, Err(Error::Engine(())));
+    assert_eq!(
+        result,
+        Err(wavegraph_fft::TransformError::Backend(Error::Engine(())))
+    );
     assert_eq!(out, [3.0; 256]);
 
     let mut roots = [Complex32::default(); 32];
     fill_fft_roots(&mut roots);
     let mut reference = [0.0; 256];
-    imdct_with_scratch(&bins, &mut reference, &mut work, &phases, &roots);
+    imdct_with_scratch(&bins, &mut reference, &mut work, &phases, &roots).expect("reference IMDCT");
 
     // A fresh engine can run the exact same job. Allow for integer
     // input and output quantization relative to the AAC gain.

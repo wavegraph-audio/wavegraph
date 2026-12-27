@@ -28,6 +28,27 @@ and uses the two packet decoders directly. Its existing WAV and AIFF path
 reads PCM on the device. The remaining codecs and the desktop container
 readers are outside the firmware dependency graph.
 
+## Choosing a transform
+
+Each decoder defaults to software. Bind a custom resource to
+`AacFrameDecoder::with_fft`, or borrow one for a single packet with
+`decode_into_with_fft` on an ordinary AAC or Vorbis decoder. AAC accepts a
+callback for that packet. Vorbis accepts `&mut impl ForwardFft`. Keep one
+overlap history per stream even if the decoders share an accelerator.
+
+For an AC791N with a free FFT peripheral, first prepare 512- and 64-point
+forward complex plans. Call
+`wavegraph_fft::ac791n::ForwardEngine::new(&plans, &mut engine)`
+and pass the resulting adapter to `with_fft`. The exclusive borrow
+covers the decoder's use of the peripheral. On the FM-1, use the optional
+[board adapter](../wavegraph-fm1-core/src/fft.rs). When key lock owns
+the peripheral on CPU1, leave CPU0 on the software default. The standalone
+[AAC benchmark](../wavegraph-djfm/examples/aac-bench/) has CPU1 parked.
+
+For MP3, enabling `fft-dct` makes a nine-point FFT kernel available.
+Select it by passing `wavegraph_mp3::fft_dct4` to `decode_with_dct4`.
+Existing calls to `decode_with_scratch` always use the scaled DCT.
+
 ## Updating the decoders
 
 These crates derive from the [WaveGraph Symphonia fork at 6eaec30](https://github.com/wavegraph-audio/symphonia/tree/6eaec306d9c763c32f5cf252bc722faeec997011).

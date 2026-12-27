@@ -32,7 +32,7 @@ const RADIX: usize = 4;
 pub struct SimdRadix4<V: SimdVector, T> {
     twiddles: Box<[V]>,
 
-    base_fft: Arc<dyn Fft<T>>,
+    base_fft: Arc<dyn Fft<T> + Send + Sync>,
     base_len: usize,
 
     transpose_algorithm: TransposeAlgorithm,
@@ -48,7 +48,7 @@ pub struct SimdRadix4<V: SimdVector, T> {
 
 impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
     /// Plans a transform of length `4^k * base_fft.len()`.
-    pub fn new(k: u32, base_fft: Arc<dyn Fft<T>>) -> Self {
+    pub fn new(k: u32, base_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         // Internal sanity check: Make sure that the vector's scalar type is T.
         // This struct has two generic parameters V and T, but T must always be V's scalar type,
         // and they are only kept separate to help work around the lack of specialization.
@@ -56,7 +56,8 @@ impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
 
         let base_len = base_fft.len();
         let direction = base_fft.fft_direction();
-        let (len, twiddles) = plan_layers::<V>(base_len, (0..k).map(|_| RADIX), direction);
+        let (len, twiddles) = plan_layers::<V>(base_len, (0..k).map(|_| RADIX), direction)
+            .expect("bounded radix plan");
 
         let transpose_algorithm = match k {
             0 => TransposeAlgorithm::Copy,
@@ -160,10 +161,11 @@ impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         self.transpose(input, output);
-        self.base_fft.process_with_scratch(output, scratch);
+        self.base_fft.process_with_scratch(output, scratch)?;
         unsafe { self.cross_ffts(output) };
+        Ok(())
     }
 
     #[inline(always)]
@@ -172,25 +174,31 @@ impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
         input: &mut [Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         self.transpose(input, output);
         // the input is free once the transpose is done, so use it as base scratch
         // when we weren't handed any of our own
         let base_scratch = if !scratch.is_empty() { scratch } else { input };
-        self.base_fft.process_with_scratch(output, base_scratch);
+        self.base_fft.process_with_scratch(output, base_scratch)?;
         unsafe { self.cross_ffts(output) };
+        Ok(())
     }
 
     #[inline(always)]
-    pub fn process_single(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+    pub fn process_single(
+        &self,
+        buffer: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         let (transposed, inner_scratch) = scratch.split_at_mut(self.len());
         self.transpose(buffer, transposed);
         // Run the base out of place, from the scratch back into the caller's chunk.
         // The cross layers are then in place on the chunk, and the whole thing ends
         // where the caller wants it without a final copy.
         self.base_fft
-            .process_outofplace_with_scratch(transposed, buffer, inner_scratch);
+            .process_outofplace_with_scratch(transposed, buffer, inner_scratch)?;
         unsafe { self.cross_ffts(buffer) };
+        Ok(())
     }
     #[inline(always)]
     pub fn get_inplace_scratch_len(&self) -> usize {
@@ -226,8 +234,8 @@ pub mod test_bodies {
 
     type NewFn<V> = dyn Fn(
         u32,
-        Arc<dyn Fft<<V as SimdVector>::ScalarType>>,
-    ) -> Arc<dyn Fft<<V as SimdVector>::ScalarType>>;
+        Arc<dyn Fft<<V as SimdVector>::ScalarType> + Send + Sync>,
+    ) -> Arc<dyn Fft<<V as SimdVector>::ScalarType> + Send + Sync>;
 
     /// Every empty, one-factor and two-factor recipe over each of `bases`, both directions.
     pub fn factor_pairs<V>(bases: &[usize], new_fn: &NewFn<V>)
@@ -259,8 +267,12 @@ pub mod test_bodies {
 
         for direction in [FftDirection::Forward, FftDirection::Inverse] {
             for base_len in [22, 26, 110, 143, 55, 65] {
-                let base32 = planner32.plan_fft(base_len, direction);
-                let base64 = planner64.plan_fft(base_len, direction);
+                let base32 = planner32
+                    .plan_fft(base_len, direction)
+                    .expect("valid transform");
+                let base64 = planner64
+                    .plan_fft(base_len, direction)
+                    .expect("valid transform");
                 assert!(
                     base32.get_inplace_scratch_len() > 0,
                     "base {} was expected to need scratch",
@@ -280,7 +292,7 @@ pub mod test_bodies {
         }
     }
 
-    fn check<V>(k: u32, base_fft: Arc<dyn Fft<V::ScalarType>>, new_fn: &NewFn<V>)
+    fn check<V>(k: u32, base_fft: Arc<dyn Fft<V::ScalarType> + Send + Sync>, new_fn: &NewFn<V>)
     where
         V: SimdVector,
         V::ScalarType: Float + SampleUniform,

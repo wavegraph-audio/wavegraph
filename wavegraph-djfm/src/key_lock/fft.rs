@@ -13,7 +13,8 @@ use wavegraph_fft::{RealFft, TwiddleTable};
 use {
     core::num::NonZeroU32,
     fm1::fft::{Plan, Storage},
-    wavegraph_fft::ac791n::{Engine, Fm1Engine},
+    wavegraph_fft::ac791n::Engine,
+    wavegraph_fm1_core::fft::{Fm1Engine, Fm1Plan},
 };
 
 use super::{BINS, N};
@@ -110,7 +111,7 @@ impl Fft {
         let plan = const {
             let plan = Plan::real(N, INVERSE).expect("supported real FFT");
             assert!(plan.words() == 2 * BINS);
-            plan
+            Fm1Plan::new(plan)
         };
         let Ok(words) = self.engine.words() else {
             return false;
@@ -164,10 +165,13 @@ impl Fft {
             z.re = quantize(z.re * scale) as f32;
             z.im = quantize(z.im * scale) as f32;
         }
-        if INVERSE {
-            self.0.inverse_packed(bins, &mut []);
+        let result = if INVERSE {
+            self.0.inverse_packed(bins, &mut [])
         } else {
-            self.0.forward_packed(bins, &mut []);
+            self.0.forward_packed(bins, &mut [])
+        };
+        if result.is_err() {
+            return false;
         }
         let normalization = if INVERSE { 1. / 1024. } else { 1. };
         for z in bins {

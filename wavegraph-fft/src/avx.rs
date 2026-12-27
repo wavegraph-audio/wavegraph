@@ -18,7 +18,7 @@ impl AvxNum for f64 {
 // Data that most (non-butterfly) SIMD FFT algorithms share
 // Algorithms aren't required to use this struct, but it allows for a lot of reduction in code duplication
 struct CommonSimdData<T, V> {
-    inner_fft: Arc<dyn Fft<T>>,
+    inner_fft: Arc<dyn Fft<T> + Send + Sync>,
     twiddles: Box<[V]>,
 
     len: usize,
@@ -38,7 +38,7 @@ macro_rules! boilerplate_avx_fft {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     super::avx_fft_helper_immut(
                         input,
@@ -58,7 +58,7 @@ macro_rules! boilerplate_avx_fft {
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     super::avx_fft_helper_outofplace(
                         input,
@@ -72,7 +72,11 @@ macro_rules! boilerplate_avx_fft {
                     )
                 }
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     super::avx_fft_helper_inplace(
                         buffer,
@@ -119,7 +123,7 @@ macro_rules! boilerplate_avx_fft_commondata {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     super::avx_fft_helper_immut(
                         input,
@@ -138,7 +142,7 @@ macro_rules! boilerplate_avx_fft_commondata {
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     super::avx_fft_helper_outofplace(
                         input,
@@ -152,7 +156,11 @@ macro_rules! boilerplate_avx_fft_commondata {
                     )
                 }
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     super::avx_fft_helper_inplace(
                         buffer,
@@ -200,8 +208,8 @@ pub unsafe fn avx_fft_helper_immut<T>(
     scratch: &mut [T],
     chunk_size: usize,
     required_scratch: usize,
-    chunk_fn: impl FnMut(&[T], &mut [T], &mut [T]),
-) {
+    chunk_fn: impl FnMut(&[T], &mut [T], &mut [T]) -> Result<(), crate::TransformError>,
+) -> Result<(), crate::TransformError> {
     fft_helper_immut(
         input,
         output,
@@ -221,8 +229,8 @@ pub unsafe fn avx_fft_helper_outofplace<T>(
     scratch: &mut [T],
     chunk_size: usize,
     required_scratch: usize,
-    chunk_fn: impl FnMut(&mut [T], &mut [T], &mut [T]),
-) {
+    chunk_fn: impl FnMut(&mut [T], &mut [T], &mut [T]) -> Result<(), crate::TransformError>,
+) -> Result<(), crate::TransformError> {
     fft_helper_outofplace(
         input,
         output,
@@ -241,8 +249,8 @@ pub unsafe fn avx_fft_helper_inplace<T>(
     scratch: &mut [T],
     chunk_size: usize,
     required_scratch: usize,
-    chunk_fn: impl FnMut(&mut [T], &mut [T]),
-) {
+    chunk_fn: impl FnMut(&mut [T], &mut [T]) -> Result<(), crate::TransformError>,
+) -> Result<(), crate::TransformError> {
     fft_helper_inplace(buffer, scratch, chunk_size, required_scratch, chunk_fn)
 }
 

@@ -46,12 +46,18 @@ jobs:
           toolchain: ${{ matrix.rust }}
           targets: thumbv7em-none-eabihf
       - run: cargo test --locked -p "$PACKAGE" --all-features
-      # --all-features selects the alternate nine-point FFT kernel.
+      # Exercise the default kernel with and without the optional FFT available.
       - name: Check the other MP3 transform and table combinations
         if: env.PACKAGE == 'wavegraph-mp3'
         run: |
           cargo test --locked -p wavegraph-mp3
           cargo test --locked -p wavegraph-mp3 --features compact-pow43
           cargo test --locked -p wavegraph-mp3 --features fft-dct
+      - name: Check borrowed Vorbis workspaces without allocation
+        if: env.PACKAGE == 'wavegraph-vorbis'
+        run: cargo test --locked -p wavegraph-vorbis --no-default-features
+      - name: Check the inverse transform boundary without MPEG tables
+        if: env.PACKAGE == 'wavegraph-codec'
+        run: cargo build --locked -p wavegraph-codec --features dsp --target thumbv7em-none-eabihf
       - run: cargo build --locked -p "$PACKAGE" --lib --no-default-features --target thumbv7em-none-eabihf
       - run: cargo doc --locked -p "$PACKAGE" --all-features --no-deps

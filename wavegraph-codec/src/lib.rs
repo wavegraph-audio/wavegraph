@@ -13,7 +13,7 @@ pub use bits::BitReader;
 /// Transform kernels for AAC and Vorbis.
 pub mod dsp {
     pub mod mdct;
-    pub use wavegraph_fft::num_complex as complex;
+    pub use wavegraph_fft::{ForwardFft, ForwardPlans, TransformError, num_complex as complex};
 }
 
 #[cfg(feature = "mpeg")]

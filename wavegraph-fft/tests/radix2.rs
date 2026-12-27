@@ -33,7 +33,8 @@ fn batched_modes_match_direct_fourier_sum() {
             // The sign changes the angle of the unit vector multiplying
             // x[j]. Neither direction divides the sum by n.
             let mut inplace = input;
-            plan.process_with_scratch(&mut inplace, &mut []);
+            plan.process_with_scratch(&mut inplace, &mut [])
+                .expect("valid transform dimensions");
             for (samples, bins) in input.chunks_exact(len).zip(inplace.chunks_exact(len)) {
                 for (k, bin) in (0..n).zip(bins) {
                     let step = sign * core::f64::consts::TAU * f64::from(k) / f64::from(n);
@@ -54,7 +55,9 @@ fn batched_modes_match_direct_fourier_sum() {
             // Its roots can differ slightly from runtime trigonometry.
             let shared = Radix2::from_table(len, direction, &TABLE).expect("valid length");
             let mut result = input;
-            shared.process(&mut result);
+            shared
+                .process(&mut result)
+                .expect("valid transform dimensions");
             for (a, b) in result.iter().zip(inplace) {
                 assert!((a.re - b.re).hypot(a.im - b.im) < 1e-11);
             }
@@ -64,11 +67,13 @@ fn batched_modes_match_direct_fourier_sum() {
             let poison = Complex64::new(f64::NAN, f64::NAN);
             let mut output = [poison; 64];
             let mut source = input;
-            plan.process_immutable_with_scratch(&source, &mut output, &mut []);
+            plan.process_immutable_with_scratch(&source, &mut output, &mut [])
+                .expect("valid transform dimensions");
             assert_eq!(source, input);
             assert_eq!(output, inplace);
             output.fill(poison);
-            plan.process_outofplace_with_scratch(&mut source, &mut output, &mut []);
+            plan.process_outofplace_with_scratch(&mut source, &mut output, &mut [])
+                .expect("valid transform dimensions");
             assert_eq!(output, inplace);
         }
     }
@@ -94,7 +99,9 @@ fn shared_roots_resolve_consecutive_tones() {
                 *x = Complex32::from_polar(1.0, step * f32::from(j));
             }
             let mut block = input;
-            forward.process(&mut block[..len]);
+            forward
+                .process(&mut block[..len])
+                .expect("valid transform dimensions");
             for (k, bin) in (0..n).zip(&block) {
                 let expected = if k == m { 1.0 } else { 0.0 };
                 assert!(
@@ -105,7 +112,9 @@ fn shared_roots_resolve_consecutive_tones() {
 
             // Cancel the gain n only after synthesis so an inverse that
             // already normalized its output would fail this check.
-            inverse.process(&mut block[..len]);
+            inverse
+                .process(&mut block[..len])
+                .expect("valid transform dimensions");
             for (sample, x) in block[..len].iter().zip(input.iter()) {
                 assert!((sample.re / scale - x.re).abs() < 1e-5);
                 assert!((sample.im / scale - x.im).abs() < 1e-5);
@@ -126,10 +135,13 @@ fn fixed_butterfly_matches_borrowed_plan() {
         let mut roots = [Complex32::default(); 4];
         let plan = Radix2::new(8, direction, &mut roots).expect("power of two");
         let mut expected = input;
-        plan.process(&mut expected);
+        plan.process(&mut expected)
+            .expect("valid transform dimensions");
 
         let mut actual = input;
-        Butterfly8::new(direction).process_with_scratch(&mut actual, &mut []);
+        Butterfly8::new(direction)
+            .process_with_scratch(&mut actual, &mut [])
+            .expect("valid transform dimensions");
         for (a, b) in actual.iter().zip(expected) {
             assert!((a.re - b.re).hypot(a.im - b.im) < 1e-6);
         }
@@ -161,7 +173,7 @@ fn shared_table_impulse_phases() {
                 }
                 block.fill(Complex32::default());
                 block[usize::from(j)].re = 1.0;
-                plan.process(block);
+                plan.process(block).expect("valid transform dimensions");
 
                 // Derive each phase directly from j*k mod N, independent
                 // of the table, permutation, and order of the stages.

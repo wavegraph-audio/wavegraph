@@ -41,11 +41,16 @@ fn compare_vectors<T: FftNum + Float>(vec1: &[Complex<T>], vec2: &[Complex<T>]) 
     error / len < tolerance
 }
 
-fn fft_matches_control<T: FftNum + Float>(control: Arc<dyn Fft<T>>, input: &[Complex<T>]) -> bool {
+fn fft_matches_control<T: FftNum + Float>(
+    control: Arc<dyn Fft<T> + Send + Sync>,
+    input: &[Complex<T>],
+) -> bool {
     let mut control_input = input.to_vec();
 
     let mut planner = FftPlanner::new();
-    let fft = planner.plan_fft(control.len(), control.fft_direction());
+    let fft = planner
+        .plan_fft(control.len(), control.fft_direction())
+        .expect("valid transform");
     assert_eq!(
         fft.len(),
         control.len(),
@@ -64,17 +69,22 @@ fn fft_matches_control<T: FftNum + Float>(control: Arc<dyn Fft<T>>, input: &[Com
         .max(fft.get_immutable_scratch_len());
     let mut scratch = vec![Zero::zero(); scratch_max];
 
-    control.process_with_scratch(&mut control_input, &mut scratch);
+    control
+        .process_with_scratch(&mut control_input, &mut scratch)
+        .expect("valid transform dimensions");
 
     let mut test_output_inplace = input.to_vec();
-    fft.process_with_scratch(&mut test_output_inplace, &mut scratch);
+    fft.process_with_scratch(&mut test_output_inplace, &mut scratch)
+        .expect("valid transform dimensions");
 
     let mut input_oop = input.to_vec();
     let mut test_output_oop = input.to_vec();
-    fft.process_outofplace_with_scratch(&mut input_oop, &mut test_output_oop, &mut scratch);
+    fft.process_outofplace_with_scratch(&mut input_oop, &mut test_output_oop, &mut scratch)
+        .expect("valid transform dimensions");
 
     let mut test_output_immut = input.to_vec();
-    fft.process_immutable_with_scratch(input, &mut test_output_immut, &mut scratch);
+    fft.process_immutable_with_scratch(input, &mut test_output_immut, &mut scratch)
+        .expect("valid transform dimensions");
 
     compare_vectors(&control_input, &test_output_inplace)
         && compare_vectors(&control_input, &test_output_oop)
@@ -97,7 +107,7 @@ fn random_signal<T: FftNum + SampleUniform>(length: usize) -> Vec<Complex<T>> {
 
 // A cache that makes setup for integration tests faster
 struct ControlCache<T: FftNum> {
-    fft_cache: Vec<Arc<dyn Fft<T>>>,
+    fft_cache: Vec<Arc<dyn Fft<T> + Send + Sync>>,
 }
 impl<T: FftNum> ControlCache<T> {
     // The convolution for an n-point DFT spans shifts -(n-1) through n-1.
@@ -115,19 +125,19 @@ impl<T: FftNum> ControlCache<T> {
 
         Self {
             fft_cache: (0..=max_power)
-                .map(|i| -> Arc<dyn Fft<T>> {
+                .map(|i| -> Arc<dyn Fft<T> + Send + Sync> {
                     let len = 1 << i;
-                    Arc::new(Radix4::new(len, direction))
+                    Arc::new(Radix4::new(len, direction).expect("valid transform"))
                 })
                 .collect(),
         }
     }
 
-    fn plan_fft(&self, len: usize) -> Arc<dyn Fft<T>> {
+    fn plan_fft(&self, len: usize) -> Arc<dyn Fft<T> + Send + Sync> {
         let inner_fft_len = Self::inner_len(len);
         let inner_fft_index = inner_fft_len.trailing_zeros() as usize;
         let inner_fft = Arc::clone(&self.fft_cache[inner_fft_index]);
-        Arc::new(BluesteinsAlgorithm::new(len, inner_fft))
+        Arc::new(BluesteinsAlgorithm::new(len, inner_fft).expect("valid transform"))
     }
 }
 

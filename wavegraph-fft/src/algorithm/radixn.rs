@@ -7,7 +7,7 @@ use crate::{Fft, FftNum, common::RadixFactor, simd::simd_radixn::SimdRadixN};
 pub struct RadixN<T: FftNum>(SimdRadixN<Complex<T>, T>);
 
 impl<T: FftNum> RadixN<T> {
-    pub fn new(factors: &[RadixFactor], base_fft: Arc<dyn Fft<T>>) -> Self {
+    pub fn new(factors: &[RadixFactor], base_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         Self(SimdRadixN::new(factors, base_fft))
     }
 }
@@ -23,7 +23,10 @@ mod unit_tests {
 
     use super::*;
 
-    fn new_fn<T: FftNum>(factors: &[RadixFactor], base_fft: Arc<dyn Fft<T>>) -> Arc<dyn Fft<T>> {
+    fn new_fn<T: FftNum>(
+        factors: &[RadixFactor],
+        base_fft: Arc<dyn Fft<T> + Send + Sync>,
+    ) -> Arc<dyn Fft<T> + Send + Sync> {
         Arc::new(RadixN::new(factors, base_fft))
     }
 

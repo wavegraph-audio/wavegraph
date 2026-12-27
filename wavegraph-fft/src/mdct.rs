@@ -32,10 +32,10 @@
 //!
 //! let fft = Butterfly4::<f32>::new(FftDirection::Forward);
 //! let mut rotations = [Complex32::default(); 4];
-//! let dct = Dct4ViaFft::new(&fft, &mut rotations);
+//! let dct = Dct4ViaFft::new(&fft, &mut rotations)?;
 //! let mut window = [0.0; 16];
 //! Window::Sine.fill_invertible(&mut window);
-//! let plan = MdctViaDct4::borrowed(&dct, &window);
+//! let plan = MdctViaDct4::borrowed(&dct, &window)?;
 //!
 //! // One nonzero block appears first on the right, then on the left.
 //! // Both contributions go into the same output block.
@@ -43,11 +43,12 @@
 //! let mut output = [0.0; 8];
 //! let mut bins = [0.0; 8];
 //! let mut scratch = [0.0; 16];
-//! plan.process_mdct_with_scratch(&[0.0; 8], &input, &mut bins, &mut scratch);
-//! plan.process_imdct_with_scratch(&bins, &mut [0.0; 8], &mut output, &mut scratch);
-//! plan.process_mdct_with_scratch(&input, &[0.0; 8], &mut bins, &mut scratch);
-//! plan.process_imdct_with_scratch(&bins, &mut output, &mut [0.0; 8], &mut scratch);
+//! plan.process_mdct_with_scratch(&[0.0; 8], &input, &mut bins, &mut scratch)?;
+//! plan.process_imdct_with_scratch(&bins, &mut [0.0; 8], &mut output, &mut scratch)?;
+//! plan.process_mdct_with_scratch(&input, &[0.0; 8], &mut bins, &mut scratch)?;
+//! plan.process_imdct_with_scratch(&bins, &mut output, &mut [0.0; 8], &mut scratch)?;
 //! assert!(output.iter().all(|x| (*x - 0.25).abs() < 1e-5));
+//! # Ok::<(), wavegraph_fft::TransformError>(())
 //! ```
 //!
 //! See Princen, Johnson, and Bradley, *Subband/Transform Coding Using
@@ -61,7 +62,7 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{fmt, ops::Deref};
 
 use crate::{
-    Length,
+    Length, TransformError,
     dct::{Dct4, DctNum, RequiredScratch},
 };
 
@@ -72,12 +73,12 @@ pub use inverse::{fill_fft_roots, fill_imdct_rotations, imdct_with_scratch, try_
 
 /// Analysis and synthesis of half-overlapping blocks. The length counts
 /// coefficients, which is also the number of samples in one block.
-pub trait Mdct<T: DctNum>: RequiredScratch + Length + Sync + Send {
+pub trait Mdct<T: DctNum>: RequiredScratch + Length {
     /// Writes N coefficients to `output`, preserving both input blocks.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if any block has a length other than N or if `scratch`
+    /// Returns an error if any block has a length other than N or if `scratch`
     /// contains fewer than [`RequiredScratch::get_scratch_len`] samples.
     fn process_mdct_with_scratch(
         &self,
@@ -85,14 +86,14 @@ pub trait Mdct<T: DctNum>: RequiredScratch + Length + Sync + Send {
         input_b: &[T],
         output: &mut [T],
         scratch: &mut [T],
-    );
+    ) -> Result<(), TransformError>;
 
     /// Adds the synthesis of N coefficients to two consecutive blocks.
     /// Zero each output block before its first contribution only.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if any block has a length other than N or if `scratch`
+    /// Returns an error if any block has a length other than N or if `scratch`
     /// contains fewer than [`RequiredScratch::get_scratch_len`] samples.
     fn process_imdct_with_scratch(
         &self,
@@ -100,7 +101,7 @@ pub trait Mdct<T: DctNum>: RequiredScratch + Length + Sync + Send {
         output_a: &mut [T],
         output_b: &mut [T],
         scratch: &mut [T],
-    );
+    ) -> Result<(), TransformError>;
 }
 
 /// Windowed MDCT using one N-point DCT-IV for either direction.
@@ -130,62 +131,64 @@ where
     D: Deref,
     D::Target: Length + RequiredScratch,
 {
-    fn build<T>(dct: D, window: W) -> Self
+    fn build<T>(dct: D, window: W) -> Result<Self, TransformError>
     where
         W: AsRef<[T]>,
     {
         let len = dct.len();
-        assert_eq!(
-            window.as_ref().len(),
-            window_len(len),
-            "wrong MDCT window length"
-        );
+        if window.as_ref().len() != window_len::<T>(len)? {
+            return Err(TransformError::LengthMismatch);
+        }
 
         // Synthesis must keep its input intact for the caller. Reserve
         // one coefficient block ahead of the inner transform's scratch.
-        let scratch_len = len
-            .checked_add(dct.get_scratch_len())
-            .expect("MDCT scratch length fits usize");
-        Self {
+        let scratch_len = scratch_len::<T>(len, dct.get_scratch_len())?;
+        Ok(Self {
             dct,
             window,
             len,
             scratch_len,
-        }
+        })
     }
 }
 
-fn window_len(len: usize) -> usize {
-    assert!(
-        len > 0 && len.is_multiple_of(2),
-        "MDCT length must be positive and even"
-    );
-    len.checked_mul(2).expect("MDCT window length fits usize")
+pub(crate) fn window_len<T>(len: usize) -> Result<usize, TransformError> {
+    if len == 0 || !len.is_multiple_of(2) {
+        return Err(TransformError::InvalidLength);
+    }
+    crate::dct::storage::<T>(len.checked_mul(2).ok_or(TransformError::SizeOverflow)?)
+}
+
+fn scratch_len<T>(len: usize, inner: usize) -> Result<usize, TransformError> {
+    crate::dct::storage::<T>(len.checked_add(inner).ok_or(TransformError::SizeOverflow)?)
 }
 
 impl<'a, T: DctNum, D: Dct4<T> + ?Sized> MdctViaDct4<&'a D, &'a [T]> {
     /// Borrows a DCT-IV and a caller-provided window without allocating.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics unless the DCT-IV length N is positive and even, the window
+    /// Returns an error unless the DCT-IV length N is positive and even, the window
     /// contains 2N values, and the scratch length fits in `usize`.
-    pub fn borrowed(dct: &'a D, window: &'a [T]) -> Self {
+    pub fn borrowed(dct: &'a D, window: &'a [T]) -> Result<Self, TransformError> {
         Self::build(dct, window)
     }
 }
 
 #[cfg(feature = "alloc")]
-impl<T: DctNum> MdctViaDct4<Arc<dyn Dct4<T>>, Box<[T]>> {
+impl<T: DctNum> MdctViaDct4<Arc<dyn Dct4<T> + Send + Sync>, Box<[T]>> {
     /// Builds an owned window by passing the frame length 2N to `window_fn`.
     /// Each plan retains its own window even if it shares the DCT-IV.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics unless the DCT-IV length N is positive and even, the callback
+    /// Returns an error unless the DCT-IV length N is positive and even, the callback
     /// returns 2N values, and both window and scratch lengths fit in `usize`.
-    pub fn new(dct: Arc<dyn Dct4<T>>, window_fn: impl FnOnce(usize) -> Vec<T>) -> Self {
-        let window = window_fn(window_len(dct.len()));
+    pub fn new(
+        dct: Arc<dyn Dct4<T> + Send + Sync>,
+        window_fn: impl FnOnce(usize) -> Result<Vec<T>, TransformError>,
+    ) -> Result<Self, TransformError> {
+        let window = window_fn(window_len::<T>(dct.len())?)?;
         Self::build(dct, window.into_boxed_slice())
     }
 }
@@ -204,24 +207,22 @@ impl<D, W> RequiredScratch for MdctViaDct4<D, W> {
 
 impl<D, W> MdctViaDct4<D, W> {
     // Check every length before touching either caller-owned output.
-    fn check<T>(&self, a: &[T], b: &[T], c: &[T], scratch: &[T]) {
-        assert_eq!(
-            [a.len(), b.len(), c.len()],
-            [self.len; 3],
-            "wrong MDCT block length"
-        );
-        assert!(
-            scratch.len() >= self.scratch_len,
-            "short MDCT scratch buffer"
-        );
+    fn check<T>(&self, a: &[T], b: &[T], c: &[T], scratch: &[T]) -> Result<(), TransformError> {
+        if [a.len(), b.len(), c.len()] != [self.len; 3] {
+            return Err(TransformError::LengthMismatch);
+        }
+        if scratch.len() < self.scratch_len {
+            return Err(TransformError::InsufficientScratch);
+        }
+        Ok(())
     }
 }
 
 impl<T: DctNum, D, W> Mdct<T> for MdctViaDct4<D, W>
 where
-    D: Deref + Send + Sync,
+    D: Deref,
     D::Target: Dct4<T>,
-    W: AsRef<[T]> + Send + Sync,
+    W: AsRef<[T]>,
 {
     fn process_mdct_with_scratch(
         &self,
@@ -229,12 +230,12 @@ where
         input_b: &[T],
         output: &mut [T],
         scratch: &mut [T],
-    ) {
-        self.check(input_a, input_b, output, scratch);
+    ) -> Result<(), TransformError> {
+        self.check(input_a, input_b, output, scratch)?;
 
         fold(self.window.as_ref(), input_a, input_b, output);
         self.dct
-            .process_dct4_with_scratch(output, &mut scratch[self.len..self.scratch_len]);
+            .process_dct4_with_scratch(output, &mut scratch[self.len..self.scratch_len])
     }
 
     fn process_imdct_with_scratch(
@@ -243,16 +244,17 @@ where
         output_a: &mut [T],
         output_b: &mut [T],
         scratch: &mut [T],
-    ) {
-        self.check(input, output_a, output_b, scratch);
+    ) -> Result<(), TransformError> {
+        self.check(input, output_a, output_b, scratch)?;
 
         // Synthesis applies the transpose of the analysis matrix. The
         // DCT-IV is symmetric, so apply the same transform to a copy.
         let (folded, work) = scratch[..self.scratch_len].split_at_mut(self.len);
         folded.copy_from_slice(input);
-        self.dct.process_dct4_with_scratch(folded, work);
+        self.dct.process_dct4_with_scratch(folded, work)?;
 
         overlap(self.window.as_ref(), folded, output_a, output_b);
+        Ok(())
     }
 }
 
@@ -302,4 +304,26 @@ pub(crate) fn overlap<T: DctNum>(
         output_b[reverse] = output_b[reverse] - low[i] * wb[reverse];
         output_b[half + i] = output_b[half + i] - low[i] * wb[half + i];
     }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn window_and_scratch_dimensions() {
+    let n: usize = kani::any();
+    let inner: usize = kani::any();
+    let limit = isize::MAX as usize / 4;
+    let frame = window_len::<f32>(n);
+    let workspace = scratch_len::<f32>(n, inner);
+    assert!(frame.is_ok() == (n >= 2 && n & 1 == 0 && n <= limit / 2));
+    assert!(workspace.is_ok() == (n <= limit && inner <= limit - n));
+    if let Ok(count) = frame {
+        assert!(count == 2 * n);
+    }
+    if let Ok(count) = workspace {
+        assert!(count == n + inner);
+    }
+    kani::cover!(
+        frame.is_ok() && workspace.is_err(),
+        "inner workspace too large"
+    );
 }

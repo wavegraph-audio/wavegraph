@@ -15,9 +15,9 @@ simd_planner! {
     /// use wavegraph_fft::{FftPlannerSse, num_complex::Complex};
     ///
     /// if let Ok(mut planner) = FftPlannerSse::new() {
-    ///     let fft = planner.plan_fft_forward(1024);
+    ///     let fft = planner.plan_fft_forward(1024).expect("valid transform dimensions");
     ///     let mut block = vec![Complex::<f32>::default(); fft.len()];
-    ///     fft.process(&mut block);
+    ///     fft.process(&mut block).expect("valid transform dimensions");
     /// }
     /// ~~~
     ///

@@ -1,31 +1,54 @@
-//! Run a batch of transforms with one reusable scratch buffer.
-//!
-//! A plan of length `n` consumes one block of `n` complex values per call
-//! to its kernel. Peel off whole blocks and check the remainder at the end.
-//! This avoids a division by a runtime length on the successful path. An
-//! empty batch has no blocks. A zero-length plan ignores all its buffers.
+//! Validate the entire batch before lending any block to a kernel.
+//! Scratch lengths count elements, independent of the number of blocks.
 
-/// Keep diagnostics out of the code generated for each kernel. If both
-/// the batch and scratch are too short, report the batch length first.
-#[cold]
-#[inline(never)]
-fn batch_error(n: usize, len: usize, output: usize, required: usize, available: usize) {
-    assert_eq!(
-        len, output,
-        "Provided FFT input buffer and output buffer must have the same length. Got input.len() = {len}, output.len() = {output}"
-    );
-    assert!(
-        len >= n,
-        "Provided FFT buffer was too small. Expected len = {n}, got len = {len}"
-    );
-    assert!(
-        len.is_multiple_of(n),
-        "Input FFT buffer must be a multiple of FFT length. Expected multiple of {n}, got len = {len}"
-    );
-    assert!(
-        available >= required,
-        "Not enough scratch space was provided. Expected scratch len >= {required}, got scratch len = {available}"
-    );
+use crate::TransformError;
+
+/// Validation is shared by all five paths. A zero-width plan ignores
+/// every argument, including output length and scratch requirements.
+#[inline]
+pub(crate) fn validate(
+    n: usize,
+    len: usize,
+    output: usize,
+    required: usize,
+    available: usize,
+) -> Result<(), TransformError> {
+    validate_with(n, len, output, required, available, usize::is_multiple_of)
+}
+
+// Isolate the single general division so a proof can observe its arguments
+// and result without encoding a second independent machine-word divider.
+#[inline]
+pub(crate) fn validate_with(
+    n: usize,
+    len: usize,
+    output: usize,
+    required: usize,
+    available: usize,
+    multiple: impl FnOnce(usize, usize) -> bool,
+) -> Result<(), TransformError> {
+    if n == 0 {
+        return Ok(());
+    }
+    if len != output {
+        return Err(TransformError::LengthMismatch);
+    }
+    // The common one-block and empty calls need no division. For powers
+    // of two only the low log2(n) bits determine the remainder.
+    if len != n && len != 0 {
+        let complete = if n & n.wrapping_sub(1) == 0 {
+            len & n.wrapping_sub(1) == 0
+        } else {
+            multiple(len, n)
+        };
+        if !complete {
+            return Err(TransformError::IncompleteBlock);
+        }
+    }
+    if available < required {
+        return Err(TransformError::InsufficientScratch);
+    }
+    Ok(())
 }
 
 /// Each kernel receives the exact scratch prefix it requested. Driving
@@ -38,27 +61,25 @@ fn run_blocks<T>(
     scratch: &mut [T],
     n: usize,
     required: usize,
-    mut process: impl FnMut(&mut [T], &mut [T]),
-) {
+    mut process: impl FnMut(&mut [T], &mut [T]) -> Result<(), TransformError>,
+) -> Result<(), TransformError> {
     if n == 0 {
-        return;
+        return Ok(());
     }
 
-    let available = scratch.len();
-    if len != output.len() || available < required {
-        return batch_error(n, len, output.len(), required, available);
-    }
+    validate(n, len, output.len(), required, scratch.len())?;
 
     // Both cursors advance by n. Starting them with the same length
     // lets the optimizer eliminate a bounds check on every input block.
     let mut remaining = &mut output[..len];
     let work = &mut scratch[..required];
+    if len == n {
+        return process(remaining, work);
+    }
     while let Some(block) = remaining.split_off_mut(..n) {
-        process(block, work);
+        process(block, work)?;
     }
-    if !remaining.is_empty() {
-        batch_error(n, len, len, required, available);
-    }
+    Ok(())
 }
 
 /// Supply the same block for reads and writes.
@@ -68,9 +89,9 @@ pub(crate) fn fft_helper_inplace<T>(
     scratch: &mut [T],
     n: usize,
     required: usize,
-    process: impl FnMut(&mut [T], &mut [T]),
-) {
-    run_blocks(buffer.len(), buffer, scratch, n, required, process);
+    process: impl FnMut(&mut [T], &mut [T]) -> Result<(), TransformError>,
+) -> Result<(), TransformError> {
+    run_blocks(buffer.len(), buffer, scratch, n, required, process)
 }
 
 /// Drive the batch from the output and provide a read-only input block.
@@ -81,12 +102,12 @@ pub(crate) fn fft_helper_immut<T>(
     scratch: &mut [T],
     n: usize,
     required: usize,
-    mut process: impl FnMut(&[T], &mut [T], &mut [T]),
-) {
+    mut process: impl FnMut(&[T], &mut [T], &mut [T]) -> Result<(), TransformError>,
+) -> Result<(), TransformError> {
     run_blocks(input.len(), output, scratch, n, required, |dest, work| {
         let source = input.split_off(..n).expect("matching input block");
-        process(source, dest, work);
-    });
+        process(source, dest, work)
+    })
 }
 
 /// A writable input block can also serve as workspace for the kernel.
@@ -97,12 +118,12 @@ pub(crate) fn fft_helper_outofplace<T>(
     scratch: &mut [T],
     n: usize,
     required: usize,
-    mut process: impl FnMut(&mut [T], &mut [T], &mut [T]),
-) {
+    mut process: impl FnMut(&mut [T], &mut [T], &mut [T]) -> Result<(), TransformError>,
+) -> Result<(), TransformError> {
     run_blocks(input.len(), output, scratch, n, required, |dest, work| {
         let source = input.split_off_mut(..n).expect("matching input block");
-        process(source, dest, work);
-    });
+        process(source, dest, work)
+    })
 }
 
 /// Some SIMD butterflies compute two independent transforms in parallel.
@@ -120,12 +141,12 @@ pub(crate) fn fft_helper_inplace_unroll2x<T>(
     n: usize,
     mut pair: impl FnMut(&mut [T]),
     mut single: impl FnMut(&mut [T]),
-) {
+) -> Result<(), TransformError> {
     if n == 0 {
-        return;
+        return Ok(());
     }
 
-    let len = buffer.len();
+    validate(n, buffer.len(), buffer.len(), 0, 0)?;
     if let Some(width) = n.checked_mul(2) {
         while let Some(blocks) = buffer.split_off_mut(..width) {
             pair(blocks);
@@ -134,9 +155,8 @@ pub(crate) fn fft_helper_inplace_unroll2x<T>(
 
     if buffer.len() == n {
         single(buffer);
-    } else if !buffer.is_empty() {
-        batch_error(n, len, len, 0, 0);
     }
+    Ok(())
 }
 
 /// Process pairs with separate input and output buffers. Both cursors
@@ -155,15 +175,13 @@ pub(crate) fn fft_helper_immut_unroll2x<T>(
     n: usize,
     mut pair: impl FnMut(&[T], &mut [T]),
     mut single: impl FnMut(&[T], &mut [T]),
-) {
+) -> Result<(), TransformError> {
     if n == 0 {
-        return;
+        return Ok(());
     }
 
     let len = input.len();
-    if len != output.len() {
-        return batch_error(n, len, output.len(), 0, 0);
-    }
+    validate(n, len, output.len(), 0, 0)?;
 
     let mut output = &mut output[..len];
     if let Some(width) = n.checked_mul(2) {
@@ -177,9 +195,8 @@ pub(crate) fn fft_helper_immut_unroll2x<T>(
 
     if input.len() == n {
         single(input, output);
-    } else if !input.is_empty() {
-        batch_error(n, len, len, 0, 0);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -199,22 +216,27 @@ mod tests {
             |src, dst, work| {
                 dst.copy_from_slice(work);
                 work.copy_from_slice(src);
+                Ok(())
             },
-        );
+        )
+        .expect("valid transform");
         assert_eq!(output, [9, 8, 1, 2]);
         assert_eq!(scratch, [3, 4, 7]);
     }
 
     #[test]
     fn empty_batches_and_zero_length_plans_skip_the_kernel() {
-        fft_helper_inplace::<u8>(&mut [], &mut [], 2, 0, |_, _| unreachable!());
-        fft_helper_outofplace(&mut [1], &mut [], &mut [], 0, 2, |_, _, _| unreachable!());
+        fft_helper_inplace::<u8>(&mut [], &mut [], 2, 0, |_, _| unreachable!())
+            .expect("valid transform");
+        fft_helper_outofplace(&mut [1], &mut [], &mut [], 0, 2, |_, _, _| unreachable!())
+            .expect("valid transform");
     }
 
     #[test]
     fn odd_batches_use_the_single_butterfly_for_the_tail() {
         let mut batch = [0; 6];
-        fft_helper_inplace_unroll2x(&mut batch, 2, |pair| pair.fill(2), |tail| tail.fill(1));
+        fft_helper_inplace_unroll2x(&mut batch, 2, |pair| pair.fill(2), |tail| tail.fill(1))
+            .expect("valid transform");
         assert_eq!(batch, [2, 2, 2, 2, 1, 1]);
 
         let mut output = [0; 6];
@@ -224,38 +246,56 @@ mod tests {
             2,
             |src, dst| dst.copy_from_slice(src),
             |src, dst| dst.copy_from_slice(src),
-        );
+        )
+        .expect("valid transform");
         assert_eq!(output, batch);
     }
 
     #[test]
-    #[should_panic(expected = "Not enough scratch space")]
-    fn rejects_short_scratch() {
-        fft_helper_inplace(&mut [0; 2], &mut [0], 2, 2, |_, _| unreachable!());
-    }
-
-    #[test]
-    #[should_panic(expected = "must have the same length")]
-    fn rejects_unmatched_buffers() {
-        fft_helper_outofplace(
-            &mut [0; 2],
-            &mut [0; 4],
-            &mut [],
-            2,
-            0,
-            |_, _, _| unreachable!(),
+    fn reject_before_the_first_write() {
+        let mut input = [1; 5];
+        let mut output = [2; 5];
+        let mut scratch = [3; 2];
+        assert_eq!(
+            fft_helper_inplace(&mut input, &mut scratch, 4, 2, |_, _| unreachable!()),
+            Err(TransformError::IncompleteBlock)
         );
-    }
-
-    #[test]
-    #[should_panic(expected = "must be a multiple")]
-    fn rejects_a_partial_final_block() {
-        fft_helper_inplace(&mut [0; 5], &mut [], 2, 0, |_, _| {});
-    }
-
-    #[test]
-    #[should_panic(expected = "must be a multiple")]
-    fn rejects_a_partial_block_after_a_pair() {
-        fft_helper_immut_unroll2x(&[0; 5], &mut [0; 5], 2, |_, _| {}, |_, _| unreachable!());
+        assert_eq!(
+            fft_helper_outofplace(
+                &mut input,
+                &mut output[..4],
+                &mut scratch,
+                4,
+                3,
+                |_, _, _| unreachable!()
+            ),
+            Err(TransformError::LengthMismatch)
+        );
+        assert_eq!(
+            fft_helper_immut(
+                &input[..4],
+                &mut output[..4],
+                &mut scratch,
+                4,
+                3,
+                |_, _, _| unreachable!()
+            ),
+            Err(TransformError::InsufficientScratch)
+        );
+        assert_eq!(
+            fft_helper_immut_unroll2x(
+                &input,
+                &mut output,
+                2,
+                |_, _| unreachable!(),
+                |_, _| unreachable!()
+            ),
+            Err(TransformError::IncompleteBlock)
+        );
+        assert_eq!(
+            fft_helper_inplace_unroll2x(&mut input, 2, |_| unreachable!(), |_| unreachable!()),
+            Err(TransformError::IncompleteBlock)
+        );
+        assert_eq!((input, output, scratch), ([1; 5], [2; 5], [3; 2]));
     }
 }

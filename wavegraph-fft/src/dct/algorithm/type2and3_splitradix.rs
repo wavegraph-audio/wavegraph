@@ -9,15 +9,15 @@ use num_complex::Complex;
 
 use super::type2and3_butterflies::negate_odd;
 use super::type4_convert_to_type3::recursive_scratch_len;
-use crate::Length;
 use crate::dct::{
     Dct2, Dct3, DctNum, Dst2, Dst3, RequiredScratch, TransformType2And3, checked_scratch, twiddles,
 };
+use crate::{Length, TransformError};
 
 /// Power-of-two DCT-II, DCT-III, DST-II, and DST-III.
 pub struct Type2And3SplitRadix<T> {
-    half: Arc<dyn TransformType2And3<T>>,
-    quarter: Arc<dyn TransformType2And3<T>>,
+    half: Arc<dyn TransformType2And3<T> + Send + Sync>,
+    quarter: Arc<dyn TransformType2And3<T> + Send + Sync>,
     twiddles: Box<[Complex<T>]>,
     scratch_len: usize,
 }
@@ -34,44 +34,47 @@ impl<T> fmt::Debug for Type2And3SplitRadix<T> {
 impl<T: DctNum> Type2And3SplitRadix<T> {
     /// Builds a length-N transform using plans for N/2 and N/4.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the sizes disagree, N is not a power of two of at
+    /// Returns an error if the sizes disagree, N is not a power of two of at
     /// least four, or the length calculations exceed the address space.
-    #[must_use]
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "the checked period bounds all block and twiddle indices"
     )]
     pub fn new(
-        half: Arc<dyn TransformType2And3<T>>,
-        quarter: Arc<dyn TransformType2And3<T>>,
-    ) -> Self {
+        half: Arc<dyn TransformType2And3<T> + Send + Sync>,
+        quarter: Arc<dyn TransformType2And3<T> + Send + Sync>,
+    ) -> Result<Self, TransformError> {
         let q = quarter.len();
-        assert!(q.is_power_of_two(), "quarter length must be a power of two");
-        let period = q.checked_mul(16).expect("split-radix period fits usize");
-        assert_eq!(half.len(), 2 * q, "inner lengths must have a ratio of two");
+        if !q.is_power_of_two() {
+            return Err(TransformError::InvalidLength);
+        }
+        let period = crate::dct::period(q, 16)?;
+        if half.len() != 2 * q {
+            return Err(TransformError::LengthMismatch);
+        }
+        let largest = half.get_scratch_len().max(quarter.get_scratch_len());
+        let scratch_len = recursive_scratch_len::<T>(4 * q, largest)?;
 
         // Each angle theta_j = pi (j+1/2)/N corresponds to the
         // (2j+1)th root of unity of order 4N = 16q.
         let twiddles = (0..q)
             .map(|j| twiddles::single_twiddle(2 * j + 1, period).conj())
             .collect();
-        let largest = half.get_scratch_len().max(quarter.get_scratch_len());
-        let scratch_len = recursive_scratch_len(4 * q, largest);
-        Self {
+        Ok(Self {
             half,
             quarter,
             twiddles,
             scratch_len,
-        }
+        })
     }
 
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "all indices are bounded by N = 4q and the rotations use real samples"
     )]
-    fn type2(&self, buffer: &mut [T], scratch: &mut [T]) {
+    fn type2(&self, buffer: &mut [T], scratch: &mut [T]) -> Result<(), TransformError> {
         let n = self.len();
         let h = n / 2;
         let q = n / 4;
@@ -106,9 +109,9 @@ impl<T: DctNum> Type2And3SplitRadix<T> {
         } else {
             extra
         };
-        self.half.process_dct2_with_scratch(even, work);
-        self.quarter.process_dct2_with_scratch(cosine, work);
-        self.quarter.process_dct2_with_scratch(sine, work);
+        self.half.process_dct2_with_scratch(even, work)?;
+        self.quarter.process_dct2_with_scratch(cosine, work)?;
+        self.quarter.process_dct2_with_scratch(sine, work)?;
 
         // Interleave the three results. The sine coefficient vanishes
         // at m=0 and the cosine coefficient vanishes at m=q.
@@ -123,13 +126,14 @@ impl<T: DctNum> Type2And3SplitRadix<T> {
             buffer[4 * m - 1] = cosine[m] - s;
             buffer[4 * m + 1] = cosine[m] + s;
         }
+        Ok(())
     }
 
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "all indices are bounded by N = 4q and the rotations use real samples"
     )]
-    fn type3(&self, buffer: &mut [T], scratch: &mut [T]) {
+    fn type3(&self, buffer: &mut [T], scratch: &mut [T]) -> Result<(), TransformError> {
         let n = self.len();
         let h = n / 2;
         let q = n / 4;
@@ -156,9 +160,9 @@ impl<T: DctNum> Type2And3SplitRadix<T> {
         } else {
             extra
         };
-        self.half.process_dct3_with_scratch(even, work);
-        self.quarter.process_dct3_with_scratch(cosine, work);
-        self.quarter.process_dct3_with_scratch(sine, work);
+        self.half.process_dct3_with_scratch(even, work)?;
+        self.quarter.process_dct3_with_scratch(cosine, work)?;
+        self.quarter.process_dct3_with_scratch(sine, work)?;
 
         // Undo the sine modulation, rotate by theta_j, and combine
         // each odd contribution with both reflected copies of the even one.
@@ -171,38 +175,57 @@ impl<T: DctNum> Type2And3SplitRadix<T> {
             buffer[h - 1 - j] = even[h - 1 - j] + y;
             buffer[h + j] = even[h - 1 - j] - y;
         }
+        Ok(())
     }
 }
 
 impl<T: DctNum> Dct2<T> for Type2And3SplitRadix<T> {
-    fn process_dct2_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch);
-        self.type2(buffer, scratch);
+    fn process_dct2_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch)?;
+        self.type2(buffer, scratch)
     }
 }
 
 impl<T: DctNum> Dst2<T> for Type2And3SplitRadix<T> {
-    fn process_dst2_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch);
+    fn process_dst2_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch)?;
         negate_odd(buffer);
-        self.type2(buffer, scratch);
+        self.type2(buffer, scratch)?;
         buffer.reverse();
+        Ok(())
     }
 }
 
 impl<T: DctNum> Dct3<T> for Type2And3SplitRadix<T> {
-    fn process_dct3_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch);
-        self.type3(buffer, scratch);
+    fn process_dct3_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch)?;
+        self.type3(buffer, scratch)
     }
 }
 
 impl<T: DctNum> Dst3<T> for Type2And3SplitRadix<T> {
-    fn process_dst3_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch);
+    fn process_dst3_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch)?;
         buffer.reverse();
-        self.type3(buffer, scratch);
+        self.type3(buffer, scratch)?;
         negate_odd(buffer);
+        Ok(())
     }
 }
 

@@ -90,7 +90,7 @@ pub fn check_fft_algorithm<T: FftNum + Float + SampleUniform>(
     let n = 3;
 
     //test the forward direction
-    let dft = Dft::new(len, direction);
+    let dft = Dft::new(len, direction).expect("valid transform");
 
     let dirty_scratch_value = Complex::one() * T::from_i32(100).expect("100 fits the test scalar");
 
@@ -98,13 +98,15 @@ pub fn check_fft_algorithm<T: FftNum + Float + SampleUniform>(
     let reference_input = random_signal(len * n);
     let mut expected_output = reference_input.clone();
     let mut dft_scratch = vec![Zero::zero(); dft.get_inplace_scratch_len()];
-    dft.process_with_scratch(&mut expected_output, &mut dft_scratch);
+    dft.process_with_scratch(&mut expected_output, &mut dft_scratch)
+        .expect("valid transform dimensions");
 
     // test process()
     {
         let mut buffer = reference_input.clone();
 
-        fft.process(&mut buffer);
+        fft.process(&mut buffer)
+            .expect("valid transform dimensions");
 
         assert!(
             compare_vectors(&expected_output, &buffer),
@@ -120,7 +122,8 @@ pub fn check_fft_algorithm<T: FftNum + Float + SampleUniform>(
         let mut buffer = reference_input.clone();
         let mut scratch = vec![Zero::zero(); fft.get_inplace_scratch_len()];
 
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
 
         assert!(
             compare_vectors(&expected_output, &buffer),
@@ -136,7 +139,8 @@ pub fn check_fft_algorithm<T: FftNum + Float + SampleUniform>(
             }
             buffer.copy_from_slice(&reference_input);
 
-            fft.process_with_scratch(&mut buffer, &mut scratch);
+            fft.process_with_scratch(&mut buffer, &mut scratch)
+                .expect("valid transform dimensions");
 
             assert!(
                 compare_vectors(&expected_output, &buffer),
@@ -153,7 +157,8 @@ pub fn check_fft_algorithm<T: FftNum + Float + SampleUniform>(
         let mut scratch = vec![Zero::zero(); fft.get_outofplace_scratch_len()];
         let mut output = vec![Zero::zero(); n * len];
 
-        fft.process_outofplace_with_scratch(&mut input, &mut output, &mut scratch);
+        fft.process_outofplace_with_scratch(&mut input, &mut output, &mut scratch)
+            .expect("valid transform dimensions");
 
         assert!(
             compare_vectors(&expected_output, &output),
@@ -169,7 +174,8 @@ pub fn check_fft_algorithm<T: FftNum + Float + SampleUniform>(
             }
             input.copy_from_slice(&reference_input);
 
-            fft.process_outofplace_with_scratch(&mut input, &mut output, &mut scratch);
+            fft.process_outofplace_with_scratch(&mut input, &mut output, &mut scratch)
+                .expect("valid transform dimensions");
 
             assert!(
                 compare_vectors(&expected_output, &output),
@@ -186,7 +192,8 @@ pub fn check_fft_algorithm<T: FftNum + Float + SampleUniform>(
         let mut scratch = vec![Zero::zero(); fft.get_immutable_scratch_len()];
         let mut output = vec![Zero::zero(); n * len];
 
-        fft.process_immutable_with_scratch(&input, &mut output, &mut scratch);
+        fft.process_immutable_with_scratch(&input, &mut output, &mut scratch)
+            .expect("valid transform dimensions");
 
         assert!(
             compare_vectors(&expected_output, &output),
@@ -202,7 +209,8 @@ pub fn check_fft_algorithm<T: FftNum + Float + SampleUniform>(
             }
             input.copy_from_slice(&reference_input);
 
-            fft.process_immutable_with_scratch(&input, &mut output, &mut scratch);
+            fft.process_immutable_with_scratch(&input, &mut output, &mut scratch)
+                .expect("valid transform dimensions");
 
             assert!(
                 compare_vectors(&expected_output, &output),
@@ -220,7 +228,7 @@ pub fn check_parallel_fft<V: SimdVector + core::fmt::Debug, const LEN: usize>(
 ) where
     V::ScalarType: Float + SampleUniform,
 {
-    let dft = Dft::new(LEN, direction);
+    let dft = Dft::new(LEN, direction).expect("valid transform");
 
     let n = 3 * V::COMPLEX_PER_VECTOR;
 
@@ -228,7 +236,8 @@ pub fn check_parallel_fft<V: SimdVector + core::fmt::Debug, const LEN: usize>(
     let reference_input = random_signal::<V::ScalarType>(LEN * n);
     let mut reference_output = reference_input.clone();
     let mut dft_scratch = vec![Zero::zero(); dft.get_inplace_scratch_len()];
-    dft.process_with_scratch(&mut reference_output, &mut dft_scratch);
+    dft.process_with_scratch(&mut reference_output, &mut dft_scratch)
+        .expect("valid transform dimensions");
 
     for (input, expected_output) in reference_input
         .chunks(LEN * V::COMPLEX_PER_VECTOR)
@@ -294,34 +303,41 @@ impl<T: FftNum> Fft<T> for BigScratchAlgorithm {
         _input: &[Complex<T>],
         _output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         assert!(
             scratch.len() >= self.immut_scratch,
             "Not enough immut scratch provided, self={:?}, provided scratch={}",
             self,
             scratch.len()
         );
+        Ok(())
     }
-    fn process_with_scratch(&self, _buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+    fn process_with_scratch(
+        &self,
+        _buffer: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         assert!(
             scratch.len() >= self.inplace_scratch,
             "Not enough inplace scratch provided, self={:?}, provided scratch={}",
             self,
             scratch.len()
         );
+        Ok(())
     }
     fn process_outofplace_with_scratch(
         &self,
         _input: &mut [Complex<T>],
         _output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         assert!(
             scratch.len() >= self.outofplace_scratch,
             "Not enough OOP scratch provided, self={:?}, provided scratch={}",
             self,
             scratch.len()
         );
+        Ok(())
     }
     fn get_inplace_scratch_len(&self) -> usize {
         self.inplace_scratch
@@ -344,7 +360,10 @@ impl Direction for BigScratchAlgorithm {
     }
 }
 
-pub fn construct_base<T: FftNum>(n: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+pub fn construct_base<T: FftNum>(
+    n: usize,
+    direction: FftDirection,
+) -> Arc<dyn Fft<T> + Send + Sync> {
     match n {
         1 => Arc::new(Butterfly1::new(direction)),
         2 => Arc::new(Butterfly2::new(direction)),

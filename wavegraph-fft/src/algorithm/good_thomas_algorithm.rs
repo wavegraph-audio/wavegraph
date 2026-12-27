@@ -11,13 +11,11 @@ use crate::{FftDirection, common::FftNum};
 
 // A pair of residues identifies a unique index modulo width * height
 // precisely when the two lengths are coprime.
-fn check_dimensions(width: usize, height: usize) {
-    assert!(width > 0 && height > 0, "FFT lengths must be positive");
-    assert_eq!(
-        width.gcd(&height),
-        1,
-        "Good-Thomas requires coprime lengths, got {width} and {height}"
-    );
+fn check_dimensions(width: usize, height: usize) -> Result<(), crate::TransformError> {
+    if width == 0 || height == 0 || width.gcd(&height) != 1 {
+        return Err(crate::TransformError::InvalidLength);
+    }
+    Ok(())
 }
 
 /// Implementation of the [Good-Thomas Algorithm (AKA Prime Factor Algorithm)](https://en.wikipedia.org/wiki/Prime-factor_FFT_algorithm)
@@ -40,19 +38,19 @@ fn check_dimensions(width: usize, height: usize) {
 /// // we need to find an n1 and n2 such that n1 * n2 == 1200 and GCD(n1, n2) == 1
 /// // n1 = 48 and n2 = 25 satisfies this
 /// let mut planner = FftPlanner::new();
-/// let inner_fft_n1 = planner.plan_fft_forward(48);
-/// let inner_fft_n2 = planner.plan_fft_forward(25);
+/// let inner_fft_n1 = planner.plan_fft_forward(48).expect("valid transform dimensions");
+/// let inner_fft_n2 = planner.plan_fft_forward(25).expect("valid transform dimensions");
 ///
 /// // the good-thomas FFT length will be inner_fft_n1.len() * inner_fft_n2.len() = 1200
-/// let fft = GoodThomasAlgorithm::new(inner_fft_n1, inner_fft_n2);
-/// fft.process(&mut buffer);
+/// let fft = GoodThomasAlgorithm::new(inner_fft_n1, inner_fft_n2).expect("valid plan");
+/// fft.process(&mut buffer).expect("valid transform dimensions");
 /// ~~~
 pub struct GoodThomasAlgorithm<T> {
     width: usize,
-    width_size_fft: Arc<dyn Fft<T>>,
+    width_size_fft: Arc<dyn Fft<T> + Send + Sync>,
 
     height: usize,
-    height_size_fft: Arc<dyn Fft<T>>,
+    height_size_fft: Arc<dyn Fft<T> + Send + Sync>,
 
     reduced_width: StrengthReducedUsize,
     reduced_width_plus_one: StrengthReducedUsize,
@@ -66,24 +64,23 @@ pub struct GoodThomasAlgorithm<T> {
 impl<T: FftNum> GoodThomasAlgorithm<T> {
     /// Combines two transforms into an FFT of length `width_fft.len() * height_fft.len()`.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the directions differ, either length is zero,
+    /// Returns an error if the directions differ, either length is zero,
     /// the lengths are not coprime, or a required buffer length overflows.
-    pub fn new(mut width_fft: Arc<dyn Fft<T>>, mut height_fft: Arc<dyn Fft<T>>) -> Self {
-        assert_eq!(
-            width_fft.fft_direction(),
-            height_fft.fft_direction(),
-            "width_fft and height_fft must have the same direction. got width direction={}, height direction={}",
-            width_fft.fft_direction(),
-            height_fft.fft_direction()
-        );
+    pub fn new(
+        mut width_fft: Arc<dyn Fft<T> + Send + Sync>,
+        mut height_fft: Arc<dyn Fft<T> + Send + Sync>,
+    ) -> Result<Self, crate::TransformError> {
+        if width_fft.fft_direction() != height_fft.fft_direction() {
+            return Err(crate::TransformError::InvalidDirection);
+        }
 
         let mut width = width_fft.len();
         let mut height = height_fft.len();
         let direction = width_fft.fft_direction();
 
-        check_dimensions(width, height);
+        check_dimensions(width, height)?;
 
         // The row permutation below relies on width <= height so that each
         // row wraps at most once as we advance by width + 1.
@@ -94,12 +91,13 @@ impl<T: FftNum> GoodThomasAlgorithm<T> {
 
         let len = width
             .checked_mul(height)
-            .expect("GoodThomasAlgorithm length overflow");
+            .ok_or(crate::TransformError::SizeOverflow)?;
+        crate::plan::check_len::<T>(len)?;
 
         let scratch =
-            super::ScratchLengths::for_passes(len, width_fft.as_ref(), height_fft.as_ref());
+            super::ScratchLengths::for_passes(len, width_fft.as_ref(), height_fft.as_ref())?;
 
-        Self {
+        Ok(Self {
             width,
             width_size_fft: width_fft,
 
@@ -108,14 +106,16 @@ impl<T: FftNum> GoodThomasAlgorithm<T> {
 
             reduced_width: StrengthReducedUsize::new(width),
             reduced_width_plus_one: StrengthReducedUsize::new(
-                width.checked_add(1).expect("Good-Thomas stride overflow"),
+                width
+                    .checked_add(1)
+                    .ok_or(crate::TransformError::SizeOverflow)?,
             ),
 
             scratch,
 
             len,
             direction,
-        }
+        })
     }
 
     #[allow(
@@ -207,7 +207,11 @@ impl<T: FftNum> GoodThomasAlgorithm<T> {
         }
     }
 
-    fn perform_fft_inplace(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+    fn perform_fft_inplace(
+        &self,
+        buffer: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         let (scratch, inner_scratch) = scratch.split_at_mut(self.len());
 
         // Re-index the input, copying from the buffer to the scratch in the process
@@ -220,17 +224,18 @@ impl<T: FftNum> GoodThomasAlgorithm<T> {
             &mut buffer[..]
         };
         self.width_size_fft
-            .process_with_scratch(scratch, width_scratch);
+            .process_with_scratch(scratch, width_scratch)?;
 
         // transpose
         transpose::transpose(scratch, buffer, self.width, self.height);
 
         // run FFTs of size 'height'
         self.height_size_fft
-            .process_outofplace_with_scratch(buffer, scratch, inner_scratch);
+            .process_outofplace_with_scratch(buffer, scratch, inner_scratch)?;
 
         // Re-index the output, copying from the scratch to the buffer in the process
         self.reindex_output(scratch, buffer);
+        Ok(())
     }
 
     fn perform_fft_immut(
@@ -238,12 +243,12 @@ impl<T: FftNum> GoodThomasAlgorithm<T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         // Re-index the input, copying from the input to the output in the process
         self.reindex_input(input, output);
 
         // run FFTs of size `width`
-        self.width_size_fft.process_with_scratch(output, scratch);
+        self.width_size_fft.process_with_scratch(output, scratch)?;
 
         let (scratch, inner_scratch) = scratch.split_at_mut(self.len());
 
@@ -252,10 +257,11 @@ impl<T: FftNum> GoodThomasAlgorithm<T> {
 
         // run FFTs of size 'height'
         self.height_size_fft
-            .process_with_scratch(scratch, inner_scratch);
+            .process_with_scratch(scratch, inner_scratch)?;
 
         // Re-index the output, copying from the input to the output in the process
         self.reindex_output(scratch, output);
+        Ok(())
     }
 
     fn perform_fft_out_of_place(
@@ -263,7 +269,7 @@ impl<T: FftNum> GoodThomasAlgorithm<T> {
         input: &mut [Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         // Re-index the input, copying from the input to the output in the process
         self.reindex_input(input, output);
 
@@ -274,7 +280,7 @@ impl<T: FftNum> GoodThomasAlgorithm<T> {
             &mut input[..]
         };
         self.width_size_fft
-            .process_with_scratch(output, width_scratch);
+            .process_with_scratch(output, width_scratch)?;
 
         // transpose
         transpose::transpose(output, input, self.width, self.height);
@@ -286,10 +292,11 @@ impl<T: FftNum> GoodThomasAlgorithm<T> {
             &mut output[..]
         };
         self.height_size_fft
-            .process_with_scratch(input, height_scratch);
+            .process_with_scratch(input, height_scratch)?;
 
         // Re-index the output, copying from the input to the output in the process
         self.reindex_output(input, output);
+        Ok(())
     }
 }
 boilerplate_fft!(
@@ -324,15 +331,15 @@ boilerplate_fft!(
 /// let inner_fft_n2 = Arc::new(Butterfly8::new(FftDirection::Forward));
 ///
 /// // the good-thomas FFT length will be inner_fft_n1.len() * inner_fft_n2.len() = 56
-/// let fft = GoodThomasAlgorithmSmall::new(inner_fft_n1, inner_fft_n2);
-/// fft.process(&mut buffer);
+/// let fft = GoodThomasAlgorithmSmall::new(inner_fft_n1, inner_fft_n2).expect("valid plan");
+/// fft.process(&mut buffer).expect("valid transform dimensions");
 /// ~~~
 pub struct GoodThomasAlgorithmSmall<T> {
     width: usize,
-    width_size_fft: Arc<dyn Fft<T>>,
+    width_size_fft: Arc<dyn Fft<T> + Send + Sync>,
 
     height: usize,
-    height_size_fft: Arc<dyn Fft<T>>,
+    height_size_fft: Arc<dyn Fft<T> + Send + Sync>,
 
     input_output_map: Box<[usize]>,
 
@@ -342,61 +349,38 @@ pub struct GoodThomasAlgorithmSmall<T> {
 impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
     /// Combines two transforms into an FFT of length `width_fft.len() * height_fft.len()`.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the directions differ, either length is zero,
+    /// Returns an error if the directions differ, either length is zero,
     /// the lengths are not coprime, or a required table length overflows.
     /// Each inner FFT must also use no out-of-place scratch and at most
     /// its own length in scratch elements for in-place transforms.
-    pub fn new(width_fft: Arc<dyn Fft<T>>, height_fft: Arc<dyn Fft<T>>) -> Self {
-        assert_eq!(
-            width_fft.fft_direction(),
-            height_fft.fft_direction(),
-            "n1_fft and height_fft must have the same direction. got width direction={}, height direction={}",
-            width_fft.fft_direction(),
-            height_fft.fft_direction()
-        );
+    pub fn new(
+        width_fft: Arc<dyn Fft<T> + Send + Sync>,
+        height_fft: Arc<dyn Fft<T> + Send + Sync>,
+    ) -> Result<Self, crate::TransformError> {
+        if width_fft.fft_direction() != height_fft.fft_direction() {
+            return Err(crate::TransformError::InvalidDirection);
+        }
 
         let width = width_fft.len();
         let height = height_fft.len();
         let len = width
             .checked_mul(height)
-            .expect("GoodThomasAlgorithmSmall length overflow");
-        check_dimensions(width, height);
+            .ok_or(crate::TransformError::SizeOverflow)?;
+        crate::plan::check_len::<T>(len)?;
+        check_dimensions(width, height)?;
 
-        assert_eq!(
-            width_fft.get_outofplace_scratch_len(),
-            0,
-            "GoodThomasAlgorithmSmall should only be used with algorithms that require 0 out-of-place scratch. Width FFT (len={}) requires {}, should require 0",
-            width,
-            width_fft.get_outofplace_scratch_len()
-        );
-        assert_eq!(
-            height_fft.get_outofplace_scratch_len(),
-            0,
-            "GoodThomasAlgorithmSmall should only be used with algorithms that require 0 out-of-place scratch. Height FFT (len={}) requires {}, should require 0",
-            height,
-            height_fft.get_outofplace_scratch_len()
-        );
-
-        assert!(
-            width_fft.get_inplace_scratch_len() <= width,
-            "GoodThomasAlgorithmSmall should only be used with algorithms that require little inplace scratch. Width FFT (len={}) requires {}, should require {} or less",
-            width,
-            width_fft.get_inplace_scratch_len(),
-            width
-        );
-        assert!(
-            height_fft.get_inplace_scratch_len() <= height,
-            "GoodThomasAlgorithmSmall should only be used with algorithms that require little inplace scratch. Height FFT (len={}) requires {}, should require {} or less",
-            height,
-            height_fft.get_inplace_scratch_len(),
-            height
-        );
+        for plan in [&width_fft, &height_fft] {
+            if plan.get_outofplace_scratch_len() != 0 || plan.get_inplace_scratch_len() > plan.len()
+            {
+                return Err(crate::TransformError::InsufficientScratch);
+            }
+        }
 
         let input_output_map = Self::index_maps(width, height, len);
 
-        Self {
+        Ok(Self {
             direction: width_fft.fft_direction(),
 
             width,
@@ -406,7 +390,7 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
             height_size_fft: height_fft,
 
             input_output_map,
-        }
+        })
     }
 
     #[allow(
@@ -445,7 +429,7 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         input: &[Complex<T>],
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         // These asserts are for the unsafe blocks down below. we're relying on the optimizer to get rid of this assert
         assert_eq!(self.len(), input.len());
         assert_eq!(self.len(), output.len());
@@ -458,18 +442,19 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         }
 
         // run FFTs of size `width`
-        self.width_size_fft.process_with_scratch(output, scratch);
+        self.width_size_fft.process_with_scratch(output, scratch)?;
 
         // transpose
         unsafe { array_utils::transpose_small(self.width, self.height, output, scratch) };
 
         // run FFTs of size 'height'
-        self.height_size_fft.process_with_scratch(scratch, output);
+        self.height_size_fft.process_with_scratch(scratch, output)?;
 
         // copy to the output, using our output permutation
         for (input_element, &output_index) in scratch.iter().zip(output_map.iter()) {
             output[output_index] = *input_element;
         }
+        Ok(())
     }
 
     fn perform_fft_out_of_place(
@@ -477,7 +462,7 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         input: &mut [Complex<T>],
         output: &mut [Complex<T>],
         _scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         // These asserts are for the unsafe blocks down below. we're relying on the optimizer to get rid of this assert
         assert_eq!(self.len(), input.len());
         assert_eq!(self.len(), output.len());
@@ -490,21 +475,26 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         }
 
         // run FFTs of size `width`
-        self.width_size_fft.process_with_scratch(output, input);
+        self.width_size_fft.process_with_scratch(output, input)?;
 
         // transpose
         unsafe { array_utils::transpose_small(self.width, self.height, output, input) };
 
         // run FFTs of size 'height'
-        self.height_size_fft.process_with_scratch(input, output);
+        self.height_size_fft.process_with_scratch(input, output)?;
 
         // copy to the output, using our output permutation
         for (input_element, &output_index) in input.iter().zip(output_map.iter()) {
             output[output_index] = *input_element;
         }
+        Ok(())
     }
 
-    fn perform_fft_inplace(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+    fn perform_fft_inplace(
+        &self,
+        buffer: &mut [Complex<T>],
+        scratch: &mut [Complex<T>],
+    ) -> Result<(), crate::TransformError> {
         // These asserts are for the unsafe blocks down below. we're relying on the optimizer to get rid of this assert
         assert_eq!(self.len(), buffer.len());
         assert_eq!(self.len(), scratch.len());
@@ -517,19 +507,20 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         }
 
         // run FFTs of size `width`
-        self.width_size_fft.process_with_scratch(scratch, buffer);
+        self.width_size_fft.process_with_scratch(scratch, buffer)?;
 
         // transpose
         unsafe { array_utils::transpose_small(self.width, self.height, scratch, buffer) };
 
         // run FFTs of size 'height'
         self.height_size_fft
-            .process_outofplace_with_scratch(buffer, scratch, &mut []);
+            .process_outofplace_with_scratch(buffer, scratch, &mut [])?;
 
         // copy to the output, using our output permutation
         for (input_element, &output_index) in scratch.iter().zip(output_map.iter()) {
             buffer[output_index] = *input_element;
         }
+        Ok(())
     }
 }
 boilerplate_fft!(
@@ -576,10 +567,12 @@ mod unit_tests {
     }
 
     fn test_good_thomas_with_lengths(width: usize, height: usize, direction: FftDirection) {
-        let width_fft: Arc<dyn Fft<f32>> = Arc::new(Dft::new(width, direction));
-        let height_fft: Arc<dyn Fft<f32>> = Arc::new(Dft::new(height, direction));
+        let width_fft: Arc<dyn Fft<f32> + Send + Sync> =
+            Arc::new(Dft::new(width, direction).expect("valid transform"));
+        let height_fft: Arc<dyn Fft<f32> + Send + Sync> =
+            Arc::new(Dft::new(height, direction).expect("valid transform"));
 
-        let fft = GoodThomasAlgorithm::new(width_fft, height_fft);
+        let fft = GoodThomasAlgorithm::new(width_fft, height_fft).expect("valid transform");
 
         check_fft_algorithm(
             &fft,
@@ -589,10 +582,12 @@ mod unit_tests {
     }
 
     fn test_good_thomas_small_with_lengths(width: usize, height: usize, direction: FftDirection) {
-        let width_fft: Arc<dyn Fft<f32>> = Arc::new(Dft::new(width, direction));
-        let height_fft: Arc<dyn Fft<f32>> = Arc::new(Dft::new(height, direction));
+        let width_fft: Arc<dyn Fft<f32> + Send + Sync> =
+            Arc::new(Dft::new(width, direction).expect("valid transform"));
+        let height_fft: Arc<dyn Fft<f32> + Send + Sync> =
+            Arc::new(Dft::new(height, direction).expect("valid transform"));
 
-        let fft = GoodThomasAlgorithmSmall::new(width_fft, height_fft);
+        let fft = GoodThomasAlgorithmSmall::new(width_fft, height_fft).expect("valid transform");
 
         check_fft_algorithm(
             &fft,
@@ -602,21 +597,20 @@ mod unit_tests {
     }
 
     #[test]
-    #[should_panic(expected = "GoodThomasAlgorithmSmall length overflow")]
     fn test_good_thomas_small_rejects_inner_len_product_overflow() {
         // Regression test for a memory safety issue: GoodThomasAlgorithmSmall
         // accepts safe user-provided Fft trait objects, so adversarial coprime
         // `len()` values must be rejected before a wrapped length can validate a
         // tiny buffer and then reach unsafe transpose_small with the original huge
         // dimensions.
-        let width_fft: Arc<dyn Fft<f32>> = Arc::new(BigScratchAlgorithm {
+        let width_fft: Arc<dyn Fft<f32> + Send + Sync> = Arc::new(BigScratchAlgorithm {
             len: usize::MAX,
             inplace_scratch: 0,
             outofplace_scratch: 0,
             immut_scratch: 0,
             direction: FftDirection::Forward,
         });
-        let height_fft: Arc<dyn Fft<f32>> = Arc::new(BigScratchAlgorithm {
+        let height_fft: Arc<dyn Fft<f32> + Send + Sync> = Arc::new(BigScratchAlgorithm {
             len: usize::MAX - 2,
             inplace_scratch: 0,
             outofplace_scratch: 0,
@@ -624,7 +618,10 @@ mod unit_tests {
             direction: FftDirection::Forward,
         });
 
-        GoodThomasAlgorithmSmall::new(width_fft, height_fft);
+        assert!(matches!(
+            GoodThomasAlgorithmSmall::new(width_fft, height_fft),
+            Err(crate::TransformError::SizeOverflow)
+        ));
     }
 
     #[test]
@@ -632,15 +629,17 @@ mod unit_tests {
         let width = 15;
         for height in 3..width {
             if gcd(width, height) == 1 {
-                let width_fft: Arc<dyn Fft<f32>> = Arc::new(Dft::new(width, FftDirection::Forward));
-                let height_fft: Arc<dyn Fft<f32>> =
-                    Arc::new(Dft::new(height, FftDirection::Forward));
+                let width_fft: Arc<dyn Fft<f32> + Send + Sync> =
+                    Arc::new(Dft::new(width, FftDirection::Forward).expect("valid transform"));
+                let height_fft: Arc<dyn Fft<f32> + Send + Sync> =
+                    Arc::new(Dft::new(height, FftDirection::Forward).expect("valid transform"));
 
-                let fft = GoodThomasAlgorithm::new(width_fft, height_fft);
+                let fft = GoodThomasAlgorithm::new(width_fft, height_fft).expect("valid transform");
 
                 let mut buffer = vec![Complex { re: 0.0, im: 0.0 }; fft.len()];
 
-                fft.process(&mut buffer);
+                fft.process(&mut buffer)
+                    .expect("valid transform dimensions");
             }
         }
     }
@@ -650,7 +649,7 @@ mod unit_tests {
     fn test_good_thomas_inner_scratch() {
         let scratch_lengths = [1, 5, 24];
 
-        let mut inner_ffts: Vec<Arc<dyn Fft<f32>>> = Vec::new();
+        let mut inner_ffts: Vec<Arc<dyn Fft<f32> + Send + Sync>> = Vec::new();
 
         for &len in &scratch_lengths {
             for &inplace_scratch in &scratch_lengths {
@@ -674,12 +673,14 @@ mod unit_tests {
                     continue;
                 }
 
-                let fft = GoodThomasAlgorithm::new(Arc::clone(width_fft), Arc::clone(height_fft));
+                let fft = GoodThomasAlgorithm::new(Arc::clone(width_fft), Arc::clone(height_fft))
+                    .expect("valid transform");
 
                 let mut inplace_buffer = vec![Complex::zero(); fft.len()];
                 let mut inplace_scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
 
-                fft.process_with_scratch(&mut inplace_buffer, &mut inplace_scratch);
+                fft.process_with_scratch(&mut inplace_buffer, &mut inplace_scratch)
+                    .expect("valid transform dimensions");
 
                 let mut outofplace_input = vec![Complex::zero(); fft.len()];
                 let mut outofplace_output = vec![Complex::zero(); fft.len()];
@@ -690,7 +691,8 @@ mod unit_tests {
                     &mut outofplace_input,
                     &mut outofplace_output,
                     &mut outofplace_scratch,
-                );
+                )
+                .expect("valid transform");
 
                 let immut_input = vec![Complex::zero(); fft.len()];
                 let mut immut_output = vec![Complex::zero(); fft.len()];
@@ -700,7 +702,8 @@ mod unit_tests {
                     &immut_input,
                     &mut immut_output,
                     &mut immut_scratch,
-                );
+                )
+                .expect("valid transform");
             }
         }
     }

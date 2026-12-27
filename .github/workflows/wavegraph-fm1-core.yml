@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &wavegraph-fm1-core-paths
       - 'wavegraph-fm1-core/**'
+      - 'wavegraph-fft/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-audio/**'
       - 'wavegraph-core/**'
@@ -39,12 +40,36 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --locked -p wavegraph-fm1-core --all-targets --all-features -- -D warnings
+      - run: cargo test --locked -p wavegraph-fm1-core --features fft
       - name: Host tests
         run: cargo test -p wavegraph-fm1-core --locked
       - name: Check the first two blocks of the tutorial
         run: cargo run --locked -p wavegraph-fm1-core --example tone
       - name: Check the application guide and firmware API links
         run: cargo doc --locked -p wavegraph-fm1-core
+
+  kani:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo +stable install --locked --version 0.69.0 kani-verifier
+      - run: cargo kani setup
+      - run: cargo kani -p wavegraph-fm1-core --lib --features fft --harness plans_match_driver --output-format terse
+
+  fft:
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
+    with:
+      args: |-
+        --locked
+        --package=wavegraph-fm1-core
+        --lib
+        --features=fft
 
   tone:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0

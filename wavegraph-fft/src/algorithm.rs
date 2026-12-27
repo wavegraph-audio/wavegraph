@@ -85,7 +85,7 @@ impl ScratchLengths {
         len: usize,
         first: &dyn crate::Fft<T>,
         second: &dyn crate::Fft<T>,
-    ) -> Self {
+    ) -> Result<Self, crate::TransformError> {
         let first_inplace = first.get_inplace_scratch_len();
         let second_inplace = second.get_inplace_scratch_len();
 
@@ -94,26 +94,31 @@ impl ScratchLengths {
         let external = |needed| if needed > len { needed } else { 0 };
         let with_buffer = |needed| {
             len.checked_add(needed)
-                .expect("FFT scratch length overflow")
+                .ok_or(crate::TransformError::SizeOverflow)
         };
 
         // Within one data buffer, reserve a second buffer for the transpose.
         // The first pass can reuse the original buffer. The second writes
         // out of place, so both buffers are occupied during that pass.
-        let inplace = with_buffer(external(first_inplace).max(second.get_outofplace_scratch_len()));
+        let inplace =
+            with_buffer(external(first_inplace).max(second.get_outofplace_scratch_len()))?;
 
         // With two writable buffers, each pass can borrow the idle one.
         let outofplace = external(first_inplace.max(second_inplace));
 
         // With read-only input, the first pass has all the scratch to itself.
         // The second must share it with the transposed data.
-        let immutable = first_inplace.max(with_buffer(second_inplace));
+        let immutable = first_inplace.max(with_buffer(second_inplace)?);
 
-        Self {
+        for count in [inplace, outofplace, immutable] {
+            core::alloc::Layout::array::<num_complex::Complex<T>>(count)
+                .map_err(|_| crate::TransformError::SizeOverflow)?;
+        }
+        Ok(Self {
             inplace,
             outofplace,
             immutable,
-        }
+        })
     }
 }
 
@@ -125,7 +130,7 @@ mod tests {
     use crate::{Fft, FftDirection, test_utils::BigScratchAlgorithm};
 
     // Report arbitrary dimensions without allocating buffers of those sizes.
-    fn inner(len: usize, inplace_scratch: usize) -> Arc<dyn Fft<f32>> {
+    fn inner(len: usize, inplace_scratch: usize) -> Arc<dyn Fft<f32> + Send + Sync> {
         Arc::new(BigScratchAlgorithm {
             len,
             inplace_scratch,
@@ -136,32 +141,42 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "GoodThomasAlgorithm length overflow")]
     fn good_thomas_rejects_length_overflow() {
-        GoodThomasAlgorithm::new(inner(2, 0), inner(usize::MAX, 0));
+        assert!(matches!(
+            GoodThomasAlgorithm::new(inner(2, 0), inner(usize::MAX, 0)),
+            Err(crate::TransformError::SizeOverflow)
+        ));
     }
 
     #[test]
-    #[should_panic(expected = "MixedRadix length overflow")]
     fn mixed_radix_rejects_length_overflow() {
-        MixedRadix::new(inner(2, 0), inner(usize::MAX, 0));
+        assert!(matches!(
+            MixedRadix::new(inner(2, 0), inner(usize::MAX, 0)),
+            Err(crate::TransformError::SizeOverflow)
+        ));
     }
 
     #[test]
-    #[should_panic(expected = "Good-Thomas index table overflow")]
     fn good_thomas_checks_both_index_tables_fit() {
-        GoodThomasAlgorithmSmall::new(inner(1, 0), inner(usize::MAX, 0));
+        assert!(matches!(
+            GoodThomasAlgorithmSmall::new(inner(1, 0), inner(usize::MAX, 0)),
+            Err(crate::TransformError::SizeOverflow)
+        ));
     }
 
     #[test]
-    #[should_panic(expected = "FFT scratch length overflow")]
     fn in_place_scratch_includes_the_first_pass() {
-        GoodThomasAlgorithm::new(inner(2, usize::MAX), inner(3, 0));
+        assert!(matches!(
+            GoodThomasAlgorithm::new(inner(2, usize::MAX), inner(3, 0)),
+            Err(crate::TransformError::SizeOverflow)
+        ));
     }
 
     #[test]
-    #[should_panic(expected = "FFT scratch length overflow")]
     fn immutable_scratch_includes_the_second_pass() {
-        MixedRadix::new(inner(2, usize::MAX), inner(3, 0));
+        assert!(matches!(
+            MixedRadix::new(inner(2, usize::MAX), inner(3, 0)),
+            Err(crate::TransformError::SizeOverflow)
+        ));
     }
 }

@@ -52,7 +52,7 @@ macro_rules! boilerplate_fft_simd_butterfly {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_input = crate::array_utils::workaround_transmute(input);
                     let simd_output = crate::array_utils::workaround_transmute_mut(output);
@@ -62,8 +62,11 @@ macro_rules! boilerplate_fft_simd_butterfly {
                         &mut [],
                         self.len(),
                         0,
-                        |input, output, _| self.perform_fft_f32(DoubleBuf { input, output }),
-                    );
+                        |input, output, _| {
+                            self.perform_fft_f32(DoubleBuf { input, output });
+                            Ok(())
+                        },
+                    )
                 }
             }
             fn process_outofplace_with_scratch(
@@ -71,7 +74,7 @@ macro_rules! boilerplate_fft_simd_butterfly {
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_input = crate::array_utils::workaround_transmute_mut(input);
                     let simd_output = crate::array_utils::workaround_transmute_mut(output);
@@ -81,11 +84,18 @@ macro_rules! boilerplate_fft_simd_butterfly {
                         &mut [],
                         self.len(),
                         0,
-                        |input, output, _| self.perform_fft_f32(DoubleBuf { input, output }),
-                    );
+                        |input, output, _| {
+                            self.perform_fft_f32(DoubleBuf { input, output });
+                            Ok(())
+                        },
+                    )
                 }
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], _scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                _scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_buffer = crate::array_utils::workaround_transmute_mut(buffer);
                     super::avx_fft_helper_inplace(
@@ -93,7 +103,10 @@ macro_rules! boilerplate_fft_simd_butterfly {
                         &mut [],
                         self.len(),
                         0,
-                        |chunk, _| self.perform_fft_f32(chunk),
+                        |chunk, _| {
+                            self.perform_fft_f32(chunk);
+                            Ok(())
+                        },
                     )
                 }
             }
@@ -179,7 +192,7 @@ macro_rules! boilerplate_fft_simd_butterfly_with_scratch {
                 input: &[Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_input = crate::array_utils::workaround_transmute(input);
                     let simd_output = crate::array_utils::workaround_transmute_mut(output);
@@ -189,8 +202,11 @@ macro_rules! boilerplate_fft_simd_butterfly_with_scratch {
                         &mut [],
                         self.len(),
                         0,
-                        |input, output, _| self.perform_fft_immut(input, output),
-                    );
+                        |input, output, _| {
+                            self.perform_fft_immut(input, output);
+                            Ok(())
+                        },
+                    )
                 }
             }
             fn process_outofplace_with_scratch(
@@ -198,7 +214,7 @@ macro_rules! boilerplate_fft_simd_butterfly_with_scratch {
                 input: &mut [Complex<T>],
                 output: &mut [Complex<T>],
                 _scratch: &mut [Complex<T>],
-            ) {
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_input = crate::array_utils::workaround_transmute_mut(input);
                     let simd_output = crate::array_utils::workaround_transmute_mut(output);
@@ -208,11 +224,18 @@ macro_rules! boilerplate_fft_simd_butterfly_with_scratch {
                         &mut [],
                         self.len(),
                         0,
-                        |input, output, _| self.perform_fft_immut(input, output),
-                    );
+                        |input, output, _| {
+                            self.perform_fft_immut(input, output);
+                            Ok(())
+                        },
+                    )
                 }
             }
-            fn process_with_scratch(&self, buffer: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+            fn process_with_scratch(
+                &self,
+                buffer: &mut [Complex<T>],
+                scratch: &mut [Complex<T>],
+            ) -> Result<(), crate::TransformError> {
                 unsafe {
                     let simd_buffer = crate::array_utils::workaround_transmute_mut(buffer);
                     let simd_scratch = crate::array_utils::workaround_transmute_mut(scratch);
@@ -221,7 +244,10 @@ macro_rules! boilerplate_fft_simd_butterfly_with_scratch {
                         simd_scratch,
                         self.len(),
                         self.len(),
-                        |chunk, scratch| self.perform_fft_inplace(chunk, scratch),
+                        |chunk, scratch| {
+                            self.perform_fft_inplace(chunk, scratch);
+                            Ok(())
+                        },
                     )
                 }
             }

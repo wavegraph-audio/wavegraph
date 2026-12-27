@@ -215,3 +215,43 @@ fn shared_scratch_retry_and_reset() -> Result<()> {
     assert!(out.iter().flat_map(|p| p.iter()).all(|&s| s == 0.0));
     Ok(())
 }
+
+#[test]
+fn explicitly_selected_long_transform() -> Result<()> {
+    let mut ordinary = Mp3FrameDecoder::new();
+    let mut custom = Mp3FrameDecoder::new();
+    let mut scratch = [0.; LEN];
+    let mut invoked = false;
+    for packet in dependent_packets() {
+        let [mut l, mut r] = [[0.; 1152]; 2];
+        let [mut a, mut b] = [[0.; 1152]; 2];
+        ordinary.decode_with_scratch(&packet, &mut [&mut l, &mut r], &mut scratch)?;
+        custom.decode_with_dct4(&packet, &mut [&mut a, &mut b], &mut scratch, |x, y| {
+            invoked = true;
+            wavegraph_fft::dct::fixed::dct4_18(x, y);
+        })?;
+        assert_eq!([l, r], [a, b]);
+    }
+    assert!(invoked);
+    Ok(())
+}
+
+#[cfg(feature = "fft-dct")]
+#[test]
+fn fft_experiment_preserves_synthesis_gain() -> Result<()> {
+    let mut ordinary = Mp3FrameDecoder::new();
+    let mut alternate = Mp3FrameDecoder::new();
+    let mut scratch = [0.; LEN];
+    for packet in dependent_packets() {
+        let mut actual = [[0.; 1152]; 2];
+        let mut expected = [[0.; 1152]; 2];
+        let [l, r] = &mut expected;
+        let [a, b] = &mut actual;
+        ordinary.decode_with_scratch(&packet, &mut [l, r], &mut scratch)?;
+        alternate.decode_with_dct4(&packet, &mut [a, b], &mut scratch, wavegraph_mp3::fft_dct4)?;
+        for (x, y) in actual.as_flattened().iter().zip(expected.as_flattened()) {
+            assert!((x - y).abs() < 1e-5);
+        }
+    }
+    Ok(())
+}

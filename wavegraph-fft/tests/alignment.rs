@@ -33,7 +33,8 @@ fn check<const N: usize>(plan: &dyn Fft<f32>) {
     assert_eq!(output.data.as_ptr().addr() % 8, 4);
 
     let mut scratch = vec![zero; plan.get_immutable_scratch_len()];
-    plan.process_immutable_with_scratch(&input.data, &mut output.data, &mut scratch);
+    plan.process_immutable_with_scratch(&input.data, &mut output.data, &mut scratch)
+        .expect("valid transform dimensions");
     assert_eq!(output.data, [impulse; N]);
 
     // Isolate stores by providing a separately aligned input.
@@ -42,11 +43,13 @@ fn check<const N: usize>(plan: &dyn Fft<f32>) {
     let mut aligned = Aligned(input.data);
     output.data.fill(zero);
     scratch.resize(plan.get_outofplace_scratch_len(), zero);
-    plan.process_outofplace_with_scratch(&mut aligned.0, &mut output.data, &mut scratch);
+    plan.process_outofplace_with_scratch(&mut aligned.0, &mut output.data, &mut scratch)
+        .expect("valid transform dimensions");
     assert_eq!(output.data, [impulse; N]);
 
     scratch.resize(plan.get_inplace_scratch_len(), zero);
-    plan.process_with_scratch(&mut input.data, &mut scratch);
+    plan.process_with_scratch(&mut input.data, &mut scratch)
+        .expect("valid transform dimensions");
     assert_eq!(input.data, [impulse; N]);
     assert_eq!((input.guard, output.guard), (7, 7));
 }
@@ -73,25 +76,69 @@ fn complex32_needs_only_f32_alignment() {
     assert!(FftPlannerAvx::<f32>::new().is_ok());
 
     if let Ok(mut planner) = FftPlannerSse::new() {
-        check::<3>(&*planner.plan_fft_forward(3));
-        check::<5>(&*planner.plan_fft_forward(5));
+        check::<3>(
+            &*planner
+                .plan_fft_forward(3)
+                .expect("valid transform dimensions"),
+        );
+        check::<5>(
+            &*planner
+                .plan_fft_forward(5)
+                .expect("valid transform dimensions"),
+        );
     }
     if let Ok(mut planner) = FftPlannerAvx::new() {
-        check::<5>(&*planner.plan_fft_forward(5));
-        check::<7>(&*planner.plan_fft_forward(7));
-        check::<9>(&*planner.plan_fft_forward(9));
-        check::<11>(&*planner.plan_fft_forward(11));
-        check::<12>(&*planner.plan_fft_forward(12));
+        check::<5>(
+            &*planner
+                .plan_fft_forward(5)
+                .expect("valid transform dimensions"),
+        );
+        check::<7>(
+            &*planner
+                .plan_fft_forward(7)
+                .expect("valid transform dimensions"),
+        );
+        check::<9>(
+            &*planner
+                .plan_fft_forward(9)
+                .expect("valid transform dimensions"),
+        );
+        check::<11>(
+            &*planner
+                .plan_fft_forward(11)
+                .expect("valid transform dimensions"),
+        );
+        check::<12>(
+            &*planner
+                .plan_fft_forward(12)
+                .expect("valid transform dimensions"),
+        );
     }
     if let Ok(mut planner) = FftPlannerNeon::new() {
-        check::<3>(&*planner.plan_fft_forward(3));
-        check::<5>(&*planner.plan_fft_forward(5));
+        check::<3>(
+            &*planner
+                .plan_fft_forward(3)
+                .expect("valid transform dimensions"),
+        );
+        check::<5>(
+            &*planner
+                .plan_fft_forward(5)
+                .expect("valid transform dimensions"),
+        );
     }
     if let Ok(mut planner) = FftPlannerFcma::new() {
-        check::<3>(&*planner.plan_fft_forward(3));
+        check::<3>(
+            &*planner
+                .plan_fft_forward(3)
+                .expect("valid transform dimensions"),
+        );
     }
     if let Ok(mut planner) = FftPlannerWasmSimd::new() {
-        check::<3>(&*planner.plan_fft_forward(3));
+        check::<3>(
+            &*planner
+                .plan_fft_forward(3)
+                .expect("valid transform dimensions"),
+        );
     }
 }
 
@@ -106,7 +153,8 @@ fn real_inverse_into_offset_samples() {
     let mut samples = offset::<_, 10>(0.0_f32);
     assert_eq!(samples.data.as_ptr().addr() % 8, 4);
     let mut scratch = vec![Complex32::default(); plan.get_scratch_len()];
-    plan.inverse(&bins, &mut samples.data, &mut scratch);
+    plan.inverse(&bins, &mut samples.data, &mut scratch)
+        .expect("valid transform dimensions");
     assert_eq!(samples.data, [10.0; 10]);
     assert_eq!(samples.guard, 7);
 }
@@ -130,9 +178,11 @@ fn offset_pair_then_single() {
         assert_eq!(input.data.as_ptr().addr() % 8, 4);
         assert_eq!(output.data.as_ptr().addr() % 8, 4);
         let mut scratch = vec![zero; plan.get_immutable_scratch_len()];
-        plan.process_immutable_with_scratch(&input.data, &mut output.data, &mut scratch);
+        plan.process_immutable_with_scratch(&input.data, &mut output.data, &mut scratch)
+            .expect("valid transform dimensions");
         scratch.resize(plan.get_inplace_scratch_len(), zero);
-        plan.process_with_scratch(&mut input.data, &mut scratch);
+        plan.process_with_scratch(&mut input.data, &mut scratch)
+            .expect("valid transform dimensions");
         for (block, impulse) in output.data.as_chunks::<5>().0.iter().zip(impulses) {
             assert_eq!(*block, [impulse; 5]);
         }
@@ -141,7 +191,15 @@ fn offset_pair_then_single() {
     }
     // Explicitly select SSE even on hosts that prefer AVX.
     if let Ok(mut planner) = FftPlannerSse::new() {
-        exercise(&*planner.plan_fft_forward(5));
+        exercise(
+            &*planner
+                .plan_fft_forward(5)
+                .expect("valid transform dimensions"),
+        );
     }
-    exercise(&*FftPlanner::new().plan_fft_forward(5));
+    exercise(
+        &*FftPlanner::new()
+            .plan_fft_forward(5)
+            .expect("valid transform dimensions"),
+    );
 }

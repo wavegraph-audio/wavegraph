@@ -2,7 +2,7 @@
 //! The software and hardware paths share all rotations and window folds.
 
 use super::{ComplexFft, Engine, Error};
-use crate::{Direction, FftDirection, Length, dct::borrowed};
+use crate::{Direction, FftDirection, Length, TransformError, dct::borrowed};
 use num_complex::Complex32;
 
 /// A length-`N` DCT-IV using one forward complex FFT of length `N/2`.
@@ -22,15 +22,21 @@ impl<P> Length for Dct4<'_, P> {
 }
 
 impl<'a, P: Copy> Dct4<'a, P> {
-    /// Prepare the pre- and post-rotations. Returns `None` for an
-    /// inverse FFT or fewer than `fft.len()` rotation slots.
-    pub fn new(fft: ComplexFft<P>, rotations: &'a mut [Complex32]) -> Option<Self> {
+    /// Prepare the pre- and post-rotations.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inverse FFTs and fewer than `fft.len()` rotation slots
+    /// before modifying the table.
+    pub fn new(fft: ComplexFft<P>, rotations: &'a mut [Complex32]) -> Result<Self, TransformError> {
         if fft.fft_direction() != FftDirection::Forward {
-            return None;
+            return Err(TransformError::InvalidDirection);
         }
-        let rotations = rotations.get_mut(..fft.len())?;
-        borrowed::fill_rotations(rotations);
-        Some(Self { fft, rotations })
+        let rotations = rotations
+            .get_mut(..fft.len())
+            .ok_or(TransformError::LengthMismatch)?;
+        borrowed::fill_rotations(rotations)?;
+        Ok(Self { fft, rotations })
     }
 
     /// Complex slots required per call, including for windowed transforms.
@@ -56,7 +62,7 @@ impl<'a, P: Copy> Dct4<'a, P> {
         }
         let work = work
             .get_mut(..self.get_scratch_len())
-            .ok_or(Error::Length)?;
+            .ok_or(Error::InsufficientScratch)?;
 
         // Fold reflected samples into the imaginary lanes before the FFT.
         // Its real and imaginary bins recover opposite ends of the output.
@@ -84,9 +90,11 @@ impl<'a, P: Copy> Dct4<'a, P> {
         if window.len() != self.len() << 1
             || samples.len() != window.len()
             || bins.len() != self.len()
-            || work.len() < self.get_scratch_len()
         {
             return Err(Error::Length);
+        }
+        if work.len() < self.get_scratch_len() {
+            return Err(Error::InsufficientScratch);
         }
         let (a, b) = samples.split_at(self.len());
         crate::mdct::fold(window, a, b, bins);

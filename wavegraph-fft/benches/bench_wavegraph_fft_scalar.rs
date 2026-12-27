@@ -17,13 +17,16 @@ use criterion::{Bencher, Criterion, criterion_group, criterion_main};
 /// for a given length
 fn bench_planned_f32(b: &mut Bencher, len: usize) {
     let mut planner = FftPlannerScalar::new();
-    let fft: Arc<dyn Fft<f32>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f32> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
     assert_eq!(fft.len(), len);
 
     let mut buffer = vec![Complex::zero(); len];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -118,12 +121,15 @@ fn planned32_p2_01048576(b: &mut Bencher) {
 /// for a given length
 fn bench_planned_f64(b: &mut Bencher, len: usize) {
     let mut planner = FftPlannerScalar::new();
-    let fft: Arc<dyn Fft<f64>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f64> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer = vec![Complex::zero(); len];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -212,15 +218,21 @@ fn planned64_p2_01048576(b: &mut Bencher) {
 /// for a given length, specific to the Good-Thomas algorithm
 fn bench_good_thomas(b: &mut Bencher, width: usize, height: usize) {
     let mut planner = FftPlannerScalar::new();
-    let width_fft = planner.plan_fft_forward(width);
-    let height_fft = planner.plan_fft_forward(height);
+    let width_fft = planner
+        .plan_fft_forward(width)
+        .expect("valid transform dimensions");
+    let height_fft = planner
+        .plan_fft_forward(height)
+        .expect("valid transform dimensions");
 
-    let fft: Arc<dyn Fft<f32>> = Arc::new(GoodThomasAlgorithm::new(width_fft, height_fft));
+    let fft: Arc<dyn Fft<f32> + Send + Sync> =
+        Arc::new(GoodThomasAlgorithm::new(width_fft, height_fft).expect("valid transform"));
 
     let mut buffer = vec![Complex::zero(); fft.len()];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -247,14 +259,18 @@ fn good_thomas_0032_27(b: &mut Bencher) {
 /// for a given length, specific to the Good-Thomas algorithm
 fn bench_good_thomas_setup(b: &mut Bencher, width: usize, height: usize) {
     let mut planner = FftPlannerScalar::new();
-    let width_fft = planner.plan_fft_forward(width);
-    let height_fft = planner.plan_fft_forward(height);
+    let width_fft = planner
+        .plan_fft_forward(width)
+        .expect("valid transform dimensions");
+    let height_fft = planner
+        .plan_fft_forward(height)
+        .expect("valid transform dimensions");
 
     b.iter(|| {
-        let fft: Arc<dyn Fft<f32>> = Arc::new(GoodThomasAlgorithm::new(
-            Arc::clone(&width_fft),
-            Arc::clone(&height_fft),
-        ));
+        let fft: Arc<dyn Fft<f32> + Send + Sync> = Arc::new(
+            GoodThomasAlgorithm::new(Arc::clone(&width_fft), Arc::clone(&height_fft))
+                .expect("valid transform"),
+        );
         core::hint::black_box(fft);
     });
 }
@@ -288,10 +304,15 @@ fn good_thomas_setup_2048_2187(b: &mut Bencher) {
 /// for a given length, specific to the Mixed-Radix algorithm
 fn bench_mixed_radix(b: &mut Bencher, width: usize, height: usize) {
     let mut planner = FftPlannerScalar::new();
-    let width_fft = planner.plan_fft_forward(width);
-    let height_fft = planner.plan_fft_forward(height);
+    let width_fft = planner
+        .plan_fft_forward(width)
+        .expect("valid transform dimensions");
+    let height_fft = planner
+        .plan_fft_forward(height)
+        .expect("valid transform dimensions");
 
-    let fft: Arc<dyn Fft<_>> = Arc::new(MixedRadix::new(width_fft, height_fft));
+    let fft: Arc<dyn Fft<_> + Send + Sync> =
+        Arc::new(MixedRadix::new(width_fft, height_fft).expect("valid transform"));
 
     let mut buffer = vec![
         Complex {
@@ -308,7 +329,8 @@ fn bench_mixed_radix(b: &mut Bencher, width: usize, height: usize) {
         fft.get_inplace_scratch_len()
     ];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -331,7 +353,7 @@ fn mixed_radix_0032_27(b: &mut Bencher) {
 //#[bench] fn mixed_radix_2048_3(b: &mut Bencher) { bench_mixed_radix(b,  2048, 3); }
 //#[bench] fn mixed_radix_2048_2187(b: &mut Bencher) { bench_mixed_radix(b,  2048, 2187); }
 
-fn plan_butterfly_fft(len: usize) -> Arc<dyn Fft<f32>> {
+fn plan_butterfly_fft(len: usize) -> Arc<dyn Fft<f32> + Send + Sync> {
     match len {
         2 => Arc::new(Butterfly2::new(FftDirection::Forward)),
         3 => Arc::new(Butterfly3::new(FftDirection::Forward)),
@@ -352,7 +374,8 @@ fn bench_mixed_radix_small(b: &mut Bencher, width: usize, height: usize) {
     let width_fft = plan_butterfly_fft(width);
     let height_fft = plan_butterfly_fft(height);
 
-    let fft: Arc<dyn Fft<_>> = Arc::new(MixedRadixSmall::new(width_fft, height_fft));
+    let fft: Arc<dyn Fft<_> + Send + Sync> =
+        Arc::new(MixedRadixSmall::new(width_fft, height_fft).expect("valid transform"));
 
     let mut signal = vec![
         Complex {
@@ -363,7 +386,8 @@ fn bench_mixed_radix_small(b: &mut Bencher, width: usize, height: usize) {
     ];
     let mut spectrum = signal.clone();
     b.iter(|| {
-        fft.process_with_scratch(&mut signal, &mut spectrum);
+        fft.process_with_scratch(&mut signal, &mut spectrum)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -386,7 +410,8 @@ fn bench_good_thomas_small(b: &mut Bencher, width: usize, height: usize) {
     let width_fft = plan_butterfly_fft(width);
     let height_fft = plan_butterfly_fft(height);
 
-    let fft: Arc<dyn Fft<_>> = Arc::new(GoodThomasAlgorithmSmall::new(width_fft, height_fft));
+    let fft: Arc<dyn Fft<_> + Send + Sync> =
+        Arc::new(GoodThomasAlgorithmSmall::new(width_fft, height_fft).expect("valid transform"));
 
     let mut signal = vec![
         Complex {
@@ -397,7 +422,8 @@ fn bench_good_thomas_small(b: &mut Bencher, width: usize, height: usize) {
     ];
     let mut spectrum = signal.clone();
     b.iter(|| {
-        fft.process_with_scratch(&mut signal, &mut spectrum);
+        fft.process_with_scratch(&mut signal, &mut spectrum)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -419,12 +445,15 @@ fn good_thomas_small_0007_32(b: &mut Bencher) {
 #[allow(dead_code)]
 fn bench_raders_scalar(b: &mut Bencher, len: usize) {
     let mut planner = FftPlannerScalar::new();
-    let inner_fft = planner.plan_fft_forward(
-        len.checked_sub(1)
-            .expect("Rader's algorithm requires a prime length"),
-    );
+    let inner_fft = planner
+        .plan_fft_forward(
+            len.checked_sub(1)
+                .expect("Rader's algorithm requires a prime length"),
+        )
+        .expect("valid transform");
 
-    let fft: Arc<dyn Fft<_>> = Arc::new(RadersAlgorithm::new(inner_fft));
+    let fft: Arc<dyn Fft<_> + Send + Sync> =
+        Arc::new(RadersAlgorithm::new(inner_fft).expect("valid transform"));
 
     let mut buffer = vec![
         Complex {
@@ -441,7 +470,8 @@ fn bench_raders_scalar(b: &mut Bencher, len: usize) {
         fft.get_inplace_scratch_len()
     ];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -465,18 +495,22 @@ fn bench_raders_scalar(b: &mut Bencher, len: usize) {
 #[allow(dead_code)]
 fn bench_bluesteins_scalar_prime(b: &mut Bencher, len: usize) {
     let mut planner = FftPlannerScalar::new();
-    let inner_fft = planner.plan_fft_forward(
-        len.checked_mul(2)
-            .and_then(|twice| twice.checked_sub(1))
-            .and_then(usize::checked_next_power_of_two)
-            .expect("the benchmark convolution length fits in usize"),
-    );
-    let fft: Arc<dyn Fft<f32>> = Arc::new(BluesteinsAlgorithm::new(len, inner_fft));
+    let inner_fft = planner
+        .plan_fft_forward(
+            len.checked_mul(2)
+                .and_then(|twice| twice.checked_sub(1))
+                .and_then(usize::checked_next_power_of_two)
+                .expect("the benchmark convolution length fits in usize"),
+        )
+        .expect("valid transform");
+    let fft: Arc<dyn Fft<f32> + Send + Sync> =
+        Arc::new(BluesteinsAlgorithm::new(len, inner_fft).expect("valid transform"));
 
     let mut buffer = vec![Zero::zero(); len];
     let mut scratch = vec![Zero::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -499,7 +533,7 @@ fn bench_bluesteins_scalar_prime(b: &mut Bencher, len: usize) {
 fn bench_radix4(b: &mut Bencher, len: usize) {
     assert!(len.is_multiple_of(4));
 
-    let fft = Radix4::new(len, FftDirection::Forward);
+    let fft = Radix4::new(len, FftDirection::Forward).expect("valid transform");
 
     let mut signal = vec![
         Complex {
@@ -510,7 +544,8 @@ fn bench_radix4(b: &mut Bencher, len: usize) {
     ];
     let mut spectrum = signal.clone();
     b.iter(|| {
-        fft.process_outofplace_with_scratch(&mut signal, &mut spectrum, &mut []);
+        fft.process_outofplace_with_scratch(&mut signal, &mut spectrum, &mut [])
+            .expect("valid transform dimensions");
     });
 }
 
@@ -534,7 +569,7 @@ fn radix4_65536(b: &mut Bencher) {
 fn bench_64_radix4(b: &mut Bencher, len: usize) {
     assert!(len.is_multiple_of(4));
 
-    let fft = Radix4::new(len, FftDirection::Forward);
+    let fft = Radix4::new(len, FftDirection::Forward).expect("valid transform");
 
     let mut signal = vec![
         Complex {
@@ -545,7 +580,8 @@ fn bench_64_radix4(b: &mut Bencher, len: usize) {
     ];
     let mut spectrum = signal.clone();
     b.iter(|| {
-        fft.process_outofplace_with_scratch(&mut signal, &mut spectrum, &mut []);
+        fft.process_outofplace_with_scratch(&mut signal, &mut spectrum, &mut [])
+            .expect("valid transform dimensions");
     });
 }
 
@@ -564,7 +600,7 @@ fn radix4_64_65536(b: &mut Bencher) {
 //#[bench] fn radix4_1048576(b: &mut Bencher) { bench_radix4(b, 1048576); }
 //#[bench] fn radix4_16777216(b: &mut Bencher) { bench_radix4(b, 16777216); }
 
-fn get_mixed_radix_power2(len: usize) -> Arc<dyn Fft<f32>> {
+fn get_mixed_radix_power2(len: usize) -> Arc<dyn Fft<f32> + Send + Sync> {
     match len {
         8 => Arc::new(Butterfly8::new(FftDirection::Forward)),
         16 => Arc::new(Butterfly16::new(FftDirection::Forward)),
@@ -574,7 +610,7 @@ fn get_mixed_radix_power2(len: usize) -> Arc<dyn Fft<f32>> {
             assert!(zeroes.is_multiple_of(2));
             let half_zeroes = zeroes / 2;
             let inner = get_mixed_radix_power2(1 << half_zeroes);
-            Arc::new(MixedRadix::new(Arc::clone(&inner), inner))
+            Arc::new(MixedRadix::new(Arc::clone(&inner), inner).expect("valid transform"))
         }
     }
 }
@@ -587,7 +623,8 @@ fn bench_mixed_radix_power2(b: &mut Bencher, len: usize) {
     let mut buffer = vec![Zero::zero(); len];
     let mut scratch = vec![Zero::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -606,7 +643,7 @@ fn mixed_radix_power2_00065536(b: &mut Bencher) {
 //#[bench] fn mixed_radix_power2_01048576(b: &mut Bencher) { bench_mixed_radix_power2(b, 1048576); }
 //#[bench] fn mixed_radix_power2_16777216(b: &mut Bencher) { bench_mixed_radix_power2(b, 16777216); }
 
-fn get_mixed_radix_inline_power2(len: usize) -> Arc<dyn Fft<f32>> {
+fn get_mixed_radix_inline_power2(len: usize) -> Arc<dyn Fft<f32> + Send + Sync> {
     match len {
         8 => Arc::new(Butterfly8::new(FftDirection::Forward)),
         16 => Arc::new(Butterfly16::new(FftDirection::Forward)),
@@ -616,7 +653,7 @@ fn get_mixed_radix_inline_power2(len: usize) -> Arc<dyn Fft<f32>> {
             assert!(zeroes.is_multiple_of(2));
             let half_zeroes = zeroes / 2;
             let inner = get_mixed_radix_inline_power2(1 << half_zeroes);
-            Arc::new(MixedRadix::new(Arc::clone(&inner), inner))
+            Arc::new(MixedRadix::new(Arc::clone(&inner), inner).expect("valid transform"))
         }
     }
 }
@@ -629,7 +666,8 @@ fn bench_mixed_radix_inline_power2(b: &mut Bencher, len: usize) {
     let mut buffer = vec![Zero::zero(); len];
     let mut scratch = vec![Zero::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -652,7 +690,9 @@ fn mixed_radix_power2_inline_00065536(b: &mut Bencher) {
 /// for a given length
 fn bench_butterfly32(b: &mut Bencher, len: usize) {
     let mut planner = FftPlannerScalar::new();
-    let fft: Arc<dyn Fft<f32>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f32> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer = vec![
         Complex::zero();
@@ -661,7 +701,8 @@ fn bench_butterfly32(b: &mut Bencher, len: usize) {
     ];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -714,7 +755,9 @@ fn butterfly32_16(b: &mut Bencher) {
 /// for a given length
 fn bench_butterfly64(b: &mut Bencher, len: usize) {
     let mut planner = FftPlannerScalar::new();
-    let fft: Arc<dyn Fft<f64>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f64> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer = vec![
         Complex::zero();
@@ -723,7 +766,8 @@ fn bench_butterfly64(b: &mut Bencher, len: usize) {
     ];
     let mut scratch = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
@@ -776,10 +820,14 @@ fn bench_bluesteins_setup(b: &mut Bencher, len: usize) {
         .and_then(|twice| twice.checked_sub(1))
         .and_then(usize::checked_next_power_of_two)
         .expect("the benchmark convolution length fits in usize");
-    let inner_fft = FftPlannerScalar::<f32>::new().plan_fft_forward(inner_len);
+    let inner_fft = FftPlannerScalar::<f32>::new()
+        .plan_fft_forward(inner_len)
+        .expect("valid transform dimensions");
 
     b.iter(|| {
-        core::hint::black_box(BluesteinsAlgorithm::new(len, Arc::clone(&inner_fft)));
+        core::hint::black_box(
+            BluesteinsAlgorithm::new(len, Arc::clone(&inner_fft)).expect("valid transform"),
+        );
     });
 }
 

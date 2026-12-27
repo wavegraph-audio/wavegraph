@@ -138,9 +138,20 @@ impl Work {
                     let [l, r] = &mut self.mp3;
                     let mut planes = [l.as_mut_slice(), r.as_mut_slice()];
                     times.packet(pass, MP3, || {
-                        self.decoder
-                            .decode_with_scratch(packet, &mut planes, &mut self.scratch)
-                            .ok()
+                        #[cfg(feature = "fft-dct")]
+                        let result = self.decoder.decode_with_dct4(
+                            packet,
+                            &mut planes,
+                            &mut self.scratch,
+                            wavegraph_mp3::fft_dct4,
+                        );
+                        #[cfg(not(feature = "fft-dct"))]
+                        let result = self.decoder.decode_with_scratch(
+                            packet,
+                            &mut planes,
+                            &mut self.scratch,
+                        );
+                        result.ok()
                     })?;
                     sum = checksum(sum, self.mp3.as_flattened().iter().map(|v| v.to_bits()));
                 }

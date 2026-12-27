@@ -10,7 +10,7 @@
 use num_complex::Complex32;
 
 use super::{Engine, Error, RealFft};
-use crate::{FftDirection, Length, twiddles::compute_twiddle};
+use crate::{FftDirection, Length, TransformError, twiddles::compute_twiddle};
 
 /// A DCT-II and DCT-III pair backed by one real FFT plan.
 ///
@@ -31,17 +31,22 @@ impl<P: Copy> Length for Dct23<'_, P> {
 }
 
 impl<'a, P: Copy> Dct23<'a, P> {
-    /// Precomputes the rotations for both directions. Returns `None`
-    /// without writing if fewer than `N / 2 + 1` entries are available.
-    pub fn new(fft: RealFft<P>, rotations: &'a mut [Complex32]) -> Option<Self> {
+    /// Precomputes the rotations for both directions.
+    ///
+    /// # Errors
+    ///
+    /// Rejects fewer than `N / 2 + 1` entries without writing.
+    pub fn new(fft: RealFft<P>, rotations: &'a mut [Complex32]) -> Result<Self, TransformError> {
         // The offset 1/2 in cos(pi (j + 1/2) k/N) adds pi k/(2N)
         // radians. A forward root of period 4N supplies the required
         // delay w[k] = exp(-i pi k/(2N)). Here N is at most 2048.
-        let rotations = rotations.get_mut(..fft.bins_len())?;
+        let rotations = rotations
+            .get_mut(..fft.bins_len())
+            .ok_or(TransformError::LengthMismatch)?;
         for (k, w) in rotations.iter_mut().enumerate() {
             *w = compute_twiddle(k, fft.len() << 2, FftDirection::Forward);
         }
-        Some(Self { fft, rotations })
+        Ok(Self { fft, rotations })
     }
 
     /// Number of complex work entries for either transform.
@@ -50,19 +55,25 @@ impl<'a, P: Copy> Dct23<'a, P> {
         self.rotations.len()
     }
 
-    fn scratch<'s>(&self, n: usize, work: &'s mut [Complex32]) -> Option<&'s mut [Complex32]> {
+    fn scratch<'s, E>(
+        &self,
+        n: usize,
+        work: &'s mut [Complex32],
+    ) -> Result<&'s mut [Complex32], Error<E>> {
         if n != self.len() {
-            return None;
+            return Err(Error::Length);
         }
         work.get_mut(..self.get_scratch_len())
+            .ok_or(Error::InsufficientScratch)
     }
 
     /// Computes `C[k] = sum_j x[j] cos(pi (j + 1/2) k/N)` in place.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Length`] for a wrong block length or short work
-    /// buffer. Real FFT errors propagate before any samples are replaced.
+    /// Returns [`Error::Length`] for a wrong block length or
+    /// [`Error::InsufficientScratch`] for a short work buffer.
+    /// Real FFT errors propagate before any samples are replaced.
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "1 <= k < N/2 bounds N-k, and the rotations are floating point"
@@ -74,7 +85,7 @@ impl<'a, P: Copy> Dct23<'a, P> {
         work: &mut [Complex32],
     ) -> Result<(), Error<E::Error>> {
         let n = self.len();
-        let work = self.scratch(samples.len(), work).ok_or(Error::Length)?;
+        let work = self.scratch(samples.len(), work)?;
         let m = n / 2;
 
         // Set y[j] = x[2j] and y[N-1-j] = x[2j+1]. After the delay
@@ -113,8 +124,9 @@ impl<'a, P: Copy> Dct23<'a, P> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Length`] for a wrong block length or short work
-    /// buffer. Real FFT errors propagate before any samples are replaced.
+    /// Returns [`Error::Length`] for a wrong block length or
+    /// [`Error::InsufficientScratch`] for a short work buffer.
+    /// Real FFT errors propagate before any samples are replaced.
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "1 <= k < N/2 bounds N-k, and the rotations are floating point"
@@ -126,7 +138,7 @@ impl<'a, P: Copy> Dct23<'a, P> {
         work: &mut [Complex32],
     ) -> Result<(), Error<E::Error>> {
         let n = self.len();
-        let work = self.scratch(samples.len(), work).ok_or(Error::Length)?;
+        let work = self.scratch(samples.len(), work)?;
         let m = n / 2;
 
         // Recover Y[k] = conj(w[k]) (C[k] - i C[N-k]). The inverse

@@ -13,6 +13,8 @@
 //! Multiplying both windows by sqrt(2/N) gives unit gain. For a constant
 //! window of ones, the sum is two and the factor becomes sqrt(1/N).
 
+#[cfg(feature = "alloc")]
+use crate::TransformError;
 use crate::dct::DctNum;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
@@ -76,51 +78,69 @@ impl Window {
     }
 
     #[cfg(feature = "alloc")]
-    fn samples<T: DctNum>(self, len: usize, normalize: bool) -> Vec<T> {
-        let mut frame = vec![T::zero(); len];
+    fn samples<T: DctNum>(self, len: usize, normalize: bool) -> Result<Vec<T>, TransformError> {
+        let mut frame = vec![T::zero(); crate::dct::storage::<T>(len)?];
         self.write(&mut frame, normalize);
-        frame
+        Ok(frame)
     }
 }
 
 /// Returns a sine window of `len` samples.
+///
+/// # Errors
+///
+/// Returns [`TransformError::SizeOverflow`] if the window cannot fit in a slice.
 #[cfg(feature = "alloc")]
-#[must_use]
-pub fn mp3<T: DctNum>(len: usize) -> Vec<T> {
+pub fn mp3<T: DctNum>(len: usize) -> Result<Vec<T>, TransformError> {
     Window::Sine.samples(len, false)
 }
 
 /// Returns a sine window scaled for overlap-add reconstruction.
+///
+/// # Errors
+///
+/// Returns [`TransformError::SizeOverflow`] if the window cannot fit in a slice.
 #[cfg(feature = "alloc")]
-#[must_use]
-pub fn mp3_invertible<T: DctNum>(len: usize) -> Vec<T> {
+pub fn mp3_invertible<T: DctNum>(len: usize) -> Result<Vec<T>, TransformError> {
     Window::Sine.samples(len, true)
 }
 
 /// Returns a Vorbis window of `len` samples.
+///
+/// # Errors
+///
+/// Returns [`TransformError::SizeOverflow`] if the window cannot fit in a slice.
 #[cfg(feature = "alloc")]
-#[must_use]
-pub fn vorbis<T: DctNum>(len: usize) -> Vec<T> {
+pub fn vorbis<T: DctNum>(len: usize) -> Result<Vec<T>, TransformError> {
     Window::Vorbis.samples(len, false)
 }
 
 /// Returns a Vorbis window scaled for overlap-add reconstruction.
+///
+/// # Errors
+///
+/// Returns [`TransformError::SizeOverflow`] if the window cannot fit in a slice.
 #[cfg(feature = "alloc")]
-#[must_use]
-pub fn vorbis_invertible<T: DctNum>(len: usize) -> Vec<T> {
+pub fn vorbis_invertible<T: DctNum>(len: usize) -> Result<Vec<T>, TransformError> {
     Window::Vorbis.samples(len, true)
 }
 
 /// Returns a rectangular window of ones.
+///
+/// # Errors
+///
+/// Returns [`TransformError::SizeOverflow`] if the window cannot fit in a slice.
 #[cfg(feature = "alloc")]
-#[must_use]
-pub fn one<T: DctNum>(len: usize) -> Vec<T> {
+pub fn one<T: DctNum>(len: usize) -> Result<Vec<T>, TransformError> {
     Window::Rectangular.samples(len, false)
 }
 
 /// Returns a rectangular window scaled for overlap-add reconstruction.
+///
+/// # Errors
+///
+/// Returns [`TransformError::SizeOverflow`] if the window cannot fit in a slice.
 #[cfg(feature = "alloc")]
-#[must_use]
-pub fn invertible<T: DctNum>(len: usize) -> Vec<T> {
+pub fn invertible<T: DctNum>(len: usize) -> Result<Vec<T>, TransformError> {
     Window::Rectangular.samples(len, true)
 }

@@ -13,7 +13,7 @@ use crate::{
 
 pub struct WasmSimdRadix4<V: SimdVector, T: FftNum>(SimdRadix4<V, T>);
 impl<V: SimdVector, T: FftNum> WasmSimdRadix4<V, T> {
-    pub fn new(k: u32, base_fft: Arc<dyn Fft<T>>) -> Self {
+    pub fn new(k: u32, base_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
         Self(SimdRadix4::new(k, base_fft))
     }
 }
@@ -29,8 +29,8 @@ mod unit_tests {
 
     fn new_fn<V: SimdVector + 'static>(
         k: u32,
-        base_fft: Arc<dyn Fft<V::ScalarType>>,
-    ) -> Arc<dyn Fft<V::ScalarType>> {
+        base_fft: Arc<dyn Fft<V::ScalarType> + Send + Sync>,
+    ) -> Arc<dyn Fft<V::ScalarType> + Send + Sync> {
         Arc::new(WasmSimdRadix4::<V, V::ScalarType>::new(k, base_fft))
     }
 

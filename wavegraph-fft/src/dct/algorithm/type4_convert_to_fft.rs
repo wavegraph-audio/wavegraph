@@ -1,12 +1,11 @@
 //! For odd N the type-IV half-sample offsets reduce to a permutation
 //! and odd multiples of a pi/4 rotation.
 
-use alloc::sync::Arc;
 use num_complex::Complex;
 
 use super::type1_convert_to_fft::InnerFft;
 use crate::dct::{Dct4, DctNum, Dst4, RequiredScratch, TransformType4, checked_scratch};
-use crate::{Fft, Length};
+use crate::{Length, SharedFft, TransformError};
 
 /// DCT-IV and DST-IV via an odd-length forward FFT of the same size.
 #[derive(Debug)]
@@ -15,26 +14,28 @@ pub struct Type4ConvertToFftOdd<T>(InnerFft<T>);
 impl<T: DctNum> Type4ConvertToFftOdd<T> {
     /// Builds an odd-length transform.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics unless the FFT is forward, has odd length, and its input
+    /// Returns an error unless the FFT is forward, has odd length, and its input
     /// and scratch fit in one slice of real scalars.
-    #[must_use]
-    pub fn new(fft: Arc<dyn Fft<T>>) -> Self {
-        let inner = InnerFft::new(fft);
-        assert!(
-            inner.len % 2 == 1,
-            "this type-IV reduction requires odd length"
-        );
-        Self(inner)
+    pub fn new(fft: SharedFft<T>) -> Result<Self, TransformError> {
+        let inner = InnerFft::new(fft)?;
+        if inner.len.is_multiple_of(2) {
+            return Err(TransformError::InvalidLength);
+        }
+        Ok(Self(inner))
     }
 
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "index reflection stays within the block and phase rotations use real samples"
     )]
-    fn transform<const SINE: bool>(&self, buffer: &mut [T], scratch: &mut [T]) {
-        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch);
+    fn transform<const SINE: bool>(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        let scratch = checked_scratch(self.len(), self.get_scratch_len(), buffer, scratch)?;
         let (block, work) = self.0.split(scratch);
         let n = self.len();
 
@@ -65,7 +66,7 @@ impl<T: DctNum> Type4ConvertToFftOdd<T> {
             }
             start = start.saturating_sub(n);
         }
-        self.0.fft.process_with_scratch(block, work);
+        self.0.fft.process_with_scratch(block, work)?;
 
         // The bin (2k+1) mod N runs through the odd indices and then
         // the even ones. Each remaining angle (2k+1) pi/4 has sine
@@ -86,18 +87,27 @@ impl<T: DctNum> Type4ConvertToFftOdd<T> {
             let negate = (k & 2 != 0) ^ (SINE && odd);
             *out = (if negate { -sum } else { sum }) * T::FRAC_1_SQRT_2();
         }
+        Ok(())
     }
 }
 
 impl<T: DctNum> Dct4<T> for Type4ConvertToFftOdd<T> {
-    fn process_dct4_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        self.transform::<false>(buffer, scratch);
+    fn process_dct4_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        self.transform::<false>(buffer, scratch)
     }
 }
 
 impl<T: DctNum> Dst4<T> for Type4ConvertToFftOdd<T> {
-    fn process_dst4_with_scratch(&self, buffer: &mut [T], scratch: &mut [T]) {
-        self.transform::<true>(buffer, scratch);
+    fn process_dst4_with_scratch(
+        &self,
+        buffer: &mut [T],
+        scratch: &mut [T],
+    ) -> Result<(), TransformError> {
+        self.transform::<true>(buffer, scratch)
     }
 }
 

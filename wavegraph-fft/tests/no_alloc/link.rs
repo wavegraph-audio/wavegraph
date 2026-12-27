@@ -35,10 +35,10 @@ pub extern "C" fn fft_probe() -> ! {
     let fixed = Type2And3Butterfly16::<f32>::new();
     let fft = Butterfly9::new(FftDirection::Forward);
     let mut rotations = [Complex32::default(); 9];
-    let dct = Dct4ViaFft::new(&fft, &mut rotations);
+    let dct = Dct4ViaFft::new(&fft, &mut rotations).expect("valid transform");
     let mut window = [0.0; 36];
     Window::Sine.fill_invertible(&mut window);
-    let mdct = MdctViaDct4::borrowed(&dct, &window);
+    let mdct = MdctViaDct4::borrowed(&dct, &window).expect("valid transform");
     let mut bins = [0.0; 18];
     let mut samples = [0.0; 36];
     let mut scratch = [0.0; 36];
@@ -58,20 +58,20 @@ pub extern "C" fn fft_probe() -> ! {
             &mut block[..16],
             &phases,
             ROOTS.as_slice(),
-        );
+        ).expect("valid transform");
         black_box(&raw);
 
-        forward.process(black_box(&mut block[..1024]));
-        inverse.process(&mut block[..1024]);
-        short.process_with_scratch(&mut block[..1024], &mut []);
+        forward.process(black_box(&mut block[..1024])).expect("valid transform dimensions");
+        inverse.process(&mut block[..1024]).expect("valid transform dimensions");
+        short.process_with_scratch(&mut block[..1024], &mut []).expect("valid transform dimensions");
         black_box(&block);
-        real.forward_packed(black_box(&mut block), &mut []);
-        real.inverse_packed(&mut block, &mut []);
+        real.forward_packed(black_box(&mut block), &mut []).expect("valid transform dimensions");
+        real.inverse_packed(&mut block, &mut []).expect("valid transform dimensions");
         black_box(&block);
-        fixed.process_dct2_with_scratch(black_box(&mut bins[..16]), &mut []);
+        fixed.process_dct2_with_scratch(black_box(&mut bins[..16]), &mut []).expect("valid transform dimensions");
         let (a, b) = samples.split_at_mut(18);
-        mdct.process_imdct_with_scratch(&bins, a, b, &mut scratch);
-        mdct.process_mdct_with_scratch(a, b, &mut bins, &mut scratch);
+        mdct.process_imdct_with_scratch(&bins, a, b, &mut scratch).expect("valid transform dimensions");
+        mdct.process_mdct_with_scratch(a, b, &mut bins, &mut scratch).expect("valid transform dimensions");
         black_box(&bins);
     }
 }

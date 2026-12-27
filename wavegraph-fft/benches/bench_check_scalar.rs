@@ -13,49 +13,55 @@ use criterion::{Bencher, Criterion, criterion_group, criterion_main};
 // Make fft using planner
 fn bench_planned_32(b: &mut Bencher, len: usize) {
     let mut planner = wavegraph_fft::FftPlannerScalar::new();
-    let fft: Arc<dyn Fft<f32>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f32> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer: Vec<Complex<f32>> = vec![Complex::zero(); len];
     let mut scratch: Vec<Complex<f32>> = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
 // Make fft using planner
 fn bench_planned_64(b: &mut Bencher, len: usize) {
     let mut planner = wavegraph_fft::FftPlannerScalar::new();
-    let fft: Arc<dyn Fft<f64>> = planner.plan_fft_forward(len);
+    let fft: Arc<dyn Fft<f64> + Send + Sync> = planner
+        .plan_fft_forward(len)
+        .expect("valid transform dimensions");
 
     let mut buffer: Vec<Complex<f64>> = vec![Complex::zero(); len];
     let mut scratch: Vec<Complex<f64>> = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 
 fn bench_radix3_32(b: &mut Bencher, len: usize) {
-    let fft: Arc<dyn Fft<f32>> = Arc::new(wavegraph_fft::algorithm::Radix3::new(
-        len,
-        FftDirection::Forward,
-    ));
+    let fft: Arc<dyn Fft<f32> + Send + Sync> = Arc::new(
+        wavegraph_fft::algorithm::Radix3::new(len, FftDirection::Forward).expect("valid transform"),
+    );
 
     let mut buffer: Vec<Complex<f32>> = vec![Complex::zero(); len];
     let mut scratch: Vec<Complex<f32>> = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 fn bench_radix3_64(b: &mut Bencher, len: usize) {
-    let fft: Arc<dyn Fft<f32>> = Arc::new(wavegraph_fft::algorithm::Radix3::new(
-        len,
-        FftDirection::Forward,
-    ));
+    let fft: Arc<dyn Fft<f32> + Send + Sync> = Arc::new(
+        wavegraph_fft::algorithm::Radix3::new(len, FftDirection::Forward).expect("valid transform"),
+    );
 
     let mut buffer: Vec<Complex<f32>> = vec![Complex::zero(); len];
     let mut scratch: Vec<Complex<f32>> = vec![Complex::zero(); fft.get_inplace_scratch_len()];
     b.iter(|| {
-        fft.process_with_scratch(&mut buffer, &mut scratch);
+        fft.process_with_scratch(&mut buffer, &mut scratch)
+            .expect("valid transform dimensions");
     });
 }
 

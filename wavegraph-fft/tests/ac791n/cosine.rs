@@ -77,7 +77,10 @@ fn cosine_sums_and_round_trip() {
 fn short_cosine_buffers_leave_samples_and_rotations_intact() {
     let fft = RealFft::new(30, Config::real).expect("supported length");
     let mut roots = [Complex32::default(); 16];
-    assert!(Dct23::new(fft, &mut roots[..15]).is_none());
+    assert_eq!(
+        Dct23::new(fft, &mut roots[..15]).err(),
+        Some(wavegraph_fft::TransformError::LengthMismatch)
+    );
     assert_eq!(roots, [Complex32::default(); 16]);
 
     let plan = Dct23::new(fft, &mut roots).expect("16 bins");
@@ -86,7 +89,7 @@ fn short_cosine_buffers_leave_samples_and_rotations_intact() {
     let mut work = [Complex32::default(); 16];
     assert!(matches!(
         plan.dct2(&mut engine, &mut input, &mut work[..15]),
-        Err(Error::Length)
+        Err(Error::InsufficientScratch)
     ));
     assert!(matches!(
         plan.dct3(&mut engine, &mut input[..29], &mut work),

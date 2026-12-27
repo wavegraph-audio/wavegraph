@@ -348,13 +348,13 @@ impl Ics {
         Ok(())
     }
 
-    pub fn synth_channel(
+    pub fn synth_channel<E>(
         &mut self,
         dsp: &mut dsp::Dsp,
         rate_idx: usize,
         dst: &mut [f32],
-        fft: &mut dsp::Fft<'_>,
-    ) -> Result<()> {
+        fft: &mut dsp::Fft<'_, E>,
+    ) -> core::result::Result<(), wavegraph_codec::dsp::TransformError<E>> {
         let bands = self.get_bands();
 
         if let Some(pulse) = &self.pulse {

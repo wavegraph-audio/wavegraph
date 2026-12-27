@@ -22,10 +22,10 @@ use crate::{Fft, FftNum, simd::simd_raders::SimdRaders};
 ///
 /// // plan a FFT of size n - 1 = 1200
 /// let mut planner = FftPlanner::new();
-/// let inner_fft = planner.plan_fft_forward(1200);
+/// let inner_fft = planner.plan_fft_forward(1200).expect("valid transform dimensions");
 ///
-/// let fft = RadersAlgorithm::new(inner_fft);
-/// fft.process(&mut buffer);
+/// let fft = RadersAlgorithm::new(inner_fft).expect("valid plan");
+/// fft.process(&mut buffer).expect("valid transform dimensions");
 /// ~~~
 ///
 /// Rader's Algorithm is relatively expensive compared to other FFT algorithms. Benchmarking shows that it is up to
@@ -40,10 +40,10 @@ impl<T: FftNum> RadersAlgorithm<T> {
     /// constructor. This further underlines the fact that Rader's Algorithm is more expensive to run than other
     /// FFT algorithms
     ///
-    /// # Panics
-    /// Panics if `inner_fft.len() + 1` is not an odd prime or the scratch size overflows.
-    pub fn new(inner_fft: Arc<dyn Fft<T>>) -> Self {
-        Self(SimdRaders::new(inner_fft))
+    /// # Errors
+    /// Returns an error if `inner_fft.len() + 1` is not an odd prime or the scratch size overflows.
+    pub fn new(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Result<Self, crate::TransformError> {
+        SimdRaders::new(inner_fft).map(Self)
     }
 }
 boilerplate_scalar_fft!(RadersAlgorithm, #[inline(always)]);
@@ -54,8 +54,10 @@ mod unit_tests {
     use crate::FftPlanner;
     use crate::simd::simd_raders::test_bodies;
 
-    fn new_fn<T: FftNum>(inner_fft: Arc<dyn Fft<T>>) -> Arc<dyn Fft<T>> {
-        Arc::new(RadersAlgorithm::new(inner_fft))
+    fn new_fn<T: FftNum>(
+        inner_fft: Arc<dyn Fft<T> + Send + Sync>,
+    ) -> Arc<dyn Fft<T> + Send + Sync> {
+        Arc::new(RadersAlgorithm::new(inner_fft).expect("valid transform"))
     }
 
     #[test]
@@ -74,10 +76,13 @@ mod unit_tests {
         // that could panic due to overflow errors on 32-bit builds.
         let mut planner = FftPlanner::<f32>::new();
         for len in [112501, 216569, 417623] {
-            let inner_fft = planner.plan_fft_forward(len - 1);
-            let fft: RadersAlgorithm<f32> = RadersAlgorithm::new(inner_fft);
+            let inner_fft = planner
+                .plan_fft_forward(len - 1)
+                .expect("valid transform dimensions");
+            let fft: RadersAlgorithm<f32> =
+                RadersAlgorithm::new(inner_fft).expect("valid transform");
             let mut data = vec![Complex::new(0.0, 0.0); len];
-            fft.process(&mut data);
+            fft.process(&mut data).expect("valid transform dimensions");
         }
     }
 }

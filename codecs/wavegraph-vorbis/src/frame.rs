@@ -15,8 +15,10 @@ use super::headers::{
 use super::residue::ResidueSetup;
 use super::window::fill_window;
 use crate::BitReaderRtl;
-use wavegraph_codec::dsp::complex::Complex;
-use wavegraph_codec::dsp::mdct::{fill_fft_roots, fill_imdct_rotations, imdct_with_scratch};
+use wavegraph_codec::dsp::mdct::{
+    DecodeError, fill_fft_roots, fill_imdct_rotations, imdct_with_scratch, try_imdct_with_fft,
+};
+use wavegraph_codec::dsp::{ForwardFft, TransformError, complex::Complex};
 use wavegraph_codec::{Error, Result, decode_error, unsupported_error};
 
 enum FloorConfig {
@@ -462,6 +464,51 @@ impl<'w, const C: usize> VorbisFrameDecoder<'w, C> {
     /// # Errors
     /// Returns an error on invalid data or insufficient output space.
     pub fn decode_into(&mut self, packet: &[u8], out: &mut [&mut [f32]]) -> Result<usize> {
+        self.decode(packet, out, |bins, pcm, work, rotations, roots| {
+            imdct_with_scratch(bins, pcm, work, rotations, roots)
+                .map_err(|error| error.map_backend(|never| match never {}))
+        })
+        .map_err(DecodeError::into_codec_error)
+    }
+
+    /// Decode with an exclusive, unnormalized forward complex FFT.
+    /// The FFT length is one quarter of the Vorbis block length.
+    ///
+    /// # Errors
+    ///
+    /// In addition to [`Self::decode_into`] errors, rejects a resource
+    /// that cannot process both window sizes and preserves backend failures.
+    /// A transform error leaves all output planes and overlap unchanged.
+    pub fn decode_into_with_fft<F: ForwardFft + ?Sized>(
+        &mut self,
+        packet: &[u8],
+        out: &mut [&mut [f32]],
+        fft: &mut F,
+    ) -> core::result::Result<usize, DecodeError<F::Error>> {
+        // Each N-sample window has N/2 spectral coefficients. The first
+        // rotation combines adjacent pairs into N/4 complex values.
+        for exp in [self.ident.bs0_exp, self.ident.bs1_exp] {
+            if !fft.supports((1usize << exp) / 4) {
+                return Err(TransformError::UnsupportedLength.into());
+            }
+        }
+        self.decode(packet, out, |bins, pcm, work, rotations, _| {
+            try_imdct_with_fft(bins, pcm, work, rotations, |block| fft.forward(block))
+        })
+    }
+
+    fn decode<E>(
+        &mut self,
+        packet: &[u8],
+        out: &mut [&mut [f32]],
+        mut inverse: impl FnMut(
+            &[f32],
+            &mut [f32],
+            &mut [Complex<f32>],
+            &[Complex<f32>],
+            &[Complex<f32>],
+        ) -> core::result::Result<(), TransformError<E>>,
+    ) -> core::result::Result<usize, DecodeError<E>> {
         let first = packet
             .first()
             .copied()
@@ -595,19 +642,24 @@ impl<'w, const C: usize> VorbisFrameDecoder<'w, C> {
             }
         }
         let rot = if mode.block_flag { rot1 } else { rot0 };
-        for (ch, plane) in channels.iter_mut().zip(&mut planes) {
+        for ch in channels.iter_mut() {
             if !ch.do_not_decode {
                 for (f, &r) in ch.floor[..n / 2].iter_mut().zip(&ch.residue[..n / 2]) {
                     *f *= r;
                 }
             }
-            ch.synth(
-                mode.block_flag,
-                prev,
-                [win0, win1],
-                |spec, out| imdct_with_scratch(spec, out, &mut scratch[..n / 4], rot, roots),
-                plane,
-            );
+            inverse(
+                &ch.floor[..n / 2],
+                &mut ch.imdct[..n],
+                &mut scratch[..n / 4],
+                rot,
+                roots,
+            )?;
+        }
+        // Each channel has its own time-domain buffer. Finish both FFTs
+        // before consuming either overlap so a failure can be retried.
+        for (ch, plane) in channels.iter_mut().zip(&mut planes) {
+            ch.synth(mode.block_flag, prev, [win0, win1], plane);
         }
         let first = self.previous.is_none();
         self.previous = Some(mode.block_flag);

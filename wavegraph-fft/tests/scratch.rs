@@ -42,15 +42,22 @@ fn cached_plans_share_scratch_across_complex_blocks() {
     // require more scratch than the number of samples in the block.
     for n in [1024_u16, 2048, 1031] {
         let len = usize::from(n);
-        let forward = planner.plan_fft_forward(len);
-        let inverse = planner.plan_fft_inverse(len);
+        let forward = planner
+            .plan_fft_forward(len)
+            .expect("valid transform dimensions");
+        let inverse = planner
+            .plan_fft_inverse(len)
+            .expect("valid transform dimensions");
         for (plan, direction) in [
             (&forward, FftDirection::Forward),
             (&inverse, FftDirection::Inverse),
         ] {
             assert_eq!(plan.len(), len);
             assert_eq!(plan.fft_direction(), direction);
-            assert!(Arc::ptr_eq(plan, &planner.plan_fft(len, direction)));
+            assert!(Arc::ptr_eq(
+                plan,
+                &planner.plan_fft(len, direction).expect("valid transform")
+            ));
         }
 
         // Only one transform runs at a time. Give each exactly its reported
@@ -66,7 +73,9 @@ fn cached_plans_share_scratch_across_complex_blocks() {
         for delay in [1_u16, 2] {
             block.fill(Complex32::default());
             block[usize::from(delay)] = Complex32::new(1.0, 1.0);
-            forward.process_with_scratch(&mut block, &mut scratch[..analysis]);
+            forward
+                .process_with_scratch(&mut block, &mut scratch[..analysis])
+                .expect("valid transform dimensions");
 
             // Only sample d = delay contributes to bin k. Its phase lag in
             // radians is theta = 2*pi*k*d/n. Expanding (1+i) exp(-i theta)
@@ -82,7 +91,9 @@ fn cached_plans_share_scratch_across_complex_blocks() {
 
             // At sample d the inverse cancels the phase of all n terms.
             // Elsewhere they sum to zero. Divide by n once to recover 1+i.
-            inverse.process_with_scratch(&mut block, &mut scratch[..synthesis]);
+            inverse
+                .process_with_scratch(&mut block, &mut scratch[..synthesis])
+                .expect("valid transform dimensions");
             for (i, sample) in (0..n).zip(&block) {
                 let expected = if i == delay { 1.0 } else { 0.0 };
                 assert!(

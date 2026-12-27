@@ -71,6 +71,8 @@ jobs:
         run: cargo test --locked -p wavegraph-djfm --features browser --example codec-bench
       - name: Compare AAC against the integer FFT model
         run: cargo test --locked -p wavegraph-djfm --features browser --example aac-bench
+      - name: Keep the default MP3 transform when another consumer enables FFT support
+        run: cargo test --locked -p wavegraph-djfm --features browser,wavegraph-mp3/fft-dct --example codec-bench
       - name: Check the FFT-based DCT with both MP3 magnitude tables
         run: |
           cargo test --locked -p wavegraph-djfm --features browser,fft-dct --example codec-bench

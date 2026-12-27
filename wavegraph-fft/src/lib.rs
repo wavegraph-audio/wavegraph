@@ -72,11 +72,11 @@
 //! // An impulse at sample zero has the same phase and gain in every bin.
 //! let mut block = [Complex32::default(); N];
 //! block[0].re = 1.0;
-//! forward.process(&mut block);
+//! forward.process(&mut block).expect("valid transform dimensions");
 //! assert!(block.iter().all(|x| x.re == 1.0 && x.im == 0.0));
 //!
 //! // Neither direction normalizes. The inverse sums all N unit bins.
-//! inverse.process(&mut block);
+//! inverse.process(&mut block).expect("valid transform dimensions");
 //! assert_eq!(block[0].re, N as f32);
 //! ```
 //!
@@ -132,7 +132,16 @@ mod cpu;
 pub mod dct;
 #[cfg(feature = "dct")]
 pub mod dst;
+mod error;
+mod forward;
+pub use forward::{ForwardFft, ForwardPlans};
 mod fft;
+pub use error::TransformError;
+
+/// Immutable plans produced by the allocating planners can cross threads.
+/// Local transform implementations need neither auto trait.
+#[cfg(feature = "alloc")]
+pub type SharedFft<T> = alloc::sync::Arc<dyn Fft<T> + Send + Sync>;
 #[cfg(feature = "alloc")]
 mod fft_cache;
 mod fft_helper;
@@ -169,8 +178,7 @@ macro_rules! unavailable_planner {
     ($module:ident, $planner_module:ident, $planner:ident, $requirements:literal) => {
         mod $module {
             pub mod $planner_module {
-                use crate::{Fft, FftDirection, FftNum};
-                use alloc::sync::Arc;
+                use crate::{FftDirection, FftNum};
                 use core::marker::PhantomData;
 
                 #[doc = $requirements]
@@ -197,17 +205,26 @@ macro_rules! unavailable_planner {
                     }
 
                     /// Plans a transform of `len` samples in the given direction.
-                    pub fn plan_fft(&mut self, _len: usize, _direction: FftDirection) -> Arc<dyn Fft<T>> {
-                        unreachable!("the backend is unavailable in this build")
+                    ///
+                    /// # Errors
+                    /// Returns an error for an unrepresentable plan size.
+                    pub fn plan_fft(&mut self, _len: usize, _direction: FftDirection) -> Result<crate::SharedFft<T>, crate::TransformError> {
+                        Err(crate::TransformError::UnsupportedLength)
                     }
 
                     /// Plans a forward transform of `len` samples.
-                    pub fn plan_fft_forward(&mut self, len: usize) -> Arc<dyn Fft<T>> {
+                    ///
+                    /// # Errors
+                    /// Returns an error for an unrepresentable plan size.
+                    pub fn plan_fft_forward(&mut self, len: usize) -> Result<crate::SharedFft<T>, crate::TransformError> {
                         self.plan_fft(len, FftDirection::Forward)
                     }
 
                     /// Plans an inverse transform of `len` bins.
-                    pub fn plan_fft_inverse(&mut self, len: usize) -> Arc<dyn Fft<T>> {
+                    ///
+                    /// # Errors
+                    /// Returns an error for an unrepresentable plan size.
+                    pub fn plan_fft_inverse(&mut self, len: usize) -> Result<crate::SharedFft<T>, crate::TransformError> {
                         self.plan_fft(len, FftDirection::Inverse)
                     }
                 }

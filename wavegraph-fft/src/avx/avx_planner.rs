@@ -11,13 +11,15 @@ use crate::{algorithm::butterflies::*, fft_cache::FftCache};
 
 use super::*;
 
-fn wrap_fft<T: FftNum>(butterfly: impl Fft<T> + 'static) -> Arc<dyn Fft<T>> {
+fn wrap_fft<T: FftNum>(butterfly: impl Fft<T> + Send + Sync + 'static) -> crate::SharedFft<T> {
     Arc::new(butterfly)
 }
 
 // The public constructor checks AVX and FMA once before it can hand us
 // a plan. Every stage passed here has the same CPU requirements.
-fn wrap_avx<T: FftNum>(stage: Result<impl Fft<T> + 'static, ()>) -> Arc<dyn Fft<T>> {
+fn wrap_avx<T: FftNum>(
+    stage: Result<impl Fft<T> + Send + Sync + 'static, ()>,
+) -> crate::SharedFft<T> {
     wrap_fft(stage.expect("the planner checked AVX and FMA"))
 }
 
@@ -99,12 +101,12 @@ impl MixedRadixPlan {
 ///
 /// // Construction checks whether AVX and FMA are available.
 /// if let Ok(mut planner) = FftPlannerAvx::new() {
-///     let fft = planner.plan_fft_forward(1234);
+///     let fft = planner.plan_fft_forward(1234).expect("valid transform dimensions");
 ///
 ///     let mut buffer = vec![Complex{ re: 0.0f32, im: 0.0f32 }; 1234];
-///     fft.process(&mut buffer);
+///     fft.process(&mut buffer).expect("valid transform dimensions");
 ///
-///     // The FFT instance returned by the planner has the type `Arc<dyn Fft<T>>`,
+///     // The FFT instance returned by the planner has the type `crate::SharedFft<T>`,
 ///     // where T is the numeric type, ie f32 or f64, so it's cheap to clone
 ///     let fft_clone = Arc::clone(&fft);
 /// }
@@ -155,19 +157,39 @@ impl<T: FftNum> FftPlannerAvx<T> {
     /// If the provided `direction` is `FftDirection::Forward`, the returned instance will compute forward FFTs. If it's `FftDirection::Inverse`, it will compute inverse FFTs.
     ///
     /// If this is called multiple times, the planner will attempt to re-use internal data between calls, reducing memory usage and FFT initialization time.
-    pub fn plan_fft(&mut self, len: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
-        self.internal_planner.plan_and_construct_fft(len, direction)
+    ///
+    /// # Errors
+    /// Returns an error for an unrepresentable plan size.
+    pub fn plan_fft(
+        &mut self,
+        len: usize,
+        direction: FftDirection,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
+        crate::plan::check_len::<T>(len)?;
+        Ok(self.internal_planner.plan_and_construct_fft(len, direction))
     }
     /// Returns a `Fft` instance which uses AVX instructions to compute forward FFTs of size `len`.
     ///
     /// If this is called multiple times, the planner will attempt to re-use internal data between calls, reducing memory usage and FFT initialization time.
-    pub fn plan_fft_forward(&mut self, len: usize) -> Arc<dyn Fft<T>> {
+    ///
+    /// # Errors
+    /// Returns an error for an unrepresentable plan size.
+    pub fn plan_fft_forward(
+        &mut self,
+        len: usize,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
         self.plan_fft(len, FftDirection::Forward)
     }
     /// Returns a `Fft` instance which uses AVX instructions to compute inverse FFTs of size `len.
     ///
     /// If this is called multiple times, the planner will attempt to re-use internal data between calls, reducing memory usage and FFT initialization time.
-    pub fn plan_fft_inverse(&mut self, len: usize) -> Arc<dyn Fft<T>> {
+    ///
+    /// # Errors
+    /// Returns an error for an unrepresentable plan size.
+    pub fn plan_fft_inverse(
+        &mut self,
+        len: usize,
+    ) -> Result<crate::SharedFft<T>, crate::TransformError> {
         self.plan_fft(len, FftDirection::Inverse)
     }
 
@@ -179,7 +201,11 @@ impl<T: FftNum> FftPlannerAvx<T> {
 }
 
 trait AvxPlannerInternalAPI<T: FftNum>: Send + Sync {
-    fn plan_and_construct_fft(&mut self, len: usize, direction: FftDirection) -> Arc<dyn Fft<T>>;
+    fn plan_and_construct_fft(
+        &mut self,
+        len: usize,
+        direction: FftDirection,
+    ) -> crate::SharedFft<T>;
     fn debug_plan_fft(&self, len: usize, direction: FftDirection) -> MixedRadixPlan;
 }
 
@@ -189,7 +215,11 @@ struct AvxPlannerInternal<A: AvxNum, T: FftNum> {
 }
 
 impl<T: FftNum> AvxPlannerInternalAPI<T> for AvxPlannerInternal<f32, T> {
-    fn plan_and_construct_fft(&mut self, len: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+    fn plan_and_construct_fft(
+        &mut self,
+        len: usize,
+        direction: FftDirection,
+    ) -> crate::SharedFft<T> {
         // Step 1: Create a plan for this FFT length.
         let plan = self.plan_fft(len, direction, Self::plan_mixed_radix_base);
 
@@ -206,7 +236,11 @@ impl<T: FftNum> AvxPlannerInternalAPI<T> for AvxPlannerInternal<f32, T> {
     }
 }
 impl<T: FftNum> AvxPlannerInternalAPI<T> for AvxPlannerInternal<f64, T> {
-    fn plan_and_construct_fft(&mut self, len: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+    fn plan_and_construct_fft(
+        &mut self,
+        len: usize,
+        direction: FftDirection,
+    ) -> crate::SharedFft<T> {
         // Step 1: Create a plan for this FFT length.
         let plan = self.plan_fft(len, direction, Self::plan_mixed_radix_base);
 
@@ -398,9 +432,9 @@ impl<T: FftNum> AvxPlannerInternal<f32, T> {
         .contains(&len)
     }
 
-    fn construct_butterfly(&self, len: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+    fn construct_butterfly(&self, len: usize, direction: FftDirection) -> crate::SharedFft<T> {
         match len {
-            0 | 1 => wrap_fft(Dft::new(len, direction)),
+            0 | 1 => wrap_fft(Dft::new(len, direction).expect("validated planner recipe")),
             2 => wrap_fft(Butterfly2::new(direction)),
             3 => wrap_fft(Butterfly3::new(direction)),
             4 => wrap_fft(Butterfly4::new(direction)),
@@ -613,9 +647,9 @@ impl<T: FftNum> AvxPlannerInternal<f64, T> {
         .contains(&len)
     }
 
-    fn construct_butterfly(&self, len: usize, direction: FftDirection) -> Arc<dyn Fft<T>> {
+    fn construct_butterfly(&self, len: usize, direction: FftDirection) -> crate::SharedFft<T> {
         match len {
-            0 | 1 => wrap_fft(Dft::new(len, direction)),
+            0 | 1 => wrap_fft(Dft::new(len, direction).expect("validated planner recipe")),
             2 => wrap_fft(Butterfly2::new(direction)),
             3 => wrap_fft(Butterfly3::new(direction)),
             4 => wrap_fft(Butterfly4::new(direction)),
@@ -862,9 +896,9 @@ impl<A: AvxNum, T: FftNum> AvxPlannerInternal<A, T> {
         &mut self,
         plan: MixedRadixPlan,
         direction: FftDirection,
-        construct_butterfly_fn: impl FnOnce(&Self, usize, FftDirection) -> Arc<dyn Fft<T>>,
-        inner_fft_fn: impl FnOnce(&mut Self, usize, FftDirection) -> Arc<dyn Fft<T>>,
-    ) -> Arc<dyn Fft<T>> {
+        construct_butterfly_fn: impl FnOnce(&Self, usize, FftDirection) -> crate::SharedFft<T>,
+        inner_fft_fn: impl FnOnce(&mut Self, usize, FftDirection) -> crate::SharedFft<T>,
+    ) -> crate::SharedFft<T> {
         let mut fft = match plan.base {
             MixedRadixBase::Cache(len) => self
                 .cache
@@ -889,7 +923,9 @@ impl<A: AvxNum, T: FftNum> AvxPlannerInternal<A, T> {
                 // try to construct our AVX2 rader's algorithm. If that fails (probably because the machine we're running on doesn't have AVX2), fall back to scalar
                 let raders_instance = match RadersAvx2::<A, T>::new(Arc::clone(&inner_fft)) {
                     Ok(raders_avx) => wrap_fft(raders_avx),
-                    _ => wrap_fft(RadersAlgorithm::new(inner_fft)),
+                    _ => {
+                        wrap_fft(RadersAlgorithm::new(inner_fft).expect("validated planner recipe"))
+                    }
                 };
 
                 // Cache this FFT instance for future calls to `plan_fft`
@@ -946,7 +982,8 @@ impl<A: AvxNum, T: FftNum> AvxPlannerInternal<A, T> {
         // Search convolution lengths 2^n * 3^m that fit at least 2 * len - 1 samples.
         // Include some lengths above the next power of two because the backend
         // may reject that power of two for large transforms.
-        let (min_len, baseline_candidate) = crate::plan::bluestein_bounds(len);
+        let (min_len, baseline_candidate) =
+            crate::plan::bluestein_bounds(len).expect("bounded planner length");
 
         // our algorithm here is to start with our next power of 2, and repeatedly divide by 2 and multiply by 3, trying to keep our value in range
         let mut bluesteins_candidates = Vec::new();
@@ -996,11 +1033,19 @@ mod unit_tests {
     #[test]
     fn test_plan_zero_avx() {
         let mut planner32 = FftPlannerAvx::<f32>::new().expect("the AVX test requires AVX and FMA");
-        let fft_zero32 = planner32.plan_fft_forward(0);
-        fft_zero32.process(&mut []);
+        let fft_zero32 = planner32
+            .plan_fft_forward(0)
+            .expect("valid transform dimensions");
+        fft_zero32
+            .process(&mut [])
+            .expect("valid transform dimensions");
 
         let mut planner64 = FftPlannerAvx::<f64>::new().expect("the AVX test requires AVX and FMA");
-        let fft_zero64 = planner64.plan_fft_forward(0);
-        fft_zero64.process(&mut []);
+        let fft_zero64 = planner64
+            .plan_fft_forward(0)
+            .expect("valid transform dimensions");
+        fft_zero64
+            .process(&mut [])
+            .expect("valid transform dimensions");
     }
 }

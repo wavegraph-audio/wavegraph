@@ -20,7 +20,12 @@ for the packet and PCM layout of each decoder.
 
 The `dsp::mdct` entry points re-export the unwindowed inverse from
 [`wavegraph-fft`](../wavegraph-fft). AAC and Vorbis choose the gain,
-window transitions, and overlap. Bitstream-only users need no FFT.
+window transitions, and overlap. Both inverse entry points now return
+`Result`. A layout error leaves every buffer unchanged. After a backend
+failure the scratch may have changed, while output remains ready for
+a retry. `dsp::ForwardFft` accepts an exclusive resource and
+`dsp::ForwardPlans` binds ordinary plans to caller-owned scratch.
+Bitstream-only users need no FFT.
 
 The MPEG tables and reference tests derive from the WaveGraph fork of Symphonia.
 Copyright (c) 2019-2026 The Project Symphonia Developers.

@@ -17,8 +17,8 @@ use crate::{FftDirection, twiddles};
 ///
 /// let mut buffer = vec![Complex{ re: 0.0f32, im: 0.0f32 }; 123];
 ///
-/// let dft = Dft::new(123, FftDirection::Forward);
-/// dft.process(&mut buffer);
+/// let dft = Dft::new(123, FftDirection::Forward).expect("valid plan");
+/// dft.process(&mut buffer).expect("valid transform dimensions");
 /// ~~~
 pub struct Dft<T> {
     twiddles: Vec<Complex<T>>,
@@ -27,15 +27,18 @@ pub struct Dft<T> {
 
 impl<T: FftNum> Dft<T> {
     /// Precomputes one full cycle of twiddle factors for the chosen direction.
-    #[must_use]
-    pub fn new(len: usize, direction: FftDirection) -> Self {
+    ///
+    /// # Errors
+    /// Rejects unrepresentable table sizes before allocation.
+    pub fn new(len: usize, direction: FftDirection) -> Result<Self, crate::TransformError> {
+        crate::plan::check_len::<T>(len)?;
         let twiddles = (0..len)
             .map(|i| twiddles::compute_twiddle(i, len, direction))
             .collect();
-        Self {
+        Ok(Self {
             twiddles,
             direction,
-        }
+        })
     }
 
     fn inplace_scratch_len(&self) -> usize {
@@ -57,7 +60,7 @@ impl<T: FftNum> Dft<T> {
         signal: &[Complex<T>],
         spectrum: &mut [Complex<T>],
         _scratch: &mut [Complex<T>],
-    ) {
+    ) -> Result<(), crate::TransformError> {
         // Bin k sums the input samples weighted by powers of the kth root
         // in the table. The first sample has weight one in every bin.
         for (k, output_cell) in spectrum.iter_mut().enumerate() {
@@ -76,6 +79,7 @@ impl<T: FftNum> Dft<T> {
                 }
             }
         }
+        Ok(())
     }
 
     fn perform_fft_out_of_place(
@@ -83,8 +87,9 @@ impl<T: FftNum> Dft<T> {
         signal: &[Complex<T>],
         spectrum: &mut [Complex<T>],
         _scratch: &mut [Complex<T>],
-    ) {
-        self.perform_fft_immut(signal, spectrum, _scratch);
+    ) -> Result<(), crate::TransformError> {
+        self.perform_fft_immut(signal, spectrum, _scratch)?;
+        Ok(())
     }
 }
 boilerplate_fft_oop!(Dft, |this: &Dft<_>| this.twiddles.len());
@@ -120,7 +125,7 @@ mod unit_tests {
         let n = 4;
 
         for len in 1..20 {
-            let dft_instance = Dft::new(len, FftDirection::Forward);
+            let dft_instance = Dft::new(len, FftDirection::Forward).expect("valid transform");
             assert_eq!(
                 dft_instance.len(),
                 len,
@@ -141,7 +146,9 @@ mod unit_tests {
             {
                 let mut inplace_buffer = input.clone();
 
-                dft_instance.process(&mut inplace_buffer);
+                dft_instance
+                    .process(&mut inplace_buffer)
+                    .expect("valid transform dimensions");
 
                 assert!(
                     compare_vectors(&expected_output, &inplace_buffer),
@@ -157,7 +164,8 @@ mod unit_tests {
                     vec![Zero::zero(); dft_instance.get_inplace_scratch_len()];
 
                 dft_instance
-                    .process_with_scratch(&mut inplace_with_scratch_buffer, &mut inplace_scratch);
+                    .process_with_scratch(&mut inplace_with_scratch_buffer, &mut inplace_scratch)
+                    .expect("valid transform dimensions");
 
                 assert!(
                     compare_vectors(&expected_output, &inplace_with_scratch_buffer),
@@ -172,7 +180,8 @@ mod unit_tests {
                 inplace_with_scratch_buffer.copy_from_slice(&input);
 
                 dft_instance
-                    .process_with_scratch(&mut inplace_with_scratch_buffer, &mut inplace_scratch);
+                    .process_with_scratch(&mut inplace_with_scratch_buffer, &mut inplace_scratch)
+                    .expect("valid transform dimensions");
 
                 assert!(
                     compare_vectors(&expected_output, &inplace_with_scratch_buffer),
@@ -186,11 +195,13 @@ mod unit_tests {
                 let mut outofplace_input = input.clone();
                 let mut outofplace_output = expected_output.clone();
 
-                dft_instance.process_outofplace_with_scratch(
-                    &mut outofplace_input,
-                    &mut outofplace_output,
-                    &mut [],
-                );
+                dft_instance
+                    .process_outofplace_with_scratch(
+                        &mut outofplace_input,
+                        &mut outofplace_output,
+                        &mut [],
+                    )
+                    .expect("valid transform");
 
                 assert!(
                     compare_vectors(&expected_output, &outofplace_output),
@@ -201,18 +212,20 @@ mod unit_tests {
         }
 
         //verify that it doesn't crash or infinite loop if we have a length of 0
-        let zero_dft = Dft::new(0, FftDirection::Forward);
+        let zero_dft = Dft::new(0, FftDirection::Forward).expect("valid transform");
         let mut zero_input: Vec<Complex<f32>> = Vec::new();
         let mut zero_output: Vec<Complex<f32>> = Vec::new();
         let mut zero_scratch: Vec<Complex<f32>> = Vec::new();
 
-        zero_dft.process(&mut zero_input);
-        zero_dft.process_with_scratch(&mut zero_input, &mut zero_scratch);
-        zero_dft.process_outofplace_with_scratch(
-            &mut zero_input,
-            &mut zero_output,
-            &mut zero_scratch,
-        );
+        zero_dft
+            .process(&mut zero_input)
+            .expect("valid transform dimensions");
+        zero_dft
+            .process_with_scratch(&mut zero_input, &mut zero_scratch)
+            .expect("valid transform dimensions");
+        zero_dft
+            .process_outofplace_with_scratch(&mut zero_input, &mut zero_output, &mut zero_scratch)
+            .expect("valid transform");
     }
 
     /// Check both the reference `dft` and the `Dft` implementation against the expected output.
@@ -228,13 +241,15 @@ mod unit_tests {
             len
         );
 
-        let dft_instance = Dft::new(len, FftDirection::Forward);
+        let dft_instance = Dft::new(len, FftDirection::Forward).expect("valid transform");
 
         // test process()
         {
             let mut inplace_buffer = input.to_vec();
 
-            dft_instance.process(&mut inplace_buffer);
+            dft_instance
+                .process(&mut inplace_buffer)
+                .expect("valid transform dimensions");
 
             assert!(
                 compare_vectors(expected_output, &inplace_buffer),
@@ -249,7 +264,8 @@ mod unit_tests {
             let mut inplace_scratch = vec![Zero::zero(); dft_instance.get_inplace_scratch_len()];
 
             dft_instance
-                .process_with_scratch(&mut inplace_with_scratch_buffer, &mut inplace_scratch);
+                .process_with_scratch(&mut inplace_with_scratch_buffer, &mut inplace_scratch)
+                .expect("valid transform dimensions");
 
             assert!(
                 compare_vectors(expected_output, &inplace_with_scratch_buffer),
@@ -264,7 +280,8 @@ mod unit_tests {
             inplace_with_scratch_buffer.copy_from_slice(input);
 
             dft_instance
-                .process_with_scratch(&mut inplace_with_scratch_buffer, &mut inplace_scratch);
+                .process_with_scratch(&mut inplace_with_scratch_buffer, &mut inplace_scratch)
+                .expect("valid transform dimensions");
 
             assert!(
                 compare_vectors(expected_output, &inplace_with_scratch_buffer),
@@ -278,11 +295,13 @@ mod unit_tests {
             let mut outofplace_input = input.to_vec();
             let mut outofplace_output = expected_output.to_vec();
 
-            dft_instance.process_outofplace_with_scratch(
-                &mut outofplace_input,
-                &mut outofplace_output,
-                &mut [],
-            );
+            dft_instance
+                .process_outofplace_with_scratch(
+                    &mut outofplace_input,
+                    &mut outofplace_output,
+                    &mut [],
+                )
+                .expect("valid transform");
 
             assert!(
                 compare_vectors(expected_output, &outofplace_output),

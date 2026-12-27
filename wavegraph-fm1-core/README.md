@@ -29,6 +29,20 @@ checkout, including the firmware APIs.
 | [Start your own app][project] | Copy the example into a separate Cargo project and wire up the worker and audio task. |
 | [Add a control][controls] | Send a fader setting to CPU1, return a peak reading to CPU0, and follow a live edit to the output. |
 
+## Move the hardware FFT to an audio worker
+
+Enable `wavegraph-fm1-core/fft` for the [AC791N adapter](src/fft.rs).
+The workspace pins a BSP revision with `fm1/fft`. An external app must
+use the same BSP for the board and runtime. Import `Fm1Engine` from
+`wavegraph_fm1_core::fft`. Wrap existing checked BSP commands in
+`Fm1Plan::new` before submitting them to the engine.
+
+Claim one static buffer with `Board::take_fft`, then move the engine
+into the renderer. Prepared plans are independent of the borrow, so
+both decks can share the engine sequentially on CPU1. DJFM leaves CPU0
+free to decode audio in software. The optional feature selects no codec
+backend and makes no peripheral claim on its own.
+
 ## Follow one block
 
 1. **CPU0 reads the controls.** The [driver][driver] puts a snapshot in

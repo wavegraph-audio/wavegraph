@@ -89,7 +89,7 @@ fn singleton_preserves_bits() {
     let plan = Radix2::from_table(1, FftDirection::Forward, &TABLE).expect("singleton");
     let [re, im]: [u32; 2] = kani::any();
     let mut x = [Complex::new(f32::from_bits(re), f32::from_bits(im))];
-    plan.process(&mut x);
+    plan.process(&mut x).expect("valid transform dimensions");
     assert!(x[0].re.to_bits() == re && x[0].im.to_bits() == im);
     kani::cover!(re == 0x8000_0000 && im == 0x7f80_0001, "zero and NaN");
 }

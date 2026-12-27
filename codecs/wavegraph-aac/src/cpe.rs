@@ -162,13 +162,13 @@ impl ChannelPair {
         Ok(())
     }
 
-    pub fn synth_audio(
+    pub fn synth_audio<E>(
         &mut self,
         dsp: &mut dsp::Dsp,
         planes: &mut [&mut [f32]],
         rate_idx: usize,
-        fft: &mut dsp::Fft<'_>,
-    ) -> Result<()> {
+        fft: &mut dsp::Fft<'_, E>,
+    ) -> core::result::Result<(), wavegraph_codec::dsp::TransformError<E>> {
         self.ics0.synth_channel(dsp, rate_idx, planes[0], fft)?;
         if let Some(right) = planes.get_mut(1) {
             self.ics1.synth_channel(dsp, rate_idx, right, fft)?;
