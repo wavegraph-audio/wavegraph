@@ -8,7 +8,7 @@ use crate::{
     rack::Rack,
     scope::{Capture, FLAT, Published, Trace},
 };
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use vibefm::{
     AudioBlock, AudioOut, Button, ControlHost, Encoder, Framebuffer, InPlace, NoteMode, Transport,
 };
@@ -19,6 +19,7 @@ struct ControlFlow {
     writer: Writer<'static>,
     display: Display,
     trace: Trace,
+    splash_frames: u8,
 }
 
 // The SDK's MIDI queue has one producer. After initialization the audio
@@ -42,10 +43,13 @@ struct AudioFlow {
     reader: Reader<'static>,
     last: Settings,
     scope: Capture,
+    cue: Option<crate::splash::Cue>,
     channel: usize,
 }
+static INTRO: AtomicBool = AtomicBool::new(false);
 static mut SNAPSHOTS: Option<Snapshots> = None;
 static mut TUNING: Option<wavegraph_core::Tuning> = None;
+static mut RETURNS: crate::rack::effects::Memory = crate::rack::effects::Memory::EMPTY;
 static SCOPES: [Published; 4] = [const { Published::new() }; 4];
 static SCOPE_CHANNEL: AtomicU32 = AtomicU32::new(0);
 static STOPPED: AtomicU32 = AtomicU32::new(0);
@@ -163,6 +167,35 @@ impl ControlFlow {
                     *ring = Some(f32::from(v) / f32::from(max));
                 }
             }
+            Page::Perform(bank) => {
+                let strip = c.settings.performance.get(ch, bank);
+                rings[5] = Some(f32::from(bank as u8) / 9.);
+                for (i, ring) in rings[..4].iter_mut().enumerate() {
+                    let max = bank.limits()[i];
+                    *ring = Some(
+                        if max == 0
+                            || (bank == crate::performance::Bank::Arp
+                                && !c.instrument(ch).is_melodic())
+                        {
+                            0.
+                        } else {
+                            f32::from(strip.values[i]) / f32::from(max)
+                        },
+                    );
+                }
+            }
+            Page::Contours => {
+                rings[5] = Some(0.);
+                for (i, p) in crate::panel::performance::CONTOUR.into_iter().enumerate() {
+                    let v = sounding[ch][p as usize];
+                    let level = if v <= 127 {
+                        v
+                    } else {
+                        c.settings.bass[ch].program.midi_value(p)
+                    };
+                    rings[i] = Some(f32::from(level) / 127.);
+                }
+            }
             Page::Mix => {
                 for (i, ring) in rings[..4].iter_mut().enumerate() {
                     *ring = Some(f32::from(c.settings.levels[i]) / 127.);
@@ -267,9 +300,12 @@ impl InPlace for InstrumentRack {
             crate::output::Output::new(unsafe { AudioOut::claim() })
         });
         output.reset();
-        // SAFETY: the old voices have released the tuning table.
-        start_audio(audio, rate, output, reader, unsafe { &mut *tuning });
+        // SAFETY: both flows are stopped. Taking the previous audio state
+        // released its unique borrows of the tuning and effect buffers.
+        let returns = &raw mut RETURNS;
+        unsafe { start_audio(audio, rate, output, reader, &mut *tuning, &mut *returns) };
         start_controls(control, writer);
+        INTRO.store(true, Relaxed);
         if let Some(c) = control.as_mut()
             && let Some(ok) = crate::save::load(host, &mut c.controls)
         {
@@ -294,6 +330,16 @@ impl InPlace for InstrumentRack {
     }
 
     fn on_event(c: &mut ControlFlow, host: &mut impl ControlHost, event: Event) {
+        // A tap dismisses the glass without turning a hidden knob.
+        // Preserve the first actual key, encoder, or transport command.
+        if event.kind == 16 && event.id == 0 && INTRO.swap(false, Relaxed) {
+            return;
+        }
+        if matches!(event.kind, 3 | 4 | 5 | 9 | 18)
+            || (event.kind == 8 && event.id == 0 && event.down != 0)
+        {
+            INTRO.store(false, Relaxed);
+        }
         let old = c.controls.channel;
         let labels = c.controls.labels();
         let old_instrument = c.controls.instrument(old);
@@ -314,6 +360,18 @@ impl InPlace for InstrumentRack {
 
     fn on_draw(c: &mut ControlFlow, host: &mut impl ControlHost, mut frame: Framebuffer<'_>) {
         let pixels = frame.pixels_mut();
+        if INTRO.load(Relaxed) {
+            // Audio normally closes the title. A paused audio host must
+            // still make progress and expose the panel on its own.
+            if c.splash_frames < 90 {
+                if c.splash_frames == 0 {
+                    crate::splash::paint(pixels);
+                }
+                c.splash_frames = c.splash_frames.saturating_add(1);
+                return;
+            }
+            INTRO.store(false, Relaxed);
+        }
         let stopped = STOPPED.load(core::sync::atomic::Ordering::Acquire);
         let waiting_for_stop = stopped != c.controls.settings.panic;
         c.sync_automation();
@@ -345,6 +403,9 @@ impl InPlace for InstrumentRack {
             settings.apply(&a.last, &mut a.rack);
             a.last = *settings;
         }
+        if position.as_ref().is_some_and(|p| p.playing) || a.last.transport.playing() {
+            INTRO.store(false, Relaxed);
+        }
         a.rack.sequence.follow(position);
         let channel = usize::try_from(SCOPE_CHANNEL.load(Relaxed)).expect("rack channel");
         if channel != a.channel || old != a.reader.assignments()[channel] {
@@ -362,6 +423,12 @@ impl InPlace for InstrumentRack {
                         .push(samples.iter().copied().map(f32::from_sample), scope);
                 }
             });
+        if let Some(cue) = &mut a.cue
+            && cue.mix(left, right, !INTRO.load(Relaxed))
+        {
+            a.cue = None;
+            INTRO.store(false, Relaxed);
+        }
         METERS.publish(&a.rack, peaks, a.reader.assignments());
         for ch in 0..4 {
             publish_sound(ch, a.rack.automation(ch));
@@ -385,13 +452,16 @@ fn start_audio(
     output: crate::output::Output<AudioOut>,
     reader: Reader<'static>,
     tuning: &'static mut Option<wavegraph_core::Tuning>,
+    returns: &'static mut crate::rack::effects::Memory,
 ) {
-    let rack = Rack::with_output(rate, output, tuning);
+    let mut rack = Rack::with_output(rate, output, tuning);
+    rack.attach_effects(returns);
     *audio = Some(AudioFlow {
         rack,
         reader,
         last: Settings::new(),
         scope: Capture::new(rate),
+        cue: Some(crate::splash::Cue::new(Rack::<AudioOut>::host_rate(rate).1)),
         channel: 0,
     });
 }
@@ -403,5 +473,6 @@ fn start_controls(control: &mut Option<ControlFlow>, writer: Writer<'static>) {
         writer,
         display: Display::new(),
         trace: FLAT,
+        splash_frames: 0,
     });
 }

@@ -20,6 +20,10 @@ Click the device to give it keyboard focus. In the [desktop plugin][plugin],
 drop `wavegraph-vibefm.zip` onto the window.
 The bundle includes the touch manifest for direct fader and dial drags.
 
+The pink title uses a 960 x 640 render reduced to the native 480 x 320
+screen. Its short cue comes from the FM-1 renderer. Tap the title to
+skip it. The first key, button, or encoder skips it and still works.
+
 | Control | Action |
 | --- | --- |
 | A | Select channel 1 through 4 on any playing page. |
@@ -28,11 +32,63 @@ The bundle includes the touch manifest for direct fader and dial drags.
 | PLAY / STOP | Start the rack from the beginning or stop playback and silence held notes. The rack starts stopped. |
 | F1 OUT | Connect a melodic track to MIDI and CV/gate. A chord sends its lowest recorded pitch or the most recent live key. Press again on that track, or press on a drum track, to disconnect. |
 | F2 / K1 / RETURN | Open the selected instrument's sound panel. |
+| K2 | Open the selected sound's envelope controls. On a 303, tapping the output scope does the same thing. |
+| K3 | Open the arpeggiator. Press again on this page to switch latch on or off. |
+| K4 | Open the selected strip's sends. You can also tap MIX, then FX. |
 | F3 / K5 | Open the mixer. Encoders 1 through 4 set the four channel levels. Tap a fader to set it or drag it to ride the level. |
 | F4 | Mute or unmute the selected channel. Each mixer strip also has its own mute button. The fader setting survives mute. |
 | F6 / K6 | Open the selected channel's sequencer. Press again on Polysynth, Hoover, Guitar, or SuperSaw to switch between GRID and NOTES. F5 switches between steps and tools. |
 | DATA | Turn to select one of the channel's 16 editable patterns. A playing track switches at the next shared bar. |
 | HOME | Open the control guide. Press it from SEQ for sequencer shortcuts. |
+
+### Live controls
+
+Outside SEQ, **K2** opens the 303 envelope display, alternates AMP and
+FILTER on Mono, Poly, and SuperSaw, alternates TIMES and LEVELS on
+Hoover, or opens Guitar's bend editor. Drum kits keep their sound page.
+In SEQ the same three keys still control accent, slide, and undo.
+
+The 303 scope simulates a normal note and three accents using the same
+envelope circuit and reference phrase as FM-1. Read filter cutoff,
+accent sweep, and VCA level from top to bottom. Turn 1 through 4 or drag
+the faders to edit envelope amount, decay, accent, and attack. Tap the
+traces to return to the live waveform. No preview notes reach the speakers.
+
+Press **K3**, then **F5**, and hold a chord on a melodic channel. The
+arp starts on the first key and follows the rack tempo. Choose ascending,
+descending, up/down, played order, or random, from quarters to 32nds
+including triplets. Use up to four octaves and set the gate from 1% to
+100%. LATCH holds a phrase until the next chord. Turning latch off,
+stopping, or leaving the channel clears released notes. The underlying
+clip keeps its place through the gaps. The arp plays live pitches and
+drives OUT. It runs without sequencer swing or transport phase lock.
+NOTES and recording keep the pitches you actually play.
+
+### Strip and master effects
+
+Press **K4**, then turn B or tap a bank. **F5** or the ON/OFF button
+bypasses just that bank. **RESET** restores its defaults. Tap **SOLO**
+to isolate a channel without changing its mute or level. While solo is
+active, F3 shows the solo channel and clears it. K5 always opens MIX.
+
+| Bank | Controls |
+| --- | --- |
+| LFO | Sine, triangle, saw, or square at 0.1 to 12 Hz. Modulate volume or pan. |
+| EQ | Boost or cut low, mid, and high by up to 12 dB. |
+| DRIVE | Set drive, mix, level, and the soft-to-hard clipping curve. |
+| PHASER | Set speed, depth, feedback, and mix. |
+| SEND | Raise room or echo from zero, pan, and trim the strip. Sends follow the channel fader. |
+| ECHO | Pick a beat fraction, feedback, return level, and Echo or Spiral. A 3/4 beat echo at 120 BPM lasts 375 ms. |
+| ROOM | Adjust decay and return level. |
+| BUS EQ | Apply three-band EQ to the dry mix and both returns. |
+| GLUE | Adjust threshold, ratio, makeup gain, and limiter ceiling for the stereo mix. |
+
+Gold tabs affect the whole rack. The two shared returns start enabled
+with all sends at zero. Mute stops new input and lets the tails decay.
+STOP clears both returns. The strip processes EQ, drive, and phaser
+before modulation, pan, and trim. The scope taps the dry instrument.
+Each strip keeps its settings across swaps. A swap clears its insert
+history and leaves the other three strips playing.
 
 ### Swap an instrument
 
@@ -164,6 +220,13 @@ glassy attack, **NYLON** for a softer pluck, or **HOOKY** for fretless
 bass. Each pickup pole lights for one held pitch. Play up to six keys
 in any register. The poles show voices in the synth, independent of
 physical string tunings.
+
+Guitar starts with **GTR COMP** enabled. It adds 9 dB of makeup gain,
+compresses above -18 dBFS at 2:1, and limits each strip to -7 dBFS
+before the regular inserts. Press **K4** and tap **GTR COMP** to compare
+the original pluck. For more grit, tap **DRIVE**, enable with **F5**,
+and raise the drive while backing off the output level. The compressor
+switch belongs to the strip and only affects Guitar.
 
 Tap **WAVE** or **BEND**, or press **F5 PAGE**. Turn the numbered
 encoders or drag the chrome knobs vertically. Hold **SHIFT** for finer
@@ -340,8 +403,8 @@ Stop playback and press **SHIFT+REC** in SEQ. Look for **SAVED**. The
 host's save event also writes `sequencer.bin`. The next startup restores
 the four instrument assignments, up to 512 patterns and loop lengths,
 the selected slot for each bank, tempo, and shuffle. Playback starts
-stopped. Mixer levels, sounds, chord modes, output routing, undo, and the clipboard
-are outside the sequencer save.
+stopped. Mixer levels, sounds, chord modes, output routing, solo, arp,
+LFO, effects, undo, and the clipboard are outside the sequencer save.
 
 WGQ1 through WGQ6 projects still load. WGQ1 restores its original 64
 patterns on the factory rack. A bank needs saving when assigned, edited,

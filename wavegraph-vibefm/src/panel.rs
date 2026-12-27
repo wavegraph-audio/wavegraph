@@ -9,6 +9,7 @@ pub(crate) mod drums;
 pub(crate) mod guitar;
 pub(crate) mod hoover;
 pub(crate) mod mixer;
+pub(crate) mod performance;
 mod picker;
 pub(crate) mod supersaw;
 pub(crate) mod synth;
@@ -359,7 +360,7 @@ impl Footer {
             [
                 self.note_source.is_some(),
                 self.page == Page::Sound,
-                self.page == Page::Mix,
+                matches!(self.page, Page::Mix | Page::Perform(_)) || labels[2].starts_with("SOLO"),
                 self.muted,
                 false,
                 self.page == Page::Seq,
@@ -418,17 +419,31 @@ fn scope(frame: &mut Frame<'_>, trace: &Trace) {
     frame.rect(253, 182, 51, 11, glass);
     frame.text(
         Point::new(255, 182),
-        "BASS OUT",
+        "OUT/ENV",
         LEGEND,
         1,
         ink(glass, theme.scope.trace),
     );
 }
 
-fn help(frame: &mut Frame<'_>, sequencer: bool, instrument: Instrument) {
+fn help(frame: &mut Frame<'_>, page: Page, instrument: Instrument) {
+    let sequencer = page == Page::Seq;
     let bg = rgb565(rack::PLATE);
     frame.rect(0, 32, 480, 250, bg);
-    let guide = if sequencer && instrument.is_polyphonic() {
+    let guide = if matches!(page, Page::Perform(_) | Page::Mix | Page::Contours) {
+        [
+            ("K2", "Envelope. Tap 303 traces to return"),
+            ("K3", "Arp. Press again to latch the chord"),
+            ("K4", "Open the strip sends and pan"),
+            ("B / TABS", "Select a bank. Gold edits the master"),
+            ("F5 / ON", "Enable or bypass the displayed bank"),
+            ("1-4", "Turn or drag the four faders"),
+            ("SOLO", "Isolate this strip. Mutes stay put"),
+            ("RESET", "Restore only the displayed bank"),
+            ("SEND", "Room and echo follow channel level"),
+            ("STOP", "Clear latched notes and return tails"),
+        ]
+    } else if sequencer && instrument.is_polyphonic() {
         [
             ("F6", "Switch between the grid and note editor"),
             ("PADS / TAP", "Toggle step. SHIFT or NOTES only selects"),
@@ -522,7 +537,7 @@ fn help(frame: &mut Frame<'_>, sequencer: bool, instrument: Instrument) {
     } else {
         [
             ("A / CHANNEL", "Select channel. Tap active tab to swap"),
-            ("MENU", "Open instrument list. Tap a row to load"),
+            ("K2 / K3 / K4", "Envelope, arpeggio, or strip effects"),
             ("SHIFT + A", "Swap instrument. Release SHIFT to load"),
             ("B / SOUND", "303 preset or drum voice. SHIFT+B for gain"),
             ("DATA / PATTERN", "Choose a pattern on the current channel"),
@@ -577,6 +592,8 @@ enum Body {
     Supersaw(supersaw::View),
     Drums(drums::DrumPanel),
     Mixer(mixer::View),
+    Perform(performance::View),
+    Contours(wavegraph_303::Program),
     Sequence {
         revision: u32,
         head: Option<u8>,
@@ -616,7 +633,9 @@ impl Display {
         let state = &controls.settings;
         let instrument = controls.instrument(ch);
         let model = instrument.model(ch);
-        let uses_gate = instrument.is_polyphonic() || instrument == Instrument::Mono;
+        let uses_gate = instrument.is_polyphonic()
+            || instrument == Instrument::Mono
+            || (instrument == Instrument::Tb303 && state.performance.arp(ch).is_some());
         let gate = if uses_gate {
             meters.gate(ch, controls.patterns.assignments()[ch])
         } else {
@@ -720,6 +739,23 @@ impl Display {
                     kit.active = meters.active(ch, controls.patterns.assignments()[ch]);
                     Body::Drums(kit)
                 }
+                Page::Perform(bank) => Body::Perform(performance::View {
+                    bank,
+                    channel: ch,
+                    melodic: instrument.is_melodic(),
+                    guitar: instrument == Instrument::Guitar,
+                    patch: state.performance,
+                }),
+                Page::Contours => {
+                    let mut program = state.bass[ch].program;
+                    for p in wavegraph_303::Parameter::ALL {
+                        let value = automation[ch][p as usize];
+                        if value <= 127 {
+                            program.set(p.message(value));
+                        }
+                    }
+                    Body::Contours(program)
+                }
                 Page::Mix => Body::Mixer(mixer::View {
                     assignments: core::array::from_fn(|index| controls.instrument(index)),
                     levels: state.levels,
@@ -822,6 +858,15 @@ impl Display {
                         None
                     },
                 ),
+                Body::Contours(program) => performance::contours(&mut frame, program),
+                Body::Perform(view) => {
+                    let previous = if let Some(Body::Perform(v)) = old {
+                        Some(v)
+                    } else {
+                        None
+                    };
+                    view.draw(&mut frame, previous);
+                }
                 Body::Mixer(view) => view.draw(
                     &mut frame,
                     if let Some(Body::Mixer(ref prev)) = old {
@@ -853,7 +898,7 @@ impl Display {
                         }
                     }
                 }
-                Body::Help => help(&mut frame, controls.before_help == Page::Seq, instrument),
+                Body::Help => help(&mut frame, controls.before_help, instrument),
             }
         }
         if matches!(body, Body::Bass(..))
@@ -910,6 +955,35 @@ mod tests {
                 cache.draw(&mut retained, &mut controls, &meters, &FLAT, sounding);
                 assert_eq!(retained.as_slice(), fresh.as_slice());
             }
+        }
+    }
+
+    #[test]
+    fn performance_faders_and_scope_transitions_match_full_redraws() {
+        use crate::performance::Bank;
+        let mut c = Controls::new();
+        let meters = Meters::new();
+        let mut cache = Display::new();
+        let mut retained = [0; PIXELS];
+        let mut fresh = [0; PIXELS];
+        let mut compare = |c: &mut Controls| {
+            let automation = [[255; 10]; 4];
+            cache.draw(&mut retained, c, &meters, &FLAT, automation);
+            fresh.fill(0xbeef);
+            Display::new().draw(&mut fresh, c, &meters, &FLAT, automation);
+            assert_eq!(retained.as_slice(), fresh.as_slice());
+        };
+        for bank in Bank::ALL {
+            c.page = Page::Perform(bank);
+            compare(&mut c);
+            c.settings.performance.edit(0, bank).values = bank.limits();
+            compare(&mut c);
+            c.settings.performance.edit(0, bank).on ^= true;
+            compare(&mut c);
+        }
+        for page in [Page::Sound, Page::Contours, Page::Sound] {
+            c.page = page;
+            compare(&mut c);
         }
     }
 

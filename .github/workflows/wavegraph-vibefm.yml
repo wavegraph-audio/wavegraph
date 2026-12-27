@@ -4,6 +4,8 @@ on:
   pull_request:
     paths: &vibefm-paths
       - 'wavegraph-vibefm/**'
+      - 'wavegraph-fm1/assets/boot_timing.rs'
+      - 'wavegraph-fm1/assets/cue.rs'
       - 'wavegraph-ui/**'
       - 'instruments/wavegraph-303/**'
       - 'instruments/wavegraph-808/**'
@@ -13,6 +15,7 @@ on:
       - 'instruments/wavegraph-monosynth/**'
       - 'instruments/wavegraph-polysynth/**'
       - 'instruments/wavegraph-supersaw/**'
+      - 'wavegraph-arp/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
       - 'wavegraph-voices/**'

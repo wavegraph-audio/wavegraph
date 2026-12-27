@@ -1,52 +1,5 @@
-//! A silent reference phrase for comparing the filter, accent sweep and VCA.
-
-use wavegraph_303::{
-    Program, VoiceParams,
-    envelopes::{EnvelopeLevels, Envelopes},
-};
-
-pub(crate) const WIDTH: usize = 192;
-pub(crate) const HEIGHT: u8 = 40;
-// Four milliseconds per column. The three accents are 96 ms apart.
-pub(crate) const STRIKES: [usize; 4] = [12, 84, 108, 132];
-const GATE_ENDS: [usize; 4] = [54, 98, 122, 146];
-
-pub(crate) fn traces(program: Program) -> [[u8; WIDTH]; 3] {
-    let mut params = VoiceParams::default();
-    program.apply_to_voice(&mut params);
-    // Sixteen envelope samples per column resolve the 12 ms charging transient.
-    let mut envelopes = Envelopes::new(4000.0);
-    let mut levels = envelopes.advance(&params, 0);
-    let mut traces = [[0; WIDTH]; 3];
-    for x in 0..WIDTH {
-        if STRIKES.contains(&x) {
-            envelopes.note_on(x != STRIKES[0], false);
-            levels = envelopes.advance(&params, 0);
-        } else if GATE_ENDS.contains(&x) {
-            envelopes.note_off();
-        }
-        for (trace, row) in traces.iter_mut().zip(rows(levels)) {
-            trace[x] = row;
-        }
-        levels = envelopes.advance(&params, 16);
-    }
-    traces
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "Each normalized control signal maps into the 40-pixel lane with a one-pixel margin."
-)]
-fn rows(levels: EnvelopeLevels) -> [u8; 3] {
-    let signals = [
-        // Eight octaves from 62.5 Hz to the voice's 16 kHz ladder limit.
-        micromath::F32Ext::log2(levels.cutoff_hz / 62.5) / 8.0,
-        levels.accent_octaves / 3.0,
-        levels.vca_gain / 1.9,
-    ];
-    signals.map(|v| (1.5 + (1.0 - v.clamp(0.0, 1.0)) * f32::from(HEIGHT - 3)) as u8)
-}
+//! Shared reference phrase, checked against the physical FM-1 clock.
+pub(crate) use wavegraph_303::ui::preview::*;
 
 #[cfg(test)]
 mod tests {
@@ -55,6 +8,7 @@ mod tests {
         bass::{Controls, Knob},
         instrument::Voice,
     };
+    use wavegraph_303::{VoiceParams, envelopes::Envelopes};
 
     #[test]
     fn preview_is_within_one_pixel_of_the_fm1_audio_rate() {

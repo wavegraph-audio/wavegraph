@@ -85,6 +85,7 @@ pub(crate) struct Settings {
     literal_keys: Option<usize>,
     pub(crate) levels: [u8; 4],
     pub(crate) muted: [bool; 4],
+    pub(crate) performance: crate::performance::Performance,
     pub(crate) kits: [DrumPanel; 4],
     pub(crate) transport: Transport,
     pub(crate) panic: u32,
@@ -110,6 +111,7 @@ impl Settings {
             note_route: DISCONNECTED,
             levels: [127; 4],
             muted: [false; 4],
+            performance: crate::performance::Performance::new(),
             kits: [
                 DrumPanel::initial(2),
                 DrumPanel::initial(2),
@@ -134,8 +136,13 @@ impl Settings {
             rack.stop();
         }
         rack.sequence.transport(self.transport);
+        rack.effects
+            .update(self.performance, self.transport.bpm, &mut rack.mixer);
         for (ch, (&level, &mute)) in self.levels.iter().zip(&self.muted).enumerate() {
-            if (level, mute) != (before.levels[ch], before.muted[ch]) {
+            if (level, mute) != (before.levels[ch], before.muted[ch])
+                || self.performance.solo != before.performance.solo
+            {
+                let mute = mute || self.performance.solo.is_some_and(|solo| ch != solo);
                 let gain = u8::try_from((u16::from(level) * 128 + 63) / 127).expect("unity gain");
                 rack.gain(ch, if mute { 0 } else { gain });
             }
@@ -189,7 +196,26 @@ impl Settings {
             }
             let gate = self.notes[ch];
             let previous = before.notes[ch];
-            let slide = !stopped && previous.note.is_some() && previous.phrase == gate.phrase;
+            // Chord entry and recording audition the literal keys, even if
+            // the selected channel has a live arpeggio latched.
+            let config = if self.literal_keys == Some(ch) {
+                None
+            } else {
+                self.performance.arp(ch)
+            };
+            let (active, returned) = rack.sync_arp(
+                ch,
+                self.keys[ch],
+                config,
+                self.transport.bpm,
+                self.performance.reset[ch] != before.performance.reset[ch],
+                gate.silence,
+            );
+            if active {
+                continue;
+            }
+            let slide =
+                !returned && !stopped && previous.note.is_some() && previous.phrase == gate.phrase;
             if instrument.is_polyphonic() {
                 // The most recent key alone cannot reveal a lower key-up,
                 // a new chord shape, or a retrigger on another voice.
@@ -202,7 +228,7 @@ impl Settings {
                     self.chord[ch]
                 };
                 rack.poly_keys(ch, self.keys[ch], shape, slide, gate.silence);
-            } else if gate != previous || stopped {
+            } else if gate != previous || stopped || returned {
                 if let Some(note) = gate.note {
                     rack.live_note(ch, note.number, note.velocity, slide);
                 } else if let Some(note) = previous.note {
@@ -263,24 +289,41 @@ struct Snapshot {
     shuffle: Shuffle,
 }
 
+// The debug harness can otherwise stage three scores in array::from_fn
+// while its caller already owns a complete rack and the control banks.
+#[cfg(test)]
+extern crate alloc;
+#[cfg(test)]
+type Slot = alloc::boxed::Box<core::cell::UnsafeCell<Snapshot>>;
+#[cfg(not(test))]
+type Slot = core::cell::UnsafeCell<Snapshot>;
+
 /// Three snapshots allow a producer to replace a pending state even when the
 /// consumer is suspended. Each slot has exactly one owner. A swap releases the
 /// caller's previous slot and acquires the one previously in the middle.
 pub(crate) struct Snapshots {
-    slots: [core::cell::UnsafeCell<Snapshot>; 3],
+    slots: [Slot; 3],
     middle: core::sync::atomic::AtomicUsize,
 }
 impl Snapshots {
     pub(crate) fn new() -> Self {
         Self {
             slots: core::array::from_fn(|_| {
-                core::cell::UnsafeCell::new(Snapshot {
+                let slot = core::cell::UnsafeCell::new(Snapshot {
                     assignments: Assignment::initial(),
                     settings: Settings::new(),
                     selected: [0; 4],
                     score: Score::EMPTY,
                     shuffle: Shuffle::default(),
-                })
+                });
+                #[cfg(test)]
+                {
+                    alloc::boxed::Box::new(slot)
+                }
+                #[cfg(not(test))]
+                {
+                    slot
+                }
             }),
             middle: core::sync::atomic::AtomicUsize::new(1),
         }

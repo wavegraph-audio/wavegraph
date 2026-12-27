@@ -29,6 +29,7 @@
 pub mod cutoff;
 pub mod dial;
 pub mod encoder;
+pub mod preview;
 pub mod rack;
 pub mod resonance;
 pub mod touch;

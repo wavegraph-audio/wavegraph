@@ -13,11 +13,13 @@ vibefm.workspace = true
 wavegraph-303 = { workspace = true, features = ["ui"] }
 wavegraph-808 = { workspace = true, features = ["ui"] }
 wavegraph-909 = { workspace = true, features = ["ui", "resample"] }
+wavegraph-arp.workspace = true
 wavegraph-core.workspace = true
 wavegraph-envelopes.workspace = true
 wavegraph-fx.workspace = true
 wavegraph-guitar = { workspace = true, features = ["ui"] }
 wavegraph-hoover = { workspace = true, features = ["ui"] }
+wavegraph-lfo.workspace = true
 wavegraph-monosynth = { workspace = true, features = ["ui"] }
 wavegraph-patterns = { workspace = true, features = ["acid-rack"] }
 wavegraph-polysynth = { workspace = true, features = ["ui"] }
@@ -25,6 +27,11 @@ wavegraph-sequencer.workspace = true
 wavegraph-supersaw = { workspace = true, features = ["ui"] }
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
 wavegraph-voices.workspace = true
+
+[build-dependencies]
+wavegraph-303.workspace = true
+wavegraph-909.workspace = true
+wavegraph-ui = { workspace = true, features = ["splash-build"] }
 
 [lints]
 workspace = true

@@ -418,3 +418,47 @@ fn a_full_midi_queue_cannot_strand_a_note_after_disconnect() {
         [(0, [0x90, 48, 90]), (63, [0xb0, 123, 0])]
     );
 }
+
+#[test]
+fn live_arp_preserves_frame_offsets_across_uneven_blocks_and_releases_latch() {
+    let mut c = Controls::new();
+    let mut last = c.settings;
+    let mut rack = Rack::with_port(3200., Probe::default());
+    c.settings.transport.bpm = 120;
+    input(&mut c, 3, 0, true, 0.);
+    input(&mut c, 3, 12, true, 0.);
+    input(&mut c, 3, 4, true, 0.);
+    input(&mut c, 3, 12, true, 0.);
+    for pitch in [60, 64] {
+        input(&mut c, 9, pitch, true, 1.);
+    }
+    accept(&c, &mut last, &mut rack);
+    // At 3200 Hz a sixteenth lasts 400 frames. A 60% gate releases
+    // before frame 240 even when the host ends a block on that edge.
+    for (start, count) in [(0, 239), (239, 1), (240, 159), (399, 1), (400, 1)] {
+        rack.output.port.first_frame = start;
+        rack.render(&mut [0.; 239][..count]);
+    }
+    for pitch in [60, 64] {
+        input(&mut c, 9, pitch, false, 0.);
+    }
+    rack.output.port.first_frame = 401;
+    accept(&c, &mut last, &mut rack);
+    rack.render(&mut [0.; 400]);
+    assert_eq!(
+        rack.output.port.midi,
+        [
+            (0, [0x90, 60, 127]),
+            (240, [0x80, 60, 64]),
+            (400, [0x90, 64, 127]),
+            (640, [0x80, 64, 64]),
+            (800, [0x90, 60, 127]),
+        ]
+    );
+    rack.output.port.first_frame = 801;
+    input(&mut c, 3, 12, true, 0.);
+    accept(&c, &mut last, &mut rack);
+    rack.render(&mut [0.; 512]);
+    assert_eq!(rack.output.port.midi.last(), Some(&(801, [0x80, 60, 64])));
+    assert!(!rack.output.port.gate);
+}
