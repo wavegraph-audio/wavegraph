@@ -177,6 +177,7 @@ pub(crate) fn scheme(instrument: Instrument) -> ColorScheme {
         Instrument::Tr808 => wavegraph_808::Tr808::COLOR_SCHEME,
         Instrument::Tr909 => wavegraph_909::Tr909::COLOR_SCHEME,
         Instrument::Mono => wavegraph_monosynth::Monosynth::COLOR_SCHEME,
+        Instrument::Poly => synth::POLY,
     }
 }
 
@@ -226,7 +227,7 @@ impl Header {
             }
         }
         let secondary = ink(back, rgb565(rack::MUTED));
-        if self.instrument == Instrument::Mono {
+        if self.instrument.is_synth() {
             frame.text(Point::new(153, 2), "WAVEFORM", LEGEND, 1, secondary);
         } else {
             frame.text(
@@ -395,18 +396,31 @@ fn help(frame: &mut Frame<'_>, sequencer: bool, instrument: Instrument) {
             ("SHIFT + A", "Swap instrument. Release SHIFT to load"),
             ("HOME", "Return to the sequencer"),
         ]
-    } else if instrument == Instrument::Mono {
+    } else if instrument.is_synth() {
+        let poly = instrument == Instrument::Poly;
         [
             ("A / CHANNEL", "Select channel. Tap active tab to swap"),
             ("SHIFT + A", "Swap instrument. Release SHIFT to load"),
             ("B / SOUND", "Select wave or change VCF ENV source"),
             ("F5 / PAGE", "Tone, amp envelope, filter envelope"),
             ("TONE 1-4", "Cutoff, VCF depth, shape, PWM rate"),
-            ("SQUARE", "Raise PWM rate to sweep pulse width"),
+            if poly {
+                ("SHIFT + B", "Select POLY or a one-key chord")
+            } else {
+                ("SQUARE", "Raise PWM rate to sweep pulse width")
+            },
             ("ENV 1-4", "Attack, decay, sustain, release"),
             ("FOLLOW AMP", "Both envelopes use the amp controls"),
-            ("F6 / SEQ", "Edit patterns. DATA selects a pattern"),
-            ("F1 / OUT", "Route this synth to MIDI and CV/gate"),
+            if poly {
+                ("F6 / SEQ", "Edit one root per step. DATA picks pattern")
+            } else {
+                ("F6 / SEQ", "Edit patterns. DATA selects a pattern")
+            },
+            if poly {
+                ("F1 / OUT", "Send the root only to MIDI and CV/gate")
+            } else {
+                ("F1 / OUT", "Route this synth to MIDI and CV/gate")
+            },
         ]
     } else {
         [
@@ -502,7 +516,7 @@ impl Display {
         let state = &controls.settings;
         let instrument = controls.instrument(ch);
         let model = instrument.model(ch);
-        let gate = if instrument == Instrument::Mono {
+        let gate = if instrument.is_synth() {
             meters.gate(ch, controls.patterns.assignments()[ch])
         } else {
             None
@@ -511,8 +525,8 @@ impl Display {
             channel: ch,
             instrument,
             can_swap: controls.page != Page::Help && controls.picker.is_none(),
-            title: if instrument == Instrument::Mono {
-                state.synth[ch].wave_name()
+            title: if instrument.is_synth() {
+                controls.synth_patch(ch).wave_name()
             } else if instrument == Instrument::Tb303 {
                 FactoryPreset::ALL[usize::from(state.bass[ch].preset)].name()
             } else if controls.page == Page::Seq {
@@ -523,7 +537,7 @@ impl Display {
             bpm: state.transport.bpm,
             slot: controls.patterns.slot(ch),
             playing: state.transport.playing(),
-            note: if instrument == Instrument::Mono {
+            note: if instrument.is_synth() {
                 gate.map(|note| note.number)
             } else {
                 controls.live_note().map(|n| n.0)
@@ -561,10 +575,14 @@ impl Display {
             })
         } else {
             match controls.page {
-                Page::Sound if instrument == Instrument::Mono => Body::Synth(synth::View {
-                    patch: state.synth[ch],
+                Page::Sound if instrument.is_synth() => Body::Synth(synth::View {
+                    patch: controls.synth_patch(ch),
                     page: controls.synth_page[ch],
                     velocity: gate.map(|note| note.velocity),
+                    poly: (instrument == Instrument::Poly).then(|| synth::Harmony {
+                        mode: state.chord[ch].label(),
+                        notes: meters.poly_notes(ch, controls.patterns.assignments()[ch]),
+                    }),
                 }),
                 Page::Sound if instrument == Instrument::Tb303 => Body::Bass(bass::View {
                     program: state.bass[ch].program,
@@ -738,8 +756,14 @@ mod tests {
 
     #[test]
     fn moving_synth_scope_preserves_the_channel_badge_until_it_expires() {
+        for instrument in [Instrument::Mono, Instrument::Poly] {
+            check_synth_badge(instrument);
+        }
+    }
+
+    fn check_synth_badge(instrument: Instrument) {
         let mut controls = Controls::new();
-        controls.assign(0, Instrument::Mono);
+        controls.assign(0, instrument);
         controls.overlay = 2;
         let meters = Meters::new();
         let mut display = Display::new();

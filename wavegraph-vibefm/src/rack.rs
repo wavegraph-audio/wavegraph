@@ -4,6 +4,7 @@
 use crate::{
     instrument::Instrument,
     output::{BASS_TRACKS, NoteChange, Output, Port},
+    poly::{Chord, Keys, VOICES},
     sequence::Sequence,
     synth::Patch,
 };
@@ -20,7 +21,10 @@ use wavegraph_fx::{ChannelMixer, MixerMessage};
 use wavegraph_sequencer::track::NoteRoute;
 use wavegraph_voices::{SubtractiveVoice, Tuning};
 
-/// Both melodic instruments share the sequencer's held-note and slide
+mod poly;
+use poly::Poly;
+
+/// The melodic instruments share the sequencer's held-note and slide
 /// decisions. Only the 303 interprets the factory patterns' knob changes.
 trait Melodic {
     fn strike(&mut self, note: Note, slide: bool, previous: Option<Note>);
@@ -231,6 +235,7 @@ impl<V: Melodic> Line<V> {
 struct Strip<'a> {
     bass: Line<Bass>,
     synth: Line<Synth<'a>>,
+    poly: Line<Poly<'a>>,
     kit808: Tr808,
     kit909: Tr909<'static>,
 }
@@ -241,6 +246,7 @@ impl<'a> Strip<'a> {
         Self {
             bass: Line::new(Bass::new(rate, preset)),
             synth: Line::new(Synth::new(tuning, Patch::initial())),
+            poly: Line::new(Poly::new(tuning, Patch::poly())),
             kit808: Tr808::new(hz, 1).expect("valid host rate"),
             kit909: Tr909::factory_at_rate(hz).expect("valid host rate and cymbals"),
         }
@@ -250,6 +256,7 @@ impl<'a> Strip<'a> {
         match instrument {
             Instrument::Tb303 => self.bass.stop(),
             Instrument::Mono => self.synth.stop(),
+            Instrument::Poly => self.poly.stop(),
             Instrument::Tr808 => self.kit808.send(wavegraph_808::Message::Stop),
             Instrument::Tr909 => self.kit909.stop(),
         }
@@ -263,7 +270,7 @@ impl<'a> Strip<'a> {
                 }
             }
             Instrument::Tr909 => self.kit909.note_on(note),
-            Instrument::Tb303 | Instrument::Mono => {}
+            Instrument::Tb303 | Instrument::Mono | Instrument::Poly => {}
         }
     }
 
@@ -271,6 +278,7 @@ impl<'a> Strip<'a> {
         match instrument {
             Instrument::Tb303 => return self.bass.clip_event(event),
             Instrument::Mono => return self.synth.clip_event(event),
+            Instrument::Poly => return self.poly.clip_event(event),
             Instrument::Tr808 | Instrument::Tr909 => {}
         }
         if let MidiMessage::On(note) = event {
@@ -281,7 +289,7 @@ impl<'a> Strip<'a> {
 
     fn active_drums(&self, instrument: Instrument) -> u8 {
         let flags = match instrument {
-            Instrument::Tb303 | Instrument::Mono => return 0,
+            Instrument::Tb303 | Instrument::Mono | Instrument::Poly => return 0,
             Instrument::Tr808 => wavegraph_808::Voice::ALL.map(|v| self.kit808.voice_active(v)),
             Instrument::Tr909 => wavegraph_909::Voice::ALL.map(|v| self.kit909.voice_active(v)),
         };
@@ -295,6 +303,7 @@ impl<'a> Strip<'a> {
         match instrument {
             Instrument::Tb303 => mono(&mut self.bass.model.voice, out),
             Instrument::Mono => self.synth.model.render(out),
+            Instrument::Poly => self.poly.model.render(out),
             Instrument::Tr808 => mono(&mut self.kit808, out),
             Instrument::Tr909 => mono(&mut self.kit909, out),
         }
@@ -398,6 +407,7 @@ impl<'a, P: Port> Rack<'a, P> {
         match self.sequence.instrument(channel) {
             Instrument::Tb303 => self.strips[channel].bass.sounding(),
             Instrument::Mono => self.strips[channel].synth.sounding(),
+            Instrument::Poly => self.strips[channel].poly.sounding(),
             Instrument::Tr808 | Instrument::Tr909 => None,
         }
     }
@@ -406,6 +416,28 @@ impl<'a, P: Port> Rack<'a, P> {
         let synth = &mut self.strips[channel].synth.model;
         patch.apply_changes(synth.patch, &mut synth.voice);
         synth.patch = patch;
+    }
+
+    pub(crate) fn set_poly(&mut self, channel: usize, patch: Patch) {
+        self.strips[channel].poly.model.set_patch(patch);
+    }
+
+    pub(crate) fn poly_notes(&self, channel: usize) -> [Option<u8>; VOICES] {
+        self.strips[channel].poly.model.pitches()
+    }
+
+    pub(crate) fn poly_keys(
+        &mut self,
+        channel: usize,
+        keys: Keys,
+        chord: Chord,
+        slide: bool,
+        silence: bool,
+    ) {
+        let line = &mut self.strips[channel].poly;
+        if let Some(change) = line.keys(keys, chord, slide, silence) {
+            self.output.send(BASS_TRACKS[channel], 0, change);
+        }
     }
 
     pub(crate) fn bass_message(&mut self, channel: usize, message: Message) {
@@ -453,7 +485,7 @@ impl<'a, P: Port> Rack<'a, P> {
                     strip.kit909.set_gain(v, value);
                 }
             }
-            Instrument::Tb303 | Instrument::Mono => {}
+            Instrument::Tb303 | Instrument::Mono | Instrument::Poly => {}
         }
     }
 
@@ -484,6 +516,7 @@ impl<'a, P: Port> Rack<'a, P> {
         let change = match instrument {
             Instrument::Tb303 => strip.bass.live_note(note, slide),
             Instrument::Mono => strip.synth.live_note(note, slide),
+            Instrument::Poly => strip.poly.live_note(note, slide),
             Instrument::Tr808 | Instrument::Tr909 => return strip.drum_note(instrument, note),
         };
         self.output.send(BASS_TRACKS[channel], 0, change);
@@ -494,6 +527,7 @@ impl<'a, P: Port> Rack<'a, P> {
         let change = match self.sequence.instrument(channel) {
             Instrument::Tb303 => strip.bass.release_live(number, silence),
             Instrument::Mono => strip.synth.release_live(number, silence),
+            Instrument::Poly => strip.poly.release_live(number, silence),
             Instrument::Tr808 | Instrument::Tr909 => None,
         };
         if let Some(change) = change {

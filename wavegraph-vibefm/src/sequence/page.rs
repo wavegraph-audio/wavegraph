@@ -145,8 +145,12 @@ struct Undo {
     before: Phrase,
 }
 
-/// The control flow keeps the inactive banks off the audio path. Only
-/// the active bank participates in the three shared snapshots.
+/// Only the active bank participates in the three shared snapshots.
+/// Reserve space for the others, but initialize each only on first use.
+/// Building all 16 inactive banks at once makes temporary copies of
+/// almost 100 KiB on the Wasm stack during startup.
+type Inactive = heapless::Vec<Parked, { Instrument::ALL.len() - 1 }>;
+
 struct Parked {
     instrument: Instrument,
     slot: u8,
@@ -154,18 +158,25 @@ struct Parked {
 }
 
 impl Parked {
-    fn new(instrument: Instrument) -> Self {
-        Self {
-            instrument,
-            slot: 0,
-            phrases: [Phrase::FACTORY; SLOTS],
+    // A strip never parks its active instrument. On a swap, reuse the
+    // incoming instrument's slot to park the outgoing one.
+    fn acquire(banks: &mut Inactive, instrument: Instrument) -> &mut Self {
+        if let Some(index) = banks.iter().position(|bank| bank.instrument == instrument) {
+            return &mut banks[index];
         }
+        banks
+            .push_mut(Self {
+                instrument,
+                slot: 0,
+                phrases: [Phrase::FACTORY; SLOTS],
+            })
+            .unwrap_or_else(|_| unreachable!("one bank per inactive instrument"))
     }
 }
 
 pub(crate) struct PatternPage {
     assignments: [Assignment; 4],
-    parked: [[Parked; Instrument::ALL.len() - 1]; 4],
+    parked: [Inactive; 4],
     tracks: [Track; 4],
     pub(crate) score: Score,
     undo: [Option<Undo>; 4],
@@ -186,10 +197,7 @@ impl Default for PatternPage {
     fn default() -> Self {
         Self {
             assignments: Assignment::initial(),
-            parked: Instrument::DEFAULTS.map(|active| {
-                let mut others = Instrument::ALL.into_iter().filter(|&i| i != active);
-                core::array::from_fn(|_| Parked::new(others.next().expect("other bank")))
-            }),
+            parked: [const { Inactive::new() }; 4],
             tracks: core::array::from_fn(|ch| Track::load(Instrument::DEFAULTS[ch].model(ch), 0)),
             score: Score::EMPTY,
             undo: core::array::from_fn(|_| None),
@@ -229,10 +237,7 @@ impl PatternPage {
         self.recording = false;
         self.tools = false;
         self.undo[ch] = None;
-        let other = self.parked[ch]
-            .iter_mut()
-            .find(|p| p.instrument == next)
-            .expect("inactive bank");
+        let other = Parked::acquire(&mut self.parked[ch], next);
         self.score.exchange(ch, &mut other.phrases);
         other.instrument = old;
         let next_slot = core::mem::replace(&mut other.slot, self.tracks[ch].slot);
@@ -248,22 +253,35 @@ impl PatternPage {
     /// reconstruct that exact state from the factory defaults.
     pub(crate) fn can_omit_bank(&self, instrument: Instrument) -> bool {
         (0..self.tracks.len()).all(|ch| {
-            self.parked(ch, instrument).is_some_and(|bank| {
-                bank.slot == 0 && bank.phrases.iter().all(|phrase| *phrase == Phrase::FACTORY)
-            })
+            self.instrument(ch) != instrument
+                && self.parked(ch, instrument).is_none_or(|bank| {
+                    bank.slot == 0 && bank.phrases.iter().all(|phrase| *phrase == Phrase::FACTORY)
+                })
         })
     }
 
     pub(crate) fn bank_slot(&self, ch: usize, instrument: Instrument) -> u8 {
-        self.parked(ch, instrument)
-            .map_or_else(|| self.slot(ch), |p| p.slot)
+        if self.instrument(ch) == instrument {
+            self.slot(ch)
+        } else {
+            self.parked(ch, instrument).map_or(0, |p| p.slot)
+        }
     }
 
     pub(crate) fn bank_phrase(&self, ch: usize, instrument: Instrument, slot: u8) -> &Phrase {
-        self.parked(ch, instrument).map_or_else(
-            || self.score.get(ch, slot),
-            |p| &p.phrases[usize::from(slot)],
-        )
+        if self.instrument(ch) == instrument {
+            self.score.get(ch, slot)
+        } else {
+            self.parked(ch, instrument)
+                .map_or(&Phrase::FACTORY, |p| &p.phrases[usize::from(slot)])
+        }
+    }
+
+    /// Banks absent from a validated older project start at factory state.
+    pub(crate) fn clear_inactive(&mut self) {
+        for banks in &mut self.parked {
+            banks.clear();
+        }
     }
 
     pub(crate) fn restore_phrase(
@@ -274,15 +292,16 @@ impl PatternPage {
         slot: u8,
         phrase: Phrase,
     ) {
-        if let Some(p) = self.parked[ch]
-            .iter_mut()
-            .find(|p| p.instrument == instrument)
-        {
-            p.slot = selected;
-            p.phrases[usize::from(slot)] = phrase;
-        } else {
+        if self.instrument(ch) == instrument {
             self.select(ch, selected);
             self.score.replace(ch, slot, phrase);
+        } else if selected != 0
+            || phrase != Phrase::FACTORY
+            || self.parked(ch, instrument).is_some()
+        {
+            let bank = Parked::acquire(&mut self.parked[ch], instrument);
+            bank.slot = selected;
+            bank.phrases[usize::from(slot)] = phrase;
         }
     }
     pub(crate) fn slots(&self) -> [u8; 4] {

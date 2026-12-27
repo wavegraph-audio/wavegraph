@@ -1,8 +1,9 @@
-//! Save the sequencer on the control flow. WGQ3 stores little-endian BPM,
-//! shuffle, four instrument tags, and sixteen selected slots. Patterns and
-//! slots are in strip order, then bank order (303, 808, 909, Monosynth).
-//! WGQ2 omits the Monosynth bank. WGQ1 has no tags and only one bank per
-//! strip in factory order. Keep writing WGQ2 if it can represent the rack.
+//! Save the sequencer on the control flow. WGQ4 stores little-endian BPM,
+//! shuffle, four instrument tags, and twenty selected slots. Patterns and
+//! slots are in strip order, then bank order (303, 808, 909, Mono, Poly).
+//! WGQ3 omits Poly and WGQ2 omits both synths. Keep writing the oldest
+//! tagged format that can represent the rack. WGQ1 has no tags and only
+//! one bank per strip in factory order.
 //! Each pattern starts with the loop length in sixteenths
 //! (one byte, zero for full length) and a 64-bit mask of edited steps.
 //! Each set bit, lowest first, contributes one six-byte instrument edit.
@@ -22,18 +23,21 @@ use wavegraph_sequencer::Shuffle;
 const WGQ1: &[u8; 4] = b"WGQ1";
 const WGQ2: &[u8; 4] = b"WGQ2";
 const WGQ3: &[u8; 4] = b"WGQ3";
+const WGQ4: &[u8; 4] = b"WGQ4";
 // Storage order is independent of the instrument picker.
 const BANKS: [Instrument; Instrument::ALL.len()] = [
     Instrument::Tb303,
     Instrument::Tr808,
     Instrument::Tr909,
     Instrument::Mono,
+    Instrument::Poly,
 ];
 const WGQ2_BANKS: usize = 3;
+const WGQ3_BANKS: usize = 4;
 const CHANNELS: usize = Bank::ACID_RACK.len();
 const LEGACY_MIN: usize = WGQ1.len() + 3 + CHANNELS + CHANNELS * SLOTS * 9 + 4;
 // Each pattern needs a length and an eight-byte mask, plus at most 64 edits.
-const HEADER: usize = WGQ3.len() + 3 + CHANNELS + CHANNELS * BANKS.len();
+const HEADER: usize = WGQ4.len() + 3 + CHANNELS + CHANNELS * BANKS.len();
 const MAX_BYTES: usize = HEADER + CHANNELS * BANKS.len() * SLOTS * (9 + 64 * 6) + 4;
 type Buffer = heapless::Vec<u8, MAX_BYTES>;
 
@@ -54,10 +58,12 @@ fn checksum(data: &[u8]) -> [u8; 4] {
 }
 
 fn encode(controls: &Controls, out: &mut Buffer) -> Option<()> {
-    let (magic, banks) = if controls.patterns.can_omit_bank(Instrument::Mono) {
-        (WGQ2, &BANKS[..WGQ2_BANKS])
+    let (magic, banks) = if !controls.patterns.can_omit_bank(Instrument::Poly) {
+        (WGQ4, BANKS.as_slice())
+    } else if !controls.patterns.can_omit_bank(Instrument::Mono) {
+        (WGQ3, &BANKS[..WGQ3_BANKS])
     } else {
-        (WGQ3, BANKS.as_slice())
+        (WGQ2, &BANKS[..WGQ2_BANKS])
     };
     out.clear();
     out.extend_from_slice(magic).ok()?;
@@ -166,7 +172,8 @@ fn restore(controls: &mut Controls, file: &[u8]) -> Option<()> {
     let banks = match magic {
         WGQ1 => None,
         WGQ2 => Some(&BANKS[..WGQ2_BANKS]),
-        WGQ3 => Some(BANKS.as_slice()),
+        WGQ3 => Some(&BANKS[..WGQ3_BANKS]),
+        WGQ4 => Some(BANKS.as_slice()),
         _ => return None,
     };
     let (tempo, data) = data.split_first_chunk()?;
@@ -193,6 +200,7 @@ fn restore(controls: &mut Controls, file: &[u8]) -> Option<()> {
     for (ch, engine) in instruments.into_iter().enumerate() {
         controls.assign(ch, engine);
     }
+    controls.patterns.clear_inactive();
     patterns(data, banks, |ch, engine, selected, slot, phrase| {
         controls
             .patterns
@@ -455,10 +463,73 @@ mod tests {
     }
 
     #[test]
-    fn validate_the_last_parked_monosynth_edit_before_switching_any_strip() {
-        use Instrument::{Mono, Tr909};
+    fn wgq3_has_four_banks_and_upgrades_only_for_a_polysynth_assignment_or_edit() {
+        use Instrument::{Mono, Poly, Tb303};
+        // An unedited Monosynth project from the four-instrument rack.
+        // The last slot byte selects the high Monosynth line on strip four.
+        let mut prior = Buffer::new();
+        prior
+            .extend_from_slice(b"WGQ3\x7a\x00\x00\x00\x00\x01\x03")
+            .expect("header");
+        prior.extend_from_slice(&[0; 15]).expect("other slots");
+        prior.push(7).expect("Monosynth slot");
+        prior.extend_from_slice(&[0; 256 * 9]).expect("patterns");
+        let sum = checksum(&prior);
+        prior.extend_from_slice(&sum).expect("checksum");
+
         let mut c = Controls::new();
+        restore(&mut c, &prior).expect("WGQ3");
+        assert_eq!(c.instrument(3), Mono);
+        assert_eq!(c.patterns.slot(3), 7);
+        let mut file = Buffer::new();
+        encode(&c, &mut file).expect("unchanged");
+        assert_eq!(file, prior);
+
+        c.assign(3, Poly);
+        assert_eq!(c.patterns.slot(3), 0);
+        encode(&c, &mut file).expect("Polysynth assigned");
+        assert_eq!(&file[..11], b"WGQ4\x7a\x00\x00\x00\x00\x01\x04");
+        assert_eq!(file.len(), 31 + 320 * 9 + 4);
+        assert_eq!(&file[26..31], &[0, 0, 0, 7, 0]);
+        let mut other = Controls::new();
+        restore(&mut other, &file).expect("WGQ4");
+        assert_eq!(other.instrument(3), Poly);
+        other.assign(3, Mono);
+        encode(&other, &mut file).expect("unused Polysynth");
+        assert_eq!(file, prior);
+
+        c.patterns.select(3, 15);
         c.assign(3, Mono);
+        encode(&c, &mut file).expect("parked selection");
+        assert_eq!(&file[..4], WGQ4);
+        restore(&mut other, &file).expect("parked selection");
+        assert_eq!(other.patterns.bank_slot(3, Poly), 15);
+        assert_eq!(other.patterns.slot(3), 7);
+
+        // Reject a Poly assignment in a WGQ3 file even with a valid checksum.
+        let (payload, sum) = prior.split_last_chunk_mut::<4>().expect("checksum");
+        payload[7] = Poly.tag();
+        *sum = checksum(payload);
+        assert_eq!(restore(&mut other, &prior), None);
+        assert_eq!(other.instrument(0), Tb303);
+        assert_eq!(other.patterns.bank_slot(3, Poly), 15);
+
+        // Loading an older project over a used rack clears omitted banks.
+        restore(&mut other, &snapshot()).expect("WGQ2");
+        assert!(other.patterns.can_omit_bank(Poly));
+        assert!(other.patterns.can_omit_bank(Mono));
+    }
+
+    #[test]
+    fn validate_the_last_parked_synth_edit_before_switching_any_strip() {
+        for (engine, magic) in [(Instrument::Mono, WGQ3), (Instrument::Poly, WGQ4)] {
+            validate_parked_edit(engine, magic);
+        }
+    }
+
+    fn validate_parked_edit(engine: Instrument, magic: &[u8; 4]) {
+        let mut c = Controls::new();
+        c.assign(3, engine);
         let mut phrase = Phrase::FACTORY;
         phrase.cells[63] = Edit::SILENT_BASS.with_bass(BassEdit::Play {
             note: Note {
@@ -469,25 +540,25 @@ mod tests {
             slide: true,
         });
         c.patterns.score.replace(3, 15, phrase);
-        c.assign(3, Tr909);
+        c.assign(3, Instrument::Tr909);
         let mut file = Buffer::new();
         encode(&c, &mut file).expect("unselected edit");
-        assert_eq!(&file[..4], WGQ3);
+        assert_eq!(&file[..4], magic);
         let mut other = Controls::new();
-        restore(&mut other, &file).expect("WGQ3");
-        assert_eq!(other.patterns.bank_phrase(3, Mono, 15), &phrase);
+        restore(&mut other, &file).expect("parked synth");
+        assert_eq!(other.patterns.bank_phrase(3, engine, 15), &phrase);
         assert_eq!(other.patterns.score.get(3, 15), &Phrase::FACTORY);
 
         // Corrupt the gate in the last six-byte cell and recompute the
         // checksum so the decoder has to reach that cell.
         let (payload, sum) = file.split_last_chunk_mut::<4>().expect("checksum");
-        payload[7] = Mono.tag();
+        payload[7] = engine.tag();
         let (_, last) = payload.split_last_chunk_mut::<6>().expect("last edit");
         last[2] = 9;
         *sum = checksum(payload);
         assert_eq!(restore(&mut other, &file), None);
         assert_eq!(other.instrument(0), Instrument::Tb303);
-        assert_eq!(other.patterns.bank_phrase(3, Mono, 15), &phrase);
+        assert_eq!(other.patterns.bank_phrase(3, engine, 15), &phrase);
     }
 
     #[test]
@@ -551,11 +622,13 @@ mod tests {
         // the very last 909 edit after the earlier 303 edits have parsed.
         let (payload, _) = file.split_last_chunk::<4>().expect("checksum");
         for (index, value) in [
-            (3, b'4'), // unknown format
+            (3, b'5'), // unknown format
+            (3, b'4'), // mismatched format and bank count
             (3, b'3'), // mismatched format and bank count
             (4, 45),   // 301 BPM
             (6, 101),
             (10, 3),               // Monosynth is not a WGQ2 bank
+            (10, 4),               // Polysynth is not a WGQ2 bank
             (WGQ2_HEADER - 1, 16), // invalid inactive or active slot
             (WGQ2_HEADER, 65),     // invalid loop
             (WGQ2_HEADER + 1, 3),  // missing edit

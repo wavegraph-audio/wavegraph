@@ -17,6 +17,7 @@ mod instrument;
 mod link;
 mod output;
 mod panel;
+mod poly;
 mod rack;
 mod save;
 mod scope;

@@ -1,4 +1,4 @@
-//! One independent Monosynth program per strip. The faders, encoder rings,
+//! Independent Mono and Poly programs per strip. The faders, encoder rings,
 //! and audio voice all read the same detents. Selecting the filter source
 //! changes the edit target without copying one envelope over the other.
 
@@ -8,6 +8,7 @@ use wavegraph_monosynth::{
     Adsr, FilterEnvelopeSource, PwmRate, Waveform,
     controls::{CUTOFF_HZ, INITIAL_AMP, MAX_CUTOFF_STEP, Stage, WAVEFORMS},
 };
+use wavegraph_polysynth::{Message, Polysynth};
 use wavegraph_voices::SubtractiveVoice;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +56,30 @@ impl Patch {
                 release_us: 200_000,
             },
             shared: false,
+        }
+    }
+
+    /// Start with a gently closing saw and a release long enough for
+    /// successive keys on the factory sequence to ring into one another.
+    pub(crate) fn poly() -> Self {
+        Self {
+            wave: 2,
+            cutoff: 38,
+            depth: 48,
+            shape: 18,
+            amp: Adsr {
+                attack_us: 12_000,
+                decay_us: 320_000,
+                sustain_percent: 65,
+                release_us: 500_000,
+            },
+            filter: Adsr {
+                attack_us: 5_000,
+                decay_us: 500_000,
+                sustain_percent: 24,
+                release_us: 400_000,
+            },
+            ..Self::initial()
         }
     }
 
@@ -180,43 +205,51 @@ impl Patch {
     }
 
     pub(crate) fn apply(self, voice: &mut SubtractiveVoice<'_>) {
-        self.update(None, voice);
+        self.update(None, |message| voice.apply(message));
     }
 
     pub(crate) fn apply_changes(self, before: Self, voice: &mut SubtractiveVoice<'_>) {
-        self.update(Some(before), voice);
+        self.update(Some(before), |message| voice.apply(message));
+    }
+
+    pub(crate) fn apply_poly(
+        self,
+        before: Option<Self>,
+        voice: &mut Polysynth<'_, { crate::poly::VOICES }>,
+    ) {
+        self.update(before, |message| voice.apply(message));
     }
 
     // Reasserting an envelope retimes its current stage. Keep an unrelated
     // edit (including changing sources) from disturbing either contour.
-    fn update(self, prev: Option<Self>, voice: &mut SubtractiveVoice<'_>) {
+    fn update(self, prev: Option<Self>, mut send: impl FnMut(Message)) {
         if prev.is_none_or(|p| p.wave != self.wave) {
-            voice.set_waveform(self.waveform());
+            send(Message::Waveform(self.waveform()));
         }
         if prev.is_none_or(|p| p.cutoff != self.cutoff) {
-            voice.set_cutoff_hz(self.cutoff_hz());
+            send(Message::CutoffHz(self.cutoff_hz()));
         }
         if prev.is_none_or(|p| p.depth != self.depth) {
-            voice.set_filter_depth(self.depth);
+            send(Message::FilterEnvelopeDepth(self.depth));
         }
         if prev.is_none_or(|p| p.shape != self.shape) {
-            voice.set_shape(self.shape);
+            send(Message::OscillatorShape(self.shape));
         }
         if prev.is_none_or(|p| p.rate != self.rate) {
-            voice.set_pwm_rate(self.rate);
+            send(Message::PwmRate(self.rate));
         }
         if prev.is_none_or(|p| p.amp != self.amp) {
-            voice.set_amp_envelope(self.amp);
+            send(Message::VcaEnvelope(self.amp));
         }
         if prev.is_none_or(|p| p.filter != self.filter) {
-            voice.set_filter_envelope(self.filter);
+            send(Message::FilterEnvelope(self.filter));
         }
         if prev.is_none_or(|p| p.shared != self.shared) {
-            voice.set_filter_source(if self.shared {
+            send(Message::FilterEnvelopeSource(if self.shared {
                 FilterEnvelopeSource::Amp
             } else {
                 FilterEnvelopeSource::Filter
-            });
+            }));
         }
     }
 }

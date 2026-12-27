@@ -79,7 +79,7 @@ fn mix_paste_preserves_occupied_cells_truncates_at_the_edge_and_maps_voices() {
 }
 
 #[test]
-fn monosynth_and_303_share_articulation_on_the_clipboard_but_keep_independent_edits() {
+fn melodic_tracks_share_articulation_on_the_clipboard_but_keep_independent_edits() {
     let mut p = PatternPage::default();
     blank(&mut p, 0);
     hit(&mut p, 0, 0, 46, 124);
@@ -95,10 +95,38 @@ fn monosynth_and_303_share_articulation_on_the_clipboard_but_keep_independent_ed
     assert_eq!(p.cell(0, 0, 0), Some(copied));
     p.transpose(0, 12);
     assert_eq!(p.pitch(0), 58);
+    p.assign(0, Instrument::Poly);
+    blank(&mut p, 0);
+    p.tool(0, Tool::Paste);
+    assert_eq!(p.cell(0, 0, 0), Some(copied));
+    p.transpose(0, -12);
     p.assign(0, Instrument::Tb303);
     assert_eq!(p.cell(0, 0, 0), Some(copied));
     p.assign(0, Instrument::Mono);
     assert_eq!(p.pitch(0), 58);
+    p.assign(0, Instrument::Poly);
+    assert_eq!(p.pitch(0), 34);
+}
+
+#[test]
+fn inactive_banks_are_initialized_once_and_reused_when_full() {
+    let mut p = PatternPage::default();
+    assert!(p.parked.iter().all(|banks| banks.is_empty()));
+    for (ch, first) in Instrument::DEFAULTS.into_iter().enumerate() {
+        for engine in Instrument::ALL {
+            p.assign(ch, engine);
+            p.select(ch, engine.tag());
+            p.turn_length(ch, -1);
+        }
+        for engine in Instrument::ALL.into_iter().rev() {
+            p.assign(ch, engine);
+            assert_eq!(p.slot(ch), engine.tag());
+            assert_ne!(p.phrase(ch), &Phrase::FACTORY);
+            assert_eq!(p.parked[ch].len(), Instrument::ALL.len() - 1);
+            assert!(p.parked(ch, engine).is_none());
+        }
+        p.assign(ch, first);
+    }
 }
 
 #[test]

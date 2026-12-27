@@ -1,7 +1,7 @@
 //! The mint row follows the encoder. LOADED stays beside the instrument
 //! still playing on this channel until the player confirms the change.
 
-use super::{Frame, ink, scheme};
+use super::{Frame, ink, scheme, synth};
 use crate::instrument::Instrument;
 use wavegraph_ui::{
     Point, Rect,
@@ -22,13 +22,13 @@ pub(super) struct View {
 /// The gutters belong to neither row. Use the same bounds for taps and paint.
 fn rows() -> impl Iterator<Item = (Instrument, Rect)> {
     Instrument::ALL.into_iter().enumerate().map(|(i, model)| {
-        let y = 66 + 47 * i32::try_from(i).expect("four instruments");
+        let y = 62 + 40 * i32::try_from(i).expect("picker row");
         (
             model,
             Rect {
                 origin: Point::new(8, y),
                 width: 464,
-                height: 44,
+                height: 37,
             },
         )
     })
@@ -47,9 +47,9 @@ impl View {
             let back = rgb565(rack::BACK);
             let text = ink(back, rgb565(rack::TEXT));
             frame.rect(0, 32, 480, 250, back);
-            frame.text(Pixel::new(10, 45), "ASSIGN INSTRUMENT", GRID, 1, text);
+            frame.text(Pixel::new(10, 39), "ASSIGN INSTRUMENT", GRID, 1, text);
             frame.text(
-                Pixel::new(362, 45),
+                Pixel::new(362, 39),
                 ["CHANNEL 1", "CHANNEL 2", "CHANNEL 3", "CHANNEL 4"][self.channel],
                 GRID,
                 1,
@@ -60,9 +60,9 @@ impl View {
             } else {
                 "TURN A OR DATA TO BROWSE     ENTER TO LOAD"
             };
-            frame.text(Pixel::new(10, 257), hint, HEADING, 1, text);
+            frame.text(Pixel::new(10, 264), hint, HEADING, 1, text);
             frame.text(
-                Pixel::new(361, 257),
+                Pixel::new(361, 264),
                 "TAP ROW TO LOAD",
                 HEADING,
                 1,
@@ -101,6 +101,11 @@ impl View {
                 "SUBTRACTIVE SYNTH",
                 "Four waves, pulse width, and two envelopes",
             ),
+            Instrument::Poly => (
+                None,
+                "SIX-VOICE SYNTH",
+                "Play chords or harmonize a single key",
+            ),
         };
         let selected = self.choice == instrument;
         let (bed, print, detail) = if selected {
@@ -111,34 +116,35 @@ impl View {
         let bed = rgb565(bed);
         frame.rect(x, y, bounds.width, bounds.height, bed);
         let face = rgb565(colors.face);
-        frame.rect(x + 3, y + 3, 136, 38, face);
+        frame.rect(x + 3, y + 3, 136, 31, face);
         let logo = ink(face, rgb565(colors.ink));
         if let Some(mark) = mark {
             let mark_x = x + 71 - i32::try_from(mark.width()).expect("instrument mark") / 2;
-            let mark_y = y + 20 - i32::try_from(mark.height()).expect("instrument mark") / 2;
+            let mark_y = y + 17 - i32::try_from(mark.height()).expect("instrument mark") / 2;
             frame.mask(Pixel::new(mark_x, mark_y), mark, 1, logo);
         } else {
-            frame.text(Pixel::new(x + 17, y + 12), instrument.name(), GRID, 1, logo);
+            frame.text(Pixel::new(x + 17, y + 9), instrument.name(), GRID, 1, logo);
         }
         let stripe = match instrument {
             Instrument::Tb303 => [palette::TB303.accent; 4],
             Instrument::Tr808 => palette::TR808_KEYS,
             Instrument::Tr909 => [palette::TR909.accent; 4],
             Instrument::Mono => [rack::EQ, rack::EQ, rack::REVERB, rack::REVERB],
+            Instrument::Poly => [synth::RED, synth::RED, synth::ORANGE, synth::ORANGE],
         };
         for (i, color) in stripe.into_iter().enumerate() {
             let left = x + 3 + i32::try_from(i).expect("four groups") * 34;
-            frame.rect(left, y + 38, 34, 3, rgb565(color));
+            frame.rect(left, y + 31, 34, 3, rgb565(color));
         }
         frame.text(
-            Pixel::new(x + 153, y + 4),
+            Pixel::new(x + 153, y + 2),
             title,
             GRID,
             1,
             ink(bed, rgb565(print)),
         );
         frame.text(
-            Pixel::new(x + 153, y + 25),
+            Pixel::new(x + 153, y + 20),
             description,
             HEADING,
             1,
@@ -146,9 +152,9 @@ impl View {
         );
         if self.assigned == instrument {
             let lamp = rgb565(rack::INK);
-            frame.rect(x + 395, y + 3, 59, 18, lamp);
+            frame.rect(x + 395, y + 2, 59, 17, lamp);
             frame.text(
-                Pixel::new(x + 404, y + 6),
+                Pixel::new(x + 404, y + 4),
                 "LOADED",
                 HEADING,
                 1,

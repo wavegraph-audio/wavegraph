@@ -1,6 +1,6 @@
 //! Merge a latched sixteenth with its underlying MIDI events. The shared
 //! cursor delivers original messages in order, then asks for any new notes.
-//! Both melodic instruments hand an open gate across a step boundary.
+//! Melodic instruments hand an open gate across a step boundary.
 
 use super::{Clip, Cursor, Edit, Instrument, Lane, MidiMessage, Pattern, TICKS_PER_STEP};
 use crate::{

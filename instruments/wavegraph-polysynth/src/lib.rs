@@ -63,7 +63,10 @@ impl<'a, const VOICES: usize> Polysynth<'a, VOICES> {
         }
     }
 
-    fn apply(&mut self, message: Message) {
+    /// Apply a key or patch change at the current sample. Hosts that split
+    /// rendering at event boundaries can send each message directly before
+    /// the next span, in the same order as the event inlet.
+    pub fn apply(&mut self, message: Message) {
         match message {
             Message::NoteOff(note) | Message::NoteOn { note, velocity: 0 } => {
                 if let Some(slot) = self

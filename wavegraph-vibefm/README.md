@@ -7,8 +7,8 @@
 Start with two 303 bass lines, an 808, and a 909 on a four-channel mixer
 and sample-clocked sequencer. Press **PLAY** to hear the factory rack.
 Turn **A** to select a channel and **SHIFT+A** to change its instrument.
-Each channel can run a TB-303, TR-808, TR-909, or Monosynth. You can
-load four copies of the same instrument.
+Each channel can run a TB-303, TR-808, TR-909, Monosynth, or six-voice
+Polysynth. You can load four copies of the same instrument.
 
 ## Play
 
@@ -24,7 +24,7 @@ The bundle includes the touch manifest for direct fader and dial drags.
 | SHIFT+A | Browse instruments on this channel. Release SHIFT to load, or press F2 to cancel. |
 | Selected channel tab or MENU | Open the instrument picker without holding SHIFT. |
 | PLAY / STOP | Start the rack from the beginning or stop playback and silence held notes. The rack starts stopped. |
-| F1 OUT | Connect a 303 or Monosynth to MIDI and CV/gate. Press again on that track, or press on a drum track, to disconnect. |
+| F1 OUT | Connect a melodic track to MIDI and CV/gate. Polysynth sends the root only. Press again on that track, or press on a drum track, to disconnect. |
 | F2 / K1 / RETURN | Open the selected instrument's sound panel. |
 | F3 / K5 | Open the mixer. Encoders 1 through 4 set the four channel levels. Tap a fader to set it or drag it to ride the level. |
 | F4 | Mute or unmute the selected channel. Each mixer strip also has its own mute button. The fader setting survives mute. |
@@ -104,9 +104,33 @@ Overlapping keys and sequencer slides change pitch immediately and keep
 the envelopes running. Use the 303 for a glide between pitches.
 Velocity controls the level of a Monosynth note.
 
+### Polysynth
+
+From a 303, hold **SHIFT**, turn **A** four clicks right, and release
+**SHIFT**. On **F2 SOUND**, play up to six keys together. Each pitch gets
+its own oscillator, four-pole filter, and two envelopes. The six lamps
+beside the scope show the pitches with open gates. Release tails keep
+ringing after their lamps go dark. The newest six distinct pitches win.
+Release a key to bring back an older key you are still holding.
+
+The three pages use the same encoders as Monosynth. Polysynth starts
+with a saw and a longer release. Its patch is independent of Monosynth.
+
+For a one-finger chord, hold **SHIFT** on SOUND and turn **B** one click
+left from **POLY**. **MIN11** plays a minor eleventh across all six voices.
+Try a C to hear C, E-flat, G, B-flat, D, and F. Turn **SHIFT+B** right one
+click to get back to independent keys. You can also tap the mode display
+to cycle through POLY, MAJ, MIN, MAJ7, MIN7, 7, and MIN11.
+
+In **F6 SEQ**, each step still records one root. Chord mode harmonizes that
+root at playback, so a single turn on SOUND changes the whole pattern.
+Ties keep common tones sounding. In POLY, play live chords over the other
+tracks. The selected track's sequencer takes over again when you release
+the last live key. **F1 OUT** follows the root or most recent live key.
+
 ### MIDI and CV/gate
 
-To sequence an external synth, select a 303 or Monosynth with **A** and press
+To sequence an external synth, select a melodic channel with **A** and press
 **F1 OUT**. The footer shows **OUT 1** through **OUT 4**.
 Press **PLAY**, then select another channel. The connected pattern keeps
 driving the output. A live key on that track takes over until release,
@@ -151,7 +175,7 @@ hit up or down to change its velocity. The rest of the kit keeps playing.
 | B | Change the note pitch, or choose the pitch for the next empty step. On a kit, select a voice. |
 | Pads 1-16 or tap a cell | Add or remove a hit. Pads use strike velocity. Hold SHIFT to select without toggling. Press DATA or ENTER to toggle at the cursor. |
 | 3 | Set velocity. Hold a pad and turn 3, or drag a cell vertically, for a single undoable gesture. |
-| K2 / K3 | Toggle accent or slide on a 303 or Monosynth. Velocities of 100 and up are marked accented. A slide holds through to the next step. |
+| K2 / K3 | Toggle accent or slide on a melodic track. Velocities of 100 and up are marked accented. A slide holds through to the next step. |
 | SHIFT+2 | Set a note gate from 1 to 8 ticks per step. Moving the gate turns off slide. |
 | SHIFT+3 | Set this pattern's loop length in sixteenths, from 1 to the original slot length (up to 64). SHIFT+tap a bar tab to end the loop at that bar. |
 | 4 / SHIFT+4 | Set tempo (30-300 BPM) or global shuffle (0% straight to 100% triplet swing). |
@@ -198,16 +222,16 @@ Open **F5 TOOLS** and tap a tool, or turn **1** and press **DATA**.
 
 Stop playback and press **SHIFT+REC** in SEQ. Look for **SAVED**. The
 host's save event also writes `sequencer.bin`. The next startup restores
-the four instrument assignments, up to 256 patterns and loop lengths,
+the four instrument assignments, up to 320 patterns and loop lengths,
 the selected slot for each bank, tempo, and shuffle. Playback starts
-stopped. Mixer levels, sounds, output routing, undo, and the clipboard
+stopped. Mixer levels, sounds, chord modes, output routing, undo, and the clipboard
 are outside the sequencer save.
 
-WGQ1 and WGQ2 projects still load. WGQ1 restores its original 64 patterns
-on the factory rack. Saving writes WGQ2 unless a Monosynth is assigned,
-its bank has edits, or its selected slot differs from the default. In
-those cases the save uses WGQ3 to include the four Monosynth banks.
-Earlier firmware cannot open WGQ3. Keep a copy before switching versions.
+WGQ1, WGQ2, and WGQ3 projects still load. WGQ1 restores its original 64
+patterns on the factory rack. A bank needs saving when assigned, edited,
+or set to a nondefault slot. Saves use WGQ4 if a Polysynth bank needs
+saving, WGQ3 if only Monosynth needs the extra space, and WGQ2 otherwise.
+Earlier firmware cannot open WGQ4. Keep a copy before switching versions.
 
 ## Build
 

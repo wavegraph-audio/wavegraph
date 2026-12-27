@@ -9,6 +9,7 @@ on:
       - 'instruments/wavegraph-808/**'
       - 'instruments/wavegraph-909/**'
       - 'instruments/wavegraph-monosynth/**'
+      - 'instruments/wavegraph-polysynth/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
       - 'wavegraph-voices/**'
@@ -75,7 +76,7 @@ jobs:
           mkdir "$dir/before" "$dir/after"
           module=target/vibefm/wavegraph-vibefm.wasm
           node "$VIBE_SDK_DIR/tools/wasmtest.mjs" "$module" "$dir/save.json" "$dir/before"
-          test "$(head -c 4 "$dir/project/sequencer.bin")" = WGQ3
+          test "$(head -c 4 "$dir/project/sequencer.bin")" = WGQ4
           node "$VIBE_SDK_DIR/tools/wasmtest.mjs" "$module" "$dir/reload.json" "$dir/after"
           cmp "$dir/before/audio.wav" "$dir/after/audio.wav"
           cmp "$dir/before/midi.json" "$dir/after/midi.json"

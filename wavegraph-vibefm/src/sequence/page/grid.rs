@@ -198,6 +198,8 @@ fn bass_pad(
         (rack::PLATE, rack::MUTED)
     } else if instrument == Instrument::Mono {
         (scheme(instrument).scope_peak, rack::INK)
+    } else if instrument == Instrument::Poly {
+        (scheme(instrument).accent, rack::INK)
     } else {
         (palette::TB303.body, palette::TB303.ink)
     };
