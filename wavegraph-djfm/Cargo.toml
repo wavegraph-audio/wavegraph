@@ -20,7 +20,7 @@ bench = ["fm1/usb-midi-copy"]
 browser = [
     "fm1/firmware-update", "fm1/usb-host", "fm1/usb-midi-copy",
     "hercules", "dep:wavegraph-media", "dep:fm1-fat32", "dep:embassy-futures", "dep:embassy-sync",
-    "dep:bytemuck", "dep:wavegraph-flac",
+    "dep:bytemuck", "dep:num-complex", "dep:wavegraph-aac", "dep:wavegraph-flac",
     "wavegraph-media/anlz", "dep:wavegraph-mp3",
     "dep:critical-section", "dep:embassy-time", "dep:embassy-time-driver",
     "dep:embassy-time-queue-utils", "dep:sdmmc-async",
@@ -34,6 +34,7 @@ hercules = [
 [dependencies]
 embassy-sync = { version = "0.9", optional = true }
 bytemuck = { workspace = true, optional = true }
+num-complex = { version = "0.4.6", default-features = false, features = ["bytemuck"], optional = true }
 embassy-futures = { version = "0.1.2", optional = true }
 fm1.workspace = true
 fm1-audio.workspace = true
@@ -42,6 +43,7 @@ fm1-controls.workspace = true
 pi32v2 = { workspace = true, optional = true }
 wavegraph-fft = { workspace = true, features = ["ac791n"], optional = true }
 heapless.workspace = true
+wavegraph-aac = { workspace = true, optional = true }
 wavegraph-flac = { workspace = true, optional = true }
 wavegraph-mp3 = { workspace = true, optional = true }
 wavegraph-controller = { workspace = true, optional = true }
@@ -79,14 +81,13 @@ wavegraph-voices.workspace = true
 workspace = true
 
 [dev-dependencies]
-# Reborrow part of a PCM plane as complex FFT storage in aac-bench.
-num-complex = { version = "0.4.6", default-features = false, features = ["bytemuck"] }
 # The standalone AAC benchmark owns its own engine even without key lock.
 wavegraph-fm1-core = { workspace = true, features = ["fft"] }
-fm1-graphics.workspace = true
-wavegraph-aac.workspace = true
 wavegraph-codec.workspace = true
 wavegraph-fft = { workspace = true, features = ["ac791n"] }
+
+[target.'cfg(target_os = "none")'.dev-dependencies]
+fm1-graphics.workspace = true
 
 [[example]]
 name = "codec-bench"

@@ -18,10 +18,10 @@ fn main() {
     };
     let mut machine = Machine::from_image(xip, fm1_soc::XIP_BASE + 0x120, &options);
 
-    // The two descending CPU0 stacks end at 0x01c7c000 and share 84 KiB.
+    // Match the browser reservations in hercules.ld at the top of SRAM.
     // A sampled SP below their floor is a definite failure. Sampling cannot
     // prove a bound for shorter calls or for every interrupt interleaving.
-    const FLOOR: u32 = 0x01c7_c000 - 84 * 1024;
+    const FLOOR: u32 = 0x01c7_c000 - (41 + 44) * 1024;
     let mut lowest = u32::MAX;
     let mut qualified = false;
     let mut splash = None;

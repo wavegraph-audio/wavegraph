@@ -271,6 +271,8 @@ pub(crate) enum Format {
     PcmRate,
     Depth,
     Ogg,
+    Aac,
+    AacRate,
     Mp3Rate,
     FlacRate,
     Other,
@@ -306,10 +308,12 @@ impl State {
                     "44.1/48/88.2/96/176.4/192 kHz",
                 ),
                 Format::Depth => ("BITS", "PCM bit depth", "Use 16 or 24 bits per sample"),
-                Format::Ogg => ("OGG", "Ogg unsupported", "Use FLAC, MP3, WAV or AIFF"),
+                Format::Ogg => ("OGG", "Ogg unsupported", "Use FLAC, MP3, AAC, WAV, AIFF"),
+                Format::Aac => ("AAC", "AAC unsupported", "Use AAC-LC stereo, ADTS/M4A"),
+                Format::AacRate => ("RATE", "AAC sample rate", "Use 44.1 or 48 kHz stereo"),
                 Format::Mp3Rate => ("RATE", "MP3 sample rate", "Use 44.1 or 48 kHz stereo"),
                 Format::FlacRate => ("RATE", "FLAC sample rate", "44.1/48/88.2/96/176.4/192 kHz"),
-                Format::Other => ("FORMAT", "Unknown format", "Use FLAC, MP3, WAV or AIFF"),
+                Format::Other => ("FORMAT", "Unknown format", "Use FLAC, MP3, AAC, WAV, AIFF"),
             }),
             #[cfg(any(target_os = "none", test))]
             Self::Failed => Some((

@@ -211,7 +211,7 @@ impl Reader<'_> {
     fn cursors(&self) -> impl Iterator<Item = &Bookmark> {
         let extra: &[Option<Bookmark>] = match &*self.codec {
             Workspace::Flac(index) => &index.0,
-            Workspace::Mp3(_) => &[],
+            Workspace::Mp3(_) | Workspace::Aac(_) => &[],
         };
         self.bookmarks.entries.iter().chain(extra).flatten()
     }
@@ -223,7 +223,11 @@ impl Reader<'_> {
     fn limit(&self, frame: u32, history: usize) -> u32 {
         // Only MP3 has a bit reservoir. FLAC and PCM start at their
         // own packet boundaries without depending on earlier samples.
-        if self.flac.is_none() && self.raw.is_none() {
+        if matches!(self.codec, Workspace::Aac(_)) {
+            // Decode a complete preceding window to reconstruct the overlap.
+            // A second window restores its previous window shape.
+            frame.saturating_sub(u32::try_from(2048 + history).expect("AAC preroll"))
+        } else if self.flac.is_none() && self.raw.is_none() {
             frame.saturating_sub(u32::try_from(10 * FRAME + history).expect("MP3 preroll"))
         } else if self.flac.as_ref().is_some_and(|s| s.factor == 1) {
             // Independent FLAC packets need no filter warmup at native
@@ -431,6 +435,8 @@ impl Reader<'_> {
                 flac.restore(b.cursor, b.skip, total, native);
             } else if let Workspace::Mp3(mp3) = self.codec {
                 mp3.reset();
+            } else if let Workspace::Aac(aac) = self.codec {
+                aac.restart(frame);
             }
             self.down = super::Decimator::new(b.phase);
         }

@@ -4,7 +4,7 @@ Mix two records with the keys and encoders on an M-VAVE FM-1. The display,
 transport, effects, and stereo mix run on the board. The standalone and
 Hercules images loop two built-in records after 32 bars at 128 BPM in C
 minor. The [USB browser](#usb-file-browser) image starts with two empty
-decks and streams MP3, FLAC, WAV, and AIFF from a FAT32 drive. The Hercules
+decks and streams MP3, AAC, FLAC, WAV, and AIFF from a FAT32 drive. The Hercules
 and USB images support the DJControl Mix Ultra over Bluetooth LE MIDI.
 They also include [untested controller mappings](#untested-controller-mappings).
 
@@ -273,9 +273,10 @@ powered OTG adapter. The FM-1 needs external power on the USB bus. Use a
 partition. Hubs, GPT, and exFAT are outside this experiment. The firmware checks
 for chip ID `0x6f01` and relies on the [BSP's USB host DMA requirements][usb].
 
-USB0 waits for either a powered drive or a computer. Plugging a computer
-directly into the FM-1 opens **USB MIDI** after the computer configures it.
-This build answers Firmware Hub identity queries as `FM-1_128`. It shows
+USB0 detects either a powered drive or a computer. A computer connects
+over USB MIDI in the background. **USB Drive** stays unchecked because
+only a mounted drive supplies a library. DJFM answers Firmware Hub
+identity queries as `FM-1_128`. It shows
 **Install request blocked** on START and never calls the installer. The
 dedicated bench's remote commands are absent. The Hercules stays on BLE.
 Sleep keeps USB attached. Unplugging the computer returns the port to
@@ -429,9 +430,21 @@ You can mix any two of these stereo formats. ANLZ is optional.
 | File | Sample rate | Encoding |
 | --- | --- | --- |
 | MP3 | 44.1 or 48 kHz | MPEG-1 Layer III |
+| AAC | 44.1 or 48 kHz | AAC-LC in ADTS or a nonfragmented M4A file |
 | FLAC | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | Native FLAC, up to 4608 samples per channel and 28 KiB per frame |
 | WAV | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | Packed 16-bit or 24-bit integer PCM, including extensible PCM |
 | AIFF | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | 16-bit or 24-bit integer PCM, including AIFF-C `NONE`, `twos`, and `sowt` |
+
+AAC uses the CPU0 software FFT, leaving the hardware FFT to CPU1 for
+key lock. Each deck keeps its own overlap and noise history. Decoding
+borrows 5120 float slots in the unused tails of the shared PCM planes.
+
+ADTS supports one 1024-frame block per packet and skips an optional
+CRC without checking it. M4A expects an initial `ftyp` and a first track with one
+version-zero `mp4a` description with `esds`, one media extent,
+32-bit chunk offsets, `stsz` sizes, and at most eight `stsc` runs.
+Playback includes encoder priming and padding. Edit lists, encrypted
+tracks, HE-AAC, and ALAC are outside this implementation.
 
 DJFM keeps left and right in a stereo PCM16 queue for each deck.
 A [half-band FIR](../wavegraph-dj-core/src/decimate.rs) reduces double
@@ -670,7 +683,7 @@ microseconds, with about 2,901 available per block).
 
 On HOME the bottom row identifies the active decoder on each deck.
 For example, **A:F+ B:M-** means FLAC with full exported detail on A
-and MP3 with live peaks on B. **P** covers WAV and AIFF. The suffix
+and MP3 with live peaks on B. **A** means AAC. **P** covers WAV and AIFF. The suffix
 **+** means the visible PWV3 window is complete, **~** means partial
 or outside that window, and **-** means no rows have arrived. A saved
 USB fault takes precedence over these labels.
@@ -766,7 +779,7 @@ experiment stops responding.
 CI runs the boot test and Stackgauge against the same browser build.
 The emulator models the active-low D+ pull-down result on an empty port.
 The boot test requires repeated passive samples, an idle USB protocol
-engine, and LCD progress beyond the splash. CPU0 reserves 40 KiB for
+engine, and LCD progress beyond the splash. CPU0 reserves 41 KiB for
 startup and 44 KiB for the supervisor. The second USB role uses 4 KiB
 previously reserved for the supervisor, preserving both PCM queues.
 The [profiles](tests/stack) cover CPU0 radio startup, decoder setup,
@@ -855,8 +868,9 @@ per beat. The waveforms describe the records before effects.
 
 The USB image omits the demo audio. The build host saves just the peak
 pairs needed for the two startup traces, sharing repeated beats.
-CPU0 alternates between decks using the in-tree [MP3](../codecs/wavegraph-mp3)
-and [FLAC](../codecs/wavegraph-flac) decoders. They share a 28,674-byte
+CPU0 alternates between decks using the in-tree [MP3](../codecs/wavegraph-mp3),
+[AAC](../codecs/wavegraph-aac), and [FLAC](../codecs/wavegraph-flac)
+decoders. They share a 28,674-byte
 packet buffer and two 4,608-sample, 32-bit planes. MP3 uses 1,152 samples
 per plane and borrows the next 2,304 words of the left plane for both
 channels' spectral coefficients. The browser firmware selects MP3's

@@ -28,9 +28,15 @@ impl Screen {
                 .as_ref()
                 .is_none_or(|old| p.offline != old.offline || p.volume != old.volume)
         });
+        // A MIDI host supplies no music. Suspending or resuming it
+        // shouldn't change the checklist or trigger an LCD transfer.
+        let checklist = |startup| match startup {
+            Startup::Computer(Midi::Ready | Midi::Suspended) => Startup::Waiting,
+            other => other,
+        };
         let changed = page_changed
             || old.is_none_or(|(c, s)| {
-                c.startup != controls.startup
+                checklist(c.startup) != checklist(controls.startup)
                     || s.peer != status.peer
                     || help(s.link) != help(status.link)
             });
@@ -48,16 +54,10 @@ impl Screen {
             let ready = matches!(controls.startup, Startup::Ready(_));
             canvas.0.fill(INK.into());
             canvas.wordmark(16);
-            let computer = match controls.startup {
-                Startup::Computer(state) => Some(state),
-                _ => None,
-            };
             canvas.bold(
                 120,
                 100,
-                if computer.is_some() {
-                    "USB MIDI"
-                } else if ready {
+                if ready {
                     "USB+Bluetooth Ready"
                 } else {
                     "Waiting for USB+Bluetooth"
@@ -65,11 +65,7 @@ impl Screen {
                 WHITE,
             );
 
-            match computer {
-                Some(Midi::Suspended) => canvas.check(122, true, "Computer asleep"),
-                Some(_) => canvas.check(122, true, "Computer"),
-                None => canvas.check(122, mounted, volume),
-            }
+            canvas.check(122, mounted, volume);
             canvas.check(
                 151,
                 peer.is_some(),
@@ -84,7 +80,6 @@ impl Screen {
                     let (line, color) = panel::link_label(status.link);
                     canvas.small(120, 186, &line, color);
                 }
-                _ if computer.is_some() => canvas.small(120, 186, "Firmware Hub   FM-1_128", MUTED),
                 _ if !mounted => {
                     if let Some((title, _)) = page.and_then(|p| p.offline)
                         && title != "Waiting for USB"
@@ -95,23 +90,14 @@ impl Screen {
                 _ => {}
             }
             canvas.rect(0, 207, 240, 33, PLATE);
-            if let Some(state) = computer {
-                canvas.bold(
-                    120,
-                    217,
-                    if state == Midi::Blocked {
-                        "Install request blocked"
-                    } else {
-                        "Updates disabled"
-                    },
-                    WHITE,
-                );
+            if controls.startup == Startup::Computer(Midi::Blocked) {
+                canvas.bold(120, 217, "Install request blocked", WHITE);
             } else if ready {
                 canvas.bold(120, 217, "Let's go!", MINT);
             } else if controls.startup.offers_sel() {
                 canvas.bold(120, 217, "SEL to continue without Bluetooth", WHITE);
             } else if !mounted {
-                canvas.small(120, 219, "Powered FAT32 drive or computer", MUTED);
+                canvas.small(120, 219, "Connect a powered FAT32 drive", MUTED);
             }
             let lamps = canvas.lights(true, INK, &status);
             // The logo never changes on this page. After the first frame
@@ -194,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn computer_overwrites_the_decks_and_refreshes_only_when_state_changes() {
+    fn a_midi_host_looks_like_an_empty_drive_port_even_after_a_mount() {
         let mut screen = Screen::new();
         let mut lcd = [Rgb565::BLACK; WIDTH * WIDTH];
         let mut controls = Controls::boot();
@@ -206,22 +192,44 @@ mod tests {
         };
         screen.draw(&mut lcd, &controls, status);
         let decks = lcd;
+        controls.startup = Startup::Waiting;
+        screen.draw(&mut lcd, &controls, status);
+        let waiting = lcd;
+        assert_eq!(waiting[128 * WIDTH + 17], MUTED);
+        assert_eq!(waiting[157 * WIDTH + 17], MINT);
+
+        screen.set_page(View {
+            volume: "OLD DRIVE".try_into().expect("label"),
+            ..Default::default()
+        });
+        controls.startup = Startup::Mounted;
+        screen.draw(&mut lcd, &controls, status);
+        assert_eq!(lcd[128 * WIDTH + 17], MINT);
+
+        // The old listing may still be cached when the port switches roles.
         controls.startup = Startup::Computer(Midi::Ready);
-        let dirty = screen.draw(&mut lcd, &controls, status);
-        assert_eq!(dirty[0], Some(Area::new(0, 0, 240, 240)));
-        let ready = lcd;
-        for state in [Midi::Blocked, Midi::Suspended, Midi::Ready] {
+        screen.draw(&mut lcd, &controls, status);
+        assert!(lcd == waiting);
+        for state in [Midi::Suspended, Midi::Ready] {
             controls.startup = Startup::Computer(state);
-            let dirty = screen.draw(&mut lcd, &controls, status);
-            assert_eq!(dirty[0], Some(Area::new(0, 96, 240, 144)));
             assert_eq!(screen.draw(&mut lcd, &controls, status), [None; 6]);
-            assert_eq!(lcd[128 * WIDTH + 17], MINT);
-            assert_eq!(lcd[157 * WIDTH + 17], MINT);
-            assert_eq!(lcd == ready, state == Midi::Ready);
+            assert!(lcd == waiting);
         }
+        controls.startup = Startup::Computer(Midi::Blocked);
+        let dirty = screen.draw(&mut lcd, &controls, status);
+        assert_eq!(dirty[0], Some(Area::new(0, 96, 240, 144)));
+        assert!(lcd[..207 * WIDTH] == waiting[..207 * WIDTH]);
+        assert!(lcd[207 * WIDTH..] != waiting[207 * WIDTH..]);
+        controls.startup = Startup::Computer(Midi::Ready);
+        screen.draw(&mut lcd, &controls, status);
+        assert!(lcd == waiting);
         controls.startup = Startup::Running;
         screen.draw(&mut lcd, &controls, status);
         assert!(lcd == decks);
+        controls.startup = Startup::Computer(Midi::Ready);
+        let dirty = screen.draw(&mut lcd, &controls, status);
+        assert_eq!(dirty[0], Some(Area::new(0, 0, 240, 240)));
+        assert!(lcd == waiting);
     }
 
     #[test]

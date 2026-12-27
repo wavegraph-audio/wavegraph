@@ -26,3 +26,5 @@ impl_froms = "impl_froms"
 TPE1 = "TPE1"
 # ID3v2.2 initial key frame.
 TKE = "TKE"
+# ISO base media file format track box.
+trak = "trak"
