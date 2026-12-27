@@ -954,6 +954,31 @@ impl Controls {
     pub(crate) fn event(&mut self, event: &Event) {
         self.event_at(event, &Meters::new());
     }
+    pub(crate) fn sdk_event(
+        &mut self,
+        host: &mut impl vibefm::ControlHost,
+        event: &Event,
+        meters: &Meters,
+    ) {
+        // A Link start takes effect at the session's next bar. Let its
+        // confirmation start the local transport. STOP still silences live
+        // notes even when the host ignores the session request.
+        if let vibefm::Event::Button { button, down: true } = (*event).into()
+            && matches!(button, vibefm::Button::PLAY | vibefm::Button::STOP)
+        {
+            let play = button == vibefm::Button::PLAY;
+            if host.request_play(play) && play {
+                return;
+            }
+        }
+        let before = self.settings.transport.bpm;
+        self.event_at(event, meters);
+        let bpm = self.settings.transport.bpm;
+        if event.kind == ENCODER && before != bpm {
+            host.request_tempo(f32::from(bpm));
+        }
+    }
+
     pub(crate) fn event_at(&mut self, event: &Event, meters: &Meters) {
         match event.kind {
             SAVE => self.save_requested = true,

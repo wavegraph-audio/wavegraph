@@ -899,3 +899,60 @@ fn articulation_during_step_record_preserves_the_chord_and_its_undo() {
     button(&mut c, 13, true);
     assert!(c.patterns.cell(0, 0, 0).is_none());
 }
+
+#[test]
+fn only_user_gestures_request_session_changes() {
+    #[derive(Default)]
+    struct Session {
+        play: Option<bool>,
+        tempo: Option<f32>,
+    }
+
+    impl vibefm::ControlHost for Session {
+        fn set_cv(&mut self, _: f32) {}
+        fn set_gate(&mut self, _: bool) {}
+        fn set_encoder(&mut self, _: vibefm::Encoder, _: f32, _: bool) {}
+
+        fn request_play(&mut self, play: bool) -> bool {
+            self.play = Some(play);
+            true
+        }
+
+        fn request_tempo(&mut self, bpm: f32) {
+            self.tempo = Some(bpm);
+        }
+    }
+
+    let mut c = Controls::new();
+    c.page = Page::Seq;
+    let mut session = Session::default();
+    let meters = crate::link::Meters::new();
+    let mut event = Event {
+        kind: BUTTON,
+        id: vibefm::Button::PLAY.0,
+        down: 1,
+        midi: [0; 3],
+        value: 0.0,
+    };
+    c.sdk_event(&mut session, &event, &meters);
+    assert_eq!(session.play.take(), Some(true));
+    assert!(!c.settings.transport.playing());
+
+    event.kind = super::TRANSPORT;
+    event.id = 0;
+    c.sdk_event(&mut session, &event, &meters);
+    assert!(c.settings.transport.playing());
+    assert_eq!(session.play, None);
+    event.id = 1;
+    event.value = 124.25;
+    c.sdk_event(&mut session, &event, &meters);
+    assert_eq!(c.settings.transport.bpm, 124);
+    assert_eq!(session.tempo, None);
+
+    event.kind = ENCODER;
+    event.id = 3;
+    event.down = 0;
+    event.value = 1.0;
+    c.sdk_event(&mut session, &event, &meters);
+    assert_eq!(session.tempo, Some(125.0));
+}

@@ -207,6 +207,20 @@ display. The 808 has kick tone and decay, plus snare tone and snappy on
 encoders 1 through 4. The 909 has kick, snare, and clap decay on encoders
 1 through 3 and the selected voice's gain on encoder 4.
 
+### Sync with Ableton Link
+
+Join a Link session in the VIBE network settings. A DAW or a MIDI clock
+can provide the same host timeline. The rack follows the beat at the
+start of each audio block, including fractional tempos. The encoder
+readout rounds to whole BPM. After a seek, each lane rejoins on the next
+sixteenth at its own loop position.
+
+PLAY requests a start on the session's next bar. STOP requests a stop
+and silences local held keys. Turn encoder 4 in SEQ to request a tempo
+change. These requests affect other Link participants. A DAW or MIDI
+clock can ignore them. Without a timeline, PLAY and STOP work locally.
+On clock loss a running local transport restarts from its downbeat.
+
 ### Write a pattern
 
 On the first 303, press **F6 SEQ**, then **F5 TOOLS**. Tap **NEW** twice

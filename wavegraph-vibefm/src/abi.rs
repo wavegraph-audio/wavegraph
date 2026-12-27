@@ -83,7 +83,7 @@ impl ControlFlow {
     }
     fn event(&mut self, host: &mut impl ControlHost, event: &Event) {
         self.sync_automation();
-        self.controls.event_at(event, &METERS);
+        self.controls.sdk_event(host, event, &METERS);
         if self.controls.take_save_request() {
             let saved = crate::save::save(host, &self.controls);
             self.controls
@@ -322,7 +322,7 @@ impl InPlace for InstrumentRack {
             .draw(pixels, &mut c.controls, meters, &c.trace, values);
     }
 
-    fn render(a: &mut AudioFlow, block: AudioBlock<'_>, _: Option<Transport>) {
+    fn render(a: &mut AudioFlow, block: AudioBlock<'_>, position: Option<Transport>) {
         a.rack.output.port.begin_block(&block);
         let AudioBlock { left, right, .. } = block;
         let old = a.reader.assignments()[a.channel];
@@ -337,6 +337,7 @@ impl InPlace for InstrumentRack {
             settings.apply(&a.last, &mut a.rack);
             a.last = *settings;
         }
+        a.rack.sequence.follow(position);
         let channel = usize::try_from(SCOPE_CHANNEL.load(Relaxed)).expect("rack channel");
         if channel != a.channel || old != a.reader.assignments()[channel] {
             a.scope.reset();
