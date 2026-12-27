@@ -13,8 +13,18 @@
 //! the current value. The [filter-dial scale](super::dial::position) also
 //! supplies the drag's starting position.
 
-use crate::Parameter;
+use crate::{Parameter, Program};
 mod artwork;
+pub use artwork::DialArt;
+
+/// Continuous travel in 0..=127 for the retained program. The four filter
+/// controls start exactly where a pointer drag would pick them up. Other
+/// controls follow the native sweep before rounding for MIDI readback.
+#[must_use]
+pub fn position(program: &Program, parameter: Parameter) -> f32 {
+    super::dial::position(program.message(parameter))
+        .unwrap_or_else(|| program.controller_position(parameter))
+}
 
 /// The large stock dials and the smaller overdrive control, in rack order.
 pub const DIALS: [(&str, Parameter); 7] = [
@@ -100,5 +110,23 @@ impl RackDial {
         } else {
             (self.center.1 + 23.0, 11.0)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_positions_retain_fractional_edits_on_both_rows() {
+        let program = Program {
+            resonance: 0.5,
+            attack_seconds: 0.0015,
+            ..Program::default()
+        };
+        assert_eq!(position(&program, Parameter::Resonance), 63.5);
+        assert!((position(&program, Parameter::Attack) - 3.175).abs() < 0.0001);
+        assert_eq!(program.midi_value(Parameter::Resonance), 64);
+        assert_eq!(program.midi_value(Parameter::Attack), 3);
     }
 }

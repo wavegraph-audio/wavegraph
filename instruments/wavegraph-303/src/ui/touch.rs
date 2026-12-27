@@ -1,6 +1,8 @@
 //! The 480 by 320 touch panel and its four banked encoders.
 //!
-//! [`cells`] places eight dials in two rows and two switches above them.
+//! [`cells`] places the six original dials above Attack, Overdrive, and
+//! Muffler. The waveform switch sits above the stock dials. The bottom
+//! right is reserved for the scope. Encoder banks span physical rows.
 //! Coordinates include the 32-pixel status strip. Painting and [`hit`]
 //! share the same half-open rectangles so a touch on a boundary selects
 //! a single cell. Each [`Cell`] gives the control's printed label and
@@ -35,7 +37,7 @@ use super::encoder::Knob;
 use crate::{Message, Muffler, Parameter, Waveform};
 use wavegraph_ui::{Dial, DialColors, Point, Rect, dial_pointer};
 
-/// Numbered encoder's parameter on a row. The switch row uses encoders 1 and 2.
+/// Numbered encoder's parameter in a bank. The switch bank uses encoders 1 and 2.
 #[must_use]
 pub fn parameter(bank: u8, encoder: usize) -> Option<Parameter> {
     match bank {
@@ -50,7 +52,7 @@ pub fn parameter(bank: u8, encoder: usize) -> Option<Parameter> {
     }
 }
 
-/// Encoder row containing a parameter.
+/// Encoder bank containing a parameter.
 #[must_use]
 pub const fn bank(parameter: Parameter) -> u8 {
     match parameter {
@@ -96,8 +98,12 @@ impl Cell {
     #[must_use]
     pub fn dial<C>(self, value: u8, colors: DialColors<C>) -> Dial<C> {
         let origin = self.bounds.origin;
+        let y = match self.parameter {
+            Parameter::Attack | Parameter::Overdrive => 54,
+            _ => 47,
+        };
         Dial {
-            center: Point::new(origin.x + 37, origin.y + 31),
+            center: Point::new(self.bounds.center().x, origin.y + y),
             scale: 2,
             pointer: dial_pointer(value, 127),
             colors,
@@ -107,21 +113,27 @@ impl Cell {
     /// The printed stops of a switch, their MIDI positions, and touch areas.
     /// A rotary control has no stops.
     pub fn stops(self) -> impl Iterator<Item = (&'static str, u8, Rect)> {
-        let (width, stops): (u8, &[(&str, u8)]) = match self.parameter {
-            Parameter::Waveform => (57, &[("SAW", 0), ("SQR", 127)]),
-            Parameter::Muffler => (38, &[("OFF", 0), ("I", 64), ("II", 127)]),
-            _ => (0, &[]),
+        // Both the printed symbol and its half of the slider are tappable.
+        // Leave the switch name outside the stops for bank selection.
+        let stops: &[(&str, u8)] = match self.parameter {
+            Parameter::Waveform => &[("SAW", 0), ("SQR", 127)],
+            Parameter::Muffler => &[("OFF", 0), ("I", 64), ("II", 127)],
+            _ => &[],
+        };
+        let (left, top, width, height) = match self.parameter {
+            Parameter::Waveform => (54, 0, 75_u8, 38),
+            _ => (1, 27, 26, 62),
         };
         (0u8..)
             .zip(stops.iter().copied())
             .map(move |(i, (label, value))| {
                 let bounds = Rect {
                     origin: Point::new(
-                        self.bounds.origin.x + 8 + i32::from(i) * i32::from(width),
-                        self.bounds.origin.y + 16,
+                        self.bounds.origin.x + left + i32::from(i) * i32::from(width),
+                        self.bounds.origin.y + top,
                     ),
-                    width: u32::from(width - 2),
-                    height: 19,
+                    width: u32::from(width),
+                    height,
                 };
                 (label, value, bounds)
             })
@@ -133,10 +145,19 @@ pub fn cells() -> impl Iterator<Item = Cell> {
     (0..3).flat_map(|row| {
         (0u8..4).filter_map(move |encoder| {
             let parameter = parameter(row, usize::from(encoder))?;
-            let (x, y, width, height) = if row == 2 {
-                (216 + 132 * i32::from(encoder), 32, 132, 42)
-            } else {
-                (120 * i32::from(encoder), 74 + 79 * i32::from(row), 120, 79)
+            let (x, y, width, height) = match parameter {
+                Parameter::Waveform => (268, 32, 212, 38),
+                Parameter::Attack => (0, 168, 80, 114),
+                Parameter::Overdrive => (80, 168, 80, 114),
+                Parameter::Muffler => (160, 168, 80, 114),
+                p => {
+                    let x = match p {
+                        Parameter::Tuning => 0,
+                        Parameter::Accent => 400,
+                        _ => 80 + 80 * i32::from(encoder),
+                    };
+                    (x, 70, 80, 96)
+                }
             };
             Some(Cell {
                 parameter,
@@ -251,8 +272,30 @@ mod tests {
         }
         assert!(seen.into_iter().all(|v| v));
         assert_eq!(hit(1, 40), None);
-        assert_eq!(hit(3, 232), None);
+        assert_eq!(hit(3, 232), Some(Parameter::Attack));
+        assert_eq!(hit(249, 232), None);
+        assert_eq!(hit(3, 282), None);
         assert_eq!(hit(480, 100), None);
+    }
+
+    #[test]
+    fn stock_row_and_switch_travel_match_the_faceplate() {
+        for (i, &(_, p)) in super::super::rack::DIALS[..6].iter().enumerate() {
+            let x = i32::try_from(i).expect("six dials") * 80;
+            assert_eq!(hit(x, 70), Some(p));
+            assert_eq!(hit(x + 40, 117), Some(p));
+            assert_eq!(hit(x + 79, 165), Some(p));
+        }
+        assert_eq!(switch_value(295, 51), None);
+        for x in [330, 396] {
+            assert_eq!(switch_value(x, 51), Some((Parameter::Waveform, 0)));
+        }
+        for x in [397, 461] {
+            assert_eq!(switch_value(x, 51), Some((Parameter::Waveform, 127)));
+        }
+        for (x, value) in [(177, 0), (200, 64), (223, 127)] {
+            assert_eq!(switch_value(x, 233), Some((Parameter::Muffler, value)));
+        }
     }
 
     #[test]

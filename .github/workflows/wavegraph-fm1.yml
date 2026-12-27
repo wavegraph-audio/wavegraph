@@ -167,7 +167,29 @@ jobs:
         env:
           WAVEGRAPH_IMAGE: ${{ github.workspace }}/dist/wavegraph-fm1
         run: cargo test --locked -p wavegraph-fm1 packaged_factory_bank -- --ignored
+      - name: Read pinned boot audio revisions
+        id: boot
+        run: bash wavegraph-fm1/tests/boot-audio.sh --revisions >> "$GITHUB_OUTPUT"
+      - name: Check out the emulator benchmark
+        uses: actions/checkout@v7
+        with:
+          repository: joakimeriksson/fm1-emu
+          ref: ${{ steps.boot.outputs.bench }}
+          path: .ci/fm1-emu
+          sparse-checkout: web/bench.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check out the Pages emulator
+        uses: actions/checkout@v7
+        with:
+          repository: wavegraph-audio/wavegraph
+          ref: ${{ steps.boot.outputs.vendor }}
+          path: .ci/pages
+          sparse-checkout: emulator/vendor
+          persist-credentials: false
       - name: Check idle audio and PLAY with and without the extended sample bank
+        env:
+          FM1_BOOT_CHECKOUTS: .ci
         run: |
           bash wavegraph-fm1/tests/boot-audio.sh dist/wavegraph-fm1.bin
           bash wavegraph-fm1/tests/boot-audio.sh dist/wavegraph-fm1-extended.bin

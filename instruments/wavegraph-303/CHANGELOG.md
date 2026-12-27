@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Share the rack dial artwork, tapered pointer, and continuous dial
+  positions with the VIBEFM touch panel.
+
 - Compile the 303 contours, voice, and clean and driven taps from
   `tb303.wg`. Share the accent circuit between playback and envelope
   previews, and keep both oversampled ticks inside the diode ladder.
