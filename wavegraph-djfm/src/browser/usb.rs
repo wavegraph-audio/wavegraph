@@ -19,7 +19,7 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use fm1::{
     usb::{UsbPort, UsbProbe},
     usb_host::{Error as UsbError, Port, StorageHost},
-    usb_midi::MidiDevice,
+    usb_midi::{MidiDevice, update::FirmwareUpdate},
 };
 use fm1_fat32::{Error, usb};
 
@@ -72,7 +72,10 @@ fn waiting() {
 
 /// A new drive starts with no old gestures, file handles, or bookmarks.
 /// Poll from startup so a performer can confirm a drive from the decks.
-pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut Controls))) {
+pub(crate) async fn run(
+    port: UsbPort,
+    mut input: impl FnMut(&mut dyn FnMut(&mut Controls)),
+) -> (MidiDevice, FirmwareUpdate) {
     if fm1::identity::chip_id() != Some(0x6f01) {
         let mut page = View::message("USB host unavailable", "Requires a qualified FM-1");
         page.usb_error = true;
@@ -141,10 +144,18 @@ pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut
                     previous = c.startup;
                     c.browser = super::Input::new();
                 });
-                role::run(device, |state| {
+                let request = role::run(device, |state| {
                     input(&mut |c| c.startup = crate::startup::Startup::Computer(state));
                 })
                 .await;
+                if let Some(update) = request {
+                    // The drive and its borrowed transfers have already dropped.
+                    // Move the configured device without resetting USB0.
+                    let Socket::Midi(device) = socket else {
+                        unreachable!()
+                    };
+                    return (device, update);
+                }
                 input(&mut |c| c.startup = previous);
                 waiting();
                 continue;

@@ -332,9 +332,9 @@ for chip ID `0x6f01` and relies on the [BSP's USB host DMA requirements][usb].
 USB0 detects either a powered drive or a computer. A computer connects
 over USB MIDI in the background. **USB Drive** stays unchecked and
 the screen still says **Connect a powered FAT32 drive**. Only a mounted
-drive supplies a library. DJFM answers Firmware Hub
-identity queries as `FM-1_128`. It shows
-**Install request blocked** on START and never calls the installer. The
+drive supplies a library. The ordinary browser answers identity queries
+as `FM-1_128` and shows **Install request blocked** on START. Only the
+explicit Firmware Hub build accepts updates from a computer. The
 dedicated bench's remote commands are absent. The Hercules stays on BLE.
 Sleep keeps USB attached. Unplugging the computer returns the port to
 detection and restores the setup screen or empty decks.
@@ -831,18 +831,31 @@ ffmpeg -framerate 30 -i target/djfm-preview/frame-%04d.ppm \
 
 Follow the [FM-1 toolchain setup](../wavegraph-fm1/README.md#build-and-flash).
 Use the same target specification, compiler, LLVM tools, and `fm1-cli` 0.3.0.
-DJFM uses `fm1-controls` 0.3.1 for the function buttons. The `fm1` 0.3.3
+DJFM uses `fm1-controls` 0.3.1 for the function buttons. The `fm1` 0.3.5
 BSP provides
-[`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.3/fm1/cpu1/fn.start_with_timers.html)
+[`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.5/fm1/cpu1/fn.start_with_timers.html)
 for starting the audio worker after radio calibration.
 From the workspace root, run `./wavegraph-djfm/build.sh`. With Cargo's default output
 directory, the application package is
 `target/pi32v2-none/firmware/wavegraph-djfm.fwsc`.
 
-The standalone, Hercules, and browser packages use `FM-1_128` for
-DJFM, a nod to 128 BPM. The number identifies the app in the package
-header. The browser uses USB0 to host the drive, so it cannot answer
-the Firmware Hub's USB MIDI identity query while browsing.
+Ordinary builds use `FM-1_128`. To build the FIR browser with the
+Felucca loader and installer, use a separate output directory.
+
+```sh
+CARGO_TARGET_DIR=target/hub ./wavegraph-djfm/build-browser.sh --firmware-hub
+```
+
+The package and MIDI identity append the numeric version to 128.
+For example, 0.3.0-pre becomes `FM-1_12800300`. Set `FM1_FELUCCA_BSP`
+to a local Git repository containing the pinned loader to skip fetching.
+The [installation notes](INSTALL.md) describe the host's access.
+
+Before listing a release, test the exact package on hardware. Install
+from V15 and another custom firmware, query the identity after wake,
+swap a playing drive for the computer with the Hercules connected,
+and install another firmware from DJFM. Check recovery on a test unit.
+The release workflow matches `wavegraph-djfm/v<package version>`.
 
 Back up the unit before replacing the installed application. With
 M-Bootloader installed, hold REC while powering on, connect USB, choose

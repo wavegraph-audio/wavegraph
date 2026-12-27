@@ -1,6 +1,6 @@
 //! A possible computer must configure USB MIDI before it displaces a drive.
 //! Keep polling through sleep so the BSP can distinguish a suspended host
-//! from a removed cable. Only the Firmware Hub identity exchange is enabled.
+//! from a removed cable. Only the explicit Hub build can hand off an update.
 
 use core::task::Poll;
 use fm1::{usb::Attachment, usb_midi::EnumerationStage};
@@ -133,18 +133,24 @@ pub(super) fn begin(port: UsbPort) -> MidiDevice {
 }
 
 #[cfg(target_os = "none")]
-pub(super) async fn run(usb: &mut MidiDevice, mut report: impl FnMut(crate::startup::Midi)) {
+pub(super) async fn run(
+    usb: &mut MidiDevice,
+    mut report: impl FnMut(crate::startup::Midi),
+) -> Option<FirmwareUpdate> {
     use crate::startup::Midi as State;
     let mut hub = FirmwareUpdate::new();
     let mut shown = None;
     loop {
         let state = if usb.session().is_some() {
             // An empty batch still retries a busy identity reply. The BSP
-            // discards old requests on session changes. START only changes
-            // the display. This task has no flash handle or installer.
+            // discards old requests on session changes. Keep the same
+            // updater and device together until the final session check.
             let mut rx = PacketBuffer::default();
             let events = usb.receive(&mut rx);
             if hub.service(usb, events) {
+                if cfg!(djfm_hub) {
+                    return Some(hub);
+                }
                 State::Blocked
             } else {
                 State::Ready
@@ -159,7 +165,7 @@ pub(super) async fn run(usb: &mut MidiDevice, mut report: impl FnMut(crate::star
         // Yield to Bluetooth and the panel between bounded USB polls.
         Timer::after_millis(1).await;
         if !configured(usb, None).await {
-            return;
+            return None;
         }
     }
 }

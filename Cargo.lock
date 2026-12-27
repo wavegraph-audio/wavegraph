@@ -2394,8 +2394,9 @@ dependencies = [
 
 [[package]]
 name = "fm1"
-version = "0.3.3"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=1d374d06fb937598206b7bf7462b6a6d91f19e9a#1d374d06fb937598206b7bf7462b6a6d91f19e9a"
+version = "0.3.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c91ebce4997f58367e050b757ee1962d0397b22d4400ef5f741209bf6bf7dca"
 dependencies = [
  "crc",
  "critical-section",
@@ -2420,8 +2421,9 @@ dependencies = [
 
 [[package]]
 name = "fm1-audio"
-version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=1d374d06fb937598206b7bf7462b6a6d91f19e9a#1d374d06fb937598206b7bf7462b6a6d91f19e9a"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74df32ea59e9c72b0e36a8240d19fe068cfc88a0fe92736c6454fa7efbba8bd2"
 dependencies = [
  "fm1",
  "pi32v2",
@@ -2429,8 +2431,9 @@ dependencies = [
 
 [[package]]
 name = "fm1-bluetooth"
-version = "0.3.0"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=1d374d06fb937598206b7bf7462b6a6d91f19e9a#1d374d06fb937598206b7bf7462b6a6d91f19e9a"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84e2681829ce7e0c0bb15217db4f0ced89d5106f92eacde4cb2e99a80799e5d9"
 dependencies = [
  "ccm",
  "cipher",
@@ -5615,7 +5618,8 @@ dependencies = [
 [[package]]
 name = "pi32v2"
 version = "0.3.1"
-source = "git+https://github.com/fm1-rust/fm1-rust?rev=1d374d06fb937598206b7bf7462b6a6d91f19e9a#1d374d06fb937598206b7bf7462b6a6d91f19e9a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac99faee1ce679523ffc80ee4e782c92e443c3e6ce11e59161164c0bbb165ab6"
 dependencies = [
  "libm",
 ]

@@ -41,24 +41,16 @@ rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/wavegraph-audio/wavegraph"
 
-# Keep FFT, resampling, and encrypted MIDI on the same BSP revision.
-# fm1-audio uses pi32v2 by path. Share that copy with the FLAC decoder.
-[patch.crates-io]
-fm1 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "1d374d06fb937598206b7bf7462b6a6d91f19e9a" }
-fm1-audio = { git = "https://github.com/fm1-rust/fm1-rust", rev = "1d374d06fb937598206b7bf7462b6a6d91f19e9a" }
-fm1-bluetooth = { git = "https://github.com/fm1-rust/fm1-rust", rev = "1d374d06fb937598206b7bf7462b6a6d91f19e9a" }
-pi32v2 = { git = "https://github.com/fm1-rust/fm1-rust", rev = "1d374d06fb937598206b7bf7462b6a6d91f19e9a" }
-
 [workspace.dependencies]
 bytemuck = { version = "1.25.2", default-features = false }
-fm1 = "0.3.3"
+fm1 = "0.3.5"
 fm1-assets = { version = "0.3.0", default-features = false }
-fm1-audio = { version = "0.3.0", default-features = false }
-fm1-bluetooth = "0.3.0"
+fm1-audio = { version = "0.3.2", default-features = false }
+fm1-bluetooth = "0.3.1"
 fm1-controls = "0.3.1"
 fm1-graphics = { version = "0.3.0", features = ["embedded-graphics"] }
 fm1-rticx = "0.3.0"
-pi32v2 = { version = "0.3.0", default-features = false }
+pi32v2 = { version = "0.3.1", default-features = false }
 gpui = { version = "0.3.0", default-features = false }
 heapless = { version = "0.9.4", default-features = false }
 vibefm = "0.2.0"
