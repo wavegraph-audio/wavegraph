@@ -13,12 +13,13 @@ mkdir -p "$out"
 # runs it in the dependency directory, so give it an absolute checkout.
 export VIBE_SDK_DIR="$sdk"
 target=wasm32-unknown-unknown
-# Keep the larger rack stack for the six-voice banks and project decoder.
+# Allow room for all eight pattern banks and a WGQ7 restore buffer
+# during startup. The project buffer alone can occupy 365,103 bytes.
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Ctarget-feature=+atomics,+bulk-memory,+mutable-globals,-reference-types" \
     cargo rustc --locked --lib -p wavegraph-vibefm --target "$target" \
         --target-dir "$target_dir" --profile firmware --crate-type cdylib -- \
         -Clink-arg=--shared-memory -Clink-arg=--max-memory=67108864 \
-        -Clink-arg=-z -Clink-arg=stack-size=786432 \
+        -Clink-arg=-z -Clink-arg=stack-size=1310720 \
         -Clink-arg=--export=__heap_base -Clink-arg=--export=__data_end \
         -Clink-arg=--compress-relocations -Clink-arg=--strip-debug
 cp "$target_dir/$target/firmware/wavegraph_vibefm.wasm" "$out/wavegraph-vibefm.wasm"

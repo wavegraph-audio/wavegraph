@@ -22,13 +22,16 @@ pub(super) struct View {
 /// The gutters belong to neither row. Use the same bounds for taps and paint.
 fn rows() -> impl Iterator<Item = (Instrument, Rect)> {
     Instrument::ALL.into_iter().enumerate().map(|(i, model)| {
-        let y = 33 + 33 * i32::try_from(i).expect("picker row");
+        // The three drum and bass marks need the original 32-pixel rows.
+        // Five 29-pixel synth rows and seven gutters fit below the header.
+        let i = i32::try_from(i).expect("picker row");
+        let y = 33 + 30 * i + 3 * i.min(3);
         (
             model,
             Rect {
                 origin: Point::new(8, y),
                 width: 464,
-                height: 32,
+                height: if i < 3 { 32 } else { 29 },
             },
         )
     })
@@ -45,21 +48,7 @@ impl View {
         let previous = previous.filter(|old| old.channel == self.channel && old.held == self.held);
         if previous.is_none() {
             let back = rgb565(rack::BACK);
-            let text = ink(back, rgb565(rack::TEXT));
             frame.rect(0, 32, 480, 250, back);
-            let hint = if self.held {
-                "TURN A TO BROWSE     RELEASE SHIFT TO LOAD"
-            } else {
-                "TURN A OR DATA TO BROWSE     ENTER TO LOAD"
-            };
-            frame.text(Pixel::new(10, 264), hint, HEADING, 1, text);
-            frame.text(
-                Pixel::new(361, 264),
-                "TAP ROW TO LOAD",
-                HEADING,
-                1,
-                ink(back, rgb565(rack::LEVEL)),
-            );
         }
         for (instrument, bounds) in rows() {
             let state = |v: Self| (v.choice == instrument, v.assigned == instrument);
@@ -108,6 +97,11 @@ impl View {
                 "SIX-VOICE GUITAR",
                 "Glass, nylon, and fretless bass with bend",
             ),
+            Instrument::Supersaw => (
+                None,
+                "SIX-VOICE SYNTH",
+                "Seven detuned saws per key, two envelopes",
+            ),
         };
         let selected = self.choice == instrument;
         let (bed, print, detail) = if selected {
@@ -118,15 +112,15 @@ impl View {
         let bed = rgb565(bed);
         frame.rect(x, y, bounds.width, bounds.height, bed);
         let face = rgb565(colors.face);
-        frame.rect(x + 3, y, 136, 32, face);
+        frame.rect(x + 3, y, 136, bounds.height, face);
         let logo = ink(face, rgb565(colors.ink));
         if let Some(mark) = mark {
             let mark_x = x + 71 - i32::try_from(mark.width()).expect("instrument mark") / 2;
-            let mark_y = y + 15 - i32::try_from(mark.height()).expect("instrument mark") / 2;
+            let mark_y = y + 16 - i32::try_from(mark.height()).expect("instrument mark") / 2;
             frame.mask(Pixel::new(mark_x, mark_y), mark, 1, logo);
         } else if instrument == Instrument::Hoover {
             frame.text(Pixel::new(x + 17, y + 7), instrument.name(), GRID, 1, logo);
-            frame.mask(Pixel::new(x + 101, y + 1), super::hoover::MINI, 1, logo);
+            frame.mask(Pixel::new(x + 101, y), super::hoover::MINI, 1, logo);
         } else {
             frame.text(Pixel::new(x + 17, y + 7), instrument.name(), GRID, 1, logo);
         }
@@ -137,10 +131,15 @@ impl View {
             Instrument::Mono => [rack::EQ, rack::EQ, rack::REVERB, rack::REVERB],
             Instrument::Poly => [synth::RED, synth::RED, synth::ORANGE, synth::ORANGE],
             Instrument::Hoover | Instrument::Guitar => [colors.accent; 4],
+            Instrument::Supersaw => {
+                let cyan = colors.scope.trace;
+                [colors.accent, colors.accent, cyan, cyan]
+            }
         };
         for (i, color) in stripe.into_iter().enumerate() {
             let left = x + 3 + i32::try_from(i).expect("four groups") * 34;
-            frame.rect(left, y + 30, 34, 2, rgb565(color));
+            let bottom = y + i32::try_from(bounds.height).expect("row height");
+            frame.rect(left, bottom - 2, 34, 2, rgb565(color));
         }
         frame.text(
             Pixel::new(x + 153, y + 1),
@@ -150,7 +149,7 @@ impl View {
             ink(bed, rgb565(print)),
         );
         frame.text(
-            Pixel::new(x + 153, y + 18),
+            Pixel::new(x + 153, y + 16),
             description,
             HEADING,
             1,
@@ -182,6 +181,7 @@ mod tests {
             let Point { x, y } = area.origin;
             let right = x + i32::try_from(area.width).expect("row width");
             let bottom = y + i32::try_from(area.height).expect("row height");
+            assert!(y >= 32 && bottom <= 282);
             assert_eq!(hit(x, y), Some(model));
             assert_eq!(hit(right - 1, bottom - 1), Some(model));
             assert_eq!(hit(right, y), None);

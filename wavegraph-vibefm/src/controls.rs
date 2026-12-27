@@ -10,11 +10,12 @@ use crate::{
     instrument::Instrument,
     link::{Meters, Settings},
     output::BASS_TRACKS,
-    panel::{drums, guitar, hoover, mixer, synth},
+    panel::{drums, guitar, hoover, mixer, supersaw, synth},
     sequence::{
         PatternPage,
         page::{Hit, Tool},
     },
+    supersaw::Patch as SawPatch,
     synth::{Page as SynthPage, Patch},
 };
 use wavegraph_303::{
@@ -50,6 +51,7 @@ enum Drag {
     Synth(usize),
     Hoover(usize),
     Guitar(GuitarDrag),
+    Saw(usize),
 }
 
 pub(crate) use vibefm::RawEvent as Event;
@@ -74,6 +76,8 @@ pub(crate) struct Controls {
     pub(crate) hoover_preset: [u8; 4],
     pub(crate) guitar_page: [GuitarPage; 4],
     pub(crate) guitar_preset: [u8; 4],
+    pub(crate) saw_page: [SynthPage; 4],
+    pub(crate) saw_preset: [u8; 4],
     pub(crate) overlay: u8,
     pub(crate) edit_revision: u32,
     notes: HeldNotes,
@@ -229,6 +233,8 @@ impl Controls {
             hoover_preset: [0; 4],
             guitar_page: [GuitarPage::Wave; 4],
             guitar_preset: [0; 4],
+            saw_page: [SynthPage::Tone; 4],
+            saw_preset: [0; 4],
             overlay: 0,
             edit_revision: 0,
             notes: HeldNotes::new(),
@@ -534,6 +540,15 @@ impl Controls {
                     self.hoover_recall(preset);
                 }
             }
+            5 if self.page == Page::Sound && self.instrument(ch) == Instrument::Supersaw => {
+                let next = moved(self.saw_preset[ch], delta, SawPatch::last_preset());
+                if next != self.saw_preset[ch] {
+                    self.saw_preset[ch] = next;
+                    self.settings.supersaw[ch] = SawPatch::PRESETS[usize::from(next)].1;
+                    self.drag = None;
+                    self.fractions[..4].fill(0.);
+                }
+            }
             5 if self.page == Page::Sound && self.instrument(ch) == Instrument::Guitar => {
                 let preset = moved(self.guitar_preset[ch], delta, last_preset());
                 if preset != self.guitar_preset[ch] {
@@ -575,6 +590,9 @@ impl Controls {
                         let patch = &mut self.settings.hoover[ch];
                         let (value, max) = page.position(*patch, i);
                         page.set(patch, i, moved(value, delta, max));
+                    }
+                    Page::Sound if self.instrument(ch) == Instrument::Supersaw => {
+                        self.saw_turn(i, delta);
                     }
                     Page::Sound if self.instrument(ch) == Instrument::Guitar => {
                         self.guitar_page[ch].turn(&mut self.settings.guitar[ch], i, delta);
@@ -697,6 +715,10 @@ impl Controls {
                 self.hoover_page[ch] = self.hoover_page[ch].next();
                 self.navigate(Page::Sound);
             }
+            4 if self.instrument(ch) == Instrument::Supersaw => {
+                self.saw_page[ch] = self.saw_page[ch].next();
+                self.navigate(Page::Sound);
+            }
             4 if self.instrument(ch) == Instrument::Guitar => {
                 self.guitar_page[ch] = self.guitar_page[ch].next();
                 self.navigate(Page::Sound);
@@ -738,6 +760,25 @@ impl Controls {
         self.settings.hoover[ch] = wavegraph_hoover::Patch::PRESETS[usize::from(preset)].1;
         self.drag = None;
         self.fractions[..4].fill(0.);
+    }
+
+    fn saw_turn(&mut self, i: usize, delta: i32) {
+        let page = self.saw_page[self.channel];
+        let patch = &mut self.settings.supersaw[self.channel];
+        let (value, max) = patch.position(page, i);
+        patch.set(page, i, moved(value, delta, max));
+    }
+
+    fn saw_drag(&mut self, i: usize, y: i32, dy: i32) {
+        let page = self.saw_page[self.channel];
+        if page == SynthPage::Tone && i >= 2 {
+            // Relative knob drags pick up at the saved value.
+            self.saw_turn(i, dy);
+        } else {
+            let patch = &mut self.settings.supersaw[self.channel];
+            let (_, max) = patch.position(page, i);
+            patch.set(page, i, synth::fader_at(y, max));
+        }
     }
 
     fn hoover_fader(&mut self, i: usize, y: i32) {
@@ -816,6 +857,7 @@ impl Controls {
                 }
                 Some(Drag::Bass(p)) => self.bass_turn(p, dy),
                 Some(Drag::Synth(i)) => self.synth_fader(i, y),
+                Some(Drag::Saw(i)) => self.saw_drag(i, y, dy),
                 Some(Drag::Hoover(i)) => self.hoover_fader(i, y),
                 Some(Drag::Guitar(ref mut capture)) => {
                     capture.move_to(pointer_y, self.shift, &mut self.settings.guitar);
@@ -854,6 +896,19 @@ impl Controls {
                 Some(mixer::Action::Mute(i)) => self.settings.muted[i] = !self.settings.muted[i],
                 None => {}
             },
+            Page::Sound if self.instrument(ch) == Instrument::Supersaw => {
+                match supersaw::hit(x, y, self.saw_page[ch]) {
+                    Some(supersaw::Hit::Page(page)) => {
+                        self.saw_page[ch] = page;
+                        self.navigate(Page::Sound);
+                    }
+                    Some(supersaw::Hit::Control(i)) => {
+                        self.saw_drag(i, y, 0);
+                        self.drag = Some(Drag::Saw(i));
+                    }
+                    None => {}
+                }
+            }
             Page::Sound if self.instrument(ch) == Instrument::Guitar => match guitar::hit(x, y) {
                 Some(guitar::Hit::Preset) => {
                     self.fractions[5] = 0.;
@@ -960,14 +1015,17 @@ impl Controls {
         event: &Event,
         meters: &Meters,
     ) {
-        // A Link start takes effect at the session's next bar. Let its
-        // confirmation start the local transport. STOP still silences live
-        // notes even when the host ignores the session request.
+        // A Link start can wait for the next bar, and a DAW can ignore
+        // either request. Only a host transport event confirms the change.
         if let vibefm::Event::Button { button, down: true } = (*event).into()
             && matches!(button, vibefm::Button::PLAY | vibefm::Button::STOP)
         {
             let play = button == vibefm::Button::PLAY;
-            if host.request_play(play) && play {
+            if host.request_play(play) {
+                if !play {
+                    self.notes.clear();
+                    self.publish_note();
+                }
                 return;
             }
         }

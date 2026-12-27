@@ -10,6 +10,7 @@ pub(crate) mod guitar;
 pub(crate) mod hoover;
 pub(crate) mod mixer;
 mod picker;
+pub(crate) mod supersaw;
 pub(crate) mod synth;
 
 pub(crate) use picker::hit as picker_hit;
@@ -213,6 +214,7 @@ pub(crate) fn scheme(instrument: Instrument) -> ColorScheme {
         Instrument::Poly => synth::POLY,
         Instrument::Hoover => wavegraph_hoover::Hoover::COLOR_SCHEME,
         Instrument::Guitar => wavegraph_guitar::Guitar::COLOR_SCHEME,
+        Instrument::Supersaw => supersaw::THEME,
     }
 }
 
@@ -262,7 +264,7 @@ impl Header {
             }
         }
         let secondary = ink(back, rgb565(rack::MUTED));
-        if self.instrument.is_synth() {
+        if self.instrument.is_synth() || self.instrument == Instrument::Supersaw {
             frame.text(Point::new(153, 2), "WAVEFORM", LEGEND, 1, secondary);
         } else {
             frame.text(
@@ -337,6 +339,14 @@ impl Footer {
             .labels
             .map(|label| label.to_str().expect("ASCII softkey"));
         let lit = if self.picker {
+            frame.center(
+                280,
+                295,
+                "TURN A TO BROWSE   TAP TO LOAD",
+                HEADING,
+                rack::BACK,
+                rack::TEXT,
+            );
             [false, false, false, false, false, true]
         } else {
             labels[0] = match self.note_source.map(|id| id.number()) {
@@ -443,6 +453,19 @@ fn help(frame: &mut Frame<'_>, sequencer: bool, instrument: Instrument) {
             ("SHIFT + REC", "Save patterns while stopped"),
             ("SHIFT + A", "Swap instrument. Release SHIFT to load"),
             ("HOME", "Return to the sequencer"),
+        ]
+    } else if instrument == Instrument::Supersaw {
+        [
+            ("A / SHIFT + A", "Choose channel or change instrument"),
+            ("B / PRESET", "Super Saw, Wide Pad, or Pluck"),
+            ("F5 / PAGE", "Tone, amplifier, or filter envelope"),
+            ("1 DETUNE", "Spread six saws around the center"),
+            ("2 MIX", "Raise or lower the six side saws"),
+            ("3 / 4", "Low-pass cutoff and resonance"),
+            ("ENV", "Attack, decay, sustain, and release"),
+            ("POLY 6", "Each lit bar shows one held pitch"),
+            ("F6 / SEQ", "Record or edit six notes per step"),
+            ("F1 / OUT", "Send a single note to MIDI and CV/gate"),
         ]
     } else if instrument == Instrument::Guitar {
         [
@@ -551,6 +574,7 @@ enum Body {
     Synth(synth::View),
     Hoover(hoover::View),
     Guitar(guitar::View),
+    Supersaw(supersaw::View),
     Drums(drums::DrumPanel),
     Mixer(mixer::View),
     Sequence {
@@ -604,6 +628,8 @@ impl Display {
             can_swap: controls.page != Page::Help && controls.picker.is_none(),
             title: if instrument.is_synth() {
                 controls.synth_patch(ch).wave_name()
+            } else if instrument == Instrument::Supersaw {
+                crate::supersaw::Patch::PRESETS[usize::from(controls.saw_preset[ch])].0
             } else if instrument == Instrument::Hoover {
                 wavegraph_hoover::Patch::PRESETS[usize::from(controls.hoover_preset[ch])].0
             } else if instrument == Instrument::Guitar {
@@ -671,6 +697,13 @@ impl Display {
                     preset: controls.hoover_preset[ch],
                     notes: meters.poly_notes(ch, controls.patterns.assignments()[ch]),
                 }),
+                Page::Sound if instrument == Instrument::Supersaw => {
+                    Body::Supersaw(supersaw::View {
+                        patch: state.supersaw[ch],
+                        page: controls.saw_page[ch],
+                        notes: meters.poly_notes(ch, controls.patterns.assignments()[ch]),
+                    })
+                }
                 Page::Sound if instrument == Instrument::Guitar => Body::Guitar(guitar::View {
                     params: state.guitar[ch],
                     page: controls.guitar_page[ch],
@@ -719,6 +752,7 @@ impl Display {
         let new_sweep = self.trace != *trace
             && match body {
                 Body::Synth(v) => v.page == crate::synth::Page::Tone,
+                Body::Supersaw(v) => v.page == crate::synth::Page::Tone,
                 Body::Hoover(v) => v.shows_scope(),
                 Body::Guitar(v) => v.page == crate::guitar::Page::Wave,
                 _ => false,
@@ -754,6 +788,15 @@ impl Display {
                 }
                 Body::Hoover(view) => {
                     let previous = if let Some(Body::Hoover(v)) = old {
+                        Some(v)
+                    } else {
+                        None
+                    };
+                    view.draw(&mut frame, previous, trace, new_sweep);
+                    self.trace = *trace;
+                }
+                Body::Supersaw(view) => {
+                    let previous = if let Some(Body::Supersaw(v)) = old {
                         Some(v)
                     } else {
                         None
@@ -877,6 +920,7 @@ mod tests {
             Instrument::Poly,
             Instrument::Hoover,
             Instrument::Guitar,
+            Instrument::Supersaw,
         ] {
             check_synth_badge(instrument);
         }

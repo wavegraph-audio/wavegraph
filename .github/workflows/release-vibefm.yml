@@ -1,0 +1,101 @@
+name: Release WaveGraph VIBEFM
+
+on:
+  push:
+    tags: ['wavegraph-vibefm/v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: vibefm-release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  firmware:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    uses: ./.github/workflows/wavegraph-vibefm.yml
+
+  publish:
+    needs: firmware
+    if: github.event_name == 'push' && github.event.created
+    runs-on: ubuntu-latest
+    environment: publish
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wavegraph-vibefm-${{ github.sha }}
+          path: dist
+      - name: Checksum both firmware formats
+        working-directory: dist
+        run: sha256sum wavegraph-vibefm.wasm wavegraph-vibefm.zip > SHA256SUMS
+      - name: Attest the tested files and checksums
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          create-storage-record: false
+          subject-path: |
+            dist/wavegraph-vibefm.wasm
+            dist/wavegraph-vibefm.zip
+            dist/SHA256SUMS
+      - name: Verify provenance and publish a complete draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          for file in dist/SHA256SUMS dist/wavegraph-vibefm.{wasm,zip}; do
+            gh attestation verify "$file" --bundle "$BUNDLE" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release-vibefm.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+          cp "$BUNDLE" dist/wavegraph-vibefm.sigstore.json
+          version=${TAG#wavegraph-vibefm/v}
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == false ]]; then
+              echo "Already public. Checking the existing downloads."
+              exit 0
+            fi
+          else
+            cat > notes.md <<EOF
+          A four-channel acid rack for VIBE FM. Press PLAY, then use SHIFT+A to swap an instrument.
+
+          - In [Playground](https://play.thefirmwarehub.com/), open wavegraph-vibefm.wasm.
+          - In the VIBE FM plugin, choose Add firmware and select wavegraph-vibefm.zip intact.
+          - [Play guide and credits](https://github.com/$GH_REPO/blob/$GITHUB_SHA/wavegraph-vibefm/README.md)
+          EOF
+            gh release create "$TAG" --verify-tag --draft --latest=false \
+              --title "WaveGraph VIBEFM v$version" --notes-file notes.md
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          prerelease=false
+          if [[ "${version%%+*}" == *-* ]]; then prerelease=true; fi
+          gh release edit "$TAG" --draft=false --prerelease="$prerelease" --latest=false
+      - name: Verify the public downloads against the checked build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --dir published --pattern 'wavegraph-vibefm.*' --pattern SHA256SUMS
+          cmp dist/SHA256SUMS published/SHA256SUMS
+          cd published
+          gh attestation verify SHA256SUMS --bundle wavegraph-vibefm.sigstore.json --repo "$GH_REPO" \
+            --signer-workflow "$GH_REPO/.github/workflows/release-vibefm.yml" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          sha256sum --check SHA256SUMS

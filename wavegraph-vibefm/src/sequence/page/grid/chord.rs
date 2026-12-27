@@ -251,7 +251,12 @@ mod tests {
     #[test]
     fn touch_cards_only_enable_occupied_notes_and_the_first_vacancy() {
         let mut page = PatternPage::default();
-        for instrument in [Instrument::Poly, Instrument::Hoover, Instrument::Guitar] {
+        for instrument in [
+            Instrument::Poly,
+            Instrument::Hoover,
+            Instrument::Guitar,
+            Instrument::Supersaw,
+        ] {
             page.assign(0, instrument);
             page.tool(0, Tool::New);
             page.tool(0, Tool::New);

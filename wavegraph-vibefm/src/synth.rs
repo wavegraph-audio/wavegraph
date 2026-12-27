@@ -40,6 +40,25 @@ pub(crate) struct Patch {
     pub(crate) shared: bool,
 }
 
+pub(crate) fn envelope_value(env: Adsr, i: usize) -> String<12> {
+    let mut out = String::new();
+    let time = |s: &mut String<12>, us: u32| {
+        if us.is_multiple_of(1000) {
+            write!(s, "{} ms", us / 1000)
+        } else {
+            write!(s, "{}.{} ms", us / 1000, (us % 1000) / 100)
+        }
+    };
+    match Stage::ALL[i] {
+        Stage::Attack => time(&mut out, env.attack_us),
+        Stage::Decay => time(&mut out, env.decay_us),
+        Stage::Sustain => write!(out, "{}%", env.sustain_percent),
+        Stage::Release => time(&mut out, env.release_us),
+    }
+    .expect("at most eight display characters");
+    out
+}
+
 impl Patch {
     pub(crate) fn initial() -> Self {
         Self {
@@ -185,20 +204,7 @@ impl Patch {
                 }
             }
         } else {
-            let env = self.envelope(page);
-            let time = |s: &mut String<12>, us: u32| {
-                if us.is_multiple_of(1000) {
-                    write!(s, "{} ms", us / 1000)
-                } else {
-                    write!(s, "{}.{} ms", us / 1000, (us % 1000) / 100)
-                }
-            };
-            match Stage::ALL[i] {
-                Stage::Attack => time(&mut out, env.attack_us),
-                Stage::Decay => time(&mut out, env.decay_us),
-                Stage::Sustain => write!(out, "{}%", env.sustain_percent),
-                Stage::Release => time(&mut out, env.release_us),
-            }
+            return envelope_value(self.envelope(page), i);
         }
         .expect("at most eight display characters");
         out

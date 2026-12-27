@@ -8655,6 +8655,7 @@ dependencies = [
  "wavegraph-patterns",
  "wavegraph-polysynth",
  "wavegraph-sequencer",
+ "wavegraph-supersaw",
  "wavegraph-ui",
  "wavegraph-voices",
 ]

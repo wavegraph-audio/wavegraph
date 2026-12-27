@@ -22,6 +22,7 @@ wavegraph-monosynth = { workspace = true, features = ["ui"] }
 wavegraph-patterns = { workspace = true, features = ["acid-rack"] }
 wavegraph-polysynth = { workspace = true, features = ["ui"] }
 wavegraph-sequencer.workspace = true
+wavegraph-supersaw = { workspace = true, features = ["ui"] }
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
 wavegraph-voices.workspace = true
 
