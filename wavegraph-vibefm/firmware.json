@@ -1,6 +1,6 @@
 {
   "name": "WaveGraph VIBEFM",
-  "version": "0.3.0-pre",
+  "version": "0.3.0",
   "author": "WaveGraph Developers",
   "description": "Assign a TB-303, TR-808, TR-909, Monosynth, Polysynth, Hoover, Guitar, or SuperSaw to each channel. Record and edit six-note chords on polyphonic tracks. Send roots over MIDI and CV/gate.",
   "license": "(Apache-2.0 OR MIT) AND CC0-1.0",

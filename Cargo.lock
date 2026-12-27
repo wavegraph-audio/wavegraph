@@ -8639,7 +8639,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-vibefm"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "heapless",
  "vibefm",
