@@ -111,6 +111,7 @@ pub(crate) struct Sequence {
     // Tick about to sound, including shuffled timing. Keep the full
     // count so a new three-step loop can join in phase across bar lines.
     next_tick: u32,
+    visit: u32,
     restart: bool,
 }
 
@@ -126,6 +127,7 @@ impl Sequence {
             groove: Groove::default(),
             transport: Transport::INITIAL,
             next_tick: 0,
+            visit: 0,
             restart: false,
         }
     }
@@ -206,13 +208,10 @@ impl Sequence {
         }
     }
 
-    /// Count elapsed sixteenths independently of loop length. A one-step
-    /// loop visits the same grid cell on every tick of the step clock.
+    /// Identify each audible sixteenth independently of the host position.
+    /// A loop or seek can revisit the same step on a later recording pass.
     pub(crate) fn sounding_step(&self) -> u32 {
-        self.next_tick
-            .saturating_sub(1)
-            .checked_div(u32::from(TICKS_PER_STEP))
-            .expect("eight ticks per step")
+        self.visit
     }
 
     pub(crate) fn position(&self, channel: usize) -> Option<(u8, u8)> {
@@ -260,6 +259,9 @@ impl Sequence {
             }
         }
         if playing_tick {
+            if self.next_tick.is_multiple_of(u32::from(TICKS_PER_STEP)) {
+                self.visit = self.visit.wrapping_add(1);
+            }
             self.next_tick = self.next_tick.wrapping_add(1);
         }
     }

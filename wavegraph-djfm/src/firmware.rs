@@ -6,8 +6,13 @@
     reason = "RTICX generates the public interrupt entry points."
 )]
 
+#[cfg(djfm_hub)]
+mod install;
+
 #[fm1_rticx::app(dispatchers = [SOFT0])]
 mod app {
+    #[cfg(djfm_hub)]
+    use super::install;
     use crate::{
         Status,
         audio::{Block, Mixer, Storage},
@@ -59,6 +64,12 @@ mod app {
         let bench = crate::bench::Bench::new(&board);
         #[cfg(feature = "browser")]
         let stick = Some(board.take_usb().expect("one USB0 owner").into());
+        // Probe before the DAC starts, with CPU1 held. No store borrow
+        // survives the probe or spans the DSP launch.
+        #[cfg(feature = "browser")]
+        let archive = Some(crate::hot_cues::Archive::load(&board));
+        #[cfg(djfm_hub)]
+        let installer = install::Installer::new(&board);
         #[cfg(feature = "hercules")]
         let radio = crate::radio::Radio::new(board.radio.bluetooth());
         #[cfg(feature = "hercules")]
@@ -109,6 +120,10 @@ mod app {
                     polls,
                     #[cfg(feature = "browser")]
                     stick,
+                    #[cfg(feature = "browser")]
+                    archive,
+                    #[cfg(djfm_hub)]
+                    installer,
                     #[cfg(feature = "hercules")]
                     radio,
                     #[cfg(feature = "bench")]
@@ -116,9 +131,13 @@ mod app {
                 },
                 audio: Audio {
                     driver,
-                    output,
+                    output: Some(output),
                     ready,
                     ticks: 0,
+                    #[cfg(feature = "browser")]
+                    paused: false,
+                    #[cfg(feature = "browser")]
+                    silence: crate::hot_cues::Silence::default(),
                 },
                 draw: Draw {
                     port: Some(board.display.into()),
@@ -176,6 +195,10 @@ mod app {
         polls: Receiver<'static, bool, 1>,
         #[cfg(feature = "browser")]
         stick: Option<Cpu0<fm1::usb::UsbPort>>,
+        #[cfg(feature = "browser")]
+        archive: Option<crate::hot_cues::Archive>,
+        #[cfg(djfm_hub)]
+        installer: install::Installer,
         #[cfg(feature = "bench")]
         bench: crate::bench::Bench,
         #[cfg(feature = "hercules")]
@@ -187,13 +210,22 @@ mod app {
             #[cfg(feature = "browser")]
             {
                 let port = self.stick.take().expect("one USB0 owner").into_inner();
+                let archive = crate::hot_cues::Shared::new(self.archive.take().expect("cue book"));
                 let mut input = self.shared().input;
-                let usb = crate::browser::usb::run(port, |visit| {
+                let usb = crate::browser::usb::run(port, &archive, |visit| {
                     input.lock(|(controls, _)| visit(controls));
                 });
-                // Poll BLE and recovery first on every wake. Returning
-                // drops the current USB role and its DMA guards before reset.
-                embassy_futures::select::select(self.service(), usb).await;
+                // End both futures before shutting down the radio or entering
+                // the synchronous installer. The recovery chord still wins ties.
+                let result = embassy_futures::select::select(self.service(&archive), usb).await;
+                #[cfg(djfm_hub)]
+                if let embassy_futures::select::Either::Second((device, update)) = result {
+                    self.radio.stop();
+                    let flash = archive.into_inner().into_flash();
+                    self.installer.run(device, update, flash);
+                }
+                #[cfg(not(djfm_hub))]
+                drop(result);
             }
             #[cfg(not(feature = "browser"))]
             self.service().await;
@@ -202,7 +234,9 @@ mod app {
     }
 
     impl Service {
-        async fn service(&mut self) {
+        async fn service(&mut self, #[cfg(feature = "browser")] archive: &crate::hot_cues::Shared) {
+            #[cfg(feature = "browser")]
+            let mut started = 0;
             #[cfg(feature = "hercules")]
             let mut session = crate::session::Session::default();
             #[cfg(feature = "hercules")]
@@ -212,6 +246,28 @@ mod app {
                     #[cfg(feature = "bench")]
                     self.bench.detach();
                     return;
+                }
+                #[cfg(feature = "browser")]
+                {
+                    use crate::hot_cues::Save;
+                    let now = fm1::time::ticks();
+                    // A PLAY can race the panel request. Recheck at the
+                    // service boundary, then freeze gestures until resume.
+                    let phase = self.shared().input.lock(|(c, _)| {
+                        if c.cue_save.busy() {
+                            c.cue_save = c.cue_save.poll(c.stopped(), now, &mut started);
+                        }
+                        c.cue_save
+                    });
+                    if phase == Save::Muted {
+                        // Both DMA halves are silent. No shared lock is
+                        // held while the BSP parks CPU1 and writes NOR.
+                        let result = archive.borrow_mut().save();
+                        self.shared().input.lock(|(c, _)| c.cue_save = result);
+                    }
+                    if phase.paused() {
+                        continue;
+                    }
                 }
                 #[cfg(feature = "bench")]
                 if let Some(event) = self.bench.poll() {
@@ -259,9 +315,26 @@ mod app {
                         for _ in 0..16 {
                             match self.radio.receive() {
                                 Ok(Some(packet)) => {
+                                    #[cfg(feature = "browser")]
+                                    let mut edit = None;
                                     self.shared().input.lock(|(c, _)| {
                                         session.timed(c, status, packet, now);
+                                        #[cfg(feature = "browser")]
+                                        if let Some((i, pad)) = session.surface.edited.take() {
+                                            edit = Some((i, pad, c.cues[i].hot(pad)));
+                                        }
                                     });
+                                    #[cfg(feature = "browser")]
+                                    if let Some((i, pad, frame)) = edit {
+                                        let staged = archive.borrow_mut().edit(i, pad, frame);
+                                        self.shared().input.lock(|(c, _)| {
+                                            if staged {
+                                                c.cue_save = crate::hot_cues::Save::Dirty;
+                                            } else {
+                                                c.volatile_cues = true;
+                                            }
+                                        });
+                                    }
                                 }
                                 Ok(None) => break,
                                 Err(_) => {
@@ -296,12 +369,38 @@ mod app {
     #[task(binds=ALNK0,priority=2,shared=[input,status])]
     struct Audio {
         driver: Driver<Block, ()>,
-        output: Output,
+        output: Option<Output>,
         ready: Sender<'static, (), 1>,
         ticks: u32,
+        #[cfg(feature = "browser")]
+        paused: bool,
+        #[cfg(feature = "browser")]
+        silence: crate::hot_cues::Silence,
     }
     impl RticTask for Audio {
         fn exec(&mut self) {
+            #[cfg(djfm_hub)]
+            if install::stopping(&mut self.driver, &mut self.output) {
+                return;
+            }
+            #[cfg(feature = "browser")]
+            if self.shared().input.lock(|(c, _)| c.cue_save.paused()) {
+                self.paused = true;
+                let parked = self.driver.park();
+                let mut gap = fm1_audio::RefillInterval::First;
+                let Some(output) = self.output.as_mut() else {
+                    return;
+                };
+                let result = output.render_with_interval(MasterLevel::MIN, |_, step| {
+                    gap = step;
+                });
+                if self.silence.ready(parked, result, gap) {
+                    self.shared().input.lock(|(c, _)| {
+                        c.cue_save = crate::hot_cues::Save::Muted;
+                    });
+                }
+                return;
+            }
             #[cfg(feature = "browser")]
             let mut intro = crate::startup::Intro::Pending;
             let (settings, fx, master) = self.shared().input.lock(|(c, m)| {
@@ -324,9 +423,12 @@ mod app {
             };
             #[cfg(not(feature = "key-lock"))]
             let wait = 0;
+            let Some(output) = self.output.as_mut() else {
+                return;
+            };
             let Some(half) = self
                 .driver
-                .refill_with_ready_wait(&mut self.output, master, wait, |_, _| {})
+                .refill_with_ready_wait(output, master, wait, |_, _| {})
                 .expect("CPU1 healthy")
             else {
                 return;
@@ -365,6 +467,13 @@ mod app {
                 }
                 host.begin_block(|()| Ok(()))
             });
+            #[cfg(feature = "browser")]
+            if core::mem::take(&mut self.paused) {
+                // The first request after parking primes the worker. Its
+                // intentional silent half is not a playback underrun.
+                self.silence = crate::hot_cues::Silence::default();
+                return;
+            }
             // Include late renders in the high-water mark. Only show the
             // position and peaks for a block that actually reached the DAC.
             self.shared().status.lock(|s| {
@@ -426,7 +535,7 @@ mod app {
                 .init_with_clock(SpiClock::Div1)
                 .expect("ST7789");
             // The first completed window turns the panel on. Clear the
-            // entire LCD before sending the artwork in eight-row strips.
+            // entire LCD before sending the artwork in strips.
             #[cfg(feature = "browser")]
             lcd.as_async(&mut self.delay)
                 .expect("SPI1")
@@ -434,8 +543,8 @@ mod app {
                 .await
                 .expect("ST7789 clear");
             static SURFACE: ConstStaticCell<Pixels> = ConstStaticCell::new(blank());
-            // Eight full-width rows fill one 3840-byte BSP DMA transfer.
-            static STRIP: ConstStaticCell<[[u8; 2]; 1920]> = ConstStaticCell::new([[0; 2]; 1920]);
+            // Six full-width rows leave room for the hot cue archive.
+            static STRIP: ConstStaticCell<[[u8; 2]; 1440]> = ConstStaticCell::new([[0; 2]; 1440]);
             let pixels = SURFACE.take();
             let strip = STRIP.take();
             let mut screen = Screen::new();
@@ -473,6 +582,21 @@ mod app {
                         last_usb_fault = line;
                     }
                     status.usb_fault = last_usb_fault;
+                    if last_usb_fault == [0; 32] {
+                        use crate::hot_cues::Save;
+                        let line: &[u8] = match controls.cue_save {
+                            Save::Failed => b"CUE SAVE FAILED - RETRY",
+                            _ if controls.volatile_cues => b"SOME CUES RAM ONLY",
+                            Save::Dirty => b"HOT CUES UNSAVED",
+                            _ => b"",
+                        };
+                        if !line.is_empty() {
+                            status.usb_fault.fill(b' ');
+                        }
+                        if let Some(dst) = status.usb_fault.get_mut(..line.len()) {
+                            dst.copy_from_slice(line);
+                        }
+                    }
                 }
                 #[cfg(feature = "browser")]
                 if let Some(page) = crate::browser::usb::PAGE.try_take() {

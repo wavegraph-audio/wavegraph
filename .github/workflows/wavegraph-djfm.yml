@@ -32,6 +32,8 @@ on:
       - 'Cargo.lock'
       - '.cargo/**'
       - '.github/workflows/wavegraph-djfm.yml'
+      - '.github/workflows/release-djfm.yml'
+      - 'wavegraph-fm1/release.sh'
   push:
     branches: [main]
     paths: *wavegraph-djfm-paths
@@ -107,11 +109,19 @@ jobs:
       artifact-name: wavegraph-djfm-key-lock
       artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
 
+  hub:
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
+    with:
+      script: wavegraph-djfm/tests/build-for-ci.sh
+      args: --firmware-hub
+      artifact-name: wavegraph-djfm-hub
+      artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
+
   browser-stack:
-    needs: [browser, key-lock]
+    needs: [browser, key-lock, hub]
     strategy:
       matrix:
-        image: [browser, key-lock]
+        image: [browser, key-lock, hub]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -212,10 +222,10 @@ jobs:
           if-no-files-found: ignore
 
   browser-boot:
-    needs: [browser, key-lock]
+    needs: [browser, key-lock, hub]
     strategy:
       matrix:
-        image: [browser, key-lock]
+        image: [browser, key-lock, hub]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

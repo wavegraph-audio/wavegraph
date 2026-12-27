@@ -22,7 +22,7 @@ impl Screen {
         if redraw {
             canvas.0.fill(INK.into());
             canvas.rect(0, 0, 240, 24, PLATE);
-            canvas.bold(120, 5, "MIX ULTRA  /  PAD TEST", WHITE);
+            canvas.bold(120, 5, "CONTROLLER  /  PAD TEST", WHITE);
             for (x, y, label, value) in [
                 (60, 93, "K1  Message", METHODS[usize::from(lab.method)]),
                 (
@@ -74,7 +74,7 @@ impl Screen {
         }
 
         let bank = if !r.active {
-            "Connect a DJControl Mix Ultra"
+            "Waiting for mapped pads"
         } else if lab.fx {
             "Select FX on both decks"
         } else {

@@ -431,6 +431,8 @@ impl Source {
 /// Keep the original cursor at byte zero for the future decoder. A
 /// separate optional analysis file can supply pixels after assignment.
 struct MountedTrack {
+    #[cfg(target_os = "none")]
+    fingerprint: u64,
     path: Path,
     file: File,
     visual: Visual,
@@ -634,6 +636,8 @@ impl<'a> Browser<'a> {
             self.notice = Some(["A PLAYING", "B PLAYING"][load.deck.index()]);
         } else {
             self.loaded[load.deck.index()] = Some(MountedTrack {
+                #[cfg(target_os = "none")]
+                fingerprint: crate::hot_cues::fingerprint(&source.path, file.size(), &header),
                 path: source.path.clone(),
                 file,
                 visual: Visual {

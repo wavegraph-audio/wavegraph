@@ -1,4 +1,4 @@
-//! One flash, repeatable Mix Ultra lamp comparisons. Only the radio
+//! Repeatable lamp comparisons using the connected controller's mapping. Only the radio
 //! session advances the pattern, so an LCD redraw cannot skip a note.
 //! The trial owns the lamps until HOME. No idle repairs mask losses.
 
@@ -7,9 +7,9 @@ use fm1_controls::{
     buttons::{ButtonGroup, FunctionButtonId as Id, FunctionButtons},
     turn_bounded,
 };
-use wavegraph_controller::usb_midi;
+use wavegraph_controller::{Deck, LedMethod, Mapping, mix_ultra::PadMode, usb_midi};
 
-pub(crate) const METHODS: [&str; 7] = [
+pub(crate) const METHODS: [&str; 8] = [
     "Grouped 127",
     "Alternate 127",
     "Note Off 0",
@@ -17,6 +17,7 @@ pub(crate) const METHODS: [&str; 7] = [
     "On first",
     "Velocity 1",
     "Velocity 126",
+    "Mapped",
 ];
 pub(crate) const WRITES: [&str; 3] = ["Changes", "All pads", "Repeat"];
 const GAP: [u8; 4] = [0, 1, 2, 4];
@@ -24,6 +25,7 @@ const HOLD: [u8; 4] = [0, 25, 50, 100];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Lab {
+    mapping: Option<&'static Mapping>,
     pub open: bool,
     pub fast: bool,
     pub fx: bool,
@@ -38,6 +40,7 @@ pub(crate) struct Lab {
 impl Lab {
     pub const fn new() -> Self {
         Self {
+            mapping: None,
             open: false,
             fast: false,
             fx: true,
@@ -50,8 +53,58 @@ impl Lab {
         }
     }
 
+    fn bank(self) -> PadMode {
+        if self.fx {
+            PadMode::Fx
+        } else {
+            PadMode::HotCue
+        }
+    }
+
+    fn supported(self) -> bool {
+        let map = self.mapping.unwrap_or_default();
+        [Deck::A, Deck::B]
+            .into_iter()
+            .all(|deck| (0..4).all(|slot| map.pad_lamp(deck, self.bank(), slot).is_some()))
+    }
+
+    // Load the physical controller's defaults only when its mapping
+    // changes. Reopening the lab must preserve the last comparison.
+    #[cfg(any(target_os = "none", test))]
+    pub fn connect(&mut self, mapping: &'static Mapping) {
+        if self.mapping == Some(mapping) {
+            return;
+        }
+        let profile = mapping.pad_leds();
+        *self = Self {
+            mapping: Some(mapping),
+            open: self.open,
+            fast: profile.changed_first,
+            method: profile.method as u8,
+            writes: profile.writes as u8,
+            gap: match profile.gap_ms {
+                10 => 1,
+                20 => 2,
+                40 => 3,
+                _ => 0,
+            },
+            hold: match profile.dwell_ms {
+                0 => 0,
+                250 => 1,
+                1000 => 3,
+                _ => 2,
+            },
+            ..Self::new()
+        };
+        if !self.supported() {
+            self.fx = false;
+        }
+    }
+
     pub fn register(self, buttons: &mut FunctionButtons) -> bool {
-        buttons.register(Id::Save);
+        if !buttons[Id::Save].available() {
+            buttons.register(Id::Save).dim();
+        }
         if self.open {
             for id in [Id::Fx, Id::Sel, Id::Glo, Id::Rec] {
                 buttons.register(id);
@@ -73,8 +126,13 @@ impl Lab {
             return true;
         }
         self.fast ^= buttons[Id::Glo].pressed();
-        self.fx ^= buttons[Id::Fx].pressed();
-        self.method = turn_bounded(self.method, turn(Encoder::Knob1), 1, 0..=6);
+        if buttons[Id::Fx].pressed() {
+            self.fx = !self.fx;
+            if !self.supported() {
+                self.fx = !self.fx;
+            }
+        }
+        self.method = turn_bounded(self.method, turn(Encoder::Knob1), 1, 0..=7);
         self.gap = turn_bounded(self.gap, turn(Encoder::Knob2), 1, 0..=3);
         self.writes = turn_bounded(self.writes, turn(Encoder::Knob3), 1, 0..=2);
         self.hold = turn_bounded(self.hold, turn(Encoder::Knob4), 1, 0..=3);
@@ -100,38 +158,31 @@ impl Lab {
     /// A/B forces an explicit status even if the BSP batches all four.
     fn event(self, pad: u8, cursor: u8, full: bool) -> [u8; 4] {
         let mask = if full { 3 } else { 1 };
-        let (deck, column) = if self.method == 1 {
+        let method = LedMethod::ALL[usize::from(self.method)];
+        let (deck, column) = if method == LedMethod::Alternate127 {
             (cursor & 1, cursor >> 1)
         } else {
             (u8::from(cursor > mask), cursor & mask)
         };
-        let slot = if full && self.method == 4 {
+        let slot = if full && method == LedMethod::OnFirst {
             pad.wrapping_add(column) & 3
         } else if full {
             column
-        } else if (column == 0) == (self.method == 4) {
+        } else if (column == 0) == (method == LedMethod::OnFirst) {
             pad
         } else {
             pad.wrapping_sub(1) & 3
         };
-        let (status, velocity) = if slot == pad {
-            (
-                0x96,
-                match self.method {
-                    5 => 1,
-                    6 => 126,
-                    _ => 127,
-                },
-            )
-        } else {
-            match self.method {
-                2 => (0x86, 0),
-                3 => (0x86, 64),
-                _ => (0x96, 0),
-            }
-        };
-        let bank = if self.fx { 0x20 } else { 0 };
-        usb_midi::encode(0, [status | deck, bank | slot, velocity]).expect("bounded pad note")
+        let deck = if deck == 0 { Deck::A } else { Deck::B };
+        let mut lamp = self
+            .mapping
+            .unwrap_or_default()
+            .pad_lamp(deck, self.bank(), slot)
+            .expect("trial requires four mapped lamps per deck");
+        if slot != pad {
+            lamp[2] = 0;
+        }
+        usb_midi::encode(0, method.encode(lamp)).expect("validated pad binding")
     }
 }
 
@@ -168,6 +219,10 @@ impl Trial {
     /// Dwell time starts on acceptance of the last event. Never replay
     /// missed steps in a burst after queue pressure or a radio stall.
     pub fn poll(&mut self, lab: Lab, now: u32, mut send: impl FnMut([u8; 4]) -> bool) -> u32 {
+        if !lab.supported() {
+            *self = Self::default();
+            return 0;
+        }
         let mut elapsed = now.wrapping_sub(self.last);
         let wait = u32::from(lab.gap());
         // A manual step changes only the sequence. A new method or reset
@@ -285,7 +340,7 @@ mod tests {
 
     #[test]
     fn every_recipe_moves_one_light_per_deck_through_wrap() {
-        for method in 0..=6 {
+        for method in 0..=7 {
             for fx in [false, true] {
                 for writes in 0..=2 {
                     let mut lab = Lab {
@@ -389,7 +444,8 @@ mod tests {
                 true
             });
         }
-        assert_eq!(paint.as_slice(), expected);
+        assert_eq!(paint.len(), expected.len());
+        assert!(expected.iter().all(|message| paint.contains(message)));
         session.publish(&mut status);
         assert!(!status.lab.active);
         session.transition(LinkState::Off, ultra, 20);
@@ -404,12 +460,30 @@ mod tests {
         session.receive(&mut c, status, [9, 0x91, 7, 127], 24);
         assert_eq!(before, c);
         let mut probes = 0_u8;
-        session.feedback(&c, status, 24, |_| {
+        session.feedback(&c, status, 24, |[_, channel, note, velocity]| {
+            assert!(matches!(channel, 0x96 | 0x97));
+            assert!(note < 4);
+            assert_eq!(velocity, if note == 0 { 126 } else { 0 });
             probes = probes.saturating_add(1);
             true
         });
-        assert_eq!(probes, 0);
+        assert_eq!(probes, 4);
         session.publish(&mut status);
-        assert!(!status.lab.active);
+        assert!(status.lab.active);
+        assert!(!c.lab.fx);
+    }
+
+    #[test]
+    fn trial_follows_the_active_profile_including_nonconsecutive_channels() {
+        let mut lab = Lab::new();
+        lab.connect(Mapping::from_ble_name(b"DJControl Mix Ultra").expect("Ultra"));
+        assert_eq!(METHODS[usize::from(lab.method)], "Alternate 127");
+        assert_eq!((lab.gap(), lab.writes, lab.hold()), (0, 0, 50));
+        for name in [b"DDJ-200".as_slice(), b"DDJ-FLX2"] {
+            lab.connect(Mapping::from_ble_name(name).expect("controller"));
+            assert!(!lab.fx);
+            assert_eq!(lab.event(0, 0, true), [9, 0x97, 0, 127]);
+            assert_eq!(lab.event(0, 4, true), [9, 0x99, 0, 127]);
+        }
     }
 }

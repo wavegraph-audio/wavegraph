@@ -101,6 +101,14 @@ impl ControlFlow {
         rings[4] = Some(f32::from(u8::try_from(ch).expect("channel")) / 3.);
         rings[6] = Some(f32::from(c.patterns.slot(ch)) / 15.);
         match c.page {
+            Page::Sound if c.instrument(ch) == Instrument::Supersaw => {
+                let last = crate::supersaw::Patch::last_preset();
+                rings[5] = Some(f32::from(c.saw_preset[ch]) / f32::from(last));
+                for (i, ring) in rings[..4].iter_mut().enumerate() {
+                    let (pos, max) = c.settings.supersaw[ch].position(c.saw_page[ch], i);
+                    *ring = Some(f32::from(pos) / f32::from(max));
+                }
+            }
             Page::Sound if c.instrument(ch) == Instrument::Guitar => {
                 let page = c.guitar_page[ch];
                 rings[5] =

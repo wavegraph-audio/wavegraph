@@ -5,7 +5,7 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-A four-note polyphonic instrument inspired by the Roland JP-8000/8080 Super Saw. One note drives a
+A polyphonic instrument inspired by the Roland JP-8000/8080 Super Saw. One note drives a
 center saw and six detuned saws through a pitch-tracking high-pass and a
 resonant two-pole low-pass. Each note has independent filters and envelopes. The instrument
 has one message inlet and one mono signal outlet. It supports `f32` and
@@ -23,7 +23,9 @@ signed 24-bit PCM, runs without a heap, and accepts frame-timed events.
 | `AmpEnvelope(Adsr)` | Shape the output gain. The factory contour has a 2 ms attack and release and full sustain. |
 | `FilterEnvelope(Adsr)` | Sweep from the base cutoff to two octaves above it. The factory contour has an 8 ms attack, 250 ms decay, 35% sustain and 125 ms release. |
 
-Create a `Supersaw::new(&tuning)` with a `Tuning` at the physical output rate.
+Use `Supersaw::new(&tuning)` for the original four-voice bank or
+`SupersawVoices::<6>::new(&tuning)` for six independent keys in Poly mode.
+Set the `Tuning` to the physical output rate.
 One tuning table can serve the monosynth and supersaw. Each voice’s seven 32-bit phase
 accumulators run at twice that rate. Their phases continue across notes, knob
 changes and rests. A key-tracking one-pole high-pass shapes the sum, and a

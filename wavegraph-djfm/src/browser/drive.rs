@@ -10,6 +10,7 @@ use heapless::String;
 #[derive(Default)]
 pub(super) struct Label {
     mounted: Cell<bool>,
+    pub(super) serial: Cell<Option<u32>>,
     raw: Cell<[u8; 11]>,
 }
 
@@ -75,6 +76,13 @@ impl<D: BlockDevice> BlockDevice for Observed<'_, D> {
         // Microsoft FAT specification, FAT32 BPB: 0x29 at BS_BootSig
         // enables the BS_VolLab field. BPB_SecPerClus bounds the root scan.
         if !self.label.mounted.get() {
+            // The extended FAT32 boot record carries a serial at bytes
+            // 67..71. Every probe replaces it, even an unlabelled backup.
+            self.label.serial.set(
+                matches!(dst[66], 0x28 | 0x29)
+                    .then(|| u32::from_le_bytes([dst[67], dst[68], dst[69], dst[70]]))
+                    .filter(|&id| id != 0 && id != u32::MAX),
+            );
             let mut raw = [0; 11];
             if dst[66] == 0x29 {
                 raw.copy_from_slice(&dst[71..82]);
@@ -177,5 +185,23 @@ mod tests {
         image[primary + 13] = 0;
         image[primary + 71..primary + 82].copy_from_slice(b"STALE      ");
         assert_eq!(read(image), "SDMMC");
+    }
+
+    #[test]
+    fn serial_follows_the_selected_boot_sector_and_rejects_placeholders() {
+        for serial in [0, 0x1234_5678, u32::MAX] {
+            let mut image = fat32_image(true, &[]);
+            let boot = 32 * BLOCK_SIZE;
+            image[boot + 13] = 0;
+            let backup = 38 * BLOCK_SIZE;
+            image[backup + 66] = 0x29;
+            image[backup + 67..backup + 71].copy_from_slice(&serial.to_le_bytes());
+            embassy_futures::block_on(async {
+                let label = Label::default();
+                let _volume = label.mount(RamCard::new(image)).await.expect("backup");
+                let expected = (serial == 0x1234_5678).then_some(serial);
+                assert_eq!(label.serial.get(), expected);
+            });
+        }
     }
 }

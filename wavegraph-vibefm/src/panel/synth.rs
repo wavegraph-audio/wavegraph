@@ -386,7 +386,7 @@ impl View {
                 f.stroke(x, y, next_x, next_y, THEME.scope.trace);
             }
         } else {
-            envelope(f, self.patch.envelope(self.page), left, width);
+            envelope(f, self.patch.envelope(self.page), left, width, 159, THEME);
         }
         let caption = match self.page {
             Page::Tone => "VCA OUT",
@@ -494,7 +494,14 @@ pub(super) fn draw_fader(
 /// timed segment gets seven more units, and the held key occupies twenty
 /// units because its duration is up to the player. Inset the endpoints to
 /// leave room for the stage markers on either scope.
-fn envelope(f: &mut Frame<'_>, a: Adsr, left: i32, scope_width: i32) {
+pub(super) fn envelope(
+    f: &mut Frame<'_>,
+    a: Adsr,
+    left: i32,
+    scope_width: i32,
+    baseline: i32,
+    theme: ColorScheme,
+) {
     let width = |us| 7 + num(TIMES_US.partition_point(|&t| t < us));
     let attack = width(a.attack_us);
     let decay = width(a.decay_us);
@@ -508,42 +515,39 @@ fn envelope(f: &mut Frame<'_>, a: Adsr, left: i32, scope_width: i32) {
     let end = mark(total);
     // Attack is linear. The squared remaining fraction on decay and
     // release matches the envelope law. Plot 61 pixels of height above
-    // the baseline at row 159, with the plateau at the sustain percentage.
+    // the baseline, with the plateau at the sustain percentage.
     let sus = 61 * i32::from(a.sustain_percent) / 100;
     let y = |x: i32| {
-        159 - if x < peak {
-            61 * (x - start) / (peak - start)
-        } else if x < hold {
-            sus + (61 - sus) * (hold - x).pow(2) / (hold - peak).pow(2)
-        } else if x < off {
-            sus
-        } else {
-            sus * (end - x).pow(2) / (end - off).pow(2)
-        }
+        baseline
+            - if x < peak {
+                61 * (x - start) / (peak - start)
+            } else if x < hold {
+                sus + (61 - sus) * (hold - x).pow(2) / (hold - peak).pow(2)
+            } else if x < off {
+                sus
+            } else {
+                sus * (end - x).pow(2) / (end - off).pow(2)
+            }
+    };
+    let (grid, fill, guide) = if theme == THEME {
+        (0x154331, 0x0A3022, 0x428960)
+    } else {
+        (theme.scope.grid, theme.scope.glass, theme.scope_center)
     };
     for x in start..end {
-        f.fill(
-            x,
-            y(x),
-            1,
-            159 - y(x),
-            if (x - left) % 32 == 16 {
-                0x154331
-            } else {
-                0x0A3022
-            },
-        );
+        let color = if (x - left) % 32 == 16 { grid } else { fill };
+        f.fill(x, y(x), 1, baseline - y(x), color);
     }
     for x in [peak, hold, off] {
-        for py in (96..159).step_by(4) {
-            f.fill(x, py, 1, 2, 0x428960);
+        for py in (baseline - 63..baseline).step_by(4) {
+            f.fill(x, py, 1, 2, guide);
         }
     }
     for x in start..end {
-        f.stroke(x, y(x), x + 1, y(x + 1), THEME.scope.trace);
+        f.stroke(x, y(x), x + 1, y(x + 1), theme.scope.trace);
     }
     for x in [start, peak, hold, off, end] {
-        f.fill(x - 2, y(x) - 2, 5, 5, THEME.scope_peak);
+        f.fill(x - 2, y(x) - 2, 5, 5, theme.scope_peak);
     }
 }
 

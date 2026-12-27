@@ -220,7 +220,12 @@ fn clipboard_preserves_each_key_and_never_truncates_a_chord_for_a_smaller_engine
     p.tool(1, Tool::Paste);
     assert_eq!(p.status(1), "TOO MANY NOTES");
     assert!(p.current(1).is_none());
-    for engine in [Instrument::Poly, Instrument::Hoover, Instrument::Guitar] {
+    for engine in [
+        Instrument::Poly,
+        Instrument::Hoover,
+        Instrument::Guitar,
+        Instrument::Supersaw,
+    ] {
         p.assign(1, engine);
         blank(&mut p, 1);
         assert!(p.can_paste(1));

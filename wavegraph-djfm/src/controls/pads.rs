@@ -62,10 +62,12 @@ impl Controls {
 
     pub(crate) fn select_beat(&mut self, i: usize, pad: FxSelector) {
         self.address_fx(i);
-        self.fx.unit_mut(self.editor).beat = match pad {
+        self.fx.unit_mut(self.editor).set_beat(match pad {
             FxSelector::Five => Beat::Echo,
-            FxSelector::Six => Beat::Spiral,
-        };
+            FxSelector::Six => Beat::Flanger,
+            FxSelector::Seven => Beat::Spiral,
+            FxSelector::Eight => Beat::Slicer,
+        });
     }
 
     pub(crate) fn fx_pad(&mut self, i: usize, pad: FxPad) {

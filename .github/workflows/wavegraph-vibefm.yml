@@ -12,6 +12,7 @@ on:
       - 'instruments/wavegraph-hoover/**'
       - 'instruments/wavegraph-monosynth/**'
       - 'instruments/wavegraph-polysynth/**'
+      - 'instruments/wavegraph-supersaw/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-core/**'
       - 'wavegraph-voices/**'
@@ -24,6 +25,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/wavegraph-vibefm.yml'
+      - '.github/workflows/release-vibefm.yml'
   push:
     branches: [main]
     paths: *vibefm-paths
@@ -48,10 +50,10 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.100.1
       VIBE_SDK_DIR: vibe-fm-sdk
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
           persist-credentials: false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
           repository: Vibe-FM-SDK/vibe-fm-sdk
           ref: bf4b58f8d85a8ead9baae9d456412a438deaa630
@@ -66,8 +68,8 @@ jobs:
           echo "$RUNNER_TEMP/zig-linux-x86_64-0.13.0" >> "$GITHUB_PATH"
       - uses: ./.github/actions/apt-install
         with:
-          packages: wabt zip
-      - run: cargo test --locked -p wavegraph-vibefm
+          packages: wabt zip unzip
+      - run: cargo test --locked -p wavegraph-supersaw -p wavegraph-vibefm
       - run: ./wavegraph-vibefm/build.sh
       - name: Check the native VIBE module
         run: node "$VIBE_SDK_DIR/tools/vibe-check.mjs" target/vibefm/wavegraph-vibefm.wasm --manifest wavegraph-vibefm/firmware.json
@@ -82,7 +84,7 @@ jobs:
           node "$VIBE_SDK_DIR/tools/wasmtest.mjs" "$module" "$dir/reload.json" "$dir/after"
           cmp "$dir/before/audio.wav" "$dir/after/audio.wav"
           cmp "$dir/before/midi.json" "$dir/after/midi.json"
-      - name: Reload WGQ5 and WGQ6 chord performances
+      - name: Reload WGQ5, WGQ6, and WGQ7 chord performances
         run: |
           check_chord_reload() {
             local dir
@@ -98,3 +100,27 @@ jobs:
           }
           check_chord_reload chords WGQ5
           check_chord_reload guitar WGQ6
+          check_chord_reload supersaw WGQ7
+      - name: Check the plugin bundle against the tested module and manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=target/vibefm/wavegraph-vibefm
+          unzip -tq "$base.zip"
+          unzip -p "$base.zip" wavegraph-vibefm.wasm | cmp - "$base.wasm"
+          unzip -p "$base.zip" wavegraph-vibefm.json | cmp - wavegraph-vibefm/firmware.json
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "wavegraph-vibefm") | .version')
+          test "$version" = "$(jq -er .version wavegraph-vibefm/firmware.json)"
+          if [[ "$GITHUB_REF" == refs/tags/wavegraph-vibefm/v* ]]; then
+            test "$GITHUB_REF_NAME" = "wavegraph-vibefm/v$version"
+          fi
+      - name: Upload the tested VIBE firmware
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wavegraph-vibefm-${{ github.sha }}
+          overwrite: true
+          path: |
+            target/vibefm/wavegraph-vibefm.wasm
+            target/vibefm/wavegraph-vibefm.zip
+          if-no-files-found: error

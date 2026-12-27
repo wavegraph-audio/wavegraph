@@ -10,10 +10,11 @@ pub(crate) enum Instrument {
     Poly,
     Hoover,
     Guitar,
+    Supersaw,
 }
 
 impl Instrument {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Tb303,
         Self::Tr808,
         Self::Tr909,
@@ -21,6 +22,7 @@ impl Instrument {
         Self::Poly,
         Self::Hoover,
         Self::Guitar,
+        Self::Supersaw,
     ];
     pub(crate) const DEFAULTS: [Self; 4] = [Self::Tb303, Self::Tb303, Self::Tr808, Self::Tr909];
 
@@ -33,7 +35,7 @@ impl Instrument {
     /// can store multiple independent pitches on one step.
     pub(crate) const fn polyphony(self) -> usize {
         match self {
-            Self::Poly | Self::Hoover | Self::Guitar => crate::poly::VOICES,
+            Self::Poly | Self::Hoover | Self::Guitar | Self::Supersaw => crate::poly::VOICES,
             _ => 1,
         }
     }
@@ -51,7 +53,12 @@ impl Instrument {
     /// the high answer. Kit identity never depends on the strip number.
     pub(crate) const fn model(self, ch: usize) -> usize {
         match self {
-            Self::Tb303 | Self::Mono | Self::Poly | Self::Hoover | Self::Guitar => ch % 2,
+            Self::Tb303
+            | Self::Mono
+            | Self::Poly
+            | Self::Hoover
+            | Self::Guitar
+            | Self::Supersaw => ch % 2,
             Self::Tr808 => 2,
             Self::Tr909 => 3,
         }
@@ -66,6 +73,7 @@ impl Instrument {
             Self::Poly => "POLYSYNTH",
             Self::Hoover => "HOOVER",
             Self::Guitar => "GUITAR",
+            Self::Supersaw => "SUPERSAW",
         }
     }
 
@@ -89,6 +97,7 @@ impl Instrument {
             Self::Poly => 4,
             Self::Hoover => 5,
             Self::Guitar => 6,
+            Self::Supersaw => 7,
         }
     }
 

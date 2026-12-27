@@ -65,6 +65,10 @@ fn invalid_controls_fail_before_codegen() {
         ),
         ("repair_leds = true", "unknown field"),
         ("repair_interval_ms = 0", "must be positive"),
+        ("led_method = \"unknown\"", "led_method"),
+        ("led_gap_ms = 5", "led_gap_ms"),
+        ("led_writes = \"forever\"", "led_writes"),
+        ("led_dwell_ms = 20", "led_dwell_ms"),
         ("led_on = 0", "led_on"),
         ("notes.play = { channels = [0, 2], note = 1 }", "channel"),
         ("cc.high = { channels = [1, 17], cc = 1 }", "channel"),
@@ -80,6 +84,10 @@ fn invalid_controls_fail_before_codegen() {
         ),
         (
             "notes.fx_selectors = { channels = [7, 8], notes = [36] }",
+            "invalid note",
+        ),
+        (
+            "notes.fx_selectors = { channels = [7, 8], notes = [36,37,38,39,40] }",
             "invalid note",
         ),
         (
@@ -125,16 +133,18 @@ fn reject_lamp_overflow_and_numbered_alias_collisions() {
 
     let full = format!(
         "{source}\nclear_cues = {{ channels = [3, 4], notes = [0,1,2,3,4,5,6,7], led = true }}\n\
-         play = {{ channels = [1, 2], note = 8, led = true }}"
+         play = {{ channels = [1, 2], note = 8, led = true }}\n\
+         cue = {{ channels = [1, 2], note = 9, led = true }}\n\
+         sync = {{ channels = [1, 2], note = 10, led = true }}"
     );
     let path = Path::new("example/full.toml");
-    Registry::default().add(path, &full).expect("34 lamps");
-    let overflow = format!("{full}\ncue = {{ channels = [1, 2], note = 9, led = true }}");
+    Registry::default().add(path, &full).expect("38 lamps");
+    let overflow = format!("{full}\nfx_pads = {{ channels = [1, 2], notes = [11], led = true }}");
     assert!(
         Registry::default()
             .add(path, &overflow)
-            .expect_err("36 lamps")
-            .contains("at most 34")
+            .expect_err("40 lamps")
+            .contains("at most 38")
     );
 }
 

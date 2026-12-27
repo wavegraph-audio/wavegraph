@@ -507,10 +507,16 @@ fn intro_peaks(sequence: &[u8], peaks: &[u8]) -> io::Result<Vec<u8>> {
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=hercules.ld");
+    println!("cargo:rustc-check-cfg=cfg(djfm_hub)");
+    println!("cargo:rerun-if-env-changed=WAVEGRAPH_DJFM_HUB");
     if env::var_os("CARGO_FEATURE_BROWSER").is_some()
         && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none")
     {
         println!("cargo:rustc-link-arg=--defsym=__djfm_browser=1");
+        // A Cargo feature alone must never enable firmware installation.
+        if env::var("WAVEGRAPH_DJFM_HUB").as_deref() == Ok("1") {
+            println!("cargo:rustc-cfg=djfm_hub");
+        }
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
     #[cfg(feature = "browser")]

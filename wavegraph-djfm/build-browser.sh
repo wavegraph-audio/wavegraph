@@ -1,7 +1,13 @@
 #!/bin/sh
 # The USB port switches roles. The Mix Ultra stays on Bluetooth.
 set -eu
-# Keep the browser app-only. Reduce the embedded core and panic locations.
+# Only the explicit Hub build lets the connected computer start an update.
+export WAVEGRAPH_DJFM_HUB=0
+if [ "${1:-}" = --firmware-hub ]; then
+    shift
+    export WAVEGRAPH_DJFM_HUB=1
+fi
+# Reduce the embedded core and panic locations.
 export WAVEGRAPH_BUILD_STD_FEATURES="${WAVEGRAPH_BUILD_STD_FEATURES:-compiler-builtins-mem,optimize_for_size}"
 # The FM-1's AC791N supports the wide multiply-accumulates used by FLAC.
 export WAVEGRAPH_TARGET_RUSTFLAGS="${WAVEGRAPH_TARGET_RUSTFLAGS:--Zlocation-detail=file} --cfg pi32v2_dsp"

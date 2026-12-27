@@ -1,0 +1,63 @@
+name: Release wavegraph-djfm
+
+on:
+  push:
+    tags: ['wavegraph-djfm/v*']
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+jobs:
+  verify:
+    if: github.event.created
+    runs-on: ubuntu-latest
+    environment: publish
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Require the DJFM package version
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "wavegraph-djfm") | .version')
+          test "$GITHUB_REF_NAME" = "wavegraph-djfm/v$version"
+
+  checks:
+    needs: verify
+    uses: ./.github/workflows/wavegraph-djfm.yml
+
+  release:
+    needs: checks
+    uses: zvenson/fm1-build/.github/workflows/build.yml@v2
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      sdk: false
+      build: ./wavegraph-fm1/release.sh --djfm
+      packages: target/hub-release/*
+
+  verify-release:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - name: Check the package against the tagged source and shared builder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          file="wavegraph-djfm-${GITHUB_REF_NAME#wavegraph-djfm/v}.fwsc"
+          gh release download "$GITHUB_REF_NAME" --pattern "$file"
+          gh attestation verify "$file" --repo "$GH_REPO" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" \
+            --signer-workflow zvenson/fm1-build/.github/workflows/build.yml \
+            --signer-digest 6caadfebef82a25185b370e3fbc8680e6e2d658d

@@ -8,15 +8,16 @@ Start with two 303 bass lines, an 808, and a 909 on a four-channel mixer
 and sample-clocked sequencer. Press **PLAY** to hear the factory rack.
 Turn **A** to select a channel and **SHIFT+A** to change its instrument.
 Each channel can run a TB-303, TR-808, TR-909, Monosynth, Polysynth,
-Hoover, or Guitar. Polysynth, Hoover, and Guitar each play six voices
-per channel. You can load four copies of the same instrument.
+Hoover, Guitar, or SuperSaw. Polysynth, Hoover, Guitar, and SuperSaw
+each play six voices per channel. You can load four copies of the same
+instrument.
 
 ## Play
 
 In the [VIBE FM Playground][playground], open the firmware picker,
 choose **+ Load your own .wasm**, and select `wavegraph-vibefm.wasm`.
-Click the device to give it keyboard focus. In the [desktop plugin or
-standalone host][plugin], drop `wavegraph-vibefm.zip` onto the window.
+Click the device to give it keyboard focus. In the [desktop plugin][plugin],
+drop `wavegraph-vibefm.zip` onto the window.
 The bundle includes the touch manifest for direct fader and dial drags.
 
 | Control | Action |
@@ -29,7 +30,7 @@ The bundle includes the touch manifest for direct fader and dial drags.
 | F2 / K1 / RETURN | Open the selected instrument's sound panel. |
 | F3 / K5 | Open the mixer. Encoders 1 through 4 set the four channel levels. Tap a fader to set it or drag it to ride the level. |
 | F4 | Mute or unmute the selected channel. Each mixer strip also has its own mute button. The fader setting survives mute. |
-| F6 / K6 | Open the selected channel's sequencer. Press again on Polysynth, Hoover, or Guitar to switch between GRID and NOTES. F5 switches between steps and tools. |
+| F6 / K6 | Open the selected channel's sequencer. Press again on Polysynth, Hoover, Guitar, or SuperSaw to switch between GRID and NOTES. F5 switches between steps and tools. |
 | DATA | Turn to select one of the channel's 16 editable patterns. A playing track switches at the next shared bar. |
 | HOME | Open the control guide. Press it from SEQ for sequencer shortcuts. |
 
@@ -180,6 +181,25 @@ depth of zero, the line is flat. Changes affect the next pluck.
 In the sequencer, tie one note to another for a slide. Tied chords
 keep their shared pitches ringing and pluck the new notes.
 
+### SuperSaw
+
+From a 303, hold **SHIFT**, turn **A** seven clicks right, and release
+**SHIFT**. Turn **B** to choose **SUPER SAW**, **WIDE PAD**, or **PLUCK**.
+Each of the six voices plays a center saw and three pairs of side saws.
+The six lamps show held pitches. The cyan line shows the actual output
+of the instrument. The faint lines illustrate detune and mix.
+
+On **TONE**, drag the two sliders to spread the side saws and set their
+level. Drag the chrome knobs vertically to change cutoff and resonance.
+Press **F5 PAGE** or tap a tab to edit either envelope. The display
+shows the selected contour as you edit.
+
+| Page | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| TONE | Detune | Mix | Cutoff | Resonance |
+| AMP ENV | Attack | Decay | Sustain | Release |
+| FILTER ENV | Attack | Decay | Sustain | Release |
+
 ### MIDI and CV/gate
 
 To sequence an external synth, select a melodic channel with **A** and press
@@ -268,8 +288,9 @@ channel disarms recording.
 
 ### Record and edit a chord
 
-On Polysynth, Hoover, or Guitar, open **F6 SEQ** and arm **REC**. While stopped,
-hold one key and add the others in any order. Release the last key to
+On Polysynth, Hoover, Guitar, or SuperSaw, open **F6 SEQ** and arm
+**REC**. While stopped, hold one key and add the others in any order.
+Release the last key to
 advance one step. During playback, all attacks in the same sixteenth
 form one chord, even if you release a key before pressing the next.
 The first attack on a new pass replaces the old chord. **K4** undoes
@@ -317,19 +338,33 @@ Open **F5 TOOLS** and tap a tool, or turn **1** and press **DATA**.
 
 Stop playback and press **SHIFT+REC** in SEQ. Look for **SAVED**. The
 host's save event also writes `sequencer.bin`. The next startup restores
-the four instrument assignments, up to 448 patterns and loop lengths,
+the four instrument assignments, up to 512 patterns and loop lengths,
 the selected slot for each bank, tempo, and shuffle. Playback starts
 stopped. Mixer levels, sounds, chord modes, output routing, undo, and the clipboard
 are outside the sequencer save.
 
-WGQ1 through WGQ5 projects still load. WGQ1 restores its original 64
+WGQ1 through WGQ6 projects still load. WGQ1 restores its original 64
 patterns on the factory rack. A bank needs saving when assigned, edited,
-or set to a nondefault slot. Guitar banks and Hoover steps with five or
-six pitches need WGQ6, including edits outside the active loop. Otherwise
+or set to a nondefault slot. SuperSaw banks need WGQ7. Guitar banks and
+Hoover steps with five or six pitches need at least WGQ6, including
+edits outside the active loop. Otherwise
 the firmware keeps writing WGQ5 for Hoover or explicitly voiced steps,
 WGQ4 for other Polysynth banks, WGQ3 for Monosynth, and WGQ2 for the
-original instruments. Earlier firmware cannot open WGQ6. Keep a copy
+original instruments. Earlier firmware cannot open WGQ7. Keep a copy
 of your project before saving it in the new version.
+
+## Test downloads and releases
+
+Open a successful [firmware run][ci] and extract the Actions artifact
+once. Load the raw Wasm in Playground and keep the inner ZIP intact for
+the plugin. They come from the same build.
+
+For a release, match the version in `firmware.json` to the Cargo package
+version. Push a new `wavegraph-vibefm/v<VERSION>` tag on the tested commit.
+The release workflow repeats the tests, verifies the ZIP against the Wasm,
+and publishes both with SHA256SUMS and a Sigstore provenance bundle.
+Prerelease versions stay marked as prereleases. A manual run only builds
+a test candidate.
 
 ## Build
 

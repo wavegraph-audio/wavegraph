@@ -19,6 +19,12 @@ struct File {
     jog_encoding: JogEncoding,
     #[serde(default)]
     reverse_tempo: bool,
+    led_method: Option<String>,
+    led_writes: Option<String>,
+    led_gap_ms: Option<u8>,
+    led_dwell_ms: Option<u16>,
+    #[serde(default)]
+    repair_changed_pads: bool,
     repair_interval_ms: Option<u16>,
     led_on: Option<u8>,
     #[serde(default)]
@@ -164,6 +170,33 @@ impl Registry {
         if file.repair_interval_ms == Some(0) {
             return Err("repair_interval_ms must be positive or omitted".into());
         }
+        // Emit only known Rust variants. Keep the allowed times identical
+        // to the four detents on each diagnostic encoder.
+        let method = match file.led_method.as_deref().unwrap_or("mapped") {
+            "mapped" => "Mapped",
+            "grouped_127" => "Grouped127",
+            "alternate_127" => "Alternate127",
+            "note_off_0" => "NoteOff0",
+            "note_off_64" => "NoteOff64",
+            "on_first" => "OnFirst",
+            "velocity_1" => "Velocity1",
+            "velocity_126" => "Velocity126",
+            _ => return Err("invalid led_method".into()),
+        };
+        let writes = match file.led_writes.as_deref().unwrap_or("changes") {
+            "changes" => "Changes",
+            "all_pads" => "AllPads",
+            "repeat" => "Repeat",
+            _ => return Err("invalid led_writes".into()),
+        };
+        let gap = file.led_gap_ms.unwrap_or(0);
+        let dwell = file.led_dwell_ms.unwrap_or(500);
+        if !matches!(gap, 0 | 10 | 20 | 40) {
+            return Err("led_gap_ms must be 0, 10, 20, or 40".into());
+        }
+        if !matches!(dwell, 0 | 250 | 500 | 1000) {
+            return Err("led_dwell_ms must be 0, 250, 500, or 1000".into());
+        }
         let on = file.led_on.unwrap_or(127);
         if !(1..=127).contains(&on) {
             return Err("led_on must be in 1..=127".into());
@@ -237,7 +270,7 @@ impl Registry {
             let notes = match (action, button.note, button.notes) {
                 (Note::HotCues | Note::ClearCues, None, Some(v)) if (1..=8).contains(&v.len()) => v,
                 (Note::FxPads, None, Some(v)) if (1..=4).contains(&v.len()) => v,
-                (Note::FxSelectors, None, Some(v)) if v.len() == 2 => v,
+                (Note::FxSelectors, None, Some(v)) if (2..=4).contains(&v.len()) => v,
                 (Note::OtherModes, None, Some(v)) if !v.is_empty() => v,
                 (_, Some(n), None) if !bank && action != Note::OtherModes => vec![n],
                 _ => return Err(format!("invalid note or notes for {action:?}")),
@@ -297,8 +330,8 @@ impl Registry {
         if inputs.is_empty() {
             return Err("expected at least one MIDI input".into());
         }
-        if lamps.len() > 34 {
-            return Err("at most 34 writable lamps per controller".into());
+        if lamps.len() > 38 {
+            return Err("at most 38 writable lamps per controller".into());
         }
         if ultra {
             // Fixed-size callers require the original 30 lights. A
@@ -316,10 +349,14 @@ impl Registry {
         writeln!(
             self.profiles,
             "Mapping {{ id: {id}, names: &{names:?}, numbered: {}, ticks: {ticks},
-             centered: {}, reverse_tempo: {}, repair_interval_ms: {}, lamps: &[",
+             centered: {}, reverse_tempo: {},
+             leds: PadLeds {{ method: LedMethod::{method}, writes: LedWrites::{writes},
+             gap_ms: {gap}, dwell_ms: {dwell}, changed_first: {} }},
+             repair_interval_ms: {}, lamps: &[",
             file.ble_unit_numbers,
             matches!(file.jog_encoding, JogEncoding::Centered),
             file.reverse_tempo,
+            file.repair_changed_pads,
             file.repair_interval_ms.unwrap_or(0)
         )
         .map_err(|e| e.to_string())?;

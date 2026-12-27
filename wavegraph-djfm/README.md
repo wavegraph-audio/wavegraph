@@ -197,7 +197,13 @@ Save each image separately if comparing them.
    goes out a second after the latest miss. BUF counts each starved
    deck separately, even when both run dry in the same output block.
 
-A queued write can leave a pad showing an old selection. The Ultra uses
+The Mix Ultra uses `led_method = "alternate_127"`. Alternating channels
+keeps explicit MIDI status bytes in a burst. With only one deck changing,
+DJFM can repeat a current lamp on the other deck within the same four
+writes. On both decks, the old FX selections go dark before the new ones
+light at velocity 127.
+
+A queued write can still leave a pad showing an old selection. The Ultra uses
 `repair_interval_ms = 20`. Other bundled mappings use 40 ms. Omit the
 field to disable periodic repair. Live changes, bank selection, and
 reconnection still repaint their lamps. A live change takes priority
@@ -207,50 +213,43 @@ TX while idle. The sweep alternates MIDI status where possible so a
 batched repair carries its own status byte.
 
 On each deck select FX, tap pads 1, 3, 4, 3, and 1, then pause. Check
-that only the selected pad in the top row stays lit. Alternate 5 and 6
+that only the selected pad in the top row stays lit. Cycle pads 5 to 8
 and check that the bottom row follows the algorithm independently.
 Switch to HOT CUE, set and clear cue 8, and check both banks again
 after power-cycling only the controller.
 Verify live MIDI resumes and both decks reflect the current selections.
 
-### Mix Ultra lamp test
+### Controller lamp test
 
-Build once with `./wavegraph-djfm/build-browser.sh --key-lock --features led-lab`.
-Connect the Ultra. Press **SAVE** on the FM-1, including from the USB
-checklist. SAVE opens the tester without writing flash or the drive.
-Use stopped decks. The tester ignores Ultra input, including transport,
+Build with `./wavegraph-djfm/build-browser.sh --key-lock --features led-lab`.
+Connect a mapped controller and press **SAVE** on the FM-1, even from
+the USB checklist. Use stopped decks. The test ignores controller input
 but does not stop playback. HOME or SAVE restores normal operation
 and repaints the live lamps. The OCT recovery chord still works.
 
-Select **FX** on both sides of the Ultra. The LCD shows the intended
-state of the first four pads on each deck. Watch for a skipped light,
-two lit pads, or a dark bank. The hardware owns its bank selector lamps.
-Use the FM-1 FX button to switch the test between FX and HOT CUE and
-match that bank on the controller. Once both banks are visible, press
-REC to start over with pad 1 on both decks. SEL advances one step.
-Changing a knob restarts the trial.
+Select the indicated bank on both decks. The lab uses the connected
+controller's first four writable pad notes on each side. FX toggles
+between FX and HOT CUE when both banks are available. It never substitutes
+another controller's addresses. REC restarts at pad 1 and SEL advances.
 
 | Encoder | Choices |
 | --- | --- |
-| K1 | Grouped, alternating decks, Note Off velocity 0 or 64, new light first, or Note On velocity 1 or 126 |
+| K1 | Grouped or alternating at 127, Note Off at 0 or 64, new light first, velocity 1 or 126, or the mapped velocity |
 | K2 | Bursts of up to four writes, or one write every 10, 20, or 40 ms |
 | K3 | Send only changes, refresh all eight pads per step, or repeat each change after at least 40 ms |
 | K4 | Manual steps with SEL, or wait 250, 500, or 1000 ms after the last write |
 
-Start with **Grouped 127**, **Burst**, **Changes**, and **500 ms**.
-Compare **Alternate 127** with the other knobs unchanged. Grouped
-writes let the BSP omit repeated MIDI status bytes in a packet. Alternating
-between A and B forces explicit status. Both orders send the same four
-changes. Compare a 20 ms gap, then Note Off and repeated writes. Repeat
-on HOT CUE. A photo of the screen plus the actual stuck lights identifies
-the trial. Queued counts accepted messages. Busy counts refused attempts
-that will be retried. Neither measures delivery or radio packet boundaries.
+The initial choices come from the [controller mapping](../wavegraph-controller/mappings/README.md#set-controller-options).
+The Mix Ultra starts with **Alternate 127**, **Burst**, **Changes**, and
+**500 ms**. K4 sets only the time between simulated gestures. Watch for
+a skipped light, two lit pads, or a dark bank. Queued counts accepted
+writes. Busy counts refused attempts. Neither measures delivery.
+Record the best settings in the controller's TOML and rebuild.
 
 Background repair pauses during the test. GLO chooses the repair policy
-to use **after** leaving. Normal sweep is the default. Changed pads first
-spends the same quiet-poll budget on recently changed pads before resuming
-the sweep. Try the 1, 3, 4, 3, 1 sequence with each policy. This choice
-lasts until reset and affects only the Mix Ultra in the test build.
+to use **after** leaving. Changed pads first spends the quiet-poll budget
+on recently changed pads before resuming the sweep. Knob experiments
+do not rewrite the mapping or change live playback.
 
 | Mix Ultra control | DJFM action |
 | --- | --- |
@@ -266,22 +265,50 @@ lasts until reset and affects only the Mix Ultra in the test build.
 | SYNC | Match this deck to the other BPM. Tap either SYNC to restore both tempos. |
 | Channel volume | Set gain from 0 to 100%. |
 | LOW, MID, HIGH | Adjust each band by +/-12 dB before the insert. The crossovers are 250 Hz and 3.2 kHz. |
-| FILTER | Adjust the parameter selected on this side. Move through its current value to take over after a reassignment. |
+| FILTER | Outside FX, turn through the current cutoff to take over. In FX, turn to add to or subtract from the selected value. |
 | FX | Enable this deck's Beat FX and show its controls. Hold for 600 ms to hide the panel and keep the sound. |
-| FX pad 1 | Filter (default). Turn left for low-pass or right for high-pass. Center is dry. |
-| FX pad 2 | Reverb on this deck, from dry at the left to maximum depth at the right. |
+| FX pad 1 | Filter (default). Turn left for low-pass or right for high-pass. Zero on the display is dry. |
+| FX pad 2 | Reverb on this deck, from dry to maximum depth. |
 | FX pad 3 | Beat depth on this deck. Also selects this deck in the FX pane. |
 | FX pad 4 | Beat interval on this deck. Also selects this deck in the FX pane. |
 | FX pad 5 | Select Echo on this deck. |
-| FX pad 6 | Select Spiral on this deck. |
+| FX pad 6 | Select Flanger on this deck. |
+| FX pad 7 | Select Spiral on this deck. |
+| FX pad 8 | Select Slicer on this deck. |
 | Crossfader | Both decks at full channel gain in the center. Either stop isolates one deck. |
 
 The controller leaves SELECT, the piano keys, and the panel FX bank live.
-Only the browser build assigns BROWSE and LOAD. Cue points live in RAM.
-Replacing a record clears only its own cues. From pause, hold a saved pad
+Only the browser build assigns BROWSE and LOAD. The main cue and any
+held preview belong to the loaded record. From pause, hold a saved pad
 to play from its marker. Releasing it pauses back at that marker. To
 continue, press PLAY before letting go. With the deck already running,
 tap the same pad on successive downbeats to repeat a phrase by hand.
+
+### Saving USB hot cues
+
+Setting or clearing a hot cue edits RAM. Stop both decks, release the
+platters and piano keys, and close the browser. **SAVE** pulses when
+there are edits to store. Press it to save all pending hot cues in
+internal flash. In a build with `led-lab`, close the lab and hold HOME
+while pressing SAVE. SAVE alone still opens the lab.
+
+Let effect tails finish first. The save briefly mutes output and pauses
+controller polling. SAVE stays steady during a write. Wait until SAVE
+goes dark (dim in the lab build) before powering off. A blinking SAVE
+means the write failed. Retry while stopped.
+HOME reports unsaved edits or a RAM-only cue if there is no USB fault.
+
+DJFM keeps the 32 most recently used recordings across drives in slot
+1. It never reclaims another application's slot. A recording is matched
+by FAT32 volume serial, full path ignoring ASCII case, file size, and
+the first 12 bytes. Renaming a file can lose the match. Cloned drives
+or replacements with the same identifying data can recall old cues.
+Loading the same track twice gives each deck a snapshot. The last edit
+to each pad wins at the next load.
+
+An absent serial, unreadable store, or a cache full of unsaved or loaded
+records can leave edits in RAM only. Save before editing another full
+batch. Rebooting loses unsaved changes. The demo records use RAM only.
 
 PLAY blinks twice per second when paused or previewing. It stays solid
 while playing, including when your hand holds the platter still. CUE
@@ -291,12 +318,16 @@ cue exists. Occupied pads light steadily and briefly go dark on recall.
 
 The Mix Ultra controls its FX bank lights. Enter FX on both sides.
 Try pad 3 on A and pad 4 on B to control A's depth and B's interval.
-The top row shows the FILTER knob assignment. On the bottom row, pad 5
-shows Echo and pad 6 shows Spiral. Both stay dark for Flanger and Slicer.
-Selecting an algorithm preserves the knob assignment, depth, beat length,
-and bypass state of an open bank. A pad press brings its strip into view.
-Move the knob through the current value to take over. Filter and Reverb
-each remember their amount. For dry reverb, start at the left stop.
+The top row shows the FILTER knob assignment. The bottom row shows the
+algorithm. Changing algorithms preserves the knob assignment, depth,
+and bypass state of an open bank. Flanger and Slicer cap the interval
+at two beats. A pad press brings its strip into view.
+
+In FX, the knob edits the saved value from wherever the knob sits.
+Filter, Reverb, and Depth cover their full range in 50 of the 127 MIDI
+counts. Beat interval changes one step per 10 counts. After connecting,
+the first knob message establishes its position. Switching pads keeps
+that position.
 
 Press SEL on the FM-1 to bypass the selected effect while keeping the
 knob assignment. Check ON/OFF on the FM-1 for the actual effect state.
@@ -332,9 +363,9 @@ for chip ID `0x6f01` and relies on the [BSP's USB host DMA requirements][usb].
 USB0 detects either a powered drive or a computer. A computer connects
 over USB MIDI in the background. **USB Drive** stays unchecked and
 the screen still says **Connect a powered FAT32 drive**. Only a mounted
-drive supplies a library. DJFM answers Firmware Hub
-identity queries as `FM-1_128`. It shows
-**Install request blocked** on START and never calls the installer. The
+drive supplies a library. The ordinary browser answers identity queries
+as `FM-1_128` and shows **Install request blocked** on START. Only the
+explicit Firmware Hub build accepts updates from a computer. The
 dedicated bench's remote commands are absent. The Hercules stays on BLE.
 Sleep keeps USB attached. Unplugging the computer returns the port to
 detection and restores the setup screen or empty decks.
@@ -740,7 +771,8 @@ link keeps the tempo captured when engaged until you unlink the decks.
 
 CUE retains the accumulated overview and estimates. Replacing a track
 or retiring its logical mount clears them. All generated data stays in SRAM.
-DJFM writes neither the DJ drive nor internal flash.
+DJFM never writes to the DJ drive. Only an explicit hot cue save writes
+to the internal cue store.
 
 For a hardware check, start one MP3 on A and browse for a different MP3.
 Verify that LOAD 1 protects A and LOAD 2 returns to the decks with the
@@ -831,18 +863,31 @@ ffmpeg -framerate 30 -i target/djfm-preview/frame-%04d.ppm \
 
 Follow the [FM-1 toolchain setup](../wavegraph-fm1/README.md#build-and-flash).
 Use the same target specification, compiler, LLVM tools, and `fm1-cli` 0.3.0.
-DJFM uses `fm1-controls` 0.3.1 for the function buttons. The `fm1` 0.3.3
+DJFM uses `fm1-controls` 0.3.1 for the function buttons. The `fm1` 0.3.5
 BSP provides
-[`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.3/fm1/cpu1/fn.start_with_timers.html)
+[`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.5/fm1/cpu1/fn.start_with_timers.html)
 for starting the audio worker after radio calibration.
 From the workspace root, run `./wavegraph-djfm/build.sh`. With Cargo's default output
 directory, the application package is
 `target/pi32v2-none/firmware/wavegraph-djfm.fwsc`.
 
-The standalone, Hercules, and browser packages use `FM-1_128` for
-DJFM, a nod to 128 BPM. The number identifies the app in the package
-header. The browser uses USB0 to host the drive, so it cannot answer
-the Firmware Hub's USB MIDI identity query while browsing.
+Ordinary builds use `FM-1_128`. To build the FIR browser with the
+Felucca loader and installer, use a separate output directory.
+
+```sh
+CARGO_TARGET_DIR=target/hub ./wavegraph-djfm/build-browser.sh --firmware-hub
+```
+
+The package and MIDI identity append the numeric version to 128.
+For example, 0.3.0-pre becomes `FM-1_12800300`. Set `FM1_FELUCCA_BSP`
+to a local Git repository containing the pinned loader to skip fetching.
+The [installation notes](INSTALL.md) describe the host's access.
+
+Before listing a release, test the exact package on hardware. Install
+from V15 and another custom firmware, query the identity after wake,
+swap a playing drive for the computer with the Hercules connected,
+and install another firmware from DJFM. Check recovery on a test unit.
+The release workflow matches `wavegraph-djfm/v<package version>`.
 
 Back up the unit before replacing the installed application. With
 M-Bootloader installed, hold REC while powering on, connect USB, choose
