@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Add `ChromeKnob`, a chrome rotary control with a calibrated arc,
+  pointer, and engraved scale for raster panels.
+
 - Update the optional `vello_cpu` and `vello_gpu` re-exports to 0.5. Code
   that passes a scene or render context to `VelloPainter` should use the
   re-exported types or the matching 0.5 crates. To resize while retaining

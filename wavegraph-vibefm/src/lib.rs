@@ -12,6 +12,7 @@
 mod abi;
 mod controls;
 mod edit;
+mod guitar;
 mod held;
 mod hoover;
 mod instrument;

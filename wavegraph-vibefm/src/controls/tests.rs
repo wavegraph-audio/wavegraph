@@ -72,7 +72,7 @@ fn tap_to_load_and_menu_recall_preserve_both_kits_and_the_other_strips() {
     use crate::instrument::Instrument::{Tb303, Tr808, Tr909};
     let mut c = Controls::new();
     tap(&mut c, 16, 12);
-    tap(&mut c, 125, 120);
+    tap(&mut c, 125, 82);
     assert_eq!(c.instrument(0), Tr808);
     let initial = c.settings.kits[2].levels[0];
     c.settings.kits[0].levels[0] = 17;
@@ -260,7 +260,7 @@ fn poly_tracks_non_priority_releases_duplicate_owners_and_seventh_note() {
     use crate::instrument::Instrument;
     let mut c = Controls::new();
     tap(&mut c, 16, 10);
-    tap(&mut c, 80, 212);
+    tap(&mut c, 80, 181);
     assert_eq!(c.instrument(0), Instrument::Poly);
     let held = |c: &Controls| c.settings.keys[0].map(|key| key.map(|k| k.note.number));
     for pitch in 60..=66 {
@@ -357,7 +357,7 @@ fn mono_touch_gestures_cannot_leak_between_controls_or_copies() {
 
     let mut c = Controls::new();
     tap(&mut c, 16, 10);
-    tap(&mut c, 80, 178);
+    tap(&mut c, 80, 148);
     assert_eq!(c.instrument(0), Instrument::Mono);
     let factory = c.settings.synth[0];
     finger(&mut c, 0, 180, 227);
@@ -620,8 +620,15 @@ fn pitches(c: &Controls, step: usize) -> [Option<(u8, u8)>; 6] {
 
 #[test]
 fn record_an_arbitrary_voicing_on_last_release_and_undo_as_one_step() {
+    use crate::instrument::Instrument::{Guitar, Hoover, Poly};
+    for instrument in [Poly, Hoover, Guitar] {
+        record_six(instrument);
+    }
+}
+
+fn record_six(instrument: crate::instrument::Instrument) {
     let mut c = Controls::new();
-    blank_poly(&mut c, crate::instrument::Instrument::Poly);
+    blank_poly(&mut c, instrument);
     button(&mut c, 21, true);
     for (pitch, velocity) in [(69, 43u8), (74, 50), (37, 56), (54, 99), (45, 88), (53, 91)] {
         emit(
@@ -633,6 +640,10 @@ fn record_an_arbitrary_voicing_on_last_release_and_undo_as_one_step() {
             f32::from(velocity) / 127.,
         );
     }
+    assert_eq!(
+        c.settings.keys[0].map(|key| key.map(|k| k.note.number)),
+        [53, 45, 54, 37, 74, 69].map(Some)
+    );
     emit(&mut c, NOTE, 81, true, [0; 3], 0.75);
     assert_eq!(c.patterns.status(0), "CHORD FULL");
     emit(&mut c, NOTE, 54, true, [0; 3], 1.);
@@ -657,7 +668,7 @@ fn editing_one_note_can_cross_a_neighbor_without_losing_gate_velocity_or_tie() {
     assert_eq!(c.labels()[5], c"NOTES");
     button(&mut c, 5, true);
     assert_eq!(c.labels()[5], c"GRID");
-    for pitch in [55, 43, 59, 91] {
+    for pitch in [55, 43, 59, 78, 84, 91] {
         emit(&mut c, NOTE, pitch, true, [0; 3], 0.5);
         emit(&mut c, NOTE, pitch, false, [0; 3], 0.);
     }
@@ -668,7 +679,7 @@ fn editing_one_note_can_cross_a_neighbor_without_losing_gate_velocity_or_tie() {
     turn(&mut c, 1, -3.);
     button(&mut c, 6, false);
     button(&mut c, 12, true);
-    turn(&mut c, 1, -2.);
+    turn(&mut c, 1, -4.);
     turn(&mut c, 5, 4.);
     turn(&mut c, 2, 17.);
     assert_eq!(
@@ -677,30 +688,37 @@ fn editing_one_note_can_cross_a_neighbor_without_losing_gate_velocity_or_tie() {
             Some((43, 64)),
             Some((59, 64)),
             Some((60, 81)),
-            Some((91, 64)),
-            None,
-            None
+            Some((78, 64)),
+            Some((84, 64)),
+            Some((91, 64))
         ]
     );
     button(&mut c, 6, true);
     emit(&mut c, NOTE, 43, true, [0; 3], 1.);
     button(&mut c, 6, false);
     assert_eq!(c.live_note(), None);
-    let step = c.patterns.cell(0, 0, 0).expect("other three pitches");
+    let step = c.patterns.cell(0, 0, 0).expect("other five pitches");
     assert_eq!((step.note.number, step.gate, step.slide), (59, 3, true));
     assert_eq!(c.patterns.pitch(0), 60);
-    tap(&mut c, 164, 135);
+    tap(&mut c, 120, 135);
     tap(&mut c, 440, 225);
     assert_eq!(
         pitches(&c, 0),
-        [Some((59, 64)), Some((91, 64)), None, None, None, None]
+        [
+            Some((59, 64)),
+            Some((78, 64)),
+            Some((84, 64)),
+            Some((91, 64)),
+            None,
+            None
+        ]
     );
     tap(&mut c, 43, 264);
     assert_eq!(c.patterns.cursor(0), 1);
     pad(&mut c, 0, 100);
     pad(&mut c, 0, 0);
     assert_eq!(c.patterns.cursor(0), 0);
-    assert_eq!(pitches(&c, 0)[1], Some((91, 64)));
+    assert_eq!(pitches(&c, 0)[3], Some((91, 64)));
     button(&mut c, 5, true);
     assert_eq!(c.labels()[5], c"NOTES");
 }
@@ -753,7 +771,7 @@ fn hoover_preset_touch_pages_and_knobs_address_the_same_strip() {
     use crate::instrument::Instrument;
     let mut c = Controls::new();
     tap(&mut c, 16, 10);
-    tap(&mut c, 80, 246);
+    tap(&mut c, 80, 214);
     assert_eq!(c.instrument(0), Instrument::Hoover);
     let original = c.settings.hoover[0];
     assert_eq!(original, wavegraph_hoover::Patch::PRESETS[0].1);
@@ -770,6 +788,90 @@ fn hoover_preset_touch_pages_and_knobs_address_the_same_strip() {
     finger(&mut c, 1, 100, 220);
     assert_eq!(c.settings.hoover[0], original);
     assert_eq!(c.settings.hoover[1], original);
+}
+
+#[test]
+fn guitar_pages_share_the_next_pick_and_recall_per_strip() {
+    use crate::{
+        guitar::Page::{Bend, Wave},
+        instrument::Instrument,
+    };
+    use wavegraph_guitar::Params;
+    let mut c = Controls::new();
+    tap(&mut c, 16, 10);
+    tap(&mut c, 80, 247);
+    assert_eq!(c.instrument(0), Instrument::Guitar);
+    assert_eq!(c.fifth_label(), c"PAGE");
+    assert_eq!(c.guitar_page[0], Wave);
+    assert_eq!(c.settings.guitar[0], Params::NINE_PM);
+    turn(&mut c, 0, 2.);
+    turn(&mut c, 1, -2.);
+    turn(&mut c, 2, 1.);
+    turn(&mut c, 3, 2.);
+    let wave = c.settings.guitar[0];
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| Wave.value(wave, i)),
+        [2, 252, 115, 110]
+    );
+    assert_eq!(Wave.position(wave, 0), (14, 24));
+    assert_eq!(Wave.position(wave, 1), (50, 200));
+
+    button(&mut c, 4, true);
+    assert_eq!(c.guitar_page[0], Bend);
+    turn(&mut c, 2, 1.);
+    let bend = c.settings.guitar[0];
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| Bend.value(bend, i)),
+        [252, 115, 136, 110]
+    );
+    tap(&mut c, 260, 137);
+    assert_eq!(c.guitar_page[0], Wave);
+    tap(&mut c, 380, 137);
+    assert_eq!(c.guitar_page[0], Bend);
+    turn(&mut c, 5, 1.);
+    assert_eq!(c.settings.guitar[0], Params::NYLON);
+    tap(&mut c, 100, 80);
+    assert_eq!(c.settings.guitar[0], Params::BASS);
+    assert_eq!(c.guitar_preset[0], 2);
+    turn(&mut c, 3, -200.);
+    assert_eq!(Bend.value(c.settings.guitar[0], 3), 1);
+    turn(&mut c, 3, 200.);
+    assert_eq!(Bend.value(c.settings.guitar[0], 3), 1000);
+    tap(&mut c, 100, 80);
+    assert_eq!(c.settings.guitar[0], Params::NINE_PM);
+    assert_eq!(c.settings.guitar[1], Params::NINE_PM);
+}
+
+#[test]
+fn guitar_captures_the_touched_knob_until_a_page_preset_or_strip_change() {
+    use crate::instrument::Instrument;
+    use wavegraph_guitar::Params;
+    let mut c = Controls::new();
+    c.assign(0, Instrument::Guitar);
+    c.assign(1, Instrument::Guitar);
+    finger(&mut c, 0, 182, 219);
+    assert_eq!(c.settings.guitar[0], Params::NINE_PM);
+    turn(&mut c, 0, 2.);
+    finger(&mut c, 1, 414, 209);
+    assert_eq!(c.settings.guitar[0].bend.delay_ms, 362);
+    assert_eq!(c.settings.guitar[0].bend.depth, 2);
+    button(&mut c, 6, true);
+    finger(&mut c, 1, 414, 204);
+    button(&mut c, 6, false);
+    assert_eq!(c.settings.guitar[0].bend.delay_ms, 368);
+    let edited = c.settings.guitar[0];
+    button(&mut c, 4, true);
+    finger(&mut c, 1, 414, 170);
+    assert_eq!(c.settings.guitar[0], edited);
+    finger(&mut c, 0, 298, 219);
+    turn(&mut c, 5, 1.);
+    finger(&mut c, 1, 298, 120);
+    assert_eq!(c.settings.guitar[0], Params::NYLON);
+    finger(&mut c, 0, 66, 219);
+    turn(&mut c, 4, 1.);
+    finger(&mut c, 1, 66, 120);
+    assert_eq!(c.settings.guitar[0], Params::NYLON);
+    assert_eq!(c.settings.guitar[1], Params::NINE_PM);
 }
 
 #[test]

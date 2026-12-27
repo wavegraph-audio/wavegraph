@@ -22,7 +22,7 @@ pub(super) struct View {
 /// The gutters belong to neither row. Use the same bounds for taps and paint.
 fn rows() -> impl Iterator<Item = (Instrument, Rect)> {
     Instrument::ALL.into_iter().enumerate().map(|(i, model)| {
-        let y = 60 + 34 * i32::try_from(i).expect("picker row");
+        let y = 33 + 33 * i32::try_from(i).expect("picker row");
         (
             model,
             Rect {
@@ -47,14 +47,6 @@ impl View {
             let back = rgb565(rack::BACK);
             let text = ink(back, rgb565(rack::TEXT));
             frame.rect(0, 32, 480, 250, back);
-            frame.text(Pixel::new(10, 39), "ASSIGN INSTRUMENT", GRID, 1, text);
-            frame.text(
-                Pixel::new(362, 39),
-                ["CHANNEL 1", "CHANNEL 2", "CHANNEL 3", "CHANNEL 4"][self.channel],
-                GRID,
-                1,
-                ink(back, rgb565(rack::LEVEL)),
-            );
             let hint = if self.held {
                 "TURN A TO BROWSE     RELEASE SHIFT TO LOAD"
             } else {
@@ -108,8 +100,13 @@ impl View {
             ),
             Instrument::Hoover => (
                 None,
-                "FOUR-VOICE SYNTH",
+                "SIX-VOICE SYNTH",
                 "Swept pitch, PWM, and stereo chorus",
+            ),
+            Instrument::Guitar => (
+                None,
+                "SIX-VOICE GUITAR",
+                "Glass, nylon, and fretless bass with bend",
             ),
         };
         let selected = self.choice == instrument;
@@ -139,7 +136,7 @@ impl View {
             Instrument::Tr909 => [palette::TR909.accent; 4],
             Instrument::Mono => [rack::EQ, rack::EQ, rack::REVERB, rack::REVERB],
             Instrument::Poly => [synth::RED, synth::RED, synth::ORANGE, synth::ORANGE],
-            Instrument::Hoover => [colors.accent; 4],
+            Instrument::Hoover | Instrument::Guitar => [colors.accent; 4],
         };
         for (i, color) in stripe.into_iter().enumerate() {
             let left = x + 3 + i32::try_from(i).expect("four groups") * 34;

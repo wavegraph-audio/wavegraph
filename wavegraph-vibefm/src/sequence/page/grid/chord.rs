@@ -1,5 +1,5 @@
 //! Per-key editing for polyphonic instruments. The cards always follow
-//! ascending pitch. Keep the same row of steps under all four or six cards
+//! ascending pitch. Keep the same row of steps under all six cards
 //! so a musician can move through a bar without leaving the editor.
 
 use super::{
@@ -29,7 +29,7 @@ pub(super) fn color(instrument: Instrument) -> u32 {
 
 fn cards(instrument: Instrument) -> impl Iterator<Item = (usize, Rect)> {
     let count = instrument.polyphony();
-    let width = 474 / u32::try_from(count).expect("four or six voices");
+    let width = 474 / u32::try_from(count).expect("voice count");
     (0..count).map(move |i| {
         let left =
             4 + i32::try_from(i).expect("voice index") * i32::try_from(width).expect("card width");
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn touch_cards_only_enable_occupied_notes_and_the_first_vacancy() {
         let mut page = PatternPage::default();
-        for instrument in [Instrument::Poly, Instrument::Hoover] {
+        for instrument in [Instrument::Poly, Instrument::Hoover, Instrument::Guitar] {
             page.assign(0, instrument);
             page.tool(0, Tool::New);
             page.tool(0, Tool::New);

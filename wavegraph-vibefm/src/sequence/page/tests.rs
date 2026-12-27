@@ -207,23 +207,26 @@ fn clipboard_preserves_each_key_and_never_truncates_a_chord_for_a_smaller_engine
     p.assign(0, Instrument::Poly);
     blank(&mut p, 0);
     p.toggle_notes(0);
-    for (number, velocity) in [(0, 1), (7, 100), (24, 12), (33, 91), (126, 127)] {
+    for (number, velocity) in [(0, 1), (7, 100), (24, 12), (33, 91), (72, 48), (126, 127)] {
         p.note_key(0, Note { number, velocity }, false);
     }
     p.toggle_notes(0);
     p.gate(0, -2);
     let source = p.current(0).expect("chord");
     p.tool(0, Tool::Copy);
-    p.assign(1, Instrument::Hoover);
+    p.assign(1, Instrument::Mono);
     blank(&mut p, 1);
     assert!(!p.can_paste(1));
     p.tool(1, Tool::Paste);
     assert_eq!(p.status(1), "TOO MANY NOTES");
     assert!(p.current(1).is_none());
-    p.assign(1, Instrument::Poly);
-    blank(&mut p, 1);
-    p.tool(1, Tool::Paste);
-    assert_eq!(p.current(1), Some(source));
+    for engine in [Instrument::Poly, Instrument::Hoover, Instrument::Guitar] {
+        p.assign(1, engine);
+        blank(&mut p, 1);
+        assert!(p.can_paste(1));
+        p.tool(1, Tool::Paste);
+        assert_eq!(p.current(1), Some(source));
+    }
     p.tool(1, Tool::Duplicate);
     assert_eq!(p.current(1), Some(source));
     p.rotate(1, 1);

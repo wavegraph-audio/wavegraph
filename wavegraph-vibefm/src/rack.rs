@@ -19,7 +19,8 @@ use wavegraph_core::{
     parameter::ManualPolicy,
 };
 use wavegraph_fx::{ChannelMixer, MixerMessage};
-use wavegraph_hoover::{Hoover, Patch as HooverPatch};
+use wavegraph_guitar::Params as GuitarPatch;
+use wavegraph_hoover::Patch as HooverPatch;
 use wavegraph_sequencer::track::NoteRoute;
 use wavegraph_voices::{SubtractiveVoice, Tuning};
 
@@ -268,8 +269,9 @@ impl<V: Melodic> Line<V> {
 struct Strip<'a> {
     bass: Line<Bass>,
     synth: Line<Synth<'a>>,
-    poly: Line<Poly<'a>>,
-    hoover: Line<Poly<'a, Hoover<'a>>>,
+    poly: Line<Poly<poly::Synth<'a>>>,
+    hoover: Line<Poly<poly::Hoover<'a>>>,
+    guitar: Line<Poly<poly::Guitar>>,
     kit808: Tr808,
     kit909: Tr909<'static>,
 }
@@ -282,6 +284,7 @@ impl<'a> Strip<'a> {
             synth: Line::new(Synth::new(tuning, Patch::initial())),
             poly: Line::new(Poly::new(tuning, Patch::poly())),
             hoover: Line::new(Poly::new(tuning, HooverPatch::DOMINATOR)),
+            guitar: Line::new(Poly::new(hz, GuitarPatch::NINE_PM)),
             kit808: Tr808::new(hz, 1).expect("valid host rate"),
             kit909: Tr909::factory_at_rate(hz).expect("valid host rate and cymbals"),
         }
@@ -293,6 +296,7 @@ impl<'a> Strip<'a> {
             Instrument::Mono => self.synth.stop(),
             Instrument::Poly => self.poly.stop(),
             Instrument::Hoover => self.hoover.stop(),
+            Instrument::Guitar => self.guitar.stop(),
             Instrument::Tr808 => self.kit808.send(wavegraph_808::Message::Stop),
             Instrument::Tr909 => self.kit909.stop(),
         }
@@ -306,7 +310,11 @@ impl<'a> Strip<'a> {
                 }
             }
             Instrument::Tr909 => self.kit909.note_on(note),
-            Instrument::Tb303 | Instrument::Mono | Instrument::Poly | Instrument::Hoover => {}
+            Instrument::Tb303
+            | Instrument::Mono
+            | Instrument::Poly
+            | Instrument::Hoover
+            | Instrument::Guitar => {}
         }
     }
 
@@ -321,6 +329,7 @@ impl<'a> Strip<'a> {
             Instrument::Mono => return self.synth.voiced_event(event, voicing),
             Instrument::Poly => return self.poly.voiced_event(event, voicing),
             Instrument::Hoover => return self.hoover.voiced_event(event, voicing),
+            Instrument::Guitar => return self.guitar.voiced_event(event, voicing),
             Instrument::Tr808 | Instrument::Tr909 => {}
         }
         if let MidiMessage::On(note) = event {
@@ -331,7 +340,11 @@ impl<'a> Strip<'a> {
 
     fn active_drums(&self, instrument: Instrument) -> u8 {
         let flags = match instrument {
-            Instrument::Tb303 | Instrument::Mono | Instrument::Poly | Instrument::Hoover => {
+            Instrument::Tb303
+            | Instrument::Mono
+            | Instrument::Poly
+            | Instrument::Hoover
+            | Instrument::Guitar => {
                 return 0;
             }
             Instrument::Tr808 => wavegraph_808::Voice::ALL.map(|v| self.kit808.voice_active(v)),
@@ -349,6 +362,7 @@ impl<'a> Strip<'a> {
             Instrument::Mono => self.synth.model.render(out),
             Instrument::Poly => self.poly.model.render(out),
             Instrument::Hoover => self.hoover.model.render_mid_side(out, side),
+            Instrument::Guitar => self.guitar.model.render(out),
             Instrument::Tr808 => mono(&mut self.kit808, out),
             Instrument::Tr909 => mono(&mut self.kit909, out),
         }
@@ -416,9 +430,13 @@ impl<'a, P: Port> Rack<'a, P> {
     }
 
     fn build(rate: f32, hz: u32, port: P, tuning: &'a Tuning) -> Self {
+        // Initialize each strip in its own destination. array::from_fn
+        // stages another complete bank of string and chorus delay lines
+        // on the stack in debug builds.
+        let strip = |ch| Strip::new(ch, rate, hz, tuning);
         Self {
             sequence: Sequence::new(hz),
-            strips: core::array::from_fn(|ch| Strip::new(ch, rate, hz, tuning)),
+            strips: [strip(0), strip(1), strip(2), strip(3)],
             mixer: ChannelMixer::new().with_dry_headroom(1),
             output: Output::new(port),
         }
@@ -454,6 +472,7 @@ impl<'a, P: Port> Rack<'a, P> {
             Instrument::Mono => self.strips[channel].synth.sounding(),
             Instrument::Poly => self.strips[channel].poly.sounding(),
             Instrument::Hoover => self.strips[channel].hoover.sounding(),
+            Instrument::Guitar => self.strips[channel].guitar.sounding(),
             Instrument::Tr808 | Instrument::Tr909 => None,
         }
     }
@@ -472,10 +491,15 @@ impl<'a, P: Port> Rack<'a, P> {
         self.strips[channel].hoover.model.set_patch(patch);
     }
 
+    pub(crate) fn set_guitar(&mut self, channel: usize, patch: GuitarPatch) {
+        self.strips[channel].guitar.model.set_patch(patch);
+    }
+
     pub(crate) fn poly_notes(&self, channel: usize) -> [Option<u8>; VOICES] {
         match self.sequence.instrument(channel) {
             Instrument::Poly => self.strips[channel].poly.model.pitches(),
             Instrument::Hoover => self.strips[channel].hoover.model.pitches(),
+            Instrument::Guitar => self.strips[channel].guitar.model.pitches(),
             _ => [None; VOICES],
         }
     }
@@ -492,6 +516,7 @@ impl<'a, P: Port> Rack<'a, P> {
         let change = match self.sequence.instrument(channel) {
             Instrument::Poly => strip.poly.keys(keys, chord, slide, silence),
             Instrument::Hoover => strip.hoover.keys(keys, Chord::Off, slide, silence),
+            Instrument::Guitar => strip.guitar.keys(keys, Chord::Off, slide, silence),
             _ => return,
         };
         if let Some(change) = change {
@@ -544,7 +569,11 @@ impl<'a, P: Port> Rack<'a, P> {
                     strip.kit909.set_gain(v, value);
                 }
             }
-            Instrument::Tb303 | Instrument::Mono | Instrument::Poly | Instrument::Hoover => {}
+            Instrument::Tb303
+            | Instrument::Mono
+            | Instrument::Poly
+            | Instrument::Hoover
+            | Instrument::Guitar => {}
         }
     }
 
@@ -577,6 +606,7 @@ impl<'a, P: Port> Rack<'a, P> {
             Instrument::Mono => strip.synth.live_note(note, slide),
             Instrument::Poly => strip.poly.live_note(note, slide),
             Instrument::Hoover => strip.hoover.live_note(note, slide),
+            Instrument::Guitar => strip.guitar.live_note(note, slide),
             Instrument::Tr808 | Instrument::Tr909 => return strip.drum_note(instrument, note),
         };
         self.output.send(BASS_TRACKS[channel], 0, change);
@@ -589,6 +619,7 @@ impl<'a, P: Port> Rack<'a, P> {
             Instrument::Mono => strip.synth.release_live(number, silence),
             Instrument::Poly => strip.poly.release_live(number, silence),
             Instrument::Hoover => strip.hoover.release_live(number, silence),
+            Instrument::Guitar => strip.guitar.release_live(number, silence),
             Instrument::Tr808 | Instrument::Tr909 => None,
         };
         if let Some(change) = change {

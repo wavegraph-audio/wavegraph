@@ -5,7 +5,41 @@ use wavegraph_core::{
     sample::{FromSample, I24},
 };
 use wavegraph_fx::{Chorus, ChorusControls};
-use wavegraph_hoover::{Hoover, Message, Patch, Tuning};
+use wavegraph_hoover::{Hoover, HooverVoices, Message, Patch, Tuning};
+
+#[test]
+fn six_independent_voices_release_even_the_oldest_pitches() {
+    let tuning = Tuning::new(48_000, 1).expect("studio clock");
+    let mut chord = HooverVoices::<6>::new(&tuning);
+    let pitches = [40, 47, 52, 55, 59, 64];
+    let mut solos = pitches.map(|_| Hoover::new(&tuning));
+    let patch = Message::Patch(Patch {
+        times: [3, 7, 11, 4],
+        chorus: 0,
+        ..Patch::HOOVER
+    });
+    chord.apply(patch);
+    for (i, note) in pitches.into_iter().enumerate() {
+        let on = Message::NoteOn { note, velocity: 81 };
+        chord.apply(on);
+        solos[i].apply(patch);
+        solos[i].apply(on);
+    }
+    // The first two notes have already left the four-key priority list.
+    // Releasing them must damp only those envelopes. Sum the solo keys in
+    // the same newest-first order as the shared bank for an exact check.
+    for i in 0..1024 {
+        if i == 512 {
+            for j in 0..2 {
+                let off = Message::NoteOff(pitches[j]);
+                chord.apply(off);
+                solos[j].apply(off);
+            }
+        }
+        let sum: f32 = solos.iter_mut().rev().map(|v| v.stereo_frame()[0]).sum();
+        assert_eq!(chord.stereo_frame(), [sum; 2], "frame {i}");
+    }
+}
 
 #[test]
 fn a_chord_matches_four_synchronized_dry_voices_through_one_chorus() {

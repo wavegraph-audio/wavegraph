@@ -16,10 +16,10 @@ use wavegraph_voices::VoiceBank;
 pub use wavegraph_voices::VoiceMode;
 use wavegraph_voices::keyboard::{KeyAction, KeyEvent, Keyboard};
 
-/// Number of simultaneous oscillator and envelope pairs.
+/// Number of simultaneous oscillator and envelope pairs in [`Hoover`].
 pub use wavegraph_voices::keyboard::POLYPHONY;
 
-/// The sound shared by all four keys, in Alpha Juno panel units.
+/// The sound shared by all keys, in Alpha Juno panel units.
 ///
 /// # Four times, three levels
 ///
@@ -236,8 +236,16 @@ pub enum Message {
     VoiceMode(VoiceMode),
 }
 
-/// Four voices with one digitally controlled oscillator (DCO) each,
-/// mixed into a shared stereo chorus.
+/// The four-voice FM-1 bank. See [`HooverVoices`] for the signal path.
+pub type Hoover<'a> = HooverVoices<'a, POLYPHONY>;
+
+/// A bank of `N` digitally controlled oscillators (DCOs) with independent
+/// envelopes and filters, mixed into one stereo chorus.
+///
+/// Poly mode allocates all `N` voices. A note-off searches the whole bank,
+/// even if the key has fallen out of the shared keyboard's four-key history.
+/// Chord, unison, and the return to poly mode use that history and the
+/// original four-slot voicings. Slots beyond the bank size are omitted.
 ///
 /// # One oscillator, three waves
 ///
@@ -299,16 +307,16 @@ pub enum Message {
 /// [four-pole cascade]: https://docs.rs/wavegraph-voices/latest/wavegraph_voices/struct.FourPoleLowPass.html
 /// [stereo chorus]: https://docs.rs/wavegraph-fx/latest/wavegraph_fx/struct.Chorus.html#method.mks50
 #[derive(Debug)]
-pub struct Hoover<'a> {
+pub struct HooverVoices<'a, const N: usize> {
     tuning: &'a Tuning,
     keyboard: Keyboard,
-    voices: VoiceBank<Voice, POLYPHONY>,
+    voices: VoiceBank<Voice, N>,
     timing: Timing<3>,
     modulation: Modulation,
     tone: Tone,
     chorus: Chorus,
 }
-impl<'a> Hoover<'a> {
+impl<'a, const N: usize> HooverVoices<'a, N> {
     /// Start silent with the Dominator patch selected.
     #[must_use]
     pub fn new(tuning: &'a Tuning) -> Self {
@@ -323,7 +331,7 @@ impl<'a> Hoover<'a> {
         Self {
             tuning,
             keyboard: Keyboard::EMPTY,
-            voices: VoiceBank::new([Voice::EMPTY; POLYPHONY]),
+            voices: VoiceBank::new([Voice::EMPTY; N]),
             timing: Timing::mks50(patch.times, patch.levels, period),
             modulation: Modulation::new(patch.pwm_rate, period),
             tone: Tone::new(patch, period),
@@ -412,7 +420,7 @@ impl<'a> Hoover<'a> {
         finish: impl FnOnce(&mut Chorus, &[f32]) -> R,
     ) -> R {
         // Record one PWM position and noise sample per frame. Replaying
-        // this slice keeps all four keys on the same clock.
+        // this slice keeps every key on the same clock.
         let modulation = || {
             let shared = frames;
             for frame in shared.iter_mut() {
@@ -519,7 +527,7 @@ impl<'a> Hoover<'a> {
         }
     }
 }
-impl<S: FromSample<f32>> Process<Message, S> for Hoover<'_> {
+impl<S: FromSample<f32>, const N: usize> Process<Message, S> for HooverVoices<'_, N> {
     fn inlets(&self) -> &[Port] {
         &[Port::Message]
     }
