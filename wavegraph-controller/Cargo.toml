@@ -1,6 +1,6 @@
 [package]
 name = "wavegraph-controller"
-version.workspace = true
+version = "0.3.0"
 description = "Allocation-free external controller protocols for WaveGraph"
 edition = "2024"
 rust-version.workspace = true
@@ -34,3 +34,6 @@ required-features = ["midir"]
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

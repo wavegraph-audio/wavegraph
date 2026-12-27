@@ -8187,7 +8187,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-arp"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "heapless",
  "wavegraph-core",
@@ -8228,7 +8228,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-controller"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "midir",
  "objc2 0.6.5",
@@ -8285,7 +8285,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-dj-core"
-version = "0.3.0-pre"
+version = "0.3.0"
 
 [[package]]
 name = "wavegraph-djfm"
@@ -8342,7 +8342,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-envelopes"
-version = "0.3.0-pre"
+version = "0.3.0"
 
 [[package]]
 name = "wavegraph-fft"
@@ -8485,7 +8485,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-lfo"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "wavegraph-core",
 ]
@@ -8565,7 +8565,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-rbox"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "fm1-rticx",
 ]
@@ -8607,7 +8607,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-sequencer"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "wavegraph-core",
 ]

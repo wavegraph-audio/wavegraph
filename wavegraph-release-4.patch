@@ -1,0 +1,800 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1958a3a562f4d8e9e79e41571fa1444fb6f46318..dc522563eb35efba1f3121c13f75562b079de1dd 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -8177,7 +8177,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "wavegraph-arp"
+-version = "0.3.0-pre"
++version = "0.3.0"
+ dependencies = [
+  "heapless",
+  "wavegraph-core",
+@@ -8218,7 +8218,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "wavegraph-controller"
+-version = "0.3.0-pre"
++version = "0.3.0"
+ dependencies = [
+  "midir",
+  "objc2 0.6.5",
+@@ -8275,7 +8275,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "wavegraph-dj-core"
+-version = "0.3.0-pre"
++version = "0.3.0"
+ 
+ [[package]]
+ name = "wavegraph-djfm"
+@@ -8332,7 +8332,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "wavegraph-envelopes"
+-version = "0.3.0-pre"
++version = "0.3.0"
+ 
+ [[package]]
+ name = "wavegraph-fft"
+@@ -8475,7 +8475,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "wavegraph-lfo"
+-version = "0.3.0-pre"
++version = "0.3.0"
+ dependencies = [
+  "wavegraph-core",
+ ]
+@@ -8555,7 +8555,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "wavegraph-rbox"
+-version = "0.3.0-pre"
++version = "0.3.0"
+ dependencies = [
+  "fm1-rticx",
+ ]
+@@ -8597,7 +8597,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "wavegraph-sequencer"
+-version = "0.3.0-pre"
++version = "0.3.0"
+ dependencies = [
+  "wavegraph-core",
+ ]
+diff --git a/Cargo.toml b/Cargo.toml
+index 8c3e2df4ff19dad5b0b95395865021e63b4d2cac..26b001e7c511a0075ae9f7f9927f0d0d173d6310 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -62,7 +62,7 @@ pi32v2 = { version = "0.3.0", default-features = false }
+ gpui = { version = "0.3.0", default-features = false }
+ heapless = { version = "0.9.4", default-features = false }
+ wavegraph = { version = "0.3.0-pre", path = "wavegraph", default-features = false }
+-wavegraph-arp = { version = "0.3.0-pre", path = "wavegraph-arp" }
++wavegraph-arp = { version = "0.3.0", path = "wavegraph-arp" }
+ wavegraph-audio = { version = "0.3.0-pre", path = "wavegraph-audio" }
+ wavegraph-codec = { version = "0.3.0", path = "wavegraph-codec", default-features = false }
+ wavegraph-aac = { version = "0.3.0", path = "codecs/wavegraph-aac", default-features = false }
+@@ -72,22 +72,22 @@ wavegraph-mp3 = { version = "0.3.0", path = "codecs/wavegraph-mp3", default-feat
+ wavegraph-pcm = { version = "0.3.0", path = "codecs/wavegraph-pcm", default-features = false }
+ wavegraph-vorbis = { version = "0.3.0", path = "codecs/wavegraph-vorbis", default-features = false }
+ wavegraph-compiler = { version = "0.3.0-pre", path = "wavegraph-compiler" }
+-wavegraph-controller = { version = "0.3.0-pre", path = "wavegraph-controller" }
+-wavegraph-dj-core = { version = "0.3.0-pre", path = "wavegraph-dj-core" }
+-wavegraph-lfo = { version = "0.3.0-pre", path = "wavegraph-lfo" }
++wavegraph-controller = { version = "0.3.0", path = "wavegraph-controller" }
++wavegraph-dj-core = { version = "0.3.0", path = "wavegraph-dj-core" }
++wavegraph-lfo = { version = "0.3.0", path = "wavegraph-lfo" }
+ wavegraph-media = { version = "0.3.0-pre", path = "wavegraph-media", default-features = false }
+ wavegraph-core = { version = "0.3.0", path = "wavegraph-core" }
+ wavegraph-delay = { version = "0.3.0", path = "wavegraph-delay" }
+ wavegraph-dsp = { version = "0.3.0-pre", path = "wavegraph-dsp" }
+-wavegraph-envelopes = { version = "0.3.0-pre", path = "wavegraph-envelopes" }
++wavegraph-envelopes = { version = "0.3.0", path = "wavegraph-envelopes" }
+ wavegraph-fft = { version = "0.3.0", path = "wavegraph-fft", default-features = false }
+ wavegraph-fm1-core = { version = "0.3.0-pre", path = "wavegraph-fm1-core" }
+ wavegraph-fx = { version = "0.3.0-pre", path = "wavegraph-fx" }
+ wavegraph-instrument = { version = "0.3.0-pre", path = "wavegraph-instrument" }
+ wavegraph-patterns = { version = "0.3.0-pre", path = "wavegraph-patterns", default-features = false }
+-wavegraph-rbox = { version = "0.3.0-pre", path = "wavegraph-rbox", default-features = false }
++wavegraph-rbox = { version = "0.3.0", path = "wavegraph-rbox", default-features = false }
+ wavegraph-remote = { version = "0.3.0-pre", path = "wavegraph-remote", default-features = false }
+-wavegraph-sequencer = { version = "0.3.0-pre", path = "wavegraph-sequencer" }
++wavegraph-sequencer = { version = "0.3.0", path = "wavegraph-sequencer" }
+ wavegraph-ui = { version = "0.3.0-pre", path = "wavegraph-ui" }
+ wavegraph-vm = { version = "0.3.0", path = "wavegraph-vm" }
+ wavegraph-voices = { version = "0.3.0-pre", path = "wavegraph-voices" }
+diff --git a/wavegraph-arp/CHANGELOG.md b/wavegraph-arp/CHANGELOG.md
+index cb2244f4d9346f522e9d54b82ab8072215071391..fe4c3dc254dcb2bf156d5f1548f3b3490a8f32b3 100644
+--- a/wavegraph-arp/CHANGELOG.md
++++ b/wavegraph-arp/CHANGELOG.md
+@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
+-## Unreleased
++## 0.3.0 (2026-12-27)
+ 
+ - Add `Chord::retain` so a host can remove one input's held and latched
+   notes while keeping the other inputs in strike order.
+diff --git a/wavegraph-arp/Cargo.toml b/wavegraph-arp/Cargo.toml
+index cb0fd99a7d33811d9d50735534717b60ebd9390a..ced1e7f8a0624794668df23630a58e76acde8b92 100644
+--- a/wavegraph-arp/Cargo.toml
++++ b/wavegraph-arp/Cargo.toml
+@@ -1,7 +1,7 @@
+ [package]
+ name = "wavegraph-arp"
+ description = "A frame-clocked MIDI arpeggiator for WaveGraph patches"
+-version.workspace = true
++version = "0.3.0"
+ edition = "2024"
+ rust-version.workspace = true
+ license.workspace = true
+diff --git a/wavegraph-controller/CHANGELOG.md b/wavegraph-controller/CHANGELOG.md
+index 17d5729470e331bcef597499b08dc63171cccc2d..45ee5c2340da3070f719b2de28453b34e1beafea 100644
+--- a/wavegraph-controller/CHANGELOG.md
++++ b/wavegraph-controller/CHANGELOG.md
+@@ -1,5 +1,10 @@
+ # Changelog
+ 
++## 0.3.0 (2026-12-27)
++
++- Compile MIDI mappings from TOML. Add experimental support for the
++  DJControl Mix, DDJ-200, and DDJ-FLX2 alongside the Mix Ultra.
++
+ ## 0.2.0 (2026-12-12)
+ 
+ - Decode MIDI controls and drive button and pad LEDs on the DJControl Mix Ultra without allocation.
+diff --git a/wavegraph-controller/Cargo.toml b/wavegraph-controller/Cargo.toml
+index ff2416c7abf9563cbe689baa2d12dea810768a27..06761f1d7dafae1385e5795ab8b29d8f030214c2 100644
+--- a/wavegraph-controller/Cargo.toml
++++ b/wavegraph-controller/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "wavegraph-controller"
+-version.workspace = true
++version = "0.3.0"
+ description = "Allocation-free external controller protocols for WaveGraph"
+ edition = "2024"
+ rust-version.workspace = true
+@@ -34,3 +34,6 @@ required-features = ["midir"]
+ 
+ [lints]
+ workspace = true
++
++[package.metadata.docs.rs]
++all-features = true
+diff --git a/wavegraph-controller/LICENSE-APACHE b/wavegraph-controller/LICENSE-APACHE
+new file mode 100644
+index 0000000000000000000000000000000000000000..261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64
+--- /dev/null
++++ b/wavegraph-controller/LICENSE-APACHE
+@@ -0,0 +1,201 @@
++                                 Apache License
++                           Version 2.0, January 2004
++                        http://www.apache.org/licenses/
++
++   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
++
++   1. Definitions.
++
++      "License" shall mean the terms and conditions for use, reproduction,
++      and distribution as defined by Sections 1 through 9 of this document.
++
++      "Licensor" shall mean the copyright owner or entity authorized by
++      the copyright owner that is granting the License.
++
++      "Legal Entity" shall mean the union of the acting entity and all
++      other entities that control, are controlled by, or are under common
++      control with that entity. For the purposes of this definition,
++      "control" means (i) the power, direct or indirect, to cause the
++      direction or management of such entity, whether by contract or
++      otherwise, or (ii) ownership of fifty percent (50%) or more of the
++      outstanding shares, or (iii) beneficial ownership of such entity.
++
++      "You" (or "Your") shall mean an individual or Legal Entity
++      exercising permissions granted by this License.
++
++      "Source" form shall mean the preferred form for making modifications,
++      including but not limited to software source code, documentation
++      source, and configuration files.
++
++      "Object" form shall mean any form resulting from mechanical
++      transformation or translation of a Source form, including but
++      not limited to compiled object code, generated documentation,
++      and conversions to other media types.
++
++      "Work" shall mean the work of authorship, whether in Source or
++      Object form, made available under the License, as indicated by a
++      copyright notice that is included in or attached to the work
++      (an example is provided in the Appendix below).
++
++      "Derivative Works" shall mean any work, whether in Source or Object
++      form, that is based on (or derived from) the Work and for which the
++      editorial revisions, annotations, elaborations, or other modifications
++      represent, as a whole, an original work of authorship. For the purposes
++      of this License, Derivative Works shall not include works that remain
++      separable from, or merely link (or bind by name) to the interfaces of,
++      the Work and Derivative Works thereof.
++
++      "Contribution" shall mean any work of authorship, including
++      the original version of the Work and any modifications or additions
++      to that Work or Derivative Works thereof, that is intentionally
++      submitted to Licensor for inclusion in the Work by the copyright owner
++      or by an individual or Legal Entity authorized to submit on behalf of
++      the copyright owner. For the purposes of this definition, "submitted"
++      means any form of electronic, verbal, or written communication sent
++      to the Licensor or its representatives, including but not limited to
++      communication on electronic mailing lists, source code control systems,
++      and issue tracking systems that are managed by, or on behalf of, the
++      Licensor for the purpose of discussing and improving the Work, but
++      excluding communication that is conspicuously marked or otherwise
++      designated in writing by the copyright owner as "Not a Contribution."
++
++      "Contributor" shall mean Licensor and any individual or Legal Entity
++      on behalf of whom a Contribution has been received by Licensor and
++      subsequently incorporated within the Work.
++
++   2. Grant of Copyright License. Subject to the terms and conditions of
++      this License, each Contributor hereby grants to You a perpetual,
++      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++      copyright license to reproduce, prepare Derivative Works of,
++      publicly display, publicly perform, sublicense, and distribute the
++      Work and such Derivative Works in Source or Object form.
++
++   3. Grant of Patent License. Subject to the terms and conditions of
++      this License, each Contributor hereby grants to You a perpetual,
++      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++      (except as stated in this section) patent license to make, have made,
++      use, offer to sell, sell, import, and otherwise transfer the Work,
++      where such license applies only to those patent claims licensable
++      by such Contributor that are necessarily infringed by their
++      Contribution(s) alone or by combination of their Contribution(s)
++      with the Work to which such Contribution(s) was submitted. If You
++      institute patent litigation against any entity (including a
++      cross-claim or counterclaim in a lawsuit) alleging that the Work
++      or a Contribution incorporated within the Work constitutes direct
++      or contributory patent infringement, then any patent licenses
++      granted to You under this License for that Work shall terminate
++      as of the date such litigation is filed.
++
++   4. Redistribution. You may reproduce and distribute copies of the
++      Work or Derivative Works thereof in any medium, with or without
++      modifications, and in Source or Object form, provided that You
++      meet the following conditions:
++
++      (a) You must give any other recipients of the Work or
++          Derivative Works a copy of this License; and
++
++      (b) You must cause any modified files to carry prominent notices
++          stating that You changed the files; and
++
++      (c) You must retain, in the Source form of any Derivative Works
++          that You distribute, all copyright, patent, trademark, and
++          attribution notices from the Source form of the Work,
++          excluding those notices that do not pertain to any part of
++          the Derivative Works; and
++
++      (d) If the Work includes a "NOTICE" text file as part of its
++          distribution, then any Derivative Works that You distribute must
++          include a readable copy of the attribution notices contained
++          within such NOTICE file, excluding those notices that do not
++          pertain to any part of the Derivative Works, in at least one
++          of the following places: within a NOTICE text file distributed
++          as part of the Derivative Works; within the Source form or
++          documentation, if provided along with the Derivative Works; or,
++          within a display generated by the Derivative Works, if and
++          wherever such third-party notices normally appear. The contents
++          of the NOTICE file are for informational purposes only and
++          do not modify the License. You may add Your own attribution
++          notices within Derivative Works that You distribute, alongside
++          or as an addendum to the NOTICE text from the Work, provided
++          that such additional attribution notices cannot be construed
++          as modifying the License.
++
++      You may add Your own copyright statement to Your modifications and
++      may provide additional or different license terms and conditions
++      for use, reproduction, or distribution of Your modifications, or
++      for any such Derivative Works as a whole, provided Your use,
++      reproduction, and distribution of the Work otherwise complies with
++      the conditions stated in this License.
++
++   5. Submission of Contributions. Unless You explicitly state otherwise,
++      any Contribution intentionally submitted for inclusion in the Work
++      by You to the Licensor shall be under the terms and conditions of
++      this License, without any additional terms or conditions.
++      Notwithstanding the above, nothing herein shall supersede or modify
++      the terms of any separate license agreement you may have executed
++      with Licensor regarding such Contributions.
++
++   6. Trademarks. This License does not grant permission to use the trade
++      names, trademarks, service marks, or product names of the Licensor,
++      except as required for reasonable and customary use in describing the
++      origin of the Work and reproducing the content of the NOTICE file.
++
++   7. Disclaimer of Warranty. Unless required by applicable law or
++      agreed to in writing, Licensor provides the Work (and each
++      Contributor provides its Contributions) on an "AS IS" BASIS,
++      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
++      implied, including, without limitation, any warranties or conditions
++      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
++      PARTICULAR PURPOSE. You are solely responsible for determining the
++      appropriateness of using or redistributing the Work and assume any
++      risks associated with Your exercise of permissions under this License.
++
++   8. Limitation of Liability. In no event and under no legal theory,
++      whether in tort (including negligence), contract, or otherwise,
++      unless required by applicable law (such as deliberate and grossly
++      negligent acts) or agreed to in writing, shall any Contributor be
++      liable to You for damages, including any direct, indirect, special,
++      incidental, or consequential damages of any character arising as a
++      result of this License or out of the use or inability to use the
++      Work (including but not limited to damages for loss of goodwill,
++      work stoppage, computer failure or malfunction, or any and all
++      other commercial damages or losses), even if such Contributor
++      has been advised of the possibility of such damages.
++
++   9. Accepting Warranty or Additional Liability. While redistributing
++      the Work or Derivative Works thereof, You may choose to offer,
++      and charge a fee for, acceptance of support, warranty, indemnity,
++      or other liability obligations and/or rights consistent with this
++      License. However, in accepting such obligations, You may act only
++      on Your own behalf and on Your sole responsibility, not on behalf
++      of any other Contributor, and only if You agree to indemnify,
++      defend, and hold each Contributor harmless for any liability
++      incurred by, or claims asserted against, such Contributor by reason
++      of your accepting any such warranty or additional liability.
++
++   END OF TERMS AND CONDITIONS
++
++   APPENDIX: How to apply the Apache License to your work.
++
++      To apply the Apache License to your work, attach the following
++      boilerplate notice, with the fields enclosed by brackets "[]"
++      replaced with your own identifying information. (Don't include
++      the brackets!)  The text should be enclosed in the appropriate
++      comment syntax for the file format. We also recommend that a
++      file or class name and description of purpose be included on the
++      same "printed page" as the copyright notice for easier
++      identification within third-party archives.
++
++   Copyright [yyyy] [name of copyright owner]
++
++   Licensed under the Apache License, Version 2.0 (the "License");
++   you may not use this file except in compliance with the License.
++   You may obtain a copy of the License at
++
++       http://www.apache.org/licenses/LICENSE-2.0
++
++   Unless required by applicable law or agreed to in writing, software
++   distributed under the License is distributed on an "AS IS" BASIS,
++   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++   See the License for the specific language governing permissions and
++   limitations under the License.
+diff --git a/wavegraph-controller/LICENSE-MIT b/wavegraph-controller/LICENSE-MIT
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d084d82c7b4ed4028e056180b2aeebfd78f86fb
+--- /dev/null
++++ b/wavegraph-controller/LICENSE-MIT
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2026 WaveGraph Developers
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/wavegraph-dj-core/CHANGELOG.md b/wavegraph-dj-core/CHANGELOG.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..4072b7d843ffc116afb5ce8e2ec444475fe11d1b
+--- /dev/null
++++ b/wavegraph-dj-core/CHANGELOG.md
+@@ -0,0 +1,5 @@
++# Changelog
++
++## 0.3.0 (2026-12-27)
++
++- Add cue transport, deck focus, waveform colors, and PCM16 decimation.
+diff --git a/wavegraph-dj-core/Cargo.toml b/wavegraph-dj-core/Cargo.toml
+index 1c8b88c64880e4c5af00a1e377eb8847af0ac728..24607aa3a23b26898821d14c513c11e7dbc2343a 100644
+--- a/wavegraph-dj-core/Cargo.toml
++++ b/wavegraph-dj-core/Cargo.toml
+@@ -1,7 +1,7 @@
+ [package]
+ name = "wavegraph-dj-core"
+ description = "Deck transport and cue gestures for WaveGraph DJ and DJFM"
+-version.workspace = true
++version = "0.3.0"
+ edition = "2024"
+ rust-version.workspace = true
+ license.workspace = true
+diff --git a/wavegraph-dj-core/LICENSE-APACHE b/wavegraph-dj-core/LICENSE-APACHE
+new file mode 100644
+index 0000000000000000000000000000000000000000..261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64
+--- /dev/null
++++ b/wavegraph-dj-core/LICENSE-APACHE
+@@ -0,0 +1,201 @@
++                                 Apache License
++                           Version 2.0, January 2004
++                        http://www.apache.org/licenses/
++
++   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
++
++   1. Definitions.
++
++      "License" shall mean the terms and conditions for use, reproduction,
++      and distribution as defined by Sections 1 through 9 of this document.
++
++      "Licensor" shall mean the copyright owner or entity authorized by
++      the copyright owner that is granting the License.
++
++      "Legal Entity" shall mean the union of the acting entity and all
++      other entities that control, are controlled by, or are under common
++      control with that entity. For the purposes of this definition,
++      "control" means (i) the power, direct or indirect, to cause the
++      direction or management of such entity, whether by contract or
++      otherwise, or (ii) ownership of fifty percent (50%) or more of the
++      outstanding shares, or (iii) beneficial ownership of such entity.
++
++      "You" (or "Your") shall mean an individual or Legal Entity
++      exercising permissions granted by this License.
++
++      "Source" form shall mean the preferred form for making modifications,
++      including but not limited to software source code, documentation
++      source, and configuration files.
++
++      "Object" form shall mean any form resulting from mechanical
++      transformation or translation of a Source form, including but
++      not limited to compiled object code, generated documentation,
++      and conversions to other media types.
++
++      "Work" shall mean the work of authorship, whether in Source or
++      Object form, made available under the License, as indicated by a
++      copyright notice that is included in or attached to the work
++      (an example is provided in the Appendix below).
++
++      "Derivative Works" shall mean any work, whether in Source or Object
++      form, that is based on (or derived from) the Work and for which the
++      editorial revisions, annotations, elaborations, or other modifications
++      represent, as a whole, an original work of authorship. For the purposes
++      of this License, Derivative Works shall not include works that remain
++      separable from, or merely link (or bind by name) to the interfaces of,
++      the Work and Derivative Works thereof.
++
++      "Contribution" shall mean any work of authorship, including
++      the original version of the Work and any modifications or additions
++      to that Work or Derivative Works thereof, that is intentionally
++      submitted to Licensor for inclusion in the Work by the copyright owner
++      or by an individual or Legal Entity authorized to submit on behalf of
++      the copyright owner. For the purposes of this definition, "submitted"
++      means any form of electronic, verbal, or written communication sent
++      to the Licensor or its representatives, including but not limited to
++      communication on electronic mailing lists, source code control systems,
++      and issue tracking systems that are managed by, or on behalf of, the
++      Licensor for the purpose of discussing and improving the Work, but
++      excluding communication that is conspicuously marked or otherwise
++      designated in writing by the copyright owner as "Not a Contribution."
++
++      "Contributor" shall mean Licensor and any individual or Legal Entity
++      on behalf of whom a Contribution has been received by Licensor and
++      subsequently incorporated within the Work.
++
++   2. Grant of Copyright License. Subject to the terms and conditions of
++      this License, each Contributor hereby grants to You a perpetual,
++      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++      copyright license to reproduce, prepare Derivative Works of,
++      publicly display, publicly perform, sublicense, and distribute the
++      Work and such Derivative Works in Source or Object form.
++
++   3. Grant of Patent License. Subject to the terms and conditions of
++      this License, each Contributor hereby grants to You a perpetual,
++      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++      (except as stated in this section) patent license to make, have made,
++      use, offer to sell, sell, import, and otherwise transfer the Work,
++      where such license applies only to those patent claims licensable
++      by such Contributor that are necessarily infringed by their
++      Contribution(s) alone or by combination of their Contribution(s)
++      with the Work to which such Contribution(s) was submitted. If You
++      institute patent litigation against any entity (including a
++      cross-claim or counterclaim in a lawsuit) alleging that the Work
++      or a Contribution incorporated within the Work constitutes direct
++      or contributory patent infringement, then any patent licenses
++      granted to You under this License for that Work shall terminate
++      as of the date such litigation is filed.
++
++   4. Redistribution. You may reproduce and distribute copies of the
++      Work or Derivative Works thereof in any medium, with or without
++      modifications, and in Source or Object form, provided that You
++      meet the following conditions:
++
++      (a) You must give any other recipients of the Work or
++          Derivative Works a copy of this License; and
++
++      (b) You must cause any modified files to carry prominent notices
++          stating that You changed the files; and
++
++      (c) You must retain, in the Source form of any Derivative Works
++          that You distribute, all copyright, patent, trademark, and
++          attribution notices from the Source form of the Work,
++          excluding those notices that do not pertain to any part of
++          the Derivative Works; and
++
++      (d) If the Work includes a "NOTICE" text file as part of its
++          distribution, then any Derivative Works that You distribute must
++          include a readable copy of the attribution notices contained
++          within such NOTICE file, excluding those notices that do not
++          pertain to any part of the Derivative Works, in at least one
++          of the following places: within a NOTICE text file distributed
++          as part of the Derivative Works; within the Source form or
++          documentation, if provided along with the Derivative Works; or,
++          within a display generated by the Derivative Works, if and
++          wherever such third-party notices normally appear. The contents
++          of the NOTICE file are for informational purposes only and
++          do not modify the License. You may add Your own attribution
++          notices within Derivative Works that You distribute, alongside
++          or as an addendum to the NOTICE text from the Work, provided
++          that such additional attribution notices cannot be construed
++          as modifying the License.
++
++      You may add Your own copyright statement to Your modifications and
++      may provide additional or different license terms and conditions
++      for use, reproduction, or distribution of Your modifications, or
++      for any such Derivative Works as a whole, provided Your use,
++      reproduction, and distribution of the Work otherwise complies with
++      the conditions stated in this License.
++
++   5. Submission of Contributions. Unless You explicitly state otherwise,
++      any Contribution intentionally submitted for inclusion in the Work
++      by You to the Licensor shall be under the terms and conditions of
++      this License, without any additional terms or conditions.
++      Notwithstanding the above, nothing herein shall supersede or modify
++      the terms of any separate license agreement you may have executed
++      with Licensor regarding such Contributions.
++
++   6. Trademarks. This License does not grant permission to use the trade
++      names, trademarks, service marks, or product names of the Licensor,
++      except as required for reasonable and customary use in describing the
++      origin of the Work and reproducing the content of the NOTICE file.
++
++   7. Disclaimer of Warranty. Unless required by applicable law or
++      agreed to in writing, Licensor provides the Work (and each
++      Contributor provides its Contributions) on an "AS IS" BASIS,
++      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
++      implied, including, without limitation, any warranties or conditions
++      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
++      PARTICULAR PURPOSE. You are solely responsible for determining the
++      appropriateness of using or redistributing the Work and assume any
++      risks associated with Your exercise of permissions under this License.
++
++   8. Limitation of Liability. In no event and under no legal theory,
++      whether in tort (including negligence), contract, or otherwise,
++      unless required by applicable law (such as deliberate and grossly
++      negligent acts) or agreed to in writing, shall any Contributor be
++      liable to You for damages, including any direct, indirect, special,
++      incidental, or consequential damages of any character arising as a
++      result of this License or out of the use or inability to use the
++      Work (including but not limited to damages for loss of goodwill,
++      work stoppage, computer failure or malfunction, or any and all
++      other commercial damages or losses), even if such Contributor
++      has been advised of the possibility of such damages.
++
++   9. Accepting Warranty or Additional Liability. While redistributing
++      the Work or Derivative Works thereof, You may choose to offer,
++      and charge a fee for, acceptance of support, warranty, indemnity,
++      or other liability obligations and/or rights consistent with this
++      License. However, in accepting such obligations, You may act only
++      on Your own behalf and on Your sole responsibility, not on behalf
++      of any other Contributor, and only if You agree to indemnify,
++      defend, and hold each Contributor harmless for any liability
++      incurred by, or claims asserted against, such Contributor by reason
++      of your accepting any such warranty or additional liability.
++
++   END OF TERMS AND CONDITIONS
++
++   APPENDIX: How to apply the Apache License to your work.
++
++      To apply the Apache License to your work, attach the following
++      boilerplate notice, with the fields enclosed by brackets "[]"
++      replaced with your own identifying information. (Don't include
++      the brackets!)  The text should be enclosed in the appropriate
++      comment syntax for the file format. We also recommend that a
++      file or class name and description of purpose be included on the
++      same "printed page" as the copyright notice for easier
++      identification within third-party archives.
++
++   Copyright [yyyy] [name of copyright owner]
++
++   Licensed under the Apache License, Version 2.0 (the "License");
++   you may not use this file except in compliance with the License.
++   You may obtain a copy of the License at
++
++       http://www.apache.org/licenses/LICENSE-2.0
++
++   Unless required by applicable law or agreed to in writing, software
++   distributed under the License is distributed on an "AS IS" BASIS,
++   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++   See the License for the specific language governing permissions and
++   limitations under the License.
+diff --git a/wavegraph-dj-core/LICENSE-MIT b/wavegraph-dj-core/LICENSE-MIT
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d084d82c7b4ed4028e056180b2aeebfd78f86fb
+--- /dev/null
++++ b/wavegraph-dj-core/LICENSE-MIT
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2026 WaveGraph Developers
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/wavegraph-dj-core/README.md b/wavegraph-dj-core/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..d7d7bb759aa7a050907b6b743bbeb17b44b7c96e
+--- /dev/null
++++ b/wavegraph-dj-core/README.md
+@@ -0,0 +1,10 @@
++# wavegraph-dj-core
++
++Shared `no_std` deck logic for WaveGraph DJ and DJFM.
++
++`Cues` tracks a master cue and eight hot cues. The host supplies frame
++positions and applies each returned `Jump` to its playback engine.
++`DeckFocus` follows changes in playback across two decks.
++
++Use `decimate::Decimator` to reduce the sample rate of PCM16 streams
++by a factor of two or four. Keep its filter state across packets.
+diff --git a/wavegraph-envelopes/CHANGELOG.md b/wavegraph-envelopes/CHANGELOG.md
+index 5f40afa9ca322192cdd1f6756e447eebf49217be..aadb8a8e1e0df210e75cfc37ab93050c52848fa6 100644
+--- a/wavegraph-envelopes/CHANGELOG.md
++++ b/wavegraph-envelopes/CHANGELOG.md
+@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
++## 0.3.0 (2026-12-27)
++
++- Advance ADSR envelopes across constant or inaudible spans with
++  `advance_if_constant` and `advance_by`.
++
+ ## 0.2.0 (2026-12-12)
+ 
+ - Rename the crate from `wavegraph-adsr` to `wavegraph-envelopes`. Its ADSR
+diff --git a/wavegraph-envelopes/Cargo.toml b/wavegraph-envelopes/Cargo.toml
+index 349caf82d97c2a0bcee083e8ac7ea0beba1c8ac5..c448614ba6d0eee097c8bf7ca4adc993db308e58 100644
+--- a/wavegraph-envelopes/Cargo.toml
++++ b/wavegraph-envelopes/Cargo.toml
+@@ -1,7 +1,7 @@
+ [package]
+ name = "wavegraph-envelopes"
+ description = "Sample-clocked ADSR and multistage linear envelopes for WaveGraph"
+-version.workspace = true
++version = "0.3.0"
+ edition = "2024"
+ rust-version.workspace = true
+ license.workspace = true
+diff --git a/wavegraph-lfo/CHANGELOG.md b/wavegraph-lfo/CHANGELOG.md
+index 5b1c6af2e81e61d33424e36e6652196c0932ddc3..3848cb7e5e0ca7920e1cf41bacf0f3be172ce95f 100644
+--- a/wavegraph-lfo/CHANGELOG.md
++++ b/wavegraph-lfo/CHANGELOG.md
+@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
++## 0.3.0 (2026-12-27)
++
++- Add `Phase::ZERO` and `Phase::unipolar_triangle_q15`. Use the
++  parameter types from `wavegraph-core` 0.3.
++
+ ## 0.2.0 (2026-12-12)
+ 
+ - Use `ParameterOffset` to apply discrete modulation to a typed parameter address without changing the underlying program.
+diff --git a/wavegraph-lfo/Cargo.toml b/wavegraph-lfo/Cargo.toml
+index 5f38954f5a2d8d7ad1d56cd262cddffae69ba28f..8ef023620e976100b279402c004b0c5226c85fc8 100644
+--- a/wavegraph-lfo/Cargo.toml
++++ b/wavegraph-lfo/Cargo.toml
+@@ -1,7 +1,7 @@
+ [package]
+ name = "wavegraph-lfo"
+ description = "A frame-clocked control-rate LFO for WaveGraph patches"
+-version.workspace = true
++version = "0.3.0"
+ edition = "2024"
+ rust-version.workspace = true
+ license.workspace = true
+diff --git a/wavegraph-rbox/CHANGELOG.md b/wavegraph-rbox/CHANGELOG.md
+index 609f5509107b4f0c30e4ed4d96ddd9c6df0ccb85..33915a6e07bf3fa42587cfef967430b6c3d0baaf 100644
+--- a/wavegraph-rbox/CHANGELOG.md
++++ b/wavegraph-rbox/CHANGELOG.md
+@@ -1,5 +1,9 @@
+ # Changelog
+ 
++## 0.3.0 (2026-12-27)
++
++- Update the crate for WaveGraph 0.3. The ANLZ API is unchanged.
++
+ ## 0.2.0 (2026-12-12)
+ 
+ - Read and write rekordbox track analysis files without allocation. Enable `std` for file and stream adapters.
+diff --git a/wavegraph-rbox/Cargo.toml b/wavegraph-rbox/Cargo.toml
+index ee13dafa3e4546f1ef454685a18baed411a0a5cf..45cc64ecf1899a33bbcf8ab2357496979c5ac26e 100644
+--- a/wavegraph-rbox/Cargo.toml
++++ b/wavegraph-rbox/Cargo.toml
+@@ -1,7 +1,7 @@
+ [package]
+ name = "wavegraph-rbox"
+ description = "Streaming rekordbox ANLZ readers and writers for desktop and embedded Rust"
+-version.workspace = true
++version = "0.3.0"
+ edition = "2024"
+ rust-version.workspace = true
+ license.workspace = true
+@@ -18,3 +18,6 @@ workspace = true
+ 
+ [target.'cfg(target_os = "none")'.dev-dependencies]
+ fm1-rticx.workspace = true
++
++[package.metadata.docs.rs]
++all-features = true
+diff --git a/wavegraph-sequencer/CHANGELOG.md b/wavegraph-sequencer/CHANGELOG.md
+index 053ba946293f61ee34c33a371ff8603317be1fab..96140acb95712b922725a56c3a645f5f816751a4 100644
+--- a/wavegraph-sequencer/CHANGELOG.md
++++ b/wavegraph-sequencer/CHANGELOG.md
+@@ -5,10 +5,12 @@ All notable changes to this project will be documented in this file.
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
+-## Unreleased
++## 0.3.0 (2026-12-27)
+ 
+ ### Added
+ 
++- Rotate a range of steps within a bar with `block::Span`.
++
+ - Share live launch boundaries and revision readback with `When` and `LoopStatus`.
+ - Compose, transform, and compile beat-based phrases with the optional
+   `alloc` feature. Import timed MIDI clips, shape native parameter ramps,
+diff --git a/wavegraph-sequencer/Cargo.toml b/wavegraph-sequencer/Cargo.toml
+index 4d120e7110eb65c6f8abc9ed975c021c56bb086a..77644d739f0de12d1e93d21855737c8e4cab6d6c 100644
+--- a/wavegraph-sequencer/Cargo.toml
++++ b/wavegraph-sequencer/Cargo.toml
+@@ -1,7 +1,7 @@
+ [package]
+ name = "wavegraph-sequencer"
+ description = "Allocation-free clip playback, transport and arrangements for WaveGraph"
+-version.workspace = true
++version = "0.3.0"
+ edition = "2024"
+ rust-version.workspace = true
+ license.workspace = true
