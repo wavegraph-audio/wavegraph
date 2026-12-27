@@ -8,6 +8,8 @@ LASRGun_Retro = "LASRGun_Retro"
 VOCAL_FO = "VOCAL_FO"
 
 [default.extend-words]
+# USB serial interface engine.
+SIE = "SIE"
 # Preserve the M-VAVE brand name.
 VAVE = "VAVE"
 # Nths

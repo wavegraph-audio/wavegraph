@@ -519,7 +519,10 @@ mod tests {
         track.overview.push(0xff).expect("one column");
         screen.set_page(page.clone());
         screen.draw(&mut frame, &c, status);
-        assert_eq!(frame[22 * WIDTH + 4], MINT);
+        assert_eq!(
+            frame[22 * WIDTH + 4],
+            rgb565(wavegraph_dj_core::WAVEFORM_FALLBACK)
+        );
         // The static preview belongs in the overview only. Waiting for
         // the decoder must not paint it as time-based PCM.
         assert_eq!(frame[180 * WIDTH + 82], Rgb565::BLACK);

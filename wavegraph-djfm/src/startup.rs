@@ -23,8 +23,25 @@ impl Intro {
     }
 }
 
+/// A configured computer owns USB0 until physical unplug or a failed reset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(any(test, target_os = "none")),
+    allow(dead_code, reason = "The desktop preview has no USB0 port.")
+)]
+pub(crate) enum Midi {
+    Ready,
+    Suspended,
+    Blocked,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Startup {
+    #[cfg_attr(
+        not(any(test, target_os = "none")),
+        allow(dead_code, reason = "Only a connected USB host can enter this page.")
+    )]
+    Computer(Midi),
     Waiting,
     /// The first listing succeeded. Wait for a radio poll after the intro.
     Mounted,
@@ -119,6 +136,21 @@ mod tests {
             |s| s == button.into(),
             |e| i8::from(e == Encoder::Select),
         );
+    }
+
+    #[test]
+    fn a_computer_can_skip_the_intro_but_never_open_a_stale_drive() {
+        let mut c = Controls::boot();
+        for state in [Midi::Ready, Midi::Suspended, Midi::Ready, Midi::Blocked] {
+            c.startup = Startup::Computer(state);
+            press(&mut c, Button::Home);
+            press(&mut c, Button::Sel);
+            c.check_startup(300, LinkState::Ready(true), false);
+            assert_eq!(c.intro, Intro::Skip);
+            assert_eq!(c.startup, Startup::Computer(state));
+            assert!(!c.browser.open);
+            assert!(!c.startup.offers_sel());
+        }
     }
 
     #[test]

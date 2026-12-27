@@ -10,7 +10,7 @@ use gpui::{Bounds, Context, NativeView, Pixels, Window};
 use wgpu::{CurrentSurfaceTexture, TextureFormat};
 
 use super::{
-    COLORS, HALF_WINDOW, Lane,
+    HALF_WINDOW, Lane,
     mesh::{MeshLane, MeshView},
 };
 use crate::ui::Performance;
@@ -330,7 +330,7 @@ impl Renderer {
             }
         };
         let mut ready = true;
-        for (i, (mesh, source)) in self.lanes.iter_mut().zip(lanes).enumerate() {
+        for (mesh, source) in self.lanes.iter_mut().zip(lanes) {
             ready &= mesh.prepare(
                 &self.device,
                 &self.queue,
@@ -341,7 +341,7 @@ impl Renderer {
                     span: source.pitch.source_frames(2 * HALF_WINDOW),
                     width,
                     gain: source.gain,
-                    deck_color: COLORS[i],
+                    deck_color: wavegraph_dj_core::WAVEFORM_FALLBACK,
                 },
             );
         }

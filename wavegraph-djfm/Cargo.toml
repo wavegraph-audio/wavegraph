@@ -16,8 +16,9 @@ phase-fir = ["browser", "fm1-audio/resample", "fm1-audio/dsp"]
 fft-dct = ["wavegraph-mp3?/fft-dct"]
 # Only for an isolated test unit. USB MIDI can interrupt the performance.
 bench = ["fm1/usb-midi-copy"]
-# One powered stick on USB0. The Mix Ultra stays on the radio.
+# USB0 probes for a powered drive or a computer. The Mix Ultra stays on the radio.
 browser = [
+    "fm1/firmware-update", "fm1/usb-host", "fm1/usb-midi-copy",
     "hercules", "dep:wavegraph-media", "dep:fm1-fat32", "dep:embassy-futures", "dep:embassy-sync",
     "dep:bytemuck", "dep:wavegraph-flac",
     "wavegraph-media/anlz", "dep:wavegraph-mp3",

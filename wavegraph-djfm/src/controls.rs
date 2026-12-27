@@ -108,6 +108,14 @@ pub enum Bank {
     Edit,
 }
 
+/// The reason a SYNC press could not link the decks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SyncUnavailable {
+    Tracks,
+    Analysis,
+    Range,
+}
+
 /// One deck's transport, platter, and insert.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
@@ -350,6 +358,10 @@ pub struct Controls {
     bpm: [u32; 2],
     #[cfg(feature = "browser")]
     supplied: [bool; 2],
+    /// Sequence number and result of the latest SYNC request. Repeated
+    /// presses can refresh the same notice without a clock in the controls.
+    #[cfg(feature = "browser")]
+    pub(crate) sync_notice: (u8, Option<SyncUnavailable>),
     /// Only CPU0 needs the markers. Keep them out of each audio job.
     #[cfg(feature = "hercules")]
     pub(crate) cues: [wavegraph_dj_core::Cues; 2],
@@ -391,6 +403,8 @@ impl Controls {
             bpm: [0; 2],
             #[cfg(feature = "browser")]
             supplied: [false; 2],
+            #[cfg(feature = "browser")]
+            sync_notice: (0, None),
             #[cfg(feature = "hercules")]
             cues: [wavegraph_dj_core::Cues::EMPTY; 2],
             focus: 0,
@@ -426,6 +440,11 @@ impl Controls {
         }
         #[cfg(feature = "browser")]
         if self.startup.waiting() {
+            if matches!(self.startup, crate::startup::Startup::Computer(_))
+                && self.intro == crate::startup::Intro::Skip
+            {
+                buttons.unregister(Id::Home);
+            }
             if self.startup.offers_sel() {
                 buttons.register(Id::Sel).pulse(Rate::Slow);
             }
@@ -486,7 +505,7 @@ impl Controls {
         }
         if self.sync_active() {
             buttons.register(Id::Seq).steady();
-        } else if self.match_target(self.focus).is_some() {
+        } else if self.can_request_sync() {
             buttons.register(Id::Seq).dim();
         } else {
             buttons.unregister(Id::Seq);
@@ -599,7 +618,9 @@ impl Controls {
         if self.startup.waiting() {
             if buttons[Id::Home].pressed() {
                 self.intro = crate::startup::Intro::Skip;
-                self.startup = crate::startup::Startup::Running;
+                if !matches!(self.startup, crate::startup::Startup::Computer(_)) {
+                    self.startup = crate::startup::Startup::Running;
+                }
                 self.browser.home();
             } else if buttons[Id::Sel].pressed() {
                 self.startup = crate::startup::Startup::Standalone;
@@ -644,8 +665,8 @@ impl Controls {
         );
         #[cfg(not(feature = "browser"))]
         let browsing = false;
-        let sync_edge = !browsing && buttons[Id::Seq].pressed();
-        if sync_edge {
+        let was_synced = self.sync_active();
+        if !browsing && buttons[Id::Seq].pressed() {
             self.toggle_sync(self.focus);
         }
         if !browsing {
@@ -745,7 +766,7 @@ impl Controls {
             Bank::Mix => {
                 // Do not let a turn from the unlink sweep replace the
                 // restored tempo. Both channel gains stay live.
-                let frozen = sync_edge || self.sync_active();
+                let frozen = was_synced || self.sync_active();
                 self.decks[0].mix(if frozen { 0 } else { k1 }, k2);
                 self.decks[1].mix(if frozen { 0 } else { k4 }, k3);
             }
@@ -949,12 +970,14 @@ mod tests {
         c.set_bpm(0, 12_000);
         c.estimate_bpm(0, 14_000);
         c.decks[0].playing = true;
-        assert!(!c.buttons()[Id::Seq].available());
+        assert!(c.buttons()[Id::Seq].available());
         c.estimate_bpm(1, 12_961);
         c.toggle_sync(0);
         assert!(!c.sync_active(), "do not clamp a false match");
+        assert_eq!(c.sync_notice.1, Some(SyncUnavailable::Range));
         c.estimate_bpm(1, 12_960);
         c.toggle_sync(0);
+        assert_eq!(c.sync_notice.1, None);
         assert_eq!(c.decks[0].pitch, 80);
         c.estimate_bpm(1, 12_635);
         assert_eq!(c.decks[1].bpm_tenths(12_635), 1296);
@@ -966,7 +989,7 @@ mod tests {
         assert_eq!(c.decks[0].pitch, 0);
         assert!(!c.sync_active());
         c.decks[1].usb_audio = crate::stream::State::Ready;
-        assert!(!c.buttons()[Id::Seq].available());
+        assert!(c.buttons()[Id::Seq].available());
         c.set_bpm(1, 11_040);
         c.toggle_sync(0);
         assert_eq!(c.decks[0].pitch, -80);

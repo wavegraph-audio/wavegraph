@@ -17,6 +17,8 @@ mod medium;
 mod pdb;
 #[cfg(any(target_os = "none", test))]
 mod reconnect;
+#[cfg(any(target_os = "none", test))]
+mod role;
 mod snapshot;
 #[cfg(target_os = "none")]
 pub(crate) mod usb;

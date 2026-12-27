@@ -5,6 +5,7 @@ use super::{
     Browser, Catalog, Command, Dwell, View,
     drive::Label,
     reconnect::{Exchange, ReadBuffer, Recovery, Server, poll_read},
+    role::{self, Next, Search},
 };
 use crate::{controls::Controls, stream::Player};
 use core::{
@@ -16,8 +17,9 @@ use embassy_futures::select::{Either, select};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use fm1::{
-    usb::UsbPort,
+    usb::{UsbPort, UsbProbe},
     usb_host::{Error as UsbError, Port, StorageHost},
+    usb_midi::MidiDevice,
 };
 use fm1_fat32::{Error, usb};
 
@@ -54,11 +56,18 @@ fn storage() -> &'static mut Catalog {
 
 /// Keep the mounted session's scratch space out of decoder setup on SOFT0.
 /// Setup uses about 30 KiB and a USB poll can reserve another 24 KiB.
-/// Inlining both into the same poll exceeds the 48 KiB supervisor stack.
+/// Do not stack their scratch spaces on the 44 KiB supervisor stack.
 /// The boundary must be on the poll itself, not the future constructor.
 #[inline(never)]
 fn poll_session<F: Future>(session: Pin<&mut F>, cx: &mut Context<'_>) -> Poll<F::Output> {
     session.poll(cx)
+}
+
+fn waiting() {
+    PAGE.signal(View::message(
+        "Waiting for USB",
+        "Connect a powered FAT32 stick",
+    ));
 }
 
 /// A new drive starts with no old gestures, file handles, or bookmarks.
@@ -70,25 +79,24 @@ pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut
         PAGE.signal(page);
         core::future::pending::<()>().await;
     }
-    // SAFETY: This opt-in image requires the BSP's qualified USB host
-    // setup. USB0 is exclusive with interrupts masked. RX writes must stay
-    // within each 2 KiB arena and EP1 TX within its 68 bytes. Completion
-    // and SSYNC must hand the buffers back to CPU0. Reset and disconnect
-    // must retire DMA before buffer reuse, including on the loader path.
-    let mut host = unsafe { port.into_storage_host() };
+    let mut socket = Socket::Probe(port.probe());
     let catalog = storage();
     let mut player = Player::take();
     let mut mount = Recovery::default();
-    PAGE.signal(View::message(
-        "Waiting for USB",
-        "Connect a powered FAT32 stick",
-    ));
+    let mut drive_after = 0;
+    waiting();
     loop {
-        let started = now();
+        let mut started = now();
         let exchange = Exchange::default();
         let result = {
             let mut active = pin!(select(
-                serve(&mut host, &exchange, mount.limit()),
+                serve(
+                    &mut socket,
+                    &exchange,
+                    mount.limit(),
+                    &mut started,
+                    drive_after
+                ),
                 session(&exchange, &mut input, catalog, &mut player),
             ));
             core::future::poll_fn(|cx| poll_session(active.as_mut(), cx)).await
@@ -109,20 +117,40 @@ pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut
         });
         player.clear();
         catalog.clear();
+        // A cancelled probe may have announced a drive while it was
+        // waiting for backoff. Re-arm it so the next search sees it.
+        if matches!(socket, Socket::Probe(_)) && !matches!(exit, Exit::Unsupported) {
+            socket.switch(|port| Socket::Probe(port.probe()));
+        }
+        drive_after = 0;
         let incomplete = matches!(exit, Exit::Unreadable) && !exchange.mounted.get();
         if let Some(wait) = mount.retry_mount(incomplete, started, now()) {
-            Timer::after_millis(wait).await;
+            drive_after = now().saturating_add(wait);
             continue;
         }
         let (title, hint) = match exit {
+            Exit::Computer => {
+                // Only a configured computer displaced the volume. Remember
+                // whether the user was at the decks or waiting for a drive.
+                let Socket::Midi(device) = &mut socket else {
+                    unreachable!()
+                };
+                PAGE.signal(View::message("USB MIDI", "Firmware Hub identity only"));
+                let mut previous = crate::startup::Startup::Waiting;
+                input(&mut |c| {
+                    previous = c.startup;
+                    c.browser = super::Input::new();
+                });
+                role::run(device, |state| {
+                    input(&mut |c| c.startup = crate::startup::Startup::Computer(state));
+                })
+                .await;
+                input(&mut |c| c.startup = previous);
+                waiting();
+                continue;
+            }
             Exit::Changed | Exit::Rescan | Exit::Empty => {
-                PAGE.signal(View::message(
-                    "Waiting for USB",
-                    "Connect a powered FAT32 stick",
-                ));
-                if matches!(exit, Exit::Empty) {
-                    Timer::after_millis(400).await;
-                }
+                waiting();
                 continue;
             }
             Exit::Unsupported => ("Unsupported USB device", "One drive, no hub"),
@@ -132,7 +160,9 @@ pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut
         let mut page = View::message(title, hint);
         page.usb_error = true;
         PAGE.signal(page);
-        Timer::after_millis(1200).await;
+        // Never leave a possibly unconfigured computer attached and
+        // unpolled for the duration of an error message.
+        drive_after = now().saturating_add(1200);
     }
 }
 
@@ -140,6 +170,7 @@ pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut
 /// socket is ordinary at boot. A changed volume starts a fresh library.
 #[derive(Clone, Copy, Debug)]
 enum Exit {
+    Computer,
     Empty,
     Changed,
     Rescan,
@@ -235,7 +266,13 @@ async fn connection(
 /// Keep a failed LBA, the medium fingerprint and one absolute deadline
 /// across failed probes. Repeating a READ is safe. Nothing here can send
 /// a write, interpret a browser gesture, or advance a decoder.
-async fn serve(host: &mut StorageHost, exchange: &Exchange, mount_limit: Option<u64>) -> Exit {
+async fn serve(
+    socket: &mut Socket,
+    exchange: &Exchange,
+    mount_limit: Option<u64>,
+    started: &mut u64,
+    drive_after: u64,
+) -> Exit {
     // A boot failure may require a whole new logical mount. Replacing
     // its exchange must not buy another eight seconds. A healthy initial
     // library scan has no arbitrary total time limit.
@@ -245,19 +282,116 @@ async fn serve(host: &mut StorageHost, exchange: &Exchange, mount_limit: Option<
             if !exchange.mounted.get() {
                 return Exit::Unreadable;
             }
+        } else if drive_after != 0 {
+            // Re-arm the one-shot error notice even if the port stays
+            // empty. A computer can complete detection before this timer.
+            Timer::at(Instant::from_millis(drive_after)).await;
+            waiting();
         }
         core::future::pending().await
     };
-    match select(mount_expired, physical(host, exchange)).await {
+    match select(
+        mount_expired,
+        physical(socket, exchange, started, drive_after),
+    )
+    .await
+    {
         Either::First(exit) | Either::Second(exit) => exit,
     }
 }
 
-async fn physical(host: &mut StorageHost, exchange: &Exchange) -> Exit {
+/// Keep ownership outside both selects. A rescan or a mount timeout can
+/// cancel any await, including device enumeration. Only the synchronous
+/// handoff below moves the token, after all driver borrows have ended.
+enum Socket {
+    Probe(UsbProbe),
+    Host(StorageHost),
+    Midi(MidiDevice),
+    Switching,
+}
+
+impl Socket {
+    fn switch(&mut self, next: impl FnOnce(UsbPort) -> Self) {
+        let port = match core::mem::replace(self, Self::Switching) {
+            Self::Probe(probe) => probe.into_port(),
+            Self::Host(host) => host.into_port(),
+            Self::Midi(midi) => midi.into_port(),
+            Self::Switching => unreachable!(),
+        };
+        *self = next(port);
+    }
+
+    /// Idle sockets have no timeout. During recovery retain the original
+    /// deadline, server fingerprint, outstanding read, and playback queues.
+    async fn detect(
+        &mut self,
+        until: Option<u64>,
+        drive_after: u64,
+    ) -> Result<&mut StorageHost, Exit> {
+        let mut search = Search::after(drive_after);
+        'search: loop {
+            // A fresh probe also reports a replacement with the same line
+            // signature. Only Server::attach can establish drive identity.
+            if !matches!(self, Self::Probe(_)) {
+                self.switch(|port| Self::Probe(port.probe()));
+            }
+            let Self::Probe(probe) = self else {
+                unreachable!()
+            };
+            loop {
+                match search.observe(now(), until, probe.poll()) {
+                    Next::Drive => {
+                        // SAFETY: The qualified FM-1 retains exclusive USB0
+                        // ownership with IRQs masked. RX stays within its
+                        // 2 KiB arenas and EP1 TX within 68 bytes. Completion
+                        // and SSYNC retire DMA before CPU0, another role,
+                        // or the loader reuses any buffers.
+                        self.switch(|port| Self::Host(unsafe { port.into_storage_host() }));
+                        let Self::Host(host) = self else {
+                            unreachable!()
+                        };
+                        return Ok(host);
+                    }
+                    Next::Reprobe => {
+                        self.switch(|port| Self::Probe(port.probe()));
+                        continue 'search;
+                    }
+                    Next::TryMidi => break,
+                    Next::Unsupported => return Err(Exit::Unsupported),
+                    Next::Expired => return Err(Exit::Timeout),
+                    Next::Wait => Timer::after_millis(1).await,
+                }
+            }
+            // A charger can also assert the pull-down. Only a configured
+            // computer may interrupt recovery before its deadline.
+            self.switch(|port| Self::Midi(role::begin(port)));
+            let Self::Midi(device) = self else {
+                unreachable!()
+            };
+            if role::configured(device, until).await {
+                return Err(Exit::Computer);
+            }
+        }
+    }
+}
+
+async fn physical(
+    socket: &mut Socket,
+    exchange: &Exchange,
+    mount_started: &mut u64,
+    mut drive_after: u64,
+) -> Exit {
     let mut server = Server::default();
     let mut recovery = Recovery::default();
     loop {
+        let host = match socket.detect(recovery.limit(), drive_after).await {
+            Ok(host) => host,
+            Err(exit) => return exit,
+        };
         let mut started = now();
+        if recovery.limit().is_none() {
+            *mount_started = started;
+        }
         let error = {
             let port = host.embassy_port();
             match connection(&port, exchange, &mut server, &mut recovery, &mut started).await {
@@ -296,10 +430,7 @@ async fn physical(host: &mut StorageHost, exchange: &Exchange) -> Exit {
         let Some(ms) = recovery.retry(started, now()) else {
             return terminal;
         };
-        Timer::after_millis(ms).await;
-        if now() >= recovery.deadline(started) {
-            return terminal;
-        }
+        drive_after = now().saturating_add(ms);
     }
 }
 

@@ -58,7 +58,7 @@ mod app {
         #[cfg(feature = "bench")]
         let bench = crate::bench::Bench::new(&board);
         #[cfg(feature = "browser")]
-        let stick = Some(board.take_usb().expect("one storage host").into());
+        let stick = Some(board.take_usb().expect("one USB0 owner").into());
         #[cfg(feature = "hercules")]
         let radio = crate::radio::Radio::new(board.radio.bluetooth());
         #[cfg(feature = "hercules")]
@@ -188,12 +188,12 @@ mod app {
             {
                 let port = self.stick.take().expect("one USB0 owner").into_inner();
                 let mut input = self.shared().input;
-                let drive = crate::browser::usb::run(port, |visit| {
+                let usb = crate::browser::usb::run(port, |visit| {
                     input.lock(|(controls, _)| visit(controls));
                 });
                 // Poll BLE and recovery first on every wake. Returning
-                // drops the USB transfer, mount, and host before reset.
-                embassy_futures::select::select(self.service(), drive).await;
+                // drops the current USB role and its DMA guards before reset.
+                embassy_futures::select::select(self.service(), usb).await;
             }
             #[cfg(not(feature = "browser"))]
             self.service().await;

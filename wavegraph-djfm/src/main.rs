@@ -5,7 +5,7 @@
 #![cfg_attr(target_os = "none", no_main)]
 
 #[cfg(all(target_os = "none", feature = "bench", feature = "browser"))]
-compile_error!("USB0 cannot be a MIDI device and storage host in the same firmware");
+compile_error!("the bench reset command requires a dedicated USB0 build");
 
 mod audio;
 #[cfg(all(feature = "bench", any(target_os = "none", test)))]
@@ -153,10 +153,33 @@ fn main() -> std::io::Result<()> {
     preview::run()
 }
 
+/// Called only on the terminal panic path. A failed DMA job may still
+/// access its buffers. Keep them reserved until a clean completion or power-off.
+#[cfg(all(target_os = "none", any(feature = "bench", feature = "browser")))]
+fn quiesce_on_fault() {
+    use fm1::usb_midi;
+
+    if fm1::identity::core_id() != Some(0) || usb_midi::copy_fault().is_none() {
+        return;
+    }
+    unsafe extern "C" {
+        fn fm1_cli();
+    }
+    // SAFETY: CPU0 owns terminal shutdown. The BSP has detached USB and
+    // quarantined the engine. No worker storage is reused during the wait.
+    unsafe {
+        fm1_cli();
+        fm1::cpu1::stop();
+    }
+    while !usb_midi::copy_fault_status().is_some_and(|status| status.completed) {
+        core::hint::spin_loop();
+    }
+}
+
 #[cfg(target_os = "none")]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    #[cfg(feature = "bench")]
-    bench::quiesce_on_fault();
+    #[cfg(any(feature = "bench", feature = "browser"))]
+    quiesce_on_fault();
     wavegraph_fm1_core::peer::download()
 }

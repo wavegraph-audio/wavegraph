@@ -1,6 +1,8 @@
-//! Persistent failures only. Keep the modal appearance local to the
-//! LCD so no notification consumes a transport or platter gesture.
+//! Persistent failures and brief feedback for rejected SYNC presses.
+//! Keep notices local to the LCD so they never consume a gesture.
 use super::*;
+#[cfg(feature = "browser")]
+use crate::controls::SyncUnavailable;
 use crate::radio::PeerName;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -10,6 +12,18 @@ enum Notice {
     Usb(&'static str, &'static str),
     #[cfg(feature = "browser")]
     Rejected(usize, crate::stream::State),
+    #[cfg(feature = "browser")]
+    Sync(SyncUnavailable),
+}
+
+impl Notice {
+    fn duration(self) -> u32 {
+        #[cfg(feature = "browser")]
+        if matches!(self, Self::Sync(_)) {
+            return fm1::time::Timers::TICK_HZ;
+        }
+        2 * fm1::time::Timers::TICK_HZ
+    }
 }
 
 #[derive(Debug)]
@@ -23,6 +37,8 @@ pub(super) struct Dialogs {
     home: u8,
     #[cfg(feature = "browser")]
     shown: [Option<u8>; 2],
+    #[cfg(feature = "browser")]
+    sync_sequence: u8,
 }
 
 impl Dialogs {
@@ -37,6 +53,8 @@ impl Dialogs {
             home: 0,
             #[cfg(feature = "browser")]
             shown: [None; 2],
+            #[cfg(feature = "browser")]
+            sync_sequence: 0,
         }
     }
 
@@ -48,10 +66,9 @@ impl Dialogs {
     ) -> bool {
         let before = self.current;
         let now = status.ticks;
-        let duration = 2 * fm1::time::Timers::TICK_HZ;
         if self
             .current
-            .is_some_and(|(at, _)| now.wrapping_sub(at) >= duration)
+            .is_some_and(|(at, notice)| now.wrapping_sub(at) >= notice.duration())
         {
             self.current = None;
         }
@@ -70,6 +87,14 @@ impl Dialogs {
 
         #[cfg(feature = "browser")]
         {
+            // Consume each request once. Success clears an old hint
+            // immediately. A USB, decoder, or link failure takes priority.
+            let (sequence, reason) = controls.sync_notice;
+            let requested = sequence != self.sync_sequence;
+            self.sync_sequence = sequence;
+            if requested && matches!(self.current, Some((_, Notice::Sync(_)))) {
+                self.current = None;
+            }
             // The storage task has already retried. Announce one error
             // per failure, even while fresh probes continue in the background.
             if let Some(page) = page {
@@ -108,8 +133,16 @@ impl Dialogs {
                 self.home = input.home;
                 self.lost = None;
                 self.current = None;
-            } else if controls.startup == crate::startup::Startup::Standalone {
-                self.lost = None;
+            } else {
+                if controls.startup == crate::startup::Startup::Standalone {
+                    self.lost = None;
+                }
+                if requested
+                    && self.current.is_none()
+                    && let Some(reason) = reason
+                {
+                    self.current = Some((now, Notice::Sync(reason)));
+                }
             }
         }
         if let Some((at, peer)) = self.lost
@@ -143,6 +176,15 @@ impl Dialogs {
             }
             #[cfg(feature = "browser")]
             Notice::Usb(title, hint) => ("USB STORAGE", *title, *hint, APRICOT),
+            #[cfg(feature = "browser")]
+            Notice::Sync(reason) => {
+                let hint = match reason {
+                    SyncUnavailable::Tracks => "Both decks need a ready track",
+                    SyncUnavailable::Analysis => "BPM analysis incomplete",
+                    SyncUnavailable::Range => "Outside +/-8% tempo range",
+                };
+                ("TEMPO", "SYNC UNAVAILABLE", hint, APRICOT)
+            }
         };
         canvas.rect(14, 83, 212, 74, BLACK);
         canvas.rect(16, 85, 208, 70, accent);
@@ -158,6 +200,60 @@ impl Dialogs {
 mod tests {
     use super::*;
     use crate::browser::View;
+
+    #[test]
+    fn seq_explains_missing_tracks_and_refreshes_analysis_hint_for_one_second() {
+        use fm1_controls::{
+            Button,
+            buttons::{Animation, FunctionButtonId as Id},
+        };
+        let mut c = Controls::boot();
+        c.startup = crate::startup::Startup::Running;
+        assert!(c.load_usb(0));
+        c.decks[0].usb_audio = crate::stream::State::Ready;
+        assert_eq!(c.buttons()[Id::Seq].animation(), Some(Animation::Dim));
+        let press = |c: &mut Controls| c.apply(|b| b == Button::Seq, |_| false, |_| 0);
+        let mut dialogs = Dialogs::new();
+        let mut status = Status {
+            ticks: u32::MAX - 99,
+            ..Status::default()
+        };
+        press(&mut c);
+        assert!(dialogs.update(status, &c, None));
+        assert_eq!(
+            dialogs.current,
+            Some((status.ticks, Notice::Sync(SyncUnavailable::Tracks)))
+        );
+
+        assert!(c.load_usb(1));
+        c.decks[1].usb_audio = crate::stream::State::Ready;
+        c.set_bpm(1, 12_000);
+        for at in [u32::MAX - 75, u32::MAX - 25] {
+            status.ticks = at;
+            press(&mut c);
+            assert!(dialogs.update(status, &c, None));
+            assert_eq!(
+                dialogs.current,
+                Some((at, Notice::Sync(SyncUnavailable::Analysis)))
+            );
+        }
+        status.ticks = 73;
+        assert!(!dialogs.update(status, &c, None));
+        status.ticks = 74;
+        assert!(dialogs.update(status, &c, None));
+        assert_eq!(dialogs.current, None);
+        assert!(!dialogs.update(status, &c, None));
+
+        press(&mut c);
+        assert!(dialogs.update(status, &c, None));
+        c.estimate_bpm(0, 12_300);
+        press(&mut c);
+        assert!(dialogs.update(status, &c, None));
+        assert_eq!(dialogs.current, None);
+        assert!(c.sync_active());
+        assert_eq!(c.decks.map(|d| d.playing), [false; 2]);
+        assert_eq!(c.buttons()[Id::Seq].animation(), Some(Animation::Steady));
+    }
 
     #[test]
     fn load_errors_expire_once_per_deck_and_cue() {

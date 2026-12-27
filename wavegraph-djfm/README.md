@@ -25,8 +25,8 @@ LE MIDI.
 ## Controls
 
 An illuminated function button is available on the current page.
-GLO stays available on the decks and in the library. SEQ glows dimly
-when the focused deck can sync, and brightly while the decks are linked.
+GLO stays available on the decks and in the library. On the USB decks,
+SEQ glows dimly once a track is assigned and brightly while linked.
 FX and EDIT blink only after you enter their respective pages.
 When SEL controls Beat FX, it glows dimly in bypass and brightly when engaged.
 PLAY/STOP shows amber when stopped and green when playing. PLAY/STOP
@@ -100,8 +100,10 @@ a displaced fader across its restored position before it takes over.
 
 Both tracks need a BPM from the export, ANLZ, or live analysis. A link
 holds those values until released. The motor must be able to reach the
-other deck's tempo within +/-8%. Otherwise SEQ stays dark and neither
-tempo changes. The opposite direction can still be in range. Replacing
+other deck's tempo within +/-8%. Both decks may be stopped. If a request
+fails, **SYNC UNAVAILABLE** explains the missing track, incomplete BPM
+analysis, or tempo limit for one second. Both tempos stay unchanged.
+The opposite direction can still be in range. Replacing
 a track or losing a source releases the pair. A cue or pause keeps it.
 
 ## Hercules DJControl Mix Ultra
@@ -209,9 +211,23 @@ Run `./wavegraph-djfm/build-browser.sh` to try the browser with or without
 the Mix Ultra. Connect one FAT32 stick directly through an externally
 powered OTG adapter. The FM-1 needs external power on the USB bus. Use a
 512-byte sector drive with FAT32 at the start of the disk or in an MBR
-partition. Hubs, GPT, and exFAT are outside this experiment. USB0 is the
-host, so this image cannot also run the USB MIDI bench. The firmware checks
+partition. Hubs, GPT, and exFAT are outside this experiment. The firmware checks
 for chip ID `0x6f01` and relies on the [BSP's USB host DMA requirements][usb].
+
+USB0 waits for either a powered drive or a computer. Plugging a computer
+directly into the FM-1 opens **USB MIDI** after the computer configures it.
+This build answers Firmware Hub identity queries as `FM-1_128`. It shows
+**Install request blocked** on START and never calls the installer. The
+dedicated bench's remote commands are absent. The Hercules stays on BLE.
+Sleep keeps USB attached. Unplugging the computer returns the port to
+detection and restores the setup screen or empty decks.
+
+The detector also runs during drive recovery. A computer can interrupt
+the eight-second wait. The D+ pull-down alone is insufficient evidence
+because a charger can produce it. Allow up to two seconds to configure,
+bounded by the original recovery deadline. A failed attempt returns to
+detection with the same pending read and decks. A configured computer
+retires the drive session, so returning to a drive starts a fresh library.
 
 The browser firmware uses `phase-fir` by default. Each deck keeps
 one Q16 playhead for both channels.
@@ -328,8 +344,10 @@ after 250 microseconds. The panel and DAC can still interrupt the turn.
 This reduces the number of trips through the scheduler while the drive
 transfers 64-byte packets. It leaves the USB recovery deadlines intact.
 
-The first reconnect starts immediately. Further attempts wait 50, 100,
-200, then at most 400 ms each. An outstanding read has one eight-second
+The first reconnect starts detection immediately. The BSP requires 25 ms
+to settle and 100 ms of stable samples. Further storage attempts back off
+50, 100, 200, then at most 400 ms each, overlapping detection. An
+outstanding read has one eight-second
 recovery budget, including re-enumeration and its replay. Successful
 enumeration alone cannot renew that budget. Hold HOME for the last USB
 fault, including faults that recovered without a dialog.
@@ -526,8 +544,9 @@ DJFM and the desktop app share a three-band crossover and palette.
 Bass is red, midrange green, and treble ice blue. DJFM compresses the
 mid signal to seven hues. The five-bit height comes from the louder
 channel so opposite polarities cannot erase the peak. Color appears as
-PCM is decoded. Exported detail outside the live cache keeps the deck
-tint. No analysis files are written to the drive.
+PCM is decoded. Both decks and the desktop use green (`#68D84A`) for
+peaks without spectral data, including exported previews. No analysis
+files are written to the drive.
 
 When a catalog track may have exported detail, the centerline and
 playhead appear first. The lane waits for the export, a confirmed miss,
@@ -686,6 +705,11 @@ experiment stops responding.
 ### Browser stack checks
 
 CI runs the boot test and Stackgauge against the same browser build.
+The emulator models the active-low D+ pull-down result on an empty port.
+The boot test requires repeated passive samples, an idle USB protocol
+engine, and LCD progress beyond the splash. CPU0 reserves 40 KiB for
+startup and 44 KiB for the supervisor. The second USB role uses 4 KiB
+previously reserved for the supervisor, preserving both PCM queues.
 The [profiles](tests/stack) cover CPU0 radio startup, decoder setup,
 catalog reads, and the CPU1 mixer handoff. See the `browser-stack` job
 summary for the budgets and the `wavegraph-djfm-stack` artifact for the
