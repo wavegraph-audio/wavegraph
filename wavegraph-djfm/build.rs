@@ -513,7 +513,7 @@ fn main() -> io::Result<()> {
         && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none")
     {
         println!("cargo:rustc-link-arg=--defsym=__djfm_browser=1");
-        // A dependency enabling a Cargo feature must never enable flash writes.
+        // A Cargo feature alone must never enable firmware installation.
         if env::var("WAVEGRAPH_DJFM_HUB").as_deref() == Ok("1") {
             println!("cargo:rustc-cfg=djfm_hub");
         }

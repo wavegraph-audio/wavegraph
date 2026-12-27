@@ -19,6 +19,8 @@ use wavegraph_dj_core::{Jump, Key, tempo};
 #[derive(Default)]
 pub(crate) struct Surface {
     pub mapping: &'static Mapping,
+    #[cfg(all(feature = "browser", target_os = "none"))]
+    pub edited: Option<(usize, u8)>,
     strips: [Strip; 2],
 }
 
@@ -32,6 +34,8 @@ struct Strip {
     fader: Option<i16>,
     /// Last physical FILTER position, independent of its selected target.
     knob: Option<u8>,
+    /// Signed travel left over after the last interval step.
+    beat_travel: i16,
     /// A short dark interval acknowledges a retrigger on an occupied pad.
     flash: Option<(u8, u32)>,
 }
@@ -57,53 +61,64 @@ fn jump(d: &mut Settings, action: Option<Jump>) {
 impl Strip {
     fn turn_filter(&mut self, controls: &mut Controls, i: usize, value: u8) {
         let assignment = controls.fx_knobs()[i];
-        let target = assignment.unwrap_or(FxKnob::Insert);
-        let unit = controls.fx.unit_mut(Route::DECKS[i]);
+        let previous = self.knob.replace(value);
         let deck = &mut controls.decks[i];
-        // Outside FX the physical knob always controls Filter, even if the
-        // FM-1 panel is editing Reverb. Leave that reverb tail intact.
-        let channel = if assignment.is_some() {
-            deck.channel
-        } else {
-            Channel::Filter
+
+        // Outside the FX bank, keep the physical filter's dry center.
+        // Track this position too, so the first turn after a pad press
+        // already has a reference even if the new target is far away.
+        let Some(target) = assignment else {
+            let cutoff = if deck.channel == Channel::Filter {
+                &mut deck.amount
+            } else {
+                &mut deck.other_amount
+            };
+            let map = |v: u8| {
+                if v <= 64 {
+                    scale(64_u8.saturating_sub(v), 64, 50)
+                        .cast_signed()
+                        .saturating_neg()
+                } else {
+                    scale(v.saturating_sub(64), 63, 50).cast_signed()
+                }
+            };
+            let next = map(value);
+            let prior = previous.map_or(if *cutoff == 0 { 0 } else { next }, map);
+            if (prior.min(next)..=prior.max(next)).contains(cutoff) {
+                *cutoff = next;
+            }
+            return;
         };
-        let amount = if channel == deck.channel {
-            &mut deck.amount
-        } else {
-            &mut deck.other_amount
+
+        // Two absolute seven-bit samples give a signed movement in
+        // -127..=127. After reconnect we need one sample to establish
+        // position. Never turn a pad press or a repeated CC into an edit.
+        let Some(previous) = previous else {
+            return;
         };
-        let map = |v: u8| match target {
-            FxKnob::Depth => scale(v, 127, 100).cast_signed(),
-            FxKnob::Interval => scale(v, 127, unit.max_division()).cast_signed(),
-            FxKnob::Insert if channel == Channel::Reverb => scale(v, 127, 100).cast_signed(),
-            // Both halves land exactly on dry at the center detent.
-            FxKnob::Insert if v <= 64 => scale(64_u8.saturating_sub(v), 64, 50)
-                .cast_signed()
-                .saturating_neg(),
-            FxKnob::Insert => scale(v.saturating_sub(64), 63, 50).cast_signed(),
-        };
-        let current = match target {
-            FxKnob::Insert => *amount,
-            FxKnob::Depth => unit.depth.cast_signed(),
-            FxKnob::Interval => unit.division.cast_signed(),
-        };
-        // Remap both endpoints of the physical movement into the new
-        // parameter's units. Crossing takes over even if MIDI skipped a
-        // step. A second deck or panel encoder can move the target too.
-        let next = map(value);
-        // Keep the default filter responsive on first contact. For a
-        // remapped knob, establish its physical position before pickup.
-        let first = if target == FxKnob::Insert && channel == Channel::Filter && current == 0 {
-            current
-        } else {
-            next
-        };
-        let prior = self.knob.replace(value).map_or(first, map);
-        if (prior.min(next)..=prior.max(next)).contains(&current) {
-            match target {
-                FxKnob::Insert => *amount = next,
-                FxKnob::Depth => unit.depth = next.cast_unsigned(),
-                FxKnob::Interval => unit.division = next.cast_unsigned(),
+        let delta = value.cast_signed().saturating_sub(previous.cast_signed());
+        let unit = controls.fx.unit_mut(Route::DECKS[i]);
+        match target {
+            // Like the panel inserts, two units per count cover the
+            // full range in 50 counts, about 40% of the physical travel.
+            FxKnob::Insert if deck.channel == Channel::Reverb => deck.inserts(0, delta),
+            FxKnob::Insert => deck.inserts(delta, 0),
+            FxKnob::Depth => {
+                unit.depth = fm1_controls::turn_bounded(unit.depth, delta, 2, 0..=100);
+            }
+            FxKnob::Interval => {
+                // Five steps over the same 50 counts. Carry fractional
+                // motion so ten small packets equal a single large turn.
+                const STEP: i16 = 10;
+                let travel = self.beat_travel.saturating_add(i16::from(delta));
+                let steps = i8::try_from(travel / STEP).expect("at most 13 steps");
+                let max = unit.max_division();
+                unit.division = fm1_controls::turn_bounded(unit.division, steps, 1, 0..=max);
+                self.beat_travel = match unit.division {
+                    0 if travel < 0 => 0,
+                    n if n == max && travel > 0 => 0,
+                    _ => travel % STEP,
+                };
             }
         }
     }
@@ -275,6 +290,7 @@ impl Surface {
                 return true;
             }
             Gesture::LeaveFx(deck) => {
+                self.strips[deck.index()].beat_travel = 0;
                 self.strips[deck.index()].fx_down = None;
                 controls.leave_fx(deck.index());
                 return true;
@@ -297,7 +313,11 @@ impl Surface {
                 return true;
             }
             Gesture::Input(Input::FxPad(deck, pad)) => {
-                controls.fx_pad(deck.index(), pad);
+                let i = deck.index();
+                if pad != FxPad::Four || controls.fx_knobs()[i] != Some(FxKnob::Interval) {
+                    self.strips[i].beat_travel = 0;
+                }
+                controls.fx_pad(i, pad);
                 return true;
             }
         };
@@ -321,6 +341,11 @@ impl Surface {
                 }
                 let at = position(d, &status, i);
                 let cues = &mut controls.cues[i];
+                #[cfg(all(feature = "browser", target_os = "none"))]
+                let old = match control {
+                    Control::HotCue { slot, .. } if d.usb => Some((slot, cues.hot(slot))),
+                    _ => None,
+                };
                 let strip = &mut self.strips[i];
                 let action = match control {
                     Control::PlayPause(_) => {
@@ -379,6 +404,12 @@ impl Surface {
                     }
                     _ => unreachable!(),
                 };
+                #[cfg(all(feature = "browser", target_os = "none"))]
+                if let Some((slot, before)) = old
+                    && cues.hot(slot) != before
+                {
+                    self.edited = Some((i, slot));
+                }
                 jump(d, action);
                 if !matches!(control, Control::Jog { .. }) {
                     controls.follow_transport();
@@ -453,8 +484,9 @@ impl Surface {
         let mut buttons = Buttons::default();
         let selectors = Route::DECKS.map(|route| match controls.fx.unit(route).beat {
             Beat::Echo => Some(FxSelector::Five),
-            Beat::Spiral => Some(FxSelector::Six),
-            Beat::Flanger | Beat::Slicer => None,
+            Beat::Flanger => Some(FxSelector::Six),
+            Beat::Spiral => Some(FxSelector::Seven),
+            Beat::Slicer => Some(FxSelector::Eight),
         });
         buttons.bind_fx_selectors(selectors);
         let linked = controls.sync_active();
@@ -1059,7 +1091,7 @@ mod tests {
         let b = r.controls.fx.unit(Route::B);
         let mut a = r.controls.fx.unit(Route::A);
         r.send([9, 0x96, 0x25, 127]);
-        a.beat = Beat::Spiral;
+        a.beat = Beat::Flanger;
         assert_eq!(r.controls.edited_fx(), a);
         assert_eq!(r.controls.fx.unit(Route::B), b);
         assert_eq!(r.controls.fx_knobs(), targets);
@@ -1074,23 +1106,41 @@ mod tests {
             assert!(r.leds().contains(&message));
         }
 
-        // The panel can choose an effect with neither shortcut lit.
+        // Panel edits use the same selector row. Shorter algorithms
+        // clamp a four-beat delay to their two-beat maximum.
         r.controls.fx.unit_mut(Route::A).beat = Beat::Slicer;
-        assert!(r.leds().contains(&[9, 0x96, 0x24, 0]));
-        assert!(r.leds().contains(&[9, 0x96, 0x25, 0]));
+        assert!(r.leds().contains(&[9, 0x96, 0x27, 127]));
+        for (note, beat) in [
+            (0x24, Beat::Echo),
+            (0x25, Beat::Flanger),
+            (0x26, Beat::Spiral),
+            (0x27, Beat::Slicer),
+        ] {
+            r.controls.fx.unit_mut(Route::A).division = 5;
+            r.send([9, 0x96, note, 127]);
+            let fx = r.controls.edited_fx();
+            assert_eq!(fx.beat, beat);
+            assert_eq!(fx.division, fx.max_division());
+            for pad in 0x24..=0x27 {
+                let velocity = if pad == note { 127 } else { 0 };
+                assert!(r.leds().contains(&[9, 0x96, pad, velocity]));
+            }
+            assert_eq!(r.controls.fx.unit(Route::B), b);
+            assert_eq!(r.controls.fx_knobs(), targets);
+        }
         r.controls.fx.enable(Route::A, false);
         r.send([9, 0x96, 0x24, 127]);
         assert_eq!(r.controls.edited_fx().beat, Beat::Echo);
         assert!(!r.controls.edited_fx().enabled);
         assert_eq!(r.controls.fx_knobs(), targets);
-        r.send([9, 0x97, 0x25, 127]);
+        r.send([9, 0x97, 0x26, 127]);
         assert_eq!(r.controls.editor, Route::B);
         assert_eq!(r.controls.edited_fx().beat, Beat::Spiral);
         assert_eq!(r.controls.fx.unit(Route::A).beat, Beat::Echo);
     }
 
     #[test]
-    fn fx_pads_select_one_target_per_strip_and_pick_up_independent_values() {
+    fn fx_pads_edit_saved_values_by_relative_motion_on_each_strip() {
         let mut r = Rig::new();
         let check = |r: &Rig, selected: [u8; 2]| {
             let leds = r.leds();
@@ -1104,64 +1154,59 @@ mod tests {
             }
         };
         check(&r, [0, 0]);
-        r.send([11, 0xb1, 1, 127]);
+        r.send([11, 0xb1, 1, 64]);
+        r.send([11, 0xb2, 1, 64]);
         r.send([9, 0x96, 0x21, 127]);
         assert_eq!(r.controls.bank, Bank::Fx);
         assert!(r.controls.edited_fx().enabled);
         check(&r, [1, 0]);
-        r.send([11, 0xb1, 1, 100]);
-        assert_eq!(r.controls.decks[0].amount, 0, "pick up reverb at dry");
-        r.send([11, 0xb1, 1, 0]);
-        r.send([11, 0xb1, 1, 64]);
+        r.send([11, 0xb1, 1, 65]);
+        assert_eq!(r.controls.decks[0].amount, 2);
+        r.send([11, 0xb1, 1, 89]);
         r.send([9, 0x96, 0x20, 127]);
         check(&r, [0, 0]);
+        r.send([11, 0xb1, 1, 88]);
         let d = r.controls.decks[0];
-        assert_eq!(d.insert_amount(Channel::Filter), 50);
+        assert_eq!(d.insert_amount(Channel::Filter), -2);
         assert_eq!(d.insert_amount(Channel::Reverb), 50);
         r.send([9, 0x96, 0x22, 127]);
         r.send([9, 0x97, 0x21, 127]);
         check(&r, [2, 1]);
-        let division = r.controls.fx.unit(Route::A).division;
-        r.send([11, 0xb2, 1, 127]);
-        assert_eq!(r.controls.fx.unit(Route::A).division, division);
-        r.send([11, 0xb1, 1, 63]);
-        assert_eq!(r.controls.fx.unit(Route::A).depth, 35);
-        r.send([11, 0xb1, 1, 43]);
-        r.send([11, 0xb1, 1, 127]);
+        r.send([11, 0xb1, 1, 89]);
+        assert_eq!(r.controls.edited_fx().route, Route::B);
+        assert_eq!(r.controls.fx.unit(Route::A).depth, 37);
+        r.send([11, 0xb2, 1, 114]);
+        assert_eq!(r.controls.decks[1].amount, 100);
+        r.send([11, 0xb2, 1, 113]);
+        assert_eq!(r.controls.decks[1].amount, 98);
+
+        // A panel edit changes the starting point, never the MIDI delta.
+        r.controls.fx.unit_mut(Route::A).depth = 10;
+        r.send([11, 0xb1, 1, 89]);
+        assert_eq!(r.controls.fx.unit(Route::A).depth, 10);
+        r.send([11, 0xb1, 1, 90]);
+        assert_eq!(r.controls.fx.unit(Route::A).depth, 12);
+        assert_eq!(r.controls.decks[0], d);
+
         r.send([9, 0x97, 0x23, 127]);
         check(&r, [2, 3]);
-        assert_eq!(r.controls.editor, Route::B);
-        r.send([11, 0xb2, 1, 64]);
-        r.send([11, 0xb2, 1, 0]);
-        let a = r.controls.fx.unit(Route::A);
-        let b = r.controls.fx.unit(Route::B);
-        assert_eq!((a.depth, a.division), (100, 3));
-        assert_eq!((b.depth, b.division), (35, 0));
-        assert_eq!(r.controls.decks[0], d);
-        r.send([9, 0x97, 0x22, 127]);
-        check(&r, [2, 2]);
-        r.send([11, 0xb2, 1, 20]);
-        assert_eq!(r.controls.edited_fx().depth, 35);
-        r.send([11, 0xb2, 1, 127]);
-        r.send([11, 0xb2, 1, 64]);
-        assert_eq!(r.controls.edited_fx().depth, 50);
-        assert_eq!(r.controls.fx.unit(Route::A), a);
-        r.send([9, 0x96, 0x23, 127]);
-        check(&r, [3, 2]);
-        assert_eq!(r.controls.editor, Route::A);
-        r.send([11, 0xb1, 1, 0]);
-        r.send([11, 0xb1, 1, 127]);
-        assert_eq!(r.controls.edited_fx().division, 5);
-        r.send([9, 0x97, 0x21, 127]);
+        for v in 114..=122 {
+            r.send([11, 0xb2, 1, v]);
+        }
+        assert_eq!(r.controls.edited_fx().division, 3);
+        r.send([11, 0xb2, 1, 123]);
+        assert_eq!(r.controls.edited_fx().division, 4);
+        r.send([11, 0xb2, 1, 83]);
+        assert_eq!(r.controls.edited_fx().division, 0);
         r.send([9, 0x96, 0x21, 127]);
-        check(&r, [1, 1]);
+        r.send([11, 0xb1, 1, 89]);
+        assert_eq!(r.controls.decks[0].amount, 48);
         r.send([9, 0x91, 0x0f, 127]);
-        r.send([11, 0xb1, 1, 64]);
-        assert_eq!(r.controls.decks[0].insert_amount(Channel::Filter), 0);
-        assert_eq!(r.controls.decks[0].insert_amount(Channel::Reverb), 50);
+        assert_eq!(r.controls.decks[0].insert_amount(Channel::Filter), -2);
+        assert_eq!(r.controls.decks[0].insert_amount(Channel::Reverb), 48);
         assert!(r.controls.edited_fx().enabled);
         assert_eq!(r.controls.editor, Route::B);
-        check(&r, [0, 1]);
+        check(&r, [0, 3]);
     }
 
     #[cfg(feature = "browser")]

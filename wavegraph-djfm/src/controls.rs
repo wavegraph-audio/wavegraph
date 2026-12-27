@@ -108,12 +108,18 @@ impl BeatFx {
             Beat::Flanger => 2,
             Beat::Slicer => 3,
         };
-        self.beat = match current.saturating_add(i16::from(ticks)).rem_euclid(4) {
-            0 => Beat::Echo,
-            1 => Beat::Spiral,
-            2 => Beat::Flanger,
-            _ => Beat::Slicer,
-        };
+        self.set_beat(
+            match current.saturating_add(i16::from(ticks)).rem_euclid(4) {
+                0 => Beat::Echo,
+                1 => Beat::Spiral,
+                2 => Beat::Flanger,
+                _ => Beat::Slicer,
+            },
+        );
+    }
+
+    fn set_beat(&mut self, beat: Beat) {
+        self.beat = beat;
         self.division = self.division.min(self.max_division());
     }
 }
@@ -386,7 +392,7 @@ impl Settings {
         self.gain = turn_bounded(self.gain, inner, 2, 0..=100);
     }
 
-    fn inserts(&mut self, filter: i8, reverb: i8) {
+    pub(crate) fn inserts(&mut self, filter: i8, reverb: i8) {
         // The MIDI knob can leave either processor at an odd value.
         // Land on dry when one two-unit detent would skip over zero.
         let (cutoff, room) = match self.channel {
@@ -436,6 +442,10 @@ pub struct Controls {
     /// Only CPU0 needs the markers. Keep them out of each audio job.
     #[cfg(feature = "hercules")]
     pub(crate) cues: [wavegraph_dj_core::Cues; 2],
+    #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+    pub(crate) cue_save: crate::hot_cues::Save,
+    #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+    pub(crate) volatile_cues: bool,
     pub focus: usize,
     #[cfg(feature = "hercules")]
     transport: wavegraph_dj_core::DeckFocus,
@@ -477,6 +487,10 @@ impl Controls {
             sync_notice: (0, None),
             #[cfg(feature = "hercules")]
             cues: [wavegraph_dj_core::Cues::EMPTY; 2],
+            #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+            cue_save: crate::hot_cues::Save::Clean,
+            #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+            volatile_cues: false,
             focus: 0,
             #[cfg(feature = "hercules")]
             transport: wavegraph_dj_core::DeckFocus::new(),
@@ -512,11 +526,50 @@ impl Controls {
         }
     }
 
+    #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+    pub(crate) fn stopped(&self) -> bool {
+        use crate::stream::State;
+        self.intro == crate::startup::Intro::Skip
+            && !self.startup.waiting()
+            && !self.browser.open
+            && self.decks.iter().all(|d| {
+                !d.playing
+                    && !d.hold
+                    && d.scrub == 0
+                    && d.nudge == 0
+                    && d.bend == 0
+                    && !matches!(d.usb_audio, State::Loading | State::Seeking)
+            })
+            && !self.cues.iter().any(wavegraph_dj_core::Cues::previewing)
+    }
+
+    #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+    fn can_save(&self) -> bool {
+        use crate::hot_cues::Save;
+        #[cfg(feature = "led-lab")]
+        if self.lab.open {
+            return false;
+        }
+        matches!(self.cue_save, Save::Dirty | Save::Failed) && self.stopped()
+    }
+
     /// USB and MIDI can change the page between sweeps. Derive it from
     /// live state for input, then again after dispatch for the next sweep.
     /// Keep PWM history in the scanner, outside the mixer's snapshots.
     pub(crate) fn buttons(&self) -> FunctionButtons {
         let mut buttons = FunctionButtons::new();
+        #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+        if self.cue_save.busy() {
+            buttons.register(Id::Save).steady();
+            return buttons;
+        } else if self.can_save() {
+            let lamp = buttons.register(Id::Save);
+            if self.cue_save == crate::hot_cues::Save::Failed {
+                lamp.blink(Rate::Slow);
+            } else {
+                lamp.pulse(Rate::Slow);
+            }
+        }
         buttons.register(Id::Home);
         #[cfg(feature = "led-lab")]
         if self.lab.register(&mut buttons) {
@@ -688,6 +741,21 @@ impl Controls {
     fn route(&mut self, scan: &Scan, turn: impl Fn(Encoder) -> i8) {
         let mut buttons = self.buttons();
         buttons.update(scan);
+        #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+        {
+            use crate::hot_cues::Save;
+            if self.cue_save.busy() {
+                return;
+            }
+            #[cfg(feature = "led-lab")]
+            let save = !self.lab.open && buttons[Id::Home].is_down();
+            #[cfg(not(feature = "led-lab"))]
+            let save = true;
+            if save && buttons[Id::Save].pressed() && self.can_save() {
+                self.cue_save = Save::Requested;
+                return;
+            }
+        }
         #[cfg(feature = "led-lab")]
         if self.lab.route(&buttons, &turn) {
             for deck in &mut self.decks {
@@ -905,6 +973,40 @@ mod tests {
                     .map_or(0, |(_, n)| *n)
             },
         );
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn save_needs_a_stopped_transport_and_a_pending_change() {
+        use crate::hot_cues::Save;
+        let mut c = Controls::new();
+        assert!(!c.can_save());
+        c.cue_save = Save::Dirty;
+        assert!(c.can_save());
+        c.decks[1].playing = true;
+        assert!(!c.can_save());
+        c.decks[1].playing = false;
+        c.decks[0].hold = true;
+        assert!(!c.can_save());
+        c.decks[0].hold = false;
+        c.decks[1].usb_audio = crate::stream::State::Seeking;
+        assert!(!c.can_save());
+        c.decks[1].usb_audio = crate::stream::State::Ready;
+        c.cue_save = Save::Failed;
+        assert!(c.can_save());
+        #[cfg(feature = "led-lab")]
+        let keys = [Button::Home, Button::Save];
+        #[cfg(not(feature = "led-lab"))]
+        let keys = [Button::Save];
+        sweep(&mut c, &keys, &[], &[]);
+        assert_eq!(c.cue_save, Save::Requested);
+        for state in [Save::Requested, Save::Muting, Save::Muted] {
+            c.cue_save = state;
+            assert!(c.buttons()[Id::Save].available());
+            assert!(!c.buttons()[Id::Play].available());
+            sweep(&mut c, &[Button::Play], &[], &[]);
+            assert!(!c.decks[0].playing);
+        }
     }
 
     #[test]

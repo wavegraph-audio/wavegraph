@@ -60,7 +60,7 @@ and hex (`0x07`) both work.
 
 - Bind SHIFT + Play to `stutter` and SHIFT + Cue to `rewind`. Give
   `hot_cues` and `clear_cues` up to eight notes in matching physical
-  order. Use up to four `fx_pads` for the knob and optionally a pair of
+  order. Use up to four `fx_pads` for the knob and two to four optional
   `fx_selectors` for independent effect selection. A Note Off or a
   zero-velocity Note On releases a held cue even if SHIFT changed.
 - Map just the coarse CC of a 14-bit fader. One number applies to both
@@ -71,8 +71,8 @@ and hex (`0x07`) both work.
 - Enable `led = true` for a writable `play`, `cue`, `sync`, `hot_cues`,
   `clear_cues`, `fx_pads`, or `fx_selectors` binding. The lamp follows that input address.
   Set it on both cue banks if the shifted pads need separate writes.
-  Use `led_on = 126` inside a binding to override its velocity. Off
-  always sends 0. Leave mode lamps to the hardware. The limit is 34
+  Use `led_on = 126` inside a binding to override its velocity in the
+  mapped recipe. Other recipes override just the pads. The limit is 38
   writable addresses across both decks.
 
 ## Set controller options
@@ -87,7 +87,12 @@ Put these keys before the first table. Only `ble_names` is required.
 | `jog_ticks_per_turn` | `248` | Sum the decoded steps over one full turn. Each message may contain several steps. |
 | `reverse_tempo` | `false` | Enable when the fast end sends 127. |
 | `led_on` | `127` | Default lit velocity, 1 through 127. |
-| `repair_interval_ms` | Off | Minimum quiet time before resending one lamp, in milliseconds (1 to 65535). DJFM polls every 20 ms and rounds up. |
+| `led_method` | `"mapped"` | Pad recipe. Use `"mapped"` to keep each binding's velocity. Other choices are `"grouped_127"`, `"alternate_127"`, `"note_off_0"`, `"note_off_64"`, `"on_first"`, `"velocity_1"`, and `"velocity_126"`. |
+| `led_gap_ms` | `0` | Zero sends bursts of up to four writes. Choose 10, 20, or 40 for single writes that many milliseconds apart. |
+| `led_writes` | `"changes"` | Send changes only, repaint the affected bank with `"all_pads"`, or schedule a second write of each changed pad with `"repeat"` after 40 ms of quiet. |
+| `led_dwell_ms` | `500` | Test pattern only. Use 0 for manual stepping, or 250, 500, or 1000 for automatic steps. |
+| `repair_changed_pads` | `false` | Give recently changed pads first use of the idle repair budget. |
+| `repair_interval_ms` | Off | Minimum quiet time before resending one lamp, in milliseconds (1 to 65535). DJFM rounds up to the next feedback poll. |
 
 Replace the former `repair_leds = true` with `repair_interval_ms = 40`
 to retain its cadence. Remove `repair_leds = false` entirely.

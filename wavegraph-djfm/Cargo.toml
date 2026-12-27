@@ -8,7 +8,7 @@ license.workspace = true
 publish = false
 
 [features]
-# Optional Mix Ultra pad diagnostics on the actual USB player.
+# Optional pad diagnostics on the actual USB player.
 led-lab = ["browser"]
 # Audible stereo phase vocoder. Reserve its workspace only in this build.
 key-lock = ["phase-fir", "wavegraph-fm1-core/fft", "dep:wavegraph-fft", "dep:pi32v2"]

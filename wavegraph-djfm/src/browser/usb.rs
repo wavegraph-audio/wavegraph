@@ -74,6 +74,7 @@ fn waiting() {
 /// Poll from startup so a performer can confirm a drive from the decks.
 pub(crate) async fn run(
     port: UsbPort,
+    archive: &crate::hot_cues::Shared,
     mut input: impl FnMut(&mut dyn FnMut(&mut Controls)),
 ) -> (MidiDevice, FirmwareUpdate) {
     if fm1::identity::chip_id() != Some(0x6f01) {
@@ -100,7 +101,7 @@ pub(crate) async fn run(
                     &mut started,
                     drive_after
                 ),
-                session(&exchange, &mut input, catalog, &mut player),
+                session(&exchange, &mut input, catalog, &mut player, archive),
             ));
             core::future::poll_fn(|cx| poll_session(active.as_mut(), cx)).await
         };
@@ -114,6 +115,7 @@ pub(crate) async fn run(
         };
         // Both futures have dropped. No failed DMA session, queued LOAD or
         // logical file can cross an explicit rescan or a change of medium.
+        archive.borrow_mut().detach();
         input(&mut |controls| {
             controls.clear_usb();
             let _ = controls.browser.take(true);
@@ -450,6 +452,7 @@ async fn session(
     input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
     catalog: &mut Catalog,
     player: &mut Player<'_>,
+    archive: &crate::hot_cues::Shared,
 ) -> Result<(), Error<core::convert::Infallible>> {
     exchange.action.set("MOUNT");
     let drive = exchange.open().await;
@@ -558,7 +561,14 @@ async fn session(
                         super::cache::Cache::id(&track.path),
                         Some(track.file.size()),
                     );
+                    // Assignment and restore run in one poll. No MIDI
+                    // callback can edit the new deck between these steps.
+                    let cues =
+                        archive
+                            .borrow_mut()
+                            .attach(i, label.serial.get(), track.fingerprint);
                     input(&mut |controls| {
+                        controls.cues[i] = cues;
                         controls.set_bpm(i, track.visual.bpm);
                         controls.estimate_bpm(i, bpm);
                     });

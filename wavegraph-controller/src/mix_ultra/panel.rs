@@ -1,7 +1,7 @@
 //! Bind Mix Ultra inputs and derive feedback from the same snapshot.
 
 use super::PadMode;
-use crate::{Control, Deck, Gesture, buttons::Button, mapping::ULTRA};
+use crate::{Control, Deck, Gesture, LedMethod, buttons::Button, mapping::ULTRA};
 use core::ops::{Index, IndexMut};
 
 /// A physical pad in the top row of FX mode, from left to right.
@@ -29,10 +29,14 @@ pub enum FxSelector {
     Five,
     /// Second pad on the bottom row.
     Six,
+    /// Third pad on the bottom row.
+    Seven,
+    /// Fourth pad on the bottom row.
+    Eight,
 }
 
 impl FxSelector {
-    pub(crate) const ALL: [Self; 2] = [Self::Five, Self::Six];
+    pub(crate) const ALL: [Self; 4] = [Self::Five, Self::Six, Self::Seven, Self::Eight];
 }
 
 /// An input accepted by a Mix Ultra button layout.
@@ -90,7 +94,7 @@ impl Buttons {
     /// Size of the original Mix Ultra layout, including SYNC.
     pub const LAMPS: usize = 2 * STRIP + 2;
 
-    /// Maximum number of lamp addresses with both selector pairs.
+    /// Maximum number of lamp addresses with both selector rows.
     pub const MAX_LAMPS: usize = Self::LAMPS + 2 * FxSelector::ALL.len();
 
     /// Register the bottom-row selectors alongside each bound FX row.
@@ -183,6 +187,93 @@ impl ButtonLights {
         ULTRA.feedback(buttons, ticks).apply(self, budget, send)
     }
 
+    // A Note Off with release velocity 64 is still a dark lamp.
+    fn on([status, _, velocity]: [u8; 3]) -> bool {
+        status & 0xf0 == 0x90 && velocity != 0
+    }
+
+    pub(crate) fn transition(&self, slot: usize, message: [u8; 3]) -> bool {
+        self.known & (1_u64 << slot) != 0 && self.changed(slot, message)
+    }
+
+    fn changed(&self, slot: usize, message: [u8; 3]) -> bool {
+        let bit = 1_u64 << slot;
+        self.known & bit == 0 || (self.lit & bit != 0) != Self::on(message)
+    }
+
+    fn remember(&mut self, slot: usize, message: [u8; 3]) {
+        let bit = 1_u64 << slot;
+        self.known |= bit;
+        if Self::on(message) {
+            self.lit |= bit;
+        } else {
+            self.lit &= !bit;
+        }
+    }
+
+    // BLE-MIDI running status can omit the status byte when adjacent
+    // writes use the same channel. Keep the cache in mapping order and
+    // choose only the transmission order here, one accepted write at a time.
+    fn next_lamp(
+        &self,
+        messages: &[[u8; 3]],
+        method: LedMethod,
+        previous: u8,
+        paired_note: Option<u8>,
+    ) -> Option<usize> {
+        // Prefer a real change on another channel. Darken the old selection
+        // before lighting its replacement, even when stepping backwards.
+        // Pair equal notes across the decks for the initial repaint.
+        let (slot, &[status, note, _]) = messages
+            .iter()
+            .enumerate()
+            .filter(|&(i, m)| self.changed(i, *m))
+            .min_by_key(|&(i, m)| {
+                if method == LedMethod::OnFirst {
+                    return (false, !Self::on(*m), false);
+                }
+                let off = self.known & (1_u64 << i) != 0 && !Self::on(*m);
+                (m[0] == previous, !off, Some(m[1]) != paired_note)
+            })?;
+        if method == LedMethod::OnFirst || status != previous {
+            return Some(slot);
+        }
+
+        // Only one channel has work left. Repeat the opposite deck's
+        // current value for this note if possible. A single-channel
+        // mapping cannot alternate, so still let its change through.
+        let other = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m[0] != previous)
+            .min_by_key(|(_, m)| m[1] != note);
+        Some(other.map_or(slot, |(i, _)| i))
+    }
+
+    pub(crate) fn apply_ordered(
+        &mut self,
+        messages: &[[u8; 3]],
+        method: LedMethod,
+        mut previous: u8,
+        budget: u32,
+        mut send: impl FnMut([u8; 3]) -> bool,
+    ) -> u32 {
+        let mut paired_note = None;
+        for count in 0..budget {
+            let Some(slot) = self.next_lamp(messages, method, previous, paired_note) else {
+                return count;
+            };
+            let message = messages[slot];
+            if !send(message) {
+                return count;
+            }
+            self.remember(slot, message);
+            previous = message[0];
+            paired_note = Some(message[1]);
+        }
+        budget
+    }
+
     pub(crate) fn apply_messages(
         &mut self,
         messages: &[[u8; 3]],
@@ -194,16 +285,13 @@ impl ButtonLights {
             if count == budget {
                 break;
             }
-            let bit = 1_u64 << i;
-            let value = if message[2] == 0 { 0 } else { bit };
-            if self.known & bit != 0 && self.lit & bit == value {
+            if !self.changed(i, message) {
                 continue;
             }
             if !send(message) {
                 break;
             }
-            self.known |= bit;
-            self.lit = (self.lit & !bit) | value;
+            self.remember(i, message);
             count = count.saturating_add(1);
         }
         count
@@ -295,7 +383,7 @@ mod tests {
         assert_eq!(ULTRA.fx_selector_press(&buttons, status), None);
         assert_eq!(ULTRA.feedback(&buttons, 0).messages().len(), 30);
         buttons.bind_fx_selectors([None, Some(FxSelector::Six)]);
-        for (note, pad) in [(0x24, FxSelector::Five), (0x25, FxSelector::Six)] {
+        for (note, pad) in (0x24..=0x27).zip(FxSelector::ALL) {
             assert_eq!(
                 ULTRA.fx_selector_press(&buttons, [0x97, note, 127]),
                 Some((deck, pad))

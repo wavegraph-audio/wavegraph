@@ -34,14 +34,12 @@ pub(super) fn stopping(driver: &mut Driver<Block, ()>, output: &mut Option<Outpu
 }
 
 pub(super) struct Installer {
-    flash: Cpu0<StoragePort>,
     power: Cpu0<Power>,
 }
 
 impl Installer {
     pub(super) fn new(board: &Board) -> Self {
         Self {
-            flash: board.take_storage().expect("one flash owner").into(),
             power: board.take_power().expect("one power controller").into(),
         }
     }
@@ -49,7 +47,12 @@ impl Installer {
     /// A failed handoff restarts the installed player. The radio and
     /// audio stream have no in-place restart path after shutdown.
     #[inline(never)]
-    pub(super) fn run(&mut self, mut device: MidiDevice, mut update: FirmwareUpdate) -> ! {
+    pub(super) fn run(
+        &mut self,
+        mut device: MidiDevice,
+        mut update: FirmwareUpdate,
+        mut flash: StoragePort,
+    ) -> ! {
         let session = device.session();
         STOP.store(true, Ordering::Release);
         let start = cycles();
@@ -65,7 +68,7 @@ impl Installer {
                 // the BSP controls its hold and debug state. The runtime
                 // initializes the RAM driver and reserves the reset mailbox.
                 // The stock app and storage end below 0xe0000..0xe5000.
-                let _ = unsafe { update.install(&mut device, &mut self.flash, || {}) };
+                let _ = unsafe { update.install(&mut device, &mut flash, || {}) };
                 break;
             }
         }

@@ -6,6 +6,82 @@ use crate::{
 };
 use wavegraph_core::midi::MidiMessage;
 
+/// BLE pad message recipes in diagnostic knob order.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[repr(u8)]
+pub enum LedMethod {
+    /// Group by deck and light pads at velocity 127.
+    Grouped127,
+    /// Alternate channels and light pads at velocity 127.
+    Alternate127,
+    /// Send explicit Note Off with velocity zero.
+    NoteOff0,
+    /// Send explicit Note Off with velocity 64.
+    NoteOff64,
+    /// Light the new selection before darkening the old one.
+    OnFirst,
+    /// Light pads at velocity one.
+    Velocity1,
+    /// Light pads at velocity 126.
+    Velocity126,
+    /// Keep the velocity of each binding and use Note On zero for off.
+    Mapped,
+}
+
+impl LedMethod {
+    /// Methods in the order offered by the diagnostic encoder.
+    pub const ALL: [Self; 8] = [
+        Self::Grouped127,
+        Self::Alternate127,
+        Self::NoteOff0,
+        Self::NoteOff64,
+        Self::OnFirst,
+        Self::Velocity1,
+        Self::Velocity126,
+        Self::Mapped,
+    ];
+
+    /// Encode a mapped Note On pad lamp for either live use or a trial.
+    #[must_use]
+    pub fn encode(self, [status, note, value]: [u8; 3]) -> [u8; 3] {
+        match (value, self) {
+            (0, Self::NoteOff0) => [status & 0xef, note, 0],
+            (0, Self::NoteOff64) => [status & 0xef, note, 64],
+            (0, _) | (_, Self::Mapped) => [status, note, value],
+            (_, Self::Velocity1) => [status, note, 1],
+            (_, Self::Velocity126) => [status, note, 126],
+            _ => [status, note, 127],
+        }
+    }
+}
+
+/// How much pad feedback to send after a live change.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[repr(u8)]
+pub enum LedWrites {
+    /// Send changes only.
+    Changes,
+    /// Repaint the affected pad bank.
+    AllPads,
+    /// Repeat changed pads once after a quiet interval.
+    Repeat,
+}
+
+/// BLE lighting settings compiled from a controller mapping.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct PadLeds {
+    /// Pad encoding and ordering.
+    pub method: LedMethod,
+    /// Pad update policy.
+    pub writes: LedWrites,
+    /// Minimum spacing in milliseconds, zero for bursts.
+    pub gap_ms: u8,
+    /// Diagnostic step time in milliseconds, zero for manual advance.
+    pub dwell_ms: u16,
+    /// Give changed pads priority during idle repair.
+    pub changed_first: bool,
+}
+
 /// A two-deck MIDI mapping compiled into the application.
 #[derive(Debug, Clone, Copy, Eq)]
 pub struct Mapping {
@@ -15,6 +91,7 @@ pub struct Mapping {
     ticks: u16,
     centered: bool,
     reverse_tempo: bool,
+    leds: PadLeds,
     repair_interval_ms: u16,
     lamps: &'static [(Binding, [u8; 2], u8)],
 }
@@ -270,6 +347,56 @@ impl Mapping {
         Some((deck, FxSelector::ALL[usize::from(slot)]))
     }
 
+    /// Settings for the live BLE sender and the optional pad test.
+    #[must_use]
+    pub const fn pad_leds(&self) -> PadLeds {
+        self.leds
+    }
+
+    /// Return a writable, unshifted pad in physical order. The last
+    /// byte is the binding's lit velocity, before applying a recipe.
+    #[must_use]
+    pub fn pad_lamp(&self, deck: Deck, mode: PadMode, slot: u8) -> Option<[u8; 3]> {
+        let binding = match mode {
+            PadMode::HotCue => Binding::HotCues(deck, slot),
+            PadMode::Fx => Binding::FxPads(deck, slot),
+            PadMode::Other => return None,
+        };
+        self.lamps
+            .iter()
+            .find(|(key, _, _)| *key == binding)
+            .map(|&(_, [status, note], on)| [status, note, on])
+    }
+
+    /// Build a BLE frame from the same layout as USB. Only real changes
+    /// to known pads can start a repaint or a repeat. A refused write
+    /// must not restart an entire bank on the following poll.
+    #[must_use]
+    pub fn ble_feedback(
+        &self,
+        buttons: &Buttons,
+        ticks: u32,
+        lights: &mut ButtonLights,
+    ) -> Feedback {
+        let mut frame = self.feedback(buttons, ticks);
+        frame.method = self.leds.method;
+        for (i, message) in frame.messages[..frame.len].iter_mut().enumerate() {
+            let (deck, mode) = match self.lamps[i].0 {
+                Binding::HotCues(d, _) | Binding::ClearCues(d, _) => (d, PadMode::HotCue),
+                Binding::FxPads(d, _) | Binding::FxSelectors(d, _) => (d, PadMode::Fx),
+                _ => continue,
+            };
+            if lights.transition(i, *message) {
+                frame.changed_pads |= 1_u64 << i;
+                if self.leds.writes == LedWrites::AllPads {
+                    self.refresh_pads(lights, deck, mode);
+                }
+            }
+            *message = self.leds.method.encode(*message);
+        }
+        frame
+    }
+
     /// Repaint a pad bank that may have ignored writes while hidden.
     pub fn refresh_pads(&self, lights: &mut ButtonLights, deck: Deck, mode: PadMode) {
         for (index, (key, _, _)) in self.lamps.iter().enumerate() {
@@ -316,7 +443,12 @@ impl Mapping {
             };
             messages[i] = [status, note, if lit { on } else { 0 }];
         }
-        Feedback { messages, len }
+        Feedback {
+            messages,
+            len,
+            method: LedMethod::Mapped,
+            changed_pads: 0,
+        }
     }
 }
 
@@ -325,6 +457,8 @@ impl Mapping {
 pub struct Feedback {
     pub(crate) messages: [[u8; 3]; Buttons::MAX_LAMPS],
     len: usize,
+    method: LedMethod,
+    changed_pads: u64,
 }
 
 impl Feedback {
@@ -342,5 +476,32 @@ impl Feedback {
         send: impl FnMut([u8; 3]) -> bool,
     ) -> u32 {
         lights.apply_messages(self.messages(), budget, send)
+    }
+
+    /// Return the stable slot of a changed, previously known pad.
+    #[must_use]
+    pub fn changed_pad(&self, message: [u8; 3]) -> Option<usize> {
+        self.messages()
+            .iter()
+            .position(|&m| m == message)
+            .filter(|&i| self.changed_pads & (1_u64 << i) != 0)
+    }
+
+    /// Send up to `budget` writes from [`Mapping::ble_feedback`], including
+    /// any repeated values needed to force explicit MIDI status bytes.
+    /// Pass the last status accepted on this connection, or zero at startup.
+    pub fn apply_ble(
+        &self,
+        lights: &mut ButtonLights,
+        previous_status: u8,
+        budget: u32,
+        send: impl FnMut([u8; 3]) -> bool,
+    ) -> u32 {
+        match self.method {
+            LedMethod::Alternate127 | LedMethod::OnFirst => {
+                lights.apply_ordered(self.messages(), self.method, previous_status, budget, send)
+            }
+            _ => self.apply(lights, budget, send),
+        }
     }
 }

@@ -17,6 +17,8 @@ mod controls;
 mod firmware;
 #[cfg(feature = "hercules")]
 mod hercules;
+#[cfg(all(feature = "browser", any(test, target_os = "none")))]
+mod hot_cues;
 #[cfg(feature = "key-lock")]
 mod key_lock;
 #[cfg(feature = "led-lab")]

@@ -65,7 +65,7 @@ Build a fresh `mix_ultra::Buttons` from the player state on input and on
 each feedback tick. Registration lights a button and accepts its presses.
 Use `indicate` to show a value on a button that still works when dark.
 The top four FX pads share one knob assignment per side. Use
-`Buttons::bind_fx_selectors` to register the bottom pair independently.
+`Buttons::bind_fx_selectors` to register the bottom row independently.
 Use `Mapping::fx_selector_press` for those presses and `Mapping::feedback`
 for the complete frame. A held cue can release even after its binding
 disappears.

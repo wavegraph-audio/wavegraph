@@ -8,15 +8,12 @@ use crate::{
     hercules::Surface,
     radio::{LinkState, Peer, PeerName},
 };
-use wavegraph_controller::{mix_ultra::ButtonLights, usb_midi};
+use wavegraph_controller::{LedWrites, mix_ultra::ButtonLights, usb_midi};
 
 // A successful send only queues a command. DJFM gets no per-lamp
 // acknowledgement, so revisit every binding, including dark lamps.
 #[derive(Default)]
 struct Refresh {
-    #[cfg(feature = "led-lab")]
-    known: u64,
-    #[cfg(feature = "led-lab")]
     pending: u64,
     last_tx: u32,
     status: u8,
@@ -41,7 +38,7 @@ impl Refresh {
         true
     }
 
-    fn next(&self, messages: &[[u8; 3]]) -> Option<(u64, [u8; 3])> {
+    fn next(&self, messages: &[[u8; 3]], visited: u64) -> Option<(u64, [u8; 3])> {
         // Prefer an unvisited lamp. If every remaining lamp has the
         // preceding status, repeat one current value on another channel.
         // That makes the blocked channel eligible on the next quiet turn.
@@ -51,10 +48,10 @@ impl Refresh {
         for (slot, &message) in messages.iter().enumerate() {
             let bit = 1_u64 << slot;
             if message[0] == self.status {
-                if self.visited & bit == 0 && same.is_none() {
+                if visited & bit == 0 && same.is_none() {
                     same = Some((bit, message));
                 }
-            } else if self.visited & bit == 0 {
+            } else if visited & bit == 0 {
                 return Some((bit, message));
             } else {
                 repeat = Some((bit, message));
@@ -79,25 +76,22 @@ impl Refresh {
         if now.wrapping_sub(self.last_tx) < ticks {
             return false;
         }
-        #[cfg(feature = "led-lab")]
-        if self.pending != 0 {
-            // Remember an address, never a stale velocity. Priority
-            // retries take turns from the same per-controller budget.
-            let slot = self.pending.trailing_zeros();
-            if let Some(&current) = messages.get(usize::try_from(slot).expect("lamp index")) {
-                if !self.offer(current, now, send) {
-                    return false;
-                }
-                self.pending &= !(1 << slot);
-                return true;
-            }
-            self.pending = 0;
-        }
-        let Some((bit, message)) = self.next(messages) else {
+        // Pending entries are addresses, never old velocities. Use the
+        // same status rule for a repeat as for an ordinary repair.
+        let visited = if self.pending == 0 {
+            self.visited
+        } else {
+            !self.pending
+        };
+        let Some((bit, message)) = self.next(messages, visited) else {
             return false;
         };
         if !self.offer(message, now, send) {
             return false;
+        }
+        if self.pending != 0 {
+            self.pending &= !bit;
+            return true;
         }
         // Slots stay fixed for the connection. Count only mapped lamps,
         // including those that are dark, and retry using current values.
@@ -166,17 +160,15 @@ impl Session {
     pub fn gap(&mut self, controls: &mut Controls) {
         self.gaps = self.gaps.saturating_add(1);
         self.surface.release(controls);
+        // An RX gap does not drain MIDI already waiting for transmission.
+        let previous = self.refresh.status;
         self.invalidate();
-    }
-
-    #[cfg(feature = "led-lab")]
-    fn is_ultra(&self) -> bool {
-        wavegraph_controller::Mapping::from_ble_name(b"DJControl Mix Ultra")
-            == Some(self.surface.mapping)
+        self.refresh.status = previous;
     }
 
     #[cfg(all(feature = "led-lab", any(target_os = "none", test)))]
     pub fn tick(&mut self, controls: &mut Controls, now: u32) {
+        controls.lab.connect(self.surface.mapping);
         if controls.lab.open {
             if !self.isolated {
                 self.surface.release(controls);
@@ -243,7 +235,7 @@ impl Session {
         #[cfg(feature = "led-lab")]
         {
             if controls.lab.open {
-                if matches!(self.link, LinkState::Ready(_)) && self.is_ultra() {
+                if matches!(self.link, LinkState::Ready(_)) {
                     self.tx = self
                         .tx
                         .saturating_add(self.trial.poll(controls.lab, now, send));
@@ -254,46 +246,54 @@ impl Session {
                 self.invalidate();
             }
         }
-        // Four deltas every two ticks. Only cache accepted packets.
-        if self.last.is_some_and(|then| now.wrapping_sub(then) < 2) {
+        let mapping = self.surface.mapping;
+        let profile = mapping.pad_leds();
+        // Burst preserves the existing four-event, 20 ms poll. A paced
+        // profile admits a single event per configured 10 ms clock gap.
+        let (budget, gap) = if profile.gap_ms == 0 {
+            (4, 2)
+        } else {
+            (1, u32::from(profile.gap_ms) / 10)
+        };
+        if self.last.is_some_and(|then| now.wrapping_sub(then) < gap) {
             return;
         }
         self.last = Some(now);
         let buttons = self.surface.buttons(controls, &status);
-        let mapping = self.surface.mapping;
-        let feedback = mapping.feedback(&buttons, now);
+        let feedback = mapping.ble_feedback(&buttons, now, &mut self.lights);
 
         // Even a rejected first change owns this poll. A zero accepted
         // count alone would mistake a full queue for an idle controller.
         let mut attempted = false;
         #[cfg(feature = "led-lab")]
-        let priority = controls.lab.fast && self.is_ultra();
-        let mut count = feedback.apply(&mut self.lights, 4, |message| {
+        let priority = controls.lab.fast;
+        #[cfg(not(feature = "led-lab"))]
+        let priority = profile.changed_first;
+        let repeat = profile.writes == LedWrites::Repeat;
+        let previous = self.refresh.status;
+        let mut count = feedback.apply_ble(&mut self.lights, previous, budget, |message| {
             attempted = true;
             let accepted = self.refresh.offer(message, now, &mut send);
-            #[cfg(feature = "led-lab")]
             if accepted
-                && matches!(message[0], 0x96 | 0x97)
-                && let Some(slot) = feedback.messages().iter().position(|m| *m == message)
+                && (repeat || (priority && mapping.repair_leds()))
+                && let Some(slot) = feedback.changed_pad(message)
             {
-                // Do not put a whole initial repaint in front of the
-                // first real pad gesture when leaving the test screen.
-                let bit = 1 << slot;
-                if priority && self.refresh.known & bit != 0 {
-                    self.refresh.pending |= bit;
-                }
-                self.refresh.known |= bit;
+                self.refresh.pending |= 1_u64 << slot;
             }
             accepted
         });
 
+        // Repeat is independent of the optional idle sweep. Never replay
+        // an old selection after a busy interval or a rapid second press.
+        let interval = if repeat && self.refresh.pending != 0 {
+            core::num::NonZeroU16::new(40)
+        } else {
+            mapping.repair_interval_ms()
+        };
         if !attempted
-            && self.refresh.repair(
-                mapping.repair_interval_ms(),
-                feedback.messages(),
-                now,
-                &mut send,
-            )
+            && self
+                .refresh
+                .repair(interval, feedback.messages(), now, &mut send)
         {
             count = 1;
         }
@@ -537,16 +537,14 @@ mod tests {
                     s.receive(&mut c, status, [9, channel, note, 127], now);
                 }
 
-                // The queue accepts both changes. Model a peer that only
-                // acts on the first pad command in each of the two bursts.
-                let mut applied = false;
+                // Lose the new light on the first press and the old
+                // light's OFF on the return. The queue accepts both.
                 s.feedback(&c, status, now, |[_, ch, note, value]| {
                     if ch == channel
                         && (0x20..=0x23).contains(&note)
-                        && (press.is_none() || !applied)
+                        && !matches!((now, value), (20, 127) | (316, 0))
                     {
                         pads[usize::from(note & 3)] = value != 0;
-                        applied = true;
                     }
                     true
                 });
@@ -600,15 +598,72 @@ mod tests {
             deck.playing = true;
         }
         let mut last = [0; 4];
-        for offset in (0..=16).step_by(2) {
-            let now = end.wrapping_sub(16).wrapping_add(offset);
+        for offset in (0..=18).step_by(2) {
+            let now = end.wrapping_sub(18).wrapping_add(offset);
             s.feedback(&c, Status::default(), now, |packet| {
                 last = packet;
                 true
             });
         }
-        assert_eq!(s.tx, 34);
+        assert_eq!(s.tx, 38);
         (s, c, last)
+    }
+
+    #[test]
+    fn live_fx_changes_match_the_alternating_mix_ultra_packet() {
+        use fm1_bluetooth::midi::{Encode, Encoder};
+
+        let (mut s, mut c, _) = rolling(14);
+        let status = Status::default();
+        // A forward step, a reverse step, and both algorithm selectors.
+        for (now, old, new) in [(16, 32, 33), (18, 33, 32), (20, 36, 39), (22, 39, 37)] {
+            for channel in [0x96, 0x97] {
+                s.receive(&mut c, status, [9, channel, new, 127], now);
+            }
+            let mut encoder = Encoder::new();
+            let mut bytes = [0; 20];
+            let mut packet = encoder.begin(&mut bytes);
+            s.feedback(&c, status, now, |event| {
+                assert_eq!(packet.add(event, 0), Encode::Added);
+                true
+            });
+            assert_eq!(
+                packet.as_bytes(),
+                [
+                    128, 128, 0x96, old, 0, 128, 0x97, old, 0, 128, 0x96, new, 127, 128, 0x97, new,
+                    127,
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn single_deck_retries_never_cache_a_refused_change_or_replay_a_stale_value() {
+        let (mut s, mut c, mut last) = rolling(14);
+        let status = Status::default();
+        // Deck B also sent the last message of the initial repaint.
+        assert_eq!(last[1], 0x97);
+        s.receive(&mut c, status, [9, 0x97, 0x22, 127], 16);
+        let mut accepted = Vec::new();
+        s.feedback(&c, status, 16, |event| {
+            assert_ne!(last[1], event[1]);
+            if accepted.len() == 2 {
+                return false;
+            }
+            accepted.push(event);
+            last = event;
+            true
+        });
+        assert_eq!(accepted, [[9, 0x96, 0x20, 127], [9, 0x97, 0x20, 0]]);
+        s.receive(&mut c, status, [9, 0x97, 0x23, 127], 17);
+        accepted.clear();
+        s.feedback(&c, status, 18, |event| {
+            assert_ne!(last[1], event[1]);
+            accepted.push(event);
+            last = event;
+            true
+        });
+        assert_eq!(accepted, [[9, 0x96, 0x23, 0], [9, 0x97, 0x23, 127]]);
     }
 
     #[cfg(feature = "led-lab")]
@@ -631,9 +686,11 @@ mod tests {
         s.feedback(&c, status, 20, |_| false);
         assert_eq!(s.refresh.pending.count_ones(), 3);
         let mut sent = Vec::new();
-        for now in [22, 24, 26] {
+        for now in (22..=32).step_by(2) {
             s.feedback(&c, status, now, |event| {
-                sent.push(event);
+                if event[1] == 0x96 {
+                    sent.push(event);
+                }
                 true
             });
         }
@@ -693,12 +750,12 @@ mod tests {
             refused = Some(packet);
             false
         });
-        assert_eq!(s.tx, 34);
+        assert_eq!(s.tx, 38);
         s.feedback(&c, status, 20, |packet| {
             assert_eq!(Some(packet), refused);
             true
         });
-        assert_eq!(s.tx, 35);
+        assert_eq!(s.tx, 39);
 
         // An overdue refresh cannot borrow the poll of a rejected
         // change, even if the sender would accept a second attempt.
@@ -709,7 +766,7 @@ mod tests {
             false
         });
         assert_eq!(&attempts[..], &[[9, 0x96, 0x20, 0]]);
-        assert_eq!(s.tx, 35);
+        assert_eq!(s.tx, 39);
 
         // Move the crossfader (master CC 0) fully left while changing
         // the selected pad. Only the latest selection belongs in the retry.
@@ -718,8 +775,11 @@ mod tests {
         assert_eq!(c.decks[1].cross, 0);
         attempts.clear();
         s.feedback(&c, status, 26, |packet| attempts.push(packet).is_ok());
-        assert_eq!(&attempts[..], &[[9, 0x96, 0x20, 0], [9, 0x96, 0x23, 127]]);
-        assert_eq!(s.tx, 37);
+        assert_eq!(
+            &attempts[..],
+            &[[9, 0x96, 0x20, 0], [9, 0x97, 0x23, 0], [9, 0x96, 0x23, 127]]
+        );
+        assert_eq!(s.tx, 42);
     }
 
     #[test]
@@ -743,22 +803,23 @@ mod tests {
         assert_eq!(&burst[..2], &[[9, 0x91, 6, 0], [9, 0x92, 6, 0]]);
         s.feedback(&c, status, 15, |_| true);
         s.feedback(&c, status, 17, |_| true);
+        s.feedback(&c, status, 19, |_| true);
         let refreshed = u32::try_from(Buttons::MAX_LAMPS).expect("lamp count") + 2;
         assert_eq!(s.tx, refreshed);
         // Every accepted state is cached, including both dark lamps.
         assert_eq!(
             s.lights
-                .apply(&s.surface.buttons(&c, &status), 17, 4, |_| true),
+                .apply(&s.surface.buttons(&c, &status), 19, 4, |_| true),
             0
         );
-        s.receive(&mut c, status, [9, 0x92, 7, 127], 18);
-        s.feedback(&c, status, 19, |_| true);
+        s.receive(&mut c, status, [9, 0x92, 7, 127], 20);
+        s.feedback(&c, status, 21, |_| true);
         s.publish(&mut status);
         // PLAY was already lit. This poll sends one idle repair.
         assert_eq!((status.rx, status.tx), (1, refreshed + 1));
-        assert!(s.transition(LinkState::Scanning, peer, 19));
-        assert!(!s.transition(LinkState::Ready(false), peer, 20));
-        s.feedback(&c, status, 20, |_| true);
+        assert!(s.transition(LinkState::Scanning, peer, 21));
+        assert!(!s.transition(LinkState::Ready(false), peer, 22));
+        s.feedback(&c, status, 22, |_| true);
         assert_eq!(s.tx, refreshed + 5);
     }
 
@@ -776,7 +837,7 @@ mod tests {
         };
         assert_eq!(repaint(&mut s, &c).len(), Buttons::MAX_LAMPS);
         assert!(repaint(&mut s, &c).is_empty());
-        for (note, base, count) in [(0x11, 0x20, 6), (0x0f, 0, 8), (0x11, 0x20, 6)] {
+        for (note, base, count) in [(0x11, 0x20, 8), (0x0f, 0, 8), (0x11, 0x20, 8)] {
             s.receive(&mut c, status, [9, 0x92, note, 127], 0);
             let lamps = repaint(&mut s, &c);
             assert_eq!(lamps.len(), usize::from(count));
@@ -795,14 +856,14 @@ mod tests {
         let mut c = Controls::new();
         let status = Status::default();
         // Complete the initial repaint, including the first CUE blink.
-        for now in (0..=16).step_by(2) {
+        for now in (0..=18).step_by(2) {
             s.feedback(&c, status, now, |_| true);
         }
-        s.receive(&mut c, status, [9, 0x92, 5, 127], 17);
-        s.receive(&mut c, status, [9, 0x92, 5, 0], 17);
-        s.receive(&mut c, status, [8, 0x82, 5, 64], 17);
+        s.receive(&mut c, status, [9, 0x92, 5, 127], 19);
+        s.receive(&mut c, status, [9, 0x92, 5, 0], 19);
+        s.receive(&mut c, status, [8, 0x82, 5, 64], 19);
         let mut lamps = heapless::Vec::<_, 4>::new();
-        s.feedback(&c, status, 18, |packet| lamps.push(packet).is_ok());
+        s.feedback(&c, status, 20, |packet| lamps.push(packet).is_ok());
         assert_eq!(&lamps[..], &[[9, 0x91, 5, 127], [9, 0x92, 5, 127]]);
 
         // A panel press must also update both lamps.
@@ -812,7 +873,7 @@ mod tests {
             |_| 0,
         );
         lamps.clear();
-        s.feedback(&c, status, 20, |packet| lamps.push(packet).is_ok());
+        s.feedback(&c, status, 22, |packet| lamps.push(packet).is_ok());
         assert_eq!(&lamps[..], &[[9, 0x91, 5, 0], [9, 0x92, 5, 0]]);
     }
 
