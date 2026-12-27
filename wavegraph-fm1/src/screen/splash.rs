@@ -137,6 +137,7 @@ impl Screen {
         }
         draw_version(lcd, clock, self.strip, &trace).await?;
         Clock::delay(500.millis()).await;
+        self.page = Some(super::Page::Splash);
         Ok(())
     }
 }

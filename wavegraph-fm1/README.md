@@ -1911,6 +1911,15 @@ in bold white beneath the logo and stays on screen for 500 ms.
 MASTER controls the cue throughout. Turning it fully down skips the rest
 of the cue for that boot.
 
+When the splash leads straight to the 303, the display replaces it from
+top to bottom. The first 96 rows contain the controls. Half of the existing
+1,920-pixel buffer holds four complete rows while the other half holds
+the visible part of one control. Each strip includes the silver housing
+between controls before it goes to the LCD. The scope follows immediately
+below the divider. Subsequent updates redraw just the changed controls
+and waveform regions. A picker or badge at startup keeps the ordinary
+clipped redraw so the faceplate cannot overwrite it.
+
 The monochrome UI fonts come from the public-domain X.Org misc-fixed faces in
 `fm1_graphics::embedded_graphics::mono_font::ascii`. The host build packs the
 upstream atlas pixels for upper flash. The firmware uses the same upstream

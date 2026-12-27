@@ -1,9 +1,10 @@
 //! Silver 303 faceplate with stock dials above the modified-voice controls.
 
+use super::reveal::{self, Strip};
 use super::{lettering, mixer::Band, selector::Selector, style::TB303};
 use crate::{
     bass::{Control, Controls, Knob, presets::PRESETS},
-    firmware::Labels,
+    firmware::{Labels, Motion},
     instrument::Voice,
     panel::Channel,
     sequencer::pattern::Automation,
@@ -12,7 +13,7 @@ use core::{fmt::Write, str};
 use fm1_graphics::Rgb565;
 use fm1_graphics::embedded_graphics::{
     Drawable,
-    pixelcolor::IntoStorage,
+    pixelcolor::{IntoStorage, raw::ToBytes},
     prelude::{Point, Primitive, Size},
     primitives::{Line, PrimitiveStyle, Rectangle},
     text::Alignment,
@@ -319,17 +320,57 @@ pub(super) struct Panel {
     previous: Option<Snapshot>,
 }
 
-impl Panel {
-    pub(super) async fn paint(
+/// The same controls feed two destinations. During boot each widget
+/// contributes its visible rows to the outgoing strip. Later changes
+/// send only the dirty rectangle through the regular viewport.
+struct Canvas<'a, 'lcd> {
+    lcd: &'a mut super::PanelDisplay<'lcd>,
+    pixels: &'a mut [[u8; 2]],
+    strip: Option<Strip<'a>>,
+}
+
+impl Canvas<'_, '_> {
+    async fn fill(&mut self, area: (u16, u16, u16, u16), ink: Rgb565) -> Result<(), Error> {
+        if let Some(strip) = &mut self.strip {
+            strip.layer(area, self.pixels, |pixels, _, _| {
+                pixels.fill(ink.to_be_bytes());
+            });
+            Ok(())
+        } else {
+            let (x, y, w, h) = area;
+            self.lcd.fill_rect(x, y, w, h, ink.into_storage()).await
+        }
+    }
+
+    // An incremental pointer patch and the two halves of the numeric
+    // display already start partway into their artwork. Add the strip's
+    // clipping offset to that origin before rasterizing in local coordinates.
+    async fn tile(
         &mut self,
-        lcd: &mut super::PanelDisplay<'_>,
-        pixels: &mut [[u8; 2]],
-        selector: &mut Selector,
-        labels: &Labels,
-        automation: Option<Automation>,
-        entering: bool,
+        area: (u16, u16, u16, u16),
+        (dx, dy): (u16, u16),
+        fill: Rgb565,
+        draw: &dyn Fn(&mut Band<'_>),
     ) -> Result<(), Error> {
-        let state = Snapshot {
+        let (x, y, w, h) = area;
+        if let Some(strip) = &mut self.strip {
+            strip.layer(area, self.pixels, |pixels, skip, rows| {
+                let top = dy.saturating_add(skip);
+                let mut band = Band::new(pixels, dx, top, w, rows, fill).with_panel_type(true);
+                draw(&mut band);
+            });
+            Ok(())
+        } else {
+            let mut band = Band::new(self.pixels, dx, dy, w, h, fill).with_panel_type(true);
+            draw(&mut band);
+            self.lcd.write_rect(x, y, w, h, band.pixels).await
+        }
+    }
+}
+
+impl Snapshot {
+    fn new(labels: &Labels, motion: &Motion) -> Self {
+        Self {
             controls: labels.bass,
             selected: labels.bass_control,
             preset: labels.bass_preset,
@@ -340,17 +381,82 @@ impl Panel {
                 half_gain: labels.half_gain,
                 transport: super::transport_status(labels),
             },
-            automation,
-        };
+            automation: motion
+                .bass_automation
+                .filter(|(channel, _)| *channel == labels.channel)
+                .map(|(_, values)| values),
+        }
+    }
+}
+
+impl Panel {
+    pub(super) async fn reveal(
+        &mut self,
+        lcd: &mut super::PanelDisplay<'_>,
+        pixels: &mut [[u8; 2]],
+        selector: &Selector,
+        labels: &Labels,
+        motion: &Motion,
+    ) -> Result<(), Error> {
+        let state = Snapshot::new(labels, motion);
+        // Keep one snapshot across all transfers. Panel changes arriving
+        // during the reveal will be compared with it on the next wake.
+        for area in reveal::strips(SCOPE_TOP, pixels.len()) {
+            let (strip, scratch) = Strip::begin(area, pixels, HOUSING.to_be_bytes());
+            let mut canvas = Canvas {
+                lcd: &mut *lcd,
+                pixels: scratch,
+                strip: Some(strip),
+            };
+            canvas.paint(selector, state, None).await?;
+            let strip = canvas.strip.expect("composing the first faceplate");
+            let y = u16::try_from(area.y).expect("LCD row");
+            let h = u16::try_from(area.height).expect("strip height");
+            canvas.lcd.write_rect(0, y, SIZE, h, strip.pixels).await?;
+        }
+        lcd.flush().await?;
+        self.previous = Some(state);
+        Ok(())
+    }
+
+    pub(super) async fn paint(
+        &mut self,
+        lcd: &mut super::PanelDisplay<'_>,
+        pixels: &mut [[u8; 2]],
+        selector: &Selector,
+        labels: &Labels,
+        motion: &Motion,
+        entering: bool,
+    ) -> Result<(), Error> {
+        let state = Snapshot::new(labels, motion);
         let old = self.previous.filter(|_| !entering);
         if old == Some(state) {
             return Ok(());
         }
+        let mut canvas = Canvas {
+            lcd,
+            pixels,
+            strip: None,
+        };
+        canvas.paint(selector, state, old).await?;
+        canvas.lcd.flush().await?;
+        self.previous = Some(state);
+        Ok(())
+    }
+}
+
+impl Canvas<'_, '_> {
+    async fn paint(
+        &mut self,
+        selector: &Selector,
+        state: Snapshot,
+        old: Option<Snapshot>,
+    ) -> Result<(), Error> {
         let shade = selector.shader();
         let paper = shade(HOUSING);
         let lower = shade(LOWER_PLATE);
         let glass = shade(GRAPHITE);
-        if entering {
+        if old.is_none() {
             // Printed seams lie between control tiles. Only the uncovered end of
             // the lower plate needs its own fill behind the Bass Line lettering.
             for (x, y, w, h, finish) in [
@@ -366,67 +472,73 @@ impl Panel {
                 ),
                 (0, SCOPE_TOP - 1, SIZE, 1, TB303.muted),
             ] {
-                lcd.fill_rect(x, y, w, h, shade(finish).into_storage())
-                    .await?;
+                self.fill((x, y, w, h), shade(finish)).await?;
             }
-            let mut logo = Band::new(pixels, 0, 0, 78, 20, paper);
-            wordmark(&mut logo, selector);
-            lcd.write_rect(0, 0, 78, 20, logo.pixels).await?;
-            let mut legend = Band::new(pixels, 0, 0, 90, 18, lower);
-            legend.mask(Point::zero(), lettering::BASS_LINE, 0, [glass; 2]);
-            legend.overlay_at(selector, 145, EXTRA_ROW + 6);
-            lcd.write_rect(145, EXTRA_ROW + 6, 90, 18, legend.pixels)
-                .await?;
+            self.tile((0, 0, 78, 20), (0, 0), paper, &|band| {
+                wordmark(band, selector);
+            })
+            .await?;
+            self.tile((145, EXTRA_ROW + 6, 90, 18), (0, 0), lower, &|band| {
+                band.mask(Point::zero(), lettering::BASS_LINE, 0, [glass; 2]);
+                band.overlay_at(selector, 145, EXTRA_ROW + 6);
+            })
+            .await?;
         }
         let editing = state.selected.is_some();
         if old.is_some_and(|s| s.selected.is_some()) != editing {
             let y = SCOPE_TOP - 10;
             // Leave the scope divider on the last row of the faceplate.
-            let mut hint = Band::new(pixels, 0, 0, 90, 9, lower).with_panel_type(true);
-            if editing {
-                hint.label(
-                    "ALG SET / HOME",
-                    Point::new(45, 0),
-                    Alignment::Center,
-                    glass,
-                );
-            }
-            hint.overlay_at(selector, 145, y);
-            lcd.write_rect(145, y, 90, 9, hint.pixels).await?;
+            self.tile((145, y, 90, 9), (0, 0), lower, &|band| {
+                if editing {
+                    band.label(
+                        "ALG SET / HOME",
+                        Point::new(45, 0),
+                        Alignment::Center,
+                        glass,
+                    );
+                }
+                band.overlay_at(selector, 145, y);
+            })
+            .await?;
         }
-        if old.is_none_or(|s| state.readout_changed(s)) {
+        // The heading starts at row 1 and the last value row is 27.
+        if self.strip.as_ref().is_none_or(|rows| rows.overlaps(1, 27))
+            && old.is_none_or(|s| state.readout_changed(s))
+        {
             let mut text = String::new();
             let (heading, value) = readout(state, &mut text);
-            let mut band =
-                Band::new(pixels, 0, 0, DISPLAY_HEADING, 11, glass).with_panel_type(true);
-            band.label(
-                heading,
-                Point::new(3, 1),
-                Alignment::Left,
-                selector.shade(IVORY),
-            );
-            lcd.write_rect(DISPLAY_X, 1, DISPLAY_HEADING, 11, band.pixels)
-                .await?;
-            // Draw the large value in two strips to reuse the 1,920-pixel DMA buffer.
-            for dy in [0, 8] {
-                let mut band = Band::new(pixels, 0, dy, DISPLAY_WIDTH, 8, glass);
-                band.panel_text(
-                    value,
-                    Point::new(2, 0),
+            let area = (DISPLAY_X, 1, DISPLAY_HEADING, 11);
+            self.tile(area, (0, 0), glass, &|band| {
+                band.label(
+                    heading,
+                    Point::new(3, 1),
                     Alignment::Left,
-                    selector.shade(LAMP),
-                    lettering::GRID,
+                    selector.shade(IVORY),
                 );
-                lcd.write_rect(DISPLAY_X, 12 + dy, DISPLAY_WIDTH, 8, band.pixels)
-                    .await?;
+            })
+            .await?;
+            // Both halves of the value use the same glyph origin.
+            for dy in [0, 8] {
+                let area = (DISPLAY_X, 12 + dy, DISPLAY_WIDTH, 8);
+                self.tile(area, (0, dy), glass, &|band| {
+                    band.panel_text(
+                        value,
+                        Point::new(2, 0),
+                        Alignment::Left,
+                        selector.shade(LAMP),
+                        lettering::GRID,
+                    );
+                })
+                .await?;
             }
         }
         if old.is_none_or(|s| s.status != state.status) {
             let width = DISPLAY_WIDTH - DISPLAY_HEADING;
-            let mut band = Band::new(pixels, 0, 0, width, 11, glass).with_panel_type(true);
-            state.status.draw(&mut band, selector.shade(IVORY));
-            lcd.write_rect(DISPLAY_X + DISPLAY_HEADING, 1, width, 11, band.pixels)
-                .await?;
+            let area = (DISPLAY_X + DISPLAY_HEADING, 1, width, 11);
+            self.tile(area, (0, 0), glass, &|band| {
+                state.status.draw(band, selector.shade(IVORY));
+            })
+            .await?;
         }
         let switch = state.wave_switch();
         if old.is_none_or(|s| s.wave_switch() != switch) {
@@ -435,9 +547,10 @@ impl Panel {
             } else {
                 paper
             };
-            let mut band = Band::new(pixels, 0, 0, 78, 11, fill);
-            switch.draw(&mut band, selector);
-            lcd.write_rect(0, 21, 78, 11, band.pixels).await?;
+            self.tile((0, 21, 78, 11), (0, 0), fill, &|band| {
+                switch.draw(band, selector);
+            })
+            .await?;
         }
         let selected = state.selected == Some(Control::Muffler);
         if old.is_none_or(|s| {
@@ -449,25 +562,25 @@ impl Panel {
             } else {
                 lower
             };
-            let mut band =
-                Band::new(pixels, 0, 0, MUFFLER_WIDTH, CELL_HEIGHT, fill).with_panel_type(true);
-            band.rect(
-                Point::zero(),
-                Size::new(u32::from(MUFFLER_WIDTH), 1),
-                shade(IVORY),
-            );
-            muffler_switch(&mut band, selector, state);
-            band.overlay_at(selector, MUFFLER_X, EXTRA_ROW);
-            lcd.write_rect(
-                MUFFLER_X,
-                EXTRA_ROW,
-                MUFFLER_WIDTH,
-                CELL_HEIGHT,
-                band.pixels,
-            )
+            let area = (MUFFLER_X, EXTRA_ROW, MUFFLER_WIDTH, CELL_HEIGHT);
+            self.tile(area, (0, 0), fill, &|band| {
+                band.rect(
+                    Point::zero(),
+                    Size::new(u32::from(MUFFLER_WIDTH), 1),
+                    shade(IVORY),
+                );
+                muffler_switch(band, selector, state);
+                band.overlay_at(selector, MUFFLER_X, EXTRA_ROW);
+            })
             .await?;
         }
         for cell in encoder::cells() {
+            let y = KNOB_ROW + cell.y;
+            if let Some(strip) = &self.strip
+                && !strip.overlaps(y, CELL_HEIGHT)
+            {
+                continue;
+            }
             let knob = cell.knob;
             let dial = state.dial(knob);
             let previous = old.map(|s| s.dial(knob));
@@ -475,7 +588,6 @@ impl Panel {
                 continue;
             }
             let x = cell.x;
-            let y = KNOB_ROW + cell.y;
             let width = cell.width;
             let center = cell.center().into();
             // A moving sequencer marker only damages its old and new footprints.
@@ -510,16 +622,16 @@ impl Panel {
             } else {
                 paper
             };
-            let mut cell = Band::new(pixels, dx, dy, w, h, fill).with_panel_type(true);
-            if y == EXTRA_ROW {
-                cell.rect(Point::zero(), Size::new(u32::from(width), 1), shade(IVORY));
-            }
-            dial.draw(&mut cell, selector, knob, center, encoder);
-            cell.overlay_at(selector, x + dx, y + dy);
-            lcd.write_rect(x + dx, y + dy, w, h, cell.pixels).await?;
+            let area = (x + dx, y + dy, w, h);
+            self.tile(area, (dx, dy), fill, &|band| {
+                if y == EXTRA_ROW {
+                    band.rect(Point::zero(), Size::new(u32::from(width), 1), shade(IVORY));
+                }
+                dial.draw(band, selector, knob, center, encoder);
+                band.overlay_at(selector, x + dx, y + dy);
+            })
+            .await?;
         }
-        lcd.flush().await?;
-        self.previous = Some(state);
         Ok(())
     }
 }

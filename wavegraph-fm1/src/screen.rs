@@ -58,6 +58,7 @@ mod keyboard;
 mod lettering;
 mod lfo;
 mod polyphony;
+mod reveal;
 use grid::TextGrid;
 mod master_fx;
 mod microwave;
@@ -112,6 +113,7 @@ fn paper(style: WaveformStyle, x: usize, y: usize) -> Rgb565 {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Page {
+    Splash,
     Timing,
     Help,
     BeatFx(beat_fx::Panel),
@@ -1305,8 +1307,25 @@ impl Screen {
         } else {
             (rows.start + rows.end) / 2
         };
+        // A normal 303 boot replaces the splash from the top down.
+        // Finish the opaque controls before the first full sweep. A
+        // picker or badge owns part of the LCD and needs normal clipping.
+        let reveal = previous == Some(Page::Splash)
+            && bass
+            && viewport == Viewport::Full
+            && !self.selector.visible();
+        if reveal {
+            let mut display = PanelDisplay::new(lcd, clock, viewport)?;
+            let bass = &mut self.bass;
+            let first = bass.reveal(&mut display, self.strip, self.selector, labels, motion);
+            let mut draw = pin!(first);
+            poll_fn(|cx| poll_page(draw.as_mut(), cx)).await?;
+        }
         self.paint_scope(lcd, clock, sweep, style, (rows, center))
             .await?;
+        if reveal {
+            return Ok(());
+        }
         let mut background = changed_page.then(|| {
             viewport::FaceBackground::new(
                 header,
@@ -1342,10 +1361,6 @@ impl Screen {
     ) -> Result<(), Error> {
         let [ink, muted] = [theme.accent, theme.muted].map(self.selector.shader());
         if labels.focus == Part::Bass {
-            let automation = motion
-                .bass_automation
-                .filter(|(channel, _)| *channel == labels.channel)
-                .map(|(_, values)| values);
             return self
                 .bass
                 .paint(
@@ -1353,7 +1368,7 @@ impl Screen {
                     self.strip,
                     self.selector,
                     labels,
-                    automation,
+                    motion,
                     changed_page,
                 )
                 .await;
