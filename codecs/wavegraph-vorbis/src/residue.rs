@@ -147,18 +147,16 @@ impl ResidueSetup {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn decode(
         &self,
         bs: &mut BitReaderRtl<'_>,
         bs_exp: u8,
         codebooks: &(impl Books + ?Sized),
-        residue_channels: &BitSet256,
-        channels: &mut [DspChannel<impl core::ops::DerefMut<Target = [f32]>>],
+        channels: &mut [DspChannel<'_>],
         classes: &mut [u8],
         interleave: &mut [f32],
     ) -> Result<()> {
-        let count = residue_channels.count();
+        let count = channels.len();
         if count == 0 {
             return Ok(());
         }
@@ -174,7 +172,7 @@ impl ResidueSetup {
             part_classes,
             type2_buf,
         };
-        residue.read_residue(bs, bs_exp, codebooks, residue_channels, channels)
+        residue.read_residue(bs, bs_exp, codebooks, channels)
     }
 }
 
@@ -190,13 +188,12 @@ impl ResidueBuffers<'_> {
         bs: &mut BitReaderRtl<'_>,
         bs_exp: u8,
         codebooks: &(impl Books + ?Sized),
-        residue_channels: &BitSet256,
-        channels: &mut [DspChannel<impl core::ops::DerefMut<Target = [f32]>>],
+        channels: &mut [DspChannel<'_>],
     ) -> Result<()> {
         let result = if self.setup.residue_type == 2 {
-            self.read_residue_inner_type_2(bs, bs_exp, codebooks, residue_channels, channels)
+            self.read_residue_inner_type_2(bs, bs_exp, codebooks, channels)
         } else {
-            self.read_residue_inner_type_0_1(bs, bs_exp, codebooks, residue_channels, channels)
+            self.read_residue_inner_type_0_1(bs, bs_exp, codebooks, channels)
         };
 
         // Read the residue, and ignore end-of-bitstream errors which are legal.
@@ -211,59 +208,28 @@ impl ResidueBuffers<'_> {
         // large vector. This vector is in the scratch-pad buffer and can now be de-interleaved
         // into the channel buffers.
         if self.setup.residue_type == 2 {
-            self.deinterleave_2(residue_channels, channels);
+            self.deinterleave_2(channels);
         }
 
         Ok(())
     }
 
-    /// Deinterleave samples from the type 2 format buffer into channel buffers.
-    fn deinterleave_2(
-        &mut self,
-        residue_channels: &BitSet256,
-        channels: &mut [DspChannel<impl core::ops::DerefMut<Target = [f32]>>],
-    ) {
-        match residue_channels.count() {
-            2 => {
-                // Two channel deinterleave.
-                let (ch0, ch1) = {
-                    let mut iter = residue_channels.iter();
-
-                    // Get indices of first two channels in the residue.
-                    let ch0 = iter.next().expect("residue_channels.count() == 2");
-                    let ch1 = iter.next().expect("residue_channels.count() == 2");
-
-                    // Get references to the channels.
-                    let (a, b) = channels.split_at_mut(ch1);
-
-                    (&mut a[ch0], &mut b[0])
-                };
-
-                // Deinterleave.
-                for ((buf, chan0), chan1) in self
-                    .type2_buf
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .zip(ch0.residue.iter_mut())
-                    .zip(ch1.residue.iter_mut())
-                {
-                    *chan0 = buf[0];
-                    *chan1 = buf[1];
+    // A submap contains one channel or both channels in stream order.
+    // The residue and type-2 buffers cover exactly the active block.
+    fn deinterleave_2(&self, channels: &mut [DspChannel<'_>]) {
+        match channels {
+            [only] => only.residue.copy_from_slice(self.type2_buf),
+            [left, right] => {
+                let (pairs, tail) = self.type2_buf.as_chunks::<2>();
+                debug_assert!(tail.is_empty());
+                debug_assert_eq!(pairs.len(), left.residue.len());
+                debug_assert_eq!(pairs.len(), right.residue.len());
+                for (i, &[l, r]) in pairs.iter().enumerate() {
+                    left.residue[i] = l;
+                    right.residue[i] = r;
                 }
             }
-            stride => {
-                // Generic deinterleave.
-                for (i, ch) in residue_channels.iter().enumerate() {
-                    let channel = &mut channels[ch];
-
-                    let iter = self.type2_buf.chunks_exact(stride).map(|c| c[i]);
-
-                    for (o, i) in channel.residue.iter_mut().zip(iter) {
-                        *o = i;
-                    }
-                }
-            }
+            _ => unreachable!(),
         }
     }
 
@@ -272,14 +238,13 @@ impl ResidueBuffers<'_> {
         bs: &mut BitReaderRtl<'_>,
         bs_exp: u8,
         codebooks: &(impl Books + ?Sized),
-        residue_channels: &BitSet256,
-        channels: &mut [DspChannel<impl core::ops::DerefMut<Target = [f32]>>],
+        channels: &mut [DspChannel<'_>],
     ) -> Result<()> {
         let class_book = codebooks.book(self.setup.residue_classbook as usize);
 
         // The actual length of the entire residue vector for a channel (formats 0 and 1), or all
         // interleaved channels (format 2).
-        let full_residue_len = ((1 << bs_exp) >> 1) * residue_channels.count();
+        let full_residue_len = ((1 << bs_exp) >> 1) * channels.len();
 
         // The range of the residue vector being decoded.
         let limit_residue_begin = min(self.setup.residue_begin as usize, full_residue_len);
@@ -301,9 +266,7 @@ impl ResidueBuffers<'_> {
         self.type2_buf[..full_residue_len].fill(0.0);
 
         // If all channels are marked do-not-decode then exit immediately.
-        let has_channel_to_decode = residue_channels
-            .iter()
-            .fold(false, |val, ch| val | !channels[ch].do_not_decode);
+        let has_channel_to_decode = channels.iter().any(|ch| !ch.do_not_decode);
 
         if !has_channel_to_decode {
             return Ok(());
@@ -363,8 +326,7 @@ impl ResidueBuffers<'_> {
         bs: &mut BitReaderRtl<'_>,
         bs_exp: u8,
         codebooks: &(impl Books + ?Sized),
-        residue_channels: &BitSet256,
-        channels: &mut [DspChannel<impl core::ops::DerefMut<Target = [f32]>>],
+        channels: &mut [DspChannel<'_>],
     ) -> Result<()> {
         let class_book = codebooks.book(self.setup.residue_classbook as usize);
 
@@ -386,16 +348,13 @@ impl ResidueBuffers<'_> {
         let parts_to_read = residue_len / self.setup.residue_partition_size as usize;
 
         // Reserve partition classification space.
-        debug_assert!(self.part_classes.len() >= parts_to_read * residue_channels.count());
+        debug_assert!(self.part_classes.len() >= parts_to_read * channels.len());
 
         let mut has_channel_to_decode = false;
 
-        for ch in residue_channels.iter() {
-            // Record if the channel needs to be decoded.
-            has_channel_to_decode |= !channels[ch].do_not_decode;
-
-            // Zero the channel residue buffer.
-            channels[ch].residue[..full_residue_len].fill(0.0);
+        for channel in &mut *channels {
+            has_channel_to_decode |= !channel.do_not_decode;
+            channel.residue.fill(0.0);
         }
 
         // If all channels are marked do-not-decode then exit immediately.
@@ -413,9 +372,7 @@ impl ResidueBuffers<'_> {
                 // The class assignments for each partition in the classword group are only
                 // encoded in the first pass.
                 if pass == 0 {
-                    for (i, ch) in residue_channels.iter().enumerate() {
-                        let channel = &channels[ch];
-
+                    for (i, channel) in channels.iter().enumerate() {
                         // If the channel is marked do-not-decode then advance to the next
                         // channel.
                         if channel.do_not_decode {
@@ -441,9 +398,7 @@ impl ResidueBuffers<'_> {
                 // Iterate over all partitions belonging to the current classword group.
                 for part in part_first..part_last {
                     // Iterate over each channel vector in the partition.
-                    for (i, ch) in residue_channels.iter().enumerate() {
-                        let channel = &mut channels[ch];
-
+                    for (i, channel) in channels.iter_mut().enumerate() {
                         // If the channel is marked do-not-decode, then advance to the next channel.
                         if channel.do_not_decode {
                             continue;
