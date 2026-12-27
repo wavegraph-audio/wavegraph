@@ -80,21 +80,26 @@ impl FlacStreamInfo {
     }
 
     // Also check values supplied directly by a caller constructing the struct.
-    pub(crate) fn validate(&self) -> Result<()> {
+    // Return the channel count and precision in the decoder's compact layout.
+    pub(crate) fn validate(&self) -> Result<(u8, u8)> {
         if self.block_len_min < 16
             || self.block_len_min > self.block_len_max
             || self.frame_byte_len_min > 0xff_ffff
             || self.frame_byte_len_max > 0xff_ffff
             || (self.frame_byte_len_max != 0 && self.frame_byte_len_min > self.frame_byte_len_max)
             || !(1..=0x000f_ffff).contains(&self.sample_rate)
-            || !(1..=8).contains(&self.channels)
-            || !(4..=32).contains(&self.bits_per_sample)
             || self
                 .n_samples
                 .is_some_and(|n| !(1..=0x000f_ffff_ffff).contains(&n))
         {
             return decode_error("flac: invalid STREAMINFO parameters");
         }
-        Ok(())
+        match (
+            u8::try_from(self.channels),
+            u8::try_from(self.bits_per_sample),
+        ) {
+            (Ok(channels @ 1..=8), Ok(bits @ 4..=32)) => Ok((channels, bits)),
+            _ => decode_error("flac: invalid STREAMINFO parameters"),
+        }
     }
 }

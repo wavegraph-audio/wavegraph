@@ -32,9 +32,10 @@ fn low_word(value: i64) -> i32 {
 /// all PCM planes. Each frame provides its own predictor history.
 #[derive(Debug, Clone, Copy)]
 pub struct FlacFrameDecoder {
-    spec: AudioSpec,
-    bits_per_sample: u32,
+    rate: u32,
     max_frames: u16,
+    channels: u8,
+    bits_per_sample: u8,
 }
 
 impl FlacFrameDecoder {
@@ -44,21 +45,22 @@ impl FlacFrameDecoder {
     ///
     /// Returns an error for invalid STREAMINFO fields.
     pub fn try_new(info: &FlacStreamInfo) -> Result<Self> {
-        info.validate()?;
+        let (channels, bits_per_sample) = info.validate()?;
         Ok(Self {
-            spec: AudioSpec {
-                rate: info.sample_rate,
-                channels: info.channels,
-            },
-            bits_per_sample: info.bits_per_sample,
+            rate: info.sample_rate,
             max_frames: info.block_len_max,
+            channels,
+            bits_per_sample,
         })
     }
 
     /// The stream's native sample rate and channel count.
     #[must_use]
     pub const fn spec(&self) -> AudioSpec {
-        self.spec
+        AudioSpec {
+            rate: self.rate,
+            channels: self.channels as usize,
+        }
     }
 
     /// Reset for a seek. FLAC has no predictor state between frames.
@@ -81,38 +83,30 @@ impl FlacFrameDecoder {
         }
 
         let (header, payload) = frame::parse(data)?;
-        if !header.matches(
-            self.spec.rate,
-            self.bits_per_sample,
-            self.spec.channels,
-            self.max_frames,
-        ) {
+        let channels = usize::from(self.channels);
+        let bps = u32::from(self.bits_per_sample);
+        if !header.matches(self.rate, bps, channels, self.max_frames) {
             return decode_error("flac: frame disagrees with STREAMINFO");
         }
 
-        // Borrow only the declared block from each plane. Validate all
-        // capacities before decoding, so a short plane can be retried.
+        // Check every capacity before writing, so short planes are retryable.
+        // Reborrow each prefix in place instead of copying eight slice pairs.
         let frames = usize::from(header.block_num_samples);
-        let mut planes: [&mut [i32]; 8] = Default::default();
-        let planes = &mut planes[..self.spec.channels];
-        let mut writable = output.iter_mut();
-        for plane in &mut *planes {
-            *plane = writable
-                .next()
-                .and_then(|p| p.get_mut(..frames))
-                .ok_or(Error::LimitError("flac: insufficient output space"))?;
-        }
+        let planes = output
+            .get_mut(..channels)
+            .filter(|planes| planes.iter().all(|p| p.len() >= frames))
+            .ok_or(Error::LimitError("flac: insufficient output space"))?;
 
         // Subframes are contiguous at bit granularity. Only the last
         // one can end with zero padding to the next byte boundary.
         let mut bs = FrameBits::new(payload);
-        self.read_channels(&mut bs, &header.channel_assignment, planes)?;
+        self.read_channels(&mut bs, &header.channel_assignment, frames, planes)?;
         let padding = u32::try_from(bs.bits.bits_left()).unwrap_or(u32::MAX);
         if padding > 7 || bs.bits.read_bits_leq32(padding)? != 0 {
             return decode_error("flac: invalid frame padding or length");
         }
-        for plane in &mut *planes {
-            samples_shl(32u32.saturating_sub(self.bits_per_sample), plane);
+        for plane in planes {
+            samples_shl(32u32.saturating_sub(bps), &mut plane[..frames]);
         }
         Ok(frames)
     }
@@ -121,18 +115,21 @@ impl FlacFrameDecoder {
         &self,
         bs: &mut FrameBits<'_>,
         assignment: &ChannelAssignment,
+        frames: usize,
         planes: &mut [&mut [i32]],
     ) -> Result<()> {
-        let bps = self.bits_per_sample;
+        let bps = u32::from(self.bits_per_sample);
         if matches!(assignment, ChannelAssignment::Independent(_)) {
             for plane in planes {
-                read_subframe(bs, bps, plane)?;
+                read_subframe(bs, bps, &mut plane[..frames])?;
             }
             return Ok(());
         }
         let [first, second] = planes else {
             return decode_error("flac: invalid stereo channel assignment");
         };
+        let first = &mut first[..frames];
+        let second = &mut second[..frames];
         match assignment {
             ChannelAssignment::LeftSide => {
                 read_subframe(bs, bps, first)?;
@@ -156,7 +153,7 @@ impl FlacFrameDecoder {
                 // modulo 2^32 gives the exact left channel even when the side used 33 bits.
                 read_side(bs, bps, first, |_, side| low_word(side))?;
                 read_subframe(bs, bps, second)?;
-                for (side, right) in first.iter_mut().zip(&**second) {
+                for (side, right) in first.iter_mut().zip(second) {
                     *side = side.wrapping_add(*right);
                 }
             }
@@ -332,11 +329,11 @@ fn read_coefficients(bs: &mut BitReader<'_>, coeffs: &mut [i32]) -> Result<u32> 
     Ok(shift.cast_unsigned())
 }
 
-// Restore each side sample directly into the destination plane. A 32-bit source has a
-// 33-bit side channel. Only the LPC history needs wide storage, independent of block size.
+// Restore stereo directly into the output planes. A 32-bit source
+// may need one extra sign bit for the difference L - R.
 #[allow(
     clippy::arithmetic_side_effects,
-    reason = "A 33-bit sample times a 15-bit coefficient, summed at most 32 times, fits in i64."
+    reason = "4 <= bps <= 32, width <= bps + 1."
 )]
 fn read_side(
     bs: &mut FrameBits<'_>,
@@ -354,6 +351,23 @@ fn read_side(
         return Ok(());
     }
 
+    read_wide_side(bs, kind, buf, &mut restore)
+}
+
+// Only a 32-bit stereo source without wasted side bits reaches this path.
+// Keep the coefficient array off the common path and share this uncommon
+// predictor across all three stereo assignments.
+#[inline(never)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The order is at most 32. Summing 32 products of 33 and 15 bits fits in i64."
+)]
+fn read_wide_side(
+    bs: &mut FrameBits<'_>,
+    kind: SubFrameType,
+    buf: &mut [i32],
+    restore: &mut dyn FnMut(usize, i64) -> i32,
+) -> Result<()> {
     match kind {
         SubFrameType::Constant => {
             let side = bs.bits.read_bits_leq64_signed(33)?;

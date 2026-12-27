@@ -125,6 +125,7 @@ fn checks_both_crcs_and_rejects_truncated_or_concatenated_frames() -> Result<()>
 
 #[test]
 fn streaminfo_bounds_and_optional_fields() -> Result<()> {
+    assert_eq!(size_of::<FlacFrameDecoder>(), 8);
     for bad in [&FILE[8..41], &FILE[8..43], &[0; 34][..]] {
         assert!(FlacStreamInfo::parse(bad).is_err());
     }
@@ -139,6 +140,13 @@ fn streaminfo_bounds_and_optional_fields() -> Result<()> {
     let mut wrong = info;
     wrong.channels = 9;
     assert!(FlacFrameDecoder::try_new(&wrong).is_err());
+    // Narrowing first would incorrectly turn both fields into valid values.
+    wrong.channels = 258;
+    assert!(FlacFrameDecoder::try_new(&wrong).is_err());
+    wrong.channels = 2;
+    wrong.bits_per_sample = 280;
+    assert!(FlacFrameDecoder::try_new(&wrong).is_err());
+    wrong = info;
     wrong.channels = 1;
     let mut decoder = FlacFrameDecoder::try_new(&wrong)?;
     assert!(

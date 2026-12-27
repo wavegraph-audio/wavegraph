@@ -40,7 +40,13 @@ On the FM-1, `--cfg pi32v2_dsp` selects the AC791N's signed 32 x 32
 multiply-accumulates for the 32-tap kernel used by LPC orders 13 to 32.
 The [FM-1 dot benchmark](https://docs.rs/crate/pi32v2/0.3.0) favored
 unrolled Rust through 12 taps. All paths retain the full sum until the
-prediction shift. A 33-bit stereo difference still uses `i64` history.
+prediction shift.
+
+`FlacFrameDecoder` keeps eight bytes per stream. It checks the output
+planes before writing and borrows each frame prefix in place. Samples up
+to 32 bits use the output plane for prediction. Only a 33-bit stereo
+difference needs a separate history of up to 32 `i64` samples. One
+helper handles this case for all three stereo assignments.
 
 The decoder and synthetic test streams are adapted from WaveGraph's
 [Symphonia fork](https://github.com/wavegraph-audio/symphonia) under
