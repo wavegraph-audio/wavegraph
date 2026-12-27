@@ -50,6 +50,103 @@ fn accept(c: &Controls, last: &mut Settings, rack: &mut Rack<Probe>) {
 }
 
 #[test]
+fn swapping_the_external_bass_on_any_strip_releases_only_its_own_route() {
+    use crate::instrument::Instrument;
+    for (ch, source) in BASS_TRACKS.into_iter().enumerate() {
+        let mut rack = Rack::with_port(48_000., Probe::default());
+        rack.assign(ch, Instrument::Tb303, 0);
+        rack.live_note(ch, 60, 97, false);
+        let mut route = DISCONNECTED;
+        route.bind(Some(source));
+        rack.attach(route);
+        rack.render(&mut [0.; 128]);
+        assert!(rack.output.port.gate);
+        assert_eq!(rack.output.port.midi, [(0, [0x90, 60, 97])]);
+
+        // Reject an invalid bank slot before detaching a live note.
+        rack.assign(ch, Instrument::Tr909, u8::MAX);
+        assert_eq!(rack.sequence.instrument(ch), Instrument::Tb303);
+        assert_eq!(rack.output.route.source(), Some(source));
+
+        let other = ch ^ 1;
+        rack.assign(other, Instrument::Tb303, 0);
+        rack.live_note(other, 60, 112, false);
+        rack.assign(other, Instrument::Tr808, 0);
+        rack.render(&mut [0.; 128]);
+        assert_eq!(rack.output.route.source(), Some(source));
+        assert!(rack.output.port.gate);
+        assert_eq!(rack.output.port.midi.len(), 1);
+
+        rack.assign(ch, Instrument::Tr909, 0);
+        rack.live_note(ch, 36, 110, false);
+        rack.render(&mut [0.; 128]);
+        assert_eq!(rack.output.route.source(), None);
+        assert!(!rack.output.port.gate);
+        assert_eq!(
+            rack.output.port.midi,
+            [(0, [0x90, 60, 97]), (0, [0x80, 60, 64])]
+        );
+        rack.assign(ch, Instrument::Tb303, 0);
+        rack.attach(route);
+        rack.render(&mut [0.; 128]);
+        assert_eq!(rack.output.port.midi.len(), 2);
+        assert!(!rack.output.port.gate);
+    }
+}
+
+#[test]
+fn round_trip_on_strip_four_drops_the_previous_assignment_before_reattaching() {
+    let mut c = Controls::new();
+    let mut last = c.settings;
+    let mut rack = Rack::with_port(48_000., Probe::default());
+    let mut snapshots = crate::link::Snapshots::new();
+    let (mut writer, mut reader) = snapshots.split();
+    let mut block = |rack: &mut Rack<Probe>| {
+        let next = reader.receive(rack).expect("pending event");
+        next.apply(&last, rack);
+        last = *next;
+        rack.render(&mut [0.; 128]);
+    };
+    let choose = |c: &mut Controls, delta| {
+        input(c, 3, 6, true, 0.); // Hold SHIFT and turn A.
+        input(c, 4, 4, false, delta);
+        input(c, 3, 6, false, 0.);
+    };
+    input(&mut c, 4, 4, false, 3.);
+    choose(&mut c, -2.);
+    input(&mut c, 3, 0, true, 0.);
+    input(&mut c, 9, 48, true, 1.);
+    writer.publish(&c);
+    block(&mut rack);
+    assert_eq!(rack.output.route.source(), Some(BASS_TRACKS[3]));
+    assert!(rack.output.port.gate);
+
+    // The consumer misses the intermediate 808. The replacement 303
+    // must still start with a fresh attack and a low gate boundary.
+    choose(&mut c, 1.);
+    writer.publish(&c);
+    choose(&mut c, -1.);
+    input(&mut c, 3, 0, true, 0.);
+    input(&mut c, 9, 50, true, 1.);
+    writer.publish(&c);
+    block(&mut rack);
+    assert_eq!(rack.output.route.source(), Some(BASS_TRACKS[3]));
+    assert!(!rack.output.port.gate);
+    input(&mut c, 9, 48, false, 0.);
+    writer.publish(&c);
+    block(&mut rack);
+    assert!(rack.output.port.gate);
+    assert_eq!(
+        rack.output.port.midi,
+        [
+            (0, [0x90, 48, 127]),
+            (0, [0x80, 48, 64]),
+            (0, [0x90, 50, 127])
+        ]
+    );
+}
+
+#[test]
 fn live_keys_share_one_gate_across_a_slide_and_drop_it_outside_cv_range() {
     let mut c = Controls::new();
     let mut last = c.settings;

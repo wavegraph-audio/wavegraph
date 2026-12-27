@@ -6,9 +6,12 @@ use wavegraph_core::{
 };
 use wavegraph_sequencer::track::{NoteRoute, TrackId};
 
-pub(crate) const BASS_TRACKS: [TrackId; 2] = [
-    TrackId::new(1).expect("first bass track"),
-    TrackId::new(2).expect("second bass track"),
+/// The route follows a mixer strip. Every strip can host its own 303.
+pub(crate) const BASS_TRACKS: [TrackId; 4] = [
+    TrackId::new(1).expect("first track"),
+    TrackId::new(2).expect("second track"),
+    TrackId::new(3).expect("third track"),
+    TrackId::new(4).expect("fourth track"),
 ];
 pub(crate) const DISCONNECTED: NoteRoute<u8> = NoteRoute::new(0);
 

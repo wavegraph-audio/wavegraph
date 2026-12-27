@@ -56,14 +56,14 @@ struct AudioFlow {
 static mut SNAPSHOTS: Option<Snapshots> = None;
 static mut CONTROL: Option<ControlFlow> = None;
 static mut AUDIO: Option<AudioFlow> = None;
-static SCOPES: [Published; 2] = [const { Published::new() }; 2];
+static SCOPES: [Published; 4] = [const { Published::new() }; 4];
 static SCOPE_CHANNEL: AtomicU32 = AtomicU32::new(0);
 static STOPPED: AtomicU32 = AtomicU32::new(0);
 static APPLIED: AtomicU32 = AtomicU32::new(0);
 static METERS: Meters = Meters::new();
 static QUIET: Meters = Meters::new();
 // Clip automation is seven-bit. A free parameter retains its native Program value.
-static SOUND: [[AtomicU32; 3]; 2] = [const { [const { AtomicU32::new(0) }; 3] }; 2];
+static SOUND: [[AtomicU32; 3]; 4] = [const { [const { AtomicU32::new(0) }; 3] }; 4];
 fn publish_sound(channel: usize, values: [u8; 10]) {
     for (word, chunk) in SOUND[channel].iter().zip(values.chunks(4)) {
         let mut bytes = [0; 4];
@@ -71,7 +71,7 @@ fn publish_sound(channel: usize, values: [u8; 10]) {
         word.store(u32::from_le_bytes(bytes), Relaxed);
     }
 }
-fn sounding() -> [[u8; 10]; 2] {
+fn sounding() -> [[u8; 10]; 4] {
     core::array::from_fn(|ch| {
         let mut out = [0; 10];
         for (chunk, word) in out.chunks_mut(4).zip(&SOUND[ch]) {
@@ -88,7 +88,7 @@ impl ControlFlow {
             self.controls.automation = sounding();
         }
         if STOPPED.load(core::sync::atomic::Ordering::Acquire) != self.controls.settings.panic {
-            self.controls.automation = [[u8::MAX; 10]; 2];
+            self.controls.automation = [[u8::MAX; 10]; 4];
         }
     }
     fn event(&mut self, event: &Event) {
@@ -104,14 +104,14 @@ impl ControlFlow {
         self.controls.settings.revision = self.controls.settings.revision.wrapping_add(1);
         self.writer.publish(&self.controls);
     }
-    fn rings(&self, sounding: &[[u8; 10]; 2]) {
+    fn rings(&self, sounding: &[[u8; 10]; 4]) {
         let c = &self.controls;
         let ch = c.channel;
         let mut rings = [None; 7];
         rings[4] = Some(f32::from(u8::try_from(ch).expect("channel")) / 3.);
         rings[6] = Some(f32::from(c.patterns.slot(ch)) / 15.);
         match c.page {
-            Page::Sound if ch < 2 => {
+            Page::Sound if c.instrument(ch).is_bass() => {
                 rings[5] = Some(f32::from(c.settings.bass[ch].preset) / 6.);
                 for (i, ring) in rings[..4].iter_mut().enumerate() {
                     *ring = wavegraph_303::ui::touch::parameter(c.row[ch], i).map(|p| {
@@ -126,7 +126,7 @@ impl ControlFlow {
                 }
             }
             Page::Sound => {
-                let kit = &c.settings.kits[ch.checked_sub(2).expect("drum channel")];
+                let kit = &c.settings.kits[ch];
                 rings[5] = Some(f32::from(u8::try_from(kit.voice).expect("voice")) / 5.);
                 for (i, ring) in rings[..4].iter_mut().enumerate() {
                     let (v, max) = kit.knob(i);
@@ -142,7 +142,7 @@ impl ControlFlow {
                 for (ring, v) in rings[..3].iter_mut().zip(c.patterns.rings(ch)) {
                     *ring = Some(v);
                 }
-                rings[5] = Some(if ch < 2 {
+                rings[5] = Some(if c.instrument(ch).is_bass() {
                     f32::from(c.patterns.pitch(ch)) / 127.
                 } else {
                     f32::from(u8::try_from(c.patterns.voice(ch)).expect("voice")) / 5.
@@ -152,7 +152,7 @@ impl ControlFlow {
                     rings[2] = Some(
                         f32::from(c.patterns.length(ch)) / (16. * f32::from(c.patterns.bars(ch))),
                     );
-                    if ch < 2 {
+                    if c.instrument(ch).is_bass() {
                         rings[1] = c
                             .patterns
                             .cell(ch, c.patterns.cursor(ch), 0)
@@ -164,6 +164,16 @@ impl ControlFlow {
                 }
             }
             Page::Help => {}
+        }
+        if let Some(picker) = c.picker {
+            let position = crate::instrument::Instrument::ALL
+                .iter()
+                .position(|&i| i == picker.choice)
+                .expect("picker choice");
+            let level = f32::from(u8::try_from(position).expect("catalog index")) / 2.;
+            rings.fill(Some(0.));
+            rings[4] = Some(level);
+            rings[6] = Some(level);
         }
         for (i, value) in (0..7).zip(rings) {
             if let Some(v) = value {
@@ -177,7 +187,12 @@ impl ControlFlow {
 
     fn lights(&self, meters: &Meters) {
         let c = &self.controls;
-        let head = meters.record_step(c.channel, c.settings.transport, c.patterns.slot(c.channel));
+        let head = meters.record_step(
+            c.channel,
+            c.settings.transport,
+            c.patterns.slot(c.channel),
+            c.patterns.assignments()[c.channel],
+        );
         for pad in 0..16 {
             let (rgb, level) = c.pad_light(pad, head);
             // SAFETY: the control flow owns the SDK's display and lights.
@@ -213,6 +228,14 @@ extern "C" fn vibe_on_init(rate: f32) {
         let (writer, reader) = exchange(&mut *storage);
         start_audio(&mut *audio, rate, previous, reader);
         start_controls(&mut *control, writer);
+        if let Some(c) = (*control).as_mut()
+            && let Some(ok) = crate::save::load(&mut c.controls)
+        {
+            c.controls
+                .patterns
+                .notice(if ok { "LOADED" } else { "BAD SAVE" });
+            c.writer.publish(&c.controls);
+        }
         for (ch, scope) in SCOPES.iter().enumerate() {
             publish_sound(ch, [u8::MAX; 10]);
             scope.publish(&FLAT);
@@ -222,8 +245,10 @@ extern "C" fn vibe_on_init(rate: f32) {
         APPLIED.store(0, Relaxed);
         METERS.clear();
         vibe_notes(1 | 4); // SDK notes and pad notes
-        for (i, label) in (0..6).zip([c"OUT", c"SOUND", c"MIX", c"MUTE", c"ROW", c"SEQ"]) {
-            vibe_label(i, label.as_ptr());
+        if let Some(c) = (*control).as_ref() {
+            for (i, label) in (0..6).zip(c.controls.labels()) {
+                vibe_label(i, label.as_ptr());
+            }
         }
     }
 }
@@ -258,16 +283,9 @@ fn start_audio(
 }
 
 #[inline(never)]
-fn start_controls(control: &mut Option<ControlFlow>, mut writer: Writer<'static>) {
-    let mut controls = Controls::new();
-    if let Some(ok) = crate::save::load(&mut controls) {
-        controls
-            .patterns
-            .notice(if ok { "LOADED" } else { "BAD SAVE" });
-        writer.publish(&controls);
-    }
+fn start_controls(control: &mut Option<ControlFlow>, writer: Writer<'static>) {
     *control = Some(ControlFlow {
-        controls,
+        controls: Controls::new(),
         writer,
         display: Display::new(),
         trace: FLAT,
@@ -281,17 +299,20 @@ unsafe extern "C" fn vibe_on_event(event: *const Event) {
         let control = &raw mut CONTROL;
         if let (Some(c), Some(ev)) = ((*control).as_mut(), event.as_ref()) {
             let old = c.controls.channel;
-            let label = c.controls.fifth_label();
+            let labels = c.controls.labels();
+            let old_instrument = c.controls.instrument(old);
             c.event(ev);
-            if old != c.controls.channel {
+            if old != c.controls.channel || old_instrument != c.controls.instrument(old) {
                 SCOPE_CHANNEL.store(
                     u32::try_from(c.controls.channel).expect("rack channel"),
                     Relaxed,
                 );
                 c.trace = FLAT;
             }
-            if label != c.controls.fifth_label() {
-                vibe_label(4, c.controls.fifth_label().as_ptr());
+            for (i, label) in c.controls.labels().into_iter().enumerate() {
+                if label != labels[i] {
+                    vibe_label(i32::try_from(i).expect("softkey"), label.as_ptr());
+                }
             }
         }
     }
@@ -343,6 +364,7 @@ unsafe extern "C" fn vibe_on_audio(
         let right = core::slice::from_raw_parts_mut(right, n);
         let audio = &raw mut AUDIO;
         if let Some(a) = (*audio).as_mut() {
+            let old = a.reader.assignments()[a.channel];
             if let Some(settings) = a.reader.receive(&mut a.rack) {
                 if settings.panic != a.last.panic {
                     a.scope.reset();
@@ -355,7 +377,7 @@ unsafe extern "C" fn vibe_on_audio(
                 a.last = *settings;
             }
             let channel = usize::try_from(SCOPE_CHANNEL.load(Relaxed)).expect("rack channel");
-            if channel != a.channel {
+            if channel != a.channel || old != a.reader.assignments()[channel] {
                 a.scope.reset();
                 if let Some(scope) = SCOPES.get(channel) {
                     scope.publish(&FLAT);
@@ -368,8 +390,8 @@ unsafe extern "C" fn vibe_on_audio(
                         .push(samples.iter().copied().map(f32::from_sample), scope);
                 }
             });
-            METERS.publish(&a.rack, peaks);
-            for ch in 0..2 {
+            METERS.publish(&a.rack, peaks, a.reader.assignments());
+            for ch in 0..4 {
                 publish_sound(ch, a.rack.automation(ch));
             }
             STOPPED.store(a.last.panic, core::sync::atomic::Ordering::Release);

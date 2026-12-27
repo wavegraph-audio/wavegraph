@@ -6,6 +6,7 @@
 use crate::{
     controls::Controls,
     edit::{INITIAL, Score, Versions},
+    instrument::{Assignment, Instrument},
     output::{DISCONNECTED, Port},
     panel::drums::DrumPanel,
     rack::Rack,
@@ -66,33 +67,42 @@ pub(crate) struct LiveGate {
 pub(crate) struct Settings {
     pub(crate) revision: u32,
     pub(crate) note_route: NoteRoute<u8>,
-    pub(crate) bass: [Bass; 2],
+    pub(crate) bass: [Bass; 4],
     pub(crate) levels: [u8; 4],
     pub(crate) muted: [bool; 4],
-    pub(crate) kits: [DrumPanel; 2],
+    pub(crate) kits: [DrumPanel; 4],
     pub(crate) transport: Transport,
     pub(crate) panic: u32,
-    pub(crate) notes: [LiveGate; 2],
+    pub(crate) notes: [LiveGate; 4],
     // Retrigger counters preserve simultaneous strikes on different voices.
-    pub(crate) hits: [[(u8, u8); 6]; 2],
+    pub(crate) hits: [[(u8, u8); 6]; 4],
 }
 impl Settings {
     pub(crate) fn new() -> Self {
         Self {
-            bass: [Bass::new(0), Bass::new(1)],
+            bass: core::array::from_fn(|ch| {
+                Bass::new(u8::try_from(Instrument::Tb303.model(ch)).expect("bass preset"))
+            }),
             revision: 0,
             note_route: DISCONNECTED,
             levels: [127; 4],
             muted: [false; 4],
-            kits: [DrumPanel::initial(2), DrumPanel::initial(3)],
+            kits: [
+                DrumPanel::initial(2),
+                DrumPanel::initial(2),
+                DrumPanel::initial(2),
+                DrumPanel::initial(3),
+            ],
             transport: Transport::INITIAL,
             panic: 0,
-            notes: [LiveGate::default(); 2],
-            hits: [[(0, 0); 6]; 2],
+            notes: [LiveGate::default(); 4],
+            hits: [[(0, 0); 6]; 4],
         }
     }
     pub(crate) fn apply(&self, before: &Self, rack: &mut Rack<impl Port>) {
-        let rerouted = self.note_route != before.note_route;
+        // A reassignment can disconnect a route and reselect the same
+        // strip before the next callback. Compare to the actual output.
+        let rerouted = self.note_route != rack.output.route;
         if rerouted {
             rack.output.disconnect();
         }
@@ -133,6 +143,11 @@ impl Settings {
                     rack.bass_message(ch, bass.program.message(p));
                 }
             }
+            // A last knob edit can share a snapshot with a switch away.
+            // Keep it on the parked 303, but never send it live keys.
+            if !rack.sequence.instrument(ch).is_bass() {
+                continue;
+            }
             let gate = self.notes[ch];
             let previous = before.notes[ch];
             if gate != previous || stopped {
@@ -145,23 +160,16 @@ impl Settings {
                 }
             }
         }
-        for (i, kit) in self.kits.iter().enumerate() {
-            let ch = i + 2;
-            if kit.shape != before.kits[i].shape {
-                let [a, b, c, _] = kit.shape;
-                if i == 0 {
-                    rack.drum808_controls(wavegraph_808::Controls::from_knobs(kit.shape));
-                } else {
-                    rack.drum909_decay([a, b, c]);
-                }
+        for (ch, kit) in self.kits.iter().enumerate() {
+            let instrument = rack.sequence.instrument(ch);
+            if instrument.is_bass() {
+                continue;
             }
-            for (v, &level) in kit.levels.iter().enumerate() {
-                if level != before.kits[i].levels[v] {
-                    rack.drum_gain(ch, v, level);
-                }
-                let (count, velocity) = self.hits[i][v];
-                if count != before.hits[i][v].0 && velocity != 0 {
-                    rack.live_note(ch, drum_note(ch, v), velocity, false);
+            apply_kit(rack, ch, kit, Some(&before.kits[ch]));
+            for v in 0..kit.levels.len() {
+                let (count, velocity) = self.hits[ch][v];
+                if count != before.hits[ch][v].0 && velocity != 0 {
+                    rack.live_note(ch, drum_note(instrument.model(ch), v), velocity, false);
                 }
             }
         }
@@ -173,8 +181,24 @@ impl Settings {
     }
 }
 
-pub(crate) fn drum_note(channel: usize, voice: usize) -> u8 {
-    if channel == 2 {
+fn apply_kit(rack: &mut Rack<impl Port>, ch: usize, kit: &DrumPanel, previous: Option<&DrumPanel>) {
+    if previous.is_none_or(|p| p.shape != kit.shape) {
+        let [a, b, c, _] = kit.shape;
+        if rack.sequence.instrument(ch) == Instrument::Tr808 {
+            rack.drum808_controls(ch, wavegraph_808::Controls::from_knobs(kit.shape));
+        } else {
+            rack.drum909_decay(ch, [a, b, c]);
+        }
+    }
+    for (v, &level) in kit.levels.iter().enumerate() {
+        if previous.is_none_or(|p| p.levels[v] != level) {
+            rack.drum_gain(ch, v, level);
+        }
+    }
+}
+
+pub(crate) fn drum_note(model: usize, voice: usize) -> u8 {
+    if model == 2 {
         wavegraph_808::Voice::ALL[voice].midi_note()
     } else {
         wavegraph_909::Voice::ALL[voice].midi_note()
@@ -182,6 +206,7 @@ pub(crate) fn drum_note(channel: usize, voice: usize) -> u8 {
 }
 
 struct Snapshot {
+    assignments: [Assignment; 4],
     settings: Settings,
     selected: [u8; 4],
     score: Score,
@@ -200,6 +225,7 @@ impl Snapshots {
         Self {
             slots: core::array::from_fn(|_| {
                 core::cell::UnsafeCell::new(Snapshot {
+                    assignments: Assignment::initial(),
                     settings: Settings::new(),
                     selected: [0; 4],
                     score: Score::EMPTY,
@@ -221,6 +247,7 @@ impl Snapshots {
                 slot: 0,
             },
             Reader {
+                assignments: Assignment::initial(),
                 shared: self,
                 slot: 2,
                 applied: INITIAL,
@@ -237,6 +264,7 @@ pub(crate) struct Writer<'a> {
     slot: usize,
 }
 pub(crate) struct Reader<'a> {
+    assignments: [Assignment; 4],
     shared: &'a Snapshots,
     slot: usize,
     applied: Versions,
@@ -246,6 +274,7 @@ impl Writer<'_> {
         // SAFETY: only this endpoint owns its slot until the exchange.
         let target = unsafe { &mut *self.shared.slots[self.slot].get() };
         target.settings = controls.settings;
+        target.assignments = controls.patterns.assignments();
         target.selected = controls.patterns.slots();
         target.shuffle = controls.patterns.shuffle;
         target.score.sync_from(&controls.patterns.score);
@@ -257,6 +286,10 @@ impl Writer<'_> {
     }
 }
 impl Reader<'_> {
+    pub(crate) fn assignments(&self) -> [Assignment; 4] {
+        self.assignments
+    }
+
     pub(crate) fn receive(&mut self, rack: &mut Rack<impl Port>) -> Option<&Settings> {
         if self.shared.middle.load(Relaxed) & NEW == 0 {
             return None;
@@ -270,7 +303,16 @@ impl Reader<'_> {
         let snapshot = unsafe { &*self.shared.slots[self.slot].get() };
         rack.sequence.set_shuffle(snapshot.shuffle);
         for (ch, slot) in snapshot.selected.into_iter().enumerate() {
-            rack.sequence.select(ch, slot);
+            let next = snapshot.assignments[ch];
+            if next != self.assignments[ch] {
+                rack.assign(ch, next.instrument, slot);
+                if !next.instrument.is_bass() {
+                    apply_kit(rack, ch, &snapshot.settings.kits[ch], None);
+                }
+                self.assignments[ch] = next;
+            } else {
+                rack.sequence.select(ch, slot);
+            }
         }
         snapshot
             .score
@@ -283,7 +325,8 @@ impl Reader<'_> {
 }
 pub(crate) struct Meters {
     peaks: [AtomicU32; 4],
-    pub(crate) active: AtomicU32,
+    active: AtomicU32,
+    assignments: [AtomicU32; 4],
     // Each playhead carries the sounding slot, even before the audio thread
     // has received a newly selected one from the UI.
     steps: [AtomicU32; 4],
@@ -293,31 +336,65 @@ impl Meters {
         Self {
             peaks: [const { AtomicU32::new(0) }; 4],
             active: AtomicU32::new(0),
+            assignments: [const { AtomicU32::new(0) }; 4],
             steps: [const { AtomicU32::new(u32::MAX) }; 4],
         }
     }
-    pub(crate) fn publish(&self, rack: &Rack<impl Port>, peaks: [u8; 4]) {
+    pub(crate) fn publish(
+        &self,
+        rack: &Rack<impl Port>,
+        peaks: [u8; 4],
+        assignments: [Assignment; 4],
+    ) {
         for (meter, level) in self.peaks.iter().zip(peaks) {
             meter.fetch_max(u32::from(level), Relaxed);
         }
-        let [a, b] = rack.active_drums();
-        self.active.store(u32::from_le_bytes([a, b, 0, 0]), Relaxed);
+        self.active
+            .store(u32::from_le_bytes(rack.active_drums()), Relaxed);
         for (i, meter) in self.steps.iter().enumerate() {
             let (slot, step) = rack.sequence.position(i).unwrap_or((255, 255));
             let [lo, hi, ..] = rack.sequence.generation().to_le_bytes();
             meter.store(u32::from_le_bytes([slot, step, lo, hi]), Relaxed);
+            // Publish after the playhead and voice lamps. A fast round
+            // trip to the same engine and slot still invalidates both.
+            self.assignments[i].store(
+                assignments[i].generation,
+                core::sync::atomic::Ordering::Release,
+            );
+        }
+    }
+    fn current(&self, channel: usize, assignment: Assignment) -> bool {
+        self.assignments[channel].load(core::sync::atomic::Ordering::Acquire)
+            == assignment.generation
+    }
+    pub(crate) fn active(&self, channel: usize, assignment: Assignment) -> u8 {
+        if self.current(channel, assignment) {
+            self.active.load(Relaxed).to_le_bytes()[channel]
+        } else {
+            0
         }
     }
     pub(crate) fn clear(&self) {
         self.take_peaks();
         self.active.store(0, Relaxed);
+        for generation in &self.assignments {
+            generation.store(0, Relaxed);
+        }
         for step in &self.steps {
             step.store(u32::MAX, Relaxed);
         }
     }
     /// A stopped/started transport can still have a previous block on
     /// display. Only use playheads from the current run.
-    pub(crate) fn position(&self, channel: usize, transport: Transport) -> Option<(u8, u8)> {
+    pub(crate) fn position(
+        &self,
+        channel: usize,
+        transport: Transport,
+        assignment: Assignment,
+    ) -> Option<(u8, u8)> {
+        if !self.current(channel, assignment) {
+            return None;
+        }
         let [slot, step, lo, hi] = self.steps[channel].load(Relaxed).to_le_bytes();
         let [a, b, ..] = transport.generation.to_le_bytes();
         (transport.playing() && (lo, hi) == (a, b) && step < 64).then_some((slot, step))
@@ -327,8 +404,9 @@ impl Meters {
         channel: usize,
         transport: Transport,
         wanted: u8,
+        assignment: Assignment,
     ) -> Option<u8> {
-        let (slot, step) = self.position(channel, transport)?;
+        let (slot, step) = self.position(channel, transport, assignment)?;
         (slot == wanted).then_some(step)
     }
     pub(crate) fn take_peaks(&self) -> [u8; 4] {

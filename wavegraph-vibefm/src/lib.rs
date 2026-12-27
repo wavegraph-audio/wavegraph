@@ -13,6 +13,7 @@ mod abi;
 mod controls;
 mod edit;
 mod held;
+mod instrument;
 mod link;
 mod output;
 mod panel;

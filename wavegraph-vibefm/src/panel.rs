@@ -7,14 +7,18 @@
 mod bass;
 pub(crate) mod drums;
 pub(crate) mod mixer;
+mod picker;
+
+pub(crate) use picker::hit as picker_hit;
 
 use crate::{
     controls::{Controls, Page},
+    instrument::Instrument,
     link::Meters,
     scope::{FLAT, Trace},
 };
 use core::convert::Infallible;
-use core::{fmt::Write as _, sync::atomic::Ordering::Relaxed};
+use core::fmt::Write as _;
 use heapless::String;
 use wavegraph_303::{FactoryPreset, Tb303};
 use wavegraph_core::Preset as _;
@@ -156,7 +160,6 @@ pub(crate) fn note_name(note: Option<u8>, buffer: &mut [u8; 4]) -> &str {
     core::str::from_utf8(&buffer[..len]).expect("ASCII note")
 }
 
-pub(crate) const CHANNEL_NAMES: [&str; 4] = ["TB-303", "TB-303", "TR-808", "TR-909"];
 const HEADER_TABS: i32 = 36;
 
 pub(crate) fn header_hit(x: i32, y: i32) -> Option<usize> {
@@ -167,8 +170,8 @@ pub(crate) fn header_hit(x: i32, y: i32) -> Option<usize> {
     }
 }
 
-pub(crate) fn scheme(channel: usize) -> ColorScheme {
-    match channel {
+pub(crate) fn scheme(model: usize) -> ColorScheme {
+    match model {
         2 => wavegraph_808::Tr808::COLOR_SCHEME,
         3 => wavegraph_909::Tr909::COLOR_SCHEME,
         _ => Tb303::COLOR_SCHEME,
@@ -178,6 +181,8 @@ pub(crate) fn scheme(channel: usize) -> ColorScheme {
 #[derive(Clone, Copy, PartialEq)]
 struct Header {
     channel: usize,
+    instrument: Instrument,
+    can_swap: bool,
     title: &'static str,
     slot: u8,
     bpm: u16,
@@ -210,11 +215,29 @@ impl Header {
                 1,
                 ink(bg, fg),
             );
+            // The active tab can be tapped again to open its instrument list.
+            if ch == self.channel && self.can_swap {
+                frame.rect(x + 25, 14, 7, 1, fg);
+                frame.rect(x + 26, 15, 5, 1, fg);
+                frame.rect(x + 27, 16, 3, 1, fg);
+                frame.rect(x + 28, 17, 1, 1, fg);
+            }
         }
         let secondary = ink(back, rgb565(rack::MUTED));
         frame.text(
             Point::new(153, 2),
-            if self.channel < 2 { "PRESET" } else { "VOICE" },
+            self.instrument.name(),
+            LEGEND,
+            1,
+            secondary,
+        );
+        frame.text(
+            Point::new(196, 2),
+            if self.instrument.is_bass() {
+                "PRESET"
+            } else {
+                "VOICE"
+            },
             LEGEND,
             1,
             secondary,
@@ -263,36 +286,42 @@ impl Header {
 #[derive(Clone, Copy, PartialEq)]
 struct Footer {
     page: Page,
+    picker: bool,
     muted: bool,
     note_source: Option<wavegraph_sequencer::track::TrackId>,
-    fifth: &'static core::ffi::CStr,
+    labels: [&'static core::ffi::CStr; 6],
 }
 
 impl Footer {
     fn draw(self, frame: &mut Frame<'_>) {
         let back = rgb565(rack::BACK);
         frame.rect(0, 282, 480, 38, back);
-        let labels = [
-            match self.note_source.map(|id| id.number()) {
+        let mut labels = self
+            .labels
+            .map(|label| label.to_str().expect("ASCII softkey"));
+        let lit = if self.picker {
+            [false, false, false, false, false, true]
+        } else {
+            labels[0] = match self.note_source.map(|id| id.number()) {
                 Some(1) => "OUT 1",
                 Some(2) => "OUT 2",
+                Some(3) => "OUT 3",
+                Some(4) => "OUT 4",
                 _ => "OUT OFF",
-            },
-            "SOUND",
-            "MIX",
-            "MUTE",
-            self.fifth.to_str().expect("ASCII softkey"),
-            "SEQ",
-        ];
-        let lit = [
-            self.note_source.is_some(),
-            self.page == Page::Sound,
-            self.page == Page::Mix,
-            self.muted,
-            false,
-            self.page == Page::Seq,
-        ];
+            };
+            [
+                self.note_source.is_some(),
+                self.page == Page::Sound,
+                self.page == Page::Mix,
+                self.muted,
+                false,
+                self.page == Page::Seq,
+            ]
+        };
         for (i, (label, on)) in labels.into_iter().zip(lit).enumerate() {
+            if label.is_empty() {
+                continue;
+            }
             let x = i32::try_from(i).expect("six softkeys") * 80;
             let bg = rgb565(if on && i == 3 {
                 rack::PEAK
@@ -315,8 +344,8 @@ impl Footer {
     }
 }
 
-fn scope(frame: &mut Frame<'_>, trace: &Trace, ch: usize) {
-    let theme = scheme(ch).to_rgb565();
+fn scope(frame: &mut Frame<'_>, trace: &Trace) {
+    let theme = Tb303::COLOR_SCHEME.to_rgb565();
     let glass = theme.scope.glass;
     frame.rect(0, 232, 480, 50, glass);
     for x in (0..480).step_by(24) {
@@ -362,23 +391,25 @@ fn help(frame: &mut Frame<'_>, sequencer: bool) {
             ("MARK", "Move to extend. Tap MARK to deselect"),
             ("REC", "Keys write steps. During play, overdub"),
             ("SHIFT + REC", "Save patterns while stopped"),
+            ("SHIFT + A", "Swap instrument. Release SHIFT to load"),
             ("HOME", "Return to the sequencer"),
         ]
     } else {
         [
-            ("A / CHANNEL", "Select one of the four instruments"),
-            ("B / SOUND", "303 preset or drum voice; SHIFT+B sets gain"),
+            ("A / CHANNEL", "Select channel. Tap active tab to swap"),
+            ("MENU", "Open instrument list. Tap a row to load"),
+            ("SHIFT + A", "Swap instrument. Release SHIFT to load"),
+            ("B / SOUND", "303 preset or drum voice. SHIFT+B for gain"),
             ("DATA / PATTERN", "Choose a pattern on the current channel"),
-            ("1-4 / SOUND", "Edit dials; F5 selects the 303 row"),
-            ("1-4 / MIX", "Set levels; tap a channel's mute switch"),
+            ("1-4 / SOUND", "Edit dials. F5 selects the 303 row"),
+            ("1-4 / MIX", "Set levels. Tap a channel's mute switch"),
             ("F6 / SEQ", "Edit patterns. HOME there for help"),
             ("PLAY / STOP", "Start or stop the four patterns"),
             ("F1 / OUT", "Route this bass to MIDI and CV/gate"),
-            ("HOME", "Return to the previous page"),
         ]
     };
     for (row, (key, action)) in guide.into_iter().enumerate() {
-        let y = 42 + i32::try_from(row).expect("nine help rows") * 26;
+        let y = 42 + i32::try_from(row).expect("ten help rows") * 24;
         frame.text(
             Point::new(10, y),
             key,
@@ -396,8 +427,8 @@ fn help(frame: &mut Frame<'_>, sequencer: bool) {
     }
 }
 
-fn badge(frame: &mut Frame<'_>, channel: usize) {
-    let theme = scheme(channel).to_rgb565();
+fn badge(frame: &mut Frame<'_>, channel: usize, instrument: Instrument) {
+    let theme = scheme(instrument.model(channel)).to_rgb565();
     let bg = theme.selected.fill;
     frame.rect(3, 35, 60, 72, theme.ink);
     frame.rect(5, 37, 56, 68, bg);
@@ -413,6 +444,7 @@ fn badge(frame: &mut Frame<'_>, channel: usize) {
 /// waveform already on glass to decide which regions to restore on a draw.
 #[derive(Clone, Copy, PartialEq)]
 enum Body {
+    Picker(picker::View),
     Bass(bass::View),
     Drums(drums::DrumPanel),
     Mixer(mixer::View),
@@ -449,18 +481,22 @@ impl Display {
         controls: &mut Controls,
         meters: &Meters,
         trace: &Trace,
-        automation: [[u8; 10]; 2],
+        automation: [[u8; 10]; 4],
     ) {
         let ch = controls.channel;
         let state = &controls.settings;
+        let instrument = controls.instrument(ch);
+        let model = instrument.model(ch);
         let header = Header {
             channel: ch,
-            title: if ch < 2 {
+            instrument,
+            can_swap: controls.page != Page::Help && controls.picker.is_none(),
+            title: if instrument.is_bass() {
                 FactoryPreset::ALL[usize::from(state.bass[ch].preset)].name()
             } else if controls.page == Page::Seq {
-                drums::voice_label(ch, controls.patterns.voice(ch))
+                drums::voice_label(model, controls.patterns.voice(ch))
             } else {
-                drums::voice_label(ch, state.kits[ch - 2].voice)
+                drums::voice_label(model, state.kits[ch].voice)
             },
             bpm: state.transport.bpm,
             slot: controls.patterns.slot(ch),
@@ -469,11 +505,12 @@ impl Display {
         };
         let footer = Footer {
             page: controls.page,
+            picker: controls.picker.is_some(),
             muted: state.muted[ch],
             note_source: state.note_route.source(),
-            fifth: controls.fifth_label(),
+            labels: controls.labels(),
         };
-        let overlay = controls.overlay > 0;
+        let overlay = controls.overlay > 0 && !footer.picker;
         controls.overlay = controls.overlay.saturating_sub(1);
         let mut frame = Frame(pixels);
         // After our callback, SDK 29 draws its SHIFT+DATA focus outline over
@@ -483,37 +520,51 @@ impl Display {
         let host_focus =
             (0..6).any(|i| frame.0[282 * 480 + i * 80 + 1] != rgb565(rack::BACK).into_storage());
         let old = self.body.filter(|_| {
-            self.header.is_some_and(|h| h.channel == ch) && (!self.badge || overlay) && !host_focus
+            self.header
+                .is_some_and(|h| h.channel == ch && h.instrument == instrument)
+                && (!self.badge || overlay)
+                && !host_focus
         });
         let peaks = meters.take_peaks();
-        let body = match controls.page {
-            Page::Sound if ch < 2 => Body::Bass(bass::View {
-                program: state.bass[ch].program,
-                automation: automation[ch],
-                bank: controls.row[ch],
-            }),
-            Page::Sound => {
-                let mut kit = state.kits[ch - 2];
-                kit.active = meters.active.load(Relaxed).to_le_bytes()[ch - 2];
-                Body::Drums(kit)
-            }
-            Page::Mix => Body::Mixer(mixer::View {
-                levels: state.levels,
-                muted: state.muted,
-                peaks,
+        let body = if let Some(picker) = controls.picker {
+            Body::Picker(picker::View {
                 channel: ch,
-            }),
-            Page::Seq => {
-                let position = meters.position(ch, state.transport);
-                let wanted = controls.patterns.slot(ch);
-                let head = position.and_then(|(slot, step)| (slot == wanted).then_some(step));
-                Body::Sequence {
-                    revision: controls.edit_revision,
-                    head,
-                    queued: position.is_some_and(|(slot, _)| slot != wanted),
+                assigned: instrument,
+                choice: picker.choice,
+                held: picker.held,
+            })
+        } else {
+            match controls.page {
+                Page::Sound if instrument.is_bass() => Body::Bass(bass::View {
+                    program: state.bass[ch].program,
+                    automation: automation[ch],
+                    bank: controls.row[ch],
+                }),
+                Page::Sound => {
+                    let mut kit = state.kits[ch];
+                    kit.active = meters.active(ch, controls.patterns.assignments()[ch]);
+                    Body::Drums(kit)
                 }
+                Page::Mix => Body::Mixer(mixer::View {
+                    assignments: core::array::from_fn(|index| controls.instrument(index)),
+                    levels: state.levels,
+                    muted: state.muted,
+                    peaks,
+                    channel: ch,
+                }),
+                Page::Seq => {
+                    let position =
+                        meters.position(ch, state.transport, controls.patterns.assignments()[ch]);
+                    let wanted = controls.patterns.slot(ch);
+                    let head = position.and_then(|(slot, step)| (slot == wanted).then_some(step));
+                    Body::Sequence {
+                        revision: controls.edit_revision,
+                        head,
+                        queued: position.is_some_and(|(slot, _)| slot != wanted),
+                    }
+                }
+                Page::Help => Body::Help,
             }
-            Page::Help => Body::Help,
         };
         if self.header != Some(header) {
             header.draw(&mut frame);
@@ -523,6 +574,14 @@ impl Display {
         }
         if old != Some(body) {
             match body {
+                Body::Picker(view) => view.draw(
+                    &mut frame,
+                    if let Some(Body::Picker(previous)) = old {
+                        Some(previous)
+                    } else {
+                        None
+                    },
+                ),
                 Body::Bass(view) => bass::draw(
                     &mut frame,
                     &view,
@@ -578,11 +637,11 @@ impl Display {
         if matches!(body, Body::Bass(..))
             && (!matches!(old, Some(Body::Bass(..))) || self.trace != *trace)
         {
-            scope(&mut frame, trace, ch);
+            scope(&mut frame, trace);
             self.trace = *trace;
         }
         if overlay && (!self.badge || old != Some(body)) {
-            badge(&mut frame, ch);
+            badge(&mut frame, ch, instrument);
         }
         self.header = Some(header);
         self.footer = Some(footer);
@@ -607,7 +666,7 @@ mod tests {
             for channel in 0..4 {
                 controls.channel = channel;
                 controls.overlay = 1;
-                let sounding = [[255; 10]; 2];
+                let sounding = [[255; 10]; 4];
                 cache.draw(&mut retained, &mut controls, &meters, &FLAT, sounding);
                 assert_eq!(controls.overlay, 0);
                 let pixel = 35 * 480 + 3;
@@ -638,5 +697,48 @@ mod tests {
         assert_eq!(header_hit(143, 14), Some(3));
         assert_eq!(header_hit(144, 14), None);
         assert_eq!(header_hit(0, 32), None);
+    }
+
+    #[test]
+    fn picker_browse_cancel_and_load_restore_the_underlying_page() {
+        use crate::controls::Event;
+        let mut controls = Controls::new();
+        let meters = Meters::new();
+        let mut display = Display::new();
+        let mut retained = [0; PIXELS];
+        let mut fresh = [0; PIXELS];
+        for page in [Page::Sound, Page::Mix, Page::Seq] {
+            controls.page = page;
+            // Cancel the first choice with F2. Confirm the second with F6.
+            use Instrument::{Tb303, Tr808};
+            for (kind, id, value, expected) in [
+                (3, 19, 0., Tb303),
+                (4, 4, 1., Tb303),
+                (3, 1, 0., Tb303),
+                (3, 19, 0., Tb303),
+                (4, 4, 1., Tb303),
+                (3, 5, 0., Tr808),
+                (3, 19, 0., Tr808),
+                (4, 4, -1., Tr808),
+                (3, 5, 0., Tb303),
+            ] {
+                controls.event(&Event {
+                    kind,
+                    id,
+                    down: u8::from(kind == 3),
+                    midi: [0; 3],
+                    value,
+                });
+                assert_eq!(controls.picker.is_some(), id == 19 || kind == 4);
+                assert_eq!(controls.instrument(0), expected);
+                controls.overlay = 0;
+                let values = [[255; 10]; 4];
+                display.draw(&mut retained, &mut controls, &meters, &FLAT, values);
+                fresh.fill(0xbeef);
+                Display::new().draw(&mut fresh, &mut controls, &meters, &FLAT, values);
+                assert!(retained == fresh, "frame mismatch after event {kind}/{id}");
+            }
+            assert!(controls.page == page);
+        }
     }
 }

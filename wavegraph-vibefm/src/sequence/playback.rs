@@ -2,13 +2,16 @@
 //! cursor delivers original messages in order, then asks for any new notes.
 //! Only the bass lines need to hand an open gate across a step boundary.
 
-use super::{Clip, Edit, Lane, MidiMessage, Pattern, TICKS_PER_STEP};
+use super::{Clip, Cursor, Edit, Instrument, Lane, MidiMessage, Pattern, TICKS_PER_STEP};
 use crate::{
     edit::{BassEdit, drum_lane},
     link::drum_note,
 };
 use core::convert::Infallible;
-use wavegraph_303::tb03::SLIDE_CC;
+use wavegraph_303::{
+    Parameter,
+    tb03::{self, SLIDE_CC},
+};
 use wavegraph_core::midi::Note;
 use wavegraph_sequencer::clip::{self, Playback, Position, Source, Suppressed};
 
@@ -42,25 +45,42 @@ pub(super) struct Notes {
 }
 
 impl Lane {
-    pub(super) fn advance(&mut self, channel: usize, deliver: &mut impl FnMut(usize, MidiMessage)) {
+    pub(super) fn advance(
+        &mut self,
+        channel: usize,
+        clip: Clip<'static>,
+        next_tick: u32,
+        deliver: &mut impl FnMut(usize, MidiMessage),
+    ) {
         let slot = usize::from(self.slot);
         let steps = Steps {
-            clip: self.clips[slot],
+            clip,
             pattern: &self.patterns[slot],
         };
         let mut gate = Gate {
             notes: &mut self.notes,
             deliver,
             channel,
+            instrument: self.instrument,
             edited_edge: false,
             slide_from: None,
         };
+
+        // A replacement has no preceding note. Start on the next shared
+        // sixteenth, once this block's edits and loop length have arrived.
+        let length = u16::from(self.lengths[slot]);
+        if self.joining {
+            if !next_tick.is_multiple_of(u32::from(TICKS_PER_STEP)) {
+                return;
+            }
+            self.cursor = gate.join(&steps, next_tick, length);
+            self.joining = false;
+        }
 
         // Wait for a step boundary even when the new ending is already
         // behind the playhead. A cut skips the next factory attack. At the
         // natural end the source still owns its terminal releases.
         let tick = self.cursor.tick();
-        let length = u16::from(self.lengths[slot]);
         if length != 0
             && length < steps.clip.length() / TICKS_PER_STEP
             && tick.is_multiple_of(TICKS_PER_STEP)
@@ -80,6 +100,7 @@ struct Gate<'a, F> {
     notes: &'a mut Notes,
     deliver: &'a mut F,
     channel: usize,
+    instrument: Instrument,
     edited_edge: bool,
     slide_from: Option<u8>,
 }
@@ -89,11 +110,62 @@ impl<F: FnMut(usize, MidiMessage)> Gate<'_, F> {
         (self.deliver)(self.channel, message);
     }
 
+    /// Seek a newly assigned strip without retriggering skipped notes.
+    /// The shared tick counts the shuffled clip ticks since PLAY, so its
+    /// sixteenth index modulo this loop also matches odd-length phrases.
+    fn join(&mut self, steps: &Steps<'_>, tick: u32, length: u16) -> Cursor<Edit> {
+        let period = if length == 0 {
+            steps.clip.length() / TICKS_PER_STEP
+        } else {
+            length
+        };
+        let elapsed = tick
+            .checked_div(u32::from(TICKS_PER_STEP))
+            .expect("eight ticks per step");
+        let offset = elapsed
+            .checked_rem(u32::from(period))
+            .expect("nonempty clip");
+        let step = u16::try_from(offset).expect("four-bar clip");
+        let target = step.saturating_mul(TICKS_PER_STEP);
+        let index = steps.clip.events.partition_point(|e| e.tick() < target);
+
+        // A kit's two-tick strikes always end inside their step. A 303
+        // can have a release on or after the next step. Pair skipped
+        // attacks with their releases, including any still to come.
+        if !self.instrument.is_bass() || step == 0 {
+            return Cursor::at_step(step, index, Edit::INHERIT);
+        }
+
+        // Chase just the last value of each knob after the most recent
+        // blank step, which releases automation. A slide for an attack we
+        // missed must never tie the first new note to the previous voice.
+        let recent = steps.pattern[..=usize::from(step)]
+            .iter()
+            .rposition(|edit| edit.blank());
+        let mut knobs = [None; Parameter::ALL.len()];
+        for event in &steps.clip.events[..index] {
+            let message = event.message();
+            if let MidiMessage::Control(cc, _) = message {
+                if recent.is_none_or(|i| usize::from(event.tick() / TICKS_PER_STEP) > i)
+                    && let Some(parameter) = tb03::parameter(cc)
+                {
+                    knobs[parameter as usize] = Some(message);
+                }
+            } else {
+                self.notes.suppressed.permits(message, true, false);
+            }
+        }
+        for message in knobs.into_iter().flatten() {
+            self.send(message);
+        }
+        Cursor::at_step(step, index, Edit::INHERIT.with_bass(BassEdit::Rest))
+    }
+
     fn cut(&mut self, outgoing: Edit) {
         // Releases in the omitted tail will never arrive. Forget their
         // suppression bits before a new note can reuse the same pitch.
         self.notes.suppressed = Suppressed::EMPTY;
-        if self.channel >= 2 {
+        if !self.instrument.is_bass() {
             return;
         }
         // A factory overlap was written for a destination we just skipped.
@@ -145,7 +217,7 @@ impl<F: FnMut(usize, MidiMessage)> Gate<'_, F> {
         // Keep velocity changes in the source position. Even simultaneous
         // hits can affect one another, e.g. an open and a closed hi-hat.
         if let MidiMessage::On(ref mut note) = message
-            && let Some(voice) = drum_lane(self.channel, note.number)
+            && let Some(voice) = drum_lane(self.instrument.model(self.channel), note.number)
             && let Some(velocity) = edit.drum(voice)
         {
             if velocity == 0 {
@@ -170,7 +242,7 @@ impl<F: FnMut(usize, MidiMessage)> Gate<'_, F> {
             if self.notes.original_drums & (1 << voice) == 0
                 && let Some(velocity @ 1..=127) = edit.drum(voice)
             {
-                let number = drum_note(self.channel, voice);
+                let number = drum_note(self.instrument.model(self.channel), voice);
                 self.send(if phase == 0 {
                     MidiMessage::On(Note { number, velocity })
                 } else {
@@ -185,7 +257,7 @@ impl<F: FnMut(usize, MidiMessage)> Playback<Edit> for Gate<'_, F> {
     type Error = Infallible;
 
     fn begin_step(&mut self, _: Position, previous: &Edit, next: &Edit) -> Result<(), Infallible> {
-        if self.channel >= 2 {
+        if !self.instrument.is_bass() {
             self.notes.original_drums = 0;
             return Ok(());
         }
@@ -222,7 +294,7 @@ impl<F: FnMut(usize, MidiMessage)> Playback<Edit> for Gate<'_, F> {
         edit: &Edit,
         message: MidiMessage,
     ) -> Result<(), Infallible> {
-        if self.channel >= 2 {
+        if !self.instrument.is_bass() {
             self.original_drum(*edit, message);
         } else if !edit.blank() || !matches!(message, MidiMessage::Control(..)) {
             let replace = edit.bass() != BassEdit::Inherit;
@@ -236,7 +308,7 @@ impl<F: FnMut(usize, MidiMessage)> Playback<Edit> for Gate<'_, F> {
     }
 
     fn edited(&mut self, at: Position, edit: &Edit) -> Result<(), Infallible> {
-        if self.channel >= 2 {
+        if !self.instrument.is_bass() {
             self.inserted_drums(at.phase, *edit);
             return Ok(());
         }
@@ -266,7 +338,7 @@ mod tests {
         rack::Rack,
     };
     use alloc::vec::Vec;
-    use wavegraph_patterns::{Bank, Event};
+    use wavegraph_patterns::Event;
     use wavegraph_sequencer::Transport;
 
     const FROM: Note = Note {
@@ -310,7 +382,7 @@ mod tests {
         let mut route = DISCONNECTED;
         route.bind(Some(BASS_TRACKS[0]));
         rack.attach(route);
-        rack.sequence.lanes[0].clips[0] = SOURCE;
+        rack.sequence.clips[0][0] = SOURCE;
         let mut edits = [Edit::INHERIT; 64];
         edits[0] = Edit::INHERIT.with_bass(source);
         edits[1] = Edit::INHERIT.with_bass(destination);
@@ -336,8 +408,8 @@ mod tests {
             Event::new(22, MidiMessage::Off(TO.number)).expect("valid MIDI"),
         ];
         for outgoing in [BassEdit::Inherit, BassEdit::Rest] {
-            let mut lane = Lane::new(Bank::Tb303Low);
-            lane.clips[0] = Clip {
+            let mut lane = Lane::new(Instrument::Tb303);
+            let clip = Clip {
                 events: &CUT,
                 ..SOURCE
             };
@@ -345,7 +417,7 @@ mod tests {
             lane.patterns[0][1] = Edit::INHERIT.with_bass(outgoing);
             let mut events = Vec::new();
             for tick in 0..=22 {
-                lane.advance(0, &mut |_, msg| {
+                lane.advance(0, clip, tick, &mut |_, msg| {
                     if tick >= 16 {
                         events.push((tick, msg));
                     }
@@ -368,8 +440,7 @@ mod tests {
 
     #[test]
     fn removing_a_slide_masks_factory_cc102_only_for_the_retrigger() {
-        let mut lane = Lane::new(Bank::Tb303Low);
-        lane.clips[0] = SOURCE;
+        let mut lane = Lane::new(Instrument::Tb303);
         lane.patterns[0][0] = Edit::INHERIT.with_bass(BassEdit::Play {
             note: FROM,
             gate: 8,
@@ -377,8 +448,8 @@ mod tests {
         });
         let mut slide = 0;
         let mut attacks = Vec::new();
-        for _ in 0..=8 {
-            lane.advance(0, &mut |_, msg| match msg {
+        for tick in 0..=8 {
+            lane.advance(0, SOURCE, tick, &mut |_, msg| match msg {
                 MidiMessage::Control(SLIDE_CC, value) => slide = value,
                 MidiMessage::On(note) => attacks.push((note, slide)),
                 _ => {}
@@ -386,6 +457,45 @@ mod tests {
         }
         assert_eq!(attacks, [(FROM, 0), (TO, 0)]);
         assert_eq!(slide, 127);
+    }
+
+    #[test]
+    fn rejoining_a_bass_clip_chases_knobs_without_a_phantom_slide_or_release() {
+        const AUTOMATED: [Event; 8] = [
+            Event::new(0, MidiMessage::Control(74, 31)).expect("cutoff"),
+            SLIDE[0],
+            Event::new(7, MidiMessage::Control(74, 86)).expect("cutoff"),
+            SLIDE[1],
+            SLIDE[2],
+            SLIDE[3],
+            SLIDE[4],
+            SLIDE[5],
+        ];
+        let clip = Clip {
+            events: &AUTOMATED,
+            ..SOURCE
+        };
+        let mut lane = Lane::new(Instrument::Tb303);
+        lane.joining = true;
+        let mut events = Vec::new();
+        for tick in 3..=14 {
+            lane.advance(2, clip, tick, &mut |ch, m| {
+                assert_eq!(ch, 2);
+                events.push((tick, m));
+            });
+        }
+        assert_eq!(
+            events,
+            [
+                (8, MidiMessage::Control(74, 86)),
+                (8, MidiMessage::Control(SLIDE_CC, 127)),
+                (8, MidiMessage::Control(SLIDE_CC, 0)),
+                (8, MidiMessage::On(TO)),
+                (8, MidiMessage::Control(SLIDE_CC, 127)),
+                (9, MidiMessage::Control(SLIDE_CC, 0)),
+                (14, MidiMessage::Off(TO.number)),
+            ]
+        );
     }
 
     #[test]

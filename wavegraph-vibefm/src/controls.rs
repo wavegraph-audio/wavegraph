@@ -5,6 +5,7 @@
 )]
 use crate::{
     held::HeldNotes,
+    instrument::Instrument,
     link::{Meters, Settings},
     output::BASS_TRACKS,
     panel::{drums, mixer},
@@ -26,6 +27,14 @@ pub(crate) enum Page {
     Mix,
     Seq,
     Help,
+}
+
+/// Browsing changes only the highlight. No program, gate, or sequencer
+/// changes until SHIFT is released or an explicit choice is made.
+#[derive(Clone, Copy)]
+pub(crate) struct Picker {
+    pub(crate) choice: Instrument,
+    pub(crate) held: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -54,12 +63,14 @@ const TRANSPORT: u8 = 8;
 const TOUCH: u8 = 16;
 const SAVE: u8 = 18;
 pub(crate) struct Controls {
+    pub(crate) picker: Option<Picker>,
+    other_kit: [drums::DrumPanel; 4],
     pub(crate) settings: Settings,
-    pub(crate) automation: [[u8; Parameter::ALL.len()]; 2],
+    pub(crate) automation: [[u8; Parameter::ALL.len()]; 4],
     pub(crate) patterns: PatternPage,
     pub(crate) page: Page,
     pub(crate) channel: usize,
-    pub(crate) row: [u8; 2],
+    pub(crate) row: [u8; 4],
     pub(crate) overlay: u8,
     pub(crate) edit_revision: u32,
     notes: HeldNotes,
@@ -80,6 +91,72 @@ fn moved(value: u8, delta: i32, max: u8) -> u8 {
     .expect("bounded control")
 }
 impl Controls {
+    pub(crate) fn instrument(&self, ch: usize) -> Instrument {
+        self.patterns.instrument(ch)
+    }
+
+    /// Apply the engine, its controls, and its sequencer bank in one
+    /// publication. The strip retains its mixer state and track identity.
+    pub(crate) fn assign(&mut self, ch: usize, next: Instrument) {
+        if self.instrument(ch) == next {
+            return;
+        }
+        if ch == self.channel {
+            self.notes.clear();
+            self.attacks = self.attacks.wrapping_add(1);
+            self.drag = None;
+            self.fractions.fill(0.);
+        }
+        self.settings.notes[ch] = crate::link::LiveGate::default();
+        for hit in &mut self.settings.hits[ch] {
+            hit.1 = 0;
+        }
+        if self.settings.note_route.source() == Some(BASS_TRACKS[ch]) {
+            self.settings.note_route.bind(None);
+        }
+        self.automation[ch].fill(u8::MAX);
+        if !next.is_bass() && self.settings.kits[ch].model != next.model(ch) {
+            core::mem::swap(&mut self.settings.kits[ch], &mut self.other_kit[ch]);
+        }
+        self.patterns.assign(ch, next);
+        self.edit_pattern();
+    }
+
+    fn open_picker(&mut self, held: bool) {
+        self.picker = Some(Picker {
+            choice: self.instrument(self.channel),
+            held,
+        });
+        self.drag = None;
+        self.overlay = 0;
+        self.patterns.end();
+        self.edit_pattern();
+        self.fractions.fill(0.);
+    }
+
+    fn close_picker(&mut self, load: bool) {
+        if let Some(picker) = self.picker.take() {
+            self.fractions.fill(0.);
+            if load {
+                self.assign(self.channel, picker.choice);
+            }
+        }
+    }
+
+    pub(crate) fn labels(&self) -> [&'static core::ffi::CStr; 6] {
+        if self.picker.is_some() {
+            [c"", c"CANCEL", c"", c"", c"", c"LOAD"]
+        } else {
+            [
+                c"OUT",
+                c"SOUND",
+                c"MIX",
+                c"MUTE",
+                self.fifth_label(),
+                c"SEQ",
+            ]
+        }
+    }
     pub(crate) fn take_save_request(&mut self) -> bool {
         core::mem::take(&mut self.save_requested)
     }
@@ -91,20 +168,25 @@ impl Controls {
             } else {
                 c"TOOLS"
             }
-        } else if self.channel < 2 {
+        } else if self.instrument(self.channel).is_bass() {
             c"ROW"
         } else {
             c"HIT"
         }
     }
     pub(crate) fn new() -> Self {
+        let settings = Settings::new();
         Self {
-            settings: Settings::new(),
-            automation: [[u8::MAX; Parameter::ALL.len()]; 2],
+            picker: None,
+            other_kit: settings
+                .kits
+                .map(|k| drums::DrumPanel::initial(if k.model == 2 { 3 } else { 2 })),
+            settings,
+            automation: [[u8::MAX; Parameter::ALL.len()]; 4],
             patterns: PatternPage::default(),
             page: Page::Sound,
             channel: 0,
-            row: [0; 2],
+            row: [0; 4],
             overlay: 0,
             edit_revision: 0,
             notes: HeldNotes::new(),
@@ -129,12 +211,12 @@ impl Controls {
     /// a kit, only the six playable drum pads should invite a strike.
     pub(crate) fn pad_light(&self, pad: u8, head: Option<u8>) -> (u32, f32) {
         use wavegraph_ui::palette::rack;
-        if self.page != Page::Seq {
+        if self.page != Page::Seq || self.picker.is_some() {
             return (0, 0.);
         }
         let ch = self.channel;
         if !self.step_pads() {
-            return if ch < 2 || pad < 6 {
+            return if self.instrument(ch).is_bass() || pad < 6 {
                 (rack::PEAK, 0.5)
             } else {
                 (0, 0.)
@@ -158,7 +240,7 @@ impl Controls {
         }
     }
     fn publish_note(&mut self) {
-        if self.channel < 2 {
+        if self.instrument(self.channel).is_bass() {
             self.settings.notes[self.channel] = crate::link::LiveGate {
                 note: self
                     .notes
@@ -209,7 +291,7 @@ impl Controls {
         }
     }
     fn strike(&mut self, voice: usize, velocity: u8) {
-        let hit = &mut self.settings.hits[self.channel - 2][voice];
+        let hit = &mut self.settings.hits[self.channel][voice];
         *hit = (hit.0.wrapping_add(1), velocity);
     }
     fn note(&mut self, event: &Event, meters: &Meters) {
@@ -232,9 +314,15 @@ impl Controls {
             self.edit_pattern();
         }
         if !down {
-            if self.channel < 2 && self.notes.release(source, chan, event.id) {
+            if self.instrument(self.channel).is_bass() && self.notes.release(source, chan, event.id)
+            {
                 self.publish_note();
             }
+            return;
+        }
+        // Let keys audition the loaded sound without recording or
+        // editing the hidden grid. A pad never toggles an unseen step.
+        if self.picker.is_some() && pad.is_some() {
             return;
         }
         #[allow(
@@ -251,7 +339,7 @@ impl Controls {
             self.edit_pattern();
             return;
         }
-        let voice = if self.channel < 2 {
+        let voice = if self.instrument(self.channel).is_bass() {
             0
         } else if source == 1 {
             let Some(v) = pad.filter(|v| *v < 6) else {
@@ -259,14 +347,20 @@ impl Controls {
             };
             usize::from(v)
         } else {
-            let Some(v) = crate::edit::drum_lane(self.channel, event.id) else {
+            let model = self.instrument(self.channel).model(self.channel);
+            let Some(v) = crate::edit::drum_lane(model, event.id) else {
                 return;
             };
             v
         };
-        if seq && self.patterns.recording && chan < 16 {
+        if seq && self.picker.is_none() && self.patterns.recording && chan < 16 {
             let ch = self.channel;
-            let step = meters.record_step(ch, self.settings.transport, self.patterns.slot(ch));
+            let step = meters.record_step(
+                ch,
+                self.settings.transport,
+                self.patterns.slot(ch),
+                self.patterns.assignments()[ch],
+            );
             if !live || step.is_some() {
                 self.patterns.enter(
                     ch,
@@ -283,7 +377,7 @@ impl Controls {
             }
             self.edit_pattern();
         }
-        if self.channel < 2 {
+        if self.instrument(self.channel).is_bass() {
             let previous = self.notes.active();
             if self.notes.press(source, chan, event.id, velocity) {
                 if previous.is_none_or(|(n, _)| n == event.id) {
@@ -313,9 +407,9 @@ impl Controls {
         }
     }
     fn drum_turn(&mut self, index: usize, delta: i32) {
-        let d = &mut self.settings.kits[self.channel - 2];
+        let d = &mut self.settings.kits[self.channel];
         let (v, max) = d.knob(index);
-        if self.channel == 3 && index == 3 {
+        if d.model == 3 && index == 3 {
             d.levels[d.voice] = moved(v, delta, max);
         } else {
             d.shape[index] = moved(v, delta, max);
@@ -324,6 +418,15 @@ impl Controls {
     fn encoder(&mut self, id: u8, delta: i32) {
         let ch = self.channel;
         let d = i8::try_from(delta.clamp(-127, 127)).expect("encoder increment");
+        if self.picker.is_none() && self.shift && id == 4 && self.page != Page::Help {
+            self.open_picker(true);
+        }
+        if let Some(picker) = &mut self.picker {
+            if matches!(id, 4 | 6) {
+                picker.choice = picker.choice.browse(d);
+            }
+            return;
+        }
         match id {
             4 => self.channel(usize::from(moved(
                 u8::try_from(ch).expect("channel"),
@@ -342,14 +445,14 @@ impl Controls {
                 self.edit_pattern();
             }
             5 if self.page == Page::Seq => {
-                if self.shift && ch < 2 {
+                if self.shift && self.instrument(ch).is_bass() {
                     self.patterns.transpose(ch, d);
                 } else {
                     self.patterns.turn_b(ch, d);
                 }
                 self.edit_pattern();
             }
-            5 if self.page == Page::Sound && ch < 2 => {
+            5 if self.page == Page::Sound && self.instrument(ch).is_bass() => {
                 let bass = &mut self.settings.bass[ch];
                 let preset = moved(
                     bass.preset,
@@ -361,7 +464,7 @@ impl Controls {
                 }
             }
             5 if self.page == Page::Sound => {
-                let kit = &mut self.settings.kits[ch - 2];
+                let kit = &mut self.settings.kits[ch];
                 if self.shift {
                     kit.levels[kit.voice] = moved(kit.levels[kit.voice], delta, 127);
                 } else {
@@ -372,7 +475,7 @@ impl Controls {
             0..=3 => {
                 let i = usize::from(id);
                 match self.page {
-                    Page::Sound if ch < 2 => {
+                    Page::Sound if self.instrument(ch).is_bass() => {
                         if let Some(p) = touch::parameter(self.row[ch], i) {
                             self.bass_turn(p, delta);
                         }
@@ -385,7 +488,9 @@ impl Controls {
                         match i {
                             0 if self.shift => self.patterns.rotate(ch, d),
                             0 => self.patterns.turn_step(ch, d),
-                            1 if self.shift && ch < 2 => self.patterns.gate(ch, d),
+                            1 if self.shift && self.instrument(ch).is_bass() => {
+                                self.patterns.gate(ch, d)
+                            }
                             1 => self.patterns.turn_bar(ch, d),
                             2 if self.shift => self.patterns.turn_length(ch, d),
                             2 => self.patterns.velocity(ch, d),
@@ -413,9 +518,28 @@ impl Controls {
     fn button(&mut self, id: u8, down: bool) {
         if id == 6 {
             self.shift = down;
+            self.fractions[4] = 0.;
+            if !down && self.picker.is_some_and(|p| p.held) {
+                self.close_picker(true);
+            }
             return;
         }
         if !down {
+            return;
+        }
+        if self.picker.is_some() {
+            match id {
+                1 | 16 | 17 | 19 => self.close_picker(false),
+                5 | 9 | 24 => self.close_picker(true),
+                18 => self.encoder(4, -1),
+                20 => self.encoder(4, 1),
+                22 | 23 => self.run(id == 23),
+                _ => {}
+            }
+            return;
+        }
+        if id == 19 && self.page != Page::Help {
+            self.open_picker(false);
             return;
         }
         let ch = self.channel;
@@ -423,8 +547,8 @@ impl Controls {
             match id {
                 4 => self.patterns.tools(),
                 5 | 15 if self.patterns.tools => self.patterns.tools(),
-                11 if ch < 2 => self.patterns.tool(ch, Tool::Accent),
-                12 if ch < 2 => self.patterns.tool(ch, Tool::Slide),
+                11 if self.instrument(ch).is_bass() => self.patterns.tool(ch, Tool::Accent),
+                12 if self.instrument(ch).is_bass() => self.patterns.tool(ch, Tool::Slide),
                 13 => self.patterns.tool(ch, Tool::Undo),
                 18 => self.patterns.turn_step(ch, -1),
                 20 => self.patterns.turn_step(ch, 1),
@@ -450,8 +574,8 @@ impl Controls {
         let ch = self.channel;
         match id {
             0 => {
+                let selected = self.instrument(ch).is_bass().then_some(BASS_TRACKS[ch]);
                 let route = &mut self.settings.note_route;
-                let selected = BASS_TRACKS.get(ch).copied();
                 route.bind(if selected == route.source() {
                     None
                 } else {
@@ -461,11 +585,11 @@ impl Controls {
             1 | 10 | 16 => self.navigate(Page::Sound),
             2 | 14 => self.navigate(Page::Mix),
             3 => self.settings.muted[ch] = !self.settings.muted[ch],
-            4 if ch < 2 => {
+            4 if self.instrument(ch).is_bass() => {
                 self.row[ch] = (self.row[ch] + 1) % 3;
                 self.navigate(Page::Sound);
             }
-            4 => self.strike(self.settings.kits[ch - 2].voice, 112),
+            4 => self.strike(self.settings.kits[ch].voice, 112),
             5 | 15 => self.navigate(Page::Seq),
             17 => {
                 if self.page == Page::Help {
@@ -482,6 +606,19 @@ impl Controls {
     }
     fn touch(&mut self, id: u8, x: i32, y: i32) {
         let ch = self.channel;
+        if self.picker.is_some() {
+            if id == 0 {
+                if y >= 282 {
+                    self.button(u8::try_from(x / 80).expect("softkey"), true);
+                } else if let Some(choice) = crate::panel::picker_hit(x, y) {
+                    self.close_picker(false);
+                    self.assign(ch, choice);
+                } else if crate::panel::header_hit(x, y).is_some() {
+                    self.close_picker(false);
+                }
+            }
+            return;
+        }
         let pointer_y = f32::from(i16::try_from(y).expect("screen height"));
         if id == 2 {
             if self.page == Page::Seq {
@@ -511,7 +648,7 @@ impl Controls {
                 Some(Drag::Bass(p)) => self.bass_turn(p, dy),
                 Some(Drag::Drum(i)) => self.drum_turn(i, dy),
                 Some(Drag::Fader(i)) => self.settings.levels[i] = mixer::fader_level(y),
-                Some(Drag::Gain(i)) => self.settings.kits[ch - 2].levels[i] = drums::gain_at(i, x),
+                Some(Drag::Gain(i)) => self.settings.kits[ch].levels[i] = drums::gain_at(i, x),
                 None => {}
             }
             return;
@@ -522,7 +659,11 @@ impl Controls {
         self.drag = None;
         self.last_y = y;
         if let Some(channel) = crate::panel::header_hit(x, y) {
-            self.channel(channel);
+            if channel == ch && self.page != Page::Help {
+                self.open_picker(false);
+            } else {
+                self.channel(channel);
+            }
             return;
         }
         if y >= 282 {
@@ -539,7 +680,7 @@ impl Controls {
                 Some(mixer::Action::Mute(i)) => self.settings.muted[i] = !self.settings.muted[i],
                 None => {}
             },
-            Page::Sound if ch < 2 => {
+            Page::Sound if self.instrument(ch).is_bass() => {
                 if let Some(p) = touch::hit(x, y) {
                     self.row[ch] = touch::bank(p);
                     if let Some((p, v)) = touch::switch_value(x, y) {
@@ -555,11 +696,11 @@ impl Controls {
             }
             Page::Sound => match drums::touch(x, y) {
                 Some(drums::Touch::Pad(v)) => {
-                    self.settings.kits[ch - 2].voice = v;
+                    self.settings.kits[ch].voice = v;
                     self.strike(v, 112);
                 }
                 Some(drums::Touch::Gain { voice, value }) => {
-                    let kit = &mut self.settings.kits[ch - 2];
+                    let kit = &mut self.settings.kits[ch];
                     kit.voice = voice;
                     kit.levels[voice] = value;
                     self.drag = Some(Drag::Gain(voice));
@@ -588,6 +729,15 @@ impl Controls {
         match event.kind {
             SAVE => self.save_requested = true,
             NOTE => self.note(event, meters),
+            // The SDK transfers SHIFT to its softkey browser with a
+            // synthetic release. Do not commit an instrument on that edge.
+            BUTTON if event.id == 6 && event.down == 0 && event.value < 0. => {
+                self.shift = false;
+                self.fractions[4] = 0.;
+                if let Some(picker) = &mut self.picker {
+                    picker.held = false;
+                }
+            }
             BUTTON => self.button(event.id, event.down != 0),
             ENCODER if event.value.is_finite() => {
                 if let Some(f) = self.fractions.get_mut(usize::from(event.id)) {

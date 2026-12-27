@@ -17,7 +17,7 @@ use wavegraph_ui::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DrumPanel {
-    pub(crate) channel: usize,
+    pub(crate) model: usize,
     pub(crate) voice: usize,
     pub(crate) shape: [u8; 4],
     pub(crate) levels: [u8; 6],
@@ -26,11 +26,11 @@ pub(crate) struct DrumPanel {
 }
 
 impl DrumPanel {
-    pub(crate) const fn initial(channel: usize) -> Self {
+    pub(crate) const fn initial(model: usize) -> Self {
         Self {
-            channel,
+            model,
             voice: 0,
-            shape: if channel == 2 {
+            shape: if model == 2 {
                 Controls::INITIAL.knobs()
             } else {
                 [100, 100, 100, 0]
@@ -41,7 +41,7 @@ impl DrumPanel {
     }
 
     fn theme(&self) -> ColorScheme {
-        if self.channel == 2 {
+        if self.model == 2 {
             Tr808::COLOR_SCHEME
         } else {
             Tr909::COLOR_SCHEME
@@ -50,7 +50,7 @@ impl DrumPanel {
 
     /// Dial value and range in physical panel order.
     pub(crate) fn knob(&self, index: usize) -> (u8, u8) {
-        if self.channel == 2 {
+        if self.model == 2 {
             (self.shape[index], 127)
         } else if index == 3 {
             (self.levels[self.voice], 127)
@@ -60,7 +60,7 @@ impl DrumPanel {
     }
 
     fn knob_label(&self, index: usize) -> &'static str {
-        if self.channel == 2 {
+        if self.model == 2 {
             Controls::LABELS[index]
         } else if index == 3 {
             "VOICE GAIN"
@@ -70,8 +70,8 @@ impl DrumPanel {
     }
 }
 
-pub(crate) fn voice_label(channel: usize, voice: usize) -> &'static str {
-    if channel == 2 {
+pub(crate) fn voice_label(model: usize, voice: usize) -> &'static str {
+    if model == 2 {
         Voice808::ALL[voice].label()
     } else {
         Voice909::ALL[voice].label()
@@ -151,7 +151,7 @@ fn dial(frame: &mut Frame<'_>, panel: &DrumPanel, index: usize) {
             bevel: rgb565(palette::rack::EDGE),
             cap: rgb565(palette::rack::PLATE),
             tick: print,
-            pointer: rgb565(if panel.channel == 2 {
+            pointer: rgb565(if panel.model == 2 {
                 palette::TR808.accent
             } else {
                 palette::TR909.accent
@@ -170,7 +170,7 @@ fn dial(frame: &mut Frame<'_>, panel: &DrumPanel, index: usize) {
 fn pad(frame: &mut Frame<'_>, panel: &DrumPanel, slot: usize, x: i32) {
     let theme = panel.theme();
     let face = rgb565(theme.face);
-    let (cap, print) = if panel.channel == 2 {
+    let (cap, print) = if panel.model == 2 {
         (Voice808::ALL[slot].key_color(), palette::rack::INK)
     } else {
         (palette::TR909.keys[slot % 2], theme.ink)
@@ -180,13 +180,13 @@ fn pad(frame: &mut Frame<'_>, panel: &DrumPanel, slot: usize, x: i32) {
     frame.rect(x, 191, 76, 51, face);
     frame.rect(x + 1, 193, 73, 49, rgb565(drums::RIM));
     frame.rect(x + 3, 195, 69, 42, cap);
-    let name = voice_label(panel.channel, slot);
+    let name = voice_label(panel.model, slot);
     let inset = (75 - 7 * i32::try_from(name.len()).expect("short pad legend")) / 2;
     label(frame, Point::new(x + inset, 215), name, cap, print);
 }
 
-fn lamp(frame: &mut Frame<'_>, channel: usize, x: i32, on: bool) {
-    let (lens, core) = if channel == 2 {
+fn lamp(frame: &mut Frame<'_>, model: usize, x: i32, on: bool) {
+    let (lens, core) = if model == 2 {
         (
             if on {
                 drums::STRIKE_808
@@ -234,14 +234,14 @@ fn fader(frame: &mut Frame<'_>, panel: &DrumPanel, slot: usize) {
 }
 
 pub(crate) fn draw(frame: &mut Frame<'_>, panel: &DrumPanel, previous: Option<&DrumPanel>) {
-    let previous = previous.filter(|old| old.channel == panel.channel);
+    let previous = previous.filter(|old| old.model == panel.model);
     let theme = panel.theme();
     if previous.is_none() {
         let face = rgb565(theme.face);
         let print = rgb565(theme.ink);
         let accent = rgb565(theme.accent);
         frame.rect(0, 32, 480, 250, face);
-        let mark = if panel.channel == 2 {
+        let mark = if panel.model == 2 {
             lettering::TR808
         } else {
             lettering::TR909
@@ -280,7 +280,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, panel: &DrumPanel, previous: Option<&D
             );
         }
         if previous.is_none_or(|old| (old.active ^ panel.active) & (1 << i) != 0) {
-            lamp(frame, panel.channel, x, panel.active & (1 << i) != 0);
+            lamp(frame, panel.model, x, panel.active & (1 << i) != 0);
         }
         if previous.is_none_or(|old| old.levels[i] != panel.levels[i]) {
             fader(frame, panel, i);
@@ -323,8 +323,8 @@ mod tests {
     fn repainting_a_voice_change_matches_entering_the_editor() {
         let mut retained = [0; PIXELS];
         let mut fresh = [0; PIXELS];
-        for channel in [2, 3] {
-            let old = DrumPanel::initial(channel);
+        for model in [2, 3] {
+            let old = DrumPanel::initial(model);
             draw(&mut Frame(&mut retained), &old, None);
             let mut next = old;
             next.voice = 4;

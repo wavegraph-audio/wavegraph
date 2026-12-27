@@ -1,7 +1,11 @@
 //! One sample clock for four independent clips. Edits latch on sixteenths,
 //! shuffle on eighths, and new clips on the shared bar boundary.
+//! Reassigned instruments join on the next shared sixteenth.
 
-use crate::edit::{Edit, Pattern};
+use crate::{
+    edit::{Edit, Pattern},
+    instrument::Instrument,
+};
 use wavegraph_core::midi::MidiMessage;
 use wavegraph_patterns::{Bank, Clip, SLOTS};
 use wavegraph_sequencer::{Clock, Shuffle, TICKS_PER_BAR, TICKS_PER_STEP, Transport, clip::Cursor};
@@ -11,8 +15,8 @@ mod playback;
 pub(crate) use page::PatternPage;
 
 struct Lane {
-    // Validate the compiled clips only at init, outside the audio callback.
-    clips: [Clip<'static>; SLOTS],
+    instrument: Instrument,
+    joining: bool,
     patterns: [Pattern; SLOTS],
     lengths: [u8; SLOTS],
     slot: u8,
@@ -22,9 +26,10 @@ struct Lane {
 }
 
 impl Lane {
-    fn new(bank: Bank) -> Self {
+    fn new(instrument: Instrument) -> Self {
         Self {
-            clips: core::array::from_fn(|slot| bank.clip(slot).expect("factory slot")),
+            instrument,
+            joining: false,
             patterns: [[Edit::INHERIT; 64]; SLOTS],
             lengths: [0; SLOTS],
             slot: 0,
@@ -36,6 +41,7 @@ impl Lane {
 
     fn restart(&mut self) {
         self.slot = self.requested;
+        self.joining = false;
         self.cursor = Cursor::new(Edit::INHERIT);
         self.notes = playback::Notes::default();
     }
@@ -92,22 +98,29 @@ impl Groove {
 }
 
 pub(crate) struct Sequence {
+    // Validate each factory slot once at startup. All four lanes may
+    // borrow the same clip, but their cursors and edits are independent.
+    clips: [[Clip<'static>; SLOTS]; 4],
     lanes: [Lane; 4],
     clock: Clock,
     groove: Groove,
     transport: Transport,
-    bar_tick: u16,
+    // Tick about to sound, including shuffled timing. Keep the full
+    // count so a new three-step loop can join in phase across bar lines.
+    next_tick: u32,
     restart: bool,
 }
 
 impl Sequence {
     pub(crate) fn new(rate: u32) -> Self {
         Self {
-            lanes: Bank::ACID_RACK.map(Lane::new),
+            clips: Bank::ACID_RACK
+                .map(|bank| core::array::from_fn(|slot| bank.clip(slot).expect("factory slot"))),
+            lanes: Instrument::DEFAULTS.map(Lane::new),
             clock: Clock::new(rate, 1),
             groove: Groove::default(),
             transport: Transport::INITIAL,
-            bar_tick: 0,
+            next_tick: 0,
             restart: false,
         }
     }
@@ -115,7 +128,7 @@ impl Sequence {
     pub(crate) fn transport(&mut self, transport: Transport) {
         if !self.transport.same_run(transport) {
             self.restart = true;
-            self.bar_tick = 0;
+            self.next_tick = 0;
             self.clock.restart();
             self.groove.restart();
         }
@@ -129,6 +142,32 @@ impl Sequence {
 
     pub(crate) fn set_shuffle(&mut self, shuffle: Shuffle) {
         self.groove.requested = shuffle;
+    }
+
+    pub(crate) fn instrument(&self, channel: usize) -> Instrument {
+        self.lanes[channel].instrument
+    }
+
+    /// The rack releases the former voice. Forget its gates and edits
+    /// before the reader supplies the replacement's patterns. Even a
+    /// round trip to the same model can represent a fresh assignment.
+    pub(crate) fn assign(
+        &mut self,
+        channel: usize,
+        instrument: Instrument,
+        slot: u8,
+    ) -> Option<Instrument> {
+        if usize::from(slot) >= SLOTS {
+            return None;
+        }
+        let lane = self.lanes.get_mut(channel)?;
+        let previous = core::mem::replace(&mut lane.instrument, instrument);
+        lane.patterns.fill([Edit::INHERIT; 64]);
+        lane.lengths.fill(0);
+        lane.requested = slot;
+        lane.restart();
+        lane.joining = self.transport.playing();
+        Some(previous)
     }
 
     pub(crate) fn select(&mut self, channel: usize, slot: u8) {
@@ -154,7 +193,7 @@ impl Sequence {
     pub(crate) fn set_length(&mut self, channel: usize, slot: u8, steps: u8) {
         let index = usize::from(slot);
         if let Some(lane) = self.lanes.get_mut(channel)
-            && let Some(clip) = lane.clips.get(index)
+            && let Some(clip) = self.clips[lane.instrument.model(channel)].get(index)
             && u16::from(steps) <= clip.length() / TICKS_PER_STEP
         {
             lane.lengths[index] = steps;
@@ -163,7 +202,7 @@ impl Sequence {
 
     pub(crate) fn position(&self, channel: usize) -> Option<(u8, u8)> {
         let lane = self.lanes.get(channel)?;
-        self.transport.playing().then(|| {
+        (self.transport.playing() && !lane.joining).then(|| {
             (
                 lane.slot,
                 u8::try_from(lane.cursor.step()).expect("four-bar clip"),
@@ -177,17 +216,19 @@ impl Sequence {
         if !reset && !playing_tick {
             return;
         }
+        let downbeat = self.next_tick.is_multiple_of(u32::from(TICKS_PER_BAR));
         for (channel, lane) in self.lanes.iter_mut().enumerate() {
-            if reset || (self.bar_tick == 0 && lane.requested != lane.slot) {
+            if reset || (downbeat && lane.requested != lane.slot) {
                 deliver(channel, MidiMessage::Control(123, 0));
                 lane.restart();
             }
             if playing_tick {
-                lane.advance(channel, &mut deliver);
+                let clip = self.clips[lane.instrument.model(channel)][usize::from(lane.slot)];
+                lane.advance(channel, clip, self.next_tick, &mut deliver);
             }
         }
         if playing_tick {
-            self.bar_tick = self.bar_tick.wrapping_add(1) % TICKS_PER_BAR;
+            self.next_tick = self.next_tick.wrapping_add(1);
         }
     }
 
@@ -267,6 +308,115 @@ mod tests {
             assert_eq!(got[0], (0, MidiMessage::Control(123, 0)));
             assert_eq!(got.get(1..=original.len()), Some(original.as_slice()));
         }
+    }
+
+    #[test]
+    fn each_assigned_model_keeps_its_factory_events_on_the_destination_strip() {
+        let (mut base, _) = running();
+        let expected = collect(&mut base, 25_601, 79);
+        let strip = |events: &[(usize, usize, MidiMessage)], channel| {
+            events
+                .iter()
+                .filter_map(|&(frame, ch, m)| (ch == channel).then_some((frame, m)))
+                .collect::<Vec<_>>()
+        };
+        for instrument in Instrument::ALL {
+            let (mut seq, _) = running();
+            for (ch, former) in Instrument::DEFAULTS.into_iter().enumerate() {
+                assert_eq!(seq.assign(ch, instrument, 0), Some(former));
+            }
+            let events = collect(&mut seq, 25_601, 117);
+            for ch in 0..4 {
+                assert_eq!(seq.instrument(ch), instrument);
+                assert_eq!(strip(&events, ch), strip(&expected, instrument.model(ch)));
+            }
+        }
+    }
+
+    #[test]
+    fn changing_a_sounding_bass_to_an_odd_length_kit_joins_on_the_next_step() {
+        let (mut seq, _) = running();
+        let (mut reference, _) = running();
+        let bass = Edit::SILENT_BASS.with_bass(BassEdit::Play {
+            note: Note {
+                number: 52,
+                velocity: 81,
+            },
+            gate: 6,
+            slide: false,
+        });
+        seq.set_pattern(0, 0, &[bass; 64]);
+        let _ = collect(&mut seq, 6601, 251);
+        let _ = collect(&mut reference, 6601, 73);
+
+        // Halfway into step 16 (zero-based), a rejected assignment leaves
+        // the bass running. A valid one discards its pending gate release.
+        assert_eq!(seq.assign(0, Instrument::Tr909, 16), None);
+        assert_eq!(seq.position(0), Some((0, 16)));
+        assert_eq!(seq.assign(0, Instrument::Tr909, 2), Some(Instrument::Tb303));
+        assert_eq!(seq.position(0), None);
+        let mut kit = [Edit::SILENT_KIT; 64];
+        kit[2] = kit[2].with_drum(5, Some(92));
+        seq.set_pattern(0, 2, &kit);
+        seq.set_length(0, 2, 3);
+
+        // The next sixteenth is at frame 6800. Its global index 17
+        // wraps to index 2 of the three-step phrase, not index 1 of the bar.
+        let mut events = collect(&mut seq, 1200, 59);
+        let number = crate::link::drum_note(3, 5);
+        let hits: Vec<_> = events
+            .iter()
+            .copied()
+            .filter(|&(_, ch, _)| ch == 0)
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                (
+                    199,
+                    0,
+                    MidiMessage::On(Note {
+                        number,
+                        velocity: 92
+                    })
+                ),
+                (299, 0, MidiMessage::Off(number)),
+            ]
+        );
+        events.retain(|&(_, ch, _)| ch != 0);
+        let mut expected = collect(&mut reference, 1200, 128);
+        expected.retain(|&(_, ch, _)| ch != 0);
+        assert_eq!(events, expected);
+    }
+
+    #[test]
+    fn a_coalesced_round_trip_rejoins_at_the_shuffled_boundary() {
+        let (mut seq, _) = running();
+        let note = Note {
+            number: 45,
+            velocity: 106,
+        };
+        let cell = Edit::SILENT_BASS.with_bass(BassEdit::Play {
+            note,
+            gate: 6,
+            slide: false,
+        });
+        seq.set_pattern(0, 0, &[cell; 64]);
+        seq.set_shuffle(Shuffle::new(100).expect("triplet swing"));
+        let _ = collect(&mut seq, 101, 31);
+
+        // The audio thread saw a 303 both before and after the change.
+        // Its old release at frame 400 must not reach the new voice.
+        assert_eq!(seq.assign(0, Instrument::Tb303, 0), Some(Instrument::Tb303));
+        seq.set_pattern(0, 0, &[cell; 64]);
+        let gap = collect(&mut seq, 433, 128);
+        assert!(!gap.iter().any(|&(_, ch, _)| ch == 0));
+        assert_eq!(seq.position(0), None);
+
+        // The second step starts 2/3 of the way into the 800-frame pair.
+        let first = collect(&mut seq, 1, 1);
+        assert!(first.contains(&(0, 0, MidiMessage::On(note))));
+        assert_eq!(seq.position(0), Some((0, 1)));
     }
 
     #[test]

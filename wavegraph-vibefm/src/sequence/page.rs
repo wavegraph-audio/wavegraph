@@ -9,6 +9,7 @@
 mod grid;
 use crate::{
     edit::{BassEdit, Edit, Pattern, Phrase, Score, drum_lane},
+    instrument::{Assignment, Instrument},
     link::drum_note,
 };
 pub(crate) use grid::Hit;
@@ -69,8 +70,8 @@ struct Track {
 impl Track {
     /// Project only the visible attacks. The audio cursor still reads
     /// original controller events and releases at their exact ticks.
-    fn load(ch: usize, slot: u8) -> Self {
-        let clip = Bank::ACID_RACK[ch]
+    fn load(model: usize, slot: u8) -> Self {
+        let clip = Bank::ACID_RACK[model]
             .clip(usize::from(slot))
             .expect("factory slot");
         let mut factory = [Edit::INHERIT; 64];
@@ -79,7 +80,7 @@ impl Track {
             let tick = event.tick();
             let i = usize::from(tick / TICKS_PER_STEP);
             match event.message() {
-                MidiMessage::On(note) if ch < 2 => {
+                MidiMessage::On(note) if model < 2 => {
                     active[usize::from(note.number)] = Some(tick);
                     factory[i] = Edit::INHERIT.with_bass(BassEdit::Play {
                         note,
@@ -87,7 +88,7 @@ impl Track {
                         slide: false,
                     });
                 }
-                MidiMessage::Off(pitch) if ch < 2 => {
+                MidiMessage::Off(pitch) if model < 2 => {
                     // A factory slide releases the old pitch one tick after
                     // the next attack. Associate that overlap with its source.
                     if let Some(start) = active[usize::from(pitch)].take() {
@@ -104,7 +105,7 @@ impl Track {
                     }
                 }
                 MidiMessage::On(note) => {
-                    if let Some(v) = drum_lane(ch, note.number) {
+                    if let Some(v) = drum_lane(model, note.number) {
                         factory[i] = factory[i].with_drum(v, Some(note.velocity));
                     }
                 }
@@ -118,7 +119,7 @@ impl Track {
             voice: 0,
             anchor: None,
             factory,
-            pitch: if ch == 0 { 36 } else { 48 },
+            pitch: if model == 0 { 36 } else { 48 },
         }
     }
 
@@ -144,7 +145,27 @@ struct Undo {
     before: Phrase,
 }
 
+/// The control flow keeps the other two banks off the audio path. Only
+/// the active bank participates in the three shared snapshots.
+struct Parked {
+    instrument: Instrument,
+    slot: u8,
+    phrases: [Phrase; SLOTS],
+}
+
+impl Parked {
+    fn new(instrument: Instrument) -> Self {
+        Self {
+            instrument,
+            slot: 0,
+            phrases: [Phrase::FACTORY; SLOTS],
+        }
+    }
+}
+
 pub(crate) struct PatternPage {
+    assignments: [Assignment; 4],
+    parked: [[Parked; Instrument::ALL.len() - 1]; 4],
     tracks: [Track; 4],
     pub(crate) score: Score,
     undo: [Option<Undo>; 4],
@@ -164,7 +185,12 @@ pub(crate) struct PatternPage {
 impl Default for PatternPage {
     fn default() -> Self {
         Self {
-            tracks: core::array::from_fn(|ch| Track::load(ch, 0)),
+            assignments: Assignment::initial(),
+            parked: Instrument::DEFAULTS.map(|active| {
+                let mut others = Instrument::ALL.into_iter().filter(|&i| i != active);
+                core::array::from_fn(|_| Parked::new(others.next().expect("other bank")))
+            }),
+            tracks: core::array::from_fn(|ch| Track::load(Instrument::DEFAULTS[ch].model(ch), 0)),
             score: Score::EMPTY,
             undo: core::array::from_fn(|_| None),
             clipboard: None,
@@ -182,6 +208,73 @@ impl Default for PatternPage {
 }
 
 impl PatternPage {
+    pub(crate) fn assignments(&self) -> [Assignment; 4] {
+        self.assignments
+    }
+
+    pub(crate) fn instrument(&self, ch: usize) -> Instrument {
+        self.assignments[ch].instrument
+    }
+
+    fn model(&self, ch: usize) -> usize {
+        self.instrument(ch).model(ch)
+    }
+
+    pub(crate) fn assign(&mut self, ch: usize, next: Instrument) {
+        let old = self.instrument(ch);
+        if old == next {
+            return;
+        }
+        self.channel_changed();
+        self.recording = false;
+        self.tools = false;
+        self.undo[ch] = None;
+        let other = self.parked[ch]
+            .iter_mut()
+            .find(|p| p.instrument == next)
+            .expect("inactive bank");
+        self.score.exchange(ch, &mut other.phrases);
+        other.instrument = old;
+        let next_slot = core::mem::replace(&mut other.slot, self.tracks[ch].slot);
+        self.tracks[ch] = Track::load(next.model(ch), next_slot);
+        self.assignments[ch].change(next);
+    }
+
+    fn parked(&self, ch: usize, instrument: Instrument) -> Option<&Parked> {
+        self.parked[ch].iter().find(|p| p.instrument == instrument)
+    }
+
+    pub(crate) fn bank_slot(&self, ch: usize, instrument: Instrument) -> u8 {
+        self.parked(ch, instrument)
+            .map_or_else(|| self.slot(ch), |p| p.slot)
+    }
+
+    pub(crate) fn bank_phrase(&self, ch: usize, instrument: Instrument, slot: u8) -> &Phrase {
+        self.parked(ch, instrument).map_or_else(
+            || self.score.get(ch, slot),
+            |p| &p.phrases[usize::from(slot)],
+        )
+    }
+
+    pub(crate) fn restore_phrase(
+        &mut self,
+        ch: usize,
+        instrument: Instrument,
+        selected: u8,
+        slot: u8,
+        phrase: Phrase,
+    ) {
+        if let Some(p) = self.parked[ch]
+            .iter_mut()
+            .find(|p| p.instrument == instrument)
+        {
+            p.slot = selected;
+            p.phrases[usize::from(slot)] = phrase;
+        } else {
+            self.select(ch, selected);
+            self.score.replace(ch, slot, phrase);
+        }
+    }
     pub(crate) fn slots(&self) -> [u8; 4] {
         self.tracks.each_ref().map(|t| t.slot)
     }
@@ -210,7 +303,9 @@ impl PatternPage {
             .is_some_and(|u| u.slot == self.slot(ch))
     }
     pub(crate) fn can_paste(&self, ch: usize) -> bool {
-        self.clipboard.as_ref().is_some_and(|c| c.bass == (ch < 2))
+        self.clipboard
+            .as_ref()
+            .is_some_and(|c| c.bass == self.instrument(ch).is_bass())
     }
     pub(crate) fn status(&self, ch: usize) -> &'static str {
         if self.message.is_empty() && !self.tools && self.cursor(ch) >= self.length(ch) {
@@ -253,7 +348,7 @@ impl PatternPage {
         let i = usize::from(step);
         let edit = self.pattern(ch)[i];
         let base = self.tracks[ch].factory[i];
-        if ch < 2 {
+        if self.instrument(ch).is_bass() {
             let source = match edit.bass() {
                 BassEdit::Inherit => base.bass(),
                 other => other,
@@ -264,7 +359,7 @@ impl PatternPage {
             None
         } else {
             let velocity = edit.drum(voice).or_else(|| base.drum(voice))?;
-            (velocity != 0).then(|| Cell::strike(drum_note(ch, voice), velocity))
+            (velocity != 0).then(|| Cell::strike(drum_note(self.model(ch), voice), velocity))
         }
     }
 
@@ -277,8 +372,8 @@ impl PatternPage {
         core::array::from_fn(|i| self.cell(ch, first + u8::try_from(i).expect("step"), voice))
     }
 
-    fn put(edit: Edit, ch: usize, voice: usize, cell: Option<Cell>) -> Edit {
-        if ch < 2 {
+    fn put(edit: Edit, model: usize, voice: usize, cell: Option<Cell>) -> Edit {
+        if model < 2 {
             edit.with_bass(cell.map_or(BassEdit::Rest, |c| BassEdit::Play {
                 note: c.note,
                 gate: c.gate,
@@ -318,7 +413,7 @@ impl PatternPage {
     fn write(&mut self, ch: usize, step: u8, voice: usize, cell: Option<Cell>) {
         let mut next = *self.pattern(ch);
         let edit = &mut next[usize::from(step)];
-        *edit = Self::put(*edit, ch, voice, cell);
+        *edit = Self::put(*edit, self.model(ch), voice, cell);
         self.commit(ch, next);
     }
 
@@ -347,7 +442,7 @@ impl PatternPage {
         for (i, cell) in after.into_iter().enumerate() {
             if cell != before[i] {
                 let target = &mut next[usize::from(first) + i];
-                *target = Self::put(*target, ch, voice, cell);
+                *target = Self::put(*target, self.model(ch), voice, cell);
             }
         }
         self.commit(ch, next);
@@ -356,11 +451,12 @@ impl PatternPage {
     pub(crate) fn select(&mut self, ch: usize, slot: u8) {
         if usize::from(slot) < SLOTS && slot != self.slot(ch) {
             self.end();
+            let model = self.model(ch);
             let t = &mut self.tracks[ch];
             *t = Track {
                 voice: t.voice,
                 pitch: t.pitch,
-                ..Track::load(ch, slot)
+                ..Track::load(model, slot)
             };
         }
     }
@@ -380,7 +476,7 @@ impl PatternPage {
     pub(crate) fn turn_step(&mut self, ch: usize, delta: i8) {
         self.end();
         if self.tools {
-            let list = grid::tools(ch);
+            let list = grid::tools(self.model(ch));
             let i = list.iter().position(|&t| t == self.focus).unwrap_or(0);
             self.focus = list[i
                 .saturating_add_signed(isize::from(delta))
@@ -412,7 +508,7 @@ impl PatternPage {
     }
 
     pub(crate) fn turn_b(&mut self, ch: usize, delta: i8) {
-        if ch < 2 {
+        if self.instrument(ch).is_bass() {
             self.notice("");
             let pitch = self.pitch(ch).saturating_add_signed(delta).min(127);
             self.tracks[ch].pitch = pitch;
@@ -435,7 +531,7 @@ impl PatternPage {
 
     pub(crate) fn gate(&mut self, ch: usize, delta: i8) {
         self.notice("");
-        if ch < 2 {
+        if self.instrument(ch).is_bass() {
             self.change(ch, |c| {
                 c.gate = c.gate.saturating_add_signed(delta).clamp(1, 8);
                 c.slide = false;
@@ -473,11 +569,11 @@ impl PatternPage {
     pub(crate) fn toggle(&mut self, ch: usize, velocity: u8) {
         let voice = self.voice(ch);
         let hit = self.current(ch).is_some();
-        let cell = if ch < 2 {
+        let cell = if self.instrument(ch).is_bass() {
             (!hit).then(|| Cell::strike(self.pitch(ch), velocity))
         } else {
             let note = Note {
-                number: drum_note(ch, voice),
+                number: drum_note(self.model(ch), voice),
                 velocity,
             };
             DrumEdit::toggle(hit, note)
@@ -615,7 +711,7 @@ impl PatternPage {
             }
             Tool::Copy => {
                 self.clipboard = Some(Clipboard {
-                    bass: ch < 2,
+                    bass: self.instrument(ch).is_bass(),
                     row: self.row(ch, self.voice(ch)),
                     span: self.span(ch).unwrap_or(Span::BAR),
                 });
@@ -629,7 +725,7 @@ impl PatternPage {
                     let dest = usize::from(self.cursor(ch) % BAR);
                     let span = clip.span;
                     let copied = clip.row;
-                    let articulation = ch < 2 && shift;
+                    let articulation = self.instrument(ch).is_bass() && shift;
                     self.edit_row(ch, |_, row| {
                         for (i, src) in span.indices().enumerate() {
                             let Some(dst) = row.get_mut(dest + i) else {
@@ -677,7 +773,7 @@ impl PatternPage {
             Tool::Restore => {
                 let mut after = *self.pattern(ch);
                 let cell = &mut after[usize::from(self.cursor(ch))];
-                *cell = if ch < 2 {
+                *cell = if self.instrument(ch).is_bass() {
                     Edit::INHERIT
                 } else {
                     cell.with_drum(self.voice(ch), None)
@@ -709,9 +805,9 @@ impl PatternPage {
                 }
                 let mut after = *self.pattern(ch);
                 let first = usize::from(dest * BAR);
-                for voice in 0..if ch < 2 { 1 } else { 6 } {
+                for voice in 0..if self.instrument(ch).is_bass() { 1 } else { 6 } {
                     for (i, c) in self.row(ch, voice).into_iter().enumerate() {
-                        after[first + i] = Self::put(after[first + i], ch, voice, c);
+                        after[first + i] = Self::put(after[first + i], self.model(ch), voice, c);
                     }
                 }
                 self.replace(ch, after, self.length(ch).max((dest + 1) * BAR));
@@ -721,7 +817,7 @@ impl PatternPage {
             Tool::New | Tool::Reset => {
                 let value = if action == Tool::Reset {
                     Edit::INHERIT
-                } else if ch < 2 {
+                } else if self.instrument(ch).is_bass() {
                     Edit::SILENT_BASS
                 } else {
                     Edit::SILENT_KIT
@@ -747,7 +843,7 @@ impl PatternPage {
     pub(crate) fn rings(&self, ch: usize) -> [f32; 3] {
         let bars = self.bars(ch);
         let position = if self.tools {
-            let list = grid::tools(ch);
+            let list = grid::tools(self.model(ch));
             let i = list.iter().position(|&v| v == self.focus).unwrap_or(0);
             f32::from(u8::try_from(i).expect("tool"))
                 / f32::from(u8::try_from(list.len() - 1).expect("tools"))
