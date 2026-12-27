@@ -6,8 +6,13 @@
     reason = "RTICX generates the public interrupt entry points."
 )]
 
+#[cfg(djfm_hub)]
+mod install;
+
 #[fm1_rticx::app(dispatchers = [SOFT0])]
 mod app {
+    #[cfg(djfm_hub)]
+    use super::install;
     use crate::{
         Status,
         audio::{Block, Mixer, Storage},
@@ -59,6 +64,8 @@ mod app {
         let bench = crate::bench::Bench::new(&board);
         #[cfg(feature = "browser")]
         let stick = Some(board.take_usb().expect("one USB0 owner").into());
+        #[cfg(djfm_hub)]
+        let installer = install::Installer::new(&board);
         #[cfg(feature = "hercules")]
         let radio = crate::radio::Radio::new(board.radio.bluetooth());
         #[cfg(feature = "hercules")]
@@ -109,6 +116,8 @@ mod app {
                     polls,
                     #[cfg(feature = "browser")]
                     stick,
+                    #[cfg(djfm_hub)]
+                    installer,
                     #[cfg(feature = "hercules")]
                     radio,
                     #[cfg(feature = "bench")]
@@ -116,7 +125,7 @@ mod app {
                 },
                 audio: Audio {
                     driver,
-                    output,
+                    output: Some(output),
                     ready,
                     ticks: 0,
                 },
@@ -176,6 +185,8 @@ mod app {
         polls: Receiver<'static, bool, 1>,
         #[cfg(feature = "browser")]
         stick: Option<Cpu0<fm1::usb::UsbPort>>,
+        #[cfg(djfm_hub)]
+        installer: install::Installer,
         #[cfg(feature = "bench")]
         bench: crate::bench::Bench,
         #[cfg(feature = "hercules")]
@@ -191,9 +202,16 @@ mod app {
                 let usb = crate::browser::usb::run(port, |visit| {
                     input.lock(|(controls, _)| visit(controls));
                 });
-                // Poll BLE and recovery first on every wake. Returning
-                // drops the current USB role and its DMA guards before reset.
-                embassy_futures::select::select(self.service(), usb).await;
+                // End both futures before shutting down the radio or entering
+                // the synchronous installer. The recovery chord still wins ties.
+                let result = embassy_futures::select::select(self.service(), usb).await;
+                #[cfg(djfm_hub)]
+                if let embassy_futures::select::Either::Second((device, update)) = result {
+                    self.radio.stop();
+                    self.installer.run(device, update);
+                }
+                #[cfg(not(djfm_hub))]
+                drop(result);
             }
             #[cfg(not(feature = "browser"))]
             self.service().await;
@@ -296,7 +314,7 @@ mod app {
     #[task(binds=ALNK0,priority=2,shared=[input,status])]
     struct Audio {
         driver: Driver<Block, ()>,
-        output: Output,
+        output: Option<Output>,
         ready: Sender<'static, (), 1>,
         ticks: u32,
     }
@@ -304,6 +322,10 @@ mod app {
         fn exec(&mut self) {
             #[cfg(feature = "browser")]
             let mut intro = crate::startup::Intro::Pending;
+            #[cfg(djfm_hub)]
+            if install::stopping(&mut self.driver, &mut self.output) {
+                return;
+            }
             let (settings, fx, master) = self.shared().input.lock(|(c, m)| {
                 #[cfg(feature = "browser")]
                 {
@@ -324,9 +346,12 @@ mod app {
             };
             #[cfg(not(feature = "key-lock"))]
             let wait = 0;
+            let Some(output) = self.output.as_mut() else {
+                return;
+            };
             let Some(half) = self
                 .driver
-                .refill_with_ready_wait(&mut self.output, master, wait, |_, _| {})
+                .refill_with_ready_wait(output, master, wait, |_, _| {})
                 .expect("CPU1 healthy")
             else {
                 return;

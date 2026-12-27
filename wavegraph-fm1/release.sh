@@ -30,6 +30,18 @@ export RUSTC="$tools/rust/bin/rustc"
 export PI32V2_BIN="$tools/llvm/bin"
 export PI32V2_TARGET="$tools/bsp/fm1/targets/pi32v2-none.json"
 export PATH="$tools/host/bin:$PI32V2_BIN:$PATH"
+# DJFM uses the same compiler, CLI, and loader notices. Publish exactly
+# the package that passed the unpack and interrupted-install checks.
+if [ "$prefix" = --djfm ]; then
+    version=${GITHUB_REF_NAME#wavegraph-djfm/v}
+    wavegraph-djfm/tests/build-for-ci.sh --firmware-hub
+    dist=target/hub-release
+    mkdir "$dist"
+    cp target/pi32v2-none/firmware/wavegraph-djfm.fwsc "$dist/wavegraph-djfm-$version.fwsc"
+    cp "$tools/bsp/fm1-cli/src/package/hub/"{NOTICE,LICENSE-APACHE,LICENSE-MPL} "$dist/"
+    cp wavegraph-djfm/INSTALL.md "$dist/"
+    exit 0
+fi
 ./wavegraph-fm1/build.sh --extended --firmware-hub "$prefix"
 
 version=${GITHUB_REF_NAME#wavegraph-fm1/v}
