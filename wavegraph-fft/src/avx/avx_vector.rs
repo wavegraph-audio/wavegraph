@@ -1109,6 +1109,23 @@ impl AvxVector for __m256 {
         }
     }
 }
+
+// Rader's indices count complex pairs. Each pair occupies eight bytes but
+// needs only f32 alignment. Keep both index widths in these units and read
+// each pair directly, as in https://github.com/ejmahler/RustFFT/pull/218.
+//
+// SAFETY: The caller must supply in-bounds offsets to initialized pairs.
+#[inline(always)]
+unsafe fn gather_complex32<const N: usize>(
+    ptr: *const Complex<f32>,
+    indexes: [impl Into<i64>; N],
+) -> [Complex<f32>; N] {
+    indexes.map(|index| {
+        let offset = isize::try_from(index.into()).expect("Rader's indices fit in 31 bits");
+        unsafe { ptr.offset(offset).read_unaligned() }
+    })
+}
+
 impl AvxVector256 for __m256 {
     type ScalarType = f32;
     type HalfVector = __m128;
@@ -1148,14 +1165,24 @@ impl AvxVector256 for __m256 {
         ptr: *const Complex<Self::ScalarType>,
         indexes: __m128i,
     ) -> Self {
-        unsafe { _mm256_castpd_ps(_mm256_i32gather_pd(ptr as *const f64, indexes, 8)) }
+        unsafe {
+            let mut lanes = [0_i32; 4];
+            _mm_storeu_si128(lanes.as_mut_ptr().cast(), indexes);
+            let [a, b, c, d] = gather_complex32(ptr, lanes);
+            _mm256_setr_ps(a.re, a.im, b.re, b.im, c.re, c.im, d.re, d.im)
+        }
     }
     #[inline(always)]
     unsafe fn gather_complex_avx2_index64(
         ptr: *const Complex<Self::ScalarType>,
         indexes: __m256i,
     ) -> Self {
-        unsafe { _mm256_castpd_ps(_mm256_i64gather_pd(ptr as *const f64, indexes, 8)) }
+        unsafe {
+            let mut lanes = [0_i64; 4];
+            _mm256_storeu_si256(lanes.as_mut_ptr().cast(), indexes);
+            let [a, b, c, d] = gather_complex32(ptr, lanes);
+            _mm256_setr_ps(a.re, a.im, b.re, b.im, c.re, c.im, d.re, d.im)
+        }
     }
 
     #[inline(always)]
@@ -1492,11 +1519,22 @@ impl AvxVector128 for __m128 {
     }
     #[inline(always)]
     unsafe fn gather32_complex_avx2(ptr: *const Complex<f32>, indexes: __m128i) -> Self {
-        unsafe { _mm_castpd_ps(_mm_i32gather_pd(ptr as *const f64, indexes, 8)) }
+        unsafe {
+            let mut lanes = [0_i32; 4];
+            _mm_storeu_si128(lanes.as_mut_ptr().cast(), indexes);
+            // Only the low two indices belong to the tail.
+            let [a, b] = gather_complex32(ptr, [lanes[0], lanes[1]]);
+            _mm_setr_ps(a.re, a.im, b.re, b.im)
+        }
     }
     #[inline(always)]
     unsafe fn gather64_complex_avx2(ptr: *const Complex<f32>, indexes: __m128i) -> Self {
-        unsafe { _mm_castpd_ps(_mm_i64gather_pd(ptr as *const f64, indexes, 8)) }
+        unsafe {
+            let mut lanes = [0_i64; 2];
+            _mm_storeu_si128(lanes.as_mut_ptr().cast(), indexes);
+            let [a, b] = gather_complex32(ptr, lanes);
+            _mm_setr_ps(a.re, a.im, b.re, b.im)
+        }
     }
 }
 

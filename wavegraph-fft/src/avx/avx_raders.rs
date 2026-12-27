@@ -133,8 +133,8 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
         let id_t = TypeId::of::<T>();
         assert_eq!(id_a, id_t);
 
-        // The largest complex index is the inner FFT length. An f32
-        // gather reads a complex pair at that index in one 8-byte load.
+        // The largest complex index is the inner FFT length. For f32
+        // each gather index selects one complex pair.
         // For f64 it reads lanes 2*i and 2*i + 1, leaving 30 bits for i.
         let inner_fft_len = inner_fft.len();
         let index_limit = if A::VectorType::COMPLEX_PER_VECTOR == 4 {
@@ -335,7 +335,7 @@ impl<A: AvxNum, T: FftNum> RadersAvx2<A, T> {
 
             let index_multiplier = self.input_index_multiplier.clone();
 
-            // loop over the output array and use AVX gathers to reorder data from the input
+            // Gather the input pairs in permutation order, one output vector at a time.
             let mut chunks_iter = output[1..].chunks_exact_mut(A::VectorType::COMPLEX_PER_VECTOR);
             for mut chunk in chunks_iter.by_ref() {
                 let gathered_elements =
@@ -653,6 +653,54 @@ mod unit_tests {
         assert!(inner.get_inplace_scratch_len() > inner.len());
         let fft = RadersAvx2::<f32, f32>::new(Arc::new(inner)).expect("AVX2 and FMA required");
         check_fft_algorithm(&fft, 7, direction);
+    }
+
+    #[test]
+    #[cfg_attr(
+        all(miri, not(all(target_feature = "avx2", target_feature = "fma"))),
+        ignore = "run Miri with RUSTFLAGS='-Ctarget-feature=+avx2,+fma'"
+    )]
+    fn offset_complex32_gathers() {
+        #[cfg(not(miri))]
+        if !crate::cpu::avx2() || !crate::cpu::avx_fma() {
+            return;
+        }
+
+        // Construct Rader directly. A planner can choose a butterfly for 7.
+        // Reordering the six nonzero indices takes one four-pair gather
+        // and one two-pair tail in each pass.
+        let direction = FftDirection::Forward;
+        let inner = Dft::new(6, direction).expect("valid inner DFT");
+        let fft = RadersAvx2::<f32, f32>::new(Arc::new(inner))
+            .expect("AVX2 and FMA required for Rader gather coverage");
+
+        // Both the i64 input permutation and the i32 output permutation
+        // read this buffer in mutable out-of-place mode. Make every pair
+        // distinct so a missing or reordered lane changes the spectrum.
+        #[repr(C, align(8))]
+        struct Input {
+            guard: u32,
+            data: [Complex<f32>; 7],
+        }
+        let mut input = Input {
+            guard: 7,
+            data: [1., 2., 3., 4., 5., 6., 7.].map(|x| Complex::new(x, -x)),
+        };
+        assert_eq!(input.data.as_ptr().addr() % 8, 4);
+        let mut expected = input.data;
+        Dft::new(7, direction)
+            .expect("valid reference DFT")
+            .process(&mut expected)
+            .expect("one complete transform");
+
+        let mut actual = [Complex::zero(); 7];
+        let mut scratch = vec![Complex::zero(); fft.get_outofplace_scratch_len()];
+        fft.process_outofplace_with_scratch(&mut input.data, &mut actual, &mut scratch)
+            .expect("one complete transform");
+        assert_eq!(input.guard, 7);
+        for (k, value) in actual.iter().enumerate() {
+            assert!((*value - expected[k]).norm() < 1e-4, "bin {k}");
+        }
     }
 
     #[test]

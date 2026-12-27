@@ -330,12 +330,17 @@ cargo +stable install --locked --version 0.69.0 kani-verifier
 cargo kani setup
 ```
 
-On x86-64, make Miri execute both SIMD planners even if native dispatch
-would prefer AVX. An ordinary native FFT can complete a misaligned access.
+On x86-64, enable SSE and AVX under Miri. The 43-point alignment test
+uses normal dispatch and also runs without SIMD flags. The seven-point
+test constructs AVX2 Rader directly so a planner change cannot bypass
+the full and tail gathers. Without AVX2 and FMA, Miri skips that test.
 
 ```sh
 RUSTFLAGS="-Ctarget-feature=+avx,+fma,+avx2,+sse4.1" MIRIFLAGS="-Zmiri-strict-provenance" \
   cargo +nightly-2026-11-21 miri test --locked -p wavegraph-fft --features avx,sse --test alignment
+RUSTFLAGS="-Ctarget-feature=+avx,+fma,+avx2,+sse4.1" MIRIFLAGS="-Zmiri-strict-provenance" \
+  cargo +nightly-2026-11-21 miri test --locked -p wavegraph-fft --features avx,sse --lib -- \
+  --exact avx::avx_raders::unit_tests::offset_complex32_gathers
 ```
 
 For native CPU selection, checked standard-library code, and the
