@@ -142,24 +142,16 @@ fn complex32_needs_only_f32_alignment() {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "avx", feature = "std"))]
-#[test]
-fn avx2_rader_gathers_from_offset_input() {
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn prime_transform_from_offset_input() {
     use wavegraph_fft::{FftDirection, algorithm::Dft};
 
-    // Miri's alignment job enables AVX2 and FMA. A native host may lack them.
-    let available = std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma");
-    #[cfg(miri)]
-    assert!(available);
-    if !available {
-        return;
-    }
-
-    // The AVX planner uses Rader's algorithm for 43. Its 42 nonzero
-    // indices give ten four-pair gathers and one two-pair tail per pass.
+    // Exercise normal dispatch, including scalar execution under plain Miri.
+    // With AVX2, Rader's 42 nonzero indices fill ten vectors and one tail.
+    // The kernel unit test covers both widths independently of this choice.
     const N: usize = 43;
-    let plan = FftPlannerAvx::<f32>::new()
-        .expect("AVX and FMA available")
+    let plan = FftPlanner::<f32>::new()
         .plan_fft_forward(N)
         .expect("valid prime length");
 
@@ -178,7 +170,7 @@ fn avx2_rader_gathers_from_offset_input() {
         .process(&mut expected)
         .expect("one complete transform");
 
-    // Mutable out-of-place execution gathers from this input twice,
+    // AVX2 Rader gathers from this mutable out-of-place input twice,
     // first with i64 input indices, then with i32 output indices.
     assert_eq!(input.data.as_ptr().addr() % 8, 4);
     let mut output = offset::<_, N>(zero);
