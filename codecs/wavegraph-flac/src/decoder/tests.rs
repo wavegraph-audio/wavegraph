@@ -7,6 +7,89 @@
 
 use super::*;
 
+/// A 33-bit predictor must keep the full side values even after their
+/// restored samples replace the low words in the output plane.
+#[test]
+fn wide_predictors_keep_side_history_at_full_precision() -> Result<()> {
+    for n in 0u8..=32 {
+        let order = usize::from(n);
+        let mut data = [0u8; 256];
+        let mut pos = 0usize;
+        let mut write = |value: i64, bits: usize| {
+            for bit in (0..bits).rev() {
+                if (value >> bit) & 1 != 0 {
+                    data[pos / 8] |= 0x80 >> (pos % 8);
+                }
+                pos += 1;
+            }
+        };
+
+        // Each of the first two pairs has identical low words and opposite
+        // sign bits. Include both endpoints of the signed 33-bit range.
+        let pattern = [-(1i64 << 32), 0, -1, (1i64 << 32) - 1, 7, -19];
+        let mut expected = [0i64; 96];
+        let kind = if order == 0 {
+            SubFrameType::FixedLinear(0)
+        } else {
+            for (i, value) in expected[..order].iter_mut().enumerate() {
+                *value = pattern[i % pattern.len()];
+                write(*value, 33);
+            }
+            // Three-bit LPC coefficients, shift one. The oldest tap
+            // is 2 and the rest are 0, so x[i] = x[i - order].
+            write(2, 4);
+            write(1, 5);
+            for _ in 1..order {
+                write(0, 3);
+            }
+            write(2, 3);
+            for i in order..expected.len() {
+                expected[i] = expected[i - order];
+            }
+            SubFrameType::Linear(u32::from(n))
+        };
+
+        // One escaped partition of zero residuals, then a marker.
+        write(0, 6);
+        write(15, 4);
+        write(0, 5);
+        write(0x95, 8);
+
+        let mut bs = FrameBits::new(&data);
+        let mut plane = [i32::MAX; 96];
+        let mut next = 0;
+        read_wide_side(&mut bs, kind, &mut plane, &mut |i, value| {
+            assert_eq!(i, next);
+            assert_eq!(value, expected[i], "order {order}, sample {i}");
+            next += 1;
+            123
+        })?;
+        assert_eq!(next, expected.len());
+        assert_eq!(plane, [123; 96]);
+        assert_eq!(bs.bits.read_bits_leq32(8)?, 0x95);
+    }
+    Ok(())
+}
+
+#[test]
+fn wide_prediction_rejects_both_out_of_range_endpoints() {
+    // Order one repeats the 33-bit warm-up. A single residual of +1
+    // at the maximum or -1 at the minimum must fail before narrowing.
+    for data in [[0x7f, 0xff, 0xff, 0xff, 0x80, 4], [0x80, 0, 0, 0, 0, 8]] {
+        let mut plane = [0; 2];
+        let result = read_wide_side(
+            &mut FrameBits::new(&data),
+            SubFrameType::FixedLinear(1),
+            &mut plane,
+            &mut |_, value| low_word(value),
+        );
+        assert_eq!(
+            result,
+            Err(Error::DecodeError("flac: invalid 33-bit side sample"))
+        );
+    }
+}
+
 /// Compare every alignment and both Rice parameter widths with a bit-at-a-time encoder.
 /// A following marker catches reads past the last residual of a partition.
 #[test]
