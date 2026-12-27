@@ -91,6 +91,12 @@ impl Bass {
                     }
                 }
             }
+            MidiMessage::Control(121, _) => {
+                // A new pattern drops the old clip's automation. A tied
+                // pitch still owns its gate across this boundary.
+                self.slide = false;
+                self.program.release_clip(|msg| self.voice.apply(msg));
+            }
             MidiMessage::Control(123, _) => {
                 let released = self.clip.filter(|_| self.live.is_none());
                 if let Some(old) = released {

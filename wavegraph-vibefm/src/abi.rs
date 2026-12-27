@@ -16,6 +16,8 @@ unsafe extern "C" {
     fn vibe_gate_out(on: i32);
     fn vibe_midi_send_at(status: u8, key: u8, value: u8, frame: i32) -> i32;
     fn vibe_led_ring(encoder: i32, value: f32, bipolar: i32);
+    fn vibe_led_pad(pad: i32, rgb: u32, level: f32);
+    fn vibe_led_button(button: i32, rgb: u32, level: f32);
     fn vibe_label(button: i32, text: *const core::ffi::c_char);
 }
 
@@ -91,9 +93,16 @@ impl ControlFlow {
     }
     fn event(&mut self, event: &Event) {
         self.sync_automation();
-        self.controls.event(event);
+        self.controls.event_at(event, &METERS);
+        if self.controls.take_save_request() {
+            let saved = crate::save::save(&self.controls);
+            self.controls
+                .patterns
+                .notice(if saved { "SAVED" } else { "SAVE FAILED" });
+            self.controls.edit_revision = self.controls.edit_revision.wrapping_add(1);
+        }
         self.controls.settings.revision = self.controls.settings.revision.wrapping_add(1);
-        self.writer.publish(&self.controls.settings);
+        self.writer.publish(&self.controls);
     }
     fn rings(&self, sounding: &[[u8; 10]; 2]) {
         let c = &self.controls;
@@ -130,10 +139,29 @@ impl ControlFlow {
                 }
             }
             Page::Seq => {
-                for (ring, v) in rings.iter_mut().zip(c.patterns.rings(ch)) {
+                for (ring, v) in rings[..3].iter_mut().zip(c.patterns.rings(ch)) {
                     *ring = Some(v);
                 }
-                rings[3] = Some((f32::from(c.settings.transport.bpm) - 30.) / 270.);
+                rings[5] = Some(if ch < 2 {
+                    f32::from(c.patterns.pitch(ch)) / 127.
+                } else {
+                    f32::from(u8::try_from(c.patterns.voice(ch)).expect("voice")) / 5.
+                });
+                if c.shift {
+                    rings[0] = None;
+                    rings[2] = Some(
+                        f32::from(c.patterns.length(ch)) / (16. * f32::from(c.patterns.bars(ch))),
+                    );
+                    if ch < 2 {
+                        rings[1] = c
+                            .patterns
+                            .cell(ch, c.patterns.cursor(ch), 0)
+                            .map(|cell| f32::from(cell.gate) / 8.);
+                    }
+                    rings[3] = Some(f32::from(c.patterns.shuffle.amount()) / 100.);
+                } else {
+                    rings[3] = Some((f32::from(c.settings.transport.bpm) - 30.) / 270.);
+                }
             }
             Page::Help => {}
         }
@@ -144,6 +172,24 @@ impl ControlFlow {
                     vibe_led_ring(i, v, 0);
                 }
             }
+        }
+    }
+
+    fn lights(&self, meters: &Meters) {
+        let c = &self.controls;
+        let head = meters.record_step(c.channel, c.settings.transport, c.patterns.slot(c.channel));
+        for pad in 0..16 {
+            let (rgb, level) = c.pad_light(pad, head);
+            // SAFETY: the control flow owns the SDK's display and lights.
+            unsafe { vibe_led_pad(i32::from(pad), rgb, level) }
+        }
+        // SAFETY: VB_REC is button 21 in the pinned SDK.
+        unsafe {
+            vibe_led_button(
+                21,
+                wavegraph_ui::palette::rack::PEAK,
+                f32::from(u8::from(c.patterns.recording)),
+            )
         }
     }
 }
@@ -160,34 +206,17 @@ extern "C" fn vibe_on_init(rate: f32) {
     // callback accesses only its own flow.
     unsafe {
         CONTROL = None;
-        let mut rack = Rack::with_port(rate, SdkPort);
         let audio = &raw mut AUDIO;
-        if let Some(old) = (*audio).take() {
-            rack.output = old.rack.output;
-        }
-        rack.output.reset();
+        let control = &raw mut CONTROL;
+        let previous = (*audio).take().map(|a| a.rack.output);
         let storage = &raw mut SNAPSHOTS;
-        let storage = (*storage).insert(Snapshots::new());
-        let (writer, reader) = storage.split();
-        let controls = Controls::new();
+        let (writer, reader) = exchange(&mut *storage);
+        start_audio(&mut *audio, rate, previous, reader);
+        start_controls(&mut *control, writer);
         for (ch, scope) in SCOPES.iter().enumerate() {
             publish_sound(ch, [u8::MAX; 10]);
             scope.publish(&FLAT);
         }
-        let last = controls.settings;
-        CONTROL = Some(ControlFlow {
-            controls,
-            writer,
-            display: Display::new(),
-            trace: FLAT,
-        });
-        AUDIO = Some(AudioFlow {
-            rack,
-            reader,
-            last,
-            scope: Capture::new(rate),
-            channel: 0,
-        });
         SCOPE_CHANNEL.store(0, Relaxed);
         STOPPED.store(0, Relaxed);
         APPLIED.store(0, Relaxed);
@@ -198,6 +227,53 @@ extern "C" fn vibe_on_init(rate: f32) {
         }
     }
 }
+
+// Keep the rack, exchange slots and save decoder in separate stack frames.
+// Constructing them together would leave almost no room on the 256 KiB
+// Wasm stack for the decoder to load a different factory slot.
+#[inline(never)]
+fn exchange(storage: &'static mut Option<Snapshots>) -> (Writer<'static>, Reader<'static>) {
+    storage.get_or_insert_with(Snapshots::new).split()
+}
+
+#[inline(never)]
+fn start_audio(
+    audio: &mut Option<AudioFlow>,
+    rate: f32,
+    previous: Option<crate::output::Output<SdkPort>>,
+    reader: Reader<'static>,
+) {
+    let mut rack = Rack::with_port(rate, SdkPort);
+    if let Some(output) = previous {
+        rack.output = output;
+    }
+    rack.output.reset();
+    *audio = Some(AudioFlow {
+        rack,
+        reader,
+        last: Settings::new(),
+        scope: Capture::new(rate),
+        channel: 0,
+    });
+}
+
+#[inline(never)]
+fn start_controls(control: &mut Option<ControlFlow>, mut writer: Writer<'static>) {
+    let mut controls = Controls::new();
+    if let Some(ok) = crate::save::load(&mut controls) {
+        controls
+            .patterns
+            .notice(if ok { "LOADED" } else { "BAD SAVE" });
+        writer.publish(&controls);
+    }
+    *control = Some(ControlFlow {
+        controls,
+        writer,
+        display: Display::new(),
+        trace: FLAT,
+    });
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn vibe_on_event(event: *const Event) {
     // SAFETY: events and draw are serialized by the SDK and this event is live.
@@ -205,6 +281,7 @@ unsafe extern "C" fn vibe_on_event(event: *const Event) {
         let control = &raw mut CONTROL;
         if let (Some(c), Some(ev)) = ((*control).as_mut(), event.as_ref()) {
             let old = c.controls.channel;
+            let label = c.controls.fifth_label();
             c.event(ev);
             if old != c.controls.channel {
                 SCOPE_CHANNEL.store(
@@ -213,16 +290,8 @@ unsafe extern "C" fn vibe_on_event(event: *const Event) {
                 );
                 c.trace = FLAT;
             }
-            if (old < 2) != (c.controls.channel < 2) {
-                vibe_label(
-                    4,
-                    if c.controls.channel < 2 {
-                        c"ROW"
-                    } else {
-                        c"HIT"
-                    }
-                    .as_ptr(),
-                );
+            if label != c.controls.fifth_label() {
+                vibe_label(4, c.controls.fifth_label().as_ptr());
             }
         }
     }
@@ -248,6 +317,7 @@ unsafe extern "C" fn vibe_on_draw(buffer: *mut u16) {
                 scope.read_into(&mut c.trace);
             }
             let meters = if waiting_for_stop { &QUIET } else { &METERS };
+            c.lights(meters);
             c.display
                 .draw(pixels, &mut c.controls, meters, &c.trace, values);
         }
@@ -273,7 +343,7 @@ unsafe extern "C" fn vibe_on_audio(
         let right = core::slice::from_raw_parts_mut(right, n);
         let audio = &raw mut AUDIO;
         if let Some(a) = (*audio).as_mut() {
-            if let Some(settings) = a.reader.receive() {
+            if let Some(settings) = a.reader.receive(&mut a.rack) {
                 if settings.panic != a.last.panic {
                     a.scope.reset();
                     for scope in &SCOPES {
