@@ -1,4 +1,4 @@
-//! Pair with the DJControl Mix Ultra on CPU0. The WL82 interrupts run the
+//! Pair with a DJ controller on CPU0. The WL82 interrupts run the
 //! BLE protocol. Only the foreground service chooses a peer and moves MIDI.
 #![cfg_attr(
     not(target_os = "none"),
@@ -8,6 +8,7 @@
 use core::mem::ManuallyDrop;
 use fm1::{bluetooth::BluetoothPort, time::Timers};
 use fm1_bluetooth::{BluetoothExt, Failure, Link, MidiCentral, Pairing, ReceiveError, StartError};
+use wavegraph_controller::Mapping;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum LinkState {
@@ -64,13 +65,13 @@ impl PeerName {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Peer {
     pub name: PeerName,
-    pub mapping: &'static wavegraph_controller::Mapping,
+    pub mapping: &'static Mapping,
 }
 
 impl Peer {
     pub(crate) fn from_report(name: &[u8]) -> Option<Self> {
         Some(Self {
-            mapping: wavegraph_controller::Mapping::from_ble_name(name)?,
+            mapping: Mapping::from_ble_name(name)?,
             name: PeerName::from_report(name),
         })
     }
@@ -80,6 +81,11 @@ impl Peer {
 enum Search {
     #[default]
     Listening,
+    Confirm {
+        address: fm1_bluetooth::Peer,
+        mapping: &'static Mapping,
+        start: u32,
+    },
     // Remember an accepted attempt until scanning resumes, even if the
     // entire connection starts and ends between two foreground polls.
     Attempt(u32),
@@ -88,6 +94,43 @@ enum Search {
 }
 
 impl Search {
+    // The BSP combines shortened and complete local names. When one
+    // model's name could be a prefix of another, allow half a second
+    // for a full name to arrive. Only connect from a fresh report.
+    fn candidate(&mut self, address: fm1_bluetooth::Peer, name: &[u8], now: u32) -> Option<Peer> {
+        if !matches!(self, Self::Listening | Self::Confirm { .. }) {
+            return None;
+        }
+        let peer = Peer::from_report(name)?;
+        if !peer.mapping.wait_for_full_name() {
+            *self = Self::Listening;
+            return Some(peer);
+        }
+
+        // Interleaved advertisements must neither confirm another
+        // controller nor restart its wait. Expire a stale match at 2 s.
+        if let Self::Confirm {
+            address: first,
+            mapping,
+            start,
+        } = *self
+            && now.wrapping_sub(start) < 2 * Timers::TICK_HZ
+        {
+            if first != address {
+                return None;
+            }
+            if mapping == peer.mapping {
+                return (now.wrapping_sub(start) >= Timers::TICK_HZ / 2).then_some(peer);
+            }
+        }
+        *self = Self::Confirm {
+            address,
+            mapping: peer.mapping,
+            start: now,
+        };
+        None
+    }
+
     // Only time out initiation. Discovery, pairing, and an established link
     // have their own protocol timers. The 100 Hz counter wraps at 2^32.
     fn timed_out(self, now: u32) -> bool {
@@ -194,9 +237,7 @@ impl Radio {
                     let Some(report) = central.try_scan() else {
                         break;
                     };
-                    if self.search == Search::Listening
-                        && let Some(peer) = Peer::from_report(&report.name)
-                    {
+                    if let Some(peer) = self.search.candidate(report.peer, &report.name, now) {
                         if central.connect(report.peer) {
                             self.peer = peer;
                             self.search = Search::Attempt(now);
@@ -261,11 +302,78 @@ mod tests {
 
     #[test]
     fn matches_the_whole_advertised_name_with_or_without_vendor() {
-        assert!(Peer::from_report(b"DJControl Mix Ultra").is_some());
-        assert!(Peer::from_report(b"HERCULES DJControl-Mix_Ultra").is_some());
+        let ultra = Peer::from_report(b"DJControl Mix Ultra").expect("Ultra");
+        let mix = Peer::from_report(b"DJControl Mix").expect("Mix");
+        assert_ne!(mix.mapping, ultra.mapping);
+        assert_eq!(
+            Peer::from_report(b"HERCULES DJControl-Mix_Ultra").map(|p| p.mapping),
+            Some(ultra.mapping)
+        );
+        assert_eq!(
+            Peer::from_report(b"Hercules DJControl Mix").map(|p| p.mapping),
+            Some(mix.mapping)
+        );
+        assert!(Peer::from_report(b"DJControl Mix 2").is_none());
         assert!(Peer::from_report(b"DJControl Mix Ultrasonic").is_none());
         assert!(Peer::from_report(b"DJControl Mix Ultra 2").is_none());
         assert!(Peer::from_report(b"").is_none());
+    }
+
+    #[test]
+    fn numbered_units_keep_the_advertised_name_and_base_mapping() {
+        for (base, name, label) in [
+            ("DDJ-200", "ddj-200_1", "ddj-200_1"),
+            ("DDJ-FLX2", "DDJ-FLX2_16\0", "DDJ-FLX2_16"),
+        ] {
+            let peer = Peer::from_report(name.as_bytes()).expect("numbered unit");
+            assert_eq!(peer.name.label(), label);
+            assert_eq!(Some(peer.mapping), Mapping::from_ble_name(base.as_bytes()));
+        }
+        for name in [
+            "DDJ-200_0",
+            "DDJ-200_01",
+            "DDJ-FLX2_17",
+            "DDJ-2000",
+            "DDJ-200 MK2",
+        ] {
+            assert!(Peer::from_report(name.as_bytes()).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_short_name_needs_a_repeat_unless_the_full_name_arrives() {
+        let a = fm1_bluetooth::Peer {
+            address: [1; 6],
+            random: true,
+        };
+        let b = fm1_bluetooth::Peer {
+            address: [2; 6],
+            random: true,
+        };
+        let mix = b"DJControl Mix";
+        let ultra = b"DJControl Mix Ultra";
+        let mut search = Search::Listening;
+        assert!(search.candidate(a, mix, 10).is_none());
+        assert!(search.candidate(a, mix, 11).is_none());
+        let peer = search.candidate(a, ultra, 12).expect("full name");
+        assert_eq!(Some(peer.mapping), Mapping::from_ble_name(ultra));
+
+        assert!(search.candidate(b, mix, u32::MAX - 24).is_none());
+        assert!(search.candidate(b, mix, 24).is_none());
+        assert!(search.candidate(a, mix, 25).is_none());
+        let peer = search
+            .candidate(b, mix, 25)
+            .expect("same address after 500 ms");
+        assert_eq!(Some(peer.mapping), Mapping::from_ble_name(mix));
+
+        // The first candidate disappears. A different unit gets a new wait.
+        assert!(search.candidate(a, mix, 175).is_none());
+        assert!(search.candidate(a, mix, 224).is_none());
+        assert!(search.candidate(a, mix, 225).is_some());
+        for mut blocked in [Search::Cooldown(0), Search::Paused(1)] {
+            assert!(blocked.candidate(a, mix, 1).is_none());
+            assert!(blocked.candidate(a, ultra, 60).is_none());
+        }
     }
 
     #[test]

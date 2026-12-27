@@ -1,0 +1,39 @@
+# AlphaTheta DDJ-FLX2. Untested on an FM-1 over BLE MIDI.
+# MIDI message list, pages 1-2 (D1-D6, M1-M8, Hot Cue).
+# https://assets.pioneerdjhub.com/DDJ-FLX2_MIDI_Message_List_E1.pdf
+ble_names = ["DDJ-FLX2"]
+ble_unit_numbers = true
+repair_leds = true
+reverse_tempo = true
+jog_encoding = "centered"
+# Assume the DDJ-200 resolution until someone measures a turn over BLE.
+jog_ticks_per_turn = 128
+
+[master]
+crossfader = { channel = 7, cc = 0x1f }
+
+[notes]
+play        = { channels = [1, 2], note = 0x0b, led = true }
+cue         = { channels = [1, 2], note = 0x0c, led = true }
+sync        = { channels = [1, 2], note = 0x58, led = true }
+touch       = { channels = [1, 2], note = 0x36 }
+stutter     = { channels = [1, 2], note = 0x47 }
+rewind      = { channels = [1, 2], note = 0x48 }
+shift_touch = { channels = [1, 2], note = 0x67 }
+
+# Select Hot Cue mode on each side with SHIFT + BEAT SYNC, then pad 1.
+hot_cues   = { channels = [8, 10], notes = [0, 1, 2, 3, 4, 5, 6, 7], led = true }
+clear_cues = { channels = [9, 11], notes = [0, 1, 2, 3, 4, 5, 6, 7] }
+
+[cc]
+# D1 reports platter turns as bends when Vinyl is off.
+ring      = { channels = [1, 2], cc = 0x21, aliases = [0x23] }
+top       = { channels = [1, 2], cc = 0x22 }
+shift_top = { channels = [1, 2], cc = 0x29 }
+# Coarse bytes only. The filters share the mixer channel.
+tempo     = { channels = [1, 2], cc = 0x00 }
+high      = { channels = [1, 2], cc = 0x07 }
+mid       = { channels = [1, 2], cc = 0x0b }
+low       = { channels = [1, 2], cc = 0x0f }
+volume    = { channels = [1, 2], cc = 0x13 }
+filter    = { channels = [7, 7], cc = [0x17, 0x18] }
