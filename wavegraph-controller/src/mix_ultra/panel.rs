@@ -313,9 +313,9 @@ mod tests {
         assert_eq!(buttons.decode(shift), None);
         buttons[deck].cue.register();
         assert_eq!(buttons[deck].cue.animation(), Some(Animation::Steady));
-        assert!(buttons.messages(15).contains(&press));
+        assert!(buttons.messages(20).contains(&press));
         buttons[deck].cue.register().blink(Rate::Fast);
-        assert!(!buttons[deck].cue.lit(15));
+        assert!(!buttons[deck].cue.lit(20));
         assert_eq!(
             buttons.decode(press),
             Some(Input::Control(Control::Cue(deck, true)))
@@ -383,7 +383,8 @@ mod tests {
         assert_eq!(ULTRA.fx_selector_press(&buttons, status), None);
         assert_eq!(ULTRA.feedback(&buttons, 0).messages().len(), 30);
         buttons.bind_fx_selectors([None, Some(FxSelector::Six)]);
-        for (note, pad) in (0x24..=0x27).zip(FxSelector::ALL) {
+        let notes: [u8; FxSelector::ALL.len()] = [0x24, 0x25, 0x26, 0x27];
+        for (note, pad) in notes.into_iter().zip(FxSelector::ALL) {
             assert_eq!(
                 ULTRA.fx_selector_press(&buttons, [0x97, note, 127]),
                 Some((deck, pad))

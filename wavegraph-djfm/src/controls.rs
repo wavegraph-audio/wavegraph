@@ -78,7 +78,7 @@ pub struct BeatFx {
     /// Wet depth in percent, retained across bypass.
     pub depth: u8,
     pub enabled: bool,
-    /// Index into 1/8, 1/4, 1/2, 1, 2, and 4 quarter notes.
+    /// Each step doubles the period, starting at 1/8 beat.
     pub division: u8,
 }
 
@@ -93,11 +93,12 @@ impl BeatFx {
         }
     }
 
-    /// Delay taps support a four-beat bar. Modulation and gating stop at two.
+    /// Echo and Spiral select a delay tap. Flanger sweeps its short
+    /// delay over up to four bars, and Slicer gates up to one bar.
     pub(crate) fn max_division(self) -> u8 {
         match self.beat {
-            Beat::Echo | Beat::Spiral => 5,
-            Beat::Flanger | Beat::Slicer => 4,
+            Beat::Echo | Beat::Spiral | Beat::Slicer => 5,
+            Beat::Flanger => 7,
         }
     }
 
@@ -1338,7 +1339,7 @@ mod tests {
     fn four_direct_controls_follow_the_editor_without_reassigning_the_controller() {
         let mut c = Controls::new();
         for route in [Route::A, Route::B, Route::Master] {
-            assert_eq!(crate::division(c.fx.unit(route).division).label(), "1");
+            assert_eq!(crate::division_label(c.fx.unit(route).division), "1");
         }
         sweep(&mut c, &[Button::Fx], &[], &[]);
         assert!(!c.buttons()[Id::Edit].available());
@@ -1427,7 +1428,7 @@ mod tests {
         let [a, b] = Route::DECKS.map(|r| c.fx.unit(r));
         assert!(a.enabled && b.enabled && !c.fx.master());
         assert_eq!((a.depth, a.division, a.beat), (50, 3, Beat::Echo));
-        assert_eq!((b.depth, b.division, b.beat), (35, 4, Beat::Flanger));
+        assert_eq!((b.depth, b.division, b.beat), (35, 5, Beat::Flanger));
         let live = c.fx;
         sweep(&mut c, &[], &[], &[(Select, 1)]);
         assert_eq!(c.editor, Route::Master);
@@ -1442,7 +1443,7 @@ mod tests {
         sweep(&mut c, &[], &[], &[(Algorithm, -1)]);
         assert_eq!(
             (c.edited_fx().beat, c.edited_fx().division),
-            (Beat::Spiral, 4)
+            (Beat::Spiral, 5)
         );
     }
 
@@ -1462,10 +1463,20 @@ mod tests {
         assert_eq!(c.decks[0].insert_amount(Channel::Reverb), 100);
         assert_eq!((c.decks[1].amount, c.decks[1].other_amount), (0, 0));
         assert_eq!((c.edited_fx().division, c.edited_fx().depth), (5, 0));
-        assert_eq!(crate::division(c.edited_fx().division).label(), "4");
+        assert_eq!(crate::division_label(c.edited_fx().division), "4");
         sweep(&mut c, &[], &[], &[(Algorithm, 2)]);
         assert_eq!(c.edited_fx().beat, Beat::Flanger);
-        assert_eq!(c.edited_fx().division, 4);
+        assert_eq!(c.edited_fx().division, 5);
+        sweep(&mut c, &[], &[], &[(Knob4, 1)]);
+        assert_eq!(crate::division_label(c.edited_fx().division), "8");
+        sweep(&mut c, &[], &[], &[(Knob4, i8::MAX)]);
+        assert_eq!(c.edited_fx().division, 7);
+        assert_eq!(crate::division_label(c.edited_fx().division), "16");
+        sweep(&mut c, &[], &[], &[(Algorithm, 1)]);
+        assert_eq!(c.edited_fx().beat, Beat::Slicer);
+        assert_eq!(c.edited_fx().division, 5);
+        sweep(&mut c, &[], &[], &[(Knob4, i8::MIN)]);
+        assert_eq!(crate::division_label(c.edited_fx().division), "1/8");
         sweep(&mut c, &[], &[], &[(Knob1, 25), (Knob2, -50)]);
         assert_eq!(c.decks.map(|d| (d.amount, d.other_amount)), [(0, 0); 2]);
     }

@@ -674,14 +674,12 @@ impl<P: Stored> Canvas<'_, P> {
         if remapped || old.is_none_or(|p| interval(p.edited_fx(), prior) != current) {
             // The pointer follows the physical control. Report the actual
             // interval when a slow track needs a shorter synchronized tap.
-            let value = if fx.max_division() == 5 {
-                fx.division.min(5) * 20
-            } else {
-                fx.division.min(4) * 25
-            };
+            let max = u16::from(fx.max_division());
+            let scaled = u16::from(fx.division).min(max) * 100;
+            let value = u8::try_from((scaled + max / 2) / max).expect("beat percentage");
             let audible = current.2;
             let name = if audible < fx.division { "FIT" } else { "BEAT" };
-            let label = crate::division(audible).label();
+            let label = crate::division_label(audible);
             self.beat_control(176, y + 13, value, name, label);
             Area::new(176, y + 13, 64, 30).include(&mut dirty);
         }
@@ -894,7 +892,7 @@ mod tests {
                 2 => ctl.decks[0].amount = -30,
                 3 => ctl.decks[0].other_amount = 25,
                 4 => ctl.fx.unit_mut(Route::Master).beat = Beat::Flanger,
-                5 => ctl.fx.unit_mut(Route::Master).division = 4,
+                5 => ctl.fx.unit_mut(Route::Master).division = 7,
                 6 => ctl.fx.unit_mut(Route::Master).depth = 100,
                 7 => ctl.fx.enable(Route::Master, false),
                 8 => {

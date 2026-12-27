@@ -17,7 +17,7 @@ mod app {
         Status,
         audio::{Block, Mixer, Storage},
         controls::Controls,
-        screen::{Pixels, Screen, blank, pack},
+        screen::{Pixels, Screen, blank},
     };
     use fm1::{
         Cpu0,
@@ -522,10 +522,6 @@ mod app {
     }
     impl RticAsyncTask for Draw {
         type SpawnInput = ();
-        #[allow(
-            clippy::arithmetic_side_effects,
-            reason = "Every nonempty dirty strip fits in the 240-square framebuffer."
-        )]
         async fn exec(&mut self, (): ()) {
             let mut lcd = self
                 .port
@@ -535,7 +531,7 @@ mod app {
                 .init_with_clock(SpiClock::Div1)
                 .expect("ST7789");
             // The first completed window turns the panel on. Clear the
-            // entire LCD before sending the artwork in strips.
+            // entire LCD before sending the first frame.
             #[cfg(feature = "browser")]
             lcd.as_async(&mut self.delay)
                 .expect("SPI1")
@@ -543,10 +539,7 @@ mod app {
                 .await
                 .expect("ST7789 clear");
             static SURFACE: ConstStaticCell<Pixels> = ConstStaticCell::new(blank());
-            // Six full-width rows leave room for the hot cue archive.
-            static STRIP: ConstStaticCell<[[u8; 2]; 1440]> = ConstStaticCell::new([[0; 2]; 1440]);
             let pixels = SURFACE.take();
-            let strip = STRIP.take();
             let mut screen = Screen::new();
             #[cfg(feature = "browser")]
             let mut last_usb_fault = [0; 32];
@@ -606,26 +599,14 @@ mod app {
                 if dirty.iter().any(Option::is_some) {
                     let mut bus = lcd.as_async(&mut self.delay).expect("SPI1");
                     for area in dirty.into_iter().flatten() {
-                        // Pack only the changed columns. The BSP stages the
-                        // bytes in its own DMA buffer before returning, so
-                        // the next strip can be packed during transmission.
-                        let width = usize::from(area.w);
-                        let rows = u16::try_from(strip.len() / width).expect("strip height");
-                        let mut y = area.y;
-                        while y < area.y + area.h {
-                            let n = rows.min(area.y + area.h - y);
-                            let dest = &mut strip[..width * usize::from(n)];
-                            for (line, row) in dest.chunks_exact_mut(width).zip(y..y + n) {
-                                let left = usize::from(row) * 240 + usize::from(area.x);
-                                pack(line, &pixels[left..left + width]);
-                            }
-                            bus.write_rect_buffered(area.x, y, area.w, n, dest.as_flattened())
-                                .await
-                                .expect("SPI1 rectangle");
-                            y += n;
-                        }
+                        // One window per rectangle. On large transfers the
+                        // BSP sends one half while we fill the other.
+                        bus.write_rect_rows(area.x, area.y, area.w, area.h, |y, row| {
+                            area.pack_row(pixels, y, row);
+                        })
+                        .await
+                        .expect("SPI1 rectangle");
                     }
-                    bus.flush().await.expect("SPI1 complete");
                     drop(bus);
                     #[cfg(feature = "browser")]
                     if controls.intro == crate::startup::Intro::Pending {

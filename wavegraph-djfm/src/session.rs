@@ -529,7 +529,7 @@ mod tests {
                 // Start on pad 1. Select 3 and then 1 through the same
                 // MIDI input as the controller, allowing a sweep after each.
                 let press = match now {
-                    20 => Some(0x22),
+                    22 => Some(0x22),
                     316 => Some(0x20),
                     _ => None,
                 };
@@ -542,15 +542,15 @@ mod tests {
                 s.feedback(&c, status, now, |[_, ch, note, value]| {
                     if ch == channel
                         && (0x20..=0x23).contains(&note)
-                        && !matches!((now, value), (20, 127) | (316, 0))
+                        && !matches!((now, value), (22, 127) | (316, 0))
                     {
                         pads[usize::from(note & 3)] = value != 0;
                     }
                     true
                 });
                 match now {
-                    19 | 616 => assert_eq!(pads, [true, false, false, false]),
-                    20 => assert_eq!(pads, [false; 4]),
+                    21 | 616 => assert_eq!(pads, [true, false, false, false]),
+                    22 => assert_eq!(pads, [false; 4]),
                     315 => assert_eq!(pads, [false, false, true, false]),
                     316 => assert_eq!(pads, [true, false, true, false]),
                     _ => {}
@@ -796,30 +796,30 @@ mod tests {
             s.feedback(&c, status, now, |_| true);
             assert_eq!(s.tx, 2 * (now + 1));
         }
-        // Both CUE lamps go dark during the initial refresh. Send those
-        // changes as well as finishing the FX pads and both SYNC lamps.
+        // Pause polling until both CUE lamps go dark. Send the changes
+        // along with the rest of the initial FX and SYNC repaint.
         let mut burst = heapless::Vec::<_, 4>::new();
-        s.feedback(&c, status, 13, |packet| burst.push(packet).is_ok());
+        s.feedback(&c, status, 21, |packet| burst.push(packet).is_ok());
         assert_eq!(&burst[..2], &[[9, 0x91, 6, 0], [9, 0x92, 6, 0]]);
-        s.feedback(&c, status, 15, |_| true);
-        s.feedback(&c, status, 17, |_| true);
-        s.feedback(&c, status, 19, |_| true);
+        s.feedback(&c, status, 23, |_| true);
+        s.feedback(&c, status, 25, |_| true);
+        s.feedback(&c, status, 27, |_| true);
         let refreshed = u32::try_from(Buttons::MAX_LAMPS).expect("lamp count") + 2;
         assert_eq!(s.tx, refreshed);
         // Every accepted state is cached, including both dark lamps.
         assert_eq!(
             s.lights
-                .apply(&s.surface.buttons(&c, &status), 19, 4, |_| true),
+                .apply(&s.surface.buttons(&c, &status), 27, 4, |_| true),
             0
         );
-        s.receive(&mut c, status, [9, 0x92, 7, 127], 20);
-        s.feedback(&c, status, 21, |_| true);
+        s.receive(&mut c, status, [9, 0x92, 7, 127], 28);
+        s.feedback(&c, status, 29, |_| true);
         s.publish(&mut status);
         // PLAY was already lit. This poll sends one idle repair.
         assert_eq!((status.rx, status.tx), (1, refreshed + 1));
-        assert!(s.transition(LinkState::Scanning, peer, 21));
-        assert!(!s.transition(LinkState::Ready(false), peer, 22));
-        s.feedback(&c, status, 22, |_| true);
+        assert!(s.transition(LinkState::Scanning, peer, 29));
+        assert!(!s.transition(LinkState::Ready(false), peer, 30));
+        s.feedback(&c, status, 30, |_| true);
         assert_eq!(s.tx, refreshed + 5);
     }
 
@@ -856,14 +856,14 @@ mod tests {
         let mut c = Controls::new();
         let status = Status::default();
         // Complete the initial repaint, including the first CUE blink.
-        for now in (0..=18).step_by(2) {
+        for now in (0..=20).step_by(2) {
             s.feedback(&c, status, now, |_| true);
         }
-        s.receive(&mut c, status, [9, 0x92, 5, 127], 19);
-        s.receive(&mut c, status, [9, 0x92, 5, 0], 19);
-        s.receive(&mut c, status, [8, 0x82, 5, 64], 19);
+        s.receive(&mut c, status, [9, 0x92, 5, 127], 21);
+        s.receive(&mut c, status, [9, 0x92, 5, 0], 21);
+        s.receive(&mut c, status, [8, 0x82, 5, 64], 21);
         let mut lamps = heapless::Vec::<_, 4>::new();
-        s.feedback(&c, status, 20, |packet| lamps.push(packet).is_ok());
+        s.feedback(&c, status, 22, |packet| lamps.push(packet).is_ok());
         assert_eq!(&lamps[..], &[[9, 0x91, 5, 127], [9, 0x92, 5, 127]]);
 
         // A panel press must also update both lamps.
@@ -873,7 +873,7 @@ mod tests {
             |_| 0,
         );
         lamps.clear();
-        s.feedback(&c, status, 22, |packet| lamps.push(packet).is_ok());
+        s.feedback(&c, status, 24, |packet| lamps.push(packet).is_ok());
         assert_eq!(&lamps[..], &[[9, 0x91, 5, 0], [9, 0x92, 5, 0]]);
     }
 

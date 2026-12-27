@@ -64,10 +64,11 @@ pub(crate) const fn blank() -> Pixels {
     [Rgb565::BLACK; WIDTH * WIDTH]
 }
 
-/// Expand only changed pixels directly into the existing DMA strip.
+/// Expand only changed pixels directly into the DMA row.
 #[cfg(any(target_os = "none", all(test, feature = "browser")))]
 #[inline]
-pub(crate) fn pack(line: &mut [[u8; 2]], src: &[impl Copy + Into<Rgb565>]) {
+fn pack(line: &mut [[u8; 2]], src: &[impl Copy + Into<Rgb565>]) {
+    assert_eq!(line.len(), src.len());
     for (bytes, &pixel) in line.iter_mut().zip(src) {
         let color: Rgb565 = pixel.into();
         *bytes = color.into_storage().to_be_bytes();
@@ -86,6 +87,16 @@ pub(crate) struct Area {
 impl Area {
     const fn new(x: u16, y: u16, w: u16, h: u16) -> Self {
         Self { x, y, w, h }
+    }
+
+    /// The BSP supplies an absolute panel row and a slice starting at our
+    /// left edge. Keep the framebuffer stride even for a narrow rectangle.
+    #[cfg(any(target_os = "none", all(test, feature = "browser")))]
+    #[inline]
+    pub(crate) fn pack_row(self, pixels: &Pixels, y: u16, line: &mut [[u8; 2]]) {
+        let (rows, _) = pixels.as_chunks::<WIDTH>();
+        let tail = &rows[usize::from(y)][usize::from(self.x)..];
+        pack(line, &tail[..usize::from(self.w)]);
     }
 
     /// The display reserves one transfer window for the mixer. Coalesce

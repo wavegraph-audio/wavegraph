@@ -43,7 +43,7 @@ repository = "https://github.com/wavegraph-audio/wavegraph"
 
 [workspace.dependencies]
 bytemuck = { version = "1.25.2", default-features = false }
-fm1 = "0.3.5"
+fm1 = "0.3.6"
 fm1-assets = { version = "0.3.0", default-features = false }
 fm1-audio = { version = "0.3.2", default-features = false }
 fm1-bluetooth = "0.3.1"

@@ -201,6 +201,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn short_dma_row_at_the_bottom_right_uses_absolute_coordinates() {
+        let mut pixels = blank();
+        let area = Area::new(237, 238, 3, 2);
+        let colors = [MINT, RED, APRICOT];
+        pixels[239 * WIDTH + 237..].copy_from_slice(&colors);
+        let mut row = [[0; 2]; 3];
+        area.pack_row(&pixels, 239, &mut row);
+        let expected = colors.map(|ink| Rgb565::from(ink).into_storage().to_be_bytes());
+        assert_eq!(row, expected);
+    }
+
+    #[test]
     fn every_ink_preserves_the_original_rgb565_word_on_the_wire() {
         assert_eq!(size_of::<Pixels>(), 57_600);
         let check = |ink, expected: Rgb565| {
@@ -295,7 +307,7 @@ mod tests {
                 for y in area.y..area.y + area.h {
                     let start = usize::from(y) * WIDTH + usize::from(area.x);
                     let span = start..start + usize::from(area.w);
-                    pack(&mut lcd[span.clone()], &pixels[span]);
+                    area.pack_row(&pixels, y, &mut lcd[span]);
                 }
             }
             let mut fresh = Screen::new();
