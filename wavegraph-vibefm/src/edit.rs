@@ -1,5 +1,5 @@
 //! A VIBE pattern stores only deviations from a timed factory performance.
-//! The channel determines the instrument, so a six-byte cell can describe
+//! The pattern bank determines the instrument, so a six-byte cell can describe
 //! either six independent drum lanes or one articulated bass note.
 use wavegraph_core::midi::Note;
 use wavegraph_patterns::SLOTS;
@@ -9,8 +9,8 @@ pub(crate) type Versions = [[u32; SLOTS]; 4];
 pub(crate) const INITIAL: Versions = [[0; SLOTS]; 4];
 
 /// Resolve aliases with the same voice definitions as the sounding kits.
-pub(crate) fn drum_lane(channel: usize, pitch: u8) -> Option<usize> {
-    match channel {
+pub(crate) fn drum_lane(model: usize, pitch: u8) -> Option<usize> {
+    match model {
         2 => wavegraph_808::Voice::from_midi_note(pitch).map(|v| v as usize),
         3 => wavegraph_909::Voice::from_midi_note(pitch).map(|v| v as usize),
         _ => None,
@@ -92,8 +92,8 @@ impl Edit {
 
     /// Accept only canonical saved cells. In particular, an erased note
     /// cannot hide a pitch or gate that could reappear after an edit.
-    pub(crate) fn decode(ch: usize, bytes: [u8; 6]) -> Option<Self> {
-        let valid = match ch {
+    pub(crate) fn decode(model: usize, bytes: [u8; 6]) -> Option<Self> {
+        let valid = match model {
             0 | 1 => matches!(
                 bytes,
                 [ORIGINAL, ORIGINAL, ORIGINAL, ORIGINAL, ORIGINAL, ORIGINAL]
@@ -140,8 +140,18 @@ impl Score {
         &self.patterns[ch][usize::from(slot)]
     }
 
+    #[cfg(test)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Phrase> {
         self.patterns.iter().flatten()
+    }
+
+    /// A newly assigned engine starts with an empty audio lane. Publish
+    /// every slot, even when its edit bytes match those of the old engine.
+    pub(crate) fn exchange(&mut self, ch: usize, other: &mut [Phrase; SLOTS]) {
+        core::mem::swap(&mut self.patterns[ch], other);
+        for version in &mut self.versions[ch] {
+            *version = version.wrapping_add(1);
+        }
     }
 
     pub(crate) fn replace(&mut self, ch: usize, slot: u8, pattern: Phrase) {

@@ -4,10 +4,11 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-Two 303 bass lines, an 808, and a 909 share a four-channel mixer and a
-sample-clocked sequencer. Press **PLAY** to hear the factory rack. Turn
-**A** to move between instruments on the 480 x 320 display. A large
-channel number briefly appears in the upper left after a switch.
+Start with two 303 bass lines, an 808, and a 909 on a four-channel mixer
+and sample-clocked sequencer. Press **PLAY** to hear the factory rack.
+Turn **A** to select a channel and **SHIFT+A** to change its instrument.
+Each channel can run any of the three instruments, including four copies
+of the same model.
 
 ## Play
 
@@ -20,6 +21,8 @@ The bundle includes the touch manifest for direct fader and dial drags.
 | Control | Action |
 | --- | --- |
 | A | Select channel 1 through 4 on any playing page. |
+| SHIFT+A | Browse instruments on this channel. Release SHIFT to load, or press F2 to cancel. |
+| Selected channel tab or MENU | Open the instrument picker without holding SHIFT. |
 | PLAY / STOP | Start the rack from the beginning or stop playback and silence held notes. The rack starts stopped. |
 | F1 OUT | Connect the selected 303 track to MIDI and CV/gate. Press again on that bass track, or press on a drum track, to disconnect. |
 | F2 / K1 / RETURN | Open the selected instrument's sound panel. |
@@ -29,9 +32,33 @@ The bundle includes the touch manifest for direct fader and dial drags.
 | DATA | Turn to select one of the channel's 16 editable patterns. A playing track switches at the next shared bar. |
 | HOME | Open the control guide. Press it from SEQ for sequencer shortcuts. |
 
+### Swap an instrument
+
+Try replacing the second bass line with another 808. On SOUND, MIX, or
+SEQ, turn **A** to channel 2. Hold **SHIFT** and turn **A** one click
+right. The highlight moves to **TR-808** while **LOADED** stays beside
+the 303. Keep turning to browse with the old instrument still playing.
+Press **F2 CANCEL** to back out, or release **SHIFT** to load.
+
+For touch, tap the selected numbered tab, then tap an instrument row.
+You can also press **MENU** where available, turn **A** or **DATA** to
+browse, and press **DATA**, **ENTER**, or **F6 LOAD** to confirm.
+**F2 CANCEL** closes either picker. The host reserves **SHIFT+HOME**.
+
+Loading a different instrument cuts that channel's notes and tails.
+During playback the new pattern joins at the next shared sixteenth,
+in phase with the other channels. The fader and mute stay put. Recording
+disarms, the channel's undo clears, and **OUT** disconnects if this
+channel was driving it.
+
+Each instrument on each channel has its own sound, 16 patterns, and
+selected slot. Switch back to the 303 to pick up your bass line again.
+The sound settings last for the session. The patterns can be saved.
+
 ### Bass lines
 
-Channels 1 and 2 have independent patches. **B** recalls an instrument
+The 303 starts with the low line on channels 1 and 3 and the high line
+on channels 2 and 4. Each copy has its own patch. **B** recalls an instrument
 preset, including Acid House, Harmony, and Pump Panel. **F5 ROW** steps
 through the encoder assignments. Touching a control also selects its row.
 Drag cutoff or resonance to move continuously, or hold **SHIFT** for fine
@@ -48,9 +75,9 @@ slide, and velocities of 100 or higher accent a note. Releasing the latest
 note returns to the previous held note. The VIBE octave buttons transpose
 the keys.
 
-To sequence an external synth, select either 303 with **A** and press
-**F1 OUT**. The footer shows **OUT 1** or **OUT 2** on every page.
-Press **PLAY**, then switch to the 909. The connected bass pattern keeps
+To sequence an external synth, select any 303 with **A** and press
+**F1 OUT**. The footer shows **OUT 1** through **OUT 4**.
+Press **PLAY**, then select another channel. The connected bass pattern keeps
 driving the output. A live key on that bass takes over until release,
 then its pattern resumes. Changing channel releases the departing track's
 live keys. The mixer fader and mute affect the internal audio, so you can
@@ -67,7 +94,7 @@ SDK exposes the jack as a level. The Playground rear panel shows pitch and gate.
 
 ### Drums
 
-On channels 3 and 4, **B** selects a voice, **F5 HIT** auditions it, and
+On either kit, **B** selects a voice, **F5 HIT** auditions it, and
 **SHIFT+B** sets its gain. Each voice has a pad and a level control on the
 display. The 808 has kick tone and decay, plus snare tone and snappy on
 encoders 1 through 4. The 909 has kick, snare, and clap decay on encoders
@@ -140,9 +167,14 @@ Open **F5 TOOLS** and tap a tool, or turn **1** and press **DATA**.
 
 Stop playback and press **SHIFT+REC** in SEQ. Look for **SAVED**. The
 host's save event also writes `sequencer.bin`. The next startup restores
-all 64 patterns, their loop lengths, each channel's selected slot, tempo,
-and shuffle. Playback starts stopped. Mixer levels, sounds, output routing,
-undo, and the clipboard are outside the sequencer save.
+the four instrument assignments, all 192 patterns and loop lengths,
+the selected slot for each bank, tempo, and shuffle. Playback starts
+stopped. Mixer levels, sounds, output routing, undo, and the clipboard
+are outside the sequencer save.
+
+Older WGQ1 projects load with the factory assignments and all 64 original
+patterns. The next save writes WGQ2, which older firmware cannot read.
+Keep a copy of the original project if you plan to switch firmware back.
 
 ## Build
 

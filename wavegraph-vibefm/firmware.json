@@ -2,7 +2,7 @@
   "name": "WaveGraph VIBEFM",
   "version": "0.3.0-pre",
   "author": "WaveGraph Developers",
-  "description": "Sequence two 303s, an 808, and a 909. Record or edit notes, gates, slides, and drum velocities. Mix independent loops with shuffle, save patterns, and send bass over MIDI and CV/gate.",
+  "description": "Assign a TB-303, TR-808, or TR-909 to each of four channels. Record notes, slides, and drum hits, mix independent loops with shuffle, save patterns, and send bass over MIDI and CV/gate.",
   "license": "(Apache-2.0 OR MIT) AND CC0-1.0",
   "touch": "drag"
 }

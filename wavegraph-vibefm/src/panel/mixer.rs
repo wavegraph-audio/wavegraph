@@ -4,7 +4,8 @@
     reason = "Four 115-pixel strips and their seven-bit controls fit in screen coordinates"
 )]
 
-use super::{CHANNEL_NAMES, Frame, ink, scheme};
+use super::{Frame, ink, scheme};
+use crate::instrument::Instrument;
 use wavegraph_ui::{
     Embedded, Led, Paint,
     embedded::rgb565,
@@ -54,6 +55,7 @@ pub(crate) fn fader_level(y: i32) -> u8 {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct View {
+    pub(crate) assignments: [Instrument; 4],
     pub(crate) levels: [u8; 4],
     pub(crate) muted: [bool; 4],
     pub(crate) peaks: [u8; 4],
@@ -77,17 +79,19 @@ impl View {
             } else {
                 rack::PLATE
             });
-            let fresh = old_selected != Some(selected);
+            let instrument = self.assignments[index];
+            let fresh = old_selected != Some(selected)
+                || previous.is_some_and(|v| v.assignments[index] != instrument);
             if fresh {
                 frame.rect(x, TOP, 113, 250, paper);
-                let colors = scheme(index).to_rgb565();
+                let colors = scheme(instrument.model(index)).to_rgb565();
                 let face = colors.face;
                 let print = ink(face, colors.ink);
                 frame.rect(x, TOP, 113, 33, face);
                 frame.text(Point::new(x + 5, TOP + 8), NUMBERS[index], GRID, 1, print);
                 frame.text(
                     Point::new(x + 27, TOP + 9),
-                    CHANNEL_NAMES[index],
+                    instrument.name(),
                     HEADING,
                     1,
                     print,
@@ -207,12 +211,14 @@ mod tests {
     #[test]
     fn moving_faders_and_falling_meters_restore_the_strip() {
         let initial = View {
+            assignments: Instrument::DEFAULTS,
             levels: [127, 83, 64, 24],
             peaks: [120, 0, 48, 60],
             muted: [false; 4],
             channel: 0,
         };
         let next = View {
+            assignments: [Instrument::Tr909; 4],
             levels: [127, 0, 32, 24],
             peaks: [0, 0, 48, 25],
             muted: [false, true, false, false],

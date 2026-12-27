@@ -32,9 +32,68 @@ fn finger(c: &mut Controls, phase: u8, x: u16, y: u16) {
 }
 
 #[test]
+fn browse_in_place_and_only_change_the_strip_on_real_shift_release() {
+    use crate::instrument::Instrument::{Tb303, Tr808, Tr909};
+    let mut c = Controls::new();
+    c.settings.levels[0] = 47;
+    c.settings.muted[0] = true;
+    button(&mut c, 0, true);
+    emit(&mut c, NOTE, 47, true, [0; 3], 1.);
+    button(&mut c, 6, true);
+    turn(&mut c, 4, 1.);
+    assert_eq!(c.channel, 0);
+    assert_eq!(c.instrument(0), Tb303);
+    assert_eq!(c.picker.expect("open").choice, Tr808);
+    assert_eq!(c.live_note(), Some((47, 127)));
+
+    // The host can take SHIFT for its own navigation.
+    emit(&mut c, BUTTON, 6, false, [0; 3], -1.);
+    assert!(!c.picker.expect("latched").held);
+    button(&mut c, 6, false);
+    button(&mut c, 17, true);
+    assert!(c.picker.is_none());
+    assert_eq!(c.instrument(0), Tb303);
+    assert!(c.settings.note_route.source().is_some());
+
+    button(&mut c, 6, true);
+    turn(&mut c, 4, 2.);
+    button(&mut c, 6, false);
+    assert_eq!(c.instrument(0), Tr909);
+    assert_eq!(c.channel, 0);
+    assert!(c.live_note().is_none());
+    assert!(c.settings.note_route.source().is_none());
+    assert_eq!(c.settings.levels[0], 47);
+    assert!(c.settings.muted[0]);
+    assert!(c.picker.is_none());
+}
+
+#[test]
+fn tap_to_load_and_menu_recall_preserve_both_kits_and_the_other_strips() {
+    use crate::instrument::Instrument::{Tb303, Tr808, Tr909};
+    let mut c = Controls::new();
+    tap(&mut c, 16, 12);
+    tap(&mut c, 125, 156);
+    assert_eq!(c.instrument(0), Tr808);
+    let initial = c.settings.kits[2].levels[0];
+    c.settings.kits[0].levels[0] = 17;
+    button(&mut c, 19, true);
+    turn(&mut c, 6, 1.);
+    assert_eq!(c.instrument(0), Tr808);
+    button(&mut c, 24, true);
+    assert_eq!(c.instrument(0), Tr909);
+    c.settings.kits[0].levels[0] = 38;
+    c.assign(0, Tb303);
+    c.assign(0, Tr808);
+    assert_eq!(c.settings.kits[0].levels[0], 17);
+    assert_eq!(c.settings.kits[2].levels[0], initial);
+    c.assign(0, Tr909);
+    assert_eq!(c.settings.kits[0].levels[0], 38);
+}
+
+#[test]
 fn changing_focus_releases_the_live_audition_and_keeps_the_output_assignment() {
     let mut c = Controls::new();
-    let [first, second] = crate::output::BASS_TRACKS;
+    let [first, second, ..] = crate::output::BASS_TRACKS;
     assert_eq!(c.settings.note_route.source(), None);
     button(&mut c, 0, true);
     emit(&mut c, NOTE, 48, true, [0, 0, 0], 1.);
@@ -143,26 +202,26 @@ fn drum_gain_captures_the_original_voice_and_stop_forgets_pending_strikes() {
     turn(&mut c, 4, 3.);
     turn(&mut c, 5, 4.);
     turn(&mut c, 3, -7.);
-    assert_eq!(c.settings.kits[1].levels, [64, 64, 64, 64, 57, 64]);
+    assert_eq!(c.settings.kits[3].levels, [64, 64, 64, 64, 57, 64]);
     finger(&mut c, 0, 187, 260);
     finger(&mut c, 1, 420, 240);
     finger(&mut c, 2, 420, 240);
-    assert_eq!(c.settings.kits[1].levels, [64, 64, 127, 64, 57, 64]);
+    assert_eq!(c.settings.kits[3].levels, [64, 64, 127, 64, 57, 64]);
     turn(&mut c, 4, -1.);
     turn(&mut c, 5, 5.);
     button(&mut c, 6, true);
     turn(&mut c, 5, 12.);
     button(&mut c, 6, false);
-    assert_eq!(c.settings.kits[0].levels, [64, 64, 64, 64, 64, 76]);
+    assert_eq!(c.settings.kits[2].levels, [64, 64, 64, 64, 64, 76]);
     button(&mut c, 4, true);
     emit(&mut c, NOTE, 36, true, [9, 1, 0], 1.);
-    assert_eq!(c.settings.hits[0][0], (1, 127));
-    assert_eq!(c.settings.hits[0][5], (1, 112));
+    assert_eq!(c.settings.hits[2][0], (1, 127));
+    assert_eq!(c.settings.hits[2][5], (1, 112));
     button(&mut c, 22, true);
-    assert_eq!(c.settings.hits[0][0].1, 0);
-    assert_eq!(c.settings.hits[0][5].1, 0);
+    assert_eq!(c.settings.hits[2][0].1, 0);
+    assert_eq!(c.settings.hits[2][5].1, 0);
     button(&mut c, 4, true);
-    assert_eq!(c.settings.hits[0][5], (2, 112));
+    assert_eq!(c.settings.hits[2][5], (2, 112));
 }
 
 #[test]
@@ -307,7 +366,7 @@ fn recording_uses_the_sounding_slot_and_rejects_an_old_run() {
     button(&mut c, 23, true);
     rack.sequence.transport(c.settings.transport);
     rack.render(&mut [0.; 128]);
-    meters.publish(&rack, [0; 4]);
+    meters.publish(&rack, [0; 4], c.patterns.assignments());
     button(&mut c, 21, true);
     let hit = Event {
         kind: NOTE,

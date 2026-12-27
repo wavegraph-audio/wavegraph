@@ -28,6 +28,66 @@ fn accept(reader: &mut Reader<'_>, last: &mut Settings, rack: &mut Rack) {
 }
 
 #[test]
+fn rapid_round_trip_invalidates_only_the_changed_playhead() {
+    use crate::instrument::Instrument::{Tb303, Tr808};
+    let mut c = Controls::new();
+    let mut rack = Rack::new(48_000.0);
+    let mut last = c.settings;
+    let mut snapshots = Snapshots::new();
+    let (mut writer, mut reader) = snapshots.split();
+    let meters = super::Meters::new();
+    send(&mut c, &mut writer, event(3, 23, 0.0));
+    accept(&mut reader, &mut last, &mut rack);
+    let peaks = rack.render(&mut [0.0; 256]);
+    meters.publish(&rack, peaks, c.patterns.assignments());
+    let head =
+        |c: &Controls, ch| meters.position(ch, c.settings.transport, c.patterns.assignments()[ch]);
+    assert_eq!(head(&c, 0), Some((0, 0)));
+    c.assign(0, Tr808);
+    writer.publish(&c);
+    c.assign(0, Tb303);
+    writer.publish(&c);
+    assert_eq!(head(&c, 0), None);
+    assert_eq!(head(&c, 1), Some((0, 0)));
+    accept(&mut reader, &mut last, &mut rack);
+    for _ in 0..60 {
+        rack.render(&mut [0.; 256]);
+    }
+    meters.publish(&rack, [0; 4], c.patterns.assignments());
+    assert_eq!(head(&c, 1), Some((0, 2)));
+    assert_eq!(head(&c, 0), head(&c, 1));
+}
+
+#[test]
+fn coalesced_swaps_apply_the_latest_controls_even_after_leaving_an_engine() {
+    use crate::instrument::Instrument::{Tb303, Tr808};
+    let mut c = Controls::new();
+    let mut rack = Rack::new(48_000.0);
+    let mut last = c.settings;
+    let mut snapshots = Snapshots::new();
+    let (mut writer, mut reader) = snapshots.split();
+    c.assign(0, Tr808);
+    writer.publish(&c);
+    accept(&mut reader, &mut last, &mut rack);
+    c.settings.kits[0].levels[0] = 0;
+    writer.publish(&c);
+    c.assign(0, Tb303);
+    writer.publish(&c);
+    accept(&mut reader, &mut last, &mut rack);
+    c.settings.bass[0].set(Parameter::Cutoff, 127);
+    writer.publish(&c);
+    c.assign(0, Tr808);
+    writer.publish(&c);
+    accept(&mut reader, &mut last, &mut rack);
+    rack.live_note(0, 36, 127, false);
+    assert_eq!(rack.render(&mut [0.; 256])[0], 0);
+    c.assign(0, Tb303);
+    writer.publish(&c);
+    accept(&mut reader, &mut last, &mut rack);
+    assert_eq!(rack.program(0), &c.settings.bass[0].program);
+}
+
+#[test]
 fn stop_then_strike_and_stop_then_play_both_survive_coalescing() {
     let mut c = Controls::new();
     let mut rack = Rack::new(48_000.0);
@@ -73,13 +133,13 @@ fn simultaneous_drums_survive_and_stop_discards_only_prior_strikes() {
     send(&mut c, &mut writer, event(9, 36, 1.0)); // kick
     send(&mut c, &mut writer, event(9, 38, 1.0)); // snare
     accept(&mut reader, &mut last, &mut rack);
-    assert_eq!(rack.active_drums()[1] & 3, 3);
+    assert_eq!(rack.active_drums()[3] & 3, 3);
 
     send(&mut c, &mut writer, event(9, 36, 1.0));
     send(&mut c, &mut writer, event(3, 22, 0.0));
     send(&mut c, &mut writer, event(9, 38, 1.0));
     accept(&mut reader, &mut last, &mut rack);
-    assert_eq!(rack.active_drums()[1] & 3, 2);
+    assert_eq!(rack.active_drums()[3] & 3, 2);
 }
 
 #[test]

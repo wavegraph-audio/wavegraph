@@ -68,9 +68,9 @@ fn drum_key(step: u8, voice: usize) -> Rect {
     rect(62 + 26 * i32::from(step), lane(voice).origin.y, width, 24)
 }
 
-pub(crate) fn tools(ch: usize) -> &'static [Tool] {
+pub(crate) fn tools(model: usize) -> &'static [Tool] {
     use Tool::*;
-    if ch < 2 {
+    if model < 2 {
         &[
             Mark, Copy, Paste, Ramp, Accent, Slide, Restore, Clear, Undo, Duplicate, New, Reset,
         ]
@@ -81,9 +81,9 @@ pub(crate) fn tools(ch: usize) -> &'static [Tool] {
     }
 }
 
-fn quick(ch: usize) -> [Tool; 4] {
+fn quick(model: usize) -> [Tool; 4] {
     use Tool::*;
-    if ch < 2 {
+    if model < 2 {
         [Accent, Slide, Mark, Undo]
     } else {
         [Mark, Copy, Paste, Undo]
@@ -91,15 +91,15 @@ fn quick(ch: usize) -> [Tool; 4] {
 }
 
 /// Both the encoder order and the touch map follow the painted buttons.
-fn buttons(ch: usize, expanded: bool) -> impl Iterator<Item = (Tool, Rect)> {
-    let compact = quick(ch);
-    let menu = tools(ch);
+fn buttons(model: usize, expanded: bool) -> impl Iterator<Item = (Tool, Rect)> {
+    let compact = quick(model);
+    let menu = tools(model);
     let count = if expanded { menu.len() } else { compact.len() };
     (0..count).map(move |index| {
         let i = i32::try_from(index).expect("twelve tools");
         if !expanded {
             (compact[index], rect(192 + i * 72, 65, 69, 26))
-        } else if ch < 2 {
+        } else if model < 2 {
             (menu[index], rect(4 + i % 3 * 159, 96 + i / 3 * 46, 154, 42))
         } else {
             (menu[index], rect(4 + i % 2 * 238, 96 + i / 2 * 37, 234, 33))
@@ -116,13 +116,15 @@ impl PatternPage {
         if let Some(bar) = (0..self.bars(ch)).find(|&i| tab(i).contains(point)) {
             return Some(Hit::Bar(bar));
         }
-        if let Some((tool, _)) = buttons(ch, self.tools).find(|(_, key)| key.contains(point)) {
+        if let Some((tool, _)) =
+            buttons(self.model(ch), self.tools).find(|(_, key)| key.contains(point))
+        {
             return Some(Hit::Tool(tool));
         }
         if self.tools {
             return None;
         }
-        if ch < 2 {
+        if self.instrument(ch).is_bass() {
             return (0..BAR)
                 .find(|&i| bass_key(i).contains(point))
                 .map(|step| Hit::Step { step, voice: None });
@@ -233,7 +235,7 @@ fn bass_pad(frame: &mut Frame<'_>, step: u8, note: Option<Cell>, focused: bool) 
 
 fn drum_pad(
     frame: &mut Frame<'_>,
-    ch: usize,
+    model: usize,
     step: u8,
     voice: usize,
     hit: Option<Cell>,
@@ -254,7 +256,7 @@ fn drum_pad(
         fill(frame, rect(key.center().x - 2, y + 11, 4, 2), rack::EDGE);
         return;
     };
-    let cap = if ch == 2 {
+    let cap = if model == 2 {
         palette::TR808_KEYS[usize::from(step / 4)]
     } else {
         palette::TR909.body
@@ -274,7 +276,7 @@ fn drum_pad(
     let width = key.width - 4;
     fill(frame, rect(x + 2, y + 18, width, 4), rack::INK);
     let length = (u32::from(velocity) * (width - 2)).div_ceil(127);
-    let lamp = if ch == 2 {
+    let lamp = if model == 2 {
         palette::drums::STRIKE_808
     } else {
         palette::drums::STRIKE_909.0
@@ -305,15 +307,15 @@ impl PatternPage {
         let cell = self.current(ch);
         let mut line = String::<32>::new();
         let mut buf = [0; 4];
-        let target = if ch < 2 {
+        let target = if self.instrument(ch).is_bass() {
             note_name(Some(self.pitch(ch)), &mut buf)
         } else {
-            voice_label(ch, self.voice(ch))
+            voice_label(self.model(ch), self.voice(ch))
         };
         write!(line, "{:02}  {target}", current % BAR + 1).expect("step and voice");
         if let Some(cell) = cell {
             write!(line, "  V{:03}", cell.note.velocity).expect("velocity");
-            if ch < 2 {
+            if self.instrument(ch).is_bass() {
                 write!(line, "  G{}/8", cell.gate).expect("gate");
             }
         } else {
@@ -363,7 +365,7 @@ impl PatternPage {
                 rack::LEVEL,
             );
         }
-        for (tool, key) in buttons(ch, self.tools) {
+        for (tool, key) in buttons(self.model(ch), self.tools) {
             let lit = match tool {
                 Tool::Slide => cell.is_some_and(|c| c.slide),
                 Tool::Accent => cell.is_some_and(|c| c.note.velocity >= 100),
@@ -427,7 +429,7 @@ impl PatternPage {
             name.push(if c.is_ascii() { c } else { '-' })
                 .expect("factory name");
         }
-        let trace = scheme(ch).scope.trace;
+        let trace = scheme(self.model(ch)).scope.trace;
         frame.text(
             Pixel::new(5, 40),
             &name,
@@ -479,7 +481,7 @@ impl PatternPage {
     }
 
     fn draw_bar(&self, frame: &mut Frame<'_>, ch: usize, bar: u8) {
-        if ch >= 2 {
+        if !self.instrument(ch).is_bass() {
             for voice in 0..6 {
                 let (bg, fg) = if self.voice(ch) == voice {
                     (rack::LEVEL, rack::INK)
@@ -487,14 +489,21 @@ impl PatternPage {
                     (rack::PLATE, rack::TEXT)
                 };
                 fill(frame, lane(voice), bg);
-                label(frame, lane(voice), voice_label(ch, voice), HEADING, bg, fg);
+                label(
+                    frame,
+                    lane(voice),
+                    voice_label(self.model(ch), voice),
+                    HEADING,
+                    bg,
+                    fg,
+                );
             }
         }
         for step in 0..BAR {
             let absolute = bar * BAR + step;
             let marked = self.span(ch).is_some_and(|s| s.indices().contains(&step));
             let current = absolute == self.cursor(ch);
-            if ch < 2 {
+            if self.instrument(ch).is_bass() {
                 bass_pad(frame, step, self.cell(ch, absolute, 0), current);
                 if marked {
                     let key = bass_key(step);
@@ -519,7 +528,7 @@ impl PatternPage {
                 for voice in 0..6 {
                     drum_pad(
                         frame,
-                        ch,
+                        self.model(ch),
                         step,
                         voice,
                         self.cell(ch, absolute, voice),
@@ -554,7 +563,7 @@ impl PatternPage {
             };
             light(frame, tab(bar));
             if !self.tools && bar == self.cursor(ch) / BAR {
-                if ch < 2 {
+                if self.instrument(ch).is_bass() {
                     light(frame, bass_key(step % BAR));
                 } else {
                     for voice in 0..6 {
@@ -658,14 +667,18 @@ mod tests {
             for tick in 0..=128 {
                 rack.sequence.tick(|_, _| {});
                 if matches!(tick, 0 | 8 | 120 | 128) {
-                    meters.publish(&rack, [0; 4]);
+                    meters.publish(&rack, [0; 4], controls.patterns.assignments());
                     assert_eq!(
-                        meters.position(ch, controls.settings.transport),
+                        meters.position(
+                            ch,
+                            controls.settings.transport,
+                            controls.patterns.assignments()[ch]
+                        ),
                         Some((0, tick / 8))
                     );
-                    cache.draw(&mut retained, &mut controls, &meters, &FLAT, [[255; 10]; 2]);
+                    cache.draw(&mut retained, &mut controls, &meters, &FLAT, [[255; 10]; 4]);
                     fresh.fill(0xbeef);
-                    Display::new().draw(&mut fresh, &mut controls, &meters, &FLAT, [[255; 10]; 2]);
+                    Display::new().draw(&mut fresh, &mut controls, &meters, &FLAT, [[255; 10]; 4]);
                     assert!(retained == fresh, "channel {ch}, tick {tick}");
                 }
                 assert_eq!(rack.sequence.advance(750), 750);

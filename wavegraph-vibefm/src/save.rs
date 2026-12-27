@@ -1,6 +1,8 @@
-//! Save the sequencer on the control flow. WGQ1 stores little-endian BPM,
-//! shuffle amount, and four selected slots, followed by patterns in channel
-//! and slot order. Each pattern starts with the loop length in sixteenths
+//! Save the sequencer on the control flow. WGQ2 stores little-endian BPM,
+//! shuffle, four instrument tags, and twelve selected slots. Patterns and
+//! slots are in strip order, then bank order (303, 808, 909). The older
+//! WGQ1 format has no tags and only one bank per strip, in factory order.
+//! Each pattern starts with the loop length in sixteenths
 //! (one byte, zero for full length) and a 64-bit mask of edited steps.
 //! Each set bit, lowest first, contributes one six-byte instrument edit.
 //! The trailing Adler-32 covers everything including the version tag.
@@ -11,15 +13,19 @@
 use crate::{
     controls::Controls,
     edit::{Edit, Phrase},
+    instrument::Instrument,
 };
 use wavegraph_patterns::{Bank, SLOTS};
 use wavegraph_sequencer::Shuffle;
 
-const MAGIC: &[u8; 4] = b"WGQ1";
+const MAGIC: &[u8; 4] = b"WGQ2";
+const LEGACY: &[u8; 4] = b"WGQ1";
+const BANKS: [Instrument; 3] = [Instrument::Tb303, Instrument::Tr808, Instrument::Tr909];
 const CHANNELS: usize = Bank::ACID_RACK.len();
-const HEADER: usize = MAGIC.len() + 2 + 1 + CHANNELS;
-const MIN_BYTES: usize = HEADER + CHANNELS * SLOTS * 9 + 4;
-const MAX_BYTES: usize = MIN_BYTES + CHANNELS * SLOTS * 64 * 6;
+const LEGACY_MIN: usize = LEGACY.len() + 3 + CHANNELS + CHANNELS * SLOTS * 9 + 4;
+const HEADER: usize = MAGIC.len() + 3 + CHANNELS + CHANNELS * BANKS.len();
+const MIN_BYTES: usize = HEADER + CHANNELS * BANKS.len() * SLOTS * 9 + 4;
+const MAX_BYTES: usize = MIN_BYTES + CHANNELS * BANKS.len() * SLOTS * 64 * 6;
 type Buffer = heapless::Vec<u8, MAX_BYTES>;
 
 /// RFC 1950, section 2.2. The running sum detects changed bytes and its
@@ -44,21 +50,21 @@ fn encode(controls: &Controls, out: &mut Buffer) -> Option<()> {
     out.extend_from_slice(&controls.settings.transport.bpm.to_le_bytes())
         .ok()?;
     out.push(controls.patterns.shuffle.amount()).ok()?;
-    out.extend_from_slice(&controls.patterns.slots()).ok()?;
-
-    for phrase in controls.patterns.score.iter() {
-        out.push(phrase.steps).ok()?;
-        let pattern = &phrase.cells;
-        let mut mask = 0_u64;
-        for (i, &edit) in pattern.iter().enumerate() {
-            if edit != Edit::INHERIT {
-                mask |= 1 << i;
-            }
+    for ch in 0..CHANNELS {
+        out.push(controls.instrument(ch).tag()).ok()?;
+    }
+    for ch in 0..CHANNELS {
+        for engine in BANKS {
+            out.push(controls.patterns.bank_slot(ch, engine)).ok()?;
         }
-        out.extend_from_slice(&mask.to_le_bytes()).ok()?;
-        for &edit in pattern {
-            if edit != Edit::INHERIT {
-                out.extend_from_slice(&edit.bytes()).ok()?;
+    }
+    for ch in 0..CHANNELS {
+        for engine in BANKS {
+            for slot in 0..SLOTS {
+                let phrase = controls
+                    .patterns
+                    .bank_phrase(ch, engine, u8::try_from(slot).ok()?);
+                encode_phrase(out, phrase)?;
             }
         }
     }
@@ -66,65 +72,122 @@ fn encode(controls: &Controls, out: &mut Buffer) -> Option<()> {
     out.extend_from_slice(&sum).ok()
 }
 
-fn patterns(mut data: &[u8], mut visit: impl FnMut(usize, u8, Phrase)) -> Option<()> {
-    for ch in 0..CHANNELS {
-        for slot in 0..SLOTS {
-            let (&steps, rest) = data.split_first()?;
-            if steps != 0 && steps >= Bank::ACID_RACK[ch].clip(slot)?.bars.checked_mul(16)? {
+fn encode_phrase(out: &mut Buffer, phrase: &Phrase) -> Option<()> {
+    out.push(phrase.steps).ok()?;
+    let pattern = &phrase.cells;
+    let mut mask = 0_u64;
+    for (i, &edit) in pattern.iter().enumerate() {
+        if edit != Edit::INHERIT {
+            mask |= 1 << i;
+        }
+    }
+    out.extend_from_slice(&mask.to_le_bytes()).ok()?;
+    for &edit in pattern {
+        if edit != Edit::INHERIT {
+            out.extend_from_slice(&edit.bytes()).ok()?;
+        }
+    }
+    Some(())
+}
+
+fn patterns(
+    mut data: &[u8],
+    legacy: bool,
+    mut visit: impl FnMut(usize, Instrument, u8, u8, Phrase),
+) -> Option<()> {
+    let banks = if legacy {
+        CHANNELS
+    } else {
+        const { CHANNELS * BANKS.len() }
+    };
+    let (mut slots, rest) = data.split_at_checked(banks)?;
+    data = rest;
+    for (ch, default) in Instrument::DEFAULTS.into_iter().enumerate() {
+        for engine in BANKS {
+            if legacy && engine != default {
+                continue;
+            }
+            let (&selected, rest) = slots.split_first()?;
+            slots = rest;
+            if usize::from(selected) >= SLOTS {
                 return None;
             }
-            data = rest;
-            let (mask, rest) = data.split_first_chunk()?;
-            let mask = u64::from_le_bytes(*mask);
-            data = rest;
-            let mut pattern = [Edit::INHERIT; 64];
-            for (i, edit) in pattern.iter_mut().enumerate() {
-                if mask & (1 << i) != 0 {
-                    let (bytes, rest) = data.split_first_chunk()?;
-                    *edit = Edit::decode(ch, *bytes).filter(|e| *e != Edit::INHERIT)?;
-                    data = rest;
+            let model = engine.model(ch);
+            for slot in 0..SLOTS {
+                let (&steps, rest) = data.split_first()?;
+                if steps != 0 && steps >= Bank::ACID_RACK[model].clip(slot)?.bars.checked_mul(16)? {
+                    return None;
                 }
+                data = rest;
+                let (mask, rest) = data.split_first_chunk()?;
+                let mask = u64::from_le_bytes(*mask);
+                data = rest;
+                let mut pattern = [Edit::INHERIT; 64];
+                for (i, edit) in pattern.iter_mut().enumerate() {
+                    if mask & (1 << i) != 0 {
+                        let (bytes, rest) = data.split_first_chunk()?;
+                        *edit = Edit::decode(model, *bytes).filter(|e| *e != Edit::INHERIT)?;
+                        data = rest;
+                    }
+                }
+                visit(
+                    ch,
+                    engine,
+                    selected,
+                    u8::try_from(slot).ok()?,
+                    Phrase {
+                        cells: pattern,
+                        steps,
+                    },
+                );
             }
-            visit(
-                ch,
-                u8::try_from(slot).ok()?,
-                Phrase {
-                    cells: pattern,
-                    steps,
-                },
-            );
         }
     }
     data.is_empty().then_some(())
 }
 
 fn restore(controls: &mut Controls, file: &[u8]) -> Option<()> {
-    if !(MIN_BYTES..=MAX_BYTES).contains(&file.len()) {
+    if !(LEGACY_MIN..=MAX_BYTES).contains(&file.len()) {
         return None;
     }
     let (data, sum) = file.split_last_chunk()?;
     if checksum(data) != *sum {
         return None;
     }
-    let (tempo, data) = data.strip_prefix(MAGIC)?.split_first_chunk()?;
+    let (magic, data) = data.split_first_chunk()?;
+    let legacy = magic == LEGACY;
+    if !legacy && magic != MAGIC {
+        return None;
+    }
+    let (tempo, data) = data.split_first_chunk()?;
     let bpm = u16::from_le_bytes(*tempo);
     let (&amount, data) = data.split_first()?;
     let shuffle = Shuffle::new(amount)?;
-    let (slots, data) = data.split_first_chunk::<CHANNELS>()?;
-    if !(30..=300).contains(&bpm) || slots.iter().any(|&s| usize::from(s) >= SLOTS) {
+    if !(30..=300).contains(&bpm) {
         return None;
+    }
+    let mut data = data;
+    let mut instruments = Instrument::DEFAULTS;
+    if !legacy {
+        for engine in &mut instruments {
+            let (&tag, rest) = data.split_first()?;
+            *engine = Instrument::from_tag(tag)?;
+            data = rest;
+        }
     }
 
     // Validate the complete immutable payload before changing even the first
     // pattern. Replaying that parse needs only one pattern of working space
-    // instead of another 24 KiB score on the Wasm stack.
-    patterns(data, |_, _, _| {})?;
-    patterns(data, |ch, slot, pattern| {
-        controls.patterns.score.replace(ch, slot, pattern);
-    })?;
-    for (ch, &slot) in slots.iter().enumerate() {
-        controls.patterns.select(ch, slot);
+    // instead of a second set of banks on the Wasm stack.
+    patterns(data, legacy, |_, _, _, _, _| {})?;
+    for (ch, engine) in instruments.into_iter().enumerate() {
+        controls.assign(ch, engine);
     }
+    patterns(data, legacy, |ch, engine, selected, slot, phrase| {
+        controls
+            .patterns
+            .restore_phrase(ch, engine, selected, slot, phrase);
+    })?;
     controls.settings.transport.bpm = bpm;
     controls.patterns.shuffle = shuffle;
     Some(())
@@ -147,6 +210,7 @@ mod storage {
     }
 
     /// Called during initialization. A missing save is the normal first boot.
+    #[inline(never)]
     pub(crate) fn load(controls: &mut Controls) -> Option<bool> {
         // SAFETY: the name is a static, nul-terminated string.
         let size = unsafe { vibe_store_size(NAME.as_ptr()) };
@@ -156,7 +220,7 @@ mod storage {
         let mut buffer = [0; MAX_BYTES];
         let Some(file) = usize::try_from(size)
             .ok()
-            .filter(|&n| n >= MIN_BYTES)
+            .filter(|&n| n >= LEGACY_MIN)
             .and_then(|n| buffer.get_mut(..n))
         else {
             return Some(false);
@@ -167,6 +231,7 @@ mod storage {
         Some(read == size && restore(controls, file).is_some())
     }
 
+    #[inline(never)]
     pub(crate) fn save(controls: &Controls) -> bool {
         let mut buffer = Buffer::new();
         if encode(controls, &mut buffer).is_none() {
@@ -232,7 +297,8 @@ mod tests {
     fn restores_sparse_edits_but_does_not_start_playback() {
         let file = snapshot();
         assert_eq!(file.len(), MIN_BYTES + 3 * 6);
-        assert_eq!(&file[..HEADER], b"WGQ1\x2c\x01\x64\x00\x01\x0e\x0f");
+        assert_eq!(&file[..11], b"WGQ2\x2c\x01\x64\x00\x00\x01\x02");
+        assert_eq!(&file[11..HEADER], &[0, 0, 0, 1, 0, 0, 0, 14, 0, 0, 0, 15]);
         assert_eq!(&file[HEADER..HEADER + 9], &[15, 1, 0, 0, 0, 0, 0, 0, 128]);
         let mut c = Controls::new();
         c.patterns.score.replace(
@@ -259,6 +325,83 @@ mod tests {
     }
 
     #[test]
+    fn reads_original_project_with_factory_assignments_and_migrates_on_save() {
+        let mut file = Buffer::new();
+        file.extend_from_slice(b"WGQ1\x7a\x00\x13\x00\x01\x02\x03")
+            .expect("header");
+        file.extend_from_slice(&[15, 1, 0, 0, 0, 0, 0, 0, 0, 116, 45, 6, 1, 0, 255])
+            .expect("note");
+        file.extend_from_slice(&[0; (CHANNELS * SLOTS - 1) * 9])
+            .expect("remaining patterns");
+        let sum = checksum(&file);
+        file.extend_from_slice(&sum).expect("checksum");
+        let mut c = Controls::new();
+        restore(&mut c, &file).expect("original project");
+        assert_eq!(
+            c.patterns.assignments().map(|a| a.instrument),
+            Instrument::DEFAULTS
+        );
+        assert_eq!(c.patterns.slots(), [0, 1, 2, 3]);
+        assert_eq!(c.patterns.shuffle.amount(), 19);
+        assert_eq!(c.patterns.length(0), 15);
+        assert_eq!(
+            c.patterns.score.get(0, 0).cells[0].bass(),
+            BassEdit::Play {
+                note: Note {
+                    number: 45,
+                    velocity: 116
+                },
+                gate: 6,
+                slide: true,
+            }
+        );
+        encode(&c, &mut file).expect("new save");
+        assert_eq!(&file[..4], b"WGQ2");
+    }
+
+    #[test]
+    fn inactive_banks_keep_their_own_edits_and_selected_slots_after_restart() {
+        use crate::{
+            instrument::Instrument::{Tb303, Tr808, Tr909},
+            sequence::page::Tool,
+        };
+        let mut c = Controls::new();
+        c.patterns.select(0, 4);
+        c.patterns.turn_length(0, -3);
+        let bass = *c.patterns.score.get(0, 4);
+        c.assign(0, Tr808);
+        c.patterns.select(0, 3);
+        c.patterns.tool(0, Tool::New);
+        c.patterns.tool(0, Tool::New);
+        let drums = *c.patterns.score.get(0, 3);
+        assert_ne!(drums, Phrase::FACTORY);
+        c.assign(0, Tr909);
+        c.patterns.select(0, 2);
+        c.patterns.turn_length(0, -1);
+        c.assign(2, Tb303);
+        let mut file = Buffer::new();
+        encode(&c, &mut file).expect("all banks");
+        let mut other = Controls::new();
+        restore(&mut other, &file).expect("restore");
+        assert_eq!(
+            other.patterns.assignments().map(|a| a.instrument),
+            [Tr909, Tb303, Tb303, Tr909]
+        );
+        assert_eq!(other.patterns.slot(0), 2);
+        assert_eq!(other.patterns.length(0), c.patterns.length(0));
+        other.assign(0, Tb303);
+        assert_eq!(other.patterns.slot(0), 4);
+        assert_eq!(other.patterns.score.get(0, 4), &bass);
+        other.assign(0, Tr808);
+        assert_eq!(other.patterns.slot(0), 3);
+        assert_eq!(other.patterns.score.get(0, 3), &drums);
+        other.assign(0, Tr909);
+        let mut copy = Buffer::new();
+        encode(&other, &mut copy).expect("resave");
+        assert_eq!(file, copy);
+    }
+
+    #[test]
     fn empty_and_dense_scores_reach_the_file_size_bounds() {
         let mut c = Controls::new();
         let mut file = Buffer::new();
@@ -266,20 +409,24 @@ mod tests {
         assert_eq!(file.len(), MIN_BYTES);
         restore(&mut c, &file).expect("minimum");
         for ch in 0..CHANNELS {
-            let silent = if ch < 2 {
-                Edit::SILENT_BASS
-            } else {
-                Edit::SILENT_KIT
-            };
-            for slot in 0..SLOTS {
-                c.patterns.score.replace(
-                    ch,
-                    u8::try_from(slot).expect("slot"),
-                    Phrase {
-                        cells: [silent; 64],
-                        steps: 1,
-                    },
-                );
+            for engine in BANKS {
+                let silent = if engine.is_bass() {
+                    Edit::SILENT_BASS
+                } else {
+                    Edit::SILENT_KIT
+                };
+                for slot in 0..SLOTS {
+                    c.patterns.restore_phrase(
+                        ch,
+                        engine,
+                        0,
+                        u8::try_from(slot).expect("slot"),
+                        Phrase {
+                            cells: [silent; 64],
+                            steps: 1,
+                        },
+                    );
+                }
             }
         }
         encode(&c, &mut file).expect("dense score");
@@ -304,13 +451,14 @@ mod tests {
         // the very last 909 edit after the earlier 303 edits have parsed.
         let (payload, _) = file.split_last_chunk::<4>().expect("checksum");
         for (index, value) in [
-            (3, b'2'),
+            (3, b'3'),
             (4, 45), // 301 BPM
             (6, 101),
-            (10, 16),
-            (HEADER, 65),    // invalid loop
-            (HEADER + 1, 3), // missing edit
-            (HEADER + 1, 0), // trailing edit
+            (10, 3),          // invalid assignment
+            (HEADER - 1, 16), // invalid inactive or active slot
+            (HEADER, 65),     // invalid loop
+            (HEADER + 1, 3),  // missing edit
+            (HEADER + 1, 0),  // trailing edit
             (payload.len().checked_sub(1).expect("last byte"), 128),
         ] {
             let mut changed = Buffer::from_slice(payload).expect("payload");
