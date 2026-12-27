@@ -45,8 +45,16 @@ finite output, bit-exact software repeats, and peak error at most
 0.0001 (100 ppm) before display rounding. This is a screening threshold.
 HW JOBS counts completed hardware transforms across both timed modes.
 The adapter skips silent transforms. A job count mismatch or decoder
-failure stops the run. DECODER B is the target size of one decoder,
-excluding the benchmark buffers, stack, and shared DMA allocation.
+failure stops the run.
+
+STREAM B shows private bytes per stream on the target. The benchmark
+borrows 20 KiB of scratch from the unused tails of two 4,608-sample
+PCM planes, after the 1,024 output samples in each. Forming the views
+is outside the timed interval. STREAM B excludes these planes, the
+reference outputs, the input, stack, and shared DMA storage. Compare
+ALLSW with the earlier inline decoder on the same board and toolchain.
+The reference is generated at warmup by this build, so PCM PASS alone
+cannot detect a change common to all modes.
 
 The host uses the independent integer-input DFT model from wavegraph-fft
 and a synthetic wrapping clock. It checks routing, gain, sample error,

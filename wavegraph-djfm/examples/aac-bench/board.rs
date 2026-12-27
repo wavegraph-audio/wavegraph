@@ -4,9 +4,10 @@ use fm1::embedded_hal::{delay::DelayNs, digital::OutputPin};
 use fm1::{Board, display::SpiClock, enter_download_mode, entry, fft::Storage, time::Timers};
 use fm1_graphics::{TextGrid, palette};
 use static_cell::ConstStaticCell;
-use wavegraph_aac::AacFrameDecoder;
+use wavegraph_aac::AacStreamDecoder;
 use wavegraph_fft::FftDirection;
 use wavegraph_fm1_core::{OUTPUT_FRAMES, Render, dsp_worker, fft::Fm1Engine};
+use wavegraph_mp3::Mp3FrameDecoder;
 
 // The shared runtime links a CPU1 entry even though this CPU0-only
 // benchmark never releases the worker or starts the DAC.
@@ -24,15 +25,16 @@ impl Render for Silence {
 
 // Enforce the target layout budget separately from the fixture's PCM
 // references, the two output planes, and the driver's DMA storage.
-const _: () = assert!(size_of::<AacFrameDecoder>() <= 32 * 1024);
+const _: () = assert!(size_of::<AacStreamDecoder>() <= 7 * 1024);
+const _: () = assert!(size_of::<AacStreamDecoder>() <= size_of::<Mp3FrameDecoder>());
 
 fn benchmark(board: &Board) -> Result<Report, &'static str> {
     // Two signed words per complex sample. Reuse the larger workspace
     // for both transform lengths, one channel at a time.
     static DMA: Storage<1024> = Storage::new();
     static BUFFERS: ConstStaticCell<Buffers> = ConstStaticCell::new(Buffers::new());
-    static DECODER: ConstStaticCell<wavegraph_codec::Result<AacFrameDecoder>> =
-        ConstStaticCell::new(AacFrameDecoder::from_adts(44_100, 2));
+    static DECODER: ConstStaticCell<wavegraph_codec::Result<AacStreamDecoder>> =
+        ConstStaticCell::new(AacStreamDecoder::from_adts(44_100, 2));
 
     let decoder = DECODER.take().as_mut().map_err(|_| "AAC CONFIG")?;
     let driver = board.take_fft(&DMA).map_err(|_| "FFT CLAIM")?;
@@ -85,8 +87,9 @@ fn display(grid: &mut TextGrid, report: Report) {
     grid.number(10, 10, 10, ppm, palette::WHITE);
     grid.text(0, 11, "HW JOBS", palette::WHITE);
     grid.number(13, 11, 7, report.jobs, palette::WHITE);
-    let bytes = u32::try_from(size_of::<AacFrameDecoder>()).expect("decoder size");
-    grid.text(0, 12, "DECODER B", palette::WHITE);
+    let bytes = u32::try_from(size_of::<AacStreamDecoder>()).expect("decoder size");
+    grid.text(0, 12, "STREAM B", palette::WHITE);
+    grid.text(9, 13, "20K SHARED", palette::MUTED);
     grid.number(13, 12, 7, bytes, palette::WHITE);
     if report.peak_error <= TOLERANCE {
         grid.text(0, 13, "PCM PASS", palette::GREEN);
@@ -101,7 +104,7 @@ fn run(mut board: Board) -> ! {
     let result = benchmark(&board);
     let mut grid = TextGrid::new();
     grid.invalidate();
-    grid.text(0, 0, "AAC-LC 44100 STEREO", palette::WHITE);
+    grid.text(0, 0, "AAC MEM 44100 STEREO", palette::WHITE);
     grid.text(0, 1, "1024 FRAMES / PACKET", palette::MUTED);
     match result {
         Ok(report) => display(&mut grid, report),

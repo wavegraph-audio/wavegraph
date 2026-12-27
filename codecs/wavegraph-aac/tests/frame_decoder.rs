@@ -11,7 +11,7 @@
     reason = "ADTS fixture lengths fit 13 bits. Amplitudes use normalized f32 samples."
 )]
 
-use wavegraph_aac::AacFrameDecoder;
+use wavegraph_aac::{AacFrameDecoder, AacScratch, AacStreamDecoder};
 use wavegraph_codec::{Error, Result};
 
 const STEREO: &[u8] = include_bytes!("data/stereo.aac");
@@ -26,6 +26,56 @@ fn next_unit<'a>(bytes: &mut &'a [u8]) -> &'a [u8] {
     let (unit, remaining) = bytes.split_at(length);
     *bytes = remaining;
     &unit[7..]
+}
+
+#[test]
+fn two_streams_share_dirty_scratch() -> Result<()> {
+    use wavegraph_codec::dsp::complex::Complex32;
+
+    fn check_traits<T: Send + Sync>() {}
+    check_traits::<AacFrameDecoder>();
+    check_traits::<AacStreamDecoder>();
+    assert!(size_of::<AacStreamDecoder>() <= 8 * 1024);
+    assert!(size_of::<AacFrameDecoder>() <= 28 * 1024);
+
+    // The mono stream overwrites the stereo decoder's workspace
+    // between packets. Neither decoder may retain a borrow or depend
+    // on zeroes left by its previous packet.
+    let mut scratch = AacScratch {
+        spectra: &mut [[f32::NAN; 1024]; 2],
+        pcm: &mut [f32::NAN; 2048],
+        work: &mut [Complex32::new(f32::NAN, f32::NAN); 512],
+    };
+    let mut stereo = AacStreamDecoder::try_new(&[0x12, 0x10], 0, 0)?;
+    let mut mono = AacStreamDecoder::from_adts(48_000, 1)?;
+    let mut reference = AacFrameDecoder::from_adts(44_100, 2)?;
+    let mut input = STEREO;
+    let mut other = MONO;
+    let mut output = [[0.0; 1024]; 2];
+    let mut expected = [[0.0; 1024]; 2];
+    while !input.is_empty() {
+        let packet = next_unit(&mut input);
+        let [l, r] = &mut output;
+        assert!(matches!(
+            stereo.decode_with_scratch(packet, &mut [l, &mut r[..1]], &mut scratch),
+            Err(Error::LimitError(_))
+        ));
+        assert_eq!(
+            stereo.decode_with_scratch(packet, &mut [l, r], &mut scratch)?,
+            1024
+        );
+        let [a, b] = &mut expected;
+        reference.decode_into(packet, &mut [a, b])?;
+        for (i, &value) in output.as_flattened().iter().enumerate() {
+            assert_eq!(value.to_bits(), expected.as_flattened()[i].to_bits());
+        }
+        if !other.is_empty() {
+            let packet = next_unit(&mut other);
+            mono.decode_with_scratch(packet, &mut [&mut output[0]], &mut scratch)?;
+        }
+    }
+    assert!(other.is_empty());
+    Ok(())
 }
 
 #[test]

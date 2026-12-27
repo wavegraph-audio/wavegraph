@@ -9,7 +9,10 @@
 )]
 
 use core::hint::black_box;
+use num_complex::Complex32;
+#[cfg(all(test, not(target_os = "none")))]
 use wavegraph_aac::AacFrameDecoder;
+use wavegraph_aac::{AacScratch, AacStreamDecoder};
 use wavegraph_codec::Error;
 use wavegraph_fft::ac791n::{ComplexFft, Engine};
 
@@ -30,7 +33,7 @@ type Stereo = [[f32; 1024]; 2];
 struct Buffers {
     input: [u8; INPUT.len()],
     reference: [Stereo; LENGTHS.len()],
-    pcm: Stereo,
+    pcm: [[f32; 4608]; 2],
 }
 
 impl Buffers {
@@ -38,7 +41,7 @@ impl Buffers {
         Self {
             input: [0; INPUT.len()],
             reference: [[[0.0; 1024]; 2]; LENGTHS.len()],
-            pcm: [[0.0; 1024]; 2],
+            pcm: [[0.0; 4608]; 2],
         }
     }
 }
@@ -111,7 +114,7 @@ fn next_packet<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
 }
 
 fn measure<P: Copy, E: Engine<P>>(
-    decoder: &mut AacFrameDecoder,
+    decoder: &mut AacStreamDecoder,
     buffers: &mut Buffers,
     engine: E,
     plans: [ComplexFft<P>; 2],
@@ -123,6 +126,21 @@ fn measure<P: Copy, E: Engine<P>>(
     let mut expected_jobs = [0; LENGTHS.len()];
     buffers.input.copy_from_slice(INPUT);
 
+    // Borrow the two 4608-word planes used by DJFM. Reserve the first
+    // 1024 samples of each for output. The left tail fits one 2048-word
+    // IMDCT and 512 complex values. Both spectra fit in the right tail.
+    let [left, right] = &mut buffers.pcm;
+    let (left, synthesis) = left.split_at_mut(1024);
+    let (right, bins) = right.split_at_mut(1024);
+    let (pcm, work) = synthesis.split_at_mut(2048);
+    let work = bytemuck::try_cast_slice_mut::<f32, Complex32>(work).map_err(|_| "ALIGN")?;
+    let (bins, _) = bins.as_chunks_mut::<1024>();
+    let mut scratch = AacScratch {
+        spectra: bins.first_chunk_mut().ok_or("BINS")?,
+        pcm: pcm.try_into().map_err(|_| "IMDCT")?,
+        work: work.first_chunk_mut().ok_or("FFT WORK")?,
+    };
+
     // The warmup captures reference PCM and nonzero FFT counts. Rotate
     // pass order to balance cache effects. Each mode replays the same
     // packets into the same PCM planes, retaining delay between packets.
@@ -133,8 +151,7 @@ fn measure<P: Copy, E: Engine<P>>(
             let mut stream = buffers.input.as_slice();
             for (i, n) in LENGTHS.into_iter().enumerate() {
                 let packet = black_box(next_packet(&mut stream)?);
-                let [l, r] = &mut buffers.pcm;
-                let mut planes = [l.as_mut_slice(), r.as_mut_slice()];
+                let mut planes = [&mut *left, &mut *right];
                 let row = usize::from(n == 64);
                 let offload = mode == Mode::Hardware || (mode == Mode::LongOnly && n == 512);
                 let mut calls = 0;
@@ -145,7 +162,7 @@ fn measure<P: Copy, E: Engine<P>>(
                 // any hardware waits, both rotations, and overlap-add.
                 let start = clock();
                 let frames = if offload {
-                    decoder.decode_into_with_fft(packet, &mut planes, |block| {
+                    let forward = |block: &mut [Complex32]| {
                         calls += 1;
                         // The adapter skips silent blocks. Count active
                         // inputs once, outside the recorded passes.
@@ -156,9 +173,10 @@ fn measure<P: Copy, E: Engine<P>>(
                         plans[row]
                             .process(&mut device, block)
                             .map_err(|_| Error::LimitError("FFT failed"))
-                    })
+                    };
+                    decoder.decode_with_scratch_and_fft(packet, &mut planes, &mut scratch, forward)
                 } else {
-                    decoder.decode_into(packet, &mut planes)
+                    decoder.decode_with_scratch(packet, &mut planes, &mut scratch)
                 };
                 let frames = black_box(frames);
                 let _ = black_box(&planes);
@@ -188,17 +206,19 @@ fn measure<P: Copy, E: Engine<P>>(
                 // Compare both channels after synthesis. Reject nonfinite
                 // deltas explicitly, since max can discard a NaN.
                 let reference = &mut buffers.reference[i];
-                if pass == 0 && mode == Mode::Software {
-                    reference.copy_from_slice(&buffers.pcm);
-                }
-                let actual = buffers.pcm.as_flattened();
-                for (&got, &want) in actual.iter().zip(reference.as_flattened()) {
-                    let error = (got - want).abs();
-                    let changed = mode == Mode::Software && got.to_bits() != want.to_bits();
-                    if !error.is_finite() || changed {
-                        return Err("INVALID PCM");
+                for (ch, plane) in planes.into_iter().enumerate() {
+                    if pass == 0 && mode == Mode::Software {
+                        reference[ch].copy_from_slice(plane);
                     }
-                    report.peak_error = report.peak_error.max(error);
+                    for (j, &got) in plane.iter().enumerate() {
+                        let want = reference[ch][j];
+                        let error = (got - want).abs();
+                        let changed = mode == Mode::Software && got.to_bits() != want.to_bits();
+                        if !error.is_finite() || changed {
+                            return Err("INVALID PCM");
+                        }
+                        report.peak_error = report.peak_error.max(error);
+                    }
                 }
             }
             if !stream.is_empty() {
@@ -216,7 +236,7 @@ fn simulate(engine: model::Mock) -> Result<Report, &'static str> {
 
     // Model integer packing and gain with independent Fourier sums.
     // A deterministic tick source also exercises wraparound on the host.
-    let mut decoder = AacFrameDecoder::from_adts(44_100, 2).map_err(|_| "AAC CONFIG")?;
+    let mut decoder = AacStreamDecoder::from_adts(44_100, 2).map_err(|_| "AAC CONFIG")?;
     let plan = |n| ComplexFft::new(n, FftDirection::Forward, model::Config::complex);
     let long = plan(512).ok_or("FFT 512 PLAN")?;
     let short = plan(64).ok_or("FFT 64 PLAN")?;

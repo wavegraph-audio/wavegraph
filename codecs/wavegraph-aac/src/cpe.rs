@@ -47,17 +47,25 @@ impl ChannelPair {
         self.ics1.reset();
     }
 
-    pub fn decode_ga_sce(&mut self, bs: &mut BitReader<'_>, channel: usize) -> Result<()> {
+    pub fn decode_ga_sce(
+        &mut self,
+        bs: &mut BitReader<'_>,
+        channel: usize,
+        coeffs: &mut [f32; 1024],
+    ) -> Result<()> {
         let ics = if channel == 0 {
             &mut self.ics0
         } else {
             &mut self.ics1
         };
-        ics.decode(bs, &mut self.lcg[channel], false)?;
-        Ok(())
+        ics.decode(bs, &mut self.lcg[channel], false, coeffs)
     }
 
-    pub fn decode_ga_cpe(&mut self, bs: &mut BitReader<'_>) -> Result<()> {
+    pub fn decode_ga_cpe(
+        &mut self,
+        bs: &mut BitReader<'_>,
+        spectra: &mut [[f32; 1024]; 2],
+    ) -> Result<()> {
         let common_window = bs.read_bool()?;
 
         if common_window {
@@ -86,8 +94,10 @@ impl ChannelPair {
             self.ics1.info.copy_from_common(&self.ics0.info);
         }
 
-        self.ics0.decode(bs, &mut self.lcg[0], common_window)?;
-        self.ics1.decode(bs, &mut self.lcg[0], common_window)?;
+        let [first, second] = spectra;
+        let noise = &mut self.lcg[0];
+        self.ics0.decode(bs, noise, common_window, first)?;
+        self.ics1.decode(bs, noise, common_window, second)?;
 
         // Joint-stereo decoding
         if common_window {
@@ -119,8 +129,8 @@ impl ChannelPair {
 
                         let scale = dir * factor * self.ics1.scales[band];
 
-                        let left = &self.ics0.coeffs[start..end];
-                        let right = &mut self.ics1.coeffs[start..end];
+                        let left = &first[start..end];
+                        let right = &mut second[start..end];
 
                         for (l, r) in left.iter().zip(right) {
                             *r = scale * l;
@@ -130,8 +140,8 @@ impl ChannelPair {
                         // 4.6.13.3), the mask requests a shared noise vector
                         // only when both channels use noise in this band.
                         let noise = (self.ics0.is_noise(band), self.ics1.is_noise(band));
-                        let left = &mut self.ics0.coeffs[start..end];
-                        let right = &mut self.ics1.coeffs[start..end];
+                        let left = &mut first[start..end];
+                        let right = &mut second[start..end];
                         match noise {
                             (true, true) => {
                                 // For unit-energy noise n and positive band gains
@@ -164,14 +174,21 @@ impl ChannelPair {
 
     pub fn synth_audio<E>(
         &mut self,
-        dsp: &mut dsp::Dsp,
+        scratch: &mut crate::AacScratch<'_>,
         planes: &mut [&mut [f32]],
         rate_idx: usize,
         fft: &mut dsp::Fft<'_, E>,
     ) -> core::result::Result<(), wavegraph_codec::dsp::TransformError<E>> {
-        self.ics0.synth_channel(dsp, rate_idx, planes[0], fft)?;
-        if let Some(right) = planes.get_mut(1) {
-            self.ics1.synth_channel(dsp, rate_idx, right, fft)?;
+        let mut dsp = dsp::Dsp {
+            scratch: scratch.work,
+            pcm: scratch.pcm,
+        };
+        let [left, right] = &mut *scratch.spectra;
+        self.ics0
+            .synth_channel(&mut dsp, left, rate_idx, planes[0], fft)?;
+        if let Some(dst) = planes.get_mut(1) {
+            self.ics1
+                .synth_channel(&mut dsp, right, rate_idx, dst, fft)?;
         }
         Ok(())
     }
@@ -189,9 +206,10 @@ mod tests {
             0x80, 0x6a, 0x4b, 0x44, 0x01, 0x80, 0x04, 0x90, 0x07, 0x45, 0x00, 0x00,
         ];
         let mut pair = ChannelPair::new(GASubbandInfo::find(44_100));
-        pair.decode_ga_cpe(&mut BitReader::new(&data))?;
-        let left = &pair.ics0.coeffs;
-        let right = &pair.ics1.coeffs;
+        let mut spectra = [[0.0; 1024]; 2];
+        pair.decode_ga_cpe(&mut BitReader::new(&data), &mut spectra)?;
+        let left = &spectra[0];
+        let right = &spectra[1];
         assert_ne!(left[..4], [0.0; 4]);
         assert_eq!(right[..4], [0.0; 4]);
         assert_ne!(left[4..8], [0.0; 4]);
@@ -211,14 +229,15 @@ mod tests {
             0xa1, 0x6f, 0x66, 0x4b, 0x56, 0xa8, 0x00, 0x12, 0xda, 0xb5, 0x40, 0x00,
         ];
         let mut pair = ChannelPair::new(GASubbandInfo::find(44_100));
-        pair.decode_ga_cpe(&mut BitReader::new(&data))?;
+        let mut spectra = [[0.0; 1024]; 2];
+        pair.decode_ga_cpe(&mut BitReader::new(&data), &mut spectra)?;
 
         // At 44.1 kHz the first two short bands each span four bins.
         for w in 0..8 {
             for b in 0..2 {
                 let start = w * 128 + b * 4;
-                let left = &pair.ics0.coeffs[start..start + 4];
-                let right = &pair.ics1.coeffs[start..start + 4];
+                let left = &spectra[0][start..start + 4];
+                let right = &spectra[1][start..start + 4];
                 // Squared norms should be 1 and 4 regardless of the mask.
                 assert!((left.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-5);
                 assert!((right.iter().map(|x| x * x).sum::<f32>() - 4.0).abs() < 1e-5);
@@ -243,19 +262,21 @@ mod tests {
         ];
         let mut pair = ChannelPair::new(GASubbandInfo::find(24_000));
         let mut bits = BitReader::new(&data);
-        pair.decode_ga_cpe(&mut bits)?;
+        let mut spectra = [[0.0; 1024]; 2];
+        pair.decode_ga_cpe(&mut bits, &mut spectra)?;
         assert_eq!(bits.bits_left(), 7);
         assert_eq!(pair.ics0.info.band_count(), 120);
         let bin = 7 * 128 + SWB_OFFSET_24K_SHORT[14];
-        for channel in [&pair.ics0, &pair.ics1] {
-            assert_eq!(channel.coeffs[bin], 1.0);
-            assert!(channel.coeffs[..bin].iter().all(|&x| x == 0.0));
+        for channel in &spectra {
+            assert_eq!(channel[bin], 1.0);
+            assert!(channel[..bin].iter().all(|&x| x == 0.0));
         }
 
         // At 44.1 kHz only fourteen short bands exist. A count that
         // fits the storage still has to pass the rate-specific check.
         let mut other = ChannelPair::new(GASubbandInfo::find(44_100));
-        assert!(other.decode_ga_cpe(&mut BitReader::new(&data)).is_err());
+        let mut invalid = BitReader::new(&data);
+        assert!(other.decode_ga_cpe(&mut invalid, &mut spectra).is_err());
         Ok(())
     }
 }

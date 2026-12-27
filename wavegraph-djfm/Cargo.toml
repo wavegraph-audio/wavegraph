@@ -79,6 +79,8 @@ wavegraph-voices.workspace = true
 workspace = true
 
 [dev-dependencies]
+# Reborrow part of a PCM plane as complex FFT storage in aac-bench.
+num-complex = { version = "0.4.6", default-features = false, features = ["bytemuck"] }
 # The standalone AAC benchmark owns its own engine even without key lock.
 wavegraph-fm1-core = { workspace = true, features = ["fft"] }
 fm1-graphics.workspace = true
