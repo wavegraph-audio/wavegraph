@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-aac"
 description = "Allocation-free AAC-LC frame decoder for WaveGraph"
-version.workspace = true
+version = "0.3.0"
 edition = "2024"
 rust-version.workspace = true
 license = "MPL-2.0"

@@ -61,7 +61,7 @@ table.
 
 ## Cosine transforms
 
-[wavegraph-fft](../../wavegraph-fft) supplies the six- and 18-point
+[wavegraph-fft](https://docs.rs/wavegraph-fft/0.3.0/) supplies the six- and 18-point
 DCT-IV kernels and the 32-point synthesis DCT-II. The decoder keeps
 the MPEG windows, overlap history, and polyphase synthesis filter.
 

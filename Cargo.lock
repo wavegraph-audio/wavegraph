@@ -8161,7 +8161,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-aac"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "libm",
  "wavegraph-codec",
@@ -8170,7 +8170,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-alac"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "wavegraph-codec",
 ]
@@ -8352,7 +8352,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-flac"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "pi32v2",
@@ -8519,7 +8519,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-mp3"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "libm",
@@ -8539,7 +8539,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-pcm"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "wavegraph-codec",
 ]
@@ -8671,7 +8671,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-vorbis"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "num-traits",
  "wavegraph-codec",
