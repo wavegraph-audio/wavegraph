@@ -8640,6 +8640,7 @@ dependencies = [
  "wavegraph-fx",
  "wavegraph-monosynth",
  "wavegraph-patterns",
+ "wavegraph-polysynth",
  "wavegraph-sequencer",
  "wavegraph-ui",
  "wavegraph-voices",

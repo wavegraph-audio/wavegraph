@@ -28,6 +28,50 @@ fn accept(reader: &mut Reader<'_>, last: &mut Settings, rack: &mut Rack) {
 }
 
 #[test]
+fn poly_meter_tracks_non_priority_releases_and_rejects_stale_assignments() {
+    use crate::instrument::Instrument::{Mono, Poly};
+    let mut c = Controls::new();
+    let mut rack = Rack::new(48_000.);
+    let mut last = c.settings;
+    let mut snapshots = Snapshots::new();
+    let (mut writer, mut reader) = snapshots.split();
+    let meters = super::Meters::new();
+    let mut update = |rack: &mut Rack, c: &Controls| {
+        accept(&mut reader, &mut last, rack);
+        let peaks = rack.render(&mut [0.; 128]);
+        let assignments = c.patterns.assignments();
+        meters.publish(rack, peaks, assignments);
+        meters.poly_notes(0, assignments[0])
+    };
+    c.assign(0, Poly);
+    for n in [0, 37, 41, 45, 48, 52, 55] {
+        send(&mut c, &mut writer, event(9, n, 1.));
+    }
+    assert_eq!(update(&mut rack, &c), [55, 52, 48, 45, 41, 37].map(Some));
+    send(&mut c, &mut writer, event(9, 45, 0.));
+    assert_eq!(update(&mut rack, &c), [55, 52, 48, 41, 37, 0].map(Some));
+    assert_eq!(rack.gate(0).map(|n| n.number), Some(55));
+
+    c.assign(0, Mono);
+    c.assign(0, Poly);
+    assert_eq!(meters.poly_notes(0, c.patterns.assignments()[0]), [None; 6]);
+    writer.publish(&c);
+    assert_eq!(update(&mut rack, &c), [None; 6]);
+    let mut audio = [1.; 128];
+    rack.render(&mut audio);
+    assert_eq!(audio, [0.; 128]);
+
+    // Only the new attack after STOP survives a merged publication.
+    send(&mut c, &mut writer, event(9, 60, 1.));
+    send(&mut c, &mut writer, event(3, 22, 0.));
+    send(&mut c, &mut writer, event(9, 65, 1.));
+    assert_eq!(
+        update(&mut rack, &c),
+        [Some(65), None, None, None, None, None]
+    );
+}
+
+#[test]
 fn mono_gate_lamp_follows_the_sounding_clip_and_ignores_old_assignments() {
     use crate::instrument::Instrument::{Mono, Tb303};
     use wavegraph_core::midi::Note;

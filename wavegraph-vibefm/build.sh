@@ -25,11 +25,10 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Ctarget-feature=+atomics,+bulk-memory,+muta
 # readable by VIBE hosts that implement the earlier Wasm instruction set.
 rust_host=$(rustc -vV | sed -n 's/^host: //p')
 linker="$(rustc --print sysroot)/lib/rustlib/$rust_host/bin/rust-lld"
-# With four instrument banks per strip, Rust 1.100.1 uses 254576 bytes in
-# start_controls alone. Reserve one more 64 KiB page than the SDK's 256 KiB
-# for its callers and the nested factory clip decoder.
+# Inactive pattern banks initialize on demand. The largest frames for
+# audio startup and project loading run separately on the SDK's 256 KiB stack.
 "$linker" -flavor wasm --no-entry --export-dynamic --shared-memory \
-    --max-memory=67108864 -z stack-size=327680 --export=__heap_base \
+    --max-memory=67108864 -z stack-size=262144 --export=__heap_base \
     --export=__data_end --compress-relocations --strip-debug \
     "$out/obj/vibe_sdk.o" "$out/obj/vibe_font.o" \
     "$target_dir/$target/firmware/libwavegraph_vibefm.a" -o "$out/wavegraph-vibefm.wasm"

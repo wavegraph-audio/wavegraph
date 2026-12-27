@@ -72,7 +72,7 @@ fn tap_to_load_and_menu_recall_preserve_both_kits_and_the_other_strips() {
     use crate::instrument::Instrument::{Tb303, Tr808, Tr909};
     let mut c = Controls::new();
     tap(&mut c, 16, 12);
-    tap(&mut c, 125, 156);
+    tap(&mut c, 125, 120);
     assert_eq!(c.instrument(0), Tr808);
     let initial = c.settings.kits[2].levels[0];
     c.settings.kits[0].levels[0] = 17;
@@ -256,6 +256,57 @@ fn tap(c: &mut Controls, x: u16, y: u16) {
 }
 
 #[test]
+fn poly_tracks_non_priority_releases_duplicate_owners_and_seventh_note() {
+    use crate::instrument::Instrument;
+    let mut c = Controls::new();
+    tap(&mut c, 16, 10);
+    tap(&mut c, 80, 240);
+    assert_eq!(c.instrument(0), Instrument::Poly);
+    let held = |c: &Controls| c.settings.keys[0].map(|key| key.map(|k| k.note.number));
+    for pitch in 60..=66 {
+        emit(&mut c, NOTE, pitch, true, [0; 3], 0.75);
+    }
+    assert_eq!(held(&c), [66, 65, 64, 63, 62, 61].map(Some));
+    emit(&mut c, NOTE, 62, false, [0; 3], 0.);
+    assert_eq!(held(&c), [66, 65, 64, 63, 61, 60].map(Some));
+    emit(&mut c, NOTE, 61, true, [3, 2, 0], 1.);
+    assert_eq!(held(&c), [61, 66, 65, 64, 63, 60].map(Some));
+    emit(&mut c, NOTE, 66, true, [0; 3], 1.);
+    emit(&mut c, MIDI, 0, false, [0xb3, 123, 0], 0.);
+    assert_eq!(held(&c), [66, 65, 64, 63, 61, 60].map(Some));
+    turn(&mut c, 4, 1.);
+    assert_eq!(held(&c), [None; 6]);
+}
+
+#[test]
+fn chord_selector_and_synth_patches_stay_local_to_the_strip() {
+    use crate::{instrument::Instrument, poly::Chord, synth::Page::Tone};
+    let mut c = Controls::new();
+    c.assign(0, Instrument::Poly);
+    c.assign(1, Instrument::Poly);
+    let initial = c.settings.poly[0];
+    let mono = c.settings.synth[0];
+    turn(&mut c, 0, 4.);
+    turn(&mut c, 5, 0.75);
+    button(&mut c, 6, true);
+    turn(&mut c, 5, -1.);
+    button(&mut c, 6, false);
+    assert_eq!(c.settings.chord[0], Chord::Minor11);
+    assert_eq!(c.synth_patch(0).selector(Tone), initial.selector(Tone));
+    assert_eq!(c.settings.chord[1], Chord::Off);
+    let edited = c.synth_patch(0);
+    assert_ne!(edited, initial);
+    assert_eq!(c.synth_patch(1), initial);
+    c.assign(0, Instrument::Mono);
+    assert_eq!(c.synth_patch(0), mono);
+    c.assign(0, Instrument::Poly);
+    assert_eq!(c.synth_patch(0), edited);
+    assert_eq!(c.settings.chord[0], Chord::Minor11);
+    tap(&mut c, 45, 90);
+    assert_eq!(c.settings.chord[0], Chord::Off);
+}
+
+#[test]
 fn monosynth_encoder_pages_preserve_pwm_and_independent_contours() {
     use crate::{
         instrument::Instrument,
@@ -306,7 +357,7 @@ fn mono_touch_gestures_cannot_leak_between_controls_or_copies() {
 
     let mut c = Controls::new();
     tap(&mut c, 16, 10);
-    tap(&mut c, 80, 225);
+    tap(&mut c, 80, 200);
     assert_eq!(c.instrument(0), Instrument::Mono);
     let factory = c.settings.synth[0];
     finger(&mut c, 0, 180, 227);

@@ -17,6 +17,7 @@ wavegraph-envelopes.workspace = true
 wavegraph-fx.workspace = true
 wavegraph-monosynth = { workspace = true, features = ["ui"] }
 wavegraph-patterns = { workspace = true, features = ["acid-rack"] }
+wavegraph-polysynth = { workspace = true, features = ["ui"] }
 wavegraph-sequencer.workspace = true
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
 wavegraph-voices.workspace = true

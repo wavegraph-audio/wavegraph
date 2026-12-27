@@ -13,7 +13,7 @@ use crate::{
         PatternPage,
         page::{Hit, Tool},
     },
-    synth::Page as SynthPage,
+    synth::{Page as SynthPage, Patch},
 };
 use wavegraph_303::{
     FactoryPreset, Message, Parameter,
@@ -98,6 +98,22 @@ impl Controls {
         self.patterns.instrument(ch)
     }
 
+    pub(crate) fn synth_patch(&self, ch: usize) -> Patch {
+        if self.instrument(ch) == Instrument::Poly {
+            self.settings.poly[ch]
+        } else {
+            self.settings.synth[ch]
+        }
+    }
+
+    fn patch_mut(&mut self, ch: usize) -> &mut Patch {
+        if self.instrument(ch) == Instrument::Poly {
+            &mut self.settings.poly[ch]
+        } else {
+            &mut self.settings.synth[ch]
+        }
+    }
+
     /// Apply the engine, its controls, and its sequencer bank in one
     /// publication. The strip retains its mixer state and track identity.
     pub(crate) fn assign(&mut self, ch: usize, next: Instrument) {
@@ -111,6 +127,7 @@ impl Controls {
             self.fractions.fill(0.);
         }
         self.settings.notes[ch] = crate::link::LiveGate::default();
+        self.settings.keys[ch] = [None; crate::poly::VOICES];
         for hit in &mut self.settings.hits[ch] {
             hit.1 = 0;
         }
@@ -171,7 +188,7 @@ impl Controls {
             } else {
                 c"TOOLS"
             }
-        } else if self.instrument(self.channel) == Instrument::Mono {
+        } else if self.instrument(self.channel).is_synth() {
             c"PAGE"
         } else if self.instrument(self.channel) == Instrument::Tb303 {
             c"ROW"
@@ -246,6 +263,9 @@ impl Controls {
         }
     }
     fn publish_note(&mut self) {
+        if self.instrument(self.channel) == Instrument::Poly {
+            self.settings.keys[self.channel] = self.notes.keys();
+        }
         if self.instrument(self.channel).is_melodic() {
             self.settings.notes[self.channel] = crate::link::LiveGate {
                 note: self
@@ -459,9 +479,15 @@ impl Controls {
                 }
                 self.edit_pattern();
             }
-            5 if self.page == Page::Sound && self.instrument(ch) == Instrument::Mono => {
+            5 if self.page == Page::Sound
+                && self.shift
+                && self.instrument(ch) == Instrument::Poly =>
+            {
+                self.turn_chord(d);
+            }
+            5 if self.page == Page::Sound && self.instrument(ch).is_synth() => {
                 let page = self.synth_page[ch];
-                let (value, max) = self.settings.synth[ch].selector(page);
+                let (value, max) = self.synth_patch(ch).selector(page);
                 self.synth_select(moved(value, delta, max));
             }
             5 if self.page == Page::Sound && self.instrument(ch) == Instrument::Tb303 => {
@@ -487,9 +513,9 @@ impl Controls {
             0..=3 => {
                 let i = usize::from(id);
                 match self.page {
-                    Page::Sound if self.instrument(ch) == Instrument::Mono => {
+                    Page::Sound if self.instrument(ch).is_synth() => {
                         let page = self.synth_page[ch];
-                        let patch = &mut self.settings.synth[ch];
+                        let patch = self.patch_mut(ch);
                         if let Some((value, max)) = patch.position(page, i) {
                             patch.set(page, i, moved(value, delta, max));
                         }
@@ -537,7 +563,7 @@ impl Controls {
     fn button(&mut self, id: u8, down: bool) {
         if id == 6 {
             self.shift = down;
-            self.fractions[4] = 0.;
+            self.fractions[4..=5].fill(0.);
             if !down && self.picker.is_some_and(|p| p.held) {
                 self.close_picker(true);
             }
@@ -604,7 +630,7 @@ impl Controls {
             1 | 10 | 16 => self.navigate(Page::Sound),
             2 | 14 => self.navigate(Page::Mix),
             3 => self.settings.muted[ch] = !self.settings.muted[ch],
-            4 if self.instrument(ch) == Instrument::Mono => {
+            4 if self.instrument(ch).is_synth() => {
                 self.synth_page[ch] = self.synth_page[ch].next();
                 self.navigate(Page::Sound);
             }
@@ -627,22 +653,25 @@ impl Controls {
             _ => {}
         }
     }
+    fn turn_chord(&mut self, delta: i8) {
+        let chord = &mut self.settings.chord[self.channel];
+        *chord = chord.turn(delta);
+    }
     fn synth_select(&mut self, index: u8) {
         let ch = self.channel;
         let page = self.synth_page[ch];
-        let patch = &mut self.settings.synth[ch];
-        if index != patch.selector(page).0 {
+        if index != self.synth_patch(ch).selector(page).0 {
             // A new source must not redirect an in-flight finger or a
             // fractional detent to the other envelope.
             self.drag = None;
             self.fractions[..4].fill(0.);
-            patch.select(page, index);
+            self.patch_mut(ch).select(page, index);
         }
     }
     fn synth_fader(&mut self, i: usize, y: i32) {
         let ch = self.channel;
         let page = self.synth_page[ch];
-        let patch = &mut self.settings.synth[ch];
+        let patch = self.patch_mut(ch);
         if let Some((_, max)) = patch.position(page, i) {
             patch.set(page, i, synth::fader_at(y, max));
             self.drag = Some(Drag::Synth(i));
@@ -725,8 +754,17 @@ impl Controls {
                 Some(mixer::Action::Mute(i)) => self.settings.muted[i] = !self.settings.muted[i],
                 None => {}
             },
-            Page::Sound if self.instrument(ch) == Instrument::Mono => {
-                match synth::hit(x, y, self.synth_page[ch]) {
+            Page::Sound if self.instrument(ch).is_synth() => {
+                match synth::hit(
+                    x,
+                    y,
+                    self.synth_page[ch],
+                    self.instrument(ch) == Instrument::Poly,
+                ) {
+                    Some(synth::Hit::Chord) => {
+                        self.fractions[5] = 0.;
+                        self.turn_chord(1);
+                    }
                     Some(synth::Hit::Page(page)) => {
                         self.synth_page[ch] = page;
                         self.navigate(Page::Sound);
@@ -792,7 +830,7 @@ impl Controls {
             // synthetic release. Do not commit an instrument on that edge.
             BUTTON if event.id == 6 && event.down == 0 && event.value < 0. => {
                 self.shift = false;
-                self.fractions[4] = 0.;
+                self.fractions[4..=5].fill(0.);
                 if let Some(picker) = &mut self.picker {
                     picker.held = false;
                 }

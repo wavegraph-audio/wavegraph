@@ -7,22 +7,34 @@ pub(crate) enum Instrument {
     Tr808,
     Tr909,
     Mono,
+    Poly,
 }
 
 impl Instrument {
-    pub(crate) const ALL: [Self; 4] = [Self::Tb303, Self::Tr808, Self::Tr909, Self::Mono];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Tb303,
+        Self::Tr808,
+        Self::Tr909,
+        Self::Mono,
+        Self::Poly,
+    ];
     pub(crate) const DEFAULTS: [Self; 4] = [Self::Tb303, Self::Tb303, Self::Tr808, Self::Tr909];
 
-    /// Both pitched voices use the monophonic grid and the external note bus.
+    /// The subtractive instruments share the same three sound pages.
+    pub(crate) const fn is_synth(self) -> bool {
+        matches!(self, Self::Mono | Self::Poly)
+    }
+
+    /// Pitched voices share the single-root grid and external note bus.
     pub(crate) const fn is_melodic(self) -> bool {
-        matches!(self, Self::Tb303 | Self::Mono)
+        matches!(self, Self::Tb303) || self.is_synth()
     }
 
     /// Odd-numbered strips start with the low bass line, even ones with
     /// the high answer. Kit identity never depends on the strip number.
     pub(crate) const fn model(self, ch: usize) -> usize {
         match self {
-            Self::Tb303 | Self::Mono => ch % 2,
+            Self::Tb303 | Self::Mono | Self::Poly => ch % 2,
             Self::Tr808 => 2,
             Self::Tr909 => 3,
         }
@@ -34,6 +46,7 @@ impl Instrument {
             Self::Tr808 => "TR-808",
             Self::Tr909 => "TR-909",
             Self::Mono => "MONOSYNTH",
+            Self::Poly => "POLYSYNTH",
         }
     }
 
@@ -54,6 +67,7 @@ impl Instrument {
             Self::Tr808 => 1,
             Self::Tr909 => 2,
             Self::Mono => 3,
+            Self::Poly => 4,
         }
     }
 

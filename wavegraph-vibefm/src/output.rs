@@ -6,7 +6,8 @@ use wavegraph_core::{
 };
 use wavegraph_sequencer::track::{NoteRoute, TrackId};
 
-/// The route follows a mixer strip. Every strip can host a 303 or Monosynth.
+/// The route follows a melodic strip. Polyphonic patches send the current
+/// root so MIDI and the single pitch/gate pair agree even during a chord.
 pub(crate) const BASS_TRACKS: [TrackId; 4] = [
     TrackId::new(1).expect("first track"),
     TrackId::new(2).expect("second track"),

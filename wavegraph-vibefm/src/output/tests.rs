@@ -50,6 +50,48 @@ fn accept(c: &Controls, last: &mut Settings, rack: &mut Rack<Probe>) {
 }
 
 #[test]
+fn poly_out_mirrors_only_the_newest_root_and_ignores_voicing_changes() {
+    use crate::{instrument::Instrument, poly::Chord};
+    let mut c = Controls::new();
+    let mut last = c.settings;
+    let mut rack = Rack::with_port(48_000., Probe::default());
+    c.assign(0, Instrument::Poly);
+    rack.assign(0, Instrument::Poly, 0);
+    input(&mut c, 3, 0, true, 0.);
+    for n in [48, 55, 60] {
+        input(&mut c, 9, n, true, 1.);
+    }
+    accept(&c, &mut last, &mut rack);
+    rack.render(&mut [0.; 128]);
+    assert_eq!(rack.output.port.volts.to_bits(), 2.0f32.to_bits());
+    assert!(rack.output.port.gate);
+    input(&mut c, 9, 55, false, 0.);
+    c.settings.chord[0] = Chord::Minor11;
+    accept(&c, &mut last, &mut rack);
+    assert_eq!(rack.poly_notes(0), [60, 63, 67, 70, 74, 77].map(Some));
+    assert_eq!(rack.output.port.midi, [(0, [0x90, 60, 127])]);
+
+    input(&mut c, 9, 60, false, 0.);
+    accept(&c, &mut last, &mut rack);
+    rack.render(&mut [0.; 128]);
+    assert!(rack.output.port.gate);
+    assert_eq!(rack.output.port.volts.to_bits(), 1.0f32.to_bits());
+    input(&mut c, 9, 48, false, 0.);
+    accept(&c, &mut last, &mut rack);
+    rack.render(&mut [0.; 128]);
+    assert!(!rack.output.port.gate);
+    assert_eq!(
+        rack.output.port.midi,
+        [
+            (0, [0x90, 60, 127]),
+            (0, [0x90, 48, 127]),
+            (0, [0x80, 60, 64]),
+            (0, [0x80, 48, 64]),
+        ]
+    );
+}
+
+#[test]
 fn mono_output_shares_legato_gate_and_cuts_on_switch_to_303() {
     use crate::instrument::Instrument;
     let mut rack = Rack::with_port(48_000., Probe::default());

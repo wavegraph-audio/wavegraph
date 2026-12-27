@@ -113,8 +113,8 @@ impl ControlFlow {
         rings[4] = Some(f32::from(u8::try_from(ch).expect("channel")) / 3.);
         rings[6] = Some(f32::from(c.patterns.slot(ch)) / 15.);
         match c.page {
-            Page::Sound if c.instrument(ch) == Instrument::Mono => {
-                let patch = c.settings.synth[ch];
+            Page::Sound if c.instrument(ch).is_synth() => {
+                let patch = c.synth_patch(ch);
                 let page = c.synth_page[ch];
                 let (value, max) = patch.selector(page);
                 rings[5] = Some(f32::from(value) / f32::from(max));

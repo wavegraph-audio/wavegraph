@@ -9,10 +9,11 @@ use crate::{
     instrument::{Assignment, Instrument},
     output::{DISCONNECTED, Port},
     panel::drums::DrumPanel,
+    poly::{Chord, Keys, VOICES},
     rack::Rack,
     synth::Patch,
 };
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use wavegraph_303::{FactoryPreset, Message, Parameter, Program};
 use wavegraph_core::midi::Note;
 use wavegraph_sequencer::{Shuffle, Transport, track::NoteRoute};
@@ -70,6 +71,9 @@ pub(crate) struct Settings {
     pub(crate) note_route: NoteRoute<u8>,
     pub(crate) bass: [Bass; 4],
     pub(crate) synth: [Patch; 4],
+    pub(crate) poly: [Patch; 4],
+    pub(crate) keys: [Keys; 4],
+    pub(crate) chord: [Chord; 4],
     pub(crate) levels: [u8; 4],
     pub(crate) muted: [bool; 4],
     pub(crate) kits: [DrumPanel; 4],
@@ -86,6 +90,9 @@ impl Settings {
                 Bass::new(u8::try_from(Instrument::Tb303.model(ch)).expect("bass preset"))
             }),
             synth: [Patch::initial(); 4],
+            poly: [Patch::poly(); 4],
+            keys: [[None; VOICES]; 4],
+            chord: [Chord::Off; 4],
             revision: 0,
             note_route: DISCONNECTED,
             levels: [127; 4],
@@ -151,15 +158,22 @@ impl Settings {
             if self.synth[ch] != before.synth[ch] {
                 rack.set_synth(ch, self.synth[ch]);
             }
-            if !rack.sequence.instrument(ch).is_melodic() {
+            if self.poly[ch] != before.poly[ch] {
+                rack.set_poly(ch, self.poly[ch]);
+            }
+            let instrument = rack.sequence.instrument(ch);
+            if !instrument.is_melodic() {
                 continue;
             }
             let gate = self.notes[ch];
             let previous = before.notes[ch];
-            if gate != previous || stopped {
+            let slide = !stopped && previous.note.is_some() && previous.phrase == gate.phrase;
+            if instrument == Instrument::Poly {
+                // The most recent key alone cannot reveal a lower key-up,
+                // a new chord shape, or a retrigger on another voice.
+                rack.poly_keys(ch, self.keys[ch], self.chord[ch], slide, gate.silence);
+            } else if gate != previous || stopped {
                 if let Some(note) = gate.note {
-                    let slide =
-                        !stopped && previous.note.is_some() && previous.phrase == gate.phrase;
                     rack.live_note(ch, note.number, note.velocity, slide);
                 } else if let Some(note) = previous.note {
                     rack.release(ch, note.number, gate.silence);
@@ -332,7 +346,7 @@ impl Reader<'_> {
 pub(crate) struct Meters {
     peaks: [AtomicU32; 4],
     active: AtomicU32,
-    gates: [AtomicU32; 4],
+    gates: [AtomicU64; 4],
     assignments: [AtomicU32; 4],
     // Each playhead carries the sounding slot, even before the audio thread
     // has received a newly selected one from the UI.
@@ -343,7 +357,7 @@ impl Meters {
         Self {
             peaks: [const { AtomicU32::new(0) }; 4],
             active: AtomicU32::new(0),
-            gates: [const { AtomicU32::new(0) }; 4],
+            gates: [const { AtomicU64::new(0) }; 4],
             assignments: [const { AtomicU32::new(0) }; 4],
             steps: [const { AtomicU32::new(u32::MAX) }; 4],
         }
@@ -360,12 +374,18 @@ impl Meters {
         self.active
             .store(u32::from_le_bytes(rack.active_drums()), Relaxed);
         for (i, meter) in self.steps.iter().enumerate() {
-            // Pitch and velocity must describe the same held key. A zero
-            // velocity identifies a closed gate, even during the release tail.
-            let gate = rack
-                .gate(i)
-                .map_or(0, |n| u32::from_le_bytes([n.number, n.velocity, 0, 0]));
-            self.gates[i].store(gate, Relaxed);
+            // Publish root, velocity, and six pitches as one observation.
+            // MIDI pitch zero is valid, so use bit seven for each open gate.
+            let mut gate = [0; 8];
+            if let Some(note) = rack.gate(i) {
+                gate[0] = note.number;
+                gate[1] = note.velocity;
+                if assignments[i].instrument == Instrument::Poly {
+                    let pitches = rack.poly_notes(i).map(|n| n.map_or(0, |p| p | 0x80));
+                    gate[2..].copy_from_slice(&pitches);
+                }
+            }
+            self.gates[i].store(u64::from_le_bytes(gate), Relaxed);
             let (slot, step) = rack.sequence.position(i).unwrap_or((255, 255));
             let [lo, hi, ..] = rack.sequence.generation().to_le_bytes();
             meter.store(u32::from_le_bytes([slot, step, lo, hi]), Relaxed);
@@ -394,6 +414,20 @@ impl Meters {
         }
         let [number, velocity, ..] = self.gates[channel].load(Relaxed).to_le_bytes();
         (velocity != 0).then_some(Note { number, velocity })
+    }
+    pub(crate) fn poly_notes(
+        &self,
+        channel: usize,
+        assignment: Assignment,
+    ) -> [Option<u8>; VOICES] {
+        if assignment.instrument != Instrument::Poly || !self.current(channel, assignment) {
+            return [None; VOICES];
+        }
+        let bytes = self.gates[channel].load(Relaxed).to_le_bytes();
+        core::array::from_fn(|i| {
+            let pitch = bytes[i + 2];
+            (pitch & 0x80 != 0).then_some(pitch & 0x7f)
+        })
     }
     pub(crate) fn clear(&self) {
         self.take_peaks();
