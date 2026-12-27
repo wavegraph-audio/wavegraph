@@ -203,7 +203,7 @@ pub const SCRATCH_LEN: usize = 2 * 2 * 576;
 
 /// Only the reservoir and the two filter histories survive a packet boundary.
 pub struct Layer3 {
-    overlap: [[[f32; 18]; 32]; 2],
+    overlap: [[hybrid_synthesis::Tail; 32]; 2],
     synthesis: [synthesis::SynthesisState; 2],
     reservoir: BitReservoir,
 }
@@ -216,7 +216,7 @@ pub struct Frame<'a> {
 impl Layer3 {
     pub const fn new() -> Self {
         Self {
-            overlap: [[[0f32; 18]; 32]; 2],
+            overlap: [[hybrid_synthesis::Tail::Empty; 32]; 2],
             synthesis: [const { synthesis::SynthesisState::new() }; 2],
             reservoir: BitReservoir::new(),
         }
@@ -226,7 +226,7 @@ impl Layer3 {
         for state in &mut self.synthesis {
             state.reset();
         }
-        self.overlap.fill([[0.0; 18]; 32]);
+        self.overlap.fill([hybrid_synthesis::Tail::Empty; 32]);
         self.reservoir.clear();
     }
 

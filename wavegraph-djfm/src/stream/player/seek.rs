@@ -174,11 +174,11 @@ struct Bookmark {
     phase: u8,
 }
 
-// Fit as many full FAT cursors as possible into the idle MP3 decoder.
+// Fit as many full FAT cursors as possible into the deck's codec slot.
 // Keeping the cluster and offset together avoids a walk from the start
 // of the file on fragmented drives. At 4096 frames per packet and
 // 48 kHz, 180 consecutive boundaries span over 15 seconds.
-const PACKETS: usize = size_of::<super::Mp3FrameDecoder>() / size_of::<Option<Bookmark>>();
+const PACKETS: usize = super::SLOT_BYTES / size_of::<Option<Bookmark>>();
 
 pub(super) struct Index([Option<Bookmark>; PACKETS]);
 

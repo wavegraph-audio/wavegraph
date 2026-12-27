@@ -517,12 +517,19 @@ pub(crate) fn pull(
 // MP3 needs a reservoir and synthesis histories across packets. Native
 // FLAC packets are independent (RFC 9639 section 9), so that same static
 // storage can index a long backspin without taking a single PCM frame.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Each deck owns one static slot. Boxing the FLAC index would require a heap."
+)]
 enum Workspace {
     Mp3(Mp3FrameDecoder),
     Flac(seek::Index),
 }
 
-const _: () = assert!(size_of::<Workspace>() <= size_of::<Mp3FrameDecoder>() + 8);
+// Preserve the original deck budget even when one decoder shrinks.
+// The FLAC packet ring needs the entire slot to retain its seek span.
+const SLOT_BYTES: usize = if size_of::<usize>() == 4 { 9240 } else { 9264 };
+const _: () = assert!(size_of::<Workspace>() <= SLOT_BYTES + 8);
 
 fn decoder() -> Workspace {
     Workspace::Mp3(Mp3FrameDecoder::new())
