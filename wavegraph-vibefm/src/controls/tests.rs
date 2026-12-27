@@ -154,14 +154,14 @@ fn resonance_drag_uses_the_captured_native_value_and_shift_fine_motion() {
     let mut c = Controls::new();
     let parameter = Parameter::Resonance;
     c.automation[0][parameter as usize] = 91;
-    finger(&mut c, 0, 165, 106);
-    finger(&mut c, 1, 25, 105);
+    finger(&mut c, 0, 200, 117);
+    finger(&mut c, 1, 25, 116);
     let value = |c: &Controls| c.settings.bass[0].program.resonance;
     assert!((value(&c) - 92.0 / 127.0).abs() < f32::EPSILON);
     button(&mut c, 6, true);
-    finger(&mut c, 1, 25, 104);
+    finger(&mut c, 1, 25, 115);
     assert!((value(&c) - 92.12 / 127.0).abs() < f32::EPSILON);
-    finger(&mut c, 2, 25, 104);
+    finger(&mut c, 2, 25, 115);
     turn(&mut c, 1, 1.0);
     assert_eq!(value(&c), 0.74);
 }
@@ -177,13 +177,13 @@ fn bass_switch_stops_and_second_encoder_row_edit_the_selected_voice() {
         c.settings.bass[0].program.midi_value(Parameter::Overdrive),
         0
     );
-    finger(&mut c, 0, 311, 57);
+    finger(&mut c, 0, 450, 51);
     assert_eq!(c.row[0], 2);
     assert_eq!(
         c.settings.bass[0].program.midi_value(Parameter::Waveform),
         127
     );
-    finger(&mut c, 0, 409, 57);
+    finger(&mut c, 0, 200, 233);
     assert_eq!(
         c.settings.bass[0].program.midi_value(Parameter::Muffler),
         64

@@ -384,19 +384,19 @@ impl Footer {
 fn scope(frame: &mut Frame<'_>, trace: &Trace) {
     let theme = Tb303::COLOR_SCHEME.to_rgb565();
     let glass = theme.scope.glass;
-    frame.rect(0, 232, 480, 50, glass);
-    for x in (0..480).step_by(24) {
-        frame.rect(x, 232, 1, 50, theme.scope.grid);
+    frame.rect(249, 179, 218, 90, glass);
+    for x in (262..466).step_by(24) {
+        frame.rect(x, 179, 1, 90, theme.scope.grid);
     }
-    for y in [245, 269] {
-        frame.rect(0, y, 480, 1, theme.scope.grid);
+    for y in [200, 248] {
+        frame.rect(249, y, 218, 1, theme.scope.grid);
     }
-    frame.rect(0, 257, 480, 1, theme.scope_center);
+    frame.rect(249, 224, 218, 1, theme.scope_center);
     let step = i32::try_from(trace.len() - 1).expect("scope points");
     let point = |i: usize| {
         Point::new(
-            i32::try_from(i).expect("scope point") * 479 / step,
-            257 - i32::from(trace[i]) * 23 / 127,
+            249 + i32::try_from(i).expect("scope point") * 217 / step,
+            224 - i32::from(trace[i]) * 42 / 127,
         )
     };
     let style = PrimitiveStyle::with_stroke(theme.scope.trace, 1);
@@ -405,9 +405,9 @@ fn scope(frame: &mut Frame<'_>, trace: &Trace) {
             .into_styled(style)
             .draw(frame);
     }
-    frame.rect(2, 233, 49, 11, glass);
+    frame.rect(253, 182, 51, 11, glass);
     frame.text(
-        Point::new(4, 233),
+        Point::new(255, 182),
         "BASS OUT",
         LEGEND,
         1,
@@ -503,7 +503,7 @@ fn help(frame: &mut Frame<'_>, sequencer: bool, instrument: Instrument) {
             ("SHIFT + A", "Swap instrument. Release SHIFT to load"),
             ("B / SOUND", "303 preset or drum voice. SHIFT+B for gain"),
             ("DATA / PATTERN", "Choose a pattern on the current channel"),
-            ("1-4 / SOUND", "Edit dials. F5 selects the 303 row"),
+            ("1-4 / SOUND", "Edit dials. F5 selects the 303 bank"),
             ("1-4 / MIX", "Set levels. Tap a channel's mute switch"),
             ("F6 / SEQ", "Edit patterns. HOME there for help"),
             ("PLAY / STOP", "Start or stop the four patterns"),

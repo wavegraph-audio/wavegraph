@@ -308,6 +308,11 @@ impl Program {
         reason = "The nearest controller position is bounded to 0..=127."
     )]
     pub fn midi_value(&self, parameter: Parameter) -> u8 {
+        // Round only at the seven-bit boundary.
+        (self.controller_position(parameter) + 0.5) as u8
+    }
+
+    pub(crate) fn controller_position(&self, parameter: Parameter) -> f32 {
         // Invert the native control sweeps. Taking log2(f/62.5) recovers
         // octaves above the nominal bottom of the dial. The two switches
         // return representative positions inside their controller regions.
@@ -329,22 +334,21 @@ impl Program {
             Parameter::Overdrive => self.overdrive,
             Parameter::Waveform => {
                 return if self.waveform == Waveform::Sawtooth {
-                    0
+                    0.0
                 } else {
-                    127
+                    127.0
                 };
             }
             Parameter::Muffler => {
                 return match self.muffler {
-                    Muffler::Off => 0,
-                    Muffler::One => 64,
-                    Muffler::Two => 127,
+                    Muffler::Off => 0.0,
+                    Muffler::One => 64.0,
+                    Muffler::Two => 127.0,
                 };
             }
         };
 
-        // Clamp and round only at the seven-bit boundary.
-        (127.0 * unit.clamp(0.0, 1.0) + 0.5) as u8
+        127.0 * unit.clamp(0.0, 1.0)
     }
 }
 

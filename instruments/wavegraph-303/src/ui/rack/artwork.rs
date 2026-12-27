@@ -8,8 +8,69 @@ use wavegraph_ui::{Painter, PathElement, PathPainter, Point, Rect, palette::TB30
 /// The visible flutes run down from this cap to the foot of the shaft.
 const CAP: (i16, i16) = (-1, -3);
 
+/// Metal cap and printed scale independent of the parameter binding.
+/// A desktop rack chooses the size from the dial's role. A touch panel
+/// can use the same full-size hardware for every rotary control.
+#[derive(Clone, Copy, Debug)]
+pub struct DialArt {
+    center: (f32, f32),
+    scale: u8,
+}
+
 impl RackDial {
+    fn art(self) -> DialArt {
+        DialArt {
+            center: self.center,
+            scale: self.scale(),
+        }
+    }
+
     /// Paint the stationary socket, fluted shaft, cap, and printed scale.
+    ///
+    /// # Errors
+    /// Returns the first painter error.
+    pub fn paint_body<P: Painter<Color = u32> + ?Sized>(
+        self,
+        painter: &mut P,
+    ) -> Result<(), P::Error> {
+        self.art().paint_body(painter, core::convert::identity)
+    }
+
+    /// Paint the index cut into the cap. A position of 0..=127 spans the
+    /// travel. Fractional positions retain fine edits and frequency readback.
+    ///
+    /// # Errors
+    /// Returns the painter error.
+    pub fn paint_pointer<P: PathPainter<Color = u32> + ?Sized>(
+        self,
+        painter: &mut P,
+        position: f32,
+    ) -> Result<(), P::Error> {
+        use PathElement::{Close, LineTo, MoveTo};
+        let [a, b, c, d] = self.art().pointer(position);
+        painter.fill_path(
+            &[MoveTo(a), LineTo(b), LineTo(c), LineTo(d), Close],
+            TB303_DIAL.pointer,
+        )
+    }
+}
+
+impl DialArt {
+    /// Place a stock-size rack dial at the given center in panel pixels.
+    #[must_use]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "Panel coordinates fit in the f32 significand."
+    )]
+    pub fn full_size(center: Point) -> Self {
+        Self {
+            center: (center.x as f32, center.y as f32),
+            scale: 2,
+        }
+    }
+
+    /// Paint the stationary socket, fluted shaft, cap, and printed scale.
+    /// Convert each opaque sRGB ink to the painter's native color.
     ///
     /// # Errors
     /// Returns the first painter error.
@@ -18,11 +79,12 @@ impl RackDial {
         clippy::cast_possible_truncation,
         reason = "Fixed artwork coordinates are scaled by one or one half onto whole rack pixels."
     )]
-    pub fn paint_body<P: Painter<Color = u32> + ?Sized>(
+    pub fn paint_body<P: Painter + ?Sized>(
         self,
         painter: &mut P,
+        color: impl Fn(u32) -> P::Color,
     ) -> Result<(), P::Error> {
-        let scale = u16::from(self.scale());
+        let scale = u16::from(self.scale);
         let unit = f32::from(scale) * 0.5;
         let at = |x: i16, y: i16| {
             Point::new(
@@ -31,7 +93,7 @@ impl RackDial {
             )
         };
         let disc = |p: &mut P, x, y, diameter: u16, ink| {
-            p.fill_circle(at(x, y), diameter * scale / 2, ink)
+            p.fill_circle(at(x, y), diameter * scale / 2, color(ink))
         };
 
         // A short cast shadow falls across the panel at four o'clock. The
@@ -65,8 +127,8 @@ impl RackDial {
             (8, 10, 8, 0x757770),
             (10, 12, 5, 0x6D6E68),
         ] {
-            painter.stroke_line(at(x - 1, 0), at(foot_x - 1, foot_y - 1), 1, glint)?;
-            painter.stroke_line(at(x, 0), at(foot_x, foot_y), 1, 0x3F413E)?;
+            painter.stroke_line(at(x - 1, 0), at(foot_x - 1, foot_y - 1), 1, color(glint))?;
+            painter.stroke_line(at(x, 0), at(foot_x, foot_y), 1, color(0x3F413E))?;
         }
 
         // The bright rim belongs to the cap. Keep the face satin silver so
@@ -91,7 +153,7 @@ impl RackDial {
                     at(side * x1, y1),
                     at(side * x2, y2),
                     scale,
-                    TB303_DIAL.tick,
+                    color(TB303_DIAL.tick),
                 )?;
             }
         }
@@ -101,21 +163,28 @@ impl RackDial {
                 width: 2 * u32::from(scale),
                 height: 2 * u32::from(scale),
             },
-            TB303_DIAL.tick,
+            color(TB303_DIAL.tick),
         )
     }
 
-    /// Paint the index cut into the cap. A position of 0..=127 spans the
-    /// travel. Fractional positions retain fine edits and frequency readback.
-    ///
-    /// # Errors
-    /// Returns the painter error.
-    pub fn paint_pointer<P: PathPainter<Color = u32> + ?Sized>(
-        self,
-        painter: &mut P,
-        position: f32,
-    ) -> Result<(), P::Error> {
-        let unit = f32::from(self.scale()) * 0.5;
+    /// Return the four corners of the rack pointer at a continuous
+    /// position in 0..=127, rounded only at the raster boundary.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Round panel coordinates to whole pixels."
+    )]
+    pub fn pointer_pixels(self, position: f32) -> [Point; 4] {
+        self.pointer(position).map(|(x, y)| {
+            Point::new(
+                micromath::F32Ext::round(x) as i32,
+                micromath::F32Ext::round(y) as i32,
+            )
+        })
+    }
+
+    fn pointer(self, position: f32) -> [(f32, f32); 4] {
+        let unit = f32::from(self.scale) * 0.5;
 
         // Positive y points down. The tip starts at the lower left (135
         // degrees), crosses the top at half travel, and ends at lower right.
@@ -130,16 +199,11 @@ impl RackDial {
                 self.center.1 + unit * (f32::from(CAP.1) + along * dy + across * dx),
             )
         };
-        use PathElement::{Close, LineTo, MoveTo};
-        painter.fill_path(
-            &[
-                MoveTo(point(2.3, -1.25)),
-                LineTo(point(10.8, -1.6)),
-                LineTo(point(10.8, 1.6)),
-                LineTo(point(2.3, 1.25)),
-                Close,
-            ],
-            TB303_DIAL.pointer,
-        )
+        [
+            point(2.3, -1.25),
+            point(10.8, -1.6),
+            point(10.8, 1.6),
+            point(2.3, 1.25),
+        ]
     }
 }

@@ -61,11 +61,18 @@ The sound settings last for the session. The patterns can be saved.
 The 303 starts with the low line on channels 1 and 3 and the high line
 on channels 2 and 4. Each copy has its own patch. **B** recalls an instrument
 preset, including Acid House, Harmony, and Pump Panel. **F5 ROW** steps
-through the encoder assignments. Touching a control also selects its row.
+through the encoder banks. Touch a control to select its bank. The red
+numbers identify the active encoder assignments on the panel.
+
+The top row follows the original Tuning, Cutoff, Resonance, Env Mod,
+Decay, and Accent order. Each window shows the sounding value. A red mark
+beside a dial follows automation while the pointer shows the stored sound.
+Tap the rising ramp or the square pulse to change waveform. Attack,
+Overdrive, and Muffler sit beside the BASS OUT scope.
 Drag cutoff or resonance to move continuously, or hold **SHIFT** for fine
 adjustment. Turning a physical encoder uses the FM-1's native detents.
 
-| Row | Encoder 1 | Encoder 2 | Encoder 3 | Encoder 4 |
+| Bank | Encoder 1 | Encoder 2 | Encoder 3 | Encoder 4 |
 | --- | --- | --- | --- | --- |
 | Filter | Cutoff | Resonance | Env Mod | Decay |
 | Voice | Tuning | Attack | Accent | Overdrive |

@@ -1,15 +1,28 @@
 #!/usr/bin/env bash
 # Exercise the raw release image with the same WebAssembly core as wavegraph.org.
 set -euo pipefail
+# CI checks out these same revisions once for both image formats.
+bench_ref=736aded65c8e2e9d652cf595fca248734483a877
+vendor_ref=dcde67ab0da7937bda348fea2f04a046e8f18986
+if [[ ${1:-} == --revisions ]]; then
+    printf 'bench=%s\nvendor=%s\n' "$bench_ref" "$vendor_ref"
+    exit 0
+fi
+
 firmware=${1:?supply a packaged wavegraph-fm1 .bin}
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
-upstream=https://raw.githubusercontent.com/joakimeriksson/fm1-emu/736aded65c8e2e9d652cf595fca248734483a877
-vendor=https://raw.githubusercontent.com/wavegraph-audio/wavegraph/dcde67ab0da7937bda348fea2f04a046e8f18986/emulator/vendor
-curl -fsSL --retry 3 "$upstream/web/bench.mjs" -o "$tmp/bench.mjs"
-curl -fsSL --retry 3 "$vendor/jit.js" -o "$tmp/jit.js"
-curl -fsSL --retry 3 "$vendor/fm1_web.wasm" -o "$tmp/fm1_web.wasm"
+if [[ -n ${FM1_BOOT_CHECKOUTS:-} ]]; then
+    vendor="$FM1_BOOT_CHECKOUTS/pages/emulator/vendor"
+    cp "$FM1_BOOT_CHECKOUTS/fm1-emu/web/bench.mjs" "$vendor/jit.js" "$vendor/fm1_web.wasm" "$tmp/"
+else
+    upstream=https://raw.githubusercontent.com/joakimeriksson/fm1-emu/$bench_ref
+    vendor=https://raw.githubusercontent.com/wavegraph-audio/wavegraph/$vendor_ref/emulator/vendor
+    curl -fsSL --retry 3 "$upstream/web/bench.mjs" -o "$tmp/bench.mjs"
+    curl -fsSL --retry 3 "$vendor/jit.js" -o "$tmp/jit.js"
+    curl -fsSL --retry 3 "$vendor/fm1_web.wasm" -o "$tmp/fm1_web.wasm"
+fi
 echo '{"type":"module"}' > "$tmp/package.json"
 
 # The Pages worker maps the image at offset 0x120 from the XIP base.
