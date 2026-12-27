@@ -10,6 +10,7 @@ use wavegraph_core::midi::MidiMessage;
 use wavegraph_patterns::{Bank, Clip, SLOTS};
 use wavegraph_sequencer::{Clock, Shuffle, TICKS_PER_BAR, TICKS_PER_STEP, Transport, clip::Cursor};
 
+mod host;
 pub(crate) mod page;
 mod playback;
 pub(crate) use page::PatternPage;
@@ -103,6 +104,8 @@ pub(crate) struct Sequence {
     clips: [[Clip<'static>; SLOTS]; 4],
     lanes: [Lane; 4],
     clock: Clock,
+    rate: u32,
+    host: Option<host::Timeline>,
     groove: Groove,
     transport: Transport,
     // Tick about to sound, including shuffled timing. Keep the full
@@ -118,6 +121,8 @@ impl Sequence {
                 .map(|bank| core::array::from_fn(|slot| bank.clip(slot).expect("factory slot"))),
             lanes: Instrument::DEFAULTS.map(Lane::new),
             clock: Clock::new(rate, 1),
+            rate,
+            host: None,
             groove: Groove::default(),
             transport: Transport::INITIAL,
             next_tick: 0,
@@ -126,7 +131,7 @@ impl Sequence {
     }
 
     pub(crate) fn transport(&mut self, transport: Transport) {
-        if !self.transport.same_run(transport) {
+        if self.host.is_none() && !self.transport.same_run(transport) {
             self.restart = true;
             self.next_tick = 0;
             self.clock.restart();
@@ -160,13 +165,14 @@ impl Sequence {
         if usize::from(slot) >= SLOTS {
             return None;
         }
+        let playing = self.playing();
         let lane = self.lanes.get_mut(channel)?;
         let previous = core::mem::replace(&mut lane.instrument, instrument);
         lane.patterns.fill([Edit::INHERIT; 64]);
         lane.lengths.fill(0);
         lane.requested = slot;
         lane.restart();
-        lane.joining = self.transport.playing();
+        lane.joining = playing;
         Some(previous)
     }
 
@@ -211,7 +217,7 @@ impl Sequence {
 
     pub(crate) fn position(&self, channel: usize) -> Option<(u8, u8)> {
         let lane = self.lanes.get(channel)?;
-        (self.transport.playing() && !lane.joining).then(|| {
+        (self.playing() && !lane.joining).then(|| {
             (
                 lane.slot,
                 u8::try_from(lane.cursor.step()).expect("four-bar clip"),
@@ -225,8 +231,17 @@ impl Sequence {
     }
 
     pub(crate) fn tick_voiced(&mut self, mut deliver: impl FnMut(usize, MidiMessage, Voicing)) {
+        self.wrap_host_loop();
         let reset = core::mem::take(&mut self.restart);
-        let playing_tick = self.transport.playing() && self.groove.take_tick(&mut self.clock);
+        let playing_tick = if let Some(host) = self.host {
+            let due = host.due(self.next_tick, self.groove.active);
+            if due && self.next_tick.is_multiple_of(16) {
+                self.groove.active = self.groove.requested;
+            }
+            due
+        } else {
+            self.transport.playing() && self.groove.take_tick(&mut self.clock)
+        };
         if !reset && !playing_tick {
             return;
         }
@@ -235,6 +250,9 @@ impl Sequence {
             if reset || (downbeat && lane.requested != lane.slot) {
                 deliver(channel, MidiMessage::Control(123, 0), EMPTY);
                 lane.restart();
+                if reset && self.host.is_some() {
+                    lane.joining = true;
+                }
             }
             if playing_tick {
                 let clip = self.clips[lane.instrument.model(channel)][usize::from(lane.slot)];
@@ -247,7 +265,9 @@ impl Sequence {
     }
 
     pub(crate) fn advance(&mut self, frames: usize) -> usize {
-        if self.transport.playing() {
+        if let Some(host) = &mut self.host {
+            host.advance(self.next_tick, self.groove.active, frames)
+        } else if self.transport.playing() {
             // Stop at the earlier of a straight tick and a fractional clip
             // tick, even when neither coincides with a host block boundary.
             let wait = self.groove.wait(&self.clock).unwrap_or(frames);
