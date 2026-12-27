@@ -74,7 +74,7 @@ frequencies. Selecting the current sounding value leaves its owner in place.
 
 The DSP traits from `wavegraph` 0.1.0, including `Process`, now live in
 [`wavegraph-core`][core]. To retain `wavegraph::` imports, use
-`wavegraph = { package = "wavegraph-core", version = "0.3.0-pre" }`.
+`wavegraph = { package = "wavegraph-core", version = "0.3.0" }`.
 
 ## Schedule a phrase
 

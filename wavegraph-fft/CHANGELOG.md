@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
 - **Breaking** — return typed errors from variable-size planning and
   execution. Reject malformed batches before changing any buffer.
