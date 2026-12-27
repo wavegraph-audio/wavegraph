@@ -6,12 +6,9 @@ use crate::{
     Status,
     controls::Controls,
     hercules::Surface,
-    radio::{LinkState, PeerName},
+    radio::{LinkState, Peer, PeerName},
 };
-use wavegraph_controller::{
-    mix_ultra::{ButtonLights, Buttons},
-    usb_midi,
-};
+use wavegraph_controller::{mix_ultra::ButtonLights, usb_midi};
 
 // A successful send only queues a command. DJFM gets no per-lamp
 // acknowledgement, so revisit every binding, including dark lamps.
@@ -23,8 +20,6 @@ struct Refresh {
 }
 
 impl Refresh {
-    const ALL: u32 = (1_u32 << Buttons::LAMPS) - 1;
-
     // Only this session feeds the MIDI queue. If a refresh follows a
     // different status, the encoder must emit its status byte even if
     // both messages end up in one BLE packet.
@@ -34,7 +29,7 @@ impl Refresh {
         now: u32,
         send: &mut impl FnMut([u8; 4]) -> bool,
     ) -> bool {
-        if !send(usb_midi::encode(0, message).expect("valid Mix Ultra feedback")) {
+        if !send(usb_midi::encode(0, message).expect("valid controller feedback")) {
             return false;
         }
         self.last_tx = now;
@@ -42,28 +37,53 @@ impl Refresh {
         true
     }
 
-    fn next(&self, buttons: &Buttons, now: u32) -> Option<(u32, [u8; 3])> {
-        // Four quiet ticks at 100 Hz cap background traffic at 25 writes
-        // per second. Live changes keep their original two-tick cadence.
-        if now.wrapping_sub(self.last_tx) < 4 {
-            return None;
-        }
-
+    fn next(&self, messages: &[[u8; 3]]) -> Option<(u32, [u8; 3])> {
         // Prefer an unvisited lamp. If every remaining lamp has the
         // preceding status, repeat one current value on another channel.
         // That makes the blocked channel eligible on the next quiet turn.
+        // A single-channel map must reuse the preceding status instead.
         let mut repeat = None;
-        for (slot, message) in buttons.messages(now).into_iter().enumerate() {
-            if message[0] == self.status {
-                continue;
-            }
+        let mut same = None;
+        for (slot, &message) in messages.iter().enumerate() {
             let bit = 1_u32 << slot;
-            if self.visited & bit == 0 {
+            if message[0] == self.status {
+                if self.visited & bit == 0 && same.is_none() {
+                    same = Some((bit, message));
+                }
+            } else if self.visited & bit == 0 {
                 return Some((bit, message));
+            } else {
+                repeat = Some((bit, message));
             }
-            repeat = Some((bit, message));
         }
-        repeat
+        repeat.or(same)
+    }
+
+    fn repair(
+        &mut self,
+        enabled: bool,
+        messages: &[[u8; 3]],
+        now: u32,
+        send: &mut impl FnMut([u8; 4]) -> bool,
+    ) -> bool {
+        // Four quiet ticks at 100 Hz cap background traffic at 25 writes
+        // per second. Live changes keep their original two-tick cadence.
+        if !enabled || now.wrapping_sub(self.last_tx) < 4 {
+            return false;
+        }
+        let Some((bit, message)) = self.next(messages) else {
+            return false;
+        };
+        if !self.offer(message, now, send) {
+            return false;
+        }
+        // Slots stay fixed for the connection. Count only mapped lamps,
+        // including those that are dark, and retry using current values.
+        self.visited |= bit;
+        if self.visited.count_ones() == u32::try_from(messages.len()).expect("bounded lamp count") {
+            self.visited = 0;
+        }
+        true
     }
 }
 
@@ -85,7 +105,7 @@ pub(crate) struct Session {
 
 impl Session {
     /// Return true when the caller must release any momentary gestures.
-    pub fn transition(&mut self, link: LinkState, peer: PeerName, now: u32) -> bool {
+    pub fn transition(&mut self, link: LinkState, peer: Peer, now: u32) -> bool {
         let was_ready = matches!(self.link, LinkState::Ready(_));
         let ready = matches!(link, LinkState::Ready(_));
         self.link = link;
@@ -94,11 +114,12 @@ impl Session {
         self.ticks = now;
         if ready && !was_ready {
             self.invalidate();
+            self.surface.mapping = peer.mapping;
             #[cfg(feature = "browser")]
             {
                 self.midi = [[0; 3]; 3];
             }
-            self.peer = Some(peer);
+            self.peer = Some(peer.name);
         } else if !ready {
             self.peer = None;
         }
@@ -149,9 +170,11 @@ impl Session {
             self.midi[0] = message;
         }
         if let Some((0, message)) = usb_midi::decode(packet)
-            && let Some((deck, mode)) = wavegraph_controller::mix_ultra::pad_mode_press(message)
+            && let Some((deck, mode)) = self.surface.mapping.pad_mode_press(message)
         {
-            self.lights.refresh_pads(deck, mode);
+            self.surface
+                .mapping
+                .refresh_pads(&mut self.lights, deck, mode);
         }
         self.surface.apply(controls, status, packet, now);
     }
@@ -163,32 +186,28 @@ impl Session {
         now: u32,
         mut send: impl FnMut([u8; 4]) -> bool,
     ) {
-        // Four deltas every two ticks repaint all 30 lamps in eight
-        // bursts. Only cache packets accepted by the endpoint.
+        // Four deltas every two ticks. Only cache accepted packets.
         if self.last.is_some_and(|then| now.wrapping_sub(then) < 2) {
             return;
         }
         self.last = Some(now);
         let buttons = self.surface.buttons(controls, &status);
+        let mapping = self.surface.mapping;
+        let feedback = mapping.feedback(&buttons, now);
 
         // Even a rejected first change owns this poll. A zero accepted
         // count alone would mistake a full queue for an idle controller.
         let mut attempted = false;
-        let mut count = self.lights.apply(&buttons, now, 4, |message| {
+        let mut count = feedback.apply(&mut self.lights, 4, |message| {
             attempted = true;
             self.refresh.offer(message, now, &mut send)
         });
 
-        // Recompute the current value on every retry. The bitmap records
-        // progress through a sweep, never a second copy of the lamp state.
         if !attempted
-            && let Some((bit, message)) = self.refresh.next(&buttons, now)
-            && self.refresh.offer(message, now, &mut send)
+            && self
+                .refresh
+                .repair(mapping.repair_leds(), feedback.messages(), now, &mut send)
         {
-            self.refresh.visited |= bit;
-            if self.refresh.visited == Refresh::ALL {
-                self.refresh.visited = 0;
-            }
             count = 1;
         }
         self.tx = self.tx.saturating_add(count);
@@ -211,6 +230,24 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wavegraph_controller::mix_ultra::Buttons;
+
+    #[test]
+    fn idle_repair_is_optional_and_cycles_only_mapped_lamps() {
+        let mut refresh = Refresh::default();
+        let lamps = [[0x91, 6, 127], [0x91, 7, 0]];
+        let mut sent = heapless::Vec::<_, 3>::new();
+        let mut send = |event| sent.push(event).is_ok();
+        assert!(!refresh.repair(false, &lamps, 4, &mut send));
+        assert!(!refresh.repair(true, &[], 4, &mut send));
+        for now in [4, 8, 12] {
+            assert!(refresh.repair(true, &lamps, now, &mut send));
+        }
+        assert_eq!(
+            &sent[..],
+            &[[9, 0x91, 6, 127], [9, 0x91, 7, 0], [9, 0x91, 6, 127]]
+        );
+    }
 
     #[cfg(feature = "browser")]
     #[test]
@@ -218,7 +255,7 @@ mod tests {
         let mut s = Session::default();
         let mut c = Controls::new();
         let mut status = Status::default();
-        let peer = PeerName::from_report(b"DJControl Mix Ultra");
+        let peer = Peer::from_report(b"DJControl Mix Ultra").expect("Mix Ultra");
         s.transition(LinkState::Ready(false), peer, 1);
         for packet in [
             [9, 0x90, 0, 127],
@@ -247,8 +284,8 @@ mod tests {
         use LinkState::{Connecting, Discovering, Ready, Scanning};
         let mut s = Session::default();
         let mut status = Status::default();
-        let peer = PeerName::from_report(b"DJControl Mix Ultra\0");
-        assert_eq!(peer.label(), "DJControl Mix Ultra");
+        let peer = Peer::from_report(b"DJControl Mix Ultra\0").expect("Mix Ultra");
+        assert_eq!(peer.name.label(), "DJControl Mix Ultra");
         let start = u32::MAX - 40;
         for (elapsed, link, visible) in [
             (0, Scanning, false),
@@ -266,7 +303,7 @@ mod tests {
         ] {
             s.transition(link, peer, start.wrapping_add(elapsed));
             s.publish(&mut status);
-            assert_eq!(status.peer, visible.then_some(peer));
+            assert_eq!(status.peer, visible.then_some(peer.name));
         }
     }
 
@@ -444,7 +481,7 @@ mod tests {
         let mut s = Session::default();
         let mut c = Controls::new();
         let mut status = Status::default();
-        let peer = PeerName::from_report(b"DJControl Mix Ultra");
+        let peer = Peer::from_report(b"DJControl Mix Ultra").expect("Mix Ultra");
         assert!(!s.transition(LinkState::Ready(true), peer, u32::MAX));
         s.feedback(&c, status, u32::MAX, |_| false);
         s.feedback(&c, status, 0, |_| true);

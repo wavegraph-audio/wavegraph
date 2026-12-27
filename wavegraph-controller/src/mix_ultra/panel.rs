@@ -1,9 +1,7 @@
 //! Bind Mix Ultra inputs and derive feedback from the same snapshot.
 
-use super::{
-    FIRST_FX_PAD, PadMode, cue_led, decode, fx_pad_press, pad_led, play_led, sync_led, sync_press,
-};
-use crate::{Control, Deck, buttons::Button};
+use super::PadMode;
+use crate::{Control, Deck, Gesture, buttons::Button, mapping::ULTRA};
 use core::ops::{Index, IndexMut};
 
 /// A physical pad in the top row of FX mode, from left to right.
@@ -84,45 +82,31 @@ impl Buttons {
     /// Knobs, wheels, and hardware mode selectors pass through unchanged.
     #[must_use]
     pub fn decode(&self, message: [u8; 3]) -> Option<Input> {
-        if let Some(deck) = sync_press(message) {
-            return self[deck].sync.available().then_some(Input::Sync(deck));
+        match ULTRA.decode(self, message)? {
+            Gesture::Input(input) => Some(input),
+            _ => None,
         }
-        if let Some((deck, slot)) = fx_pad_press(message) {
-            self[deck].fx?;
-            return Some(Input::FxPad(deck, FxPad::ALL[usize::from(slot)]));
-        }
-        let control = decode(&message)?;
-        let available = match control {
-            Control::PlayPause(d) | Control::Stutter(d) => self[d].play.available(),
-            Control::Cue(d, true) | Control::Rewind(d) => self[d].cue.available(),
-            Control::HotCue { deck, slot, .. } => {
+    }
+
+    pub(crate) fn accept(&self, input: Input) -> Option<Input> {
+        let available = match input {
+            Input::Sync(d) => self[d].sync.available(),
+            Input::FxPad(d, _) => self[d].fx.is_some(),
+            Input::Control(Control::PlayPause(d) | Control::Stutter(d)) => self[d].play.available(),
+            Input::Control(Control::Cue(d, true) | Control::Rewind(d)) => self[d].cue.available(),
+            Input::Control(Control::HotCue { deck, slot, .. }) => {
                 self[deck].hot_cues[usize::from(slot)].available()
             }
             _ => true,
         };
-        available.then_some(Input::Control(control))
+        available.then_some(input)
     }
 
     /// Complete MIDI feedback at the given 100 Hz tick. For a slow link,
     /// keep [`ButtonLights`] across ticks to send only changed values.
     #[must_use]
     pub fn messages(&self, ticks: u32) -> [[u8; 3]; Self::LAMPS] {
-        let mut messages = [[0; 3]; Self::LAMPS];
-        let (rows, sync) = messages.as_chunks_mut::<STRIP>();
-        for (deck, row) in [Deck::A, Deck::B].into_iter().zip(rows) {
-            let d = &self[deck];
-            sync[deck.index()] = sync_led(deck, d.sync.lit(ticks));
-            row[0] = play_led(deck, d.play.lit(ticks));
-            row[1] = cue_led(deck, d.cue.lit(ticks));
-            let (hot, fx) = row[TRANSPORT..].split_at_mut(d.hot_cues.len());
-            for ((led, button), slot) in hot.iter_mut().zip(d.hot_cues).zip(0..) {
-                *led = pad_led(deck, slot, button.lit(ticks));
-            }
-            for ((led, pad), note) in fx.iter_mut().zip(FxPad::ALL).zip(FIRST_FX_PAD..) {
-                *led = pad_led(deck, note, d.fx == Some(pad));
-            }
-        }
-        messages
+        ULTRA.feedback(self, ticks).messages
     }
 }
 
@@ -150,20 +134,11 @@ impl ButtonLights {
     /// The controller can ignore writes while that bank is hidden. Call
     /// this even when a press reselects the same bank after reconnecting.
     pub fn refresh_pads(&mut self, deck: Deck, mode: PadMode) {
-        // Match the order in Buttons::messages. Start with a run of one
-        // bit per pad and skip the lamps preceding its bank on this strip.
-        const HOT: u32 = ((1_u32 << HOT_CUES) - 1) << TRANSPORT;
-        const FX: u32 = ((1_u32 << FxPad::ALL.len()) - 1) << (TRANSPORT + HOT_CUES);
-        let mask = match mode {
-            PadMode::HotCue => HOT,
-            PadMode::Fx => FX,
-            PadMode::Other => return,
-        };
-        let offset = match deck {
-            Deck::A => 0,
-            Deck::B => STRIP,
-        };
-        self.known &= !(mask << offset);
+        ULTRA.refresh_pads(self, deck, mode);
+    }
+
+    pub(crate) fn forget(&mut self, index: usize) {
+        self.known &= !(1_u32 << index);
     }
 
     /// Send up to `budget` changed messages and return the accepted count.
@@ -175,10 +150,19 @@ impl ButtonLights {
         buttons: &Buttons,
         ticks: u32,
         budget: u32,
+        send: impl FnMut([u8; 3]) -> bool,
+    ) -> u32 {
+        ULTRA.feedback(buttons, ticks).apply(self, budget, send)
+    }
+
+    pub(crate) fn apply_messages(
+        &mut self,
+        messages: &[[u8; 3]],
+        budget: u32,
         mut send: impl FnMut([u8; 3]) -> bool,
     ) -> u32 {
         let mut count = 0_u32;
-        for (i, message) in buttons.messages(ticks).into_iter().enumerate() {
+        for (i, &message) in messages.iter().enumerate() {
             if count == budget {
                 break;
             }
@@ -270,7 +254,7 @@ mod tests {
                 );
                 assert!(messages.contains(&[0x97, note, if pad == selected { 127 } else { 0 }]));
             }
-            assert!(!messages.iter().any(|m| m[1] == super::super::FX));
+            assert!(!messages.iter().any(|m| m[1] == 0x11));
         }
     }
 

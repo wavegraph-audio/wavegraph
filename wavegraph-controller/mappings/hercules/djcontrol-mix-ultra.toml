@@ -1,0 +1,43 @@
+# MIDI channels are 1-based. Pairs run left deck, right deck.
+ble_names = ["DJControl Mix Ultra", "Hercules DJControl Mix Ultra"]
+repair_leds = true
+led_on = 127
+
+[master]
+crossfader = { channel = 1, cc = 0 }
+browse     = { channel = 1, cc = 1 }
+select     = { channel = 1, note = 0 }
+back       = { channel = 4, note = 0 }
+
+# A writable lamp follows the input note. The unit owns the mode lamps.
+[notes]
+play       = { channels = [2, 3], note = 0x07, led = true }
+cue        = { channels = [2, 3], note = 0x06, led = true }
+sync       = { channels = [2, 3], note = 0x05, led = true }
+load       = { channels = [2, 3], note = 0x0d }
+touch      = { channels = [2, 3], note = 0x08 }
+stutter    = { channels = [5, 6], note = 0x07 }
+rewind     = { channels = [5, 6], note = 0x06 }
+shift_touch = { channels = [5, 6], note = 0x08 }
+
+hot_cue_mode = { channels = [2, 3], note = 0x0f }
+fx_mode      = { channels = [2, 3], note = 0x11 }
+other_modes  = { channels = [2, 3], notes = [0x10, 0x12, 0x13, 0x14, 0x15, 0x16] }
+
+# Notes follow physical pad order, starting with the top left pad.
+hot_cues   = { channels = [7, 8], notes = [0, 1, 2, 3, 4, 5, 6, 7], led = true }
+clear_cues = { channels = [7, 8], notes = [8, 9, 10, 11, 12, 13, 14, 15] }
+fx_pads    = { channels = [7, 8], notes = [0x20, 0x21, 0x22, 0x23], led = true }
+
+# Coarse CCs only. Wheel and browser turns use signed 7-bit deltas.
+[cc]
+volume     = { channels = [2, 3], cc = 0 }
+filter     = { channels = [2, 3], cc = 1 }
+low        = { channels = [2, 3], cc = 2 }
+mid        = { channels = [2, 3], cc = 3 }
+high       = { channels = [2, 3], cc = 4 }
+tempo      = { channels = [2, 3], cc = 8 }
+ring       = { channels = [2, 3], cc = 9 }
+top        = { channels = [2, 3], cc = 10 }
+shift_ring = { channels = [5, 6], cc = 9 }
+shift_top  = { channels = [5, 6], cc = 10 }

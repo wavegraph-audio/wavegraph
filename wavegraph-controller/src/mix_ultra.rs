@@ -10,25 +10,15 @@
 //! [hardware capture]: https://community.hercules.com/community/djcontrol-mix-ultra/mixxx-midi-mapping/
 //! [two-deck USB capture]: https://github.com/markoboskoauroville/djmantra_app/blob/61744091a6652799814989fa6b897ccfc5347e2d/testing/results/2026-10-08_mix-ultra.md
 
-use core::fmt;
-use wavegraph_core::midi::{MidiMessage, Note};
-
 pub use crate::Jog;
-use crate::{Control, Deck, EqBand};
+use crate::{
+    Control, Deck, Gesture,
+    mapping::{Binding, ULTRA, ultra_led},
+};
+use core::fmt;
 
 mod panel;
 pub use panel::{ButtonLights, Buttons, DeckButtons, FxPad, Input};
-
-const SYNC: u8 = 0x05;
-const CUE: u8 = 0x06;
-const PLAY: u8 = 0x07;
-const LOAD: u8 = 0x0d;
-// The hardware capture linked above reports 91 11 7F on the left FX
-// selector. The two deck channels use the same note assignments.
-const FX: u8 = 0x11;
-// In FX mode the top four pads use 0x20..=0x23 on the pad channels.
-// Their low two bits are the zero-based slot within this row.
-const FIRST_FX_PAD: u8 = 0x20;
 
 /// The hardware pad banks that affect the host's button layout.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,28 +36,15 @@ pub enum PadMode {
 /// an individual pad arrives on a different channel.
 #[must_use]
 pub const fn pad_mode_press(message: [u8; 3]) -> Option<(Deck, PadMode)> {
-    let (deck, note) = match message {
-        [0x91, note, 1..=127] => (Deck::A, note),
-        [0x92, note, 1..=127] => (Deck::B, note),
-        _ => return None,
-    };
-    let mode = match note {
-        0x0f => PadMode::HotCue,
-        FX => PadMode::Fx,
-        // LOOP, NEURAL MIX, PITCH PLAY, BOUNCE LOOP, SLICER, SAMPLER.
-        0x10 | 0x12..=0x16 => PadMode::Other,
-        _ => return None,
-    };
-    Some((deck, mode))
+    ULTRA.pad_mode_press(message)
 }
 
 /// Decode the release of the FX selector. Accept both Note On with zero
 /// velocity and Note Off. Releasing the button leaves the mode selected.
 #[must_use]
 pub const fn fx_release(message: [u8; 3]) -> Option<Deck> {
-    match message {
-        [0x91, FX, 0] | [0x81, FX, 0..=127] => Some(Deck::A),
-        [0x92, FX, 0] | [0x82, FX, 0..=127] => Some(Deck::B),
+    match ULTRA.raw(message) {
+        Some(Gesture::FxRelease(d)) => Some(d),
         _ => None,
     }
 }
@@ -128,93 +105,24 @@ pub fn decode_jog(message: &[u8]) -> Option<(Deck, bool, Jog)> {
     }
 }
 
-// Sign-extend a validated seven-bit relative encoder value.
-fn signed_ticks(value: u8) -> i8 {
-    i8::from_ne_bytes([value << 1]) >> 1
-}
-
 /// Map one complete MIDI 1.0 message to a DJ control.
 ///
 /// Cue, hot cue pads, and platter touch report both edges.
 /// Play, Stutter, Load, and Rewind act on press.
 #[must_use]
 pub fn decode(message: &[u8]) -> Option<Control> {
-    let bytes: [u8; 3] = message.try_into().ok()?;
-    let message = MidiMessage::decode(bytes)?;
-    let (deck, shifted) = match bytes[0] & 0x0f {
-        0 => {
-            return match message {
-                MidiMessage::Control(0, position) => Some(Control::Crossfader(position)),
-                MidiMessage::Control(1, value @ 1..=127) => {
-                    Some(Control::Browse(signed_ticks(value)))
-                }
-                _ => None,
-            };
-        }
-        1 => (Deck::A, false),
-        2 => (Deck::B, false),
-        4 => (Deck::A, true),
-        5 => (Deck::B, true),
-        channel @ (6 | 7) => {
-            // Notes 0..7 and 8..15 address the same eight physical pads.
-            // Only the press selects an action. A release on either layer
-            // ends the same gesture. Higher notes belong to other modes.
-            let deck = if channel == 6 { Deck::A } else { Deck::B };
-            return match message {
-                MidiMessage::On(Note {
-                    number: note @ 0..=15,
-                    ..
-                }) => Some(Control::HotCue {
-                    deck,
-                    slot: note & 7,
-                    clear: note >= 8,
-                }),
-                MidiMessage::Off(note @ 0..=15) => Some(Control::HotCueRelease {
-                    deck,
-                    slot: note & 7,
-                }),
-                _ => None,
-            };
-        }
-        _ => return None,
-    };
-    let jog = |gesture| Control::Jog {
-        deck,
-        shifted,
-        gesture,
-    };
-    Some(match message {
-        MidiMessage::On(Note { number: PLAY, .. }) if shifted => Control::Stutter(deck),
-        MidiMessage::On(Note { number: PLAY, .. }) => Control::PlayPause(deck),
-        MidiMessage::On(Note { number: FX, .. }) if !shifted => Control::Fx(deck),
-        MidiMessage::On(Note { number: LOAD, .. }) if !shifted => Control::Load(deck),
-        MidiMessage::On(Note { number: CUE, .. }) if shifted => Control::Rewind(deck),
-        MidiMessage::On(Note { number: CUE, .. }) => Control::Cue(deck, true),
-        // Shift can change between a press and its release.
-        MidiMessage::Off(CUE) => Control::Cue(deck, false),
-        MidiMessage::On(Note { number: 0x08, .. }) => jog(Jog::Touch(true)),
-        MidiMessage::Off(0x08) => jog(Jog::Touch(false)),
-        MidiMessage::Control(0x09, value) => jog(Jog::Ring(signed_ticks(value))),
-        MidiMessage::Control(0x0a, value) => jog(Jog::Top(signed_ticks(value))),
-        // Use the coarse seven-bit CCs once per move. Ignore the paired
-        // fine values at CC+32 and the separate Shift layer (e.g. gain).
-        MidiMessage::Control(0, value) if !shifted => Control::Volume(deck, value),
-        MidiMessage::Control(1, value) if !shifted => Control::Filter(deck, value),
-        MidiMessage::Control(2, value) if !shifted => Control::Eq(deck, EqBand::Low, value),
-        MidiMessage::Control(3, value) if !shifted => Control::Eq(deck, EqBand::Mid, value),
-        MidiMessage::Control(4, value) if !shifted => Control::Eq(deck, EqBand::High, value),
-        MidiMessage::Control(8, value) if !shifted => Control::Tempo(deck, value),
-        _ => return None,
-    })
+    match ULTRA.raw(message.try_into().ok()?)? {
+        Gesture::Input(Input::Control(control)) => Some(control),
+        _ => None,
+    }
 }
 
 /// Decode one unshifted SYNC press for hosts that support tempo matching.
 /// Releases and the Shift layer must never toggle the link.
 #[must_use]
 pub const fn sync_press(message: [u8; 3]) -> Option<Deck> {
-    match message {
-        [0x91, SYNC, 1..=127] => Some(Deck::A),
-        [0x92, SYNC, 1..=127] => Some(Deck::B),
+    match ULTRA.raw(message) {
+        Some(Gesture::Input(Input::Sync(d))) => Some(d),
         _ => None,
     }
 }
@@ -222,19 +130,19 @@ pub const fn sync_press(message: [u8; 3]) -> Option<Deck> {
 /// Encode a deck's SYNC lamp on the same note as its button.
 #[must_use]
 pub const fn sync_led(deck: Deck, enabled: bool) -> [u8; 3] {
-    led(deck, SYNC, enabled)
+    ultra_led(Binding::Sync(deck), enabled)
 }
 
 /// Encode the on/off state of a deck's Play LED as one MIDI message.
 #[must_use]
 pub const fn play_led(deck: Deck, playing: bool) -> [u8; 3] {
-    led(deck, PLAY, playing)
+    ultra_led(Binding::Play(deck), playing)
 }
 
 /// Encode the on/off state of a deck's Cue LED.
 #[must_use]
 pub const fn cue_led(deck: Deck, cued: bool) -> [u8; 3] {
-    led(deck, CUE, cued)
+    ultra_led(Binding::Cue(deck), cued)
 }
 
 /// Encode the original FX mode selector message on deck note 0x11.
@@ -242,16 +150,15 @@ pub const fn cue_led(deck: Deck, cued: bool) -> [u8; 3] {
 /// application state while the deck is in FX mode.
 #[must_use]
 pub const fn fx_led(deck: Deck, enabled: bool) -> [u8; 3] {
-    led(deck, FX, enabled)
+    ultra_led(Binding::FxMode(deck), enabled)
 }
 
 /// Decode an unshifted press on the top row in FX mode.
 /// Slots run from 0 to 3. Releases and other pad banks are ignored.
 #[must_use]
 pub const fn fx_pad_press(message: [u8; 3]) -> Option<(Deck, u8)> {
-    match message {
-        [0x96, note @ FIRST_FX_PAD..=0x23, 1..=127] => Some((Deck::A, note & 3)),
-        [0x97, note @ FIRST_FX_PAD..=0x23, 1..=127] => Some((Deck::B, note & 3)),
+    match ULTRA.binding(message) {
+        Some((Binding::FxPads(d, slot), true)) => Some((d, slot)),
         _ => None,
     }
 }
@@ -262,7 +169,7 @@ pub const fn fx_pad_led(deck: Deck, slot: u8, on: bool) -> Option<[u8; 3]> {
     if slot >= 4 {
         return None;
     }
-    Some(pad_led(deck, FIRST_FX_PAD | slot, on))
+    Some(ultra_led(Binding::FxPads(deck, slot), on))
 }
 
 /// Encode a hot cue pad LED on its dedicated pad channel. Slots are zero-based.
@@ -271,28 +178,13 @@ pub const fn hot_cue_led(deck: Deck, slot: u8, occupied: bool) -> Option<[u8; 3]
     if slot >= 8 {
         return None;
     }
-    Some(pad_led(deck, slot, occupied))
-}
-
-const fn pad_led(deck: Deck, note: u8, on: bool) -> [u8; 3] {
-    let status = match deck {
-        Deck::A => 0x96,
-        Deck::B => 0x97,
-    };
-    [status, note, if on { 127 } else { 0 }]
-}
-
-const fn led(deck: Deck, note: u8, on: bool) -> [u8; 3] {
-    let status = match deck {
-        Deck::A => 0x91,
-        Deck::B => 0x92,
-    };
-    [status, note, if on { 127 } else { 0 }]
+    Some(ultra_led(Binding::HotCues(deck, slot), occupied))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EqBand;
 
     #[test]
     fn routes_presses_and_ignores_releases() {
@@ -314,7 +206,7 @@ mod tests {
             assert_eq!(fx_led(deck, false), [0x90 | channel, 0x11, 0]);
             assert_eq!(decode(&fx_led(deck, true)), Some(Control::Fx(deck)));
             assert_eq!(decode(&fx_led(deck, false)), None);
-            assert_eq!(decode(&[0x90 | shifted, FX, 127]), None);
+            assert_eq!(decode(&[0x90 | shifted, 0x11, 127]), None);
         }
     }
 

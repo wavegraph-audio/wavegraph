@@ -108,6 +108,10 @@ a track or losing a source releases the pair. A cue or pause keeps it.
 
 ## Hercules DJControl Mix Ultra
 
+DJFM selects the [Mix Ultra mapping](../wavegraph-controller/mappings/hercules/djcontrol-mix-ultra.toml)
+by its advertised Bluetooth name. See [controller mappings](../wavegraph-controller/README.md#add-a-djfm-controller)
+for the file format and build-time checks.
+
 Use `./wavegraph-djfm/build-hercules.sh` for the controller firmware.
 All builds render audio on CPU1 and write the same package path.
 Save each image separately if comparing them.
@@ -141,7 +145,8 @@ Save each image separately if comparing them.
    goes out a second after the latest miss. BUF counts each starved
    deck separately, even when both run dry in the same output block.
 
-A queued write can leave a pad showing an old selection. On quiet polls
+A queued write can leave a pad showing an old selection. The Ultra
+mapping enables `repair_leds = true` for this reason. On quiet polls
 DJFM repeats the live lamp values, including OFF, at most once every
 40 ms. TX therefore keeps rising even when the decks are idle. Each
 repeat uses a different MIDI status from the previous queued message so

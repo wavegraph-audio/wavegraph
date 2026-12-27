@@ -9,15 +9,16 @@ use crate::{
     controls::{Channel, Controls, FxKnob, Settings},
 };
 use wavegraph_controller::{
-    Control, Deck, Jog,
+    Control, Deck, Gesture, Jog, Mapping,
     buttons::Rate,
-    mix_ultra::{self, Buttons, FxPad, Input, PadMode},
+    mix_ultra::{Buttons, FxPad, Input},
     usb_midi,
 };
 use wavegraph_dj_core::{Jump, Key, tempo};
 
 #[derive(Default)]
 pub(crate) struct Surface {
+    pub mapping: &'static Mapping,
     strips: [Strip; 2],
 }
 
@@ -225,51 +226,54 @@ impl Surface {
         let Some((0, message)) = usb_midi::decode(packet) else {
             return false;
         };
-        if let Some(deck) = mix_ultra::fx_release(message) {
-            self.held_fx(controls, now);
-            self.strips[deck.index()].fx_down = None;
-            return true;
-        }
-        if let Some((deck, PadMode::HotCue | PadMode::Other)) = mix_ultra::pad_mode_press(message) {
-            self.strips[deck.index()].fx_down = None;
-            controls.leave_fx(deck.index());
-            return true;
-        }
-        // The library owns these gestures only once the list is visible.
-        // Keep continuous mixer controls live during the startup greeting.
+        let Some(gesture) = self
+            .mapping
+            .decode(&self.buttons(controls, &status), message)
+        else {
+            return false;
+        };
+        // Keep the mixer live during the greeting. Only a visible
+        // library can consume the browser encoder or a Load press.
         #[cfg(feature = "browser")]
         if controls.startup.waiting()
-            && (matches!(message, [0x90 | 0x93, 0, _])
-                || matches!(
-                    mix_ultra::decode(&message),
-                    Some(Control::Browse(_) | Control::Load(_))
-                ))
+            && matches!(
+                gesture,
+                Gesture::Select
+                    | Gesture::Back
+                    | Gesture::Input(Input::Control(Control::Browse(_) | Control::Load(_)))
+            )
         {
             return true;
         }
-        // The openDJ Mix Ultra map assigns note 0 to the BROWSER switch
-        // on the master and Shift channels. Select on a press and go back
-        // on Shift+press. The shared decoder handles turns and LOAD 1/2.
-        #[cfg(feature = "browser")]
-        match message {
-            [0x90, 0, 1..=127] => {
+        let control = match gesture {
+            Gesture::FxRelease(deck) => {
+                self.held_fx(controls, now);
+                self.strips[deck.index()].fx_down = None;
+                return true;
+            }
+            Gesture::LeaveFx(deck) => {
+                self.strips[deck.index()].fx_down = None;
+                controls.leave_fx(deck.index());
+                return true;
+            }
+            #[cfg(feature = "browser")]
+            Gesture::Select => {
                 controls.browser.select();
                 return true;
             }
-            [0x93, 0, 1..=127] => {
+            #[cfg(feature = "browser")]
+            Gesture::Back => {
                 controls.browser.back();
                 return true;
             }
-            _ => {}
-        }
-        let control = match self.buttons(controls, &status).decode(message) {
-            None => return false,
-            Some(Input::Control(control)) => control,
-            Some(Input::Sync(deck)) => {
+            #[cfg(not(feature = "browser"))]
+            Gesture::Select | Gesture::Back => return false,
+            Gesture::Input(Input::Control(control)) => control,
+            Gesture::Input(Input::Sync(deck)) => {
                 controls.toggle_sync(deck.index());
                 return true;
             }
-            Some(Input::FxPad(deck, pad)) => {
+            Gesture::Input(Input::FxPad(deck, pad)) => {
                 controls.fx_pad(deck.index(), pad);
                 return true;
             }
