@@ -13,7 +13,7 @@ use crate::{
 use wavegraph_303::{FactoryPreset, Message, Parameter, Performance, Program, Tb303};
 use wavegraph_808::Tr808;
 use wavegraph_909::Tr909;
-use wavegraph_core::sample::{FromSample, I24};
+use wavegraph_core::sample::I24;
 use wavegraph_core::{
     Process, ProcessContext,
     midi::{MidiMessage, Note},
@@ -25,6 +25,8 @@ use wavegraph_hoover::Patch as HooverPatch;
 use wavegraph_sequencer::track::NoteRoute;
 use wavegraph_voices::{SubtractiveVoice, Tuning};
 
+mod arp;
+pub(crate) mod effects;
 mod poly;
 use poly::Poly;
 
@@ -157,6 +159,7 @@ impl Melodic for Synth<'_> {
 struct Line<V> {
     model: V,
     live: Option<Note>,
+    arpeggiating: bool,
     clip: Option<Strike>,
     slide: bool,
 }
@@ -166,13 +169,15 @@ impl<V: Melodic> Line<V> {
         Self {
             model,
             live: None,
+            arpeggiating: false,
             clip: None,
             slide: false,
         }
     }
 
     fn sounding(&self) -> Option<Note> {
-        self.live.or_else(|| self.clip.map(|s| s.root))
+        self.live
+            .or_else(|| self.clip.filter(|_| !self.arpeggiating).map(|s| s.root))
     }
 
     fn live_note(&mut self, note: Note, slide: bool) -> NoteChange {
@@ -184,6 +189,7 @@ impl<V: Melodic> Line<V> {
 
     fn stop(&mut self) {
         self.live = None;
+        self.arpeggiating = false;
         self.clear_clip();
         self.model.reset();
     }
@@ -200,7 +206,7 @@ impl<V: Melodic> Line<V> {
             return None;
         }
         self.live = None;
-        if let Some(attack) = self.clip {
+        if let Some(attack) = self.clip.filter(|_| !self.arpeggiating) {
             self.model.strike(attack, true, Some(old));
             return Some(NoteChange::Play {
                 note: attack.root,
@@ -228,7 +234,7 @@ impl<V: Melodic> Line<V> {
                     voicing,
                 };
                 let old = self.clip.replace(attack).map(|s| s.root);
-                if self.live.is_none() {
+                if self.live.is_none() && !self.arpeggiating {
                     let slide = self.slide || old.is_some();
                     self.model.strike(attack, slide, old);
                     return Some(NoteChange::Play { note, slide });
@@ -237,7 +243,7 @@ impl<V: Melodic> Line<V> {
             MidiMessage::Off(pitch) => {
                 if self.clip.is_some_and(|s| s.root.number == pitch) {
                     self.clip = None;
-                    if self.live.is_none() {
+                    if self.live.is_none() && !self.arpeggiating {
                         self.model.release(pitch);
                         return Some(NoteChange::Release);
                     }
@@ -250,7 +256,9 @@ impl<V: Melodic> Line<V> {
                 self.model.release_clip();
             }
             MidiMessage::Control(123, _) => {
-                let released = self.clip.filter(|_| self.live.is_none());
+                let released = self
+                    .clip
+                    .filter(|_| self.live.is_none() && !self.arpeggiating);
                 if let Some(old) = released {
                     self.model.release(old.root.number);
                 }
@@ -391,7 +399,9 @@ type StoredStrip<'a> = Strip<'a>;
 pub(crate) struct Rack<'a, P = ()> {
     pub(crate) sequence: Sequence,
     strips: [StoredStrip<'a>; 4],
-    mixer: ChannelMixer<4>,
+    arps: [arp::Player; 4],
+    pub(crate) mixer: effects::Mixer,
+    pub(crate) effects: effects::Effects<'a>,
     pub(crate) output: Output<P>,
 }
 
@@ -419,7 +429,7 @@ impl<'a, P: Port> Rack<'a, P> {
         clippy::cast_sign_loss,
         reason = "The SDK reports a physical sample rate in Hz; bound malformed hosts before constructing the clock."
     )]
-    fn host_rate(rate: f32) -> (f32, u32) {
+    pub(crate) fn host_rate(rate: f32) -> (f32, u32) {
         let rate = if rate.is_finite() && (1_000.0..=384_000.0).contains(&rate) {
             rate
         } else {
@@ -460,7 +470,9 @@ impl<'a, P: Port> Rack<'a, P> {
         Self {
             sequence: Sequence::new(hz),
             strips: [strip(0), strip(1), strip(2), strip(3)],
+            arps: core::array::from_fn(|_| arp::Player::new(hz)),
             mixer: ChannelMixer::new().with_dry_headroom(1),
+            effects: effects::Effects::new(rate, hz),
             output,
         }
     }
@@ -475,6 +487,12 @@ impl<'a, P: Port> Rack<'a, P> {
             self.output.disconnect();
         }
         self.strips[channel].stop(previous);
+        self.arps[channel].clear();
+        self.effects.reset(channel);
+    }
+
+    pub(crate) fn attach_effects(&mut self, memory: &'a mut effects::Memory) {
+        self.effects.attach(memory);
     }
 
     pub(crate) fn attach(&mut self, route: NoteRoute<u8>) {
@@ -581,8 +599,10 @@ impl<'a, P: Port> Rack<'a, P> {
 
     pub(crate) fn stop(&mut self) {
         self.output.release();
+        self.effects.stop();
         for (ch, strip) in self.strips.iter_mut().enumerate() {
             strip.stop(self.sequence.instrument(ch));
+            self.arps[ch].clear();
         }
     }
 
@@ -626,6 +646,39 @@ impl<'a, P: Port> Rack<'a, P> {
         if let Ok(track) = u8::try_from(channel) {
             self.mixer.control(MixerMessage::Level { track, level });
         }
+    }
+
+    /// Report both current ownership and the edge back to direct keys.
+    pub(crate) fn sync_arp(
+        &mut self,
+        ch: usize,
+        keys: Keys,
+        config: Option<wavegraph_arp::Config>,
+        bpm: u16,
+        reset: bool,
+        silence: bool,
+    ) -> (bool, bool) {
+        let player = &mut self.arps[ch];
+        let was = player.active();
+        if reset {
+            player.clear();
+        }
+        player.sync(keys, config, bpm);
+        let active = player.active();
+        if was != active || (reset && active) {
+            let action = if active {
+                arp::Action::Take
+            } else {
+                arp::Action::Return {
+                    resume: keys[0].is_none(),
+                    silence,
+                }
+            };
+            if let Some(change) = self.strips[ch].arp(self.sequence.instrument(ch), action) {
+                self.output.send(BASS_TRACKS[ch], 0, change);
+            }
+        }
+        (active, was && !active)
     }
 
     pub(crate) fn live_note(&mut self, channel: usize, number: u8, velocity: u8, slide: bool) {
@@ -672,7 +725,6 @@ impl<'a, P: Port> Rack<'a, P> {
         selected: usize,
         on_stem: impl FnMut(&[I24]),
     ) -> [u8; 4] {
-        extern crate alloc;
         self.render_stereo_with_tap(
             output,
             &mut alloc::vec![0.; output.len()],
@@ -694,7 +746,6 @@ impl<'a, P: Port> Rack<'a, P> {
         // Sequence owns the assignments. They are constant until the next
         // block, even when a queued pattern starts partway through this one.
         let instruments: [Instrument; 4] = core::array::from_fn(|ch| self.sequence.instrument(ch));
-        let stereo = instruments.contains(&Instrument::Hoover);
         while !left.is_empty() {
             let frame = block_frames.saturating_sub(left.len());
             self.sequence.tick_voiced(|ch, msg, notes| {
@@ -707,42 +758,59 @@ impl<'a, P: Port> Rack<'a, P> {
             let (r, r_rest) = right.split_at_mut(frames);
             left = l_rest;
             right = r_rest;
+            let mut stereo = [false; 4];
             let mut signals = [[I24::default(); SPAN]; 4];
             let mut sides = [[I24::default(); SPAN]; 4];
             for (ch, signal) in signals.iter_mut().enumerate() {
                 let mid = &mut signal[..frames];
                 let side = &mut sides[ch][..frames];
-                self.strips[ch].render(instruments[ch], mid, side);
+                self.arps[ch].render(
+                    &mut self.strips[ch],
+                    instruments[ch],
+                    mid,
+                    side,
+                    |offset, change| {
+                        self.output
+                            .send(BASS_TRACKS[ch], frame.saturating_add(offset), change)
+                    },
+                );
                 if selected == ch {
                     on_stem(mid);
                 }
                 // Decode before mixing. The scope sees the mono stem, the
                 // meter reads both speakers, and the same fader and mute
                 // apply to the chorus as to the dry signal.
-                let magnitude = if instruments[ch] == Instrument::Hoover {
-                    decode_stereo(mid, side)
-                } else {
-                    mid.iter()
-                        .map(|s| s.inner().unsigned_abs())
-                        .max()
-                        .unwrap_or(0)
-                };
+                if instruments[ch] == Instrument::Guitar {
+                    self.effects.guitar(ch, mid);
+                }
+                let ensemble = instruments[ch] == Instrument::Hoover;
+                if ensemble {
+                    decode_stereo(mid, side);
+                }
+                stereo[ch] = self.effects.insert(ch, mid, side, ensemble);
+                let other = if stereo[ch] { &side[..] } else { &[] };
+                let magnitude = mid
+                    .iter()
+                    .chain(other)
+                    .map(|s| s.inner().unsigned_abs())
+                    .max()
+                    .unwrap_or(0);
                 let gain = self.mixer.levels()[ch];
                 let post = magnitude.saturating_mul(u32::from(gain)) >> 23;
                 peaks[ch] = peaks[ch].max(u8::try_from(post.min(127)).expect("seven-bit peak"));
             }
-            let mut inputs = signals.each_ref().map(|s| &s[..frames]);
-            mix(&mut self.mixer, &inputs, l);
-            if stereo {
-                for ch in 0..4 {
-                    if instruments[ch] == Instrument::Hoover {
-                        inputs[ch] = &sides[ch][..frames];
+            let inputs = signals.each_ref().map(|s| &s[..frames]);
+            let other = stereo.contains(&true).then(|| {
+                core::array::from_fn(|ch| {
+                    if stereo[ch] {
+                        &sides[ch][..frames]
+                    } else {
+                        inputs[ch]
                     }
-                }
-                mix(&mut self.mixer, &inputs, r);
-            } else {
-                r.copy_from_slice(l);
-            }
+                })
+            });
+            self.effects
+                .mix(&mut self.mixer, &inputs, other.as_ref(), l, r);
         }
         if block_frames != 0 {
             self.output.finish_block(block_frames.saturating_sub(1));
@@ -755,33 +823,12 @@ const SPAN: usize = 128;
 
 /// The ensemble returns M = (L + R)/2 and S = (L - R)/2. Reuse its
 /// buffers for L = M + S and R = M - S, with the same Q23 scale.
-fn decode_stereo(mid: &mut [I24], side: &mut [I24]) -> u32 {
+fn decode_stereo(mid: &mut [I24], side: &mut [I24]) {
     assert_eq!(mid.len(), side.len());
-    let mut peak = 0;
     for (l, r) in mid.iter_mut().zip(side) {
         let (m, s) = (l.inner(), r.inner());
         *l = I24::from_pcm_i32(m.saturating_add(s));
         *r = I24::from_pcm_i32(m.saturating_sub(s));
-        peak = peak
-            .max(l.inner().unsigned_abs())
-            .max(r.inner().unsigned_abs());
-    }
-    peak
-}
-
-fn mix(mixer: &mut ChannelMixer<4>, inputs: &[&[I24]; 4], out: &mut [f32]) {
-    let frames = out.len();
-    let mut dry = [I24::default(); SPAN];
-    let mut send = [I24::default(); SPAN];
-    mixer.process(&mut ProcessContext {
-        frames,
-        inputs,
-        outputs: &mut [&mut dry[..frames], &mut send[..frames]],
-        events: &[],
-        emit: &mut Err,
-    });
-    for (frame, dst) in out.iter_mut().enumerate() {
-        *dst = f32::from_sample(dry[frame]);
     }
 }
 
@@ -996,6 +1043,37 @@ mod tests {
             }
         }
         assert_eq!(heard, [true; 4]);
+    }
+
+    #[test]
+    fn arp_gaps_keep_tracking_the_clip_and_bypass_restores_the_current_pitch() {
+        use crate::poly::Key;
+        let mut rack = Rack::new(3200.);
+        let note = |number| Note {
+            number,
+            velocity: 100,
+        };
+        rack.strips[0].bass.clip_event(MidiMessage::On(note(36)));
+        let mut keys = [None; VOICES];
+        keys[0] = Some(Key {
+            note: note(60),
+            attack: 1,
+        });
+        let config = Some(wavegraph_arp::Config::INITIAL);
+        rack.sync_arp(0, keys, config, 120, false, false);
+        rack.render(&mut [0.; 240]);
+        assert_eq!(rack.gate(0), Some(note(60)));
+        rack.render(&mut [0.; 1]);
+        assert_eq!(rack.gate(0), None);
+        rack.strips[0].bass.clip_event(MidiMessage::Off(36));
+        rack.strips[0].bass.clip_event(MidiMessage::On(note(41)));
+        assert_eq!(rack.gate(0), None);
+        rack.sync_arp(0, [None; VOICES], config, 120, false, false);
+        assert_eq!(rack.gate(0), Some(note(41)));
+        rack.sync_arp(0, keys, config, 120, false, false);
+        rack.assign(0, Instrument::Poly, 0);
+        rack.render(&mut [0.; 512]);
+        assert_eq!(rack.gate(0), None);
     }
 
     #[test]

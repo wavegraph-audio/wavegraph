@@ -19,11 +19,13 @@ mod instrument;
 mod link;
 mod output;
 mod panel;
+mod performance;
 mod poly;
 mod rack;
 mod save;
 mod scope;
 mod sequence;
+mod splash;
 mod supersaw;
 mod synth;
 

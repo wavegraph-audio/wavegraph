@@ -11,6 +11,7 @@ use crate::{
     link::{Meters, Settings},
     output::BASS_TRACKS,
     panel::{drums, guitar, hoover, mixer, supersaw, synth},
+    performance::Bank,
     sequence::{
         PatternPage,
         page::{Hit, Tool},
@@ -29,6 +30,8 @@ use wavegraph_sequencer::Shuffle;
 pub(crate) enum Page {
     Sound,
     Mix,
+    Contours,
+    Perform(Bank),
     Seq,
     Help,
 }
@@ -52,6 +55,8 @@ enum Drag {
     Hoover(usize),
     Guitar(GuitarDrag),
     Saw(usize),
+    Perform(usize),
+    Contour(usize),
 }
 
 pub(crate) use vibefm::RawEvent as Event;
@@ -81,6 +86,9 @@ pub(crate) struct Controls {
     pub(crate) overlay: u8,
     pub(crate) edit_revision: u32,
     notes: HeldNotes,
+    // Keep the channels of the last physical phrase after key-up so
+    // unrelated MIDI panic messages cannot cancel a latched keyboard.
+    arp_sources: u16,
     attacks: u16,
     pub(crate) shift: bool,
     fractions: [f32; 7],
@@ -143,6 +151,10 @@ impl Controls {
             core::mem::swap(&mut self.settings.kits[ch], &mut self.other_kit[ch]);
         }
         self.patterns.assign(ch, next);
+        self.settings.performance.release(ch);
+        if ch == self.channel && self.page == Page::Contours {
+            self.navigate(Page::Sound);
+        }
         self.edit_pattern();
     }
 
@@ -174,7 +186,10 @@ impl Controls {
             [
                 c"OUT",
                 c"SOUND",
-                c"MIX",
+                match self.settings.performance.solo {
+                    Some(ch) => [c"SOLO 1", c"SOLO 2", c"SOLO 3", c"SOLO 4"][ch],
+                    None => c"MIX",
+                },
                 c"MUTE",
                 self.fifth_label(),
                 self.sixth_label(),
@@ -201,6 +216,20 @@ impl Controls {
     }
 
     pub(crate) fn fifth_label(&self) -> &'static core::ffi::CStr {
+        match self.page {
+            Page::Perform(bank) => {
+                return if bank == Bank::Arp && !self.instrument(self.channel).is_melodic() {
+                    c""
+                } else if self.settings.performance.get(self.channel, bank).on {
+                    c"BYPASS"
+                } else {
+                    c"ENABLE"
+                };
+            }
+            Page::Contours => return c"PANEL",
+            Page::Mix => return c"FX",
+            _ => {}
+        }
         if self.page == Page::Seq {
             if self.patterns.tools {
                 c"STEPS"
@@ -238,6 +267,7 @@ impl Controls {
             overlay: 0,
             edit_revision: 0,
             notes: HeldNotes::new(),
+            arp_sources: 0,
             attacks: 0,
             shift: false,
             fractions: [0.; 7],
@@ -289,14 +319,12 @@ impl Controls {
     }
     fn publish_note(&mut self) {
         let instrument = self.instrument(self.channel);
-        if instrument.is_polyphonic() {
-            if self.notes.active().is_none() {
-                self.patterns.keys_released(self.channel);
-                self.edit_pattern();
-            }
-            self.settings.keys[self.channel] = self.notes.keys();
+        if instrument.is_polyphonic() && self.notes.active().is_none() {
+            self.patterns.keys_released(self.channel);
+            self.edit_pattern();
         }
-        if self.instrument(self.channel).is_melodic() {
+        if instrument.is_melodic() {
+            self.settings.keys[self.channel] = self.notes.keys();
             self.settings.notes[self.channel] = crate::link::LiveGate {
                 note: self
                     .notes
@@ -317,11 +345,19 @@ impl Controls {
             self.patterns.recording = false;
         }
         self.page = page;
+        if page == Page::Contours && self.instrument(self.channel) != Instrument::Tb303 {
+            self.page = Page::Sound;
+        }
         self.fractions.fill(0.);
         self.drag = None;
     }
     fn channel(&mut self, ch: usize) {
         if ch != self.channel && ch < 4 {
+            self.settings.performance.release(self.channel);
+            self.arp_sources = 0;
+            if self.page == Page::Contours && self.instrument(ch) != Instrument::Tb303 {
+                self.navigate(Page::Sound);
+            }
             self.notes.clear();
             self.publish_note();
             self.channel = ch;
@@ -449,6 +485,12 @@ impl Controls {
         if self.instrument(self.channel).is_melodic() {
             let previous = self.notes.active();
             if self.notes.press(source, chan, event.id, velocity) {
+                if previous.is_none() {
+                    self.arp_sources = 0;
+                }
+                if source == 2 {
+                    self.arp_sources |= 1_u16 << chan;
+                }
                 if previous.is_none_or(|(n, _)| n == event.id) {
                     self.attacks = self.attacks.wrapping_add(1);
                 }
@@ -487,6 +529,13 @@ impl Controls {
     fn encoder(&mut self, id: u8, delta: i32) {
         let ch = self.channel;
         let d = i8::try_from(delta.clamp(-127, 127)).expect("encoder increment");
+        if id == 5
+            && self.picker.is_none()
+            && let Page::Perform(bank) = self.page
+        {
+            self.navigate(Page::Perform(bank.turn(delta)));
+            return;
+        }
         if self.picker.is_none() && self.shift && id == 4 && self.page != Page::Help {
             self.open_picker(true);
         }
@@ -602,6 +651,13 @@ impl Controls {
                             self.bass_turn(p, delta);
                         }
                     }
+                    Page::Perform(bank) => {
+                        if bank != Bank::Arp || self.instrument(ch).is_melodic() {
+                            let value = &mut self.settings.performance.edit(ch, bank).values[i];
+                            *value = moved(*value, delta, bank.limits()[i]);
+                        }
+                    }
+                    Page::Contours => self.bass_turn(crate::panel::performance::CONTOUR[i], delta),
                     Page::Sound => self.drum_turn(i, delta),
                     Page::Mix => {
                         self.settings.levels[i] = moved(self.settings.levels[i], delta, 127)
@@ -698,6 +754,15 @@ impl Controls {
 
     fn common_button(&mut self, id: u8) {
         let ch = self.channel;
+        if id == 4
+            && let Page::Perform(bank) = self.page
+        {
+            if bank != Bank::Arp || self.instrument(ch).is_melodic() {
+                self.settings.performance.edit(ch, bank).on ^= true;
+                self.drag = None;
+            }
+            return;
+        }
         match id {
             0 => {
                 let selected = self.instrument(ch).is_melodic().then_some(BASS_TRACKS[ch]);
@@ -709,6 +774,18 @@ impl Controls {
                 });
             }
             1 | 10 | 16 => self.navigate(Page::Sound),
+            11 if self.page != Page::Seq => self.envelopes(),
+            12 if self.page != Page::Seq => {
+                if self.page == Page::Perform(Bank::Arp) && self.instrument(ch).is_melodic() {
+                    self.settings.performance.latch[ch] ^= true;
+                } else {
+                    self.navigate(Page::Perform(Bank::Arp));
+                }
+            }
+            13 if self.page != Page::Seq => self.navigate(Page::Perform(Bank::Send)),
+            4 if self.page == Page::Mix => self.navigate(Page::Perform(Bank::Send)),
+            4 if self.page == Page::Contours => self.navigate(Page::Sound),
+            2 if self.settings.performance.solo.is_some() => self.settings.performance.solo = None,
             2 | 14 => self.navigate(Page::Mix),
             3 => self.settings.muted[ch] = !self.settings.muted[ch],
             4 if self.instrument(ch) == Instrument::Hoover => {
@@ -746,6 +823,68 @@ impl Controls {
             _ => {}
         }
     }
+    fn envelopes(&mut self) {
+        let ch = self.channel;
+        let flip = |page| {
+            if page == SynthPage::Amp {
+                SynthPage::Filter
+            } else {
+                SynthPage::Amp
+            }
+        };
+        match self.instrument(ch) {
+            Instrument::Tb303 if self.page != Page::Contours => {
+                self.navigate(Page::Contours);
+                return;
+            }
+            Instrument::Mono | Instrument::Poly => self.synth_page[ch] = flip(self.synth_page[ch]),
+            Instrument::Supersaw => self.saw_page[ch] = flip(self.saw_page[ch]),
+            Instrument::Hoover => {
+                self.hoover_page[ch] = if self.hoover_page[ch] == HooverPage::ALL[1] {
+                    HooverPage::ALL[2]
+                } else {
+                    HooverPage::ALL[1]
+                };
+            }
+            Instrument::Guitar => self.guitar_page[ch] = GuitarPage::Bend,
+            Instrument::Tb303 | Instrument::Tr808 | Instrument::Tr909 => {}
+        }
+        self.navigate(Page::Sound);
+    }
+
+    fn performance_touch(&mut self, bank: Bank, x: i32, y: i32) {
+        use crate::panel::performance::{Hit, hit};
+        let ch = self.channel;
+        let available = bank != Bank::Arp || self.instrument(ch).is_melodic();
+        match hit(x, y) {
+            Some(Hit::Tab(next)) => self.navigate(Page::Perform(next)),
+            Some(Hit::Bypass) => self.common_button(4),
+            Some(Hit::Hold) if available && bank == Bank::Arp => {
+                self.settings.performance.latch[ch] ^= true;
+            }
+            Some(Hit::Hold) if !bank.global() && self.instrument(ch) == Instrument::Guitar => {
+                self.settings.performance.guitar_comp[ch] ^= true;
+            }
+            Some(Hit::Solo) => {
+                let solo = &mut self.settings.performance.solo;
+                *solo = (*solo != Some(ch)).then_some(ch);
+            }
+            Some(Hit::Reset) if available => self.settings.performance.restore(ch, bank),
+            Some(Hit::Fader(i)) if available && bank.limits()[i] != 0 => {
+                self.drag = Some(Drag::Perform(i));
+                self.settings.performance.edit(ch, bank).values[i] =
+                    synth::fader_at(y, bank.limits()[i]);
+            }
+            _ => {}
+        }
+    }
+
+    fn contour_drag(&mut self, i: usize, y: i32) {
+        let p = crate::panel::performance::CONTOUR[i];
+        self.settings.bass[self.channel].set(p, synth::fader_at(y, 127));
+        self.automation[self.channel][p as usize] = u8::MAX;
+    }
+
     fn guitar_recall(&mut self, preset: u8) {
         let ch = self.channel;
         self.guitar_preset[ch] = preset;
@@ -855,6 +994,13 @@ impl Controls {
                             u8::MAX;
                     }
                 }
+                Some(Drag::Perform(i)) => {
+                    if let Page::Perform(bank) = self.page {
+                        self.settings.performance.edit(ch, bank).values[i] =
+                            synth::fader_at(y, bank.limits()[i]);
+                    }
+                }
+                Some(Drag::Contour(i)) => self.contour_drag(i, y),
                 Some(Drag::Bass(p)) => self.bass_turn(p, dy),
                 Some(Drag::Synth(i)) => self.synth_fader(i, y),
                 Some(Drag::Saw(i)) => self.saw_drag(i, y, dy),
@@ -887,6 +1033,15 @@ impl Controls {
             return;
         }
         match self.page {
+            Page::Perform(bank) => self.performance_touch(bank, x, y),
+            Page::Contours => {
+                if (32..171).contains(&y) {
+                    self.navigate(Page::Sound);
+                } else if let Some(i) = crate::panel::performance::fader_hit(x, y) {
+                    self.contour_drag(i, y);
+                    self.drag = Some(Drag::Contour(i));
+                }
+            }
             Page::Mix => match mixer::hit(x, y) {
                 Some(mixer::Action::Select(i)) => self.channel(i),
                 Some(mixer::Action::Level(i, v)) => {
@@ -965,6 +1120,10 @@ impl Controls {
                 }
             }
             Page::Sound if self.instrument(ch) == Instrument::Tb303 => {
+                if (249..467).contains(&x) && (179..269).contains(&y) {
+                    self.navigate(Page::Contours);
+                    return;
+                }
                 if let Some(p) = touch::hit(x, y) {
                     self.row[ch] = touch::bank(p);
                     if let Some((p, v)) = touch::switch_value(x, y) {
@@ -1023,6 +1182,7 @@ impl Controls {
             let play = button == vibefm::Button::PLAY;
             if host.request_play(play) {
                 if !play {
+                    self.settings.performance.release(self.channel);
                     self.notes.clear();
                     self.publish_note();
                 }
@@ -1086,11 +1246,20 @@ impl Controls {
                     self.settings.transport.bpm = (event.value + 0.5).clamp(30., 300.) as u16;
                 }
             }
-            MIDI if event.midi[0] & 0xf0 == 0xb0
-                && matches!(event.midi[1], 120 | 123)
-                && self.notes.release_channel(2, event.midi[0] & 15) =>
-            {
-                self.publish_note();
+            MIDI if event.midi[0] & 0xf0 == 0xb0 && matches!(event.midi[1], 120 | 123) => {
+                let channel = event.midi[0] & 15;
+                if self.notes.release_channel(2, channel) {
+                    self.publish_note();
+                } else if self.notes.active().is_some()
+                    || !self.settings.performance.latch[self.channel]
+                    || self.arp_sources & (1_u16 << channel) == 0
+                {
+                    return;
+                }
+                if self.notes.active().is_none() {
+                    self.arp_sources = 0;
+                    self.settings.performance.release(self.channel);
+                }
                 if event.midi[1] == 120 && self.notes.active().is_none() {
                     self.settings.notes[self.channel].silence = true;
                 }

@@ -1013,3 +1013,81 @@ fn only_user_gestures_request_session_changes() {
     assert!(!c.patterns.recording);
     assert_eq!(session.play, None);
 }
+
+#[test]
+fn strip_controls_do_not_leak_drag_edits_across_channels_or_replace_step_tools() {
+    use crate::performance::Bank;
+    let mut c = Controls::new();
+    button(&mut c, 13, true);
+    assert!(c.page == Page::Perform(Bank::Send));
+    finger(&mut c, 0, 60, 202);
+    assert_eq!(c.settings.performance.get(0, Bank::Send).values[0], 128);
+    turn(&mut c, 4, 1.);
+    finger(&mut c, 1, 60, 225);
+    assert_eq!(c.settings.performance.get(1, Bank::Send).values[0], 0);
+    tap(&mut c, 135, 85);
+    assert!(c.page == Page::Perform(Bank::Echo));
+    turn(&mut c, 1, 2.);
+    assert_eq!(c.settings.performance.get(0, Bank::Echo).values[1], 45);
+    tap(&mut c, 300, 116);
+    assert_eq!(c.settings.performance.solo, Some(1));
+    button(&mut c, 2, true);
+    assert_eq!(c.settings.performance.solo, None);
+    button(&mut c, 15, true);
+    for id in 11..=13 {
+        button(&mut c, id, true);
+        assert!(c.page == Page::Seq);
+    }
+}
+
+#[test]
+fn scope_editor_and_envelope_shortcuts_follow_the_selected_voice() {
+    use crate::{instrument::Instrument, synth::Page as Synth};
+    let mut c = Controls::new();
+    let parked = c.settings.bass[1].program;
+    tap(&mut c, 340, 225);
+    assert!(c.page == Page::Contours);
+    tap(&mut c, 180, 202);
+    assert_eq!(c.settings.bass[0].program.midi_value(Parameter::Decay), 127);
+    assert!(c.settings.bass[1].program == parked);
+    tap(&mut c, 330, 88);
+    assert!(c.page == Page::Sound);
+    c.assign(0, Instrument::Supersaw);
+    button(&mut c, 11, true);
+    assert_eq!(c.saw_page[0], Synth::Amp);
+    button(&mut c, 11, true);
+    assert_eq!(c.saw_page[0], Synth::Filter);
+}
+
+#[test]
+fn latched_arp_remembers_its_midi_source_after_key_up() {
+    let mut c = Controls::new();
+    button(&mut c, 12, true);
+    button(&mut c, 4, true);
+    button(&mut c, 12, true);
+    emit(&mut c, NOTE, 60, true, [3, 2, 0], 1.);
+    emit(&mut c, NOTE, 60, false, [3, 2, 0], 0.);
+    let before = c.settings.performance.reset[0];
+    emit(&mut c, MIDI, 0, false, [0xb4, 123, 0], 0.);
+    assert_eq!(c.settings.performance.reset[0], before);
+    emit(&mut c, MIDI, 0, false, [0xb3, 123, 0], 0.);
+    assert_ne!(c.settings.performance.reset[0], before);
+}
+
+#[test]
+fn guitar_compressor_switch_follows_the_strip_and_leaves_drive_independent() {
+    use crate::{instrument::Instrument, performance::Bank};
+    let mut c = Controls::new();
+    c.assign(0, Instrument::Guitar);
+    button(&mut c, 13, true);
+    assert!(c.settings.performance.guitar_comp[0]);
+    tap(&mut c, 175, 115);
+    assert_eq!(
+        c.settings.performance.guitar_comp,
+        [false, true, true, true]
+    );
+    tap(&mut c, 340, 49);
+    button(&mut c, 4, true);
+    assert!(c.settings.performance.get(0, Bank::Drive).on);
+    assert!(!c.settings.performance.guitar_comp[0]);
+}

@@ -528,7 +528,7 @@ mod tests {
                 }
             }
             assert!(
-                peak > 0.05 && peak < 1.,
+                peak > 0.05 && peak < 0.895,
                 "{:?} peak {peak}",
                 preset.params.tone
             );
