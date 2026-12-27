@@ -133,8 +133,7 @@ pub struct Ics {
     sfb_cb: [u8; MAX_GROUP_BANDS],
     pub scales: [f32; MAX_GROUP_BANDS],
     sbinfo: GASubbandInfo,
-    pub coeffs: [f32; 1024],
-    delay: [f32; 1024],
+    delay: dsp::Delay,
 }
 
 impl Ics {
@@ -147,14 +146,13 @@ impl Ics {
             sfb_cb: [0; MAX_GROUP_BANDS],
             scales: [0.0; MAX_GROUP_BANDS],
             sbinfo,
-            coeffs: [0.0; 1024],
-            delay: [0.0; 1024],
+            delay: dsp::Delay::EMPTY,
         }
     }
 
     pub fn reset(&mut self) {
         self.info = IcsInfo::new();
-        self.delay = [0.0; 1024];
+        self.delay = dsp::Delay::EMPTY;
     }
 
     fn decode_section_data(&mut self, bs: &mut BitReader<'_>) -> Result<()> {
@@ -271,9 +269,15 @@ impl Ics {
         }
     }
 
-    fn decode_spectrum(&mut self, bs: &mut BitReader<'_>, lcg: &mut Lcg) -> Result<()> {
-        // Zero all spectral coefficients.
-        self.coeffs.fill(0.0);
+    fn decode_spectrum(
+        &self,
+        bs: &mut BitReader<'_>,
+        lcg: &mut Lcg,
+        coeffs: &mut [f32; 1024],
+    ) -> Result<()> {
+        // Uncoded bins must be silent even after a different stream
+        // used this spectrum for its last packet.
+        coeffs.fill(0.0);
 
         let bands = self.get_bands();
 
@@ -289,7 +293,7 @@ impl Ics {
                 let scale = self.scales[base + sfb];
 
                 for w in cur_w..next_w {
-                    let dst = &mut self.coeffs[start + w * 128..end + w * 128];
+                    let dst = &mut coeffs[start + w * 128..end + w * 128];
 
                     // Derived from ISO/IEC-14496-3 Table 4.151.
                     match cb_idx {
@@ -322,6 +326,7 @@ impl Ics {
         bs: &mut BitReader<'_>,
         lcg: &mut Lcg,
         common_window: bool,
+        coeffs: &mut [f32; 1024],
     ) -> Result<()> {
         self.global_gain = bs.read_bits_leq32(8)? as u8;
 
@@ -344,13 +349,13 @@ impl Ics {
         // Gain control data belongs to AAC-SSR.
         validate!(!bs.read_bool()?);
 
-        self.decode_spectrum(bs, lcg)?;
-        Ok(())
+        self.decode_spectrum(bs, lcg, coeffs)
     }
 
     pub fn synth_channel<E>(
         &mut self,
-        dsp: &mut dsp::Dsp,
+        dsp: &mut dsp::Dsp<'_>,
+        coeffs: &mut [f32; 1024],
         rate_idx: usize,
         dst: &mut [f32],
         fft: &mut dsp::Fft<'_, E>,
@@ -363,16 +368,16 @@ impl Ics {
             pulse.synth(
                 &bands[..=self.info.max_sfb],
                 &self.scales[..self.info.max_sfb],
-                &mut self.coeffs,
+                coeffs,
             );
         }
 
         if let Some(tns) = &self.tns {
-            tns.synth(&self.info, bands, rate_idx, &mut self.coeffs);
+            tns.synth(&self.info, bands, rate_idx, coeffs);
         }
 
         dsp.synth(
-            &self.coeffs,
+            coeffs,
             &mut self.delay,
             self.info.window_sequence,
             self.info.window_shape,
@@ -561,8 +566,9 @@ mod tests {
         let mut empty = BitReader::new(&[]);
         ics.decode_section_data(&mut empty)?;
         ics.decode_scale_factor_data(&mut empty)?;
-        ics.decode_spectrum(&mut empty, &mut Lcg::new(1))?;
-        assert!(ics.coeffs.iter().all(|&x| x == 0.0));
+        let mut coeffs = [f32::NAN; 1024];
+        ics.decode_spectrum(&mut empty, &mut Lcg::new(1), &mut coeffs)?;
+        assert!(coeffs.iter().all(|&x| x == 0.0));
         Ok(())
     }
 

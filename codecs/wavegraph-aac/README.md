@@ -83,7 +83,19 @@ Discard the output and resume from a clean stream boundary.
 
 ## Memory and stream support
 
-The decoder keeps transform scratch inline. The host build script generates
+Use `AacFrameDecoder` for inline storage. For alternating decks, keep
+one `AacStreamDecoder` per stream and lend each call the same
+`AacScratch`. The two spectra, inverse MDCT output, and FFT work area
+use 8 + 8 + 4 KiB. The scratch can contain arbitrary values on entry.
+It must be separate from the live 1,024 output samples per channel.
+See the DJFM `aac-bench` example for borrowing unused PCM plane tails.
+
+Both decoders retain at most 576 overlap samples per channel. Long
+falls store 512 samples before windowing and recover the other half
+by reflection. Short falls store the 576 windowed samples that can
+contribute to the next packet. All samples retain full f32 precision.
+
+The host build script generates
 read-only windows, scale factors, and transform coefficients. Two tables
 with 24 floats in total replace the sine calls for temporal noise shaping.
 The decoder expands the filter in place as it reads each coefficient.

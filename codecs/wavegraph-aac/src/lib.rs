@@ -86,18 +86,47 @@ fn audio_specific_config(data: &[u8]) -> Result<AudioSpec> {
     Ok(AudioSpec { rate, channels })
 }
 
-/// Stateful AAC-LC decoder with inline overlap history and transform scratch.
+/// An AAC-LC decoder that owns its transform and spectral storage.
 pub struct AacFrameDecoder {
+    stream: AacStreamDecoder,
+    spectra: [[f32; 1024]; 2],
+    pcm: [f32; 2048],
+    work: [Complex<f32>; 512],
+}
+
+/// Private state of one AAC-LC stream. Sequential streams can borrow
+/// the same [`AacScratch`] without copying overlap or spectral data.
+pub struct AacStreamDecoder {
     spec: AudioSpec,
     pair: cpe::ChannelPair,
-    dsp: dsp::Dsp,
     stereo_element: Option<bool>,
+}
+
+/// Temporary storage for one packet. No contents survive as stream state.
+/// Both spectra must coexist for stereo processing. The two channels
+/// then reuse one inverse MDCT output and one complex FFT work area.
+#[derive(Debug)]
+pub struct AacScratch<'a> {
+    /// One 1024-bin spectrum per channel.
+    pub spectra: &'a mut [[f32; 1024]; 2],
+    /// Unwindowed inverse MDCT, also used for short-window accumulation.
+    pub pcm: &'a mut [f32; 2048],
+    /// One 512-point complex FFT or eight successive 64-point FFTs.
+    pub work: &'a mut [Complex<f32>; 512],
+}
+
+impl fmt::Debug for AacStreamDecoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AacStreamDecoder")
+            .field("spec", &self.spec)
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for AacFrameDecoder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AacFrameDecoder")
-            .field("spec", &self.spec)
+            .field("spec", &self.spec())
             .finish_non_exhaustive()
     }
 }
@@ -111,15 +140,8 @@ impl AacFrameDecoder {
     /// Rejects malformed configuration, unsupported profiles, and streams
     /// other than mono or stereo AAC-LC with 1,024 samples per channel.
     pub fn try_new(extra_data: &[u8], sample_rate: u32, channels: usize) -> Result<Self> {
-        let spec = if extra_data.is_empty() {
-            AudioSpec {
-                rate: sample_rate,
-                channels,
-            }
-        } else {
-            audio_specific_config(extra_data)?
-        };
-        Self::from_adts(spec.rate, spec.channels)
+        let stream = AacStreamDecoder::try_new(extra_data, sample_rate, channels)?;
+        Ok(Self::new(stream))
     }
 
     /// Initialize from a known AAC-LC rate and channel count, including
@@ -129,34 +151,36 @@ impl AacFrameDecoder {
     ///
     /// Rejects a zero rate and channel counts other than one or two.
     pub const fn from_adts(rate: u32, channels: usize) -> Result<Self> {
-        if rate == 0 || channels == 0 || channels > 2 {
-            return Err(Error::Unsupported("aac: expected mono or stereo AAC-LC"));
+        match AacStreamDecoder::from_adts(rate, channels) {
+            Ok(stream) => Ok(Self::new(stream)),
+            Err(error) => Err(error),
         }
-        let spec = AudioSpec { rate, channels };
-        Ok(Self {
-            spec,
-            pair: cpe::ChannelPair::new(GASubbandInfo::find(spec.rate)),
-            dsp: dsp::Dsp::new(),
-            stereo_element: None,
-        })
+    }
+
+    const fn new(stream: AacStreamDecoder) -> Self {
+        Self {
+            stream,
+            spectra: [[0.0; 1024]; 2],
+            pcm: [0.0; 2048],
+            work: [Complex::new(0.0, 0.0); 512],
+        }
     }
 
     /// Return the sample rate and channel count of the decoded PCM.
     #[must_use]
     pub fn spec(&self) -> AudioSpec {
-        self.spec
+        self.stream.spec()
     }
 
     /// Return the number of samples per channel in an AAC-LC access unit.
     #[must_use]
     pub fn max_frames(&self) -> usize {
-        1024
+        self.stream.max_frames()
     }
 
     /// Reset overlap history and noise generation after a seek or discontinuity.
     pub fn reset(&mut self) {
-        self.pair.reset();
-        self.stereo_element = None;
+        self.stream.reset();
     }
 
     /// Decode one raw access unit without ADTS headers into caller-owned PCM planes.
@@ -217,6 +241,111 @@ impl AacFrameDecoder {
         &mut self,
         frame: &[u8],
         output: &mut [&mut [f32]],
+        fft: dsp::Fft<'_, E>,
+    ) -> core::result::Result<usize, DecodeError<E>> {
+        let mut scratch = AacScratch {
+            spectra: &mut self.spectra,
+            pcm: &mut self.pcm,
+            work: &mut self.work,
+        };
+        self.stream.decode(frame, output, &mut scratch, fft)
+    }
+}
+
+impl AacStreamDecoder {
+    /// Prefer the container's MPEG-4 AudioSpecificConfig. If it is empty,
+    /// use the rate and channel count from the demultiplexed ADTS stream.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed configuration, unsupported profiles, and streams
+    /// other than mono or stereo AAC-LC with 1,024 samples per channel.
+    pub fn try_new(extra_data: &[u8], sample_rate: u32, channels: usize) -> Result<Self> {
+        let spec = if extra_data.is_empty() {
+            AudioSpec {
+                rate: sample_rate,
+                channels,
+            }
+        } else {
+            audio_specific_config(extra_data)?
+        };
+        Self::from_adts(spec.rate, spec.channels)
+    }
+
+    /// Initialize from a known AAC-LC rate and channel count, including
+    /// in static storage on a target with a small stack.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a zero rate and channel counts other than one or two.
+    pub const fn from_adts(rate: u32, channels: usize) -> Result<Self> {
+        if rate == 0 || channels == 0 || channels > 2 {
+            return Err(Error::Unsupported("aac: expected mono or stereo AAC-LC"));
+        }
+        let spec = AudioSpec { rate, channels };
+        Ok(Self {
+            spec,
+            pair: cpe::ChannelPair::new(GASubbandInfo::find(spec.rate)),
+            stereo_element: None,
+        })
+    }
+
+    /// Return the sample rate and channel count of the decoded PCM.
+    #[must_use]
+    pub fn spec(&self) -> AudioSpec {
+        self.spec
+    }
+
+    /// Return the number of samples per channel in an AAC-LC access unit.
+    #[must_use]
+    pub fn max_frames(&self) -> usize {
+        1024
+    }
+
+    /// Reset overlap history and noise generation after a seek or discontinuity.
+    pub fn reset(&mut self) {
+        self.pair.reset();
+        self.stereo_element = None;
+    }
+
+    /// Decode one packet with the software FFT and caller-owned scratch.
+    ///
+    /// # Errors
+    ///
+    /// As for [`AacFrameDecoder::decode_into`]. A short output plane can
+    /// be retried without losing history. Scratch may be dirty on entry.
+    pub fn decode_with_scratch(
+        &mut self,
+        frame: &[u8],
+        output: &mut [&mut [f32]],
+        scratch: &mut AacScratch<'_>,
+    ) -> Result<usize> {
+        self.decode(frame, output, scratch, dsp::Fft::Software)
+            .map_err(DecodeError::into_codec_error)
+    }
+
+    /// Decode one packet with borrowed scratch and a forward complex FFT.
+    ///
+    /// # Errors
+    ///
+    /// As for [`AacFrameDecoder::decode_into_with_fft`]. A failed transform
+    /// clears both histories. Discard any partial output.
+    pub fn decode_with_scratch_and_fft(
+        &mut self,
+        frame: &[u8],
+        output: &mut [&mut [f32]],
+        scratch: &mut AacScratch<'_>,
+        mut forward: impl FnMut(&mut [Complex<f32>]) -> Result<()>,
+    ) -> Result<usize> {
+        self.decode(frame, output, scratch, dsp::Fft::External(&mut forward))
+            .map_err(DecodeError::into_codec_error)
+    }
+
+    fn decode<E>(
+        &mut self,
+        frame: &[u8],
+        output: &mut [&mut [f32]],
+        scratch: &mut AacScratch<'_>,
         mut fft: dsp::Fft<'_, E>,
     ) -> core::result::Result<usize, DecodeError<E>> {
         let mut slots: [&mut [f32]; 2] = Default::default();
@@ -228,14 +357,15 @@ impl AacFrameDecoder {
                 .and_then(|plane| plane.get_mut(..1024))
                 .ok_or(Error::LimitError("aac: insufficient output space"))?;
         }
-        if let Err(error) = self.decode_ga(&mut BitReader::new(frame), planes.len()) {
+        let mut bits = BitReader::new(frame);
+        if let Err(error) = self.decode_ga(&mut bits, scratch.spectra) {
             self.reset();
             return Err(error.into());
         }
         // Failure on the right can follow an updated left-channel delay.
         // Reset both before exposing either decoder to the next packet.
         if let Err(error) = self.pair.synth_audio(
-            &mut self.dsp,
+            scratch,
             planes,
             GASubbandInfo::find_idx(self.spec.rate),
             &mut fft,
@@ -246,7 +376,8 @@ impl AacFrameDecoder {
         Ok(1024)
     }
 
-    fn decode_ga(&mut self, bs: &mut BitReader<'_>, channels: usize) -> Result<()> {
+    fn decode_ga(&mut self, bs: &mut BitReader<'_>, spectra: &mut [[f32; 1024]; 2]) -> Result<()> {
+        let channels = self.spec.channels;
         let mut cur_ch = 0;
         let mut stereo_element = false;
         loop {
@@ -257,7 +388,7 @@ impl AacFrameDecoder {
                     // ID_SCE or ID_LFE
                     let _tag = bs.read_bits_leq32(4)?;
                     validate!(cur_ch < channels && self.stereo_element != Some(true));
-                    self.pair.decode_ga_sce(bs, cur_ch)?;
+                    self.pair.decode_ga_sce(bs, cur_ch, &mut spectra[cur_ch])?;
                     cur_ch += 1;
                 }
                 1 => {
@@ -265,7 +396,7 @@ impl AacFrameDecoder {
                     let _tag = bs.read_bits_leq32(4)?;
                     validate!(cur_ch == 0 && channels == 2 && self.stereo_element != Some(false));
                     stereo_element = true;
-                    self.pair.decode_ga_cpe(bs)?;
+                    self.pair.decode_ga_cpe(bs, spectra)?;
                     cur_ch += 2;
                 }
                 2 => {
