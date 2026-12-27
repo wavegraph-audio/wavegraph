@@ -116,7 +116,7 @@ fn controller(
 ) {
     use crate::radio::LinkState;
     let now = u32::try_from(first * 100 / RATE).expect("30 seconds");
-    let peer = crate::radio::PeerName::from_report(b"DJControl Mix Ultra");
+    let peer = crate::radio::Peer::from_report(b"DJControl Mix Ultra").expect("Mix Ultra");
     session.transition(LinkState::Ready(true), peer, now);
     let position = match tick {
         64..=96 => Some((tick - 64) * 2),
@@ -243,7 +243,7 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
         image(File::create(directory.join("splash.ppm"))?, &pixels)?;
         controls.intro.presented();
         status.splash = None;
-        let peer = crate::radio::PeerName::from_report(b"DJControl Mix Ultra");
+        let peer = crate::radio::Peer::from_report(b"DJControl Mix Ultra").expect("Mix Ultra");
         let ready = crate::radio::LinkState::Ready(true);
         session.transition(crate::radio::LinkState::Scanning, peer, 0);
         session.publish(&mut status);

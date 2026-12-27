@@ -16,6 +16,14 @@ midir = ["dep:midir", "dep:objc2-foundation", "dep:objc2"]
 midir = { version = "0.11.2", optional = true }
 wavegraph-core.workspace = true
 
+[build-dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3.2", features = ["alloc", "NSDate", "NSRunLoop"], default-features = false, optional = true }

@@ -11,6 +11,8 @@ extern crate std;
 pub mod buttons;
 #[cfg(feature = "midir")]
 pub mod host;
+mod mapping;
+pub use mapping::{Feedback, Gesture, Mapping};
 pub mod mix_ultra;
 pub mod usb_midi;
 

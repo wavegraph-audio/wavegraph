@@ -59,15 +59,21 @@ impl PeerName {
     }
 }
 
-// Match the FM-1 ble-hercules monitor. The name can arrive in a scan
-// response separate from the MIDI service UUID. GATT checks the service.
-fn hercules(name: &[u8]) -> bool {
-    let compact = name
-        .iter()
-        .filter(|byte| byte.is_ascii_alphanumeric())
-        .map(u8::to_ascii_lowercase);
-    compact.clone().eq(b"djcontrolmixultra".iter().copied())
-        || compact.eq(b"herculesdjcontrolmixultra".iter().copied())
+// A scan response may advertise the name separately from the service.
+// Keep the chosen mapping with the peer. GATT checks the MIDI service.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Peer {
+    pub name: PeerName,
+    pub mapping: &'static wavegraph_controller::Mapping,
+}
+
+impl Peer {
+    pub(crate) fn from_report(name: &[u8]) -> Option<Self> {
+        Some(Self {
+            mapping: wavegraph_controller::Mapping::from_ble_name(name)?,
+            name: PeerName::from_report(name),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -134,7 +140,7 @@ impl Drop for Cpu0Central {
 pub(crate) struct Radio {
     central: Result<Cpu0Central, LinkState>,
     search: Search,
-    pub(crate) peer: PeerName,
+    pub(crate) peer: Peer,
 }
 
 impl Radio {
@@ -151,7 +157,7 @@ impl Radio {
         Self {
             central,
             search: Search::default(),
-            peer: PeerName::default(),
+            peer: Peer::default(),
         }
     }
 
@@ -188,9 +194,11 @@ impl Radio {
                     let Some(report) = central.try_scan() else {
                         break;
                     };
-                    if self.search == Search::Listening && hercules(&report.name) {
+                    if self.search == Search::Listening
+                        && let Some(peer) = Peer::from_report(&report.name)
+                    {
                         if central.connect(report.peer) {
-                            self.peer = PeerName::from_report(&report.name);
+                            self.peer = peer;
                             self.search = Search::Attempt(now);
                             return LinkState::Connecting;
                         }
@@ -252,12 +260,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matches_only_the_mix_ultra_with_or_without_vendor() {
-        assert!(hercules(b"DJControl Mix Ultra"));
-        assert!(hercules(b"HERCULES DJControl-Mix_Ultra"));
-        assert!(!hercules(b"DJControl Mix"));
-        assert!(!hercules(b"DJControl Mix Ultra 2"));
-        assert!(!hercules(b""));
+    fn matches_the_whole_advertised_name_with_or_without_vendor() {
+        assert!(Peer::from_report(b"DJControl Mix Ultra").is_some());
+        assert!(Peer::from_report(b"HERCULES DJControl-Mix_Ultra").is_some());
+        assert!(Peer::from_report(b"DJControl Mix Ultrasonic").is_none());
+        assert!(Peer::from_report(b"DJControl Mix Ultra 2").is_none());
+        assert!(Peer::from_report(b"").is_none());
     }
 
     #[test]
@@ -302,7 +310,7 @@ mod tests {
         let mut radio = Radio {
             central: Err(LinkState::Failed(StartError::Calibration)),
             search: Search::default(),
-            peer: PeerName::default(),
+            peer: Peer::default(),
         };
         assert_eq!(
             radio.poll(100, true),
