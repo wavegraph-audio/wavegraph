@@ -1,4 +1,4 @@
-//! The VIBE's single pitch/gate pair and MIDI channel 1 mirror one bass line.
+//! The VIBE's single pitch/gate pair and MIDI channel 1 mirror one melodic line.
 
 use wavegraph_core::{
     component::ComponentStore,
@@ -6,7 +6,7 @@ use wavegraph_core::{
 };
 use wavegraph_sequencer::track::{NoteRoute, TrackId};
 
-/// The route follows a mixer strip. Every strip can host its own 303.
+/// The route follows a mixer strip. Every strip can host a 303 or Monosynth.
 pub(crate) const BASS_TRACKS: [TrackId; 4] = [
     TrackId::new(1).expect("first track"),
     TrackId::new(2).expect("second track"),

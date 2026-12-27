@@ -135,7 +135,7 @@ impl Track {
 }
 
 struct Clipboard {
-    bass: bool,
+    melodic: bool,
     row: Row,
     span: Span,
 }
@@ -145,7 +145,7 @@ struct Undo {
     before: Phrase,
 }
 
-/// The control flow keeps the other two banks off the audio path. Only
+/// The control flow keeps the inactive banks off the audio path. Only
 /// the active bank participates in the three shared snapshots.
 struct Parked {
     instrument: Instrument,
@@ -244,6 +244,16 @@ impl PatternPage {
         self.parked[ch].iter().find(|p| p.instrument == instrument)
     }
 
+    /// An older file format can omit a bank only when every strip would
+    /// reconstruct that exact state from the factory defaults.
+    pub(crate) fn can_omit_bank(&self, instrument: Instrument) -> bool {
+        (0..self.tracks.len()).all(|ch| {
+            self.parked(ch, instrument).is_some_and(|bank| {
+                bank.slot == 0 && bank.phrases.iter().all(|phrase| *phrase == Phrase::FACTORY)
+            })
+        })
+    }
+
     pub(crate) fn bank_slot(&self, ch: usize, instrument: Instrument) -> u8 {
         self.parked(ch, instrument)
             .map_or_else(|| self.slot(ch), |p| p.slot)
@@ -305,7 +315,7 @@ impl PatternPage {
     pub(crate) fn can_paste(&self, ch: usize) -> bool {
         self.clipboard
             .as_ref()
-            .is_some_and(|c| c.bass == self.instrument(ch).is_bass())
+            .is_some_and(|c| c.melodic == self.instrument(ch).is_melodic())
     }
     pub(crate) fn status(&self, ch: usize) -> &'static str {
         if self.message.is_empty() && !self.tools && self.cursor(ch) >= self.length(ch) {
@@ -348,7 +358,7 @@ impl PatternPage {
         let i = usize::from(step);
         let edit = self.pattern(ch)[i];
         let base = self.tracks[ch].factory[i];
-        if self.instrument(ch).is_bass() {
+        if self.instrument(ch).is_melodic() {
             let source = match edit.bass() {
                 BassEdit::Inherit => base.bass(),
                 other => other,
@@ -508,7 +518,7 @@ impl PatternPage {
     }
 
     pub(crate) fn turn_b(&mut self, ch: usize, delta: i8) {
-        if self.instrument(ch).is_bass() {
+        if self.instrument(ch).is_melodic() {
             self.notice("");
             let pitch = self.pitch(ch).saturating_add_signed(delta).min(127);
             self.tracks[ch].pitch = pitch;
@@ -531,7 +541,7 @@ impl PatternPage {
 
     pub(crate) fn gate(&mut self, ch: usize, delta: i8) {
         self.notice("");
-        if self.instrument(ch).is_bass() {
+        if self.instrument(ch).is_melodic() {
             self.change(ch, |c| {
                 c.gate = c.gate.saturating_add_signed(delta).clamp(1, 8);
                 c.slide = false;
@@ -569,7 +579,7 @@ impl PatternPage {
     pub(crate) fn toggle(&mut self, ch: usize, velocity: u8) {
         let voice = self.voice(ch);
         let hit = self.current(ch).is_some();
-        let cell = if self.instrument(ch).is_bass() {
+        let cell = if self.instrument(ch).is_melodic() {
             (!hit).then(|| Cell::strike(self.pitch(ch), velocity))
         } else {
             let note = Note {
@@ -711,7 +721,7 @@ impl PatternPage {
             }
             Tool::Copy => {
                 self.clipboard = Some(Clipboard {
-                    bass: self.instrument(ch).is_bass(),
+                    melodic: self.instrument(ch).is_melodic(),
                     row: self.row(ch, self.voice(ch)),
                     span: self.span(ch).unwrap_or(Span::BAR),
                 });
@@ -725,7 +735,7 @@ impl PatternPage {
                     let dest = usize::from(self.cursor(ch) % BAR);
                     let span = clip.span;
                     let copied = clip.row;
-                    let articulation = self.instrument(ch).is_bass() && shift;
+                    let articulation = self.instrument(ch).is_melodic() && shift;
                     self.edit_row(ch, |_, row| {
                         for (i, src) in span.indices().enumerate() {
                             let Some(dst) = row.get_mut(dest + i) else {
@@ -773,7 +783,7 @@ impl PatternPage {
             Tool::Restore => {
                 let mut after = *self.pattern(ch);
                 let cell = &mut after[usize::from(self.cursor(ch))];
-                *cell = if self.instrument(ch).is_bass() {
+                *cell = if self.instrument(ch).is_melodic() {
                     Edit::INHERIT
                 } else {
                     cell.with_drum(self.voice(ch), None)
@@ -805,7 +815,11 @@ impl PatternPage {
                 }
                 let mut after = *self.pattern(ch);
                 let first = usize::from(dest * BAR);
-                for voice in 0..if self.instrument(ch).is_bass() { 1 } else { 6 } {
+                for voice in 0..if self.instrument(ch).is_melodic() {
+                    1
+                } else {
+                    6
+                } {
                     for (i, c) in self.row(ch, voice).into_iter().enumerate() {
                         after[first + i] = Self::put(after[first + i], self.model(ch), voice, c);
                     }
@@ -817,7 +831,7 @@ impl PatternPage {
             Tool::New | Tool::Reset => {
                 let value = if action == Tool::Reset {
                     Edit::INHERIT
-                } else if self.instrument(ch).is_bass() {
+                } else if self.instrument(ch).is_melodic() {
                     Edit::SILENT_BASS
                 } else {
                     Edit::SILENT_KIT

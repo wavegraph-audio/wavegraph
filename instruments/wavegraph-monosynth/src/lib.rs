@@ -9,6 +9,8 @@ pub use wavegraph_voices::{
     Waveform, percussion, sine_q15,
 };
 
+pub mod controls;
+
 mod patch {
     include!(concat!(env!("OUT_DIR"), "/subtractive.rs"));
 }

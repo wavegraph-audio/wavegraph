@@ -2,7 +2,7 @@
   "name": "WaveGraph VIBEFM",
   "version": "0.3.0-pre",
   "author": "WaveGraph Developers",
-  "description": "Assign a TB-303, TR-808, or TR-909 to each of four channels. Record notes, slides, and drum hits, mix independent loops with shuffle, save patterns, and send bass over MIDI and CV/gate.",
+  "description": "Assign a TB-303, TR-808, TR-909, or Monosynth to each of four channels. Shape waves and envelopes, record and mix independent loops, save patterns, and send notes over MIDI and CV/gate.",
   "license": "(Apache-2.0 OR MIT) AND CC0-1.0",
   "touch": "drag"
 }

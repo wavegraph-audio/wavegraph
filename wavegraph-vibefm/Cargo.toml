@@ -13,10 +13,13 @@ wavegraph-303 = { workspace = true, features = ["ui"] }
 wavegraph-808 = { workspace = true, features = ["ui"] }
 wavegraph-909 = { workspace = true, features = ["ui", "resample"] }
 wavegraph-core.workspace = true
+wavegraph-envelopes.workspace = true
 wavegraph-fx.workspace = true
+wavegraph-monosynth = { workspace = true, features = ["ui"] }
 wavegraph-patterns = { workspace = true, features = ["acid-rack"] }
 wavegraph-sequencer.workspace = true
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
+wavegraph-voices.workspace = true
 
 [lints]
 workspace = true

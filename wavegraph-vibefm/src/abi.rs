@@ -1,6 +1,7 @@
 //! Only this adapter borrows SDK buffers and enters the two serialized flows.
 use crate::{
     controls::{Controls, Event, Page},
+    instrument::Instrument,
     link::{Meters, Reader, Settings, Snapshots, Writer},
     output::Port,
     panel::{self, Display},
@@ -47,13 +48,14 @@ impl Port for SdkPort {
     }
 }
 struct AudioFlow {
-    rack: Rack<SdkPort>,
+    rack: Rack<'static, SdkPort>,
     reader: Reader<'static>,
     last: Settings,
     scope: Capture,
     channel: usize,
 }
 static mut SNAPSHOTS: Option<Snapshots> = None;
+static mut TUNING: Option<wavegraph_core::Tuning> = None;
 static mut CONTROL: Option<ControlFlow> = None;
 static mut AUDIO: Option<AudioFlow> = None;
 static SCOPES: [Published; 4] = [const { Published::new() }; 4];
@@ -111,7 +113,20 @@ impl ControlFlow {
         rings[4] = Some(f32::from(u8::try_from(ch).expect("channel")) / 3.);
         rings[6] = Some(f32::from(c.patterns.slot(ch)) / 15.);
         match c.page {
-            Page::Sound if c.instrument(ch).is_bass() => {
+            Page::Sound if c.instrument(ch) == Instrument::Mono => {
+                let patch = c.settings.synth[ch];
+                let page = c.synth_page[ch];
+                let (value, max) = patch.selector(page);
+                rings[5] = Some(f32::from(value) / f32::from(max));
+                for (i, ring) in rings[..4].iter_mut().enumerate() {
+                    *ring = Some(
+                        patch
+                            .position(page, i)
+                            .map_or(0., |(v, max)| f32::from(v) / f32::from(max)),
+                    );
+                }
+            }
+            Page::Sound if c.instrument(ch) == Instrument::Tb303 => {
                 rings[5] = Some(f32::from(c.settings.bass[ch].preset) / 6.);
                 for (i, ring) in rings[..4].iter_mut().enumerate() {
                     *ring = wavegraph_303::ui::touch::parameter(c.row[ch], i).map(|p| {
@@ -142,7 +157,7 @@ impl ControlFlow {
                 for (ring, v) in rings[..3].iter_mut().zip(c.patterns.rings(ch)) {
                     *ring = Some(v);
                 }
-                rings[5] = Some(if c.instrument(ch).is_bass() {
+                rings[5] = Some(if c.instrument(ch).is_melodic() {
                     f32::from(c.patterns.pitch(ch)) / 127.
                 } else {
                     f32::from(u8::try_from(c.patterns.voice(ch)).expect("voice")) / 5.
@@ -152,7 +167,7 @@ impl ControlFlow {
                     rings[2] = Some(
                         f32::from(c.patterns.length(ch)) / (16. * f32::from(c.patterns.bars(ch))),
                     );
-                    if c.instrument(ch).is_bass() {
+                    if c.instrument(ch).is_melodic() {
                         rings[1] = c
                             .patterns
                             .cell(ch, c.patterns.cursor(ch), 0)
@@ -166,11 +181,13 @@ impl ControlFlow {
             Page::Help => {}
         }
         if let Some(picker) = c.picker {
-            let position = crate::instrument::Instrument::ALL
+            let position = Instrument::ALL
                 .iter()
                 .position(|&i| i == picker.choice)
                 .expect("picker choice");
-            let level = f32::from(u8::try_from(position).expect("catalog index")) / 2.;
+            let last =
+                u8::try_from(Instrument::ALL.len().saturating_sub(1)).expect("catalog length");
+            let level = f32::from(u8::try_from(position).expect("catalog index")) / f32::from(last);
             rings.fill(Some(0.));
             rings[4] = Some(level);
             rings[6] = Some(level);
@@ -217,16 +234,18 @@ extern "C" fn vibe_on_flows() -> i32 {
 #[unsafe(no_mangle)]
 extern "C" fn vibe_on_init(rate: f32) {
     // SAFETY: the SDK stops both flows before initialization. Drop the old
-    // endpoints before replacing their backing storage. Afterwards each
-    // callback accesses only its own flow.
+    // endpoints before replacing their backing storage. Taking AUDIO drops
+    // all voices borrowing TUNING before start_audio replaces the table.
+    // Afterwards only the audio flow reads the shared tuning table.
     unsafe {
         CONTROL = None;
         let audio = &raw mut AUDIO;
         let control = &raw mut CONTROL;
         let previous = (*audio).take().map(|a| a.rack.output);
         let storage = &raw mut SNAPSHOTS;
+        let tuning = &raw mut TUNING;
         let (writer, reader) = exchange(&mut *storage);
-        start_audio(&mut *audio, rate, previous, reader);
+        start_audio(&mut *audio, rate, previous, reader, &mut *tuning);
         start_controls(&mut *control, writer);
         if let Some(c) = (*control).as_mut()
             && let Some(ok) = crate::save::load(&mut c.controls)
@@ -253,9 +272,8 @@ extern "C" fn vibe_on_init(rate: f32) {
     }
 }
 
-// Keep the rack, exchange slots and save decoder in separate stack frames.
-// Constructing them together would leave almost no room on the 256 KiB
-// Wasm stack for the decoder to load a different factory slot.
+// Keep the rack, exchange slots, control banks, and save decoder in separate
+// stack frames so their temporary buffers can reuse the same Wasm stack.
 #[inline(never)]
 fn exchange(storage: &'static mut Option<Snapshots>) -> (Writer<'static>, Reader<'static>) {
     storage.get_or_insert_with(Snapshots::new).split()
@@ -267,8 +285,9 @@ fn start_audio(
     rate: f32,
     previous: Option<crate::output::Output<SdkPort>>,
     reader: Reader<'static>,
+    tuning: &'static mut Option<wavegraph_core::Tuning>,
 ) {
-    let mut rack = Rack::with_port(rate, SdkPort);
+    let mut rack = Rack::with_tuning(rate, SdkPort, tuning);
     if let Some(output) = previous {
         rack.output = output;
     }

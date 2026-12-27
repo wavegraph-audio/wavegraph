@@ -28,6 +28,84 @@ fn accept(reader: &mut Reader<'_>, last: &mut Settings, rack: &mut Rack) {
 }
 
 #[test]
+fn mono_gate_lamp_follows_the_sounding_clip_and_ignores_old_assignments() {
+    use crate::instrument::Instrument::{Mono, Tb303};
+    use wavegraph_core::midi::Note;
+    let mut c = Controls::new();
+    let mut rack = Rack::new(48_000.);
+    let mut last = c.settings;
+    let mut snapshots = Snapshots::new();
+    let (mut writer, mut reader) = snapshots.split();
+    let meters = super::Meters::new();
+    c.assign(0, Mono);
+    send(&mut c, &mut writer, event(3, 23, 0.));
+    accept(&mut reader, &mut last, &mut rack);
+    let update = |rack: &mut Rack, c: &Controls| {
+        let peaks = rack.render(&mut [0.; 128]);
+        let assignments = c.patterns.assignments();
+        meters.publish(rack, peaks, assignments);
+        meters.gate(0, assignments[0])
+    };
+    let clip = update(&mut rack, &c).expect("first step");
+    rack.live_note(0, 79, 112, false);
+    assert_eq!(
+        update(&mut rack, &c),
+        Some(Note {
+            number: 79,
+            velocity: 112
+        })
+    );
+    rack.release(0, 79, false);
+    assert_eq!(update(&mut rack, &c), Some(clip));
+    c.assign(0, Tb303);
+    c.assign(0, Mono);
+    assert_eq!(meters.gate(0, c.patterns.assignments()[0]), None);
+    writer.publish(&c);
+    accept(&mut reader, &mut last, &mut rack);
+    assert_eq!(update(&mut rack, &c), None);
+}
+
+#[test]
+fn mono_edits_survive_a_switch_away_in_the_same_audio_block() {
+    use crate::{
+        instrument::Instrument::{Mono, Tr808},
+        synth::Page,
+    };
+    let mut c = Controls::new();
+    let mut rack = Rack::new(48_000.);
+    let mut last = c.settings;
+    let mut snapshots = Snapshots::new();
+    let (mut writer, mut reader) = snapshots.split();
+    c.assign(0, Mono);
+    writer.publish(&c);
+    accept(&mut reader, &mut last, &mut rack);
+    c.settings.synth[0].select(Page::Tone, 2);
+    c.settings.synth[0].set(Page::Tone, 0, 27);
+    c.settings.synth[0].set(Page::Amp, 0, 14);
+    c.settings.synth[0].set(Page::Filter, 2, 88);
+    writer.publish(&c);
+    c.assign(0, Tr808);
+    writer.publish(&c);
+    accept(&mut reader, &mut last, &mut rack);
+
+    c.assign(0, Mono);
+    send(&mut c, &mut writer, event(9, 60, 1.));
+    accept(&mut reader, &mut last, &mut rack);
+    let mut expected = Rack::new(48_000.);
+    expected.assign(0, Mono, 0);
+    expected.set_synth(0, c.settings.synth[0]);
+    expected.live_note(0, 60, 127, false);
+    let mut actual = [0.; 256];
+    let mut reference = [0.; 256];
+    for _ in 0..24 {
+        rack.render(&mut actual);
+        expected.render(&mut reference);
+        assert_eq!(actual.map(f32::to_bits), reference.map(f32::to_bits));
+    }
+    assert!(actual.iter().any(|v| *v != 0.));
+}
+
+#[test]
 fn rapid_round_trip_invalidates_only_the_changed_playhead() {
     use crate::instrument::Instrument::{Tb303, Tr808};
     let mut c = Controls::new();

@@ -8,11 +8,12 @@ use crate::{
     instrument::Instrument,
     link::{Meters, Settings},
     output::BASS_TRACKS,
-    panel::{drums, mixer},
+    panel::{drums, mixer, synth},
     sequence::{
         PatternPage,
         page::{Hit, Tool},
     },
+    synth::Page as SynthPage,
 };
 use wavegraph_303::{
     FactoryPreset, Message, Parameter,
@@ -44,6 +45,7 @@ enum Drag {
     Drum(usize),
     Gain(usize),
     Fader(usize),
+    Synth(usize),
 }
 
 #[repr(C)]
@@ -71,6 +73,7 @@ pub(crate) struct Controls {
     pub(crate) page: Page,
     pub(crate) channel: usize,
     pub(crate) row: [u8; 4],
+    pub(crate) synth_page: [SynthPage; 4],
     pub(crate) overlay: u8,
     pub(crate) edit_revision: u32,
     notes: HeldNotes,
@@ -115,7 +118,7 @@ impl Controls {
             self.settings.note_route.bind(None);
         }
         self.automation[ch].fill(u8::MAX);
-        if !next.is_bass() && self.settings.kits[ch].model != next.model(ch) {
+        if !next.is_melodic() && self.settings.kits[ch].model != next.model(ch) {
             core::mem::swap(&mut self.settings.kits[ch], &mut self.other_kit[ch]);
         }
         self.patterns.assign(ch, next);
@@ -168,7 +171,9 @@ impl Controls {
             } else {
                 c"TOOLS"
             }
-        } else if self.instrument(self.channel).is_bass() {
+        } else if self.instrument(self.channel) == Instrument::Mono {
+            c"PAGE"
+        } else if self.instrument(self.channel) == Instrument::Tb303 {
             c"ROW"
         } else {
             c"HIT"
@@ -187,6 +192,7 @@ impl Controls {
             page: Page::Sound,
             channel: 0,
             row: [0; 4],
+            synth_page: [SynthPage::Tone; 4],
             overlay: 0,
             edit_revision: 0,
             notes: HeldNotes::new(),
@@ -216,7 +222,7 @@ impl Controls {
         }
         let ch = self.channel;
         if !self.step_pads() {
-            return if self.instrument(ch).is_bass() || pad < 6 {
+            return if self.instrument(ch).is_melodic() || pad < 6 {
                 (rack::PEAK, 0.5)
             } else {
                 (0, 0.)
@@ -240,7 +246,7 @@ impl Controls {
         }
     }
     fn publish_note(&mut self) {
-        if self.instrument(self.channel).is_bass() {
+        if self.instrument(self.channel).is_melodic() {
             self.settings.notes[self.channel] = crate::link::LiveGate {
                 note: self
                     .notes
@@ -314,7 +320,8 @@ impl Controls {
             self.edit_pattern();
         }
         if !down {
-            if self.instrument(self.channel).is_bass() && self.notes.release(source, chan, event.id)
+            if self.instrument(self.channel).is_melodic()
+                && self.notes.release(source, chan, event.id)
             {
                 self.publish_note();
             }
@@ -339,7 +346,7 @@ impl Controls {
             self.edit_pattern();
             return;
         }
-        let voice = if self.instrument(self.channel).is_bass() {
+        let voice = if self.instrument(self.channel).is_melodic() {
             0
         } else if source == 1 {
             let Some(v) = pad.filter(|v| *v < 6) else {
@@ -377,7 +384,7 @@ impl Controls {
             }
             self.edit_pattern();
         }
-        if self.instrument(self.channel).is_bass() {
+        if self.instrument(self.channel).is_melodic() {
             let previous = self.notes.active();
             if self.notes.press(source, chan, event.id, velocity) {
                 if previous.is_none_or(|(n, _)| n == event.id) {
@@ -445,14 +452,19 @@ impl Controls {
                 self.edit_pattern();
             }
             5 if self.page == Page::Seq => {
-                if self.shift && self.instrument(ch).is_bass() {
+                if self.shift && self.instrument(ch).is_melodic() {
                     self.patterns.transpose(ch, d);
                 } else {
                     self.patterns.turn_b(ch, d);
                 }
                 self.edit_pattern();
             }
-            5 if self.page == Page::Sound && self.instrument(ch).is_bass() => {
+            5 if self.page == Page::Sound && self.instrument(ch) == Instrument::Mono => {
+                let page = self.synth_page[ch];
+                let (value, max) = self.settings.synth[ch].selector(page);
+                self.synth_select(moved(value, delta, max));
+            }
+            5 if self.page == Page::Sound && self.instrument(ch) == Instrument::Tb303 => {
                 let bass = &mut self.settings.bass[ch];
                 let preset = moved(
                     bass.preset,
@@ -475,7 +487,14 @@ impl Controls {
             0..=3 => {
                 let i = usize::from(id);
                 match self.page {
-                    Page::Sound if self.instrument(ch).is_bass() => {
+                    Page::Sound if self.instrument(ch) == Instrument::Mono => {
+                        let page = self.synth_page[ch];
+                        let patch = &mut self.settings.synth[ch];
+                        if let Some((value, max)) = patch.position(page, i) {
+                            patch.set(page, i, moved(value, delta, max));
+                        }
+                    }
+                    Page::Sound if self.instrument(ch) == Instrument::Tb303 => {
                         if let Some(p) = touch::parameter(self.row[ch], i) {
                             self.bass_turn(p, delta);
                         }
@@ -488,7 +507,7 @@ impl Controls {
                         match i {
                             0 if self.shift => self.patterns.rotate(ch, d),
                             0 => self.patterns.turn_step(ch, d),
-                            1 if self.shift && self.instrument(ch).is_bass() => {
+                            1 if self.shift && self.instrument(ch).is_melodic() => {
                                 self.patterns.gate(ch, d)
                             }
                             1 => self.patterns.turn_bar(ch, d),
@@ -547,8 +566,8 @@ impl Controls {
             match id {
                 4 => self.patterns.tools(),
                 5 | 15 if self.patterns.tools => self.patterns.tools(),
-                11 if self.instrument(ch).is_bass() => self.patterns.tool(ch, Tool::Accent),
-                12 if self.instrument(ch).is_bass() => self.patterns.tool(ch, Tool::Slide),
+                11 if self.instrument(ch).is_melodic() => self.patterns.tool(ch, Tool::Accent),
+                12 if self.instrument(ch).is_melodic() => self.patterns.tool(ch, Tool::Slide),
                 13 => self.patterns.tool(ch, Tool::Undo),
                 18 => self.patterns.turn_step(ch, -1),
                 20 => self.patterns.turn_step(ch, 1),
@@ -574,7 +593,7 @@ impl Controls {
         let ch = self.channel;
         match id {
             0 => {
-                let selected = self.instrument(ch).is_bass().then_some(BASS_TRACKS[ch]);
+                let selected = self.instrument(ch).is_melodic().then_some(BASS_TRACKS[ch]);
                 let route = &mut self.settings.note_route;
                 route.bind(if selected == route.source() {
                     None
@@ -585,7 +604,11 @@ impl Controls {
             1 | 10 | 16 => self.navigate(Page::Sound),
             2 | 14 => self.navigate(Page::Mix),
             3 => self.settings.muted[ch] = !self.settings.muted[ch],
-            4 if self.instrument(ch).is_bass() => {
+            4 if self.instrument(ch) == Instrument::Mono => {
+                self.synth_page[ch] = self.synth_page[ch].next();
+                self.navigate(Page::Sound);
+            }
+            4 if self.instrument(ch) == Instrument::Tb303 => {
                 self.row[ch] = (self.row[ch] + 1) % 3;
                 self.navigate(Page::Sound);
             }
@@ -602,6 +625,27 @@ impl Controls {
             22 => self.run(false),
             23 => self.run(true),
             _ => {}
+        }
+    }
+    fn synth_select(&mut self, index: u8) {
+        let ch = self.channel;
+        let page = self.synth_page[ch];
+        let patch = &mut self.settings.synth[ch];
+        if index != patch.selector(page).0 {
+            // A new source must not redirect an in-flight finger or a
+            // fractional detent to the other envelope.
+            self.drag = None;
+            self.fractions[..4].fill(0.);
+            patch.select(page, index);
+        }
+    }
+    fn synth_fader(&mut self, i: usize, y: i32) {
+        let ch = self.channel;
+        let page = self.synth_page[ch];
+        let patch = &mut self.settings.synth[ch];
+        if let Some((_, max)) = patch.position(page, i) {
+            patch.set(page, i, synth::fader_at(y, max));
+            self.drag = Some(Drag::Synth(i));
         }
     }
     fn touch(&mut self, id: u8, x: i32, y: i32) {
@@ -646,6 +690,7 @@ impl Controls {
                     }
                 }
                 Some(Drag::Bass(p)) => self.bass_turn(p, dy),
+                Some(Drag::Synth(i)) => self.synth_fader(i, y),
                 Some(Drag::Drum(i)) => self.drum_turn(i, dy),
                 Some(Drag::Fader(i)) => self.settings.levels[i] = mixer::fader_level(y),
                 Some(Drag::Gain(i)) => self.settings.kits[ch].levels[i] = drums::gain_at(i, x),
@@ -680,7 +725,21 @@ impl Controls {
                 Some(mixer::Action::Mute(i)) => self.settings.muted[i] = !self.settings.muted[i],
                 None => {}
             },
-            Page::Sound if self.instrument(ch).is_bass() => {
+            Page::Sound if self.instrument(ch) == Instrument::Mono => {
+                match synth::hit(x, y, self.synth_page[ch]) {
+                    Some(synth::Hit::Page(page)) => {
+                        self.synth_page[ch] = page;
+                        self.navigate(Page::Sound);
+                    }
+                    Some(synth::Hit::Select(index)) => {
+                        self.fractions[5] = 0.;
+                        self.synth_select(index);
+                    }
+                    Some(synth::Hit::Fader(i)) => self.synth_fader(i, y),
+                    None => {}
+                }
+            }
+            Page::Sound if self.instrument(ch) == Instrument::Tb303 => {
                 if let Some(p) = touch::hit(x, y) {
                     self.row[ch] = touch::bank(p);
                     if let Some((p, v)) = touch::switch_value(x, y) {

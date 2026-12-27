@@ -8510,6 +8510,7 @@ name = "wavegraph-monosynth"
 version = "0.3.0-pre"
 dependencies = [
  "wavegraph-core",
+ "wavegraph-envelopes",
  "wavegraph-ui",
  "wavegraph-voices",
 ]
@@ -8633,10 +8634,13 @@ dependencies = [
  "wavegraph-808",
  "wavegraph-909",
  "wavegraph-core",
+ "wavegraph-envelopes",
  "wavegraph-fx",
+ "wavegraph-monosynth",
  "wavegraph-patterns",
  "wavegraph-sequencer",
  "wavegraph-ui",
+ "wavegraph-voices",
 ]
 
 [[package]]

@@ -22,13 +22,13 @@ pub(super) struct View {
 /// The gutters belong to neither row. Use the same bounds for taps and paint.
 fn rows() -> impl Iterator<Item = (Instrument, Rect)> {
     Instrument::ALL.into_iter().enumerate().map(|(i, model)| {
-        let y = 74 + 58 * i32::try_from(i).expect("three instruments");
+        let y = 66 + 47 * i32::try_from(i).expect("four instruments");
         (
             model,
             Rect {
                 origin: Point::new(8, y),
                 width: 464,
-                height: 54,
+                height: 44,
             },
         )
     })
@@ -79,22 +79,27 @@ impl View {
 
     fn row(self, frame: &mut Frame<'_>, instrument: Instrument, bounds: Rect) {
         let Point { x, y } = bounds.origin;
-        let colors = scheme(instrument.model(self.channel));
+        let colors = scheme(instrument);
         let (mark, title, description) = match instrument {
             Instrument::Tb303 => (
-                lettering::TB303,
+                Some(lettering::TB303),
                 "BASS LINE",
                 "Saw, square, accent, and slide",
             ),
             Instrument::Tr808 => (
-                lettering::TR808,
+                Some(lettering::TR808),
                 "RHYTHM COMPOSER",
                 "Kick, snare, clap, hats, and cowbell",
             ),
             Instrument::Tr909 => (
-                lettering::TR909,
+                Some(lettering::TR909),
                 "RHYTHM COMPOSER",
                 "Kick, snare, clap, hats, and ride",
+            ),
+            Instrument::Mono => (
+                None,
+                "SUBTRACTIVE SYNTH",
+                "Four waves, pulse width, and two envelopes",
             ),
         };
         let selected = self.choice == instrument;
@@ -106,33 +111,34 @@ impl View {
         let bed = rgb565(bed);
         frame.rect(x, y, bounds.width, bounds.height, bed);
         let face = rgb565(colors.face);
-        frame.rect(x + 3, y + 3, 136, 48, face);
-        let mark_x = x + 71 - i32::try_from(mark.width()).expect("instrument mark") / 2;
-        let mark_y = y + 25 - i32::try_from(mark.height()).expect("instrument mark") / 2;
-        frame.mask(
-            Pixel::new(mark_x, mark_y),
-            mark,
-            1,
-            ink(face, rgb565(colors.ink)),
-        );
+        frame.rect(x + 3, y + 3, 136, 38, face);
+        let logo = ink(face, rgb565(colors.ink));
+        if let Some(mark) = mark {
+            let mark_x = x + 71 - i32::try_from(mark.width()).expect("instrument mark") / 2;
+            let mark_y = y + 20 - i32::try_from(mark.height()).expect("instrument mark") / 2;
+            frame.mask(Pixel::new(mark_x, mark_y), mark, 1, logo);
+        } else {
+            frame.text(Pixel::new(x + 17, y + 12), instrument.name(), GRID, 1, logo);
+        }
         let stripe = match instrument {
             Instrument::Tb303 => [palette::TB303.accent; 4],
             Instrument::Tr808 => palette::TR808_KEYS,
             Instrument::Tr909 => [palette::TR909.accent; 4],
+            Instrument::Mono => [rack::EQ, rack::EQ, rack::REVERB, rack::REVERB],
         };
         for (i, color) in stripe.into_iter().enumerate() {
             let left = x + 3 + i32::try_from(i).expect("four groups") * 34;
-            frame.rect(left, y + 47, 34, 4, rgb565(color));
+            frame.rect(left, y + 38, 34, 3, rgb565(color));
         }
         frame.text(
-            Pixel::new(x + 153, y + 8),
+            Pixel::new(x + 153, y + 4),
             title,
             GRID,
             1,
             ink(bed, rgb565(print)),
         );
         frame.text(
-            Pixel::new(x + 153, y + 32),
+            Pixel::new(x + 153, y + 25),
             description,
             HEADING,
             1,
@@ -140,9 +146,9 @@ impl View {
         );
         if self.assigned == instrument {
             let lamp = rgb565(rack::INK);
-            frame.rect(x + 395, y + 7, 59, 18, lamp);
+            frame.rect(x + 395, y + 3, 59, 18, lamp);
             frame.text(
-                Pixel::new(x + 404, y + 10),
+                Pixel::new(x + 404, y + 6),
                 "LOADED",
                 HEADING,
                 1,

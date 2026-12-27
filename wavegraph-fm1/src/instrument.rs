@@ -57,21 +57,8 @@ type Polysynth<'a> = wavegraph_polysynth::Polysynth<'a, POLYPHONY>;
 const _: () = assert!(wavegraph_sampler::POLYPHONY == POLYPHONY);
 const _: () = assert!(wavegraph_guitar::POLYPHONY == POLYPHONY);
 
-const MONO_WAVEFORMS: [(Waveform, &[u8]); 4] = [
-    (Waveform::Sine, b"SINE    "),
-    (Waveform::Triangle, b"TRIANGLE"),
-    (Waveform::Sawtooth, b"SAWTOOTH"),
-    (Waveform::Square, b"SQUARE  "),
-];
-
-pub(super) const MAX_CUTOFF_STEP: u8 = 66;
-// Two semitones per detent, rounded to the nearest Hz from 20 kHz down.
-pub(super) const CUTOFF_HZ: [u16; MAX_CUTOFF_STEP as usize + 1] = [
-    10, 11, 12, 14, 16, 17, 20, 22, 25, 28, 31, 35, 39, 44, 49, 55, 62, 70, 78, 88, 98, 110, 124,
-    139, 156, 175, 197, 221, 248, 278, 313, 351, 394, 442, 496, 557, 625, 702, 787, 884, 992, 1114,
-    1250, 1403, 1575, 1768, 1984, 2227, 2500, 2806, 3150, 3536, 3969, 4454, 5000, 5612, 6300, 7071,
-    7937, 8909, 10000, 11225, 12599, 14142, 15874, 17818, 20000,
-];
+use wavegraph_monosynth::controls::WAVEFORMS as MONO_WAVEFORMS;
+pub(super) use wavegraph_monosynth::controls::{CUTOFF_HZ, MAX_CUTOFF_STEP};
 
 /// The saved pattern IDs live in sequencer::edit, independent of picker order.
 /// GLO uses `Part::ALL` for its alphabetical display order.
@@ -292,7 +279,8 @@ impl Voice {
     }
 
     pub(super) fn mono_waveform(self) -> (Waveform, &'static [u8]) {
-        MONO_WAVEFORMS[usize::from(self.waveform)]
+        let (wave, name) = MONO_WAVEFORMS[usize::from(self.waveform)];
+        (wave, name.as_bytes())
     }
 
     pub(super) fn sample_name(self) -> &'static [u8; 9] {
