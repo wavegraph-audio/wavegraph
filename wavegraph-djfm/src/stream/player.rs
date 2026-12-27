@@ -1,4 +1,4 @@
-//! Decode one MP3 or native FLAC frame, or one PCM block, per USB turn.
+//! Decode one AAC, MP3, native FLAC, or PCM block per USB turn.
 //! The two cursors, bit reservoirs, and synthesis histories are independent.
 //! The packet and stereo output planes are shared by alternating turns.
 
@@ -15,6 +15,7 @@ use fm1_fat32::{BlockDevice, Error, File, Volume};
 use wavegraph_dj_core::decimate::Decimator;
 use wavegraph_mp3::{Mp3FrameDecoder, Mp3FrameInfo};
 
+mod aac;
 mod flac;
 #[cfg(test)]
 mod jog_tests;
@@ -51,8 +52,8 @@ const PREROLL: usize = 3 * FRAME;
 const _: () = assert!(PREROLL + BLOCK + HISTORY <= CAPACITY);
 const _: () = assert!(OUTPUT_FRAMES == 128);
 const _: () = assert!((CAPACITY + 2 * 48_000).div_ceil(LIVE_FRAMES as usize) < LIVE_COLUMNS);
-// FLAC, WAV, and AIFF output left-aligned integers. MP3 borrows the same 32-bit
-// storage as floats only for the duration of one decode and conversion.
+// FLAC, WAV, and AIFF output left-aligned integers. AAC and MP3 borrow
+// that storage as floats for one decode and conversion.
 type Planes = [[i32; BLOCK]; 2];
 type Pipe = Mutex<RefCell<Queue>>;
 
@@ -164,6 +165,7 @@ enum Decoder {
     Flac = b'F',
     Pcm = b'P',
     Mp3 = b'M',
+    Aac = b'A',
 }
 
 struct Queue {
@@ -514,15 +516,17 @@ pub(crate) fn pull(
     access(&PIPES[i], |q| q.pull(deck, out));
 }
 
-// MP3 needs a reservoir and synthesis histories across packets. Native
-// FLAC packets are independent (RFC 9639 section 9), so that same static
-// storage can index a long backspin without taking a single PCM frame.
+// Each deck owns one codec slot. MP3 stores its reservoir and synthesis
+// histories here. AAC stores overlap history and its container cursors.
+// Native FLAC packets are independent (RFC 9639 section 9), so FLAC
+// reuses the slot to index a long backspin. Keep the PCM queues intact.
 #[allow(
     clippy::large_enum_variant,
     reason = "Each deck owns one static slot. Boxing the FLAC index would require a heap."
 )]
 enum Workspace {
     Mp3(Mp3FrameDecoder),
+    Aac(aac::Stream),
     Flac(seek::Index),
 }
 
@@ -586,7 +590,7 @@ impl<'a> Reader<'a> {
     fn rewind(&mut self, revision: u8) {
         // This entry point installs a new file. A seek inside it uses
         // rewind_decoder directly and keeps its packet index.
-        if matches!(self.codec, Workspace::Flac(_)) {
+        if !matches!(self.codec, Workspace::Mp3(_)) {
             *self.codec = decoder();
         }
         self.revision = revision;
@@ -603,8 +607,10 @@ impl<'a> Reader<'a> {
         self.flac = None;
         self.raw = None;
         self.down = Decimator::new(0);
-        if let Workspace::Mp3(mp3) = self.codec {
-            mp3.reset_stream();
+        match self.codec {
+            Workspace::Mp3(mp3) => mp3.reset_stream(),
+            Workspace::Aac(aac) => aac.restart(0),
+            Workspace::Flac(_) => {}
         }
     }
 
@@ -717,6 +723,11 @@ async fn read_frame<D: BlockDevice>(
     if let Some(track) = raw {
         return track.next(volume, file, packet, pcm).await;
     }
+    if let Workspace::Aac(aac) = codec
+        && aac.is_mp4()
+    {
+        return aac.next_mp4(volume, file, packet, pcm).await;
+    }
     if file.position() == file.size() {
         return Ok(Outcome::End);
     }
@@ -750,6 +761,15 @@ async fn read_frame<D: BlockDevice>(
         return Ok(Outcome::End);
     }
 
+    if matches!(codec, Workspace::Aac(_))
+        || (first && packet[0] == 0xff && packet[1] & 0xf6 == 0xf0)
+    {
+        return aac::adts(volume, file, packet, pcm, codec).await;
+    }
+    // An ordinary ISO BMFF file begins with the byte count of ftyp.
+    if first && file.position() == 4 && packet[0] == 0 {
+        return aac::mp4(volume, file, packet, pcm, codec).await;
+    }
     if first && &packet[..4] == b"fLaC" {
         if matches!(codec, Workspace::Mp3(_)) {
             *codec = Workspace::Flac(seek::Index::EMPTY);
@@ -884,7 +904,7 @@ fn publish(
         let mut mid = [0_i16; 64];
         let mut peak = 0;
         for (i, (&a, &b)) in left.iter().zip(right).enumerate() {
-            // FLAC and PCM are left justified. MP3 uses normalized
+            // FLAC and PCM are left justified. AAC and MP3 use normalized
             // floats, so -1 maps to -32768 and +1 saturates at 32767.
             let [l, r] = if integer {
                 [a, b].map(|s| (s >> 16) as i16)
@@ -1295,6 +1315,8 @@ impl Player<'_> {
                         (Decoder::Flac, s.rate48, s.factor)
                     } else if let Some(s) = &reader.raw {
                         (Decoder::Pcm, s.rate48, s.factor)
+                    } else if let Workspace::Aac(aac) = reader.codec {
+                        (Decoder::Aac, aac.rate() == 48_000, 1)
                     } else {
                         let Workspace::Mp3(mp3) = reader.codec else {
                             unreachable!("a FLAC frame establishes its own format")
@@ -1305,9 +1327,9 @@ impl Player<'_> {
                             1,
                         )
                     };
-                    let integer = !matches!(decoder, Decoder::Mp3);
+                    let integer = matches!(decoder, Decoder::Flac | Decoder::Pcm);
                     let frames = reduce(self.pcm, frames, factor, &mut reader.down);
-                    // PCM and most FLAC files declare a frame count.
+                    // PCM, M4A, and most FLAC files declare a frame count.
                     // After the first packet, total = emitted + remaining.
                     // Map the last emitted frame to a column, excluding
                     // tags and the variable compressed packet sizes.
@@ -1316,6 +1338,10 @@ impl Player<'_> {
                         .as_ref()
                         .map(|s| u64::from(s.remaining))
                         .or_else(|| reader.flac.as_ref().and_then(|s| s.remaining))
+                        .or_else(|| match &*reader.codec {
+                            Workspace::Aac(aac) => aac.remaining(),
+                            _ => None,
+                        })
                         .map(|left| {
                             // An odd packet may already have supplied the
                             // first sample of the next decimation period.
@@ -2352,6 +2378,12 @@ mod tests {
         }
         let files = [
             FileSpec {
+                short: "STEREO  AAC",
+                name: "",
+                long: false,
+                data: aac::FIXTURE,
+            },
+            FileSpec {
                 short: "VALID   FLA",
                 name: "",
                 long: false,
@@ -2526,6 +2558,7 @@ mod tests {
             }
             for (name, rate48, frames) in [
                 ("FAST.MP3", true, 3456),
+                ("STEREO.AAC", false, 6144),
                 ("TRACK.MP3", false, 3456),
                 ("FAST.MP3", true, 3456),
                 ("HIGH.FLA", true, 4096),
@@ -2541,7 +2574,13 @@ mod tests {
                 }
                 assert_eq!(controls.decks[0].usb_audio, State::Ready);
                 access(&pipes[0], |q| {
-                    let tag = if name.ends_with(".FLA") { b"F-" } else { b"M-" };
+                    let tag = if name.ends_with(".FLA") {
+                        b"F-"
+                    } else if name.ends_with(".AAC") {
+                        b"A-"
+                    } else {
+                        b"M-"
+                    };
                     assert_eq!(&q.source_tag(), tag);
                     assert_eq!(q.trace.rate48, rate48);
                     assert_eq!(q.len, frames);

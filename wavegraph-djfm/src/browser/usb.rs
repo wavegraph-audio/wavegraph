@@ -135,7 +135,7 @@ pub(crate) async fn run(port: UsbPort, mut input: impl FnMut(&mut dyn FnMut(&mut
                 let Socket::Midi(device) = &mut socket else {
                     unreachable!()
                 };
-                PAGE.signal(View::message("USB MIDI", "Firmware Hub identity only"));
+                waiting();
                 let mut previous = crate::startup::Startup::Waiting;
                 input(&mut |c| {
                     previous = c.startup;

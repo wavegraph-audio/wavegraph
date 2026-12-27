@@ -44,9 +44,16 @@ mod tables {
 
 use common::{GASubbandInfo, validate};
 
-/// Parse MPEG-4 AudioSpecificConfig and GASpecificConfig for AAC-LC.
+/// Read an AAC-LC stream's rate and channel count without constructing a decoder.
+///
+/// Parses MPEG-4 AudioSpecificConfig and GASpecificConfig as defined in
 /// ISO/IEC 14496-3, sections 1.6.2 and 4.4.1.
-fn audio_specific_config(data: &[u8]) -> Result<AudioSpec> {
+///
+/// # Errors
+///
+/// Rejects malformed configurations and unsupported object types or
+/// frame layouts. The caller must check the rate and channel count.
+pub fn audio_specific_config(data: &[u8]) -> Result<AudioSpec> {
     let mut bs = BitReader::new(data);
     if bs.read_bits_leq32(5)? != 2 {
         return unsupported_error("aac: expected AAC-LC");
