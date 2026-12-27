@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+mod chrome;
 mod color_scheme;
 mod dial;
 pub mod gesture;
@@ -11,6 +12,7 @@ pub mod lettering;
 pub mod palette;
 mod path;
 pub mod splash;
+pub use chrome::ChromeKnob;
 pub use color_scheme::{ColorPair, ColorScheme, Colorable};
 pub use dial::{Dial, DialColors, dial_pointer};
 pub use led::Led;

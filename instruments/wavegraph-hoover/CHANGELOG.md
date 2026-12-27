@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Add `HooverVoices<N>` for hosts with larger polyphonic banks. The
+  `Hoover` alias keeps the FM-1's four voices and original levels.
 - Share the four-knob performance controls, envelope editor, and contour
   display units between the FM-1 and VIBEFM panels.
 

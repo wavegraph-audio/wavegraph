@@ -16,6 +16,7 @@ use crate::{
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use wavegraph_303::{FactoryPreset, Message, Parameter, Program};
 use wavegraph_core::midi::Note;
+use wavegraph_guitar::Params as GuitarPatch;
 use wavegraph_hoover::Patch as HooverPatch;
 use wavegraph_sequencer::{Shuffle, Transport, track::NoteRoute};
 
@@ -74,6 +75,7 @@ pub(crate) struct Settings {
     pub(crate) synth: [Patch; 4],
     pub(crate) poly: [Patch; 4],
     pub(crate) hoover: [HooverPatch; 4],
+    pub(crate) guitar: [GuitarPatch; 4],
     pub(crate) keys: [Keys; 4],
     pub(crate) chord: [Chord; 4],
     // The channel entering literal pitches. Publishing an edit must not
@@ -97,6 +99,7 @@ impl Settings {
             synth: [Patch::initial(); 4],
             poly: [Patch::poly(); 4],
             hoover: [HooverPatch::DOMINATOR; 4],
+            guitar: [GuitarPatch::NINE_PM; 4],
             keys: [[None; VOICES]; 4],
             chord: [Chord::Off; 4],
             literal_keys: None,
@@ -170,6 +173,9 @@ impl Settings {
             }
             if self.hoover[ch] != before.hoover[ch] {
                 rack.set_hoover(ch, self.hoover[ch]);
+            }
+            if self.guitar[ch] != before.guitar[ch] {
+                rack.set_guitar(ch, self.guitar[ch]);
             }
             let instrument = rack.sequence.instrument(ch);
             if !instrument.is_melodic() {

@@ -7,9 +7,9 @@
 Start with two 303 bass lines, an 808, and a 909 on a four-channel mixer
 and sample-clocked sequencer. Press **PLAY** to hear the factory rack.
 Turn **A** to select a channel and **SHIFT+A** to change its instrument.
-Each channel can run a TB-303, TR-808, TR-909, Monosynth, six-voice
-Polysynth, or four-voice Hoover. You can load four copies of the same
-instrument.
+Each channel can run a TB-303, TR-808, TR-909, Monosynth, Polysynth,
+Hoover, or Guitar. Polysynth, Hoover, and Guitar each play six voices
+per channel. You can load four copies of the same instrument.
 
 ## Play
 
@@ -29,7 +29,7 @@ The bundle includes the touch manifest for direct fader and dial drags.
 | F2 / K1 / RETURN | Open the selected instrument's sound panel. |
 | F3 / K5 | Open the mixer. Encoders 1 through 4 set the four channel levels. Tap a fader to set it or drag it to ride the level. |
 | F4 | Mute or unmute the selected channel. Each mixer strip also has its own mute button. The fader setting survives mute. |
-| F6 / K6 | Open the selected channel's sequencer. Press again on Polysynth or Hoover to switch between GRID and NOTES. F5 switches between steps and tools. |
+| F6 / K6 | Open the selected channel's sequencer. Press again on Polysynth, Hoover, or Guitar to switch between GRID and NOTES. F5 switches between steps and tools. |
 | DATA | Turn to select one of the channel's 16 editable patterns. A playing track switches at the next shared bar. |
 | HOME | Open the control guide. Press it from SEQ for sequencer shortcuts. |
 
@@ -132,9 +132,9 @@ when you release the last live key.
 ### Hoover
 
 From a 303, turn **SHIFT+A** five clicks right and release **SHIFT**.
-Play up to four notes. Try a low octave and raise **PITCH ENV** for
+Play up to six notes. Try a low octave and raise **PITCH ENV** for
 a wider sweep. Turn **B** or tap a numbered button to recall DOMINATOR,
-FAST HOOVER, WHAT THE, or TWIN PEAK. The four red lamps show open gates.
+FAST HOOVER, WHAT THE, or TWIN PEAK. The six red lamps show open gates.
 The chorus spreads the sound across the stereo outputs.
 
 Tap a tab or press **F5 PAGE** to change banks. Drag a fader or use its
@@ -147,6 +147,31 @@ numbered encoder. The envelope pages replace the scope with the contour.
 | ENV LEVEL | L1 | L2 | L3 | Resonance |
 | DCO | Pulse | Saw | Sub wave | Sub level |
 | MOD | High-pass filter | Filter envelope | PWM rate | Noise |
+
+### Guitar
+
+From a 303, hold **SHIFT**, turn **A** six clicks right, and release
+**SHIFT**. Turn **B** or tap the preset name to choose **9PM** for a
+glassy attack, **NYLON** for a softer pluck, or **HOOKY** for fretless
+bass. Each pickup pole lights for one held pitch. Play up to six keys
+in any register. The poles show voices in the synth, independent of
+physical string tunings.
+
+Tap **WAVE** or **BEND**, or press **F5 PAGE**. Turn the numbered
+encoders or drag the chrome knobs vertically. Hold **SHIFT** for finer
+drags. A blue dot marks a change from the preset.
+
+| Page | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| WAVE | Depth | Delay | Rise | Return |
+| BEND | Delay | Rise | Hold | Return |
+
+Set **DEPTH** to +2 semitones on WAVE, then play a new note. The
+string waits for the delay, rises a whole tone, holds, and returns.
+BEND shows that contour. Negative depths bend down. At the factory
+depth of zero, the line is flat. Changes affect the next pluck.
+In the sequencer, tie one note to another for a slide. Tied chords
+keep their shared pitches ringing and pluck the new notes.
 
 ### MIDI and CV/gate
 
@@ -222,7 +247,7 @@ channel disarms recording.
 
 ### Record and edit a chord
 
-On Polysynth or Hoover, open **F6 SEQ** and arm **REC**. While stopped,
+On Polysynth, Hoover, or Guitar, open **F6 SEQ** and arm **REC**. While stopped,
 hold one key and add the others in any order. Release the last key to
 advance one step. During playback, all attacks in the same sixteenth
 form one chord, even if you release a key before pressing the next.
@@ -244,8 +269,8 @@ disarms so you can edit one step at a time.
 | SHIFT+2 / K3 | Set the shared gate or toggle a tie. Ties hold common pitches into the next step. |
 | F6 GRID | Return to the grid. B now transposes the whole voicing and 3 changes its velocities together. |
 
-Polysynth stores up to six distinct pitches per step and Hoover stores
-four. **CHORD FULL** leaves the recorded notes intact. Copy, paste,
+Each of these instruments stores up to six distinct pitches per step.
+**CHORD FULL** leaves the recorded notes intact. Copy, paste,
 rotate, duplicate, and transpose keep pitches and velocities together.
 If the destination has too few voices, paste leaves it unchanged.
 
@@ -271,17 +296,19 @@ Open **F5 TOOLS** and tap a tool, or turn **1** and press **DATA**.
 
 Stop playback and press **SHIFT+REC** in SEQ. Look for **SAVED**. The
 host's save event also writes `sequencer.bin`. The next startup restores
-the four instrument assignments, up to 384 patterns and loop lengths,
+the four instrument assignments, up to 448 patterns and loop lengths,
 the selected slot for each bank, tempo, and shuffle. Playback starts
 stopped. Mixer levels, sounds, chord modes, output routing, undo, and the clipboard
 are outside the sequencer save.
 
-WGQ1 through WGQ4 projects still load. WGQ1 restores its original 64
+WGQ1 through WGQ5 projects still load. WGQ1 restores its original 64
 patterns on the factory rack. A bank needs saving when assigned, edited,
-or set to a nondefault slot. Saves use WGQ5 for Hoover banks or explicitly
-voiced steps, WGQ4 for other Polysynth banks, WGQ3 for Monosynth, and WGQ2
-otherwise. Earlier firmware cannot open WGQ5. Keep a copy of your project
-before saving it in the new version.
+or set to a nondefault slot. Guitar banks and Hoover steps with five or
+six pitches need WGQ6, including edits outside the active loop. Otherwise
+the firmware keeps writing WGQ5 for Hoover or explicitly voiced steps,
+WGQ4 for other Polysynth banks, WGQ3 for Monosynth, and WGQ2 for the
+original instruments. Earlier firmware cannot open WGQ6. Keep a copy
+of your project before saving it in the new version.
 
 ## Build
 

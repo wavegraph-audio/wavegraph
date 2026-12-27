@@ -7,23 +7,35 @@ use crate::{
     synth::Patch,
 };
 use wavegraph_core::{Tuning, midi::Note, sample::I24};
-use wavegraph_hoover::{Hoover, Message as HooverMessage, Patch as HooverPatch};
+use wavegraph_guitar::{GuitarVoices, Message as GuitarMessage, Params as GuitarPatch};
+use wavegraph_hoover::{HooverVoices, Message as HooverMessage, Patch as HooverPatch};
 use wavegraph_polysynth::{Message, Polysynth};
+
+pub(super) type Guitar = Option<GuitarVoices<VOICES>>;
+pub(super) type Hoover<'a> = HooverVoices<'a, VOICES>;
+pub(super) type Synth<'a> = Polysynth<'a, VOICES>;
 
 /// Keep the instrument's allocator and signal path intact. The rack sends
 /// gate changes by pitch and leaves assignment and release tails to the bank.
-pub(super) trait Bank<'a>: Sized {
+pub(super) trait Bank: Sized {
+    type Clock: Copy;
     type Program: Copy;
-    const LIMIT: usize;
-    fn start(tuning: &'a Tuning) -> Self;
+    fn start(clock: Self::Clock) -> Self;
     fn program(&mut self, old: Option<Self::Program>, new: Self::Program);
     fn press(&mut self, note: Note);
     fn release(&mut self, pitch: u8);
+    fn glide(&mut self, _note: Note) -> bool {
+        false
+    }
+    fn reset(&mut self, clock: Self::Clock, patch: Self::Program) {
+        *self = Self::start(clock);
+        self.program(None, patch);
+    }
 }
 
-impl<'a> Bank<'a> for Polysynth<'a, VOICES> {
+impl<'a> Bank for Synth<'a> {
+    type Clock = &'a Tuning;
     type Program = Patch;
-    const LIMIT: usize = VOICES;
 
     fn start(tuning: &'a Tuning) -> Self {
         Self::new_with_idle_suspension(tuning)
@@ -42,9 +54,9 @@ impl<'a> Bank<'a> for Polysynth<'a, VOICES> {
     }
 }
 
-impl<'a> Bank<'a> for Hoover<'a> {
+impl<'a> Bank for Hoover<'a> {
+    type Clock = &'a Tuning;
     type Program = HooverPatch;
-    const LIMIT: usize = wavegraph_hoover::POLYPHONY;
 
     fn start(tuning: &'a Tuning) -> Self {
         Self::new(tuning)
@@ -63,20 +75,66 @@ impl<'a> Bank<'a> for Hoover<'a> {
     }
 }
 
-pub(super) struct Poly<'a, B: Bank<'a> = Polysynth<'a, VOICES>> {
-    tuning: &'a Tuning,
+// A 3.2 kHz transport test clock is valid for the rest of the rack but
+// outside the string model's 8..192 kHz range. Leave only Guitar silent
+// if its constructor rejects the host clock.
+impl Bank for Guitar {
+    type Clock = u32;
+    type Program = GuitarPatch;
+
+    fn start(hz: u32) -> Self {
+        let mut bank = GuitarVoices::new(hz)?;
+        // Average a full chord before Q23 conversion. Four identical
+        // strips and the mixer's one-bit pad give 4 / (2 * 6) = 1/3
+        // of the raw chord peak. The full-velocity test below measures
+        // this margin for each preset, including the bass attack.
+        bank.set_output_gain(1. / 6.);
+        Some(bank)
+    }
+    fn program(&mut self, _: Option<GuitarPatch>, new: GuitarPatch) {
+        if let Some(bank) = self {
+            bank.apply(GuitarMessage::Program(new));
+        }
+    }
+    fn press(&mut self, note: Note) {
+        if let Some(bank) = self {
+            bank.apply(GuitarMessage::note_on(note, false));
+        }
+    }
+    fn release(&mut self, pitch: u8) {
+        if let Some(bank) = self {
+            bank.apply(GuitarMessage::NoteOff(pitch));
+        }
+    }
+    fn glide(&mut self, note: Note) -> bool {
+        if let Some(bank) = self {
+            bank.apply(GuitarMessage::note_on(note, true));
+        }
+        true
+    }
+    fn reset(&mut self, _: u32, _: GuitarPatch) {
+        // Disarm the strings in place. Keep the gain and patch, and avoid
+        // rebuilding all 24 delay lines on the audio callback's stack.
+        if let Some(bank) = self {
+            bank.apply(GuitarMessage::Reset);
+        }
+    }
+}
+
+pub(super) struct Poly<B: Bank> {
+    clock: B::Clock,
     bank: B,
     patch: B::Program,
     chord: Chord,
     gates: Keys,
 }
 
-impl<'a, B: Bank<'a>> Poly<'a, B> {
-    pub(super) fn new(tuning: &'a Tuning, patch: B::Program) -> Self {
-        let mut bank = B::start(tuning);
+impl<B: Bank> Poly<B> {
+    pub(super) fn new(clock: B::Clock, patch: B::Program) -> Self {
+        let mut bank = B::start(clock);
         bank.program(None, patch);
         Self {
-            tuning,
+            clock,
             bank,
             patch,
             chord: Chord::Off,
@@ -93,10 +151,7 @@ impl<'a, B: Bank<'a>> Poly<'a, B> {
         self.gates.map(|key| key.map(|k| k.note.number))
     }
 
-    fn reconcile(&mut self, mut next: Keys, retrigger: impl Fn(Key, Key) -> bool) {
-        // The shared live history is newest-first. Exclude stolen keys
-        // from both the sounding set and the lamps until they return.
-        next[B::LIMIT..].fill(None);
+    fn reconcile(&mut self, next: Keys, retrigger: impl Fn(Key, Key) -> bool) {
         // Release departed pitches first. This makes their slots available
         // for the incoming notes without stealing a still-held common tone.
         for old in self.gates.into_iter().flatten() {
@@ -132,7 +187,7 @@ impl<'a, B: Bank<'a>> Poly<'a, B> {
     }
 }
 
-impl Poly<'_> {
+impl Poly<Synth<'_>> {
     pub(super) fn render(&mut self, output: &mut [I24]) {
         mono(&mut self.bank, output);
         // At full velocity the voice peaks below 1/16. Four six-note
@@ -145,7 +200,17 @@ impl Poly<'_> {
     }
 }
 
-impl<'a> Poly<'a, Hoover<'a>> {
+impl Poly<Guitar> {
+    pub(super) fn render(&mut self, output: &mut [I24]) {
+        if let Some(bank) = &mut self.bank {
+            bank.render(output);
+        } else {
+            output.fill(I24::SILENCE);
+        }
+    }
+}
+
+impl Poly<Hoover<'_>> {
     pub(super) fn render_mid_side(&mut self, mid: &mut [I24], side: &mut [I24]) {
         self.bank.process_mid_side(mid, side, &[]);
         // The ensemble already limits L and R to unity. Four aligned
@@ -157,8 +222,24 @@ impl<'a> Poly<'a, Hoover<'a>> {
     }
 }
 
-impl<'a, B: Bank<'a>> Melodic for Poly<'a, B> {
+impl<B: Bank> Melodic for Poly<B> {
     fn strike(&mut self, attack: Strike, slide: bool, _: Option<Note>) {
+        // A single tied string can glide to the next pitch. At a chord
+        // boundary the identity of the moving string is ambiguous. Keep
+        // common pitches running and pluck only the new keys instead.
+        if slide
+            && self.chord == Chord::Off
+            && attack.voicing[1].is_none()
+            && self.gates[1].is_none()
+            && self.gates[0].is_some_and(|k| k.note.number != attack.root.number)
+            && self.bank.glide(attack.root)
+        {
+            self.gates[0] = Some(Key {
+                note: attack.root,
+                attack: 0,
+            });
+            return;
+        }
         if attack.voicing[0].is_some() {
             // Literal pitches already include the bass and each velocity.
             // Reapplying a one-key shape would lose inversions and voicings.
@@ -183,14 +264,12 @@ impl<'a, B: Bank<'a>> Melodic for Poly<'a, B> {
 
     fn reset(&mut self) {
         // Stop all release tails, retaining both the patch and performance mode.
-        *self = Self {
-            chord: self.chord,
-            ..Self::new(self.tuning, self.patch)
-        };
+        self.gates.fill(None);
+        self.bank.reset(self.clock, self.patch);
     }
 }
 
-impl<'a, B: Bank<'a>> Line<Poly<'a, B>> {
+impl<B: Bank> Line<Poly<B>> {
     pub(super) fn keys(
         &mut self,
         keys: Keys,
@@ -319,6 +398,106 @@ mod tests {
         assert_eq!(rack.poly_notes(0), [Some(53), None, None, None, None, None]);
         rack.render(&mut [0.; 1]);
         assert_eq!(rack.poly_notes(0), [None; VOICES]);
+    }
+
+    #[test]
+    fn guitar_picks_six_independent_strings_and_slides_only_between_single_notes() {
+        let mut rack = Rack::new(48_000.);
+        rack.assign(0, Instrument::Guitar, 0);
+        let mut patch = GuitarPatch::BASS;
+        patch.bend.depth = 2;
+        rack.set_guitar(0, patch);
+        let mut reference = GuitarVoices::<6>::new(48_000).expect("studio clock");
+        reference.apply(GuitarMessage::Program(patch));
+        reference.set_output_gain(1. / 6.);
+
+        // First tie changes pitch on one ringing string. The second keeps
+        // that pitch and adds five new keys after recalling a softer patch.
+        let mut pattern = [Edit::SILENT_BASS; 64];
+        pattern[0] = chord([(33, 121)], 8, true);
+        pattern[1] = chord([(40, 74)], 8, true);
+        pattern[2] = chord(
+            [(40, 74), (47, 84), (52, 92), (55, 117), (59, 102), (64, 96)],
+            3,
+            false,
+        );
+        rack.sequence.set_pattern(0, 0, &pattern);
+        let mut transport = Transport::new(120);
+        transport.toggle();
+        rack.sequence.transport(transport);
+        reference.apply(GuitarMessage::NoteOn {
+            note: 33,
+            velocity: 121,
+        });
+
+        // At 120 BPM each sixteenth lasts 6000 frames. A 127-frame callback
+        // crosses both boundaries and the gate-off at 12000 + 3 * 750.
+        let mut frame = 0;
+        for i in 0..125 {
+            if i == 64 {
+                rack.set_guitar(0, GuitarPatch::NYLON);
+                reference.apply(GuitarMessage::Program(GuitarPatch::NYLON));
+            }
+            let mut mixed = [0.; 127];
+            rack.render_with_tap(&mut mixed, 0, |stem| {
+                for &sample in stem {
+                    match frame {
+                        6000 => reference.apply(GuitarMessage::Slide {
+                            note: 40,
+                            velocity: 74,
+                        }),
+                        12000 => {
+                            for (note, velocity) in
+                                [(64, 96), (59, 102), (55, 117), (52, 92), (47, 84)]
+                            {
+                                reference.apply(GuitarMessage::NoteOn { note, velocity });
+                            }
+                        }
+                        14250 => reference.apply(GuitarMessage::AllNotesOff),
+                        _ => {}
+                    }
+                    let mut expected = [I24::SILENCE];
+                    reference.render(&mut expected);
+                    assert_eq!(sample, expected[0], "guitar at frame {frame}");
+                    frame += 1;
+                }
+            });
+            if (12001..=14250).contains(&frame) {
+                assert_eq!(rack.poly_notes(0), [40, 47, 52, 55, 59, 64].map(Some));
+            }
+        }
+        assert_eq!(rack.poly_notes(0), [None; VOICES]);
+    }
+
+    #[test]
+    fn four_aligned_guitar_chords_have_mixer_headroom_for_all_three_tones() {
+        let mut rack = Rack::new(48_000.);
+        let keys = [64, 59, 55, 52, 47, 40].map(|n| {
+            let mut k = key(n);
+            k.note.velocity = 127;
+            Some(k)
+        });
+        for preset in wavegraph_guitar::PRESETS {
+            for ch in 0..4 {
+                rack.assign(ch, Instrument::Guitar, 0);
+                rack.set_guitar(ch, preset.params);
+                rack.poly_keys(ch, keys, Chord::Off, false, false);
+            }
+            let mut peak = 0.0_f32;
+            for _ in 0..128 {
+                let mut block = [0.; 128];
+                rack.render(&mut block);
+                for sample in block {
+                    peak = peak.max(sample.abs());
+                }
+            }
+            assert!(
+                peak > 0.05 && peak < 1.,
+                "{:?} peak {peak}",
+                preset.params.tone
+            );
+            rack.stop();
+        }
     }
 
     #[test]

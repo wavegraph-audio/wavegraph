@@ -110,11 +110,15 @@ fn notes_and_record_audition_literal_keys_without_changing_an_implicit_clip() {
 }
 
 #[test]
-fn hoover_uses_four_keys_and_releases_both_chorus_paths_on_a_rapid_swap() {
-    use crate::{
-        instrument::Instrument::{Hoover, Poly},
-        poly::Chord,
-    };
+fn six_voice_banks_ignore_parked_chord_shapes_and_stop_both_outputs_on_swap() {
+    use crate::instrument::Instrument;
+    for instrument in [Instrument::Guitar, Instrument::Hoover] {
+        six_key_swap(instrument);
+    }
+}
+
+fn six_key_swap(instrument: crate::instrument::Instrument) {
+    use crate::{instrument::Instrument::Poly, poly::Chord};
     let mut c = Controls::new();
     let mut rack = Rack::new(48_000.);
     let mut last = c.settings;
@@ -128,24 +132,18 @@ fn hoover_uses_four_keys_and_releases_both_chorus_paths_on_a_rapid_swap() {
         meters.publish(rack, peaks, assignments);
         meters.poly_notes(0, assignments[0])
     };
-    // A parked Polysynth's chord memory must not revoice the Hoover.
+    // Only the Polysynth uses its one-key chord memory.
     c.assign(0, Poly);
     c.settings.chord[0] = Chord::Major;
-    c.assign(0, Hoover);
-    for n in [40, 49, 54, 62, 78] {
+    c.assign(0, instrument);
+    for n in [40, 49, 54, 62, 68, 73, 78] {
         send(&mut c, &mut writer, event(9, n, 1.));
     }
-    assert_eq!(
-        update(&mut rack, &c),
-        [Some(78), Some(62), Some(54), Some(49), None, None]
-    );
+    assert_eq!(update(&mut rack, &c), [78, 73, 68, 62, 54, 49].map(Some));
     send(&mut c, &mut writer, event(9, 54, 0.));
-    assert_eq!(
-        update(&mut rack, &c),
-        [Some(78), Some(62), Some(49), Some(40), None, None]
-    );
+    assert_eq!(update(&mut rack, &c), [78, 73, 68, 62, 49, 40].map(Some));
     c.assign(0, Poly);
-    c.assign(0, Hoover);
+    c.assign(0, instrument);
     writer.publish(&c);
     assert_eq!(update(&mut rack, &c), [None; 6]);
     let mut left = [1.; 512];
@@ -195,6 +193,14 @@ fn mono_gate_lamp_follows_the_sounding_clip_and_ignores_old_assignments() {
 
 #[test]
 fn mono_edits_survive_a_switch_away_in_the_same_audio_block() {
+    // Render in two passes so only one six-voice rack lives on the test stack.
+    let mut blocks = [[0.; 256]; 24];
+    let patch = render_swapped_mono(&mut blocks);
+    check_mono_reference(&blocks, patch);
+    assert!(blocks[23].iter().any(|v| *v != 0.));
+}
+
+fn render_swapped_mono(blocks: &mut [[f32; 256]]) -> crate::synth::Patch {
     use crate::{
         instrument::Instrument::{Mono, Tr808},
         synth::Page,
@@ -219,18 +225,22 @@ fn mono_edits_survive_a_switch_away_in_the_same_audio_block() {
     c.assign(0, Mono);
     send(&mut c, &mut writer, event(9, 60, 1.));
     accept(&mut reader, &mut last, &mut rack);
+    for block in blocks {
+        rack.render(block);
+    }
+    c.settings.synth[0]
+}
+
+fn check_mono_reference(blocks: &[[f32; 256]], patch: crate::synth::Patch) {
     let mut expected = Rack::new(48_000.);
-    expected.assign(0, Mono, 0);
-    expected.set_synth(0, c.settings.synth[0]);
+    expected.assign(0, crate::instrument::Instrument::Mono, 0);
+    expected.set_synth(0, patch);
     expected.live_note(0, 60, 127, false);
-    let mut actual = [0.; 256];
     let mut reference = [0.; 256];
-    for _ in 0..24 {
-        rack.render(&mut actual);
+    for actual in blocks {
         expected.render(&mut reference);
         assert_eq!(actual.map(f32::to_bits), reference.map(f32::to_bits));
     }
-    assert!(actual.iter().any(|v| *v != 0.));
 }
 
 #[test]

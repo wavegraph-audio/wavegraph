@@ -25,10 +25,10 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Ctarget-feature=+atomics,+bulk-memory,+muta
 # readable by VIBE hosts that implement the earlier Wasm instruction set.
 rust_host=$(rustc -vV | sed -n 's/^host: //p')
 linker="$(rustc --print sysroot)/lib/rustlib/$rust_host/bin/rust-lld"
-# With four stereo Hoovers the audio startup frame alone exceeds 300 KiB.
+# Leave space for four six-voice string banks and stereo chorus buffers.
 # Project loading and audio startup use this same stack at different times.
 "$linker" -flavor wasm --no-entry --export-dynamic --shared-memory \
-    --max-memory=67108864 -z stack-size=524288 --export=__heap_base \
+    --max-memory=67108864 -z stack-size=786432 --export=__heap_base \
     --export=__data_end --compress-relocations --strip-debug \
     "$out/obj/vibe_sdk.o" "$out/obj/vibe_font.o" \
     "$target_dir/$target/firmware/libwavegraph_vibefm.a" -o "$out/wavegraph-vibefm.wasm"

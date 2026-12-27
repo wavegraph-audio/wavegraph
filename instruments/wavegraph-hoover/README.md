@@ -5,9 +5,14 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-A four-voice, heap-free synthesizer modeled on Roland's Alpha Juno family.
+A heap-free synthesizer modeled on Roland's Alpha Juno family.
 Play a short note and the pitch swoops up and dives straight back down.
 Hold the same key and you find out where the note was trying to land.
+
+`Hoover::new(&tuning)` keeps the four-voice FM-1 bank. VIBEFM uses
+`HooverVoices::<6>::new(&tuning)` for six independent keys in poly mode.
+Each bank shares one PWM clock, noise source, and stereo chorus. The
+per-key gain stays the same, so leave headroom for larger chords.
 
 ## What the...
 
