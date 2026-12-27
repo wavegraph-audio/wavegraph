@@ -200,3 +200,82 @@ fn every_factory_bass_attack_and_slide_has_a_grid_representation() {
         }
     }
 }
+
+#[test]
+fn clipboard_preserves_each_key_and_never_truncates_a_chord_for_a_smaller_engine() {
+    let mut p = PatternPage::default();
+    p.assign(0, Instrument::Poly);
+    blank(&mut p, 0);
+    p.toggle_notes(0);
+    for (number, velocity) in [(0, 1), (7, 100), (24, 12), (33, 91), (126, 127)] {
+        p.note_key(0, Note { number, velocity }, false);
+    }
+    p.toggle_notes(0);
+    p.gate(0, -2);
+    let source = p.current(0).expect("chord");
+    p.tool(0, Tool::Copy);
+    p.assign(1, Instrument::Hoover);
+    blank(&mut p, 1);
+    assert!(!p.can_paste(1));
+    p.tool(1, Tool::Paste);
+    assert_eq!(p.status(1), "TOO MANY NOTES");
+    assert!(p.current(1).is_none());
+    p.assign(1, Instrument::Poly);
+    blank(&mut p, 1);
+    p.tool(1, Tool::Paste);
+    assert_eq!(p.current(1), Some(source));
+    p.tool(1, Tool::Duplicate);
+    assert_eq!(p.current(1), Some(source));
+    p.rotate(1, 1);
+    assert!(p.current(1).is_none());
+    p.turn_step(1, 1);
+    assert_eq!(p.current(1), Some(source));
+    p.transpose(1, 12);
+    let moved = p.current(1).expect("transposed");
+    assert_eq!(moved.gate, 4);
+    assert_eq!(
+        moved.voicing(),
+        source.voicing().map(|n| n.map(|n| Note {
+            number: n.number + 1,
+            ..n
+        }))
+    );
+    p.tool(1, Tool::Undo);
+    assert_eq!(p.current(1), Some(source));
+}
+
+#[test]
+fn literal_singletons_survive_add_drag_undo_and_crossing_midi_limits() {
+    let mut p = PatternPage::default();
+    p.assign(0, Instrument::Poly);
+    blank(&mut p, 0);
+    p.toggle_notes(0);
+    p.note_key(
+        0,
+        Note {
+            number: 127,
+            velocity: 85,
+        },
+        false,
+    );
+    let single = p.pattern(0)[0];
+    assert!(single.has_chord());
+    p.touch_note(0, 1);
+    assert!(p.drag(0, 19));
+    p.release(0, u8::MAX);
+    assert_eq!(
+        p.target_note(0),
+        Some(Note {
+            number: 126,
+            velocity: 107
+        })
+    );
+    p.turn_b(0, 1);
+    assert_eq!(p.pitch(0), 126);
+    p.tool(0, Tool::Undo);
+    assert_eq!(p.pattern(0)[0], single);
+    p.turn_b(0, -7);
+    assert_eq!(p.pitch(0), 120);
+    p.tool(0, Tool::Undo);
+    assert_eq!(p.pattern(0)[0], single);
+}

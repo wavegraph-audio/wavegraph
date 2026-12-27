@@ -15,6 +15,7 @@ wavegraph-909 = { workspace = true, features = ["ui", "resample"] }
 wavegraph-core.workspace = true
 wavegraph-envelopes.workspace = true
 wavegraph-fx.workspace = true
+wavegraph-hoover = { workspace = true, features = ["ui"] }
 wavegraph-monosynth = { workspace = true, features = ["ui"] }
 wavegraph-patterns = { workspace = true, features = ["acid-rack"] }
 wavegraph-polysynth = { workspace = true, features = ["ui"] }

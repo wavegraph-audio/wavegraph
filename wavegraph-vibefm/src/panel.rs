@@ -6,6 +6,7 @@
 
 mod bass;
 pub(crate) mod drums;
+pub(crate) mod hoover;
 pub(crate) mod mixer;
 mod picker;
 pub(crate) mod synth;
@@ -96,6 +97,37 @@ impl Frame<'_> {
         let Ok(()) = self.fill_solid(&area, color);
     }
 
+    pub(crate) fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, col: u32) {
+        self.rect(
+            x,
+            y,
+            u32::try_from(w).expect("width"),
+            u32::try_from(h).expect("height"),
+            rgb565(col),
+        );
+    }
+    pub(crate) fn label(&mut self, x: i32, y: i32, s: &str, font: AsciiFont<'_>, bg: u32, fg: u32) {
+        self.text(Point::new(x, y), s, font, 1, ink(rgb565(bg), rgb565(fg)));
+    }
+    pub(crate) fn center(
+        &mut self,
+        x: i32,
+        y: i32,
+        s: &str,
+        font: AsciiFont<'_>,
+        bg: u32,
+        fg: u32,
+    ) {
+        self.label(
+            x - i32::try_from(font.width() * s.len()).expect("panel text width") / 2,
+            y,
+            s,
+            font,
+            bg,
+            fg,
+        );
+    }
+
     fn mask(&mut self, at: Point, mask: Mask<'_>, scale: u8, colors: [Rgb565; 4]) {
         mask.draw_scaled(
             wavegraph_ui::Point::new(at.x, at.y),
@@ -178,6 +210,7 @@ pub(crate) fn scheme(instrument: Instrument) -> ColorScheme {
         Instrument::Tr909 => wavegraph_909::Tr909::COLOR_SCHEME,
         Instrument::Mono => wavegraph_monosynth::Monosynth::COLOR_SCHEME,
         Instrument::Poly => synth::POLY,
+        Instrument::Hoover => wavegraph_hoover::Hoover::COLOR_SCHEME,
     }
 }
 
@@ -237,7 +270,7 @@ impl Header {
                 1,
                 secondary,
             );
-            let kind = if self.instrument == Instrument::Tb303 {
+            let kind = if matches!(self.instrument, Instrument::Tb303 | Instrument::Hoover) {
                 "PRESET"
             } else {
                 "VOICE"
@@ -383,7 +416,20 @@ fn scope(frame: &mut Frame<'_>, trace: &Trace) {
 fn help(frame: &mut Frame<'_>, sequencer: bool, instrument: Instrument) {
     let bg = rgb565(rack::PLATE);
     frame.rect(0, 32, 480, 250, bg);
-    let guide = if sequencer {
+    let guide = if sequencer && instrument.is_polyphonic() {
+        [
+            ("F6", "Switch between the grid and note editor"),
+            ("PADS / TAP", "Toggle step. SHIFT or NOTES only selects"),
+            ("1 / 2", "Move step, select bar or note in NOTES"),
+            ("B / 3", "Pitch and velocity of the selected note"),
+            ("NOTES", "Play keys to add. Drag note for velocity"),
+            ("SHIFT + KEY", "Remove that pitch in NOTES"),
+            ("SHIFT + 1-3", "Rotate lane, set gate, set loop length"),
+            ("F5 TOOLS", "1 selects. DATA applies. K4 undoes"),
+            ("REC", "Record chords. SHIFT + REC saves stopped"),
+            ("HOME", "Return to the sequencer"),
+        ]
+    } else if sequencer {
         [
             ("PADS / TAP", "Toggle step. Hold + turn 3 for velocity"),
             ("1 / 2 / B", "Step, bar, and pitch or drum voice"),
@@ -395,6 +441,19 @@ fn help(frame: &mut Frame<'_>, sequencer: bool, instrument: Instrument) {
             ("SHIFT + REC", "Save patterns while stopped"),
             ("SHIFT + A", "Swap instrument. Release SHIFT to load"),
             ("HOME", "Return to the sequencer"),
+        ]
+    } else if instrument == Instrument::Hoover {
+        [
+            ("A / SHIFT + A", "Select channel or change instrument"),
+            ("B / SOUND", "Recall a patch or tap its number"),
+            ("F5 / PAGE", "Cycle banks or tap one above the sliders"),
+            ("MAIN", "Cutoff, pitch sweep, PWM, chorus rate"),
+            ("ENV TIME", "T1 to T3 shape the sweep. T4 is release"),
+            ("ENV LEVEL", "L1 to L3 set targets. 4 sets resonance"),
+            ("DCO", "Pulse, saw, sub wave, and sub level"),
+            ("MOD", "High pass, VCF envelope, PWM rate, noise"),
+            ("F6 / SEQ", "Record or edit up to four notes per step"),
+            ("F1 / OUT", "Send the root only to MIDI and CV/gate"),
         ]
     } else if instrument.is_synth() {
         let poly = instrument == Instrument::Poly;
@@ -412,7 +471,7 @@ fn help(frame: &mut Frame<'_>, sequencer: bool, instrument: Instrument) {
             ("ENV 1-4", "Attack, decay, sustain, release"),
             ("FOLLOW AMP", "Both envelopes use the amp controls"),
             if poly {
-                ("F6 / SEQ", "Edit one root per step. DATA picks pattern")
+                ("F6 / SEQ", "Record or edit up to six notes per step")
             } else {
                 ("F6 / SEQ", "Edit patterns. DATA selects a pattern")
             },
@@ -475,6 +534,7 @@ enum Body {
     Picker(picker::View),
     Bass(bass::View),
     Synth(synth::View),
+    Hoover(hoover::View),
     Drums(drums::DrumPanel),
     Mixer(mixer::View),
     Sequence {
@@ -516,7 +576,7 @@ impl Display {
         let state = &controls.settings;
         let instrument = controls.instrument(ch);
         let model = instrument.model(ch);
-        let gate = if instrument.is_synth() {
+        let gate = if instrument.is_synth() || instrument == Instrument::Hoover {
             meters.gate(ch, controls.patterns.assignments()[ch])
         } else {
             None
@@ -527,6 +587,8 @@ impl Display {
             can_swap: controls.page != Page::Help && controls.picker.is_none(),
             title: if instrument.is_synth() {
                 controls.synth_patch(ch).wave_name()
+            } else if instrument == Instrument::Hoover {
+                wavegraph_hoover::Patch::PRESETS[usize::from(controls.hoover_preset[ch])].0
             } else if instrument == Instrument::Tb303 {
                 FactoryPreset::ALL[usize::from(state.bass[ch].preset)].name()
             } else if controls.page == Page::Seq {
@@ -537,7 +599,7 @@ impl Display {
             bpm: state.transport.bpm,
             slot: controls.patterns.slot(ch),
             playing: state.transport.playing(),
-            note: if instrument.is_synth() {
+            note: if instrument.is_synth() || instrument == Instrument::Hoover {
                 gate.map(|note| note.number)
             } else {
                 controls.live_note().map(|n| n.0)
@@ -584,6 +646,12 @@ impl Display {
                         notes: meters.poly_notes(ch, controls.patterns.assignments()[ch]),
                     }),
                 }),
+                Page::Sound if instrument == Instrument::Hoover => Body::Hoover(hoover::View {
+                    patch: state.hoover[ch],
+                    page: controls.hoover_page[ch],
+                    preset: controls.hoover_preset[ch],
+                    notes: meters.poly_notes(ch, controls.patterns.assignments()[ch]),
+                }),
                 Page::Sound if instrument == Instrument::Tb303 => Body::Bass(bass::View {
                     program: state.bass[ch].program,
                     automation: automation[ch],
@@ -623,8 +691,12 @@ impl Display {
         }
         // The synth scope overlaps the temporary channel badge. Reapply
         // the badge even when the only change underneath is a new sweep.
-        let new_sweep = matches!(body, Body::Synth(v) if v.page == crate::synth::Page::Tone)
-            && self.trace != *trace;
+        let new_sweep = self.trace != *trace
+            && match body {
+                Body::Synth(v) => v.page == crate::synth::Page::Tone,
+                Body::Hoover(v) => v.shows_scope(),
+                _ => false,
+            };
         let changed = old != Some(body) || new_sweep;
         if changed {
             match body {
@@ -647,6 +719,15 @@ impl Display {
                 ),
                 Body::Synth(view) => {
                     let previous = if let Some(Body::Synth(v)) = old {
+                        Some(v)
+                    } else {
+                        None
+                    };
+                    view.draw(&mut frame, previous, trace, new_sweep);
+                    self.trace = *trace;
+                }
+                Body::Hoover(view) => {
+                    let previous = if let Some(Body::Hoover(v)) = old {
                         Some(v)
                     } else {
                         None
@@ -756,7 +837,7 @@ mod tests {
 
     #[test]
     fn moving_synth_scope_preserves_the_channel_badge_until_it_expires() {
-        for instrument in [Instrument::Mono, Instrument::Poly] {
+        for instrument in [Instrument::Mono, Instrument::Poly, Instrument::Hoover] {
             check_synth_badge(instrument);
         }
     }

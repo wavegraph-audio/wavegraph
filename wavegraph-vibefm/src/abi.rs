@@ -113,6 +113,16 @@ impl ControlFlow {
         rings[4] = Some(f32::from(u8::try_from(ch).expect("channel")) / 3.);
         rings[6] = Some(f32::from(c.patterns.slot(ch)) / 15.);
         match c.page {
+            Page::Sound if c.instrument(ch) == Instrument::Hoover => {
+                let page = c.hoover_page[ch];
+                let last = u8::try_from(wavegraph_hoover::Patch::PRESETS.len().saturating_sub(1))
+                    .expect("Hoover presets");
+                rings[5] = Some(f32::from(c.hoover_preset[ch]) / f32::from(last));
+                for (i, ring) in rings[..4].iter_mut().enumerate() {
+                    let (position, max) = page.position(c.settings.hoover[ch], i);
+                    *ring = Some(f32::from(position) / f32::from(max));
+                }
+            }
             Page::Sound if c.instrument(ch).is_synth() => {
                 let patch = c.synth_patch(ch);
                 let page = c.synth_page[ch];
@@ -211,7 +221,7 @@ impl ControlFlow {
             c.patterns.assignments()[c.channel],
         );
         for pad in 0..16 {
-            let (rgb, level) = c.pad_light(pad, head);
+            let (rgb, level) = c.pad_light(pad, head.map(|(step, _)| step));
             // SAFETY: the control flow owns the SDK's display and lights.
             unsafe { vibe_led_pad(i32::from(pad), rgb, level) }
         }
@@ -403,12 +413,14 @@ unsafe extern "C" fn vibe_on_audio(
                 }
                 a.channel = channel;
             }
-            let peaks = a.rack.render_with_tap(left, channel, |samples| {
-                if let Some(scope) = SCOPES.get(channel) {
-                    a.scope
-                        .push(samples.iter().copied().map(f32::from_sample), scope);
-                }
-            });
+            let peaks = a
+                .rack
+                .render_stereo_with_tap(left, right, channel, |samples| {
+                    if let Some(scope) = SCOPES.get(channel) {
+                        a.scope
+                            .push(samples.iter().copied().map(f32::from_sample), scope);
+                    }
+                });
             METERS.publish(&a.rack, peaks, a.reader.assignments());
             for ch in 0..4 {
                 publish_sound(ch, a.rack.automation(ch));
@@ -417,7 +429,7 @@ unsafe extern "C" fn vibe_on_audio(
             APPLIED.store(a.last.revision, core::sync::atomic::Ordering::Release);
         } else {
             left.fill(0.);
+            right.fill(0.);
         }
-        right.copy_from_slice(left);
     }
 }

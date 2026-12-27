@@ -21,14 +21,13 @@ impl Screen {
             // The invalidated full-width plot paints every pixel on entry.
             self.change_view(STYLE.background);
         }
-        // Display time in panel units so short segments stay legible.
-        let [a, b, c, r] = p.times.map(|t| usize::from(t) + 3);
-        let total = a + b + c + 24 + r;
-        let [l1, l2, l3] = p.levels.map(i32::from);
+        let segments = p.display_segments();
+        let total = segments.iter().map(|s| s.0).sum::<usize>();
         let trace = core::array::from_fn(|x| {
             let mut pos = x * total / (WIDTH - 1);
             let mut level = 0;
-            for (width, to) in [(a, l1), (b, l2), (c, l3), (24, l3), (r, 0)] {
+            for (width, dest) in segments {
+                let to = i32::from(dest);
                 if pos < width {
                     level += (to - level) * pos as i32 / width as i32;
                     break;
@@ -125,12 +124,17 @@ pub(super) async fn header(
     lcd.flush().await
 }
 
-pub(super) fn controls(p: wavegraph_hoover::Patch) -> [controls::Control; 4] {
+pub(super) fn controls(mut p: wavegraph_hoover::Patch) -> [controls::Control; 4] {
     use controls::{Actuator, Control};
-    [
-        Control::raw("1 CUTOFF", p.cutoff, 127),
-        Control::raw("2 PITCH", p.sweep, 127),
-        Control::raw("3 PWM", p.pwm, 127),
-        Control::raw("4 CHORUS", p.chorus, 127).with(Actuator::Dial),
-    ]
+    let labels = ["1 CUTOFF", "2 PITCH", "3 PWM", "4 CHORUS"];
+    let knobs = p.performance_knobs();
+    core::array::from_fn(|i| {
+        let (value, max) = &knobs[i];
+        let control = Control::raw(labels[i], **value, *max);
+        if i == 3 {
+            control.with(Actuator::Dial)
+        } else {
+            control
+        }
+    })
 }

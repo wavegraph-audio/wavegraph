@@ -96,6 +96,9 @@ impl View {
                     1,
                     print,
                 );
+                if instrument == Instrument::Hoover {
+                    frame.mask(Point::new(x + 79, TOP + 2), super::hoover::MINI, 1, print);
+                }
                 frame.rect(
                     x,
                     TOP + 33,

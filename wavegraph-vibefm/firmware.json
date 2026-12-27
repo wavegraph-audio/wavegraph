@@ -2,7 +2,7 @@
   "name": "WaveGraph VIBEFM",
   "version": "0.3.0-pre",
   "author": "WaveGraph Developers",
-  "description": "Assign a TB-303, TR-808, TR-909, Monosynth, or six-voice Polysynth to each channel. Play chords, shape waves and envelopes, record independent loops, and send roots over MIDI and CV/gate.",
+  "description": "Assign a TB-303, TR-808, TR-909, Monosynth, six-voice Polysynth, or four-voice Hoover to each channel. Record chords, edit individual notes, and send roots over MIDI and CV/gate.",
   "license": "(Apache-2.0 OR MIT) AND CC0-1.0",
   "touch": "drag"
 }

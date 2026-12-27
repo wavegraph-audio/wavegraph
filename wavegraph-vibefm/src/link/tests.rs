@@ -72,6 +72,90 @@ fn poly_meter_tracks_non_priority_releases_and_rejects_stale_assignments() {
 }
 
 #[test]
+fn notes_and_record_audition_literal_keys_without_changing_an_implicit_clip() {
+    use crate::{instrument::Instrument::Poly, poly::Chord};
+    for button in [5, 21] {
+        let mut c = Controls::new();
+        let mut rack = Rack::new(48_000.);
+        let mut last = c.settings;
+        let mut snapshots = Snapshots::new();
+        let (mut writer, mut reader) = snapshots.split();
+        let meters = super::Meters::new();
+        c.assign(0, Poly);
+        c.settings.chord[0] = Chord::Major;
+        for id in [5, button, 23] {
+            send(&mut c, &mut writer, event(3, id, 0.));
+        }
+        accept(&mut reader, &mut last, &mut rack);
+        let peaks = rack.render(&mut [0.; 128]);
+        meters.publish(&rack, peaks, c.patterns.assignments());
+        let implicit = rack.poly_notes(0);
+        assert_eq!(implicit.iter().flatten().count(), 3);
+        for level in [1., 0.] {
+            for pitch in [60, 71] {
+                c.event_at(&event(9, pitch, level), &meters);
+                writer.publish(&c);
+            }
+            accept(&mut reader, &mut last, &mut rack);
+            rack.render(&mut [0.; 128]);
+            let expected = if level > 0. {
+                [Some(71), Some(60), None, None, None, None]
+            } else {
+                implicit
+            };
+            assert_eq!(rack.poly_notes(0), expected);
+            assert_eq!(last.chord[0], Chord::Major);
+        }
+    }
+}
+
+#[test]
+fn hoover_uses_four_keys_and_releases_both_chorus_paths_on_a_rapid_swap() {
+    use crate::{
+        instrument::Instrument::{Hoover, Poly},
+        poly::Chord,
+    };
+    let mut c = Controls::new();
+    let mut rack = Rack::new(48_000.);
+    let mut last = c.settings;
+    let mut snapshots = Snapshots::new();
+    let (mut writer, mut reader) = snapshots.split();
+    let meters = super::Meters::new();
+    let mut update = |rack: &mut Rack, c: &Controls| {
+        accept(&mut reader, &mut last, rack);
+        let assignments = c.patterns.assignments();
+        let peaks = rack.render(&mut [0.; 256]);
+        meters.publish(rack, peaks, assignments);
+        meters.poly_notes(0, assignments[0])
+    };
+    // A parked Polysynth's chord memory must not revoice the Hoover.
+    c.assign(0, Poly);
+    c.settings.chord[0] = Chord::Major;
+    c.assign(0, Hoover);
+    for n in [40, 49, 54, 62, 78] {
+        send(&mut c, &mut writer, event(9, n, 1.));
+    }
+    assert_eq!(
+        update(&mut rack, &c),
+        [Some(78), Some(62), Some(54), Some(49), None, None]
+    );
+    send(&mut c, &mut writer, event(9, 54, 0.));
+    assert_eq!(
+        update(&mut rack, &c),
+        [Some(78), Some(62), Some(49), Some(40), None, None]
+    );
+    c.assign(0, Poly);
+    c.assign(0, Hoover);
+    writer.publish(&c);
+    assert_eq!(update(&mut rack, &c), [None; 6]);
+    let mut left = [1.; 512];
+    let mut right = [1.; 512];
+    rack.render_stereo_with_tap(&mut left, &mut right, 0, |_| {});
+    assert_eq!(left, [0.; 512]);
+    assert_eq!(right, [0.; 512]);
+}
+
+#[test]
 fn mono_gate_lamp_follows_the_sounding_clip_and_ignores_old_assignments() {
     use crate::instrument::Instrument::{Mono, Tb303};
     use wavegraph_core::midi::Note;

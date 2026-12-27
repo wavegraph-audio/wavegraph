@@ -41,6 +41,7 @@ use wavegraph_fx::{
 use wavegraph_guitar::{
     Message as GuitarMessage, Params as GuitarParams, Tone as GuitarTone, parameter as guitar,
 };
+pub(super) use wavegraph_hoover::controls::EnvelopePage as HooverPage;
 use wavegraph_hoover::{Hoover, Message as HooverMessage, Patch as HooverPatch};
 use wavegraph_monosynth::{
     FilterEnvelopeSource, Message as MonoMessage, Monosynth, PwmRate, Tuning, Waveform,
@@ -381,43 +382,6 @@ enum Bank {
     ),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HooverPage {
-    Times,
-    Levels,
-    Dco,
-    Tone,
-}
-impl HooverPage {
-    fn turn(self, delta: i16) -> Self {
-        let pages = [Self::Times, Self::Levels, Self::Dco, Self::Tone];
-        pages[usize::try_from((self as i16).saturating_add(delta).rem_euclid(4))
-            .expect("wrapped panel page")]
-    }
-
-    // Keep the editable fields and their display ranges in physical knob order.
-    pub(super) fn knobs(self, patch: &mut HooverPatch) -> [(&mut u8, u8); 4] {
-        match self {
-            Self::Times => patch.times.each_mut().map(|time| (time, 127)),
-            Self::Levels => {
-                let [a, b, c] = &mut patch.levels;
-                [(a, 127), (b, 127), (c, 127), (&mut patch.resonance, 127)]
-            }
-            Self::Dco => [
-                (&mut patch.pulse_wave, 3),
-                (&mut patch.saw_wave, 5),
-                (&mut patch.sub_wave, 5),
-                (&mut patch.sub_level, 3),
-            ],
-            Self::Tone => [
-                (&mut patch.hpf, 3),
-                (&mut patch.filter_env, 127),
-                (&mut patch.pwm_rate, 127),
-                (&mut patch.noise, 3),
-            ],
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct DrumHits {
     pub(super) panel: HitLog<8>,
@@ -937,14 +901,15 @@ impl Track {
             }
             HooverCutoff | HooverSweep | HooverPwm | HooverChorus if part == Part::Hoover => {
                 if let Bank::Hoover(p, _) = &mut self.bank {
-                    let value = match parameter {
-                        HooverCutoff => &mut p.cutoff,
-                        HooverSweep => &mut p.sweep,
-                        HooverPwm => &mut p.pwm,
-                        HooverChorus => &mut p.chorus,
+                    let index = match parameter {
+                        HooverCutoff => 0,
+                        HooverSweep => 1,
+                        HooverPwm => 2,
+                        HooverChorus => 3,
                         _ => unreachable!("Hoover parameter"),
                     };
-                    add(value, 127);
+                    let (value, max) = &mut p.performance_knobs()[index];
+                    add(value, *max);
                 }
             }
             Fm(parameter) if part == Part::Fm => self.fm.adjust(parameter, delta),

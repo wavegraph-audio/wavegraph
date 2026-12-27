@@ -22,13 +22,13 @@ pub(super) struct View {
 /// The gutters belong to neither row. Use the same bounds for taps and paint.
 fn rows() -> impl Iterator<Item = (Instrument, Rect)> {
     Instrument::ALL.into_iter().enumerate().map(|(i, model)| {
-        let y = 62 + 40 * i32::try_from(i).expect("picker row");
+        let y = 60 + 34 * i32::try_from(i).expect("picker row");
         (
             model,
             Rect {
                 origin: Point::new(8, y),
                 width: 464,
-                height: 37,
+                height: 32,
             },
         )
     })
@@ -106,6 +106,11 @@ impl View {
                 "SIX-VOICE SYNTH",
                 "Play chords or harmonize a single key",
             ),
+            Instrument::Hoover => (
+                None,
+                "FOUR-VOICE SYNTH",
+                "Swept pitch, PWM, and stereo chorus",
+            ),
         };
         let selected = self.choice == instrument;
         let (bed, print, detail) = if selected {
@@ -116,14 +121,17 @@ impl View {
         let bed = rgb565(bed);
         frame.rect(x, y, bounds.width, bounds.height, bed);
         let face = rgb565(colors.face);
-        frame.rect(x + 3, y + 3, 136, 31, face);
+        frame.rect(x + 3, y, 136, 32, face);
         let logo = ink(face, rgb565(colors.ink));
         if let Some(mark) = mark {
             let mark_x = x + 71 - i32::try_from(mark.width()).expect("instrument mark") / 2;
-            let mark_y = y + 17 - i32::try_from(mark.height()).expect("instrument mark") / 2;
+            let mark_y = y + 15 - i32::try_from(mark.height()).expect("instrument mark") / 2;
             frame.mask(Pixel::new(mark_x, mark_y), mark, 1, logo);
+        } else if instrument == Instrument::Hoover {
+            frame.text(Pixel::new(x + 17, y + 7), instrument.name(), GRID, 1, logo);
+            frame.mask(Pixel::new(x + 101, y + 1), super::hoover::MINI, 1, logo);
         } else {
-            frame.text(Pixel::new(x + 17, y + 9), instrument.name(), GRID, 1, logo);
+            frame.text(Pixel::new(x + 17, y + 7), instrument.name(), GRID, 1, logo);
         }
         let stripe = match instrument {
             Instrument::Tb303 => [palette::TB303.accent; 4],
@@ -131,20 +139,21 @@ impl View {
             Instrument::Tr909 => [palette::TR909.accent; 4],
             Instrument::Mono => [rack::EQ, rack::EQ, rack::REVERB, rack::REVERB],
             Instrument::Poly => [synth::RED, synth::RED, synth::ORANGE, synth::ORANGE],
+            Instrument::Hoover => [colors.accent; 4],
         };
         for (i, color) in stripe.into_iter().enumerate() {
             let left = x + 3 + i32::try_from(i).expect("four groups") * 34;
-            frame.rect(left, y + 31, 34, 3, rgb565(color));
+            frame.rect(left, y + 30, 34, 2, rgb565(color));
         }
         frame.text(
-            Pixel::new(x + 153, y + 2),
+            Pixel::new(x + 153, y + 1),
             title,
             GRID,
             1,
             ink(bed, rgb565(print)),
         );
         frame.text(
-            Pixel::new(x + 153, y + 20),
+            Pixel::new(x + 153, y + 18),
             description,
             HEADING,
             1,

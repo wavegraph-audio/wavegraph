@@ -5,10 +5,11 @@
 )]
 use crate::{
     held::HeldNotes,
+    hoover::Page as HooverPage,
     instrument::Instrument,
     link::{Meters, Settings},
     output::BASS_TRACKS,
-    panel::{drums, mixer, synth},
+    panel::{drums, hoover, mixer, synth},
     sequence::{
         PatternPage,
         page::{Hit, Tool},
@@ -46,6 +47,7 @@ enum Drag {
     Gain(usize),
     Fader(usize),
     Synth(usize),
+    Hoover(usize),
 }
 
 #[repr(C)]
@@ -74,6 +76,8 @@ pub(crate) struct Controls {
     pub(crate) channel: usize,
     pub(crate) row: [u8; 4],
     pub(crate) synth_page: [SynthPage; 4],
+    pub(crate) hoover_page: [HooverPage; 4],
+    pub(crate) hoover_preset: [u8; 4],
     pub(crate) overlay: u8,
     pub(crate) edit_revision: u32,
     notes: HeldNotes,
@@ -173,12 +177,27 @@ impl Controls {
                 c"MIX",
                 c"MUTE",
                 self.fifth_label(),
-                c"SEQ",
+                self.sixth_label(),
             ]
         }
     }
     pub(crate) fn take_save_request(&mut self) -> bool {
         core::mem::take(&mut self.save_requested)
+    }
+
+    pub(crate) fn sixth_label(&self) -> &'static core::ffi::CStr {
+        if self.page == Page::Seq
+            && self.instrument(self.channel).is_polyphonic()
+            && !self.patterns.tools
+        {
+            if self.patterns.editing_notes() {
+                c"GRID"
+            } else {
+                c"NOTES"
+            }
+        } else {
+            c"SEQ"
+        }
     }
 
     pub(crate) fn fifth_label(&self) -> &'static core::ffi::CStr {
@@ -188,7 +207,9 @@ impl Controls {
             } else {
                 c"TOOLS"
             }
-        } else if self.instrument(self.channel).is_synth() {
+        } else if self.instrument(self.channel).is_synth()
+            || self.instrument(self.channel) == Instrument::Hoover
+        {
             c"PAGE"
         } else if self.instrument(self.channel) == Instrument::Tb303 {
             c"ROW"
@@ -210,6 +231,8 @@ impl Controls {
             channel: 0,
             row: [0; 4],
             synth_page: [SynthPage::Tone; 4],
+            hoover_page: [HooverPage::Main; 4],
+            hoover_preset: [0; 4],
             overlay: 0,
             edit_revision: 0,
             notes: HeldNotes::new(),
@@ -263,7 +286,12 @@ impl Controls {
         }
     }
     fn publish_note(&mut self) {
-        if self.instrument(self.channel) == Instrument::Poly {
+        let instrument = self.instrument(self.channel);
+        if instrument.is_polyphonic() {
+            if self.notes.active().is_none() {
+                self.patterns.keys_released(self.channel);
+                self.edit_pattern();
+            }
             self.settings.keys[self.channel] = self.notes.keys();
         }
         if self.instrument(self.channel).is_melodic() {
@@ -279,6 +307,9 @@ impl Controls {
     }
     fn navigate(&mut self, page: Page) {
         if self.page == Page::Seq && self.page != page {
+            if self.patterns.editing_notes() {
+                self.patterns.toggle_notes(self.channel);
+            }
             self.patterns.end();
             self.patterns.tools = false;
             self.patterns.recording = false;
@@ -303,6 +334,7 @@ impl Controls {
     fn run(&mut self, playing: bool) {
         if self.settings.transport.playing() != playing {
             self.settings.transport.toggle();
+            self.patterns.end();
         }
         if !playing {
             self.patterns.end();
@@ -380,29 +412,37 @@ impl Controls {
             };
             v
         };
-        if seq && self.picker.is_none() && self.patterns.recording && chan < 16 {
+        if seq && self.picker.is_none() && chan < 16 {
             let ch = self.channel;
-            let step = meters.record_step(
-                ch,
-                self.settings.transport,
-                self.patterns.slot(ch),
-                self.patterns.assignments()[ch],
-            );
-            if !live || step.is_some() {
-                self.patterns.enter(
+            let note = Note {
+                number: event.id,
+                velocity,
+            };
+            if self.patterns.editing_notes() {
+                self.patterns.note_key(ch, note, self.shift);
+                self.edit_pattern();
+                if self.shift {
+                    return;
+                }
+            } else if self.patterns.recording {
+                let clock = meters.record_step(
                     ch,
-                    Note {
-                        number: event.id,
-                        velocity,
-                    },
-                    voice,
-                    step,
+                    self.settings.transport,
+                    self.patterns.slot(ch),
+                    self.patterns.assignments()[ch],
                 );
-            } else {
-                // Still audition the strike while the new slot is queued.
-                self.patterns.notice("WAIT FOR BAR");
+                if live && clock.is_none() {
+                    // Still audition the strike while the new slot is queued.
+                    self.patterns.end();
+                    self.patterns.notice("WAIT FOR BAR");
+                } else if self.instrument(ch).is_polyphonic() {
+                    self.patterns.record_key(ch, note, clock);
+                } else {
+                    self.patterns
+                        .enter(ch, note, voice, clock.map(|(step, _)| step));
+                }
+                self.edit_pattern();
             }
-            self.edit_pattern();
         }
         if self.instrument(self.channel).is_melodic() {
             let previous = self.notes.active();
@@ -490,6 +530,14 @@ impl Controls {
                 let (value, max) = self.synth_patch(ch).selector(page);
                 self.synth_select(moved(value, delta, max));
             }
+            5 if self.page == Page::Sound && self.instrument(ch) == Instrument::Hoover => {
+                let last = u8::try_from(wavegraph_hoover::Patch::PRESETS.len().saturating_sub(1))
+                    .expect("Hoover presets");
+                let preset = moved(self.hoover_preset[ch], delta, last);
+                if preset != self.hoover_preset[ch] {
+                    self.hoover_recall(preset);
+                }
+            }
             5 if self.page == Page::Sound && self.instrument(ch) == Instrument::Tb303 => {
                 let bass = &mut self.settings.bass[ch];
                 let preset = moved(
@@ -519,6 +567,12 @@ impl Controls {
                         if let Some((value, max)) = patch.position(page, i) {
                             patch.set(page, i, moved(value, delta, max));
                         }
+                    }
+                    Page::Sound if self.instrument(ch) == Instrument::Hoover => {
+                        let page = self.hoover_page[ch];
+                        let patch = &mut self.settings.hoover[ch];
+                        let (value, max) = page.position(*patch, i);
+                        page.set(patch, i, moved(value, delta, max));
                     }
                     Page::Sound if self.instrument(ch) == Instrument::Tb303 => {
                         if let Some(p) = touch::parameter(self.row[ch], i) {
@@ -592,6 +646,10 @@ impl Controls {
             match id {
                 4 => self.patterns.tools(),
                 5 | 15 if self.patterns.tools => self.patterns.tools(),
+                5 | 15 if self.instrument(ch).is_polyphonic() => {
+                    self.patterns.toggle_notes(ch);
+                    self.fractions.fill(0.);
+                }
                 11 if self.instrument(ch).is_melodic() => self.patterns.tool(ch, Tool::Accent),
                 12 if self.instrument(ch).is_melodic() => self.patterns.tool(ch, Tool::Slide),
                 13 => self.patterns.tool(ch, Tool::Undo),
@@ -630,6 +688,10 @@ impl Controls {
             1 | 10 | 16 => self.navigate(Page::Sound),
             2 | 14 => self.navigate(Page::Mix),
             3 => self.settings.muted[ch] = !self.settings.muted[ch],
+            4 if self.instrument(ch) == Instrument::Hoover => {
+                self.hoover_page[ch] = self.hoover_page[ch].next();
+                self.navigate(Page::Sound);
+            }
             4 if self.instrument(ch).is_synth() => {
                 self.synth_page[ch] = self.synth_page[ch].next();
                 self.navigate(Page::Sound);
@@ -653,6 +715,23 @@ impl Controls {
             _ => {}
         }
     }
+    fn hoover_recall(&mut self, preset: u8) {
+        let ch = self.channel;
+        self.hoover_preset[ch] = preset;
+        self.settings.hoover[ch] = wavegraph_hoover::Patch::PRESETS[usize::from(preset)].1;
+        self.drag = None;
+        self.fractions[..4].fill(0.);
+    }
+
+    fn hoover_fader(&mut self, i: usize, y: i32) {
+        let ch = self.channel;
+        let page = self.hoover_page[ch];
+        let patch = &mut self.settings.hoover[ch];
+        let (_, max) = page.position(*patch, i);
+        page.set(patch, i, hoover::fader_at(y, max));
+        self.drag = Some(Drag::Hoover(i));
+    }
+
     fn turn_chord(&mut self, delta: i8) {
         let chord = &mut self.settings.chord[self.channel];
         *chord = chord.turn(delta);
@@ -720,6 +799,7 @@ impl Controls {
                 }
                 Some(Drag::Bass(p)) => self.bass_turn(p, dy),
                 Some(Drag::Synth(i)) => self.synth_fader(i, y),
+                Some(Drag::Hoover(i)) => self.hoover_fader(i, y),
                 Some(Drag::Drum(i)) => self.drum_turn(i, dy),
                 Some(Drag::Fader(i)) => self.settings.levels[i] = mixer::fader_level(y),
                 Some(Drag::Gain(i)) => self.settings.kits[ch].levels[i] = drums::gain_at(i, x),
@@ -752,6 +832,18 @@ impl Controls {
                     self.drag = Some(Drag::Fader(i));
                 }
                 Some(mixer::Action::Mute(i)) => self.settings.muted[i] = !self.settings.muted[i],
+                None => {}
+            },
+            Page::Sound if self.instrument(ch) == Instrument::Hoover => match hoover::hit(x, y) {
+                Some(hoover::Hit::Preset(i)) => {
+                    self.fractions[5] = 0.;
+                    self.hoover_recall(i);
+                }
+                Some(hoover::Hit::Page(page)) => {
+                    self.hoover_page[ch] = page;
+                    self.navigate(Page::Sound);
+                }
+                Some(hoover::Hit::Fader(i)) => self.hoover_fader(i, y),
                 None => {}
             },
             Page::Sound if self.instrument(ch).is_synth() => {

@@ -6,6 +6,7 @@
     reason = "All positions are inside a 480 x 320 display, with four bars of sixteen steps."
 )]
 
+mod chord;
 use super::{BAR, Cell, Instrument, PatternPage, Tool};
 use crate::panel::{Frame, drums::voice_label, ink, note_name, scheme};
 use core::fmt::Write as _;
@@ -24,6 +25,8 @@ pub(crate) enum Hit {
     Record,
     Bar(u8),
     Step { step: u8, voice: Option<usize> },
+    Note(usize),
+    RemoveNote,
     Voice(usize),
     Tool(Tool),
 }
@@ -124,6 +127,9 @@ impl PatternPage {
         if self.tools {
             return None;
         }
+        if self.editing_notes() {
+            return self.chord_hit(ch, point);
+        }
         if self.instrument(ch).is_melodic() {
             return (0..BAR)
                 .find(|&i| bass_key(i).contains(point))
@@ -198,8 +204,15 @@ fn bass_pad(
         (rack::PLATE, rack::MUTED)
     } else if instrument == Instrument::Mono {
         (scheme(instrument).scope_peak, rack::INK)
-    } else if instrument == Instrument::Poly {
-        (scheme(instrument).accent, rack::INK)
+    } else if instrument.is_polyphonic() {
+        (
+            if focused {
+                rack::LEVEL
+            } else {
+                chord::color(instrument)
+            },
+            rack::INK,
+        )
     } else {
         (palette::TB303.body, palette::TB303.ink)
     };
@@ -223,14 +236,27 @@ fn bass_pad(
     let pitch = note_name(Some(cell.note.number), &mut buf);
     label(frame, rect(x + 26, y + 3, 48, 18), pitch, GRID, bg, fg);
     let mut values = String::<12>::new();
-    write!(values, "V{:03}  G{}/8", cell.note.velocity, cell.gate).expect("velocity and gate");
+    let tied = cell.slide && instrument.is_polyphonic();
+    if tied {
+        write!(values, "V{:03}  TIE", cell.note.velocity).expect("velocity and tie");
+    } else {
+        write!(values, "V{:03}  G{}/8", cell.note.velocity, cell.gate).expect("velocity and gate");
+    }
     label(frame, rect(x + 4, y + 22, 70, 16), &values, LEGEND, bg, fg);
+    if cell.len() > 1 {
+        let count = rect(x + 77, y + 4, 34, 15);
+        let mut text = String::<2>::new();
+        write!(text, "+{}", cell.len() - 1).expect("five additional voices");
+        fill(frame, count, rack::INK);
+        label(frame, count, &text, HEADING, rack::INK, bg);
+    }
     if cell.note.velocity >= 100 {
-        let tag = rect(x + 77, y + 4, 34, 15);
+        let offset = if instrument.is_polyphonic() { 22 } else { 4 };
+        let tag = rect(x + 77, y + offset, 34, 15);
         fill(frame, tag, palette::bass::OXIDE);
         label(frame, tag, "ACC", LEGEND, palette::bass::OXIDE, rack::TEXT);
     }
-    if cell.slide {
+    if cell.slide && !tied {
         label(
             frame,
             rect(x + 77, y + 22, 34, 16),
@@ -293,7 +319,7 @@ fn drum_pad(
     fill(frame, rect(x + 3, y + 19, length, 2), lamp);
 }
 
-fn caption(tool: Tool) -> (&'static str, &'static str) {
+fn caption(tool: Tool, polyphonic: bool) -> (&'static str, &'static str) {
     match tool {
         Tool::Mark => ("MARK", "Start or clear range"),
         Tool::Copy => ("COPY", "Range or whole lane"),
@@ -302,6 +328,7 @@ fn caption(tool: Tool) -> (&'static str, &'static str) {
         Tool::Undo => ("UNDO", "Last edit"),
         Tool::Restore => ("RESTORE", "Factory step"),
         Tool::Clear => ("CLEAR", "Range or whole lane"),
+        Tool::Slide if polyphonic => ("TIE", "To next step"),
         Tool::Slide => ("SLIDE", "To next note"),
         Tool::Accent => ("ACCENT", "Toggle emphasis"),
         Tool::Duplicate => ("DUPLICATE", "Bar to next bar"),
@@ -311,7 +338,7 @@ fn caption(tool: Tool) -> (&'static str, &'static str) {
 }
 
 impl PatternPage {
-    fn toolbar(&self, frame: &mut Frame<'_>, ch: usize) {
+    fn step_info(&self, frame: &mut Frame<'_>, ch: usize) {
         let current = self.cursor(ch);
         let cell = self.current(ch);
         let mut line = String::<32>::new();
@@ -364,6 +391,16 @@ impl PatternPage {
             1,
             ink(back, rgb565(rack::HOT)),
         );
+    }
+
+    fn toolbar(&self, frame: &mut Frame<'_>, ch: usize) {
+        let instrument = self.instrument(ch);
+        let polyphonic = instrument.is_polyphonic();
+        if polyphonic && !self.tools {
+            self.chord_info(frame, ch);
+        } else {
+            self.step_info(frame, ch);
+        }
         if self.tools {
             label(
                 frame,
@@ -376,8 +413,8 @@ impl PatternPage {
         }
         for (tool, key) in buttons(self.model(ch), self.tools) {
             let lit = match tool {
-                Tool::Slide => cell.is_some_and(|c| c.slide),
-                Tool::Accent => cell.is_some_and(|c| c.note.velocity >= 100),
+                Tool::Slide => self.current(ch).is_some_and(|c| c.slide),
+                Tool::Accent => self.target_note(ch).is_some_and(|n| n.velocity >= 100),
                 Tool::Mark => self.span(ch).is_some(),
                 _ => false,
             };
@@ -391,7 +428,14 @@ impl PatternPage {
             let (bg, fg) = if confirm {
                 (rack::PEAK, rack::INK)
             } else if lit {
-                (rack::HOT, rack::INK)
+                (
+                    if polyphonic {
+                        chord::color(instrument)
+                    } else {
+                        rack::HOT
+                    },
+                    rack::INK,
+                )
             } else if !available {
                 (rack::PLATE, rack::MUTED)
             } else {
@@ -401,7 +445,7 @@ impl PatternPage {
                 cursor(frame, key);
             }
             fill(frame, key, bg);
-            let (title, detail) = caption(tool);
+            let (title, detail) = caption(tool, polyphonic);
             if self.tools {
                 let Point { x, y } = key.origin;
                 let heading = rect(x, y + 1, key.width, key.height / 2);
@@ -483,7 +527,9 @@ impl PatternPage {
             );
         }
         self.toolbar(frame, ch);
-        if !self.tools {
+        if self.editing_notes() {
+            self.draw_chord(frame, ch, bar);
+        } else if !self.tools {
             self.draw_bar(frame, ch, bar);
         }
         self.draw_playhead(frame, ch, None, playhead);
@@ -578,7 +624,9 @@ impl PatternPage {
             };
             light(frame, tab(bar));
             if !self.tools && bar == self.cursor(ch) / BAR {
-                if self.instrument(ch).is_melodic() {
+                if self.editing_notes() {
+                    light(frame, chord::ribbon(step % BAR));
+                } else if self.instrument(ch).is_melodic() {
                     light(frame, bass_key(step % BAR));
                 } else {
                     for voice in 0..6 {
@@ -659,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn a_playhead_crossing_a_bar_leaves_the_grid_and_tools_intact() {
+    fn a_playhead_crossing_a_bar_leaves_the_grid_notes_and_tools_intact() {
         let mut controls = Controls::new();
         controls.page = Page::Seq;
         controls.settings.transport.bpm = 120;
@@ -667,13 +715,40 @@ mod tests {
         let meters = Meters::new();
         let mut retained = [0; PIXELS];
         let mut fresh = [0; PIXELS];
-        for (ch, expanded) in [(0, false), (2, false), (3, true)] {
+        for (ch, instrument, expanded) in [
+            (0, Instrument::Tb303, false),
+            (2, Instrument::Tr808, false),
+            (3, Instrument::Tr909, true),
+            (1, Instrument::Poly, false),
+            (2, Instrument::Hoover, false),
+        ] {
             controls.channel = ch;
+            controls.assign(ch, instrument);
             // The first light passes under a selected range and the
             // second under the cursor itself.
             controls.patterns.tool(ch, Tool::Mark);
             controls.patterns.turn_step(ch, 1);
             controls.patterns.tools = expanded;
+            if instrument.is_polyphonic() {
+                assert_eq!(controls.labels()[5], c"NOTES");
+                controls.patterns.toggle_notes(ch);
+                assert_eq!(controls.labels()[5], c"GRID");
+                // A full stack with four-character accidentals exercises
+                // the widest pitch labels at both card sizes.
+                for number in [1, 3, 6, 8, 10, 127]
+                    .into_iter()
+                    .take(instrument.polyphony())
+                {
+                    controls.patterns.note_key(
+                        ch,
+                        wavegraph_core::midi::Note {
+                            number,
+                            velocity: 73,
+                        },
+                        false,
+                    );
+                }
+            }
             let mut cache = Display::new();
             let mut rack = Rack::new(48_000.0);
             rack.sequence.transport(controls.settings.transport);
