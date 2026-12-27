@@ -12,19 +12,19 @@ mod audio;
 mod bench;
 #[cfg(feature = "browser")]
 mod browser;
+#[cfg(feature = "controller")]
+mod controller;
 mod controls;
 #[cfg(target_os = "none")]
 mod firmware;
-#[cfg(feature = "hercules")]
-mod hercules;
 #[cfg(feature = "key-lock")]
 mod key_lock;
 #[cfg(not(target_os = "none"))]
 mod preview;
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 mod radio;
 mod screen;
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 mod session;
 #[cfg(feature = "browser")]
 mod startup;
@@ -42,20 +42,20 @@ pub struct Status {
     misses: [u32; 2],
     render_us: u32,
     fps: u16,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     positions: [u64; 2],
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     revisions: [u8; 2],
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     link: radio::LinkState,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     peer: Option<radio::PeerName>,
     ticks: u32,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     rx: u32,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     gaps: u32,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     tx: u32,
     #[cfg(feature = "browser")]
     midi: [[u8; 3]; 3],
@@ -127,7 +127,7 @@ impl Status {
             }
             self.rows = done.rows;
             self.levels = done.levels;
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             {
                 self.positions = done.positions;
                 self.revisions = done.revisions;

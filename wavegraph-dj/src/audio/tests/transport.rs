@@ -160,6 +160,61 @@ fn main_cue_sets_auditions_latches_and_survives_rewind() {
     assert_eq!(g.decks[0].cue_point, 321);
 }
 
+// The PCM fixtures below use a 248-step wheel, about 320 frames per step.
+fn jog(gesture: Jog, shifted: bool) -> Transport {
+    Transport::Jog(gesture, shifted, 248)
+}
+
+#[test]
+fn platter_motion_tracks_the_source_resolution_across_packets_and_controller_changes() {
+    let state = Shared::default();
+    let mut storage = Default::default();
+    let mut g = Graph::new(&mut storage);
+    let send = |g: &mut Graph<'_>, action| g.apply(Command::Deck(0, action), &state);
+    send(
+        &mut g,
+        Transport::Load(fixture(&vec![[0; 2]; 80_000]), None),
+    );
+    let target = |g: &Graph<'_>| g.decks[0].platter.destination(g.decks[0].frame);
+    for (resolution, quarter) in [(248, 62_i8), (128, 32)] {
+        let backward = quarter.saturating_neg();
+        // Single steps cover exactly 1.8 seconds. A quarter turn in
+        // reverse at 4x search speed returns to the start in one packet.
+        for _ in 0..resolution {
+            send(&mut g, Transport::Jog(Jog::Top(1), false, resolution));
+        }
+        assert_eq!(target(&g), 79_380);
+        send(
+            &mut g,
+            Transport::Jog(Jog::Ring(backward), true, resolution),
+        );
+        assert_eq!(target(&g), 0);
+
+        // One paused rim revolution equals a quarter turn on top.
+        for _ in 0..4 {
+            send(
+                &mut g,
+                Transport::Jog(Jog::Ring(quarter), false, resolution),
+            );
+        }
+        assert_eq!(target(&g), 19_845);
+        send(
+            &mut g,
+            Transport::Jog(Jog::Top(backward), false, resolution),
+        );
+        assert_eq!(target(&g), 0);
+    }
+
+    // The first wheel leaves 120/248 of a frame behind. Adding that
+    // numerator to the next wheel's 20/128 would move an extra frame.
+    send(&mut g, Transport::Jog(Jog::Top(6), false, 248));
+    send(&mut g, Transport::Jog(Jog::Top(1), false, 128));
+    for _ in 0..3 {
+        render_block(&mut g, &state);
+    }
+    assert_eq!(g.decks[0].frame, 2540);
+}
+
 #[test]
 fn platter_renders_signed_pcm_across_pages_and_respects_play_pause() {
     let state = Shared::default();
@@ -171,9 +226,9 @@ fn platter_renders_signed_pcm_across_pages_and_respects_play_pause() {
     g.apply(Command::Fade(0), &state);
     send(&mut g, Transport::Seek(2208));
     send(&mut g, Transport::TogglePlayback);
-    send(&mut g, Transport::Jog(Jog::Touch(true), false));
+    send(&mut g, jog(Jog::Touch(true), false));
     assert_eq!(render_block(&mut g, &state), [[0; 2]; FRAMES]);
-    send(&mut g, Transport::Jog(Jog::Top(-1), false));
+    send(&mut g, jog(Jog::Top(-1), false));
     let reverse: Vec<_> = (0..3).flat_map(|_| render_block(&mut g, &state)).collect();
     assert_eq!(reverse[0], [2208 << 8, -2208 << 8]);
     assert!(
@@ -183,11 +238,11 @@ fn platter_renders_signed_pcm_across_pages_and_respects_play_pause() {
     );
     assert_eq!(g.decks[0].frame, 1888);
     assert_eq!(render_block(&mut g, &state), [[0; 2]; FRAMES]);
-    send(&mut g, Transport::Jog(Jog::Touch(false), true));
+    send(&mut g, jog(Jog::Touch(false), true));
     assert_eq!(render_block(&mut g, &state)[0], [1888 << 8, -1888 << 8]);
     send(&mut g, Transport::TogglePlayback);
     let paused = g.decks[0].frame;
-    send(&mut g, Transport::Jog(Jog::Ring(1), false));
+    send(&mut g, jog(Jog::Ring(1), false));
     assert!(
         render_block(&mut g, &state)
             .windows(2)
@@ -196,12 +251,12 @@ fn platter_renders_signed_pcm_across_pages_and_respects_play_pause() {
     send(&mut g, Transport::Cue(true)); // Catch the last tick before the ramp finishes.
     assert_eq!(g.decks[0].cue_point, paused.saturating_add(80));
     assert!(!g.decks[0].playing);
-    send(&mut g, Transport::Jog(Jog::Top(i8::MIN), true));
+    send(&mut g, jog(Jog::Top(i8::MIN), true));
     for _ in 0..3 {
         render_block(&mut g, &state);
     }
     assert_eq!(g.decks[0].frame, 0);
-    send(&mut g, Transport::Jog(Jog::Top(i8::MAX), true));
+    send(&mut g, jog(Jog::Top(i8::MAX), true));
     for _ in 0..3 {
         render_block(&mut g, &state);
     }
@@ -223,10 +278,7 @@ fn rim_bends_at_both_fader_limits_and_releases_on_the_audio_clock() {
             g.apply(Command::KeyLock(0, locked), &state);
             g.apply(Command::Pitch(0, pitch), &state);
             g.apply(Command::Deck(0, Transport::TogglePlayback), &state);
-            g.apply(
-                Command::Deck(0, Transport::Jog(Jog::Ring(ticks), false)),
-                &state,
-            );
+            g.apply(Command::Deck(0, jog(Jog::Ring(ticks), false)), &state);
             assert_eq!(g.decks[0].frame, 0);
             render_block(&mut g, &state);
             let base = pitch.source_frames(FRAMES);
@@ -262,8 +314,8 @@ fn searching_a_progressive_clip_stays_on_published_pcm() {
     send(&mut g, Transport::Cue(false));
     assert_eq!((state.position(0).cue, g.decks[0].frame), (Some(0), 0));
     send(&mut g, Transport::TogglePlayback);
-    send(&mut g, Transport::Jog(Jog::Touch(true), false));
-    send(&mut g, Transport::Jog(Jog::Top(63), true));
+    send(&mut g, jog(Jog::Touch(true), false));
+    send(&mut g, jog(Jog::Top(63), true));
     for _ in 0..3 {
         render_block(&mut g, &state);
     }
@@ -274,7 +326,7 @@ fn searching_a_progressive_clip_stays_on_published_pcm() {
         .expect("final PCM page");
     drop(writer);
     assert_eq!(render_block(&mut g, &state), [[0; 2]; FRAMES]);
-    send(&mut g, Transport::Jog(Jog::Touch(false), false));
+    send(&mut g, jog(Jog::Touch(false), false));
     assert!(render_block(&mut g, &state)[0][0] > 0);
     assert_eq!(g.decks[0].frame, CHUNK_FRAMES + 64);
     assert!(!g.decks[0].playing);

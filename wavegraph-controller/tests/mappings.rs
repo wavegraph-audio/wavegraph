@@ -6,12 +6,44 @@ mod mapping;
 
 use mapping::Registry;
 use std::path::Path;
-use wavegraph_controller::{
-    Control, Deck, EqBand, Gesture, Jog, Mapping,
-    mix_ultra::{Buttons, Input},
-};
+use wavegraph_controller::{Buttons, Control, Deck, EqBand, Gesture, Input, Jog, Mapping};
 
 const ULTRA: &str = include_str!("../mappings/hercules/djcontrol-mix-ultra.toml");
+
+#[test]
+fn system_midi_aliases_do_not_broaden_bluetooth_discovery() {
+    assert_eq!(Mapping::from_ble_name(b"Pioneer DJ DDJ-200"), None);
+    let mut registry = Registry::default();
+    let wired = r#"
+        midi_names = ["Example USB"]
+        master.browse = { channel = 1, cc = 1 }
+    "#;
+    registry
+        .add(Path::new("example/wired.toml"), wired)
+        .expect("system MIDI only");
+    let other = r#"
+        ble_names = ["Example-USB"]
+        master.browse = { channel = 1, cc = 1 }
+    "#;
+    assert!(
+        registry
+            .add(Path::new("example/other.toml"), other)
+            .expect_err("same system MIDI name")
+            .contains("also matches")
+    );
+}
+
+#[test]
+fn inspect_messages_with_the_connected_mapping() {
+    let mapping = Mapping::from_ble_name(b"DDJ-200").expect("DDJ");
+    assert_eq!(
+        mapping.message(&[0xb0, 0x21, 63]).to_string(),
+        "[B0, 21, 3F]  Deck A jog ring -1"
+    );
+    assert_eq!(mapping.decode_control(&[0x91, 7, 127]), None);
+    assert_eq!(mapping.decode_control(&[0x90, 11]), None);
+    assert_eq!(mapping.decode_control(&[0x90, 11, 127, 0]), None);
+}
 
 #[test]
 fn registry_rejects_ambiguous_names_across_brands() {

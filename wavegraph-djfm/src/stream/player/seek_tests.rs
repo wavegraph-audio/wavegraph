@@ -247,7 +247,7 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
             c.decks[0].jump(u64::from(target));
             prime(&mut player, &mut volume, &mut c, 0).await;
             c.decks[0].playing = playing;
-            let mut session = crate::session::Session::default();
+            let mut session = crate::session::Session::mix_ultra();
             let mut send = |c: &mut Controls, packet| {
                 session.receive(c, crate::Status::default(), packet, 10);
             };
@@ -515,9 +515,9 @@ fn seek_both_formats_reprime_only_the_requested_strip_and_pin_cues() {
             assert!(q.history <= HISTORY);
         });
 
-        // Play A and grab its platter with the Mix Ultra. With USB
-        // stalled, twenty 320-frame ticks outrun either history size.
-        let mut session = crate::session::Session::default();
+        // Play A and grab its platter. With USB stalled, twenty
+        // 320-frame ticks outrun either history size.
+        let mut session = crate::session::Session::mix_ultra();
         let mut send = |c: &mut Controls, packet| {
             session.receive(c, crate::Status::default(), packet, 10);
         };

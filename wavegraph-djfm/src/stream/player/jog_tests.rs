@@ -18,7 +18,7 @@ fn ramp(queue: &mut Queue, count: usize) {
 
 #[test]
 fn timed_controller_packets_reach_usb_audio_independently_of_panel_focus() {
-    let mut session = crate::session::Session::default();
+    let mut session = crate::session::Session::mix_ultra();
     let mut c = Controls::new();
     for i in 0..2 {
         assert!(c.load_usb(i));
@@ -78,7 +78,7 @@ fn timed_controller_packets_reach_usb_audio_independently_of_panel_focus() {
 
 #[test]
 fn moving_b_tempo_preserves_both_playing_decks_and_fractional_positions() {
-    let mut session = crate::session::Session::default();
+    let mut session = crate::session::Session::mix_ultra();
     let mut c = Controls::new();
     let mut queues = [Queue::new(), Queue::new()];
     for (i, q) in queues.iter_mut().enumerate() {

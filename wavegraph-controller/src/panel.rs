@@ -1,8 +1,18 @@
-//! Bind Mix Ultra inputs and derive feedback from the same snapshot.
+//! Bind controller inputs and derive feedback from the same snapshot.
 
-use super::PadMode;
-use crate::{Control, Deck, Gesture, buttons::Button, mapping::ULTRA};
+use crate::{Control, Deck, Mapping, buttons::Button};
 use core::ops::{Index, IndexMut};
+
+/// The hardware pad banks that affect the host's button layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PadMode {
+    /// Recall or store hot cues.
+    HotCue,
+    /// Operate effects.
+    Fx,
+    /// A bank without a software binding.
+    Other,
+}
 
 /// A physical pad in the top row of FX mode, from left to right.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,7 +32,7 @@ impl FxPad {
     pub const ALL: [Self; 4] = [Self::One, Self::Two, Self::Three, Self::Four];
 }
 
-/// An input accepted by a Mix Ultra button layout.
+/// An input accepted by the current button layout.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Input {
     /// A player gesture from the ordinary controller mapping.
@@ -74,19 +84,8 @@ const HOT_CUES: usize = 8;
 const STRIP: usize = TRANSPORT + HOT_CUES + FxPad::ALL.len();
 
 impl Buttons {
-    /// Number of addressable lamps across both strips, including SYNC.
+    /// Maximum number of addressable lamps across both strips, including SYNC.
     pub const LAMPS: usize = 2 * STRIP + 2;
-
-    /// Filter presses using the binding that supplies each lamp.
-    /// Always forward releases in case a preview outlived its binding.
-    /// Knobs, wheels, and hardware mode selectors pass through unchanged.
-    #[must_use]
-    pub fn decode(&self, message: [u8; 3]) -> Option<Input> {
-        match ULTRA.decode(self, message)? {
-            Gesture::Input(input) => Some(input),
-            _ => None,
-        }
-    }
 
     pub(crate) fn accept(&self, input: Input) -> Option<Input> {
         let available = match input {
@@ -101,13 +100,6 @@ impl Buttons {
         };
         available.then_some(input)
     }
-
-    /// Complete MIDI feedback at the given 100 Hz tick. For a slow link,
-    /// keep [`ButtonLights`] across ticks to send only changed values.
-    #[must_use]
-    pub fn messages(&self, ticks: u32) -> [[u8; 3]; Self::LAMPS] {
-        ULTRA.feedback(self, ticks).messages
-    }
 }
 
 /// Feedback state for one MIDI connection. A bit per lamp records each
@@ -120,6 +112,9 @@ impl Buttons {
 pub struct ButtonLights {
     known: u32,
     lit: u32,
+    last_tx: u32,
+    status: u8,
+    visited: u32,
 }
 
 const _: () = assert!(Buttons::LAMPS <= u32::BITS as usize);
@@ -127,32 +122,102 @@ const _: () = assert!(Buttons::LAMPS <= u32::BITS as usize);
 impl ButtonLights {
     /// Refresh every lamp after connection loss, including dark pads.
     pub fn invalidate(&mut self) {
-        self.known = 0;
+        *self = Self::default();
     }
 
-    /// Replay only the selected pad bank on the next feedback ticks.
-    /// The controller can ignore writes while that bank is hidden. Call
-    /// this even when a press reselects the same bank after reconnecting.
-    pub fn refresh_pads(&mut self, deck: Deck, mode: PadMode) {
-        ULTRA.refresh_pads(self, deck, mode);
+    /// Send up to `budget` changes and return the accepted count. Pass the
+    /// current 100 Hz tick, and return false from `send` if the link is busy.
+    /// On a quiet link, mappings with `repair_leds` revisit one current lamp
+    /// after 40 ms. Invalidate this cache before switching controllers.
+    pub fn update(
+        &mut self,
+        mapping: &Mapping,
+        buttons: &Buttons,
+        ticks: u32,
+        budget: u32,
+        mut send: impl FnMut([u8; 3]) -> bool,
+    ) -> u32 {
+        if budget == 0 {
+            return 0;
+        }
+        let feedback = mapping.feedback(buttons, ticks);
+        // A rejected change owns this poll too. Never retry a full queue
+        // with a lower-priority repair. Keep the last accepted status.
+        let mut attempted = false;
+        let mut status = self.status;
+        let count = feedback.apply(self, budget, |message| {
+            attempted = true;
+            if !send(message) {
+                return false;
+            }
+            status = message[0];
+            true
+        });
+        if count != 0 {
+            self.status = status;
+            self.last_tx = ticks;
+        }
+        if attempted {
+            return count;
+        }
+        u32::from(self.repair(mapping.repair_leds(), feedback.messages(), ticks, &mut send))
+    }
+
+    // Alternating statuses makes a BLE encoder include the status byte
+    // even when two MIDI messages end up in one packet.
+    fn next(&self, messages: &[[u8; 3]]) -> Option<(u32, [u8; 3])> {
+        // Prefer an unvisited lamp. If every remaining lamp has the
+        // preceding status, repeat one current value on another channel.
+        // That makes the blocked channel eligible on the next quiet turn.
+        // A single-channel map must reuse the preceding status instead.
+        let mut repeat = None;
+        let mut same = None;
+        for (slot, &message) in messages.iter().enumerate() {
+            let bit = 1_u32 << slot;
+            if message[0] == self.status {
+                if self.visited & bit == 0 && same.is_none() {
+                    same = Some((bit, message));
+                }
+            } else if self.visited & bit == 0 {
+                return Some((bit, message));
+            } else {
+                repeat = Some((bit, message));
+            }
+        }
+        repeat.or(same)
+    }
+
+    fn repair(
+        &mut self,
+        enabled: bool,
+        messages: &[[u8; 3]],
+        now: u32,
+        send: &mut impl FnMut([u8; 3]) -> bool,
+    ) -> bool {
+        // Four quiet ticks at 100 Hz cap background traffic at 25 writes
+        // per second.
+        if !enabled || now.wrapping_sub(self.last_tx) < 4 {
+            return false;
+        }
+        let Some((bit, message)) = self.next(messages) else {
+            return false;
+        };
+        if !send(message) {
+            return false;
+        }
+        // Slots stay fixed for the connection. Count only mapped lamps,
+        // including those that are dark, and retry using current values.
+        self.status = message[0];
+        self.last_tx = now;
+        self.visited |= bit;
+        if self.visited.count_ones() == u32::try_from(messages.len()).expect("bounded lamp count") {
+            self.visited = 0;
+        }
+        true
     }
 
     pub(crate) fn forget(&mut self, index: usize) {
         self.known &= !(1_u32 << index);
-    }
-
-    /// Send up to `budget` changed messages and return the accepted count.
-    /// Sample at a shared 100 Hz tick. When `send` declines a message,
-    /// stop immediately. The next call considers the latest bindings,
-    /// so an obsolete edge never queues behind a busy transmitter.
-    pub fn apply(
-        &mut self,
-        buttons: &Buttons,
-        ticks: u32,
-        budget: u32,
-        send: impl FnMut([u8; 3]) -> bool,
-    ) -> u32 {
-        ULTRA.feedback(buttons, ticks).apply(self, budget, send)
     }
 
     pub(crate) fn apply_messages(
@@ -186,6 +251,24 @@ impl ButtonLights {
 mod tests {
     use super::*;
     use crate::buttons::{Animation, Rate};
+
+    #[test]
+    fn idle_repair_is_optional_and_cycles_only_mapped_lamps() {
+        let mut refresh = ButtonLights::default();
+        let lamps = [[0x91, 6, 127], [0x91, 7, 0]];
+        let mut sent = [[0; 3]; 3];
+        let mut slots = sent.iter_mut();
+        let mut send = |event| {
+            *slots.next().expect("three repairs") = event;
+            true
+        };
+        assert!(!refresh.repair(false, &lamps, 4, &mut send));
+        assert!(!refresh.repair(true, &[], 4, &mut send));
+        for now in [4, 8, 12] {
+            assert!(refresh.repair(true, &lamps, now, &mut send));
+        }
+        assert_eq!(&sent[..], &[[0x91, 6, 127], [0x91, 7, 0], [0x91, 6, 127]]);
+    }
 
     #[test]
     fn registration_gates_both_layers_but_a_release_can_finish_an_audition() {

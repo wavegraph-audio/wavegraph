@@ -13,7 +13,10 @@ pub mod buttons;
 pub mod host;
 mod mapping;
 pub use mapping::{Feedback, Gesture, Mapping};
+mod message;
 pub mod mix_ultra;
+mod panel;
+pub use panel::{ButtonLights, Buttons, DeckButtons, FxPad, Input, PadMode};
 pub mod usb_midi;
 
 /// A physical deck on a two-deck controller.

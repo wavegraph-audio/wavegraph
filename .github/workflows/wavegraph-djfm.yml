@@ -63,6 +63,8 @@ jobs:
         run: cargo clippy --locked -p wavegraph-djfm --all-features --all-targets -- -D warnings
       - name: Host tests
         run: cargo test --locked -p wavegraph-djfm --all-features
+      - name: Check the controller demo without the USB browser
+        run: cargo test --locked -p wavegraph-djfm --features controller
       - name: Check the standard FIR player without key lock
         run: cargo test --locked -p wavegraph-djfm --features phase-fir
       - name: Check linear browser playback
@@ -85,11 +87,11 @@ jobs:
       artifact-name: wavegraph-djfm
       artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
 
-  hercules:
+  controller:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
     with:
-      script: wavegraph-djfm/build-hercules.sh
-      artifact-name: wavegraph-djfm-hercules
+      script: wavegraph-djfm/build-controller.sh
+      artifact-name: wavegraph-djfm-controller
       artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
 
   browser:

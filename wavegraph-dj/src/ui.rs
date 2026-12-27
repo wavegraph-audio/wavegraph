@@ -330,7 +330,8 @@ impl DjApp {
                                 let burst = core::iter::once(first)
                                     .chain(core::iter::from_fn(|| events.try_recv().ok())).take(64);
                                 for event in burst {
-                                    app.control(event.dispatch(events.len(), &mut delayed), cx);
+                                    let (control, ticks_per_turn) = event.dispatch(events.len(), &mut delayed);
+                                    app.control(control, ticks_per_turn, cx);
                                 }
                             }) {
                                 tracing::debug!(target: controller::LOG_TARGET, %error, "MIDI UI receiver closed");
@@ -390,7 +391,7 @@ impl DjApp {
         app
     }
 
-    fn control(&mut self, control: Control, cx: &mut Context<Self>) {
+    fn control(&mut self, control: Control, ticks_per_turn: u16, cx: &mut Context<Self>) {
         let decks = &self.performance.read(cx).decks;
         match control {
             Control::PlayPause(id) => decks[id.index()]
@@ -414,7 +415,7 @@ impl DjApp {
                 shifted,
                 gesture,
             } => decks[id.index()].clone().update(cx, |deck, cx| {
-                deck.transport(Transport::Jog(gesture, shifted), cx)
+                deck.transport(Transport::Jog(gesture, shifted, ticks_per_turn), cx)
             }),
             Control::Tempo(id, value) => decks[id.index()]
                 .read(cx)

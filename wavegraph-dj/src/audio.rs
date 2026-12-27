@@ -114,7 +114,7 @@ impl Deck {
             action,
             Transport::Load(..)
                 | Transport::Cue(false)
-                | Transport::Jog(Jog::Touch(false) | Jog::Top(0) | Jog::Ring(0), _)
+                | Transport::Jog(Jog::Touch(false) | Jog::Top(0) | Jog::Ring(0), ..)
         );
         if transport_gesture {
             // Use an already playable onset even if its UI notification is still queued.
@@ -207,7 +207,9 @@ impl Deck {
                 self.cue_button = CueButton::Up;
             }
             Transport::Cue(true) => {}
-            Transport::Jog(gesture, shifted) => self.jog(gesture, shifted, extent, fx),
+            Transport::Jog(gesture, shifted, ticks_per_turn) => {
+                self.jog(gesture, shifted, ticks_per_turn, extent, fx);
+            }
         }
         if transport_gesture && self.auto_cue == AutoCue::CueAndPlayhead {
             // After a transport gesture, a late onset may only move the main cue.
@@ -381,7 +383,8 @@ pub(super) enum Transport {
         clear: bool,
     },
     Rewind,
-    Jog(Jog, bool),
+    // Keep the source wheel's resolution with queued gestures across reconnects.
+    Jog(Jog, bool, u16),
 }
 
 enum Command {

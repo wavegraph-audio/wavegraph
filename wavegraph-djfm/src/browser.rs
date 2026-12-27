@@ -33,7 +33,7 @@ use heapless::String;
 use wavegraph_controller::Deck;
 use wavegraph_media::key::{Key, KeyType};
 
-/// A Hercules LOAD belongs to the picker visit in which it was pressed.
+/// A controller LOAD belongs to the picker visit in which it was pressed.
 /// A panel SEL has no automatic return to the decks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Load {
@@ -725,7 +725,7 @@ impl<'a> Browser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Status, controls::Controls, hercules::Surface};
+    use crate::{Status, controller::Surface, controls::Controls};
     use fm1_controls::Encoder;
     use sdmmc_async::testing::{FileSpec, RamCard, fat32_image};
 
@@ -769,7 +769,13 @@ mod tests {
         assert_eq!(controls.decks[1].gain, 68);
         let mut surface = Surface::default();
         for p in [[11, 0xb0, 1, 127], [9, 0x92, 13, 127], [9, 0x92, 7, 127]] {
-            assert!(surface.apply(&mut controls, Status::default(), p, 1));
+            assert!(surface.apply(
+                crate::radio::Peer::mix_ultra().mapping,
+                &mut controls,
+                Status::default(),
+                p,
+                1
+            ));
         }
         assert_eq!(controls.focus, 0);
         assert!(controls.decks[1].playing);
@@ -866,7 +872,13 @@ mod tests {
                 .play
                 .available()
         );
-        assert!(!surface.apply(&mut controls, Status::default(), [9, 0x92, 7, 127], 1));
+        assert!(!surface.apply(
+            crate::radio::Peer::mix_ultra().mapping,
+            &mut controls,
+            Status::default(),
+            [9, 0x92, 7, 127],
+            1
+        ));
         assert!(!controls.decks[1].playing);
         controls.focus = 1;
         controls.apply(|b| b == Button::Play, |_| false, |_| 0);
@@ -878,7 +890,13 @@ mod tests {
                 .play
                 .available()
         );
-        assert!(surface.apply(&mut controls, Status::default(), [9, 0x92, 7, 127], 2));
+        assert!(surface.apply(
+            crate::radio::Peer::mix_ultra().mapping,
+            &mut controls,
+            Status::default(),
+            [9, 0x92, 7, 127],
+            2
+        ));
         assert!(controls.decks[1].playing);
         assert!(!controls.load_usb(1));
         controls.apply(|b| b == Button::Play, |_| false, |_| 0);

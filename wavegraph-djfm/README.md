@@ -2,11 +2,10 @@
 
 Mix two records with the keys and encoders on an M-VAVE FM-1. The display,
 transport, effects, and stereo mix run on the board. The standalone and
-Hercules images loop two built-in records after 32 bars at 128 BPM in C
+controller images loop two built-in records after 32 bars at 128 BPM in C
 minor. The [USB browser](#usb-file-browser) image starts with two empty
-decks and streams MP3, FLAC, WAV, and AIFF from a FAT32 drive. The Hercules
-and USB images support the DJControl Mix Ultra over Bluetooth LE MIDI.
-They also include [untested controller mappings](#untested-controller-mappings).
+decks and streams MP3, FLAC, WAV, and AIFF from a FAT32 drive. The controller
+and browser images work with [Bluetooth LE MIDI controllers](#bluetooth-le-midi-controllers).
 
 ## First mix with the built-in records
 
@@ -54,7 +53,7 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
 - Press FX to reveal the shared Beat FX unit. Turn SELECT to route it to
   A, B, or Master. Transport focus stays where you left it in MIX.
   ALGORITHM selects Echo, Spiral, Flanger, or Slicer. Press SEL to turn
-  the effect on or off when neither Hercules side is in FX mode. On
+  the effect on or off when neither controller deck is in FX mode. On
   the USB build SEL in MIX opens the library.
 - K2 chooses 1/8, 1/4, 1/2, 1, or 2 beats. K3 controls depth. Try
   changing the interval during a Spiral tail. Opening up the delay lowers
@@ -68,7 +67,7 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
   choose Filter or Reverb for both decks. EDIT commits. Each deck whose
   insert type changes starts dry. FX cancels. Beat FX remain live
   throughout the edit. The FM-1 FX button opens or closes the panel
-  without changing the sound, even when the Hercules opened it.
+  without changing the sound, even when the controller opened it.
 - Hold HOME to see completed LCD updates in the last roughly one-second
   window, XR (DMA releases with a gap, miss, or late write), and the peak
   mixer time since boot. A 128-frame block allows about 2,901 us.
@@ -87,12 +86,13 @@ and keeps the new position. Opposite directions on a pair cancel.
 
 ## Tempo sync
 
-Choose the deck to change with PRESETS and press SEQ on the decks, or
-tap SYNC on that Hercules strip. With B selected, B adopts A's current
-BPM including its pitch setting. Neither playhead moves. Use the rim or
-black keys to line up beats by ear. Key lock remains independent.
+Choose the deck to change with PRESETS and press SEQ, or tap the
+corresponding SYNC button on the controller. With B selected, B adopts
+A's current BPM including its pitch setting. Neither playhead moves.
+Use the rim or black keys to line up beats by ear. Key lock remains
+independent.
 
-The two SYNC lamps and both rail captions on the USB decks show the link.
+Mapped SYNC lamps and both rail captions on the USB decks show the link.
 The FM-1 ignores tempo changes on K1 and K4 in MIX and on both controller
 faders. Gain, platter, and effect controls remain active. Press either
 SYNC button or SEQ again to restore both original tempo settings. Move
@@ -106,12 +106,20 @@ analysis, or tempo limit for one second. Both tempos stay unchanged.
 The opposite direction can still be in range. Replacing
 a track or losing a source releases the pair. A cue or pause keeps it.
 
-## Untested controller mappings
+## Bluetooth LE MIDI controllers
 
-The [mapping directory](../wavegraph-controller/mappings/README.md)
-contains one TOML file per controller and instructions for adding a
-model. The following three mappings need hardware reports. Use the
-FM-1 for audio output, the master level, loading tracks, and effects.
+The controller and browser images include every
+[controller mapping](../wavegraph-controller/mappings/README.md).
+DJFM selects a mapping from the advertised Bluetooth name. Each model has
+its own TOML file. See the [mapping guide](../wavegraph-controller/mappings/README.md#add-your-controller)
+to add a controller or check which controls and lamps are available.
+The [Hercules DJControl Mix Ultra](../wavegraph-controller/mappings/hercules/djcontrol-mix-ultra.toml)
+has been tested on the FM-1.
+
+### Untested controller mappings
+
+The following mappings need hardware reports. Use the FM-1 for audio
+output, the master level, loading tracks, and effects with these models.
 
 | Controller | What to check |
 | --- | --- |
@@ -127,7 +135,7 @@ from the same controller before accepting the shorter name.
 ### Test on an FM-1
 
 Use the [build and flash instructions](#build-and-flash) with
-`./wavegraph-djfm/build-hercules.sh` for two built-in records.
+`./wavegraph-djfm/build-controller.sh` for two built-in records.
 No USB drive is needed. Start with MASTER low. Disconnect other
 Bluetooth hosts, power the controller separately, and wait for the
 green MIDI light on the FM-1.
@@ -149,19 +157,11 @@ Please post the model, revision, displayed Bluetooth name, FM-1 firmware
 filename, and what worked or failed in [#515](https://github.com/wavegraph-audio/wavegraph/issues/515).
 For a connection failure, a photo of the HOME diagnostics helps.
 
-## Hercules DJControl Mix Ultra
+### Pairing and diagnostics
 
-DJFM selects the [Mix Ultra mapping](../wavegraph-controller/mappings/hercules/djcontrol-mix-ultra.toml)
-by its advertised Bluetooth name. See [controller mappings](../wavegraph-controller/mappings/README.md)
-for the file format and build-time checks.
-
-Use `./wavegraph-djfm/build-hercules.sh` for the controller firmware.
-All builds render audio on CPU1 and write the same package path.
-Save each image separately if comparing them.
-
-1. Start with MASTER low. Disconnect the Mix Ultra from USB and other
+1. Start with MASTER low. Disconnect the controller from USB and other
    Bluetooth hosts. Boot the FM-1 and look for the blinking blue light.
-2. Turn on the controller. The FM-1 looks for the Mix Ultra name, tries
+2. Turn on the controller. The FM-1 looks for a supported name, tries
    pairing, and discovers the MIDI service. The light turns steady green
    when MIDI is ready. Hold HOME to check encryption and pairing details.
    The BSP uses the CPU0 radio's hardware AES for pairing, key derivation,
@@ -174,10 +174,11 @@ Save each image separately if comparing them.
    The blue light blinks again during reconnection.
    Name matching alone cannot verify the controller's identity. The
    FM-1 keeps its bond in RAM until reset.
-3. Move the crossfader and check the slider above B. Press PLAY on B
-   with A still selected on the FM-1. B should start and its PLAY lamp
-   should light. Check the focus bars on B, turn PRESETS to A, then
-   start A from the panel and check the controller lamp.
+3. With both decks loaded, check the slider above B as you move the
+   crossfader. Press PLAY on B with A still selected on the FM-1.
+   B should start and its PLAY lamp should light. Check the focus
+   bars on B, turn PRESETS to A, then start A from the panel and
+   check the controller lamp.
 4. Hold HOME while mixing. RX counts incoming MIDI packets. TX counts
    LED writes accepted by the radio queue. Check that GAPS (reported
    disconnects or overruns) and XR stay steady during a long jog sweep.
@@ -188,19 +189,25 @@ Save each image separately if comparing them.
    goes out a second after the latest miss. BUF counts each starved
    deck separately, even when both run dry in the same output block.
 
-A queued write can leave a pad showing an old selection. The Ultra
-mapping enables `repair_leds = true` for this reason. On quiet polls
-DJFM repeats the live lamp values, including OFF, at most once every
-40 ms. TX therefore keeps rising even when the decks are idle. Each
-repeat uses a different MIDI status from the previous queued message so
-it carries its own status byte even if the radio batches both messages.
+A queued write can leave a pad showing an old selection. When a mapping
+enables `repair_leds = true`, DJFM repeats the live lamp values, including
+OFF, at most once every 40 ms on quiet polls. TX can keep rising even
+when the decks are idle. When possible, each repeat uses a different
+MIDI status from the previous queued message so it carries its own
+status byte even if the radio batches both messages.
 
-On each deck select FX, tap pads 1, 3, 4, 3, and 1, then pause. Check
-that only the selected pad stays lit. Switch to HOT CUE, set and clear a
-cue, and check both banks again after power-cycling only the controller.
-Verify live MIDI resumes and both decks reflect the current selections.
+If your mapping has four FX pads, select FX on each deck, tap pads 1,
+3, 4, 3, and 1, then pause. Check that only the selected pad stays lit.
+Switch to HOT CUE, set and clear a cue, and check both banks again
+after power-cycling only the controller. Verify live MIDI resumes and
+both decks reflect the current selections.
 
-| Mix Ultra control | DJFM action |
+### Controller actions
+
+Use the rows that match your controller's TOML file. For example,
+the number of hot cues, EQ bands, and FX pads varies by model.
+
+| Mapped control | DJFM action |
 | --- | --- |
 | PLAY | Start or pause that deck. Press during any cue preview to keep playing. |
 | CUE | While playing, return to the main cue or the beginning and pause. While paused, set or move the cue. At the cue, hold to audition. |
@@ -235,7 +242,9 @@ blinks twice as fast when paused away from the main cue or with none set.
 It stays solid at the main cue. During playback it lights only if a main
 cue exists. Occupied pads light steadily and briefly go dark on recall.
 
-The Mix Ultra owns each FX selector light. Tap HOT CUE or another
+### FX pad banks
+
+The controller owns each FX selector light. Tap HOT CUE or another
 bank to leave FX on that side. FILTER returns to filter. Both sides
 can use pads 1 and 2 independently. Each insert remembers its amount.
 Move the knob through the current value to pick up a parameter. For
@@ -253,10 +262,12 @@ A manually opened pane stays visible. In MIX, active effects appear
 under the meters. Disconnecting leaves the mix intact and hands the
 Beat FX switch back to SEL on the panel.
 
+### Reconnecting
+
 Power off the controller while holding a platter. The FM-1 should release
 touch, bend, and momentary cue previews, keep the faders in place, and
 resume scanning. In MIX turn **SELECT** left toward A or right toward B. The
-FM-1 and Hercules share a crossfader. From center, eight detents reach
+FM-1 and controller share a crossfader. From center, eight detents reach
 either end. SELECT navigates in the library and routes Beat FX in FX
 and EDIT. **LFO** lights off center. Tap it to
 restore both channels to unity. Turn the controller back on to check
@@ -267,7 +278,7 @@ HOME and restart the FM-1. Panel playback remains available.
 ## USB file browser
 
 Run `./wavegraph-djfm/build-browser.sh` to try the browser with or without
-the Mix Ultra. Connect one FAT32 stick directly through an externally
+a controller. Connect one FAT32 stick directly through an externally
 powered OTG adapter. The FM-1 needs external power on the USB bus. Use a
 512-byte sector drive with FAT32 at the start of the disk or in an MBR
 partition. Hubs, GPT, and exFAT are outside this experiment. The firmware checks
@@ -277,7 +288,7 @@ USB0 waits for either a powered drive or a computer. Plugging a computer
 directly into the FM-1 opens **USB MIDI** after the computer configures it.
 This build answers Firmware Hub identity queries as `FM-1_128`. It shows
 **Install request blocked** on START and never calls the installer. The
-dedicated bench's remote commands are absent. The Hercules stays on BLE.
+dedicated bench's remote commands are absent. The controller stays on BLE.
 Sleep keeps USB attached. Unplugging the computer returns the port to
 detection and restores the setup screen or empty decks.
 
@@ -309,7 +320,7 @@ starts locked at zero semitones.
 
 1. In MIX, turn PRESETS to focus A or B. Check for a bright EDIT button
    and a padlock beside the Camelot key. The offset sits above the key.
-2. Move K1 for A, K4 for B, or the corresponding Hercules tempo fader.
+2. Move K1 for A, K4 for B, or the corresponding controller tempo fader.
    BPM and playback speed change together. At `+0` the deck aims to
    keep the original pitch. Turn ALGORITHM to transpose the focused
    locked deck by up to two semitones in either direction. The key tag
@@ -361,8 +372,9 @@ The drive checks in after FAT32 mounts and the initial listing succeeds.
 Its volume label replaces USB Drive when available. The advertised name
 replaces Bluetooth Controller when MIDI is ready. Once both are checked,
 **Let's go!** appears for a second, then the two empty decks appear.
-Press SEL or click BROWSE to open the library. Both title rows reserve
-the same space on the right for the status lights and crossfader.
+Press SEL to open the library. You can also click BROWSE if mapped.
+Both title rows reserve the same space on the right for the status
+lights and crossfader.
 
 - For panel-only use, wait for **SEL** to pulse alongside the prompt.
   It starts bright, fades to 5/128 duty, and returns to full brightness
@@ -492,14 +504,16 @@ adjusted by pitch and bend. The rails show the adjusted BPM, the original
 key, elapsed source time, and pitch. Changing tempo changes the pitch
 unless key lock is enabled. There is no gapless trim in this image.
 
-| Action | FM-1 | Mix Ultra |
+Use the FM-1 controls for any browser actions your controller lacks.
+
+| Action | FM-1 | Controller (where mapped) |
 | --- | --- | --- |
 | Crossfade A to B | Turn SELECT in MIX, tap LFO to center | Move the crossfader |
 | Open the browser | SEL in MIX | Turn or click BROWSE, or press either LOAD once |
-| Choose the destination deck | Turn PRESETS, including in the picker | Use the numbered LOAD button |
+| Choose the destination deck | Turn PRESETS, including in the picker | Use that deck's LOAD button |
 | Move the highlight | Turn SELECT | Turn BROWSE |
 | Enter a folder | SEL | Click BROWSE or press either LOAD |
-| Load the highlighted file | SEL for the focused deck, stay in the picker | (1) for A or (2) for B, return to the decks |
+| Load the highlighted file | SEL for the focused deck, stay in the picker | Press LOAD on A or B, return to the decks |
 | Go up | SEL on `..` | Click BROWSE on `..` or SHIFT + BROWSE |
 | Return to the decks | HOME | Use HOME on the FM-1 |
 
@@ -507,7 +521,7 @@ The test image opens with a short scratch over filtered noise. Start
 with MASTER low. The waveforms follow the same moving head as the startup
 sound. Loading a track interrupts the intro.
 
-A folder, missing file, or playing deck leaves the picker open. Hercules
+A folder, missing file, or playing deck leaves the picker open. Controller
 LOAD returns to the decks after assignment. A later decoder error appears
 on the selected deck. After a browser action fails, tap HOME
 to exit, release it, and hold HOME again. A retained USB error line replaces the bottom row
@@ -662,8 +676,9 @@ or retiring its logical mount clears them. All generated data stays in SRAM.
 DJFM writes neither the DJ drive nor internal flash.
 
 For a hardware check, start one MP3 on A and browse for a different MP3.
-Verify that LOAD 1 protects A and LOAD 2 returns to the decks with the
-new title on B. Start B, crossfade between them, then pause and
+Verify that A rejects a load while playing. Assign the new track to B
+with PRESETS and SEL, or use B's LOAD button if mapped. Return to the
+decks with HOME if needed. Start B, crossfade between them, then pause and
 rewind just B. Hold HOME and check BUF (deck blocks missing decoded
 samples), XR (DAC misses), GAPS (MIDI), and CPU1 (peak mix time in
 microseconds, with about 2,901 available per block).
@@ -703,11 +718,12 @@ Leave it unplugged for over eight seconds and check for a single
 **USB drive unavailable** alert. Insert a different drive. Neither
 of the original tracks should resume.
 
-To check a controller mapping, highlight a track and press LOAD 1.
-Click BROWSE to reopen the picker, then press LOAD 2. Hold HOME without
-moving any faders. The MIDI line shows the last three Note On or nonzero
-CC messages, newest first. Expect `920D7F 90007F 910D7F` for full-velocity
-presses. Releases do not displace the button events.
+To check a controller mapping, press three buttons, then hold HOME
+without moving any faders. Compare the MIDI line to the TOML file.
+It shows the last three nonzero Note On or CC messages, newest first.
+For example, on the Mix Ultra, highlight a track and press LOAD 1.
+Click BROWSE to reopen the picker, then press LOAD 2. Expect
+`920D7F 90007F 910D7F` for full-velocity presses.
 
 ## Try it without a board
 
@@ -721,8 +737,8 @@ ffplay -f s16le -ar 44118 -ac 2 target/djfm-preview/mix.s16le
 
 The host plays a 16-bar score through the same panel routing, mixer, and
 240 x 240 painter. It writes a 30-second stereo take and five PPM stills
-by default. Add `--features hercules` before the standalone `--` to simulate
-a MIDI connection, crossfades, and a packet gap without a radio. This
+by default. Add `--features controller` before the standalone `--` to replay
+Mix Ultra packets for crossfades and a packet gap without a radio. This
 adds a sixth still showing the connection light. Use `--features browser`
 to see `empty.ppm`, `library.ppm`, `loaded.ppm`, `browser.ppm`, and `decks.ppm`
 from a FAT32 volume in memory. The extra stills show startup, MIDI history, and
@@ -746,11 +762,18 @@ DJFM uses `fm1-controls` 0.3.1 for the function buttons. The `fm1` 0.3.3
 BSP provides
 [`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.3/fm1/cpu1/fn.start_with_timers.html)
 for starting the audio worker after radio calibration.
-From the workspace root, run `./wavegraph-djfm/build.sh`. With Cargo's default output
-directory, the application package is
-`target/pi32v2-none/firmware/wavegraph-djfm.fwsc`.
+From the workspace root, choose one build.
 
-The standalone, Hercules, and browser packages use `FM-1_128` for
+| Image | Command | Records | Bluetooth MIDI |
+| --- | --- | --- | --- |
+| Standalone | `./wavegraph-djfm/build.sh` | Built-in | Off |
+| Controller | `./wavegraph-djfm/build-controller.sh` | Built-in | On |
+| Browser | `./wavegraph-djfm/build-browser.sh` | USB drive | On |
+
+All three write `target/pi32v2-none/firmware/wavegraph-djfm.fwsc` with
+Cargo's default output directory. Save each image separately if comparing them.
+
+The standalone, controller, and browser packages use `FM-1_128` for
 DJFM, a nod to 128 BPM. The number identifies the app in the package
 header. The browser uses USB0 to host the drive, so it cannot answer
 the Firmware Hub's USB MIDI identity query while browsing.
@@ -887,7 +910,7 @@ rectangle expands to its original RGB565 words in the DMA strip.
 A busy display coalesces refresh requests. Only accepted audio
 blocks advance the displayed positions.
 
-All builds render on CPU1. The Hercules and browser builds need the BSP's
+All builds render on CPU1. The controller and browser builds need the BSP's
 `cpu1::start_with_timers` API. CPU0 takes the board and calibrates the
 radio with CPU1 held. CPU0 then starts the worker using the running
 TIMER4 counter and waits for the first block before starting the DAC.

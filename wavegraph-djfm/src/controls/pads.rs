@@ -2,7 +2,7 @@
 //! Panel visibility is independent of both the routing and the audio latch.
 
 use super::{Bank, Channel, Controls, FxKnob, Route};
-use wavegraph_controller::mix_ultra::FxPad;
+use wavegraph_controller::FxPad;
 
 const ROUTES: [Route; 2] = [Route::A, Route::B];
 

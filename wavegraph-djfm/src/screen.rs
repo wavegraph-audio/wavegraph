@@ -29,7 +29,7 @@ use wavegraph_ui::{
     palette::{self, rack},
 };
 
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 mod dialog;
 #[cfg(feature = "browser")]
 mod files;
@@ -157,7 +157,7 @@ impl<P: Stored> Canvas<'_, P> {
 #[derive(Debug)]
 pub(crate) struct Screen {
     previous: Option<(Controls, Status)>,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     dialogs: dialog::Dialogs,
     #[cfg(feature = "browser")]
     page: Option<crate::browser::View>,
@@ -175,7 +175,7 @@ impl Screen {
     pub(crate) const fn new() -> Self {
         Self {
             previous: None,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             dialogs: dialog::Dialogs::new(),
             #[cfg(feature = "browser")]
             page: None,
@@ -212,7 +212,7 @@ impl Screen {
             dirty[0] = Some(Area::new(0, 0, 240, 240));
             return dirty;
         }
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if self.dialogs.update(
             status,
             #[cfg(feature = "browser")]
@@ -229,7 +229,7 @@ impl Screen {
             #[cfg(feature = "browser")]
             crate::stream::trace,
         );
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         self.dialogs.paint(&mut canvas, &dirty);
         dirty
     }
@@ -293,7 +293,7 @@ impl Screen {
                 s.render_us,
                 s.xruns,
                 s.fps,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 (s.link, s.rx, s.tx, s.gaps),
                 #[cfg(feature = "browser")]
                 (
@@ -513,7 +513,7 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     use crate::radio::LinkState;
 
     #[test]
@@ -534,7 +534,7 @@ mod tests {
             // crossing a column. Exercise fast seeks, reversals and wrapping.
             status.rows = [row, 4095 - row];
             status.levels = [[0, 255], [u8::try_from(n * 16).expect("level"), 53]];
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             match n {
                 1 => status.link = LinkState::Scanning,
                 2 => status.link = LinkState::Connecting,
@@ -583,14 +583,14 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn dialogs_cover_motion_and_restore_the_latest_deck_pixels_across_wrap() {
         let mut screen = Screen::new();
         let controls = Controls::new();
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
         let mut status = Status {
-            peer: Some(crate::radio::PeerName::from_report(b"DJControl Mix Ultra")),
+            peer: Some(crate::radio::PeerName::from_report(b"Test controller")),
             link: LinkState::Ready(false),
             ticks: u32::MAX - 10,
             ..Status::default()
@@ -616,7 +616,7 @@ mod tests {
         assert_eq!(screen.draw(&mut frame, &controls, status), [None; 6]);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn platter_and_panel_show_the_combined_motion() {
         let mut deck = Controls::new().decks[0];
@@ -631,7 +631,7 @@ mod tests {
         assert_eq!(panel::motion(deck), "FWD");
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn midi_counters_only_repaint_on_home() {
         let mut screen = Screen::new();

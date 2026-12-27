@@ -46,12 +46,12 @@ mod app {
         // reset hook stopped CPU1 and the board has not been acquired.
         // The link reserves both stacks. The large histories and display
         // surface are statics and never travel through either stack.
-        #[cfg(not(feature = "hercules"))]
+        #[cfg(not(feature = "controller"))]
         let (board, startup) = unsafe { DSP.boot() };
         // Radio calibration needs the board's 24 MHz clock while CPU1
         // is still held. Borrow it for the handshake before the panel
         // clock takes ownership of the timers.
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         let board = fm1::Board::take().expect("board");
         #[cfg(feature = "key-lock")]
         let fft = crate::key_lock::fft::Fft::new(&board);
@@ -59,9 +59,9 @@ mod app {
         let bench = crate::bench::Bench::new(&board);
         #[cfg(feature = "browser")]
         let stick = Some(board.take_usb().expect("one USB0 owner").into());
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         let radio = crate::radio::Radio::new(board.radio.bluetooth());
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         // SAFETY: The reset hook and stacks are the same as for DSP.boot().
         // RTICX still masks CPU0 interrupts. Radio setup has returned.
         // SOFT6, the debug registers, and the exception vector remain free.
@@ -109,7 +109,7 @@ mod app {
                     polls,
                     #[cfg(feature = "browser")]
                     stick,
-                    #[cfg(feature = "hercules")]
+                    #[cfg(feature = "controller")]
                     radio,
                     #[cfg(feature = "bench")]
                     bench,
@@ -154,7 +154,7 @@ mod app {
             };
             let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
             let reset = self.recovery.update_level(both, cycles());
-            if reset || cfg!(any(feature = "bench", feature = "hercules")) {
+            if reset || cfg!(any(feature = "bench", feature = "controller")) {
                 let _ = self.wake.try_send(reset);
             }
             let mut input = self.shared().input;
@@ -178,7 +178,7 @@ mod app {
         stick: Option<Cpu0<fm1::usb::UsbPort>>,
         #[cfg(feature = "bench")]
         bench: crate::bench::Bench,
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         radio: crate::radio::Radio,
     }
     impl RticAsyncTask for Service {
@@ -203,9 +203,9 @@ mod app {
 
     impl Service {
         async fn service(&mut self) {
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             let mut session = crate::session::Session::default();
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             let mut last_retry = 0;
             loop {
                 if self.polls.recv().await.expect("panel owns wake sender") {
@@ -219,7 +219,7 @@ mod app {
                         .input
                         .lock(|(controls, _)| event.apply(controls));
                 }
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 {
                     // Never wait on the radio with a shared resource held.
                     // Take one short lock per gesture, so a panel sweep or

@@ -6,8 +6,8 @@ use super::{
 };
 use wavegraph_media::CHUNK_FRAMES;
 
-// Mix Ultra mapping: 248 encoder ticks per revolution at 33⅓ RPM.
-const FRAMES_PER_TICK: u32 = (SAMPLE_RATE * 9) / (5 * 248);
+// At 33 1/3 rpm a record turns once in 60 / (100 / 3) = 9/5 seconds.
+const FRAMES_PER_TURN: u32 = SAMPLE_RATE * 9 / 5;
 // Spread each packet's displacement over 8.7 ms so a turn produces continuous PCM.
 const SCRUB_FRAMES: usize = 3 * FRAMES;
 
@@ -16,6 +16,9 @@ pub(super) struct Platter {
     touched: bool,
     target: usize,
     remaining: usize,
+    ticks_per_turn: u16,
+    // Fraction of a frame in units of 1 / ticks_per_turn.
+    remainder: i64,
     bend: i16,
     sustain: usize,
 }
@@ -38,6 +41,25 @@ impl Platter {
         self.sustain = 0;
     }
 
+    // A packet covers ticks / ticks_per_turn revolutions. Round to the nearest
+    // frame and carry the signed error so single steps and bursts travel equally
+    // far. A replacement wheel may use a different denominator.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "At most 128 ticks at 4x speed, a positive mapped resolution, and half a frame of carry."
+    )]
+    fn displacement(&mut self, ticks: i8, ticks_per_turn: u16, frames_per_turn: u32) -> isize {
+        if self.ticks_per_turn != ticks_per_turn {
+            self.ticks_per_turn = ticks_per_turn;
+            self.remainder = 0;
+        }
+        let n = i64::from(ticks_per_turn);
+        let total = i64::from(ticks) * i64::from(frames_per_turn) + self.remainder;
+        let frames = (total + n / 2).div_euclid(n);
+        self.remainder = total - frames * n;
+        isize::try_from(frames).expect("bounded wheel displacement")
+    }
+
     pub(super) fn playback_pitch(&mut self, fader: Pitch, frames: usize) -> Pitch {
         if self.bend == 0 {
             return fader;
@@ -55,8 +77,15 @@ impl Platter {
 }
 
 impl Deck {
-    pub(super) fn jog(&mut self, gesture: Jog, shifted: bool, extent: Extent, fx: &mut DeckFx<'_>) {
-        let (ticks, frames_per_tick) = match gesture {
+    pub(super) fn jog(
+        &mut self,
+        gesture: Jog,
+        shifted: bool,
+        ticks_per_turn: u16,
+        extent: Extent,
+        fx: &mut DeckFx<'_>,
+    ) {
+        let (ticks, frames_per_turn) = match gesture {
             Jog::Touch(touched) => {
                 if touched && !self.platter.touched {
                     self.platter.clear_bend();
@@ -68,8 +97,9 @@ impl Deck {
                 return;
             }
             Jog::Ring(0) | Jog::Top(0) => return,
-            Jog::Ring(ticks) | Jog::Top(ticks) if shifted => (ticks, 4 * FRAMES_PER_TICK),
+            Jog::Ring(ticks) | Jog::Top(ticks) if shifted => (ticks, 4 * FRAMES_PER_TURN),
             Jog::Ring(ticks) if self.playing && !self.platter.touched => {
+                // As on DJFM, each rim tick nudges tempo by 1.2% during playback.
                 let bend = i16::from(ticks).saturating_mul(120);
                 self.platter.bend = self
                     .platter
@@ -79,18 +109,24 @@ impl Deck {
                 self.platter.sustain = SAMPLE_RATE as usize / 16;
                 return;
             }
-            Jog::Ring(ticks) => (ticks, FRAMES_PER_TICK / 4),
-            Jog::Top(ticks) => (ticks, FRAMES_PER_TICK),
+            Jog::Ring(ticks) => (ticks, FRAMES_PER_TURN / 4),
+            Jog::Top(ticks) => (ticks, FRAMES_PER_TURN),
         };
+        let delta = self
+            .platter
+            .displacement(ticks, ticks_per_turn, frames_per_turn);
+        if delta == 0 {
+            return;
+        }
         self.frame = self.frame.min(extent.frames);
         let target = self
             .platter
             .destination(self.frame)
-            .saturating_add_signed(
-                isize::from(ticks)
-                    .saturating_mul(isize::try_from(frames_per_tick).expect("short wheel step")),
-            )
+            .saturating_add_signed(delta)
             .min(extent.frames);
+        if target == 0 || target == extent.frames {
+            self.platter.remainder = 0;
+        }
         self.platter.target = target;
         self.platter.remaining = if target == self.frame && self.fraction == 0 {
             0

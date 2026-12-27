@@ -4,12 +4,12 @@
 //! EDIT replaces only the channel controls. The bottom six rows retain
 //! both stereo meters while the performer picks a new insert.
 use super::*;
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 use crate::radio::LinkState;
 
 // After the deck badge and play glyph, both USB titles get the same
 // 27 six-pixel cells. The final 44 pixels hold either lamps or a fader.
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 const TITLE_EDGE: u16 = 196;
 
 fn text(args: core::fmt::Arguments<'_>) -> heapless::String<40> {
@@ -38,12 +38,12 @@ pub(super) fn motion(d: Settings) -> &'static str {
     // Match the transport's precedence. A panel scrub moves even a held
     // platter. Opposing panel and rim nudges can cancel while playing.
     let bend = 40 * i16::from(d.nudge);
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     let bend = bend + i16::from(d.bend);
     match (d.scrub, bend.signum(), d.playing) {
         (-1, _, _) => "REV",
         (1, _, _) => "FWD",
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         (_, _, _) if d.hold => "HOLD",
         (_, -1, true) => "DRAG",
         (_, 1, true) => "PUSH",
@@ -109,7 +109,7 @@ pub(super) fn lights(status: &Status) -> [Option<Ink>; 2] {
     } else {
         Some(AMBER)
     };
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     let radio = match status.link {
         LinkState::Ready(_) => Some(GREEN),
         LinkState::Scanning
@@ -122,7 +122,7 @@ pub(super) fn lights(status: &Status) -> [Option<Ink>; 2] {
         }
         _ => None,
     };
-    #[cfg(not(feature = "hercules"))]
+    #[cfg(not(feature = "controller"))]
     let radio = None;
     [radio, audio]
 }
@@ -146,7 +146,7 @@ impl<P: Stored> Canvas<'_, P> {
 }
 
 /// Reserve the detailed radio state and recovery instructions for HOME.
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 pub(super) fn link_label(link: LinkState) -> (heapless::String<40>, Ink) {
     let warning = PEAK;
     let (label, color) = match link {
@@ -184,7 +184,7 @@ pub(super) fn link_label(link: LinkState) -> (heapless::String<40>, Ink) {
     (text(format_args!("{label}")), color)
 }
 
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 impl<P: Stored> Canvas<'_, P> {
     pub(super) fn crossfader(&mut self, y: u16, focus: bool, crossfader: u8, usb: bool) -> Area {
         let (left, width, travel) = if usb {
@@ -397,7 +397,7 @@ impl<P: Stored> Canvas<'_, P> {
             let lamp = self.lights(usb.is_some(), title_background(focus), status);
             area.get_or_insert(lamp);
         }
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if i == 1
             && (redraw || previous.is_some_and(|(old, _)| old.crossfader != controls.crossfader))
         {
@@ -444,7 +444,7 @@ impl<P: Stored> Canvas<'_, P> {
         let _ = usb;
         self.bold(62, y + 3, ["SILVER BOX", "NIGHT SHIFT"][i], WHITE);
         self.rect(105, y + 5, 1, 9, EDGE);
-        #[cfg(not(feature = "hercules"))]
+        #[cfg(not(feature = "controller"))]
         self.small(125, y + 4, ["WG", "DJFM"][i], MUTED);
 
         if d.playing {
@@ -458,7 +458,7 @@ impl<P: Stored> Canvas<'_, P> {
         }
     }
 
-    #[cfg(not(feature = "hercules"))]
+    #[cfg(not(feature = "controller"))]
     pub(super) fn diagnostics(&mut self, h: u16, status: Status) {
         self.rect(0, 0, 240, h, BACK);
         self.bold(
@@ -625,9 +625,9 @@ impl<P: Stored> Canvas<'_, P> {
 
         // An assignment change must erase the old marker as well as
         // drawing the new one. Leave the meters below the knobs alone.
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         let remapped = old.is_some_and(|p| p.fx_knobs() != ctl.fx_knobs());
-        #[cfg(not(feature = "hercules"))]
+        #[cfg(not(feature = "controller"))]
         let remapped = false;
         let mut dirty = None;
         if old.is_none() {
@@ -668,7 +668,7 @@ impl<P: Stored> Canvas<'_, P> {
             self.beat_control(120, y + 13, fx.depth, "DEPTH", &label);
             Area::new(120, y + 13, 64, 30).include(&mut dirty);
         }
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if dirty.is_some() {
             use crate::controls::FxKnob;
             // The colored accent follows the current FILTER assignment.
@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(indicators(&ctl), [("LP", "M SPIRAL"), ("HP", "M SPIRAL")]);
         ctl.fx.enabled = false;
         assert_eq!(indicators(&ctl), [("LP", ""), ("HP", "")]);
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         {
             ctl.decks[0].select_insert(Channel::Reverb);
             assert_eq!(indicators(&ctl)[0].0, "LP");
@@ -822,10 +822,10 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn fx_markers_move_independently_and_leave_no_stale_accents() {
-        use wavegraph_controller::mix_ultra::FxPad;
+        use wavegraph_controller::FxPad;
         let mut ctl = Controls::new();
         ctl.enter_fx(0);
         ctl.enter_fx(1);

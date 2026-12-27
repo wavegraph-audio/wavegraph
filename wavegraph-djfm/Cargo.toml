@@ -16,16 +16,18 @@ phase-fir = ["browser", "fm1-audio/resample", "fm1-audio/dsp"]
 fft-dct = ["wavegraph-mp3?/fft-dct"]
 # Only for an isolated test unit. USB MIDI can interrupt the performance.
 bench = ["fm1/usb-midi-copy"]
-# USB0 probes for a powered drive or a computer. The Mix Ultra stays on the radio.
+# USB0 probes for a powered drive or a computer. The controller stays on BLE.
 browser = [
     "fm1/firmware-update", "fm1/usb-host", "fm1/usb-midi-copy",
-    "hercules", "dep:wavegraph-media", "dep:fm1-fat32", "dep:embassy-futures", "dep:embassy-sync",
+    "controller", "dep:wavegraph-media", "dep:fm1-fat32", "dep:embassy-futures", "dep:embassy-sync",
     "dep:bytemuck", "dep:wavegraph-flac",
     "wavegraph-media/anlz", "dep:wavegraph-mp3",
     "dep:critical-section", "dep:embassy-time", "dep:embassy-time-driver",
     "dep:embassy-time-queue-utils", "dep:sdmmc-async",
 ]
-hercules = [
+# Keep the original feature name for existing build commands.
+hercules = ["controller"]
+controller = [
     "dep:fm1-bluetooth",
     "dep:wavegraph-controller",
     "dep:wavegraph-dj-core",

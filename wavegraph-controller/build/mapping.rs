@@ -1,5 +1,5 @@
 //! The schema is closed. Only enum variants and checked numbers become
-//! Rust expressions. BLE names are emitted as escaped string literals.
+//! Rust expressions. Device names are emitted as escaped string literals.
 
 extern crate alloc;
 
@@ -11,7 +11,10 @@ use std::path::Path;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
+    #[serde(default)]
     ble_names: Vec<String>,
+    #[serde(default)]
+    midi_names: Vec<String>,
     #[serde(default)]
     ble_unit_numbers: bool,
     jog_ticks_per_turn: Option<u16>,
@@ -165,11 +168,10 @@ impl Registry {
         if !(1..=127).contains(&on) {
             return Err("led_on must be in 1..=127".into());
         }
-        if file.ble_names.is_empty() {
-            return Err("expected at least one BLE name".into());
+        if file.ble_names.is_empty() && file.midi_names.is_empty() {
+            return Err("expected at least one BLE or system MIDI name".into());
         }
-        let mut names = Vec::new();
-        for name in file.ble_names {
+        let mut register = |name: String| {
             let compact: String = name
                 .chars()
                 .filter(char::is_ascii_alphanumeric)
@@ -177,7 +179,7 @@ impl Registry {
                 .collect();
             if compact.is_empty() || !name.is_ascii() {
                 return Err(format!(
-                    "expected an ASCII BLE name with letters or digits, got {name:?}"
+                    "expected an ASCII device name with letters or digits, got {name:?}"
                 ));
             }
             // Reserve every accepted spelling, but keep just the base
@@ -190,11 +192,21 @@ impl Registry {
                     format!("{compact}{unit}")
                 };
                 if let Some(previous) = self.names.insert(alias, path.display().to_string()) {
-                    return Err(format!("BLE name {name:?} also matches {previous}"));
+                    return Err(format!("device name {name:?} also matches {previous}"));
                 }
             }
-            names.push(compact);
-        }
+            Ok(compact)
+        };
+        let names = file
+            .ble_names
+            .into_iter()
+            .map(&mut register)
+            .collect::<Result<Vec<_>, _>>()?;
+        let midi_names = file
+            .midi_names
+            .into_iter()
+            .map(register)
+            .collect::<Result<Vec<_>, _>>()?;
 
         let mut inputs = Bindings::new();
         for (action, g) in file.master {
@@ -299,6 +311,7 @@ impl Registry {
         writeln!(
             self.profiles,
             "Mapping {{ id: {id}, names: &{names:?}, numbered: {}, ticks: {ticks},
+             #[cfg(feature = \"midir\")] midi_names: &{midi_names:?},
              centered: {}, reverse_tempo: {}, repair_leds: {}, lamps: &[",
             file.ble_unit_numbers,
             matches!(file.jog_encoding, JogEncoding::Centered),

@@ -1,8 +1,10 @@
-# DJFM controller mappings
+# DJ controller mappings
 
-Each Bluetooth LE MIDI controller has its own file here. DJFM selects
-it by the name the controller advertises. The FM-1 handles audio and
-keeps its USB port free for a music drive.
+Each controller has one file here. DJFM selects it by the advertised
+Bluetooth LE name and keeps the FM-1 USB port free for a music drive.
+WaveGraph DJ and the [desktop monitor](../README.md#monitor-a-midi-controller)
+use the system MIDI port name. Hardware status below refers to DJFM.
+Desktop support for each binding depends on the [player controls](../../wavegraph-dj/README.md#midi-controllers).
 
 | Controller | Hardware status | What to try |
 | --- | --- | --- |
@@ -17,7 +19,7 @@ works without a USB drive. A partial report helps too.
 
 ## Add your controller
 
-1. Record its exact Bluetooth name and find the manufacturer's MIDI
+1. Record its Bluetooth and system MIDI names and find the manufacturer's MIDI
    chart. A MIDI monitor can also show the status, number, and value
    for each press, release, knob turn, and SHIFT combination. Check
    both decks. USB and Bluetooth messages can differ.
@@ -25,7 +27,7 @@ works without a USB drive. A partial report helps too.
    lowercase names and hyphens. Copy a similar file or start with the
    example below. Link your chart in a comment and flag any estimates.
 3. Start with Play and Cue. Omit controls you haven't identified. Cargo
-   discovers the files and compiles them into DJFM during the build.
+   discovers the files and compiles them into both players during the build.
    Controllers that use the encodings below need only a TOML file.
 
 ```toml
@@ -76,12 +78,15 @@ and hex (`0x07`) both work.
 
 ## Set controller options
 
-Put these keys before the first table. Only `ble_names` is required.
+Put these keys before the first table. Give at least one device name.
+System MIDI accepts every Bluetooth name, so only add extra spellings to
+`midi_names`. For a wired-only device, omit `ble_names`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `ble_names` | Required | List every advertised name. Matching ignores punctuation, spaces, and ASCII case. |
-| `ble_unit_numbers` | `false` | Accept a numbered suffix from `_1` through `_16` as well. |
+| `ble_names` | `[]` | Bluetooth names. Matching ignores punctuation, spaces, and ASCII case. |
+| `midi_names` | `[]` | Additional names visible only to desktop MIDI, such as a manufacturer-prefixed USB port. |
+| `ble_unit_numbers` | `false` | Accept a numbered suffix from `_1` through `_16` on either transport. |
 | `jog_encoding` | `"twos_complement"` | One step backward/forward sends 127/1. Use `"centered"` for 63/65 with rest at 64. |
 | `jog_ticks_per_turn` | `248` | Sum the decoded steps over one full turn. Each message may contain several steps. |
 | `reverse_tempo` | `false` | Enable when the fast end sends 127. |
@@ -99,12 +104,17 @@ From the repository root, run these checks with stable Rust.
 
 ```sh
 cargo test --locked -p wavegraph-controller
-cargo test --locked -p wavegraph-djfm --features hercules
+cargo test --locked -p wavegraph-djfm --features controller
+cargo test --locked -p wavegraph-controller --features midir
 ```
 
 The build checks names, channels, addresses, pad counts, and lamp
-settings. With the [FM-1 build environment](../../wavegraph-fm1/README.md#build-and-flash),
-run `./wavegraph-djfm/build-hercules.sh` for the built-in records or
+settings. For desktop, run the monitor and check the connected port,
+packet bytes, decoded actions, and reconnection. Test the lamps in the
+player with an occupied hot cue and an empty one.
+
+With the [FM-1 build environment](../../wavegraph-fm1/README.md#build-and-flash),
+run `./wavegraph-djfm/build-controller.sh` for the built-in records or
 `./wavegraph-djfm/build-browser.sh` for USB playback. Rebuild after
 each edit and flash the resulting firmware to the **FM-1**. Include
 your model, firmware version, test results, and any missing controls

@@ -26,7 +26,7 @@ actions!(
     [
         /// Close the decks and quit the desktop application.
         Quit,
-        /// Reopen the Mix Ultra's system MIDI clients.
+        /// Reopen the system MIDI clients for controller input and feedback.
         ReconnectMidiController
     ]
 );

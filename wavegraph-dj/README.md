@@ -157,17 +157,21 @@ offset. A double copies the playback speed, key lock, fractional sample
 position, and buffered stretch audio so the two decks play in phase.
 Each deck keeps its own volume and FX settings.
 
-## Hercules DJControl Mix Ultra
+## MIDI controllers
 
-Connect the powered-on controller with a USB data cable and open a music folder.
-WaveGraph DJ looks for its MIDI ports at startup and while the app is running.
-Turn **Browser** to select a track, press **Load** on either deck, then press
-**Play**. A second press stops at the current playhead, just like the onscreen
-transport. **Cue** and **Shift+Cue** match the onscreen buttons. The Cue LED
-lights when the deck is paused at its cue and the Play LED follows playback.
-Audio plays through the selected system output.
+Connect one [supported controller](../wavegraph-controller/mappings/README.md)
+by USB or through the system Bluetooth MIDI service, then open a music
+folder. WaveGraph DJ watches for MIDI ports throughout playback and selects
+the mapping by name. Audio plays through the selected system output.
 
-Each track has **eight hot cues, A–H**. Select **HOT CUE** on the Mix Ultra.
+On controllers with **Browser** and **Load**, turn the encoder to select a
+track and load it on either deck. Otherwise load tracks onscreen. Press
+**Play** to start or pause. **Cue** and **Shift+Cue** match the onscreen
+buttons. Where mapped, the Cue LED lights when the deck is paused at its
+cue, and the Play LED follows playback.
+
+Each track has **eight hot cues, A–H**. Select **HOT CUE** if the controller
+has pad banks. The mapping determines how many slots are accessible on hardware.
 Press an empty pad to mark the current playhead. Press a lit pad to start
 playing there, including from pause. **Shift+pad** clears that slot. The
 eight pads under each deck overview support the same click and Shift-click
@@ -187,13 +191,18 @@ they load the same recording from the same library.
   from silence to 0 dB. The **crossfader** blends A to B with equal gain at
   center. All three mixer faders update the same controls as the mouse.
 
-On macOS, a wired unit appears as **DJControl Mix Ultra** in Audio MIDI
-Setup → Window → Show MIDI Studio. The [wired Mac capture][mix-ultra-mac]
+Desktop uses the mapped transport, hot cues, jog wheels, browser encoder,
+Load buttons, and faders. SYNC, EQ, filter, and FX bindings currently
+apply to DJFM only. To add a mapping, follow the
+[authoring guide](../wavegraph-controller/mappings/README.md#add-your-controller).
+
+On macOS, check **Audio MIDI Setup → Window → Show MIDI Studio**.
+For example, the [wired Mix Ultra capture][mix-ultra-mac]
 shows one MIDI input and one output, with USB vendor/product ID `06f8:b131`.
 Use the USB connection on its own for the first test.
 
 To watch raw button and jog-wheel events independently of playback, run the
-[standalone MIDI monitor](../wavegraph-controller/README.md#monitor-a-hercules-over-usb).
+[standalone MIDI monitor](../wavegraph-controller/README.md#monitor-a-midi-controller).
 
 ### Capturing a controller fault
 
@@ -204,14 +213,15 @@ used, on which deck, and roughly when.
 
 ```sh
 RUST_LOG=warn,wavegraph_dj=info,wavegraph::audio=info,wavegraph_dj::controller=debug \
-  cargo run --release --locked -p wavegraph-dj -- ~/Music 2>&1 | tee hercules.log
+  cargo run --release --locked -p wavegraph-dj -- ~/Music 2>&1 | tee controller.log
 ```
 
 At the default log level, look for the visible input and output port names
 and IDs, the input opening, the first incoming packet, the first mapped
-control, and the initial LED update. The input and output are selected
-independently. Multiple matching endpoints in one direction suspend that
-direction until a single match is available. LED feedback requires an open input.
+control, and the initial LED update. Multiple supported inputs suspend
+controller selection. LED feedback also needs a single supported output
+whose model and optional unit number match the open input. If the same
+controller appears over USB and Bluetooth, disconnect one transport.
 
 At debug level, `MIDI RX` includes the backend timestamp (`midi_us`), every
 byte in hex, and the monitor's decoded label. Releases, unmapped controls,

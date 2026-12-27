@@ -4,7 +4,7 @@
 //! library, and routes Beat FX in FX. The audio worker sees only committed
 //! insert choices.
 
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 mod pads;
 mod tempo;
 
@@ -16,6 +16,11 @@ use fm1_controls::{
     turn_bounded,
 };
 
+/// Internal platter scale shared by both players. Each tick spans four
+/// quarter ticks so a paused rim can scrub at a quarter of top speed.
+#[cfg(feature = "controller")]
+pub(crate) const PLATTER_TICKS_PER_TURN: i32 = 248;
+
 /// Outside encoders select an unsynchronized effect in EDIT.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Channel {
@@ -25,7 +30,7 @@ pub enum Channel {
 
 /// Each FILTER knob follows its own insert or one of the two shared
 /// Beat FX controls. The selected insert already lives on the deck.
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FxKnob {
     Insert,
@@ -121,11 +126,11 @@ pub(crate) enum SyncUnavailable {
 pub struct Settings {
     pub playing: bool,
     /// Strip gains in whole dB, low to high, before the insert.
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub eq: [i8; 3],
     /// Value of the other insert. Switching the knob between filter
     /// and room must leave both processors at their current settings.
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub other_amount: i8,
     /// Browser firmware always uses USB. Host previews can also use the demo.
     #[cfg(feature = "browser")]
@@ -135,22 +140,22 @@ pub struct Settings {
     /// A change requests a jump, even if already paused.
     pub cue: u8,
     /// Absolute PCM frame on USB, or cyclic Q32 beats on a demo record.
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub seek: u64,
     /// Touch stops the motor while leaving the platter free to move.
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub hold: bool,
     /// Wrapping displacement since the last cue, in quarter ticks.
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub jog: i32,
     /// Sender clock of the latest displacement, modulo 8192 milliseconds.
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub jog_ms: Option<u16>,
     /// Momentary rim bend in tenths of a percent.
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub bend: i8,
     /// Crossfader multiplier in Q7, where 128 is unity.
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub cross: u8,
     /// Tenths of a percent relative to the recording, from -80 to 80.
     pub pitch: i16,
@@ -177,17 +182,17 @@ impl Settings {
         if self.channel == channel {
             return self.amount;
         }
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         {
             self.other_amount
         }
-        #[cfg(not(feature = "hercules"))]
+        #[cfg(not(feature = "controller"))]
         {
             0
         }
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub(crate) fn select_insert(&mut self, channel: Channel) {
         if self.channel != channel {
             core::mem::swap(&mut self.amount, &mut self.other_amount);
@@ -205,7 +210,7 @@ impl Settings {
     /// Combine the two momentary nudges before enforcing the 4% limit.
     pub(crate) fn motor_rate(&self) -> i16 {
         let bend = 40_i16.saturating_mul(i16::from(self.nudge));
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         let bend = bend.saturating_add(i16::from(self.bend));
         self.tempo_rate().saturating_add(bend.clamp(-40, 40))
     }
@@ -241,26 +246,26 @@ impl Settings {
     const fn new() -> Self {
         Self {
             playing: false,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             eq: [0; 3],
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             other_amount: 0,
             #[cfg(feature = "browser")]
             usb: cfg!(target_os = "none"),
             #[cfg(feature = "browser")]
             usb_audio: crate::stream::State::Empty,
             cue: 0,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             seek: 0,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             hold: false,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             jog: 0,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             jog_ms: None,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             bend: 0,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             cross: 128,
             pitch: 0,
             sync: None,
@@ -303,13 +308,13 @@ impl Settings {
         if self.usb_audio == crate::stream::State::Ready {
             self.usb_audio = crate::stream::State::Seeking;
         }
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         {
             self.seek = position & ((1 << 39) - 1);
             self.jog = 0;
             self.jog_ms = None;
         }
-        #[cfg(not(feature = "hercules"))]
+        #[cfg(not(feature = "controller"))]
         debug_assert_eq!(position, 0);
     }
 
@@ -363,15 +368,15 @@ pub struct Controls {
     #[cfg(feature = "browser")]
     pub(crate) sync_notice: (u8, Option<SyncUnavailable>),
     /// Only CPU0 needs the markers. Keep them out of each audio job.
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub(crate) cues: [wavegraph_dj_core::Cues; 2],
     pub focus: usize,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     transport: wavegraph_dj_core::DeckFocus,
     pub overview: bool,
     pub bank: Bank,
     pub fx: BeatFx,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     modes: pads::FxModes,
     /// EDIT stages the common insert type, never the amounts or transport.
     pub pending: Channel,
@@ -379,12 +384,12 @@ pub struct Controls {
     /// A latched FFT failure removes key editing until the next boot.
     #[cfg(feature = "key-lock")]
     pub key_fault: bool,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub crossfader: u8,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub retry: u8,
     /// Only a paused pairing attempt can consume ENV.
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub pairing_failed: bool,
 }
 
@@ -405,25 +410,25 @@ impl Controls {
             supplied: [false; 2],
             #[cfg(feature = "browser")]
             sync_notice: (0, None),
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             cues: [wavegraph_dj_core::Cues::EMPTY; 2],
             focus: 0,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             transport: wavegraph_dj_core::DeckFocus::new(),
             overview: true,
             bank: Bank::Mix,
             fx: BeatFx::new(),
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             modes: pads::FxModes::new(),
             pending: Channel::Filter,
             diagnostics: false,
             #[cfg(feature = "key-lock")]
             key_fault: false,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             crossfader: 64,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             retry: 0,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             pairing_failed: false,
         }
     }
@@ -434,7 +439,7 @@ impl Controls {
     pub(crate) fn buttons(&self) -> FunctionButtons {
         let mut buttons = FunctionButtons::new();
         buttons.register(Id::Home);
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if self.pairing_failed {
             buttons.register(Id::Env);
         }
@@ -482,11 +487,11 @@ impl Controls {
         if effect && !self.fx.enabled {
             buttons.register(Id::Sel).dim();
         }
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if effect && self.modes.any() {
             buttons.unregister(Id::Sel);
         }
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if self.crossfader != 64 {
             buttons.register(Id::Lfo);
         }
@@ -532,12 +537,12 @@ impl Controls {
         self.route(scan, |encoder| scan.encoder_delta(encoder));
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub(crate) fn running(&self) -> [bool; 2] {
         [0, 1].map(|i| self.decks[i].playing && !self.cues[i].previewing())
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     pub(crate) fn follow_transport(&mut self) {
         if let Some(deck) = self.transport.update(self.running()) {
             self.focus = deck;
@@ -609,7 +614,7 @@ impl Controls {
     fn route(&mut self, scan: &Scan, turn: impl Fn(Encoder) -> i8) {
         let mut buttons = self.buttons();
         buttons.update(scan);
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if buttons[Id::Env].pressed() {
             self.retry = self.retry.wrapping_add(1);
             self.pairing_failed = false;
@@ -641,7 +646,7 @@ impl Controls {
         let fx = buttons[Id::Fx].pressed();
         let edit = buttons[Id::Edit].pressed();
         let leaving = self.bank == Bank::Edit && (fx || edit);
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if fx || (edit && self.bank != Bank::Mix) {
             self.modes.implicit = false;
         }
@@ -685,10 +690,10 @@ impl Controls {
                     }
                 }
             } else {
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 let prior = self.fx.route;
                 self.fx.route(selection);
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 if self.fx.route != prior {
                     self.modes.shared = FxKnob::Insert;
                 }
@@ -698,21 +703,21 @@ impl Controls {
 
         let selected = &mut self.decks[self.focus];
         if buttons.rec().pressed() {
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             self.cues[self.focus].cancel();
             selected.jump(0);
             selected.playing = false;
         } else if buttons.play().pressed() {
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             {
                 selected.playing = self.cues[self.focus].play(selected.playing);
             }
-            #[cfg(not(feature = "hercules"))]
+            #[cfg(not(feature = "controller"))]
             {
                 selected.playing = !selected.playing;
             }
         }
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if buttons.play().pressed() || buttons.rec().pressed() {
             self.follow_transport();
         }
@@ -742,9 +747,9 @@ impl Controls {
         self.diagnostics = !browsing && home;
         // Let the player choose when to restore the far deck after a
         // disconnect. An automatic return could unmute a cued record.
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if buttons[Id::Lfo].pressed() {
-            crate::hercules::crossfade(self, 64);
+            crate::controller::crossfade(self, 64);
         } else if !browsing && self.bank == Bank::Mix {
             // Move eight MIDI units from the last physical or panel position.
             // Treat the right stop as 128 on the way back so both ends
@@ -756,7 +761,7 @@ impl Controls {
                 } else {
                     self.crossfader
                 };
-                crate::hercules::crossfade(self, turn_bounded(from, ticks, 8, 0..=127));
+                crate::controller::crossfade(self, turn_bounded(from, ticks, 8, 0..=127));
             }
         }
         self.overview = buttons[Id::Glo].is_on();
@@ -793,7 +798,7 @@ impl Controls {
                 // negative filter setting is not a valid reverb level.
                 for deck in &mut self.decks {
                     if deck.channel != self.pending {
-                        #[cfg(feature = "hercules")]
+                        #[cfg(feature = "controller")]
                         {
                             deck.other_amount = 0;
                         }
@@ -807,7 +812,7 @@ impl Controls {
         #[cfg(feature = "browser")]
         if buttons[Id::Home].pressed() {
             self.bank = Bank::Mix;
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             {
                 self.modes.implicit = false;
             }
@@ -870,7 +875,7 @@ mod tests {
         assert!(c.buttons()[Id::Glo].is_on());
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn select_moves_the_shared_crossfader_and_lfo_wins_a_simultaneous_turn() {
         let mut c = Controls::new();
@@ -886,7 +891,7 @@ mod tests {
             assert_eq!(c.buttons()[Id::Lfo].available(), position != 64);
         }
 
-        crate::hercules::crossfade(&mut c, 37);
+        crate::controller::crossfade(&mut c, 37);
         sweep(&mut c, &[Button::Fx], &[], &[(Select, 1), (Presets, 1)]);
         assert_eq!(c.bank, Bank::Fx);
         assert_eq!((c.crossfader, c.focus, c.fx.route), (37, 1, Route::B));

@@ -506,7 +506,7 @@ fn intro_peaks(sequence: &[u8], peaks: &[u8]) -> io::Result<Vec<u8>> {
 
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=hercules.ld");
+    println!("cargo:rerun-if-changed=controller.ld");
     if env::var_os("CARGO_FEATURE_BROWSER").is_some()
         && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none")
     {

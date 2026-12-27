@@ -1,6 +1,6 @@
 //! Each stereo strip has independent left and right filter histories.
-//! Hercules adds three bands of EQ ahead of each filter. Both sides share
-//! a fader and send their center signal to one room per strip. One Beat FX
+//! The controller build adds three bands of EQ before each filter.
+//! Both sides share a fader and send their center signal to one room per strip. One Beat FX
 //! unit follows either strip after its fader or the combined stereo output.
 //! Built-in records track the DAC timeline.
 //! USB strips advance only when CPU0 supplied a fresh PCM window.
@@ -19,7 +19,7 @@ use wavegraph_fm1_core::{AudioBlock, OUTPUT_FRAMES, OutputBlock, Render};
 use wavegraph_fx::{
     Delay, DjFilter, Flanger, FlangerControls, Message, REVERB_SAMPLES, Slicer, SlicerControls,
 };
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 use wavegraph_fx::{EqControls, ThreeBandEq};
 use wavegraph_lfo::PhaseControl;
 
@@ -75,20 +75,20 @@ impl Block {
                 misses: [0; 2],
                 render_us: 0,
                 fps: 0,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 positions: [0; 2],
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 revisions: [0; 2],
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 link: crate::radio::LinkState::Off,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 peer: None,
                 ticks: 0,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 rx: 0,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 gaps: 0,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "controller")]
                 tx: 0,
                 #[cfg(feature = "browser")]
                 midi: [[0; 3]; 3],
@@ -164,13 +164,13 @@ impl Storage {
 
 struct Deck {
     position: u64,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     platter: Platter,
     last_step: i64,
     cue: u8,
     gain: i32,
     last: [I24; 2],
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     eq: [ThreeBandEq; 2],
     filter: [DjFilter<RATE>; 2],
     cutoff: i8,
@@ -199,7 +199,7 @@ struct BeatUnit {
 /// Wheel position arrives in quarter ticks. Keep the unplayed distance
 /// in Q32 beats and the associated time in DAC frames. A delayed packet
 /// can change our speed estimate but must never change the final cue.
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 pub(crate) struct Platter {
     read: i32,
     stamp: Option<u16>,
@@ -211,7 +211,7 @@ pub(crate) struct Platter {
     motor: i64,
 }
 
-#[cfg(feature = "hercules")]
+#[cfg(feature = "controller")]
 impl Platter {
     pub(crate) const fn new() -> Self {
         Self {
@@ -228,8 +228,8 @@ impl Platter {
 
     pub(crate) fn motion(&mut self, s: Settings) -> i64 {
         // A 33 1/3 rpm turn takes 9/5 seconds or (9/5)*(128/60)
-        // beats. The surface reports 248 top ticks per turn.
-        const DEN: i64 = 5 * 60 * 248 * 4;
+        // beats. The surface converts each encoder to player quarter ticks.
+        const DEN: i64 = 5 * 60 * crate::controls::PLATTER_TICKS_PER_TURN as i64 * 4;
         const DISTANCE: i64 = ((1_i64 << 32) * 9 * 128 + DEN / 2) / DEN;
         const N: u16 = 128;
         const _: () = assert!(OUTPUT_FRAMES == 128);
@@ -286,7 +286,7 @@ fn step(s: Settings) -> i64 {
     let speed = if s.scrub != 0 {
         1250 * i64::from(s.scrub)
     } else if s.playing {
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         if s.hold {
             return 0;
         }
@@ -371,13 +371,13 @@ impl Deck {
     fn new(room: &'static mut [RoomSample; REVERB_SAMPLES]) -> Self {
         Self {
             position: 0,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             platter: Platter::new(),
             last_step: 0,
             cue: 0,
             gain: 0,
             last: [I24::SILENCE; 2],
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             eq: [ThreeBandEq::new(RATE).expect("positive rate"); 2],
             filter: [DjFilter::default(); 2],
             cutoff: 0,
@@ -396,7 +396,7 @@ impl Deck {
         // unity. A first knob move therefore starts from the current
         // bass and treble content. The EQ ramps edits over 64 samples
         // and preserves the exact Q23 input when all gains settle at 0 dB.
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         for (side, eq) in self.eq.iter_mut().enumerate() {
             eq.set_controls(EqControls {
                 db: s.eq,
@@ -511,20 +511,20 @@ impl Deck {
         // skipped DAC frames. Extrapolating the last wheel velocity here
         // would spend the same finite displacement twice.
         if self.cue != s.cue {
-            #[cfg(not(feature = "hercules"))]
+            #[cfg(not(feature = "controller"))]
             {
                 self.position = 0;
             }
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             {
                 self.position = s.seek;
                 self.platter = Platter::new();
             }
             self.cue = s.cue;
         } else {
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             let previous = self.platter.motor;
-            #[cfg(not(feature = "hercules"))]
+            #[cfg(not(feature = "controller"))]
             let previous = self.last_step;
             self.position = self
                 .position
@@ -532,14 +532,14 @@ impl Deck {
         }
         let start = self.position;
         let motor = step(s);
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         let (previous, current) = {
             self.platter.motor = motor;
             let current = self.platter.motion(s);
             let prior = core::mem::replace(&mut self.platter.previous, current);
             (prior, current)
         };
-        #[cfg(not(feature = "hercules"))]
+        #[cfg(not(feature = "controller"))]
         let (previous, current) = (0_i64, 0_i64);
 
         // A block contains N = 128 frames. Linearly blend the previous
@@ -548,7 +548,7 @@ impl Deck {
         // never smooths the motor, which also drives the beat effects.
         let moving = motor != 0 || previous != 0 || current != 0;
         if moving {
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             if previous != 0 || current != 0 {
                 // At sample i the interpolated travel per frame is
                 // ((N - i)*previous + i*current) / N^2, for i = 1..N.
@@ -566,7 +566,7 @@ impl Deck {
             } else {
                 self.play_motor(index, motor, samples);
             }
-            #[cfg(not(feature = "hercules"))]
+            #[cfg(not(feature = "controller"))]
             self.play_motor(index, motor, samples);
         }
         Some(self.finish(s, start, moving, samples))
@@ -598,7 +598,7 @@ impl Deck {
         // it silences the source but leaves feedback already in the line.
         // Advance the ramp once per frame so the two gains stay equal.
         let target = level(s.gain);
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "controller")]
         let target = (target * i32::from(s.cross) + 64) >> 7;
         for frame in samples {
             self.gain += (target - self.gain).clamp(-2, 2);
@@ -608,9 +608,9 @@ impl Deck {
         Clock {
             start,
             delta,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             motor: self.platter.motor,
-            #[cfg(not(feature = "hercules"))]
+            #[cfg(not(feature = "controller"))]
             motor: delta,
         }
     }
@@ -751,7 +751,7 @@ pub(crate) struct Mixer {
     #[cfg(feature = "key-lock")]
     keys: crate::key_lock::Processor,
     decks: [Deck; 2],
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     flat_eq: ThreeBandEq,
     beat: BeatUnit,
     next: u64,
@@ -776,7 +776,7 @@ impl Mixer {
         Self {
             // Cache a pristine EQ so a cue can discard both crossover
             // histories without computing new filter poles on CPU1.
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             flat_eq: decks[0].eq[0],
             decks,
             beat: BeatUnit::new(echo),
@@ -860,7 +860,7 @@ impl Render for Mixer {
             if i != 0 {
                 samples.fill([I24::SILENCE; 2]);
             }
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             if d.cue != b.settings[i].cue {
                 d.eq = [self.flat_eq; 2];
             }
@@ -911,7 +911,7 @@ impl Render for Mixer {
             // bits count the 128 beats before the record loops.
             b.status.rows[i] = u16::try_from((d.position >> 27) & 4095).expect("12-bit row");
             b.status.levels[i] = d.peaks;
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             {
                 b.status.positions[i] = d.position & ((1 << 39) - 1);
                 b.status.revisions[i] = b.settings[i].cue;
@@ -1100,7 +1100,7 @@ mod tests {
             let deck = &mut mixer.decks[side];
             let mut s = s;
             s.amount = -20;
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "controller")]
             {
                 s.eq = [6, -3, 9];
             }
@@ -1149,7 +1149,7 @@ mod tests {
         assert!(heard_tail);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn channel_eq_preserves_neutral_samples_and_finishes_each_edit_in_half_a_block() {
         let mut mixer = player();
@@ -1173,7 +1173,7 @@ mod tests {
         assert_eq!(samples[63..], dry[63..]);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn jumping_one_deck_discards_only_its_crossover_history() {
         let mut mixer = player();
@@ -1201,7 +1201,7 @@ mod tests {
         assert!(b.status.levels[1][1] > 0);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn reverb_keeps_the_controller_filter_in_front_of_the_room() {
         let mut mixer = player();
@@ -1457,14 +1457,14 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn held_platter_preserves_exact_wheel_travel_across_a_missed_half() {
         let mut m = player();
         let mut b = Block::new();
         b.settings[0].playing = true;
         b.settings[0].hold = true;
-        b.settings[0].jog = 4 * 248;
+        b.settings[0].jog = 4 * crate::controls::PLATTER_TICKS_PER_TURN;
         for half in [0, 2, 3, 4] {
             m.render(half * N, &mut b);
         }
@@ -1482,7 +1482,7 @@ mod tests {
         assert!(b.status.positions[0] > 0);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn timestamped_drag_wraps_reverses_and_settles_exactly() {
         let mut m = player();
@@ -1508,7 +1508,7 @@ mod tests {
         assert_eq!(m.decks[0].platter.residue, 0);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn a_jump_discards_unspent_motion_and_panel_rec_returns_to_zero() {
         let mut m = player();
@@ -1529,20 +1529,32 @@ mod tests {
         assert_eq!(b.status.positions, [0, 0]);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "controller")]
     #[test]
     fn midi_crossfader_isolates_each_deck_without_stopping_the_other() {
         let (mut pair, mut a, mut b) = (player(), player(), player());
         let mut mixed = Block::new();
         let mut solo = [Block::new(), Block::new()];
         let mut controls = Controls::new();
-        let mut surface = crate::hercules::Surface::default();
+        let mut surface = crate::controller::Surface::default();
         for (i, channel) in [0x91, 0x92].into_iter().enumerate() {
-            assert!(surface.apply(&mut controls, mixed.status, [9, channel, 7, 127], 0));
+            assert!(surface.apply(
+                crate::radio::Peer::mix_ultra().mapping,
+                &mut controls,
+                mixed.status,
+                [9, channel, 7, 127],
+                0
+            ));
             solo[i].settings[i].playing = true;
         }
         for (half, pos) in [0, 0, 127, 127, 64, 64].into_iter().enumerate() {
-            assert!(surface.apply(&mut controls, mixed.status, [11, 0xb0, 0, pos], 0));
+            assert!(surface.apply(
+                crate::radio::Peer::mix_ultra().mapping,
+                &mut controls,
+                mixed.status,
+                [11, 0xb0, 0, pos],
+                0
+            ));
             let first = half as u64 * N;
             mixed.settings = controls.decks;
             pair.render(first, &mut mixed);

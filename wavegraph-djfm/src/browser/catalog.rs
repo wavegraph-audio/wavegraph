@@ -716,7 +716,7 @@ mod tests {
                 .await
                 .expect("browser");
             let mut c = Controls::new();
-            let mut s = Session::default();
+            let mut s = Session::mix_ultra();
             let mut send = |c: &mut Controls, packet| s.receive(c, Status::default(), packet, 1);
             let browse = [9, 0x90, 0, 127];
             let load_a = [9, 0x91, 13, 127];
@@ -831,7 +831,7 @@ mod tests {
             // All three Note Ons can arrive in one BLE poll before the
             // storage task wakes. Closing the view must not drop LOAD 2.
             let mut c = Controls::new();
-            let mut s = Session::default();
+            let mut s = Session::mix_ultra();
             c.apply(|b| b == Button::Sel, |_| false, |_| 0);
             for [status, key] in [[0x90, 0], [0x91, 13], [0x92, 13]] {
                 for value in [127, 0] {

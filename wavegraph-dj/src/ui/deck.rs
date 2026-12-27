@@ -580,7 +580,7 @@ impl Deck {
     pub(super) fn transport(&mut self, action: Transport, cx: &mut Context<Self>) {
         let audio = match action {
             // Deliver releases even if the output disappeared during the gesture.
-            Transport::Cue(false) | Transport::Jog(wavegraph_controller::Jog::Touch(false), _) => {
+            Transport::Cue(false) | Transport::Jog(wavegraph_controller::Jog::Touch(false), ..) => {
                 self.audio.as_deref()
             }
             _ => self.playable_audio(),

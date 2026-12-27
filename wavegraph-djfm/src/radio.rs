@@ -62,13 +62,19 @@ impl PeerName {
 
 // A scan response may advertise the name separately from the service.
 // Keep the chosen mapping with the peer. GATT checks the MIDI service.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct Peer {
     pub name: PeerName,
     pub mapping: &'static Mapping,
 }
 
 impl Peer {
+    /// The host preview and packet fixtures replay this model's MIDI addresses.
+    #[cfg(any(not(target_os = "none"), test))]
+    pub(crate) fn mix_ultra() -> Self {
+        Self::from_report(b"DJControl Mix Ultra").expect("Mix Ultra fixture")
+    }
+
     pub(crate) fn from_report(name: &[u8]) -> Option<Self> {
         Some(Self {
             mapping: Mapping::from_ble_name(name)?,
@@ -183,7 +189,7 @@ impl Drop for Cpu0Central {
 pub(crate) struct Radio {
     central: Result<Cpu0Central, LinkState>,
     search: Search,
-    pub(crate) peer: Peer,
+    pub(crate) peer: Option<Peer>,
 }
 
 impl Radio {
@@ -200,7 +206,7 @@ impl Radio {
         Self {
             central,
             search: Search::default(),
-            peer: Peer::default(),
+            peer: None,
         }
     }
 
@@ -229,6 +235,7 @@ impl Radio {
 
         match link {
             Link::Scanning => {
+                self.peer = None;
                 self.search.scan(now, central.failure(), retry);
                 // Drain during the pause and one-second backoff too. Use
                 // a fresh address on each attempt and cap work at one
@@ -239,7 +246,7 @@ impl Radio {
                     };
                     if let Some(peer) = self.search.candidate(report.peer, &report.name, now) {
                         if central.connect(report.peer) {
-                            self.peer = peer;
+                            self.peer = Some(peer);
                             self.search = Search::Attempt(now);
                             return LinkState::Connecting;
                         }
@@ -418,7 +425,7 @@ mod tests {
         let mut radio = Radio {
             central: Err(LinkState::Failed(StartError::Calibration)),
             search: Search::default(),
-            peer: Peer::default(),
+            peer: None,
         };
         assert_eq!(
             radio.poll(100, true),

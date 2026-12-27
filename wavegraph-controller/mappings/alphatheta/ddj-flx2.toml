@@ -2,6 +2,7 @@
 # MIDI message list, pages 1-2 (D1-D6, M1-M8, Hot Cue).
 # https://assets.pioneerdjhub.com/DDJ-FLX2_MIDI_Message_List_E1.pdf
 ble_names = ["DDJ-FLX2"]
+midi_names = ["AlphaTheta DDJ-FLX2"]
 ble_unit_numbers = true
 repair_leds = true
 reverse_tempo = true

@@ -376,12 +376,14 @@ impl Queue {
             .min(self.history);
         let ahead = usize::try_from(right >> 16).expect("forward taps") + 2;
         let base = i32::try_from(back).expect("one block") << 16;
-        // At a late seam keep only a small remainder. A top tick travels
-        // at most 48000 * 1.8 / 248 < 349 source frames. Never replay a
-        // long backlog after a stall or attempt to move before frame 0.
+        // At a late seam retain at most one internal platter tick. A turn
+        // spans 1.8 seconds at up to 48 kHz, so round that distance up to
+        // whole source frames. Never replay a long backlog after a stall.
+        const MAX_LAG: i32 = (48_000 * 9 / 5 + crate::controls::PLATTER_TICKS_PER_TURN - 1)
+            / crate::controls::PLATTER_TICKS_PER_TURN;
         let wheel_back = self.backspin.active(&deck);
         if wheel_back && end + base < 0 && self.oldest() != 0 {
-            self.backspin.missing = (self.backspin.missing - (end + base)).min(349 << 16);
+            self.backspin.missing = (self.backspin.missing - (end + base)).min(MAX_LAG << 16);
         }
         if right == self.phase && base + self.phase == 0 {
             return;

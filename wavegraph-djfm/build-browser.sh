@@ -1,5 +1,5 @@
 #!/bin/sh
-# The USB port switches roles. The Mix Ultra stays on Bluetooth.
+# The USB port switches roles. The controller stays on Bluetooth.
 set -eu
 # Keep the browser app-only. Reduce the embedded core and panic locations.
 export WAVEGRAPH_BUILD_STD_FEATURES="${WAVEGRAPH_BUILD_STD_FEATURES:-compiler-builtins-mem,optimize_for_size}"
@@ -17,4 +17,4 @@ elif [ "${1:-}" = --linear ]; then
     feature=browser
     shift
 fi
-exec "$(dirname "$0")/build-hercules.sh" --features "$feature" "$@"
+exec "$(dirname "$0")/build-controller.sh" --features "$feature" "$@"

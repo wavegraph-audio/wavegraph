@@ -1,9 +1,6 @@
 //! Static MIDI dispatch and feedback compiled from `mappings/<brand>/<model>.toml`.
 
-use crate::{
-    Control, Deck, EqBand, Jog,
-    mix_ultra::{ButtonLights, Buttons, FxPad, Input, PadMode},
-};
+use crate::{ButtonLights, Buttons, Control, Deck, EqBand, FxPad, Input, Jog, PadMode};
 use wavegraph_core::midi::MidiMessage;
 
 /// A two-deck MIDI mapping compiled into the application.
@@ -11,6 +8,8 @@ use wavegraph_core::midi::MidiMessage;
 pub struct Mapping {
     id: usize,
     names: &'static [&'static str],
+    #[cfg(feature = "midir")]
+    midi_names: &'static [&'static str],
     numbered: bool,
     ticks: u16,
     centered: bool,
@@ -76,12 +75,6 @@ pub(crate) enum Binding {
 
 include!(concat!(env!("OUT_DIR"), "/mappings.rs"));
 
-impl Default for &'static Mapping {
-    fn default() -> Self {
-        ULTRA
-    }
-}
-
 // Sign-extend a validated seven-bit relative encoder value.
 const fn signed_ticks(value: u8) -> i8 {
     i8::from_ne_bytes([value << 1]) >> 1
@@ -93,29 +86,35 @@ impl Mapping {
     #[must_use]
     pub fn from_ble_name(name: &[u8]) -> Option<&'static Self> {
         let name = name.strip_suffix(&[0]).unwrap_or(name).trim_ascii();
-        // A model's literal name may itself end in a number.
-        MAPPINGS
-            .iter()
-            .find(|map| map.matches_name(name))
-            .or_else(|| {
-                let base = match name {
-                    [base @ .., b'_', b'1'..=b'9'] | [base @ .., b'_', b'1', b'0'..=b'6'] => base,
-                    _ => return None,
-                };
-                MAPPINGS
-                    .iter()
-                    .find(|map| map.numbered && map.matches_name(base))
-            })
+        Self::find_name(name, |map, n| matches_name(map.names, n)).map(|(map, _)| map)
     }
 
-    fn matches_name(&self, name: &[u8]) -> bool {
-        let compact = name
+    #[cfg(feature = "midir")]
+    pub(crate) fn from_midi_name(name: &[u8]) -> Option<(&'static Self, Option<u8>)> {
+        Self::find_name(name, |map, n| {
+            matches_name(map.names, n) || matches_name(map.midi_names, n)
+        })
+    }
+
+    fn find_name(
+        name: &[u8],
+        matches: impl Fn(&Mapping, &[u8]) -> bool,
+    ) -> Option<(&'static Self, Option<u8>)> {
+        // A model's literal name may itself end in a number.
+        if let Some(map) = MAPPINGS.iter().find(|map| matches(map, name)) {
+            return Some((map, None));
+        }
+        let (base, unit) = match name {
+            [base @ .., b'_', digit @ b'1'..=b'9'] => (base, digit.saturating_sub(b'0')),
+            [base @ .., b'_', b'1', digit @ b'0'..=b'6'] => {
+                (base, 10_u8.saturating_add(digit.saturating_sub(b'0')))
+            }
+            _ => return None,
+        };
+        let map = MAPPINGS
             .iter()
-            .filter(|b| b.is_ascii_alphanumeric())
-            .map(u8::to_ascii_lowercase);
-        self.names
-            .iter()
-            .any(|candidate| compact.clone().eq(candidate.bytes()))
+            .find(|map| map.numbered && matches(map, base))?;
+        Some((map, Some(unit)))
     }
 
     /// Could another controller's shortened name select this profile?
@@ -235,6 +234,16 @@ impl Mapping {
         Some(Gesture::Input(Input::Control(control)))
     }
 
+    /// Decode an ordinary player control without filtering button presses.
+    /// Use [`Self::decode`] for a live button layout, pad banks, and browser gestures.
+    #[must_use]
+    pub fn decode_control(&self, message: &[u8]) -> Option<Control> {
+        match self.raw(message.try_into().ok()?)? {
+            Gesture::Input(Input::Control(control)) => Some(control),
+            _ => None,
+        }
+    }
+
     /// Filter presses using the same live bindings as the feedback snapshot.
     /// Releases always pass through, even after a layout change.
     #[must_use]
@@ -280,6 +289,16 @@ impl Mapping {
             len: self.lamps.len(),
         }
     }
+}
+
+fn matches_name(names: &[&str], name: &[u8]) -> bool {
+    let compact = name
+        .iter()
+        .filter(|b| b.is_ascii_alphanumeric())
+        .map(u8::to_ascii_lowercase);
+    names
+        .iter()
+        .any(|candidate| compact.clone().eq(candidate.bytes()))
 }
 
 /// One sample of a mapping's lamps, in stable order for this connection.

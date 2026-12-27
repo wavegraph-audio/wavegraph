@@ -2,6 +2,7 @@
 # MIDI message list, page 2 (D1-D6, M1-M8, P1-P8).
 # https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-200/DDJ-200_MIDI_Message_List_E2.pdf
 ble_names = ["DDJ-200"]
+midi_names = ["Pioneer DJ DDJ-200", "Pioneer DDJ-200"]
 ble_unit_numbers = true
 repair_leds = true
 reverse_tempo = true

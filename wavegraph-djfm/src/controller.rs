@@ -6,19 +6,15 @@
 
 use crate::{
     Status,
-    controls::{Channel, Controls, FxKnob, Settings},
+    controls::{Channel, Controls, FxKnob, PLATTER_TICKS_PER_TURN, Settings},
 };
 use wavegraph_controller::{
-    Control, Deck, Gesture, Jog, Mapping,
-    buttons::Rate,
-    mix_ultra::{Buttons, FxPad, Input},
-    usb_midi,
+    Buttons, Control, Deck, FxPad, Gesture, Input, Jog, Mapping, buttons::Rate, usb_midi,
 };
 use wavegraph_dj_core::{Jump, Key, tempo};
 
 #[derive(Default)]
 pub(crate) struct Surface {
-    pub mapping: &'static Mapping,
     strips: [Strip; 2],
 }
 
@@ -153,17 +149,17 @@ impl Strip {
         d.jog = d.jog.wrapping_add(self.displacement(mapping, delta));
     }
 
-    // The player measures one turn in 248 * 4 quarter ticks. A controller
-    // with N ticks per turn contributes 248/N player units per scaled
-    // controller unit. Round to the nearest quarter tick and carry the
-    // signed error so a burst travels as far as the same individual steps.
+    // For a player with P ticks per turn and an encoder with N ticks per
+    // turn, each scaled controller unit contributes P/N player units.
+    // Round to the nearest quarter tick and carry the signed error so
+    // a burst travels as far as the same individual steps.
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "At most 64 * 16 steps, nonzero u16 resolution, and at most half a tick carried."
     )]
     fn displacement(&mut self, mapping: &Mapping, delta: i32) -> i32 {
         let n = i32::from(mapping.jog_ticks_per_turn());
-        let total = delta * 248 + self.remainder;
+        let total = delta * PLATTER_TICKS_PER_TURN + self.remainder;
         let whole = (total + n / 2).div_euclid(n);
         self.remainder = total - whole * n;
         whole
@@ -238,6 +234,7 @@ impl Surface {
     /// Browse and Load address the USB list independently of the live mixer.
     pub(crate) fn apply(
         &mut self,
+        mapping: &Mapping,
         controls: &mut Controls,
         status: Status,
         packet: [u8; 4],
@@ -246,10 +243,7 @@ impl Surface {
         let Some((0, message)) = usb_midi::decode(packet) else {
             return false;
         };
-        let Some(gesture) = self
-            .mapping
-            .decode(&self.buttons(controls, &status), message)
-        else {
+        let Some(gesture) = mapping.decode(&self.buttons(controls, &status), message) else {
             return false;
         };
         // Keep the mixer live during the greeting. Only a visible
@@ -362,7 +356,7 @@ impl Surface {
                         ..
                     } if d.usb && n != 0 => {
                         let (frames, rate48) = crate::stream::bounds(i);
-                        let target = search(self.mapping, at, n, frames, rate48);
+                        let target = search(mapping, at, n, frames, rate48);
                         (target != at).then_some(Jump {
                             target,
                             playing: d.playing,
@@ -371,7 +365,7 @@ impl Surface {
                     Control::Jog {
                         gesture, shifted, ..
                     } => {
-                        strip.jog(d, self.mapping, shifted, gesture, now);
+                        strip.jog(d, mapping, shifted, gesture, now);
                         None
                     }
                     _ => unreachable!(),
@@ -503,6 +497,7 @@ mod tests {
     const STRIP_LAMPS: usize = (Buttons::LAMPS - 2) / 2;
 
     struct Rig {
+        mapping: &'static Mapping,
         surface: Surface,
         controls: Controls,
         status: Status,
@@ -511,6 +506,7 @@ mod tests {
     impl Rig {
         fn new() -> Self {
             Self {
+                mapping: crate::radio::Peer::mix_ultra().mapping,
                 surface: Surface::default(),
                 controls: Controls::new(),
                 status: Status::default(),
@@ -520,15 +516,18 @@ mod tests {
         fn send(&mut self, packet: [u8; 4]) {
             assert!(
                 self.surface
-                    .apply(&mut self.controls, self.status, packet, 0)
+                    .apply(self.mapping, &mut self.controls, self.status, packet, 0)
             );
         }
 
-        fn leds(&self) -> [[u8; 4]; Buttons::LAMPS] {
-            self.surface
-                .buttons(&self.controls, &self.status)
-                .messages(self.status.ticks)
-                .map(|m| usb_midi::encode(0, m).expect("valid Mix Ultra feedback"))
+        fn leds(&self) -> heapless::Vec<[u8; 4], { Buttons::LAMPS }> {
+            let buttons = self.surface.buttons(&self.controls, &self.status);
+            self.mapping
+                .feedback(&buttons, self.status.ticks)
+                .messages()
+                .iter()
+                .map(|&m| usb_midi::encode(0, m).expect("valid controller feedback"))
+                .collect()
         }
     }
 
@@ -552,7 +551,10 @@ mod tests {
             #[cfg(not(feature = "browser"))]
             [11, 0xb0, 1, 1],
         ] {
-            assert!(!r.surface.apply(&mut r.controls, r.status, packet, 0));
+            assert!(
+                !r.surface
+                    .apply(r.mapping, &mut r.controls, r.status, packet, 0)
+            );
         }
         assert_eq!(r.controls, Controls::new());
     }
@@ -562,11 +564,14 @@ mod tests {
     fn ddj_pad_selection_cannot_open_the_ultra_browser() {
         for name in [b"DDJ-200".as_slice(), b"DDJ-FLX2"] {
             let mut r = Rig::new();
-            r.surface.mapping = Mapping::from_ble_name(name).expect("DDJ");
+            r.mapping = Mapping::from_ble_name(name).expect("DDJ");
             // The FLX2 selects Hot Cue with SHIFT + BEAT SYNC and pad 1.
             // The second press has the same address as the Ultra browser.
             for packet in [[9, 0x90, 0x5c, 127], [9, 0x90, 0, 127]] {
-                assert!(!r.surface.apply(&mut r.controls, r.status, packet, 0));
+                assert!(
+                    !r.surface
+                        .apply(r.mapping, &mut r.controls, r.status, packet, 0)
+                );
             }
             assert_eq!(r.controls, Controls::new());
         }
@@ -612,7 +617,10 @@ mod tests {
         ] {
             r.send([9, status, key, 127]);
             for release in [[9, status, key, 0], [8, status & 0xef, key, 64]] {
-                assert!(!r.surface.apply(&mut r.controls, r.status, release, 0));
+                assert!(
+                    !r.surface
+                        .apply(r.mapping, &mut r.controls, r.status, release, 0)
+                );
             }
             assert_eq!(r.controls.browser.pop(), Some(expected));
             assert_eq!(r.controls.browser.pop(), None);
@@ -767,14 +775,15 @@ mod tests {
     fn ddj_turns_preserve_fractional_motion_per_deck_across_reversals() {
         for name in [b"DDJ-200".as_slice(), b"DDJ-FLX2"] {
             let mut r = Rig::new();
-            r.surface.mapping = Mapping::from_ble_name(name).expect("DDJ");
+            r.mapping = Mapping::from_ble_name(name).expect("DDJ");
             // A single top step is 7.75 quarter ticks. The two strips
             // carry independent rounding errors for opposite directions.
             for _ in 0..128 {
                 r.send([11, 0xb0, 0x22, 65]);
                 r.send([11, 0xb1, 0x22, 63]);
             }
-            assert_eq!(r.controls.decks.map(|d| d.jog), [248 * 4, -248 * 4]);
+            let turn = PLATTER_TICKS_PER_TURN * 4;
+            assert_eq!(r.controls.decks.map(|d| d.jog), [turn, -turn]);
             for _ in 0..2 {
                 r.send([11, 0xb0, 0x22, 0]);
                 r.send([11, 0xb1, 0x22, 127]);
@@ -804,7 +813,7 @@ mod tests {
         let now = u32::MAX.wrapping_sub(3);
         assert!(
             r.surface
-                .apply(&mut r.controls, r.status, [11, 0xb2, 9, 64], now)
+                .apply(r.mapping, &mut r.controls, r.status, [11, 0xb2, 9, 64], now)
         );
         for (elapsed, expected) in [(5, -40), (6, 0), (7, 0)] {
             r.surface.tick(&mut r.controls, now.wrapping_add(elapsed));
@@ -1071,7 +1080,7 @@ mod tests {
         assert_eq!([r.leds()[0][3], r.leds()[1][3]], [0, 0]);
         assert!(
             !r.surface
-                .apply(&mut r.controls, r.status, [9, 0x96, 1, 127], 0)
+                .apply(r.mapping, &mut r.controls, r.status, [9, 0x96, 1, 127], 0)
         );
         assert_eq!(r.controls.cues[0].hot(1), None);
         assert!(r.controls.load_usb(0));

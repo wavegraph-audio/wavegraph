@@ -290,7 +290,7 @@ mod tests {
         let mut dialogs = Dialogs::new();
         let mut status = Status::default();
         let controls = Controls::new();
-        let peer = PeerName::from_report(b"DJControl Mix Ultra");
+        let peer = PeerName::from_report(b"Test controller");
         status.peer = Some(peer);
         assert!(!dialogs.update(status, &controls, Some(&View::default())));
         status.peer = None;

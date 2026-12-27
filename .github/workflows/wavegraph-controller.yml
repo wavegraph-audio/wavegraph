@@ -39,6 +39,6 @@ jobs:
       - name: Host tests
         run: |
           cargo +stable test -p wavegraph-controller --all-features --locked
-          cargo +stable test -p wavegraph-controller --features midir --example hercules-monitor --locked
+          cargo +stable test -p wavegraph-controller --features midir --examples --locked
       - name: no_std build
         run: cargo +stable build -p wavegraph-controller --lib --release --no-default-features --target thumbv7em-none-eabihf --locked

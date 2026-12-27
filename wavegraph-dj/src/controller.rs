@@ -1,4 +1,4 @@
-//! Connect the Mix Ultra's MIDI input and transport LEDs to the decks.
+//! Connect the selected MIDI controller and its LEDs to the decks.
 
 use crate::audio::DeckPosition;
 use alloc::sync::Arc;
@@ -11,9 +11,8 @@ use core::{
 use midir::{InitError, MidiOutput, MidiOutputConnection, MidiOutputPort, PortInfoError};
 use std::{io, thread, time::Instant};
 use wavegraph_controller::{
-    Control, Deck, Jog,
-    host::{MixUltraInput, PortChange, scan_mix_ultra_ports},
-    mix_ultra,
+    ButtonLights, Buttons, Control, Deck, Jog, Mapping, PadMode,
+    host::{ControllerId, ControllerInput, PortChange, scan_controller_ports},
 };
 
 pub(crate) const LOG_TARGET: &str = module_path!();
@@ -26,13 +25,14 @@ const MAX_RETRY: Duration = Duration::from_secs(2);
 
 pub(crate) struct Event {
     control: Control,
+    ticks_per_turn: u16,
     session: u64,
     packet: Option<u64>,
     received: Instant,
 }
 
 impl Event {
-    pub(crate) fn dispatch(self, pending: usize, delayed: &mut bool) -> Control {
+    pub(crate) fn dispatch(self, pending: usize, delayed: &mut bool) -> (Control, u16) {
         let age = self.received.elapsed();
         if age >= SCAN_INTERVAL && !*delayed {
             tracing::info!(session = self.session, packet = self.packet, control = ?self.control, pending,
@@ -41,7 +41,7 @@ impl Event {
         *delayed = age >= SCAN_INTERVAL;
         tracing::debug!(session = self.session, packet = self.packet, control = ?self.control, pending,
             queue_us = age.as_micros(), "dispatching MIDI control");
-        self.control
+        (self.control, self.ticks_per_turn)
     }
 }
 
@@ -154,7 +154,7 @@ impl Ports {
                 tracing::info!(
                     direction,
                     matches,
-                    "multiple Mix Ultra endpoints, waiting for a single match"
+                    "multiple supported controller endpoints, waiting for a single match"
                 );
             }
             self.0 = Some(ports);
@@ -172,6 +172,7 @@ impl Ports {
 struct Activity {
     packets: AtomicU64,
     sensing: AtomicBool,
+    refresh_hot_cues: [AtomicBool; 2],
 }
 
 #[derive(Default)]
@@ -185,17 +186,17 @@ struct InputMonitor {
 }
 
 impl InputMonitor {
-    fn scan(&mut self, input: &mut MixUltraInput, events: &Sender<Event>) -> io::Result<()> {
+    fn scan(&mut self, input: &mut ControllerInput, events: &Sender<Event>) -> io::Result<()> {
         let opening = Instant::now();
         let mut ports = Vec::new();
         let change = input.poll_with_ports(
-            |port, name| {
+            |port, name, mapping| {
                 self.session = self.session.wrapping_add(1);
                 self.last_packet = 0;
                 self.activity = Arc::default();
-                tracing::debug!(session = self.session, %name, id = %port.id(), "opening Mix Ultra MIDI input");
+                tracing::debug!(session = self.session, %name, id = %port.id(), "opening MIDI input");
                 let mut buttons =
-                    Input::new(events.clone(), self.session, opening, self.activity.clone());
+                    Input::new(mapping, events.clone(), self.session, opening, self.activity.clone());
                 move |time, bytes: &[u8]| buttons.receive(time, bytes)
             },
             |port, name, matched| ports.push(Port::new(port.id(), name, matched)),
@@ -205,10 +206,10 @@ impl InputMonitor {
             Some(PortChange::Connected(port)) => {
                 self.waiting_since = Some(opening);
                 tracing::info!(session = self.session, %port, open_ms = opening.elapsed().as_millis(),
-                    "opened Mix Ultra MIDI input");
+                    "opened MIDI input");
             }
             Some(PortChange::Disconnected(port)) => {
-                tracing::info!(session = self.session, %port, "disconnected Mix Ultra MIDI input");
+                tracing::info!(session = self.session, %port, "disconnected MIDI input");
             }
             None => {}
         }
@@ -236,7 +237,7 @@ impl InputMonitor {
                     session = self.session,
                     packets,
                     silence_ms = elapsed.as_millis(),
-                    "Mix Ultra Active Sensing traffic stopped, reopening MIDI input"
+                    "MIDI Active Sensing traffic stopped, reopening MIDI input"
                 );
                 return true;
             }
@@ -252,7 +253,7 @@ impl InputMonitor {
             session = self.session,
             elapsed_ms = elapsed.as_millis(),
             reopening = retry,
-            "open Mix Ultra input has received no MIDI packets"
+            "open MIDI input has received no MIDI packets"
         );
         retry
     }
@@ -263,7 +264,7 @@ fn run(events: &Sender<Event>, feedback: impl Fn() -> [DeckPosition; 2], reconne
     let mut output = Endpoint::default();
     let mut monitor = InputMonitor::default();
     let mut output_ports = Ports::default();
-    tracing::info!("MIDI worker started, watching for Mix Ultra");
+    tracing::info!("MIDI worker started, watching for supported controllers");
     while !events.is_closed() {
         let started = Instant::now();
         if reconnect.swap(false, Ordering::Relaxed) {
@@ -276,16 +277,16 @@ fn run(events: &Sender<Event>, feedback: impl Fn() -> [DeckPosition; 2], reconne
         let was_connected = input
             .client
             .as_ref()
-            .is_some_and(MixUltraInput::is_connected);
+            .is_some_and(ControllerInput::is_connected);
         input.poll(
             "input",
-            || MixUltraInput::new(CLIENT),
+            || ControllerInput::new(CLIENT),
             |input| monitor.scan(input, events),
         );
         let connected = input
             .client
             .as_ref()
-            .is_some_and(MixUltraInput::is_connected);
+            .is_some_and(ControllerInput::is_connected);
         let reopen = (connected && monitor.retry_silent_input(Instant::now()))
             || (was_connected && !connected && input.client.is_some());
         if reopen {
@@ -294,12 +295,13 @@ fn run(events: &Sender<Event>, feedback: impl Fn() -> [DeckPosition; 2], reconne
         if !connected {
             monitor.waiting_since = None;
         }
-        // An output-only device is visible in the inventory. Enable feedback
-        // once its input is connected and the output is also unambiguous.
+        // A replacement controller may have reused the same OS port.
+        // Pair only the active input with an output for that model and unit.
+        let identity = input.client.as_ref().and_then(ControllerInput::identity);
         output.poll("output", Output::new, |output| {
-            output.scan(&mut output_ports, connected && !reopen)?;
+            output.scan(&mut output_ports, identity)?;
             if let Some(lights) = &mut output.lights {
-                lights.update(feedback())?;
+                lights.update(&monitor.activity, feedback())?;
             }
             Ok(())
         });
@@ -320,7 +322,7 @@ fn run(events: &Sender<Event>, feedback: impl Fn() -> [DeckPosition; 2], reconne
             if events.is_closed() || reconnect.load(Ordering::Relaxed) {
                 break;
             }
-            if let Err(error) = lights.update(feedback()) {
+            if let Err(error) = lights.update(&monitor.activity, feedback()) {
                 output.failed("output", "send LED feedback", error);
                 break;
             }
@@ -331,6 +333,7 @@ fn run(events: &Sender<Event>, feedback: impl Fn() -> [DeckPosition; 2], reconne
 }
 
 struct Input {
+    mapping: &'static Mapping,
     events: Sender<Event>,
     session: u64,
     packet: u64,
@@ -343,8 +346,15 @@ struct Input {
 }
 
 impl Input {
-    fn new(events: Sender<Event>, session: u64, opening: Instant, activity: Arc<Activity>) -> Self {
+    fn new(
+        mapping: &'static Mapping,
+        events: Sender<Event>,
+        session: u64,
+        opening: Instant,
+        activity: Arc<Activity>,
+    ) -> Self {
         Self {
+            mapping,
             events,
             session,
             packet: 0,
@@ -371,23 +381,27 @@ impl Input {
                 .is_some_and(|last| received.duration_since(last) < SENSING_TIMEOUT)
         {
             self.activity.sensing.store(true, Ordering::Relaxed);
-            tracing::info!(
-                session = self.session,
-                "Mix Ultra MIDI Active Sensing established"
-            );
+            tracing::info!(session = self.session, "MIDI Active Sensing established");
         }
         if self.packet == 1 {
             tracing::info!(
                 session = self.session,
                 midi_us,
                 elapsed_ms = self.opening.elapsed().as_millis(),
-                "received first Mix Ultra MIDI packet"
+                "received first MIDI packet"
             );
+        }
+        // A controller may ignore lamp writes while its cue bank is hidden.
+        // Coalesce repeated selections until the next output poll.
+        if let Ok(message) = bytes.try_into()
+            && let Some((deck, PadMode::HotCue)) = self.mapping.pad_mode_press(message)
+        {
+            self.activity.refresh_hot_cues[deck.index()].store(true, Ordering::Relaxed);
         }
         // Desktop keeps both Play layers bound to the transport toggle
         // and triggers hot cues on press only. Keep unused pad releases
         // and channel knob traffic out of the UI queue.
-        let control = match mix_ultra::decode(bytes) {
+        let control = match self.mapping.decode_control(bytes) {
             Some(Control::Stutter(deck)) => Some(Control::PlayPause(deck)),
             Some(
                 Control::HotCueRelease { .. }
@@ -415,12 +429,12 @@ impl Input {
                     packet = self.packet,
                     ?control,
                     elapsed_ms = self.opening.elapsed().as_millis(),
-                    "received first mapped Mix Ultra control"
+                    "received first mapped control"
                 );
             }
         }
         tracing::debug!(session = self.session, packet = self.packet, midi_us,
-            mapped = control.is_some(), midi = %mix_ultra::Message(bytes), "MIDI RX");
+            mapped = control.is_some(), midi = %self.mapping.message(bytes), "MIDI RX");
     }
 
     fn send(&self, control: Control, packet: Option<u64>, received: Instant) {
@@ -428,6 +442,7 @@ impl Input {
             .events
             .try_send(Event {
                 control,
+                ticks_per_turn: self.mapping.jog_ticks_per_turn(),
                 session: self.session,
                 packet,
                 received,
@@ -484,17 +499,19 @@ impl Output {
         })
     }
 
-    fn scan(&mut self, inventory: &mut Ports, input_connected: bool) -> io::Result<()> {
+    fn scan(&mut self, inventory: &mut Ports, input: Option<ControllerId>) -> io::Result<()> {
         let mut ports = Vec::new();
-        let found = scan_mix_ultra_ports(&self.discovery, |port, name, matched| {
+        let found = scan_controller_ports(&self.discovery, |port, name, matched| {
             ports.push(Port::new(port.id(), name, matched));
         });
         inventory.report("output", ports)?;
-        let found = found.filter(|_| input_connected);
-        if self.lights.as_ref().map(|l| &l.port) != found.as_ref().map(|p| &p.0) {
+        let found = found.filter(|(_, _, id)| Some(*id) == input);
+        if self.lights.as_ref().map(|l| (&l.port, &l.name, l.id))
+            != found.as_ref().map(|(port, name, id)| (port, name, *id))
+        {
             self.lights = None;
-            if let Some((port, name)) = found {
-                self.lights = Some(Lights::open(port, name)?);
+            if let Some((port, name, id)) = found {
+                self.lights = Some(Lights::open(port, name, id)?);
             }
         }
         Ok(())
@@ -504,98 +521,154 @@ impl Output {
 struct Lights {
     port: MidiOutputPort,
     name: String,
+    id: ControllerId,
     connection: MidiOutputConnection,
-    last: Option<[DeckPosition; 2]>,
+    cache: ButtonLights,
+    started: Option<Instant>,
 }
 
 impl Lights {
-    fn open(port: MidiOutputPort, name: String) -> io::Result<Self> {
-        tracing::debug!(%name, id = %port.id(), "opening Mix Ultra LED output");
+    fn open(port: MidiOutputPort, name: String, id: ControllerId) -> io::Result<Self> {
+        tracing::debug!(%name, id = %port.id(), "opening controller LED output");
         let connection = MidiOutput::new(CLIENT)
             .map_err(io::Error::other)?
             .connect(&port, "Deck lights")
             .map_err(|error| {
                 io::Error::other(format!("connecting output {name} ({}): {error}", port.id()))
             })?;
-        tracing::info!(%name, id = %port.id(), "opened Mix Ultra LED output");
+        tracing::info!(%name, id = %port.id(), "opened controller LED output");
         Ok(Self {
             port,
             name,
+            id,
             connection,
-            last: None,
+            cache: ButtonLights::default(),
+            started: None,
         })
     }
 
-    fn send(&mut self, deck: Deck, light: &str, bytes: [u8; 3]) -> io::Result<()> {
-        self.connection.send(&bytes).map_err(|error| {
-            io::Error::other(format!(
-                "sending {deck:?} {light} {bytes:02X?} to {} ({}): {error}",
-                self.name,
-                self.port.id()
-            ))
-        })?;
-        tracing::debug!(
-            ?deck,
-            light,
-            bytes = format_args!("{bytes:02X?}"),
-            "MIDI TX"
-        );
-        Ok(())
-    }
-
-    fn update(&mut self, states: [DeckPosition; 2]) -> io::Result<()> {
+    fn update(&mut self, activity: &Activity, states: [DeckPosition; 2]) -> io::Result<()> {
+        let mapping = self.id.mapping;
+        let buttons = desktop_buttons(states);
         for deck in [Deck::A, Deck::B] {
-            let i = deck.index();
-            let state = states[i];
-            if self
-                .last
-                .is_none_or(|last| last[i].playing != state.playing)
-            {
-                self.send(deck, "Play", mix_ultra::play_led(deck, state.playing))?;
+            if activity.refresh_hot_cues[deck.index()].swap(false, Ordering::Relaxed) {
+                mapping.refresh_pads(&mut self.cache, deck, PadMode::HotCue);
             }
-            if self
-                .last
-                .is_none_or(|last| last[i].at_cue() != state.at_cue())
-            {
-                self.send(deck, "Cue", mix_ultra::cue_led(deck, state.at_cue()))?;
-            }
-            let changed = self
-                .last
-                .map_or(u8::MAX, |last| last[i].hot_cues ^ state.hot_cues);
-            for slot in 0..8 {
-                let bit = 1 << slot;
-                if changed & bit != 0 {
-                    self.send(
-                        deck,
-                        "Hot Cue",
-                        mix_ultra::hot_cue_led(deck, slot, state.hot_cues & bit != 0)
-                            .expect("valid pad"),
-                    )?;
+        }
+        // Use the same wrapping 100 Hz clock as the embedded player.
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.started.unwrap_or(now)).as_millis() / 10;
+        let ticks = u32::try_from(elapsed & u128::from(u32::MAX)).map_err(io::Error::other)?;
+        let mut result = Ok(());
+        let sent = self
+            .cache
+            .update(mapping, &buttons, ticks, u32::MAX, |bytes| {
+                result = self.connection.send(&bytes).map_err(|error| {
+                    io::Error::other(format!(
+                        "sending {bytes:02X?} to {} ({}): {error}",
+                        self.name,
+                        self.port.id()
+                    ))
+                });
+                if result.is_ok() {
+                    tracing::debug!(bytes = format_args!("{bytes:02X?}"), "MIDI TX");
                 }
-            }
+                result.is_ok()
+            });
+        result?;
+        if self.started.is_none() && sent != 0 {
+            tracing::info!(port = %self.name, "sent initial controller LED state");
+            self.started = Some(now);
         }
-        if self.last.is_none() {
-            tracing::info!(port = %self.name, "sent initial Mix Ultra LED state");
-        }
-        self.last = Some(states);
         Ok(())
     }
+}
+
+// Software state is independent of the number and addresses of physical pads.
+// Unbound functions, such as SYNC and FX, stay dark.
+fn desktop_buttons(states: [DeckPosition; 2]) -> Buttons {
+    let mut buttons = Buttons::default();
+    for deck in [Deck::A, Deck::B] {
+        let state = states[deck.index()];
+        let strip = &mut buttons[deck];
+        strip.play.indicate(state.playing);
+        strip.cue.indicate(state.at_cue());
+        for (slot, pad) in strip.hot_cues.iter_mut().enumerate() {
+            pad.indicate(state.hot_cues & (1 << slot) != 0);
+        }
+    }
+    buttons
 }
 
 impl Drop for Lights {
     fn drop(&mut self) {
-        tracing::info!(port = %self.name, "closing Mix Ultra LED output");
+        tracing::info!(port = %self.name, "closing controller LED output");
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::audio::Pitch;
 
+    fn ultra() -> &'static Mapping {
+        Mapping::from_ble_name(b"DJControl Mix Ultra").expect("test fixture")
+    }
+
+    #[test]
+    fn input_preserves_jog_resolution_and_releases_on_unplug() {
+        let mapping = Mapping::from_ble_name(b"DDJ-200").expect("DDJ");
+        let (events, receive) = async_channel::unbounded();
+        let mut input = Input::new(mapping, events, 1, Instant::now(), Arc::default());
+        input.receive(1, &[0x91, 7, 127]); // Play on another model.
+        input.receive(2, &[0xb0, 0x21, 65]);
+        input.receive(3, &[0x91, 0x0c, 127]);
+        drop(input);
+        let mut delayed = false;
+        for control in [
+            Control::Jog {
+                deck: Deck::A,
+                shifted: false,
+                gesture: Jog::Ring(1),
+            },
+            Control::Cue(Deck::B, true),
+            Control::Cue(Deck::B, false),
+        ] {
+            let event = receive.try_recv().expect("queued control");
+            assert_eq!(event.dispatch(0, &mut delayed), (control, 128));
+        }
+        assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
+    fn feedback_uses_mapped_pad_counts_layers_and_velocities() {
+        let buttons = desktop_buttons([
+            DeckPosition {
+                playing: true,
+                hot_cues: 0x81,
+                ..Default::default()
+            },
+            DeckPosition {
+                cue: Some(0),
+                ..Default::default()
+            },
+        ]);
+        let mix = Mapping::from_ble_name(b"DJControl Mix").expect("four pads");
+        let lamps = mix.feedback(&buttons, 0);
+        assert!(lamps.messages().contains(&[0x96, 0, 126]));
+        assert!(lamps.messages().contains(&[0x96, 8, 126]));
+        assert!(!lamps.messages().iter().any(|m| m[..2] == [0x96, 7]));
+        let ddj = Mapping::from_ble_name(b"DDJ-FLX2").expect("eight pads");
+        let lamps = ddj.feedback(&buttons, 0);
+        for message in [[0x90, 11, 127], [0x91, 12, 127], [0x97, 7, 127]] {
+            assert!(lamps.messages().contains(&message));
+        }
+    }
+
     #[test]
     fn desktop_retains_shift_play_and_press_only_hot_cues() {
         let (events, receive) = async_channel::unbounded();
-        let mut input = Input::new(events, 3, Instant::now(), Arc::default());
+        let mut input = Input::new(ultra(), events, 3, Instant::now(), Arc::default());
         for packet in [
             [0x94, 7, 127],
             [0x97, 4, 127],
@@ -625,7 +698,7 @@ mod tests {
         for (deck, status) in [(Deck::A, 0xb1), (Deck::B, 0xb2)] {
             // CC 8 decreases toward + Tempo. The center detent is exactly unity.
             for (cc, basis_points) in [(0, 800), (63, 13), (64, 0), (65, -13), (127, -800)] {
-                let tempo = match mix_ultra::decode(&[status, 8, cc]) {
+                let tempo = match ultra().decode_control(&[status, 8, cc]) {
                     Some(Control::Tempo(target, value)) => {
                         Some((target, Pitch::from_midi(value).basis_points()))
                     }
@@ -639,12 +712,12 @@ mod tests {
     #[test]
     fn unplug_releases_only_buttons_still_held() {
         let (events, receive) = async_channel::unbounded();
-        let mut input = Input::new(events, 3, Instant::now(), Arc::default());
+        let mut input = Input::new(ultra(), events, 3, Instant::now(), Arc::default());
         for packet in [[0x91, 6, 127], [0x92, 8, 127], [0x91, 8, 127], [0x81, 8, 0]] {
             input.receive(17, &packet);
             assert_eq!(
                 receive.try_recv().ok().map(|e| e.control),
-                mix_ultra::decode(&packet)
+                ultra().decode_control(&packet)
             );
         }
         drop(input);
@@ -687,7 +760,7 @@ mod tests {
             ..Default::default()
         };
         let (send, receive) = async_channel::unbounded();
-        let mut input = Input::new(send, 1, opened, monitor.activity.clone());
+        let mut input = Input::new(ultra(), send, 1, opened, monitor.activity.clone());
         input.receive(1000, &[0xfe]);
         assert!(!monitor.retry_silent_input(opened));
         let deadline = opened

@@ -1,4 +1,4 @@
-//! Hercules DJControl Mix Ultra MIDI mapping.
+//! Compatibility API for the Hercules DJControl Mix Ultra. Use [`Mapping`] for other controllers.
 //!
 //! The addresses come from the [Mix Ultra mapping] published by openDJ.
 //! A [hardware capture] also records the browse encoder and both Load buttons.
@@ -10,25 +10,62 @@
 //! [hardware capture]: https://community.hercules.com/community/djcontrol-mix-ultra/mixxx-midi-mapping/
 //! [two-deck USB capture]: https://github.com/markoboskoauroville/djmantra_app/blob/61744091a6652799814989fa6b897ccfc5347e2d/testing/results/2026-10-08_mix-ultra.md
 
-pub use crate::Jog;
+pub use crate::{ButtonLights, Buttons, DeckButtons, FxPad, Input, Jog, PadMode};
 use crate::{
-    Control, Deck, Gesture,
+    Control, Deck, Gesture, Mapping,
     mapping::{Binding, ULTRA, ultra_led},
 };
 use core::fmt;
 
-mod panel;
-pub use panel::{ButtonLights, Buttons, DeckButtons, FxPad, Input};
+/// Legacy default for callers that explicitly rely on the Mix Ultra.
+/// Discovery must select a mapping from the connected device's name.
+impl Default for &'static Mapping {
+    fn default() -> Self {
+        ULTRA
+    }
+}
 
-/// The hardware pad banks that affect the host's button layout.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PadMode {
-    /// Recall or store hot cues.
-    HotCue,
-    /// Operate effects.
-    Fx,
-    /// LOOP, NEURAL MIX, or any secondary bank selected with SHIFT.
-    Other,
+impl Buttons {
+    /// Filter Mix Ultra presses. For other mappings, use [`Mapping::decode`].
+    /// Always forward releases in case a preview outlived its binding.
+    /// Knobs, wheels, and hardware mode selectors pass through unchanged.
+    #[must_use]
+    pub fn decode(&self, message: [u8; 3]) -> Option<Input> {
+        match ULTRA.decode(self, message)? {
+            Gesture::Input(input) => Some(input),
+            _ => None,
+        }
+    }
+
+    /// Sample the Mix Ultra at the given 100 Hz tick. For a slow link,
+    /// keep [`ButtonLights`] across ticks to send only changed values.
+    #[must_use]
+    pub fn messages(&self, ticks: u32) -> [[u8; 3]; Self::LAMPS] {
+        ULTRA.feedback(self, ticks).messages
+    }
+}
+
+impl ButtonLights {
+    /// Replay the selected Mix Ultra pad bank on the next feedback ticks.
+    /// The controller can ignore writes while that bank is hidden. Call
+    /// this even when a press reselects the same bank after reconnecting.
+    pub fn refresh_pads(&mut self, deck: Deck, mode: PadMode) {
+        ULTRA.refresh_pads(self, deck, mode);
+    }
+
+    /// Send up to `budget` Mix Ultra messages and return the accepted count.
+    /// Sample at a shared 100 Hz tick. When `send` declines a message,
+    /// stop immediately. The next call considers the latest bindings,
+    /// so an obsolete edge never queues behind a busy transmitter.
+    pub fn apply(
+        &mut self,
+        buttons: &Buttons,
+        ticks: u32,
+        budget: u32,
+        send: impl FnMut([u8; 3]) -> bool,
+    ) -> u32 {
+        ULTRA.feedback(buttons, ticks).apply(self, budget, send)
+    }
 }
 
 /// Decode a pad mode selection on either deck, including reselection.
@@ -55,40 +92,7 @@ pub struct Message<'a>(pub &'a [u8]);
 
 impl fmt::Display for Message<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Print every byte, including releases, unmapped controls and SysEx.
-        write!(f, "{:02X?}", self.0)?;
-        let control = decode(self.0);
-        if let Some(Control::Jog {
-            deck,
-            shifted,
-            gesture,
-        }) = control
-        {
-            write!(
-                f,
-                "  Deck {deck:?} {}jog ",
-                if shifted { "Shift+" } else { "" }
-            )?;
-            return match gesture {
-                Jog::Touch(true) => f.write_str("touch"),
-                Jog::Touch(false) => f.write_str("release"),
-                Jog::Ring(ticks) => write!(f, "ring {ticks:+}"),
-                Jog::Top(ticks) => write!(f, "top {ticks:+}"),
-            };
-        }
-        if let Some(action) = control {
-            return write!(f, "  {action:?}");
-        }
-        if let [status, key @ 0..=127, value @ 0..=127] = *self.0 {
-            let channel = (status & 15).saturating_add(1);
-            match (status >> 4, value) {
-                (8, _) | (9, 0) => return write!(f, "  Ch {channel} Note Off {key}"),
-                (9, _) => return write!(f, "  Ch {channel} Note On {key} velocity {value}"),
-                (11, _) => return write!(f, "  Ch {channel} CC {key} = {value}"),
-                _ => {}
-            }
-        }
-        Ok(())
+        fmt::Display::fmt(&ULTRA.message(self.0), f)
     }
 }
 
@@ -111,10 +115,7 @@ pub fn decode_jog(message: &[u8]) -> Option<(Deck, bool, Jog)> {
 /// Play, Stutter, Load, and Rewind act on press.
 #[must_use]
 pub fn decode(message: &[u8]) -> Option<Control> {
-    match ULTRA.raw(message.try_into().ok()?)? {
-        Gesture::Input(Input::Control(control)) => Some(control),
-        _ => None,
-    }
+    ULTRA.decode_control(message)
 }
 
 /// Decode one unshifted SYNC press for hosts that support tempo matching.

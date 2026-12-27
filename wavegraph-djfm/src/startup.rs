@@ -124,7 +124,7 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Status, hercules::Surface};
+    use crate::{Status, controller::Surface};
     use fm1_controls::{
         Button, Encoder, Scan,
         buttons::{Animation, ButtonLights, DimPwm, FunctionButtonId as Id, Rate},
@@ -315,7 +315,13 @@ mod tests {
         press(&mut c, Button::Sel);
         let mut surface = Surface::default();
         for packet in [[9, 0x90, 0, 127], [11, 0xb0, 1, 1], [9, 0x91, 13, 127]] {
-            assert!(surface.apply(&mut c, Status::default(), packet, 1));
+            assert!(surface.apply(
+                crate::radio::Peer::mix_ultra().mapping,
+                &mut c,
+                Status::default(),
+                packet,
+                1
+            ));
         }
         c.check_startup(49, ready, false);
         assert!(c.startup.waiting());

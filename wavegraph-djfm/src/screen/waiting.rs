@@ -200,7 +200,7 @@ mod tests {
         let mut controls = Controls::boot();
         controls.startup = Startup::Running;
         let status = Status {
-            peer: Some(PeerName::from_report(b"DJControl Mix Ultra")),
+            peer: Some(PeerName::from_report(b"Test controller")),
             link: LinkState::Ready(true),
             ..Status::default()
         };
@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(buffer[check], MINT);
         assert_eq!(buffer[check + 29 * WIDTH], MUTED);
         status.link = LinkState::Ready(true);
-        status.peer = Some(PeerName::from_report(b"DJControl Mix Ultra"));
+        status.peer = Some(PeerName::from_report(b"Test controller"));
         c.check_startup(50, status.link, false);
         screen.draw(&mut buffer, &c, status);
         assert_eq!(buffer[check + 29 * WIDTH], MINT);
