@@ -8,7 +8,64 @@ use crate::{
     hercules::Surface,
     radio::{LinkState, PeerName},
 };
-use wavegraph_controller::{mix_ultra::ButtonLights, usb_midi};
+use wavegraph_controller::{
+    mix_ultra::{ButtonLights, Buttons},
+    usb_midi,
+};
+
+// A successful send only queues a command. DJFM gets no per-lamp
+// acknowledgement, so revisit every binding, including dark lamps.
+#[derive(Default)]
+struct Refresh {
+    last_tx: u32,
+    status: u8,
+    visited: u32,
+}
+
+impl Refresh {
+    const ALL: u32 = (1_u32 << Buttons::LAMPS) - 1;
+
+    // Only this session feeds the MIDI queue. If a refresh follows a
+    // different status, the encoder must emit its status byte even if
+    // both messages end up in one BLE packet.
+    fn offer(
+        &mut self,
+        message: [u8; 3],
+        now: u32,
+        send: &mut impl FnMut([u8; 4]) -> bool,
+    ) -> bool {
+        if !send(usb_midi::encode(0, message).expect("valid Mix Ultra feedback")) {
+            return false;
+        }
+        self.last_tx = now;
+        self.status = message[0];
+        true
+    }
+
+    fn next(&self, buttons: &Buttons, now: u32) -> Option<(u32, [u8; 3])> {
+        // Four quiet ticks at 100 Hz cap background traffic at 25 writes
+        // per second. Live changes keep their original two-tick cadence.
+        if now.wrapping_sub(self.last_tx) < 4 {
+            return None;
+        }
+
+        // Prefer an unvisited lamp. If every remaining lamp has the
+        // preceding status, repeat one current value on another channel.
+        // That makes the blocked channel eligible on the next quiet turn.
+        let mut repeat = None;
+        for (slot, message) in buttons.messages(now).into_iter().enumerate() {
+            if message[0] == self.status {
+                continue;
+            }
+            let bit = 1_u32 << slot;
+            if self.visited & bit == 0 {
+                return Some((bit, message));
+            }
+            repeat = Some((bit, message));
+        }
+        repeat
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Session {
@@ -23,6 +80,7 @@ pub(crate) struct Session {
     midi: [[u8; 3]; 3],
     last: Option<u32>,
     lights: ButtonLights,
+    refresh: Refresh,
 }
 
 impl Session {
@@ -49,6 +107,7 @@ impl Session {
 
     fn invalidate(&mut self) {
         self.lights.invalidate();
+        self.refresh = Refresh::default();
         self.last = None;
     }
 
@@ -111,9 +170,27 @@ impl Session {
         }
         self.last = Some(now);
         let buttons = self.surface.buttons(controls, &status);
-        let count = self.lights.apply(&buttons, now, 4, |message| {
-            send(usb_midi::encode(0, message).expect("valid Mix Ultra feedback"))
+
+        // Even a rejected first change owns this poll. A zero accepted
+        // count alone would mistake a full queue for an idle controller.
+        let mut attempted = false;
+        let mut count = self.lights.apply(&buttons, now, 4, |message| {
+            attempted = true;
+            self.refresh.offer(message, now, &mut send)
         });
+
+        // Recompute the current value on every retry. The bitmap records
+        // progress through a sweep, never a second copy of the lamp state.
+        if !attempted
+            && let Some((bit, message)) = self.refresh.next(&buttons, now)
+            && self.refresh.offer(message, now, &mut send)
+        {
+            self.refresh.visited |= bit;
+            if self.refresh.visited == Refresh::ALL {
+                self.refresh.visited = 0;
+            }
+            count = 1;
+        }
         self.tx = self.tx.saturating_add(count);
     }
 
@@ -194,6 +271,175 @@ mod tests {
     }
 
     #[test]
+    fn silent_loss_of_either_fx_edge_heals_on_both_decks() {
+        for channel in [0x96, 0x97] {
+            let mut s = Session::default();
+            let mut c = Controls::new();
+            let status = Status::default();
+            let mut pads = [false; 4];
+            for now in 0..=616 {
+                // Start on pad 1. Select 3 and then 1 through the same
+                // MIDI input as the controller, allowing a sweep after each.
+                let press = match now {
+                    16 => Some(0x22),
+                    316 => Some(0x20),
+                    _ => None,
+                };
+                if let Some(note) = press {
+                    s.receive(&mut c, status, [9, channel, note, 127], now);
+                }
+
+                // The queue accepts both changes. Model a peer that only
+                // acts on the first pad command in each of the two bursts.
+                let mut applied = false;
+                s.feedback(&c, status, now, |[_, ch, note, value]| {
+                    if ch == channel
+                        && (0x20..=0x23).contains(&note)
+                        && (press.is_none() || !applied)
+                    {
+                        pads[usize::from(note & 3)] = value != 0;
+                        applied = true;
+                    }
+                    true
+                });
+                match now {
+                    15 | 616 => assert_eq!(pads, [true, false, false, false]),
+                    16 => assert_eq!(pads, [false; 4]),
+                    315 => assert_eq!(pads, [false, false, true, false]),
+                    316 => assert_eq!(pads, [true, false, true, false]),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn refresh_repairs_silent_hot_cue_set_and_clear() {
+        let (mut s, mut c, _) = rolling(14);
+        let status = Status::default();
+        let mut lit = false;
+        for (start, note, wanted) in [(16, 7, true), (216, 15, false)] {
+            // Pad 8 sets a hot cue. Shift plus the same pad clears it.
+            s.receive(&mut c, status, [9, 0x96, note, 127], start);
+            let mut initial = None;
+            s.feedback(&c, status, start, |packet| {
+                if let [9, 0x96, 7, value] = packet {
+                    initial = Some(value != 0);
+                }
+                true
+            });
+            assert_eq!(initial, Some(wanted));
+            assert_ne!(lit, wanted);
+
+            // Ignore the initial write and apply only later feedback.
+            for offset in 1..200 {
+                s.feedback(&c, status, start.wrapping_add(offset), |packet| {
+                    if let [9, 0x96, 7, value] = packet {
+                        lit = value != 0;
+                    }
+                    true
+                });
+            }
+            assert_eq!(lit, wanted);
+        }
+    }
+
+    // Playing both decks keeps the transport lamps steady for these tests.
+    fn rolling(end: u32) -> (Session, Controls, [u8; 4]) {
+        let mut s = Session::default();
+        let mut c = Controls::new();
+        for deck in &mut c.decks {
+            deck.playing = true;
+        }
+        let mut last = [0; 4];
+        for offset in (0..=14).step_by(2) {
+            let now = end.wrapping_sub(14).wrapping_add(offset);
+            s.feedback(&c, Status::default(), now, |packet| {
+                last = packet;
+                true
+            });
+        }
+        assert_eq!(s.tx, 30);
+        (s, c, last)
+    }
+
+    #[test]
+    fn every_lamp_gets_explicit_status_even_in_a_backlogged_packet() {
+        use fm1_bluetooth::midi::{Encode, Encoder};
+
+        let end = u32::MAX - 1;
+        let (mut s, c, mut previous) = rolling(end);
+        let status = Status::default();
+        let expected = s.surface.buttons(&c, &status).messages(0);
+        let mut seen = [false; Buttons::LAMPS];
+        for elapsed in 1..=256 {
+            let now = end.wrapping_add(elapsed);
+            let before = s.tx;
+            s.feedback(&c, status, now, |event| {
+                // A queued predecessor and the refresh fit in one value.
+                // Each must take four bytes after the shared packet header.
+                let mut encoder = Encoder::new();
+                let mut bytes = [0; 20];
+                let mut packet = encoder.begin(&mut bytes);
+                assert_eq!(packet.add(previous, 0), Encode::Added);
+                assert_eq!(packet.add(event, 40), Encode::Added);
+                assert_eq!(packet.as_bytes().len(), 9);
+                previous = event;
+
+                let slot = expected
+                    .iter()
+                    .position(|m| usb_midi::encode(0, *m) == Some(event))
+                    .expect("current lamp value");
+                seen[slot] = true;
+                true
+            });
+            assert_eq!(
+                s.tx.wrapping_sub(before),
+                u32::from(elapsed.is_multiple_of(4))
+            );
+        }
+        assert!(seen.into_iter().all(|visited| visited));
+    }
+
+    #[test]
+    fn refresh_waits_for_changes_and_retries_only_current_values() {
+        let (mut s, mut c, _) = rolling(14);
+        let status = Status::default();
+        let mut refused = None;
+        s.feedback(&c, status, 18, |packet| {
+            refused = Some(packet);
+            false
+        });
+        assert_eq!(s.tx, 30);
+        s.feedback(&c, status, 20, |packet| {
+            assert_eq!(Some(packet), refused);
+            true
+        });
+        assert_eq!(s.tx, 31);
+
+        // An overdue refresh cannot borrow the poll of a rejected
+        // change, even if the sender would accept a second attempt.
+        s.receive(&mut c, status, [9, 0x96, 0x22, 127], 24);
+        let mut attempts = heapless::Vec::<_, 4>::new();
+        s.feedback(&c, status, 24, |packet| {
+            attempts.push(packet).expect("bounded poll");
+            false
+        });
+        assert_eq!(&attempts[..], &[[9, 0x96, 0x20, 0]]);
+        assert_eq!(s.tx, 31);
+
+        // Move the crossfader (master CC 0) fully left while changing
+        // the selected pad. Only the latest selection belongs in the retry.
+        s.receive(&mut c, status, [11, 0xb0, 0, 0], 25);
+        s.receive(&mut c, status, [9, 0x96, 0x23, 127], 25);
+        assert_eq!(c.decks[1].cross, 0);
+        attempts.clear();
+        s.feedback(&c, status, 26, |packet| attempts.push(packet).is_ok());
+        assert_eq!(&attempts[..], &[[9, 0x96, 0x20, 0], [9, 0x96, 0x23, 127]]);
+        assert_eq!(s.tx, 33);
+    }
+
+    #[test]
     fn led_writes_retry_on_backpressure_and_refresh_after_reconnect() {
         let mut s = Session::default();
         let mut c = Controls::new();
@@ -213,8 +459,7 @@ mod tests {
         s.feedback(&c, status, 13, |packet| burst.push(packet).is_ok());
         assert_eq!(&burst[..2], &[[9, 0x91, 6, 0], [9, 0x92, 6, 0]]);
         s.feedback(&c, status, 15, |_| true);
-        let refreshed =
-            u32::try_from(wavegraph_controller::mix_ultra::Buttons::LAMPS).expect("lamp count") + 2;
+        let refreshed = u32::try_from(Buttons::LAMPS).expect("lamp count") + 2;
         assert_eq!(s.tx, refreshed);
         // Every accepted state is cached, including both dark lamps.
         assert_eq!(

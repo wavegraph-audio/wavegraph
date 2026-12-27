@@ -141,6 +141,17 @@ Save each image separately if comparing them.
    goes out a second after the latest miss. BUF counts each starved
    deck separately, even when both run dry in the same output block.
 
+A queued write can leave a pad showing an old selection. On quiet polls
+DJFM repeats the live lamp values, including OFF, at most once every
+40 ms. TX therefore keeps rising even when the decks are idle. Each
+repeat uses a different MIDI status from the previous queued message so
+it carries its own status byte even if the radio batches both messages.
+
+On each deck select FX, tap pads 1, 3, 4, 3, and 1, then pause. Check
+that only the selected pad stays lit. Switch to HOT CUE, set and clear a
+cue, and check both banks again after power-cycling only the controller.
+Verify live MIDI resumes and both decks reflect the current selections.
+
 | Mix Ultra control | DJFM action |
 | --- | --- |
 | PLAY | Start or pause that deck. Press during any cue preview to keep playing. |
