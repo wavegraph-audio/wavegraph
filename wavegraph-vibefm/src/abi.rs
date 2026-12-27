@@ -113,6 +113,15 @@ impl ControlFlow {
         rings[4] = Some(f32::from(u8::try_from(ch).expect("channel")) / 3.);
         rings[6] = Some(f32::from(c.patterns.slot(ch)) / 15.);
         match c.page {
+            Page::Sound if c.instrument(ch) == Instrument::Guitar => {
+                let page = c.guitar_page[ch];
+                rings[5] =
+                    Some(f32::from(c.guitar_preset[ch]) / f32::from(crate::guitar::last_preset()));
+                for (i, ring) in rings[..4].iter_mut().enumerate() {
+                    let (position, max) = page.position(c.settings.guitar[ch], i);
+                    *ring = Some(f32::from(position) / f32::from(max));
+                }
+            }
             Page::Sound if c.instrument(ch) == Instrument::Hoover => {
                 let page = c.hoover_page[ch];
                 let last = u8::try_from(wavegraph_hoover::Patch::PRESETS.len().saturating_sub(1))

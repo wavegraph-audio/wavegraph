@@ -1,4 +1,4 @@
-//! Four-voice Hoover. The envelope banks replace the scope with the live contour.
+//! The envelope banks replace the scope with the live contour.
 pub(crate) use super::synth::fader_at;
 use super::{
     Frame, ink, note_name,
@@ -148,24 +148,23 @@ impl View {
                 );
             }
         }
-        for i in 0..4 {
-            let pitch = self.notes[i];
+        for (i, pitch) in self.notes.into_iter().enumerate() {
             if previous.is_some_and(|v| v.notes[i] == pitch) {
                 continue;
             }
-            let x = 4 + 38 * num(i);
-            f.fill(x, 102, 35, 28, DARK);
+            let x = 3 + 26 * num(i);
+            f.fill(x, 102, 24, 28, DARK);
             let (lamp, fg) = if pitch.is_some() {
                 (0xFF593C, THEME.ink)
             } else {
                 (0x693039, 0x99A1BB)
             };
-            f.fill(x + 9, 106, 17, 4, lamp);
+            f.fill(x + 4, 106, 16, 4, lamp);
             f.center(
-                x + 17,
-                113,
+                x + 12,
+                115,
                 note_name(pitch, &mut [0; 4]),
-                HEADING,
+                wavegraph_ui::lettering::LEGEND,
                 DARK,
                 fg,
             );

@@ -9,16 +9,18 @@ pub(crate) enum Instrument {
     Mono,
     Poly,
     Hoover,
+    Guitar,
 }
 
 impl Instrument {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Tb303,
         Self::Tr808,
         Self::Tr909,
         Self::Mono,
         Self::Poly,
         Self::Hoover,
+        Self::Guitar,
     ];
     pub(crate) const DEFAULTS: [Self; 4] = [Self::Tb303, Self::Tb303, Self::Tr808, Self::Tr909];
 
@@ -31,8 +33,7 @@ impl Instrument {
     /// can store multiple independent pitches on one step.
     pub(crate) const fn polyphony(self) -> usize {
         match self {
-            Self::Poly => crate::poly::VOICES,
-            Self::Hoover => wavegraph_hoover::POLYPHONY,
+            Self::Poly | Self::Hoover | Self::Guitar => crate::poly::VOICES,
             _ => 1,
         }
     }
@@ -43,14 +44,14 @@ impl Instrument {
 
     /// Pitched voices share the melodic grid and external root output.
     pub(crate) const fn is_melodic(self) -> bool {
-        matches!(self, Self::Tb303 | Self::Hoover) || self.is_synth()
+        matches!(self, Self::Tb303 | Self::Mono) || self.is_polyphonic()
     }
 
     /// Odd-numbered strips start with the low bass line, even ones with
     /// the high answer. Kit identity never depends on the strip number.
     pub(crate) const fn model(self, ch: usize) -> usize {
         match self {
-            Self::Tb303 | Self::Mono | Self::Poly | Self::Hoover => ch % 2,
+            Self::Tb303 | Self::Mono | Self::Poly | Self::Hoover | Self::Guitar => ch % 2,
             Self::Tr808 => 2,
             Self::Tr909 => 3,
         }
@@ -64,6 +65,7 @@ impl Instrument {
             Self::Mono => "MONOSYNTH",
             Self::Poly => "POLYSYNTH",
             Self::Hoover => "HOOVER",
+            Self::Guitar => "GUITAR",
         }
     }
 
@@ -86,6 +88,7 @@ impl Instrument {
             Self::Mono => 3,
             Self::Poly => 4,
             Self::Hoover => 5,
+            Self::Guitar => 6,
         }
     }
 

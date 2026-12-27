@@ -4,12 +4,13 @@
     reason = "Input is bounded to four channels, their control banks, and native 480 by 320 coordinates"
 )]
 use crate::{
+    guitar::{Drag as GuitarDrag, Page as GuitarPage, last_preset},
     held::HeldNotes,
     hoover::Page as HooverPage,
     instrument::Instrument,
     link::{Meters, Settings},
     output::BASS_TRACKS,
-    panel::{drums, hoover, mixer, synth},
+    panel::{drums, guitar, hoover, mixer, synth},
     sequence::{
         PatternPage,
         page::{Hit, Tool},
@@ -48,6 +49,7 @@ enum Drag {
     Fader(usize),
     Synth(usize),
     Hoover(usize),
+    Guitar(GuitarDrag),
 }
 
 #[repr(C)]
@@ -78,6 +80,8 @@ pub(crate) struct Controls {
     pub(crate) synth_page: [SynthPage; 4],
     pub(crate) hoover_page: [HooverPage; 4],
     pub(crate) hoover_preset: [u8; 4],
+    pub(crate) guitar_page: [GuitarPage; 4],
+    pub(crate) guitar_preset: [u8; 4],
     pub(crate) overlay: u8,
     pub(crate) edit_revision: u32,
     notes: HeldNotes,
@@ -207,12 +211,10 @@ impl Controls {
             } else {
                 c"TOOLS"
             }
-        } else if self.instrument(self.channel).is_synth()
-            || self.instrument(self.channel) == Instrument::Hoover
-        {
-            c"PAGE"
         } else if self.instrument(self.channel) == Instrument::Tb303 {
             c"ROW"
+        } else if self.instrument(self.channel).is_melodic() {
+            c"PAGE"
         } else {
             c"HIT"
         }
@@ -233,6 +235,8 @@ impl Controls {
             synth_page: [SynthPage::Tone; 4],
             hoover_page: [HooverPage::Main; 4],
             hoover_preset: [0; 4],
+            guitar_page: [GuitarPage::Wave; 4],
+            guitar_preset: [0; 4],
             overlay: 0,
             edit_revision: 0,
             notes: HeldNotes::new(),
@@ -538,6 +542,12 @@ impl Controls {
                     self.hoover_recall(preset);
                 }
             }
+            5 if self.page == Page::Sound && self.instrument(ch) == Instrument::Guitar => {
+                let preset = moved(self.guitar_preset[ch], delta, last_preset());
+                if preset != self.guitar_preset[ch] {
+                    self.guitar_recall(preset);
+                }
+            }
             5 if self.page == Page::Sound && self.instrument(ch) == Instrument::Tb303 => {
                 let bass = &mut self.settings.bass[ch];
                 let preset = moved(
@@ -573,6 +583,9 @@ impl Controls {
                         let patch = &mut self.settings.hoover[ch];
                         let (value, max) = page.position(*patch, i);
                         page.set(patch, i, moved(value, delta, max));
+                    }
+                    Page::Sound if self.instrument(ch) == Instrument::Guitar => {
+                        self.guitar_page[ch].turn(&mut self.settings.guitar[ch], i, delta);
                     }
                     Page::Sound if self.instrument(ch) == Instrument::Tb303 => {
                         if let Some(p) = touch::parameter(self.row[ch], i) {
@@ -692,6 +705,10 @@ impl Controls {
                 self.hoover_page[ch] = self.hoover_page[ch].next();
                 self.navigate(Page::Sound);
             }
+            4 if self.instrument(ch) == Instrument::Guitar => {
+                self.guitar_page[ch] = self.guitar_page[ch].next();
+                self.navigate(Page::Sound);
+            }
             4 if self.instrument(ch).is_synth() => {
                 self.synth_page[ch] = self.synth_page[ch].next();
                 self.navigate(Page::Sound);
@@ -715,6 +732,14 @@ impl Controls {
             _ => {}
         }
     }
+    fn guitar_recall(&mut self, preset: u8) {
+        let ch = self.channel;
+        self.guitar_preset[ch] = preset;
+        self.settings.guitar[ch] = wavegraph_guitar::PRESETS[usize::from(preset)].params;
+        self.drag = None;
+        self.fractions[..4].fill(0.);
+    }
+
     fn hoover_recall(&mut self, preset: u8) {
         let ch = self.channel;
         self.hoover_preset[ch] = preset;
@@ -800,6 +825,9 @@ impl Controls {
                 Some(Drag::Bass(p)) => self.bass_turn(p, dy),
                 Some(Drag::Synth(i)) => self.synth_fader(i, y),
                 Some(Drag::Hoover(i)) => self.hoover_fader(i, y),
+                Some(Drag::Guitar(ref mut capture)) => {
+                    capture.move_to(pointer_y, self.shift, &mut self.settings.guitar);
+                }
                 Some(Drag::Drum(i)) => self.drum_turn(i, dy),
                 Some(Drag::Fader(i)) => self.settings.levels[i] = mixer::fader_level(y),
                 Some(Drag::Gain(i)) => self.settings.kits[ch].levels[i] = drums::gain_at(i, x),
@@ -832,6 +860,26 @@ impl Controls {
                     self.drag = Some(Drag::Fader(i));
                 }
                 Some(mixer::Action::Mute(i)) => self.settings.muted[i] = !self.settings.muted[i],
+                None => {}
+            },
+            Page::Sound if self.instrument(ch) == Instrument::Guitar => match guitar::hit(x, y) {
+                Some(guitar::Hit::Preset) => {
+                    self.fractions[5] = 0.;
+                    self.guitar_recall(if self.guitar_preset[ch] == last_preset() {
+                        0
+                    } else {
+                        self.guitar_preset[ch] + 1
+                    });
+                }
+                Some(guitar::Hit::Page(page)) => {
+                    self.guitar_page[ch] = page;
+                    self.navigate(Page::Sound);
+                }
+                Some(guitar::Hit::Knob(i)) => {
+                    self.drag = self.guitar_page[ch]
+                        .capture(ch, self.settings.guitar[ch], i, pointer_y)
+                        .map(Drag::Guitar);
+                }
                 None => {}
             },
             Page::Sound if self.instrument(ch) == Instrument::Hoover => match hoover::hit(x, y) {

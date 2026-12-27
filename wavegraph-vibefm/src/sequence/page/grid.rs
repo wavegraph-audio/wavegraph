@@ -721,6 +721,7 @@ mod tests {
             (3, Instrument::Tr909, true),
             (1, Instrument::Poly, false),
             (2, Instrument::Hoover, false),
+            (0, Instrument::Guitar, false),
         ] {
             controls.channel = ch;
             controls.assign(ch, instrument);
@@ -734,7 +735,7 @@ mod tests {
                 controls.patterns.toggle_notes(ch);
                 assert_eq!(controls.labels()[5], c"GRID");
                 // A full stack with four-character accidentals exercises
-                // the widest pitch labels at both card sizes.
+                // the widest pitch labels on every bank.
                 for number in [1, 3, 6, 8, 10, 127]
                     .into_iter()
                     .take(instrument.polyphony())

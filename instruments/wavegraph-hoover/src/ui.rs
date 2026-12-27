@@ -1,10 +1,10 @@
-use crate::Hoover;
+use crate::HooverVoices;
 use wavegraph_ui::{
     ColorPair, ColorScheme, Colorable,
     palette::{DARK_INK, ScopeColors},
 };
 
-impl Colorable for Hoover<'_> {
+impl<const N: usize> Colorable for HooverVoices<'_, N> {
     // MKS charcoal case, blue stripe and green LCD.
     const COLOR_SCHEME: ColorScheme = ColorScheme {
         face: 0x181821,
