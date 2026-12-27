@@ -38,7 +38,7 @@ const ALAC_ELEM_TAG_END: u32 = 7;
 // The ALAC channel sequence differs from speaker order. For example, Apple
 // encodes the center before left and right in the three-channel layout.
 // Index by channel count minus one, then by the element's channel number.
-const CHANNEL_MAP: [[usize; 8]; 8] = [
+const CHANNEL_MAP: [[u8; 8]; 8] = [
     [0, 0, 0, 0, 0, 0, 0, 0],
     [0, 1, 0, 0, 0, 0, 0, 0],
     [2, 0, 1, 0, 0, 0, 0, 0],
@@ -114,31 +114,34 @@ impl MagicCookie {
     }
 }
 
+// A five-bit predictor order allows up to 31 adaptive coefficients.
+// Adaptation can move them beyond their initial signed 16-bit range.
+const MAX_ORDER: usize = 31;
+
 #[derive(Debug)]
-struct ElementChannel {
+struct ElementChannel<'a> {
     bps: u32,
     kb: u32,
     mb: u32,
     mode: u32,
     shift: u32,
     pb_factor: u32,
-    lpc_order: u32,
-    lpc_coeffs: [i32; 32],
+    lpc_order: usize,
+    coefficients: BitReader<'a>,
 }
 
-impl ElementChannel {
-    fn try_read(bs: &mut BitReader<'_>, config: &MagicCookie, bps: u8) -> Result<ElementChannel> {
+impl<'a> ElementChannel<'a> {
+    fn try_read(bs: &mut BitReader<'a>, config: &MagicCookie, bps: u8) -> Result<Self> {
         let mode = bs.read_bits_leq32(4)?;
         let shift = bs.read_bits_leq32(4)?;
         let pb_factor = (bs.read_bits_leq32(3)? * u32::from(config.pb)) >> 2;
         let lpc_order = bs.read_bits_leq32(5)?;
 
-        // Read the predictor coefficients.
-        let mut lpc_coeffs = [0; 32];
-
-        for coeff in &mut lpc_coeffs[..lpc_order as usize] {
-            *coeff = bs.read_bits_leq32_signed(16)?;
-        }
+        // Both channel headers precede either residual stream. Validate
+        // the whole field now, but leave the coefficients in the packet
+        // until this channel owns the shared predictor workspace.
+        let coefficients = bs.clone();
+        bs.ignore_bits(16 * lpc_order)?;
 
         Ok(ElementChannel {
             bps: u32::from(bps),
@@ -147,8 +150,9 @@ impl ElementChannel {
             mode,
             shift,
             pb_factor,
-            lpc_order,
-            lpc_coeffs,
+            lpc_order: usize::try_from(lpc_order)
+                .map_err(|_| Error::DecodeError("alac: invalid predictor order"))?,
+            coefficients,
         })
     }
 
@@ -204,7 +208,7 @@ impl ElementChannel {
         Ok(())
     }
 
-    fn predict(&mut self, out: &mut [i32]) -> Result<()> {
+    fn predict(&mut self, out: &mut [i32], work: &mut [i32; MAX_ORDER]) -> Result<()> {
         // Modes other than 0 and 15 are invalid.
         if self.mode > 0 && self.mode < 15 {
             return decode_error("alac: invalid mode");
@@ -230,7 +234,14 @@ impl ElementChannel {
             }
         }
 
-        let order = self.lpc_order as usize;
+        // ALAC sends the newest coefficient first. Store the taps
+        // oldest first so prediction and adaptation can both walk
+        // forward through the history and the corresponding weights.
+        let order = self.lpc_order;
+        let coeffs = &mut work[..order];
+        for coeff in coeffs.iter_mut().rev() {
+            *coeff = self.coefficients.read_bits_leq32_signed(16)?;
+        }
 
         // Process warm-up samples.
         // The loop is bounded by `out.len()` to prevent out-of-bounds access if the frame is
@@ -249,27 +260,22 @@ impl ElementChannel {
             // The anchor immediately precedes the order most recent samples.
             let past0 = out[i - order - 1];
 
-            // ALAC transmits the newest coefficient first. Reverse the
-            // coefficients to pair them with chronological sample history.
-            let sum = self.lpc_coeffs[..order]
+            // Both slices span exactly the predictor order.
+            let history = &out[i - order..i];
+            let sum = coeffs
                 .iter()
-                .rev()
-                .zip(&out[i - order..i])
+                .zip(history)
                 .map(|(&coeff, &s)| coeff.wrapping_mul(s.wrapping_sub(past0)))
                 .fold(0i32, |sum, s| sum.wrapping_add(s));
 
             // Rewrite `1 << (self.shift - 1)` as `(1 << self.shift) >> 1` to prevent overflowing
             // when shift is 0.
             let val = (sum.wrapping_add((1 << self.shift) >> 1)) >> self.shift;
-            out[i] = clip_msbs(out[i].wrapping_add(past0).wrapping_add(val), num_clip_bits);
+            let sample = clip_msbs(out[i].wrapping_add(past0).wrapping_add(val), num_clip_bits);
 
             // Adjust the coefficients if the initial value of the residual was not 0.
             if res != 0 {
-                let iter = self.lpc_coeffs[..order]
-                    .iter_mut()
-                    .rev()
-                    .zip(&out[i - order..i])
-                    .enumerate();
+                let iter = coeffs.iter_mut().zip(history).enumerate();
 
                 // Note the subtle change in operations and signs for the following two cases.
                 if res > 0 {
@@ -302,6 +308,7 @@ impl ElementChannel {
                     }
                 }
             }
+            out[i] = sample;
         }
 
         Ok(())
@@ -361,32 +368,29 @@ impl AlacFrameDecoder {
         let num_channels = self.spec().channels;
         let channel_map = &CHANNEL_MAP[num_channels - 1];
 
-        // Acquire and validate every output plane before modifying any of them.
-        let mut slots: [&mut [i32]; 8] = Default::default();
-        let planes = &mut slots[..num_channels];
-        {
-            let mut available = output.iter_mut();
-            for plane in &mut *planes {
-                *plane = available
-                    .next()
-                    .and_then(|samples| samples.get_mut(..frames))
-                    .ok_or(Error::LimitError("alac: insufficient output space"))?;
-            }
-        }
+        // Check all planes before writing the first sample. Each element
+        // then borrows only its own one or two planes in speaker order.
+        let planes = output
+            .get_mut(..num_channels)
+            .filter(|planes| planes.iter().all(|plane| plane.len() >= frames))
+            .ok_or(Error::LimitError("alac: insufficient output space"))?;
 
         let mut channel = 0;
         loop {
-            let out0 = core::mem::take(&mut planes[channel_map[channel]]);
+            let first = usize::from(channel_map[channel]);
             channel += 1;
-            let out1 = if tag == ALAC_ELEM_TAG_CPE {
+            let (out0, out1) = if tag == ALAC_ELEM_TAG_CPE {
                 if channel == num_channels {
                     return decode_error("alac: too many channels in packet");
                 }
-                let plane = core::mem::take(&mut planes[channel_map[channel]]);
+                let second = usize::from(channel_map[channel]);
                 channel += 1;
-                Some(plane)
+                let [left, right] = planes
+                    .get_disjoint_mut([first, second])
+                    .map_err(|_| Error::DecodeError("alac: invalid channel mapping"))?;
+                (&mut left[..frames], Some(&mut right[..frames]))
             } else {
-                None
+                (&mut planes[first][..frames], None)
             };
 
             decode_sce_or_cpe(&self.config, &mut bs, &element, out0, out1)?;
@@ -520,8 +524,11 @@ fn decode_sce_or_cpe(
             bs.ignore_bits(u32::from(shift) * num_samples as u32 * channels)?;
         }
 
+        // Prediction completes in the output plane. The next channel
+        // can overwrite every tap, including any adapted by the first.
+        let mut work = [0; MAX_ORDER];
         elem0.read_residuals(bs, out0)?;
-        elem0.predict(out0)?;
+        elem0.predict(out0, &mut work)?;
 
         if let Some(out1) = out1.as_mut() {
             let elem1 = match elem1.as_mut() {
@@ -530,7 +537,7 @@ fn decode_sce_or_cpe(
             };
 
             elem1.read_residuals(bs, out1)?;
-            elem1.predict(out1)?;
+            elem1.predict(out1, &mut work)?;
 
             if mid_side_weight != 0 {
                 // The ALAC mixing shift applies to a 32-bit sample.

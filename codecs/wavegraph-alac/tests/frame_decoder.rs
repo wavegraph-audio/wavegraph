@@ -92,6 +92,75 @@ fn uncompressed_mono() -> Result<()> {
 }
 
 #[test]
+fn stereo_reuses_taps_across_different_orders() -> Result<()> {
+    // One 33-sample pair, 16-bit PCM, no mixing. With pb = 0 and
+    // mb = 255, every residual uses Rice parameter 1 and no zero run.
+    let mut cookie = [0; 24];
+    cookie.copy_from_slice(config());
+    cookie[..4].copy_from_slice(&33_u32.to_be_bytes());
+    cookie[5..9].copy_from_slice(&[16, 0, 255, 14]);
+    let mut decoder = AlacFrameDecoder::try_new(&cookie)?;
+
+    // The first header has 31 taps [3, 0, ..., 0, -1], newest first.
+    // The second has just [1]. The first residual plane has +1 at
+    // index 1 and +2 at index 31. The second starts [1, 2, 0, ...].
+    let mut data = [0; 83];
+    data[..9].copy_from_slice(&[0x20, 0, 0, 0, 0, 0, 0x3e, 0, 6]);
+    data[66..].copy_from_slice(&[
+        1, 0xff, 0xfe, 0, 2, 0, 2, 0xc0, 0, 0, 0, 0xf3, 0x78, 0, 0, 0, 7,
+    ]);
+    let [mut left, mut right] = [[-1; 33]; 2];
+    // Truncating the second coefficient must fail before reading residuals.
+    assert_eq!(
+        decoder.decode_into(&data[..72], &mut [&mut left, &mut right]),
+        Err(Error::UnexpectedEof)
+    );
+    assert_eq!([left, right], [[-1; 33]; 2]);
+    assert_eq!(
+        decoder.decode_into(&data, &mut [&mut left, &mut right])?,
+        33
+    );
+
+    // Order 31 integrates twice during warmup. The final prediction
+    // adds 3 * 33 - 1 * 1 to the first pass's remaining residual 3.
+    assert_eq!(left[1], 1 << 16);
+    assert_eq!(left[31], 33 << 16);
+    assert_eq!(left[32], 101 << 16);
+    assert_eq!(right[0], 1 << 16);
+    assert_eq!(right[1..], [3 << 16; 32]);
+    Ok(())
+}
+
+#[test]
+fn check_all_planes_before_decoding_in_speaker_order() -> Result<()> {
+    let mut cookie = [0; 24];
+    cookie.copy_from_slice(config());
+    cookie[..4].copy_from_slice(&1_u32.to_be_bytes());
+    cookie[5] = 8;
+    cookie[9] = 8;
+    let mut decoder = AlacFrameDecoder::try_new(&cookie)?;
+
+    // One uncompressed sample per channel, in ALAC element order
+    // SCE(1), CPE(2,3), CPE(4,5), CPE(6,7), LFE(8), END.
+    let data = [
+        0x00, 0x00, 0x02, 0x02, 0x40, 0x00, 0x04, 0x08, 0x0c, 0x80, 0x00, 0x08, 0x20, 0x29, 0x00,
+        0x00, 0x10, 0x60, 0x76, 0x00, 0x00, 0x21, 0x1c,
+    ];
+    let mut pcm = [[-1; 2]; 8];
+    let mut planes = pcm.each_mut().map(|p| &mut p[..]);
+    planes[7] = &mut [];
+    assert!(matches!(
+        decoder.decode_into(&data, &mut planes),
+        Err(Error::LimitError(_))
+    ));
+    assert_eq!(pcm, [[-1; 2]; 8]);
+    let mut planes = pcm.each_mut().map(|p| &mut p[..]);
+    assert_eq!(decoder.decode_into(&data, &mut planes)?, 1);
+    assert_eq!(pcm, [4, 5, 1, 8, 2, 3, 6, 7].map(|s| [s << 24, -1]));
+    Ok(())
+}
+
+#[test]
 fn cookie_checks_atom_lengths_and_channel_layout() -> Result<()> {
     let mut cookie = [0; 72];
     cookie[4..8].copy_from_slice(b"frma");
