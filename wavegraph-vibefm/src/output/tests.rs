@@ -50,6 +50,37 @@ fn accept(c: &Controls, last: &mut Settings, rack: &mut Rack<Probe>) {
 }
 
 #[test]
+fn mono_output_shares_legato_gate_and_cuts_on_switch_to_303() {
+    use crate::instrument::Instrument;
+    let mut rack = Rack::with_port(48_000., Probe::default());
+    rack.assign(3, Instrument::Mono, 0);
+    rack.live_note(3, 48, 107, false);
+    let mut route = DISCONNECTED;
+    route.bind(Some(BASS_TRACKS[3]));
+    rack.attach(route);
+    rack.render(&mut [0.; 128]);
+    assert!(rack.output.port.gate);
+    assert_eq!(rack.output.port.volts.to_bits(), 1.0f32.to_bits());
+    rack.live_note(3, 60, 90, true);
+    rack.render(&mut [0.; 128]);
+    assert!(rack.output.port.gate);
+    assert_eq!(rack.output.port.volts.to_bits(), 2.0f32.to_bits());
+    rack.assign(3, Instrument::Tb303, 0);
+    rack.render(&mut [0.; 128]);
+    assert!(!rack.output.port.gate);
+    assert_eq!(rack.output.route.source(), None);
+    assert_eq!(
+        rack.output.port.midi,
+        [
+            (0, [0x90, 48, 107]),
+            (0, [0x90, 60, 90]),
+            (0, [0x80, 48, 64]),
+            (0, [0x80, 60, 64]),
+        ]
+    );
+}
+
+#[test]
 fn swapping_the_external_bass_on_any_strip_releases_only_its_own_route() {
     use crate::instrument::Instrument;
     for (ch, source) in BASS_TRACKS.into_iter().enumerate() {

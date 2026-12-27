@@ -6,6 +6,7 @@ notices cover the Rust components distributed with the instrument under MIT.
 WaveGraph application, engine, UI, and original factory patterns
     Copyright (c) 2026 WaveGraph Developers
     Copyright (c) 2026 FM-1 Rust Developers
+    The Monosynth oscillator is adapted from the FM-1 waveform example.
 wavegraph-303
     Copyright (c) 2026 CHOMPI Club
     The bass voice is adapted from theotherson's CHOMPI x0x.

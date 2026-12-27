@@ -21,6 +21,7 @@ mod rack;
 mod save;
 mod scope;
 mod sequence;
+mod synth;
 
 #[cfg(all(target_arch = "wasm32", not(test)))]
 #[panic_handler]

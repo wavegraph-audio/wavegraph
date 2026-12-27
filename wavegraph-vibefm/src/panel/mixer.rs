@@ -84,7 +84,7 @@ impl View {
                 || previous.is_some_and(|v| v.assignments[index] != instrument);
             if fresh {
                 frame.rect(x, TOP, 113, 250, paper);
-                let colors = scheme(instrument.model(index)).to_rgb565();
+                let colors = scheme(instrument).to_rgb565();
                 let face = colors.face;
                 let print = ink(face, colors.ink);
                 frame.rect(x, TOP, 113, 33, face);

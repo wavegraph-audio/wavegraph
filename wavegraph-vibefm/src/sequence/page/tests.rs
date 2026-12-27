@@ -79,6 +79,29 @@ fn mix_paste_preserves_occupied_cells_truncates_at_the_edge_and_maps_voices() {
 }
 
 #[test]
+fn monosynth_and_303_share_articulation_on_the_clipboard_but_keep_independent_edits() {
+    let mut p = PatternPage::default();
+    blank(&mut p, 0);
+    hit(&mut p, 0, 0, 46, 124);
+    p.gate(0, -2);
+    p.tool(0, Tool::Slide);
+    let copied = p.cell(0, 0, 0).expect("source");
+    p.tool(0, Tool::Copy);
+    p.assign(0, Instrument::Mono);
+    assert!(p.can_paste(0));
+    assert!(!p.can_paste(2));
+    blank(&mut p, 0);
+    p.tool(0, Tool::Paste);
+    assert_eq!(p.cell(0, 0, 0), Some(copied));
+    p.transpose(0, 12);
+    assert_eq!(p.pitch(0), 58);
+    p.assign(0, Instrument::Tb303);
+    assert_eq!(p.cell(0, 0, 0), Some(copied));
+    p.assign(0, Instrument::Mono);
+    assert_eq!(p.pitch(0), 58);
+}
+
+#[test]
 fn articulation_paste_keeps_pitch_gate_and_rests_and_transposition_preserves_intervals() {
     let mut p = PatternPage::default();
     blank(&mut p, 0);

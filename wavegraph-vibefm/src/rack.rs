@@ -5,6 +5,7 @@ use crate::{
     instrument::Instrument,
     output::{BASS_TRACKS, NoteChange, Output, Port},
     sequence::Sequence,
+    synth::Patch,
 };
 use wavegraph_303::{FactoryPreset, Message, Parameter, Performance, Program, Tb303};
 use wavegraph_808::Tr808;
@@ -17,13 +18,21 @@ use wavegraph_core::{
 };
 use wavegraph_fx::{ChannelMixer, MixerMessage};
 use wavegraph_sequencer::track::NoteRoute;
+use wavegraph_voices::{SubtractiveVoice, Tuning};
+
+/// Both melodic instruments share the sequencer's held-note and slide
+/// decisions. Only the 303 interprets the factory patterns' knob changes.
+trait Melodic {
+    fn strike(&mut self, note: Note, slide: bool, previous: Option<Note>);
+    fn release(&mut self, pitch: u8);
+    fn reset(&mut self);
+    fn release_clip(&mut self) {}
+    fn automate(&mut self, _cc: u8, _value: u8) {}
+}
 
 struct Bass {
     voice: Tb303,
     program: Performance,
-    live: Option<Note>,
-    clip: Option<Note>,
-    slide: bool,
 }
 
 impl Bass {
@@ -40,53 +49,157 @@ impl Bass {
         Self {
             voice,
             program: Performance::new(base).expect("valid factory program"),
+        }
+    }
+}
+
+impl Melodic for Bass {
+    fn strike(&mut self, note: Note, slide: bool, _: Option<Note>) {
+        self.voice.apply(Message::note_on(note, slide));
+    }
+
+    fn release(&mut self, pitch: u8) {
+        self.voice.apply(Message::NoteOff(pitch));
+    }
+
+    fn reset(&mut self) {
+        self.voice.apply(Message::Reset);
+    }
+
+    fn release_clip(&mut self) {
+        self.program.release_clip(|msg| self.voice.apply(msg));
+    }
+
+    fn automate(&mut self, cc: u8, value: u8) {
+        if let Some(param) = wavegraph_303::tb03::parameter(cc)
+            && let Some(msg) = self.program.automate(param, value)
+        {
+            self.voice.apply(msg);
+        }
+    }
+}
+
+struct Synth<'a> {
+    tuning: &'a Tuning,
+    voice: SubtractiveVoice<'a>,
+    patch: Patch,
+}
+
+impl<'a> Synth<'a> {
+    fn new(tuning: &'a Tuning, patch: Patch) -> Self {
+        let mut voice = SubtractiveVoice::new(tuning).with_idle_suspension();
+        patch.apply(&mut voice);
+        Self {
+            tuning,
+            voice,
+            patch,
+        }
+    }
+
+    fn render(&mut self, output: &mut [I24]) {
+        self.voice.render(output);
+        // SubtractiveVoice reserves a factor of 16 for mixing. The rack's
+        // scope and faders expect peaks near one quarter of full scale.
+        // Restore two of those four bits before either tap.
+        for sample in output {
+            *sample = I24::from_pcm_i32(sample.inner() << 2);
+        }
+    }
+}
+
+impl Melodic for Synth<'_> {
+    fn strike(&mut self, note: Note, slide: bool, previous: Option<Note>) {
+        // Changing pitch with the gate up preserves both envelope stages.
+        // A new live attack can replace a clip or a coalesced key release.
+        // Lower that gate first so both envelopes start a new attack.
+        if !slide && let Some(old) = previous {
+            self.voice.release(old.number);
+        }
+        self.voice.strike(note);
+    }
+
+    fn release(&mut self, pitch: u8) {
+        self.voice.release(pitch);
+    }
+
+    fn reset(&mut self) {
+        // STOP and instrument changes cut release tails and filter memory.
+        *self = Self::new(self.tuning, self.patch);
+    }
+}
+
+struct Line<V> {
+    model: V,
+    live: Option<Note>,
+    clip: Option<Note>,
+    slide: bool,
+}
+
+impl<V: Melodic> Line<V> {
+    fn new(model: V) -> Self {
+        Self {
+            model,
             live: None,
             clip: None,
             slide: false,
         }
     }
 
-    fn play(&mut self, note: Note, slide: bool) -> NoteChange {
-        self.voice.apply(Message::note_on(note, slide));
+    fn sounding(&self) -> Option<Note> {
+        self.live.or(self.clip)
+    }
+
+    fn live_note(&mut self, note: Note, slide: bool) -> NoteChange {
+        self.model.strike(note, slide, self.sounding());
+        self.live = Some(note);
         NoteChange::Play { note, slide }
+    }
+
+    fn stop(&mut self) {
+        self.live = None;
+        self.clear_clip();
+        self.model.reset();
     }
 
     fn clear_clip(&mut self) {
         self.clip = None;
         self.slide = false;
-        self.program.release_clip(|msg| self.voice.apply(msg));
+        self.model.release_clip();
     }
 
     fn release_live(&mut self, number: u8, silence: bool) -> Option<NoteChange> {
-        if self.live?.number != number {
+        let old = self.live?;
+        if old.number != number {
             return None;
         }
         self.live = None;
-        if let Some(clip) = self.clip {
-            return Some(self.play(clip, true));
+        if let Some(note) = self.clip {
+            self.model.strike(note, true, Some(old));
+            return Some(NoteChange::Play { note, slide: true });
         }
-        self.voice.apply(if silence {
-            Message::Reset
+        if silence {
+            self.model.reset();
         } else {
-            Message::NoteOff(number)
-        });
+            self.model.release(number);
+        }
         Some(NoteChange::Release)
     }
 
     fn clip_event(&mut self, message: MidiMessage) -> Option<NoteChange> {
         match message {
             MidiMessage::On(note) => {
-                let legato = self.slide || self.clip.is_some();
-                self.clip = Some(note);
+                let old = self.clip.replace(note);
                 if self.live.is_none() {
-                    return Some(self.play(note, legato));
+                    let slide = self.slide || old.is_some();
+                    self.model.strike(note, slide, old);
+                    return Some(NoteChange::Play { note, slide });
                 }
             }
             MidiMessage::Off(pitch) => {
                 if self.clip.is_some_and(|n| n.number == pitch) {
                     self.clip = None;
                     if self.live.is_none() {
-                        self.voice.apply(Message::NoteOff(pitch));
+                        self.model.release(pitch);
                         return Some(NoteChange::Release);
                     }
                 }
@@ -95,43 +208,39 @@ impl Bass {
                 // A new pattern drops the old clip's automation. A tied
                 // pitch still owns its gate across this boundary.
                 self.slide = false;
-                self.program.release_clip(|msg| self.voice.apply(msg));
+                self.model.release_clip();
             }
             MidiMessage::Control(123, _) => {
                 let released = self.clip.filter(|_| self.live.is_none());
                 if let Some(old) = released {
-                    self.voice.apply(Message::NoteOff(old.number));
+                    self.model.release(old.number);
                 }
                 self.clear_clip();
                 return released.map(|_| NoteChange::Release);
             }
             MidiMessage::Control(wavegraph_303::tb03::SLIDE_CC, value) => self.slide = value >= 64,
-            MidiMessage::Control(cc, value) => {
-                if let Some(param) = wavegraph_303::tb03::parameter(cc)
-                    && let Some(msg) = self.program.automate(param, value)
-                {
-                    self.voice.apply(msg);
-                }
-            }
+            MidiMessage::Control(cc, value) => self.model.automate(cc, value),
         }
         None
     }
 }
 
-/// Build all three models once at the host rate. The 909s borrow the same
+/// Build all models at the host rate. The 909s borrow the same
 /// read-only cymbal recordings, but advance independent playback heads.
 /// Only the selected model renders. A swap just cuts its outgoing sound.
-struct Strip {
-    bass: Bass,
+struct Strip<'a> {
+    bass: Line<Bass>,
+    synth: Line<Synth<'a>>,
     kit808: Tr808,
     kit909: Tr909<'static>,
 }
 
-impl Strip {
-    fn new(ch: usize, rate: f32, hz: u32) -> Self {
+impl<'a> Strip<'a> {
+    fn new(ch: usize, rate: f32, hz: u32, tuning: &'a Tuning) -> Self {
         let preset = FactoryPreset::ALL[Instrument::Tb303.model(ch)];
         Self {
-            bass: Bass::new(rate, preset),
+            bass: Line::new(Bass::new(rate, preset)),
+            synth: Line::new(Synth::new(tuning, Patch::initial())),
             kit808: Tr808::new(hz, 1).expect("valid host rate"),
             kit909: Tr909::factory_at_rate(hz).expect("valid host rate and cymbals"),
         }
@@ -139,11 +248,8 @@ impl Strip {
 
     fn stop(&mut self, instrument: Instrument) {
         match instrument {
-            Instrument::Tb303 => {
-                self.bass.live = None;
-                self.bass.clear_clip();
-                self.bass.voice.apply(Message::Reset);
-            }
+            Instrument::Tb303 => self.bass.stop(),
+            Instrument::Mono => self.synth.stop(),
             Instrument::Tr808 => self.kit808.send(wavegraph_808::Message::Stop),
             Instrument::Tr909 => self.kit909.stop(),
         }
@@ -157,13 +263,15 @@ impl Strip {
                 }
             }
             Instrument::Tr909 => self.kit909.note_on(note),
-            Instrument::Tb303 => {}
+            Instrument::Tb303 | Instrument::Mono => {}
         }
     }
 
     fn clip_event(&mut self, instrument: Instrument, event: MidiMessage) -> Option<NoteChange> {
-        if instrument.is_bass() {
-            return self.bass.clip_event(event);
+        match instrument {
+            Instrument::Tb303 => return self.bass.clip_event(event),
+            Instrument::Mono => return self.synth.clip_event(event),
+            Instrument::Tr808 | Instrument::Tr909 => {}
         }
         if let MidiMessage::On(note) = event {
             self.drum_note(instrument, note);
@@ -173,7 +281,7 @@ impl Strip {
 
     fn active_drums(&self, instrument: Instrument) -> u8 {
         let flags = match instrument {
-            Instrument::Tb303 => return 0,
+            Instrument::Tb303 | Instrument::Mono => return 0,
             Instrument::Tr808 => wavegraph_808::Voice::ALL.map(|v| self.kit808.voice_active(v)),
             Instrument::Tr909 => wavegraph_909::Voice::ALL.map(|v| self.kit909.voice_active(v)),
         };
@@ -185,21 +293,22 @@ impl Strip {
 
     fn render(&mut self, instrument: Instrument, out: &mut [I24]) {
         match instrument {
-            Instrument::Tb303 => mono(&mut self.bass.voice, out),
+            Instrument::Tb303 => mono(&mut self.bass.model.voice, out),
+            Instrument::Mono => self.synth.model.render(out),
             Instrument::Tr808 => mono(&mut self.kit808, out),
             Instrument::Tr909 => mono(&mut self.kit909, out),
         }
     }
 }
 
-pub(crate) struct Rack<P = ()> {
+pub(crate) struct Rack<'a, P = ()> {
     pub(crate) sequence: Sequence,
-    strips: [Strip; 4],
+    strips: [Strip<'a>; 4],
     mixer: ChannelMixer<4>,
     pub(crate) output: Output<P>,
 }
 
-// Every voice implements Process with a mono Q23 mix as outlet zero.
+// Process-based voices use outlet zero for the mono Q23 mix.
 fn mono<M>(voice: &mut impl Process<M, I24>, output: &mut [I24]) {
     voice.process(&mut ProcessContext {
         frames: output.len(),
@@ -211,28 +320,51 @@ fn mono<M>(voice: &mut impl Process<M, I24>, output: &mut [I24]) {
 }
 
 #[cfg(test)]
-impl Rack<()> {
+impl Rack<'static, ()> {
     pub(crate) fn new(rate: f32) -> Self {
         Self::with_port(rate, ())
     }
 }
 
-impl<P: Port> Rack<P> {
+impl<'a, P: Port> Rack<'a, P> {
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "The SDK reports a physical sample rate in Hz; bound malformed hosts before constructing the clock."
     )]
-    pub(crate) fn with_port(rate: f32, port: P) -> Self {
+    fn host_rate(rate: f32) -> (f32, u32) {
         let rate = if rate.is_finite() && (1_000.0..=384_000.0).contains(&rate) {
             rate
         } else {
             48_000.0
         };
-        let hz = (rate + 0.5) as u32;
+        (rate, (rate + 0.5) as u32)
+    }
+
+    /// The host keeps one tuning table alive for the whole session. A
+    /// mutable slot prevents replacing it while any voice still borrows it.
+    pub(crate) fn with_tuning(rate: f32, port: P, storage: &'a mut Option<Tuning>) -> Self {
+        let (rate, hz) = Self::host_rate(rate);
+        let tuning = storage.insert(Tuning::new(hz, 1).expect("valid host clock"));
+        Self::build(rate, hz, port, tuning)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_port(rate: f32, port: P) -> Self {
+        let (rate, hz) = Self::host_rate(rate);
+        let tuning = match hz {
+            3200 => &const { Tuning::new(3200, 1).expect("sequencer test clock") },
+            44100 => &const { Tuning::new(44100, 1).expect("CD clock") },
+            48000 => &const { Tuning::new(48000, 1).expect("studio clock") },
+            _ => unreachable!("use with_tuning for other test clocks"),
+        };
+        Self::build(rate, hz, port, tuning)
+    }
+
+    fn build(rate: f32, hz: u32, port: P, tuning: &'a Tuning) -> Self {
         Self {
             sequence: Sequence::new(hz),
-            strips: core::array::from_fn(|ch| Strip::new(ch, rate, hz)),
+            strips: core::array::from_fn(|ch| Strip::new(ch, rate, hz, tuning)),
             mixer: ChannelMixer::new().with_dry_headroom(1),
             output: Output::new(port),
         }
@@ -255,36 +387,49 @@ impl<P: Port> Rack<P> {
         if let Some(ch) = BASS_TRACKS
             .iter()
             .position(|&track| Some(track) == route.source())
-            && self.sequence.instrument(ch).is_bass()
-            && let Some(note) = self.strips[ch].bass.live.or(self.strips[ch].bass.clip)
+            && let Some(note) = self.gate(ch)
         {
             self.output
                 .send(BASS_TRACKS[ch], 0, NoteChange::Play { note, slide: false });
         }
     }
 
+    pub(crate) fn gate(&self, channel: usize) -> Option<Note> {
+        match self.sequence.instrument(channel) {
+            Instrument::Tb303 => self.strips[channel].bass.sounding(),
+            Instrument::Mono => self.strips[channel].synth.sounding(),
+            Instrument::Tr808 | Instrument::Tr909 => None,
+        }
+    }
+
+    pub(crate) fn set_synth(&mut self, channel: usize, patch: Patch) {
+        let synth = &mut self.strips[channel].synth.model;
+        patch.apply_changes(synth.patch, &mut synth.voice);
+        synth.patch = patch;
+    }
+
     pub(crate) fn bass_message(&mut self, channel: usize, message: Message) {
-        let bass = &mut self.strips[channel].bass;
+        let bass = &mut self.strips[channel].bass.model;
         if let Some(message) = bass.program.edit(message, ManualPolicy::TakeOver) {
             bass.voice.apply(message);
         }
     }
 
     pub(crate) fn bass_preset(&mut self, channel: usize, preset: FactoryPreset) {
-        let bass = &mut self.strips[channel].bass;
+        let bass = &mut self.strips[channel].bass.model;
         bass.program.recall(preset, |msg| bass.voice.apply(msg));
     }
 
     #[cfg(test)]
     pub(crate) fn program(&self, channel: usize) -> &Program {
-        self.strips[channel].bass.program.base()
+        self.strips[channel].bass.model.program.base()
     }
 
     pub(crate) fn automation(&self, channel: usize) -> [u8; Parameter::ALL.len()] {
-        if !self.sequence.instrument(channel).is_bass() {
+        if self.sequence.instrument(channel) != Instrument::Tb303 {
             return [u8::MAX; Parameter::ALL.len()];
         }
-        let performance = &self.strips[channel].bass.program;
+        let performance = &self.strips[channel].bass.model.program;
         Parameter::ALL.map(|p| performance.automated(p).unwrap_or(u8::MAX))
     }
 
@@ -308,7 +453,7 @@ impl<P: Port> Rack<P> {
                     strip.kit909.set_gain(v, value);
                 }
             }
-            Instrument::Tb303 => {}
+            Instrument::Tb303 | Instrument::Mono => {}
         }
     }
 
@@ -336,21 +481,22 @@ impl<P: Port> Rack<P> {
         let note = Note { number, velocity };
         let strip = &mut self.strips[channel];
         let instrument = self.sequence.instrument(channel);
-        if instrument.is_bass() {
-            let bass = &mut strip.bass;
-            bass.live = Some(note);
-            let change = bass.play(note, slide);
-            self.output.send(BASS_TRACKS[channel], 0, change);
-        } else {
-            strip.drum_note(instrument, note);
-        }
+        let change = match instrument {
+            Instrument::Tb303 => strip.bass.live_note(note, slide),
+            Instrument::Mono => strip.synth.live_note(note, slide),
+            Instrument::Tr808 | Instrument::Tr909 => return strip.drum_note(instrument, note),
+        };
+        self.output.send(BASS_TRACKS[channel], 0, change);
     }
 
     pub(crate) fn release(&mut self, channel: usize, number: u8, silence: bool) {
         let strip = &mut self.strips[channel];
-        if self.sequence.instrument(channel).is_bass()
-            && let Some(change) = strip.bass.release_live(number, silence)
-        {
+        let change = match self.sequence.instrument(channel) {
+            Instrument::Tb303 => strip.bass.release_live(number, silence),
+            Instrument::Mono => strip.synth.release_live(number, silence),
+            Instrument::Tr808 | Instrument::Tr909 => None,
+        };
+        if let Some(change) = change {
             self.output.send(BASS_TRACKS[channel], 0, change);
         }
     }
@@ -425,8 +571,71 @@ mod tests {
     use wavegraph_sequencer::Transport;
 
     #[test]
+    fn mono_tracks_the_shared_voice_across_clocks_legato_and_release() {
+        for (rate, hz) in [(44_100., 44_100), (48_000., 48_000), (96_000., 96_000)] {
+            let mut storage = None;
+            let mut rack = Rack::with_tuning(rate, (), &mut storage);
+            rack.assign(3, Instrument::Mono, 0);
+            let tuning = Tuning::new(hz, 1).expect("test clock");
+            let mut reference = SubtractiveVoice::new(&tuning);
+            Patch::initial().apply(&mut reference);
+            let low = Note {
+                number: 48,
+                velocity: 104,
+            };
+            let high = Note {
+                number: 60,
+                velocity: 112,
+            };
+            let compare = |rack: &mut Rack, voice: &mut SubtractiveVoice<'_>| {
+                let mut expected = [I24::SILENCE; 127];
+                let mut actual = [I24::SILENCE; 127];
+                voice.render(&mut expected);
+                rack.strips[3].render(Instrument::Mono, &mut actual);
+                assert_eq!(
+                    actual,
+                    expected.map(|sample| I24::from_pcm_i32(sample.inner() << 2))
+                );
+                assert!(actual.iter().any(|s| *s != I24::SILENCE));
+            };
+            rack.live_note(3, low.number, low.velocity, false);
+            reference.strike(low);
+            for _ in 0..6 {
+                compare(&mut rack, &mut reference);
+            }
+
+            // A 303 clip's CC cannot move the Monosynth's filter.
+            rack.strips[3].clip_event(
+                Instrument::Mono,
+                MidiMessage::Control(Parameter::Cutoff.cc(), 0),
+            );
+            rack.live_note(3, high.number, high.velocity, true);
+            reference.strike(high);
+            rack.release(3, low.number, false);
+            assert_eq!(rack.gate(3), Some(high));
+            compare(&mut rack, &mut reference);
+
+            // A fresh strike on the same key has a new attack, even when
+            // the release and strike land within one audio callback.
+            rack.live_note(3, high.number, high.velocity, false);
+            reference.release(high.number);
+            reference.strike(high);
+            compare(&mut rack, &mut reference);
+
+            rack.release(3, high.number, false);
+            reference.release(high.number);
+            assert_eq!(rack.gate(3), None);
+            compare(&mut rack, &mut reference);
+            rack.stop();
+            let mut out = [1.; 128];
+            rack.render(&mut out);
+            assert_eq!(out, [0.; 128]);
+        }
+    }
+
+    #[test]
     fn four_copies_play_independently_and_a_swap_only_cuts_its_own_tail() {
-        for instrument in [Instrument::Tb303, Instrument::Tr808, Instrument::Tr909] {
+        for instrument in Instrument::ALL {
             let mut rack = Rack::new(48_000.);
             for channel in 0..4 {
                 rack.assign(channel, instrument, 0);
@@ -435,7 +644,7 @@ mod tests {
             let mut block = [0.; 256];
             let peaks = rack.render(&mut block);
             assert!(peaks.into_iter().all(|p| p > 0), "{instrument:?} {peaks:?}");
-            if instrument.is_bass() {
+            if instrument.is_melodic() {
                 assert_eq!(rack.active_drums(), [0; 4]);
             } else {
                 assert_eq!(rack.active_drums(), [1; 4]);
@@ -448,7 +657,7 @@ mod tests {
 
             // Leaving and returning before the next render must not let a
             // held key or the remainder of a kick reappear on strip four.
-            let other = if instrument.is_bass() {
+            let other = if instrument.is_melodic() {
                 Instrument::Tr909
             } else {
                 Instrument::Tb303
@@ -482,6 +691,7 @@ mod tests {
             match block {
                 1 => swapped.assign(3, Instrument::Tb303, 0),
                 37 => swapped.assign(3, Instrument::Tr808, 1),
+                60 => swapped.assign(3, Instrument::Mono, 0),
                 79 => swapped.assign(3, Instrument::Tr909, 2),
                 _ => {}
             }
@@ -511,7 +721,7 @@ mod tests {
         assert_eq!(rack.automation(3)[param as usize], u8::MAX);
         assert_eq!(rack.program(3), &saved);
         assert_eq!(
-            rack.strips[3].bass.program.effective(param),
+            rack.strips[3].bass.model.program.effective(param),
             param.message(84)
         );
     }
@@ -626,7 +836,7 @@ mod tests {
         assert_eq!(rack.automation(0)[param as usize], 12);
         rack.stop();
         assert_eq!(
-            rack.strips[0].bass.program.effective(param),
+            rack.strips[0].bass.model.program.effective(param),
             param.message(75)
         );
         assert_eq!(*rack.program(1), untouched);

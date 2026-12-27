@@ -8,6 +8,7 @@ mod bass;
 pub(crate) mod drums;
 pub(crate) mod mixer;
 mod picker;
+pub(crate) mod synth;
 
 pub(crate) use picker::hit as picker_hit;
 
@@ -170,11 +171,12 @@ pub(crate) fn header_hit(x: i32, y: i32) -> Option<usize> {
     }
 }
 
-pub(crate) fn scheme(model: usize) -> ColorScheme {
-    match model {
-        2 => wavegraph_808::Tr808::COLOR_SCHEME,
-        3 => wavegraph_909::Tr909::COLOR_SCHEME,
-        _ => Tb303::COLOR_SCHEME,
+pub(crate) fn scheme(instrument: Instrument) -> ColorScheme {
+    match instrument {
+        Instrument::Tb303 => Tb303::COLOR_SCHEME,
+        Instrument::Tr808 => wavegraph_808::Tr808::COLOR_SCHEME,
+        Instrument::Tr909 => wavegraph_909::Tr909::COLOR_SCHEME,
+        Instrument::Mono => wavegraph_monosynth::Monosynth::COLOR_SCHEME,
     }
 }
 
@@ -224,24 +226,23 @@ impl Header {
             }
         }
         let secondary = ink(back, rgb565(rack::MUTED));
-        frame.text(
-            Point::new(153, 2),
-            self.instrument.name(),
-            LEGEND,
-            1,
-            secondary,
-        );
-        frame.text(
-            Point::new(196, 2),
-            if self.instrument.is_bass() {
+        if self.instrument == Instrument::Mono {
+            frame.text(Point::new(153, 2), "WAVEFORM", LEGEND, 1, secondary);
+        } else {
+            frame.text(
+                Point::new(153, 2),
+                self.instrument.name(),
+                LEGEND,
+                1,
+                secondary,
+            );
+            let kind = if self.instrument == Instrument::Tb303 {
                 "PRESET"
             } else {
                 "VOICE"
-            },
-            LEGEND,
-            1,
-            secondary,
-        );
+            };
+            frame.text(Point::new(196, 2), kind, LEGEND, 1, secondary);
+        }
         frame.text(
             Point::new(153, 14),
             self.title,
@@ -378,7 +379,7 @@ fn scope(frame: &mut Frame<'_>, trace: &Trace) {
     );
 }
 
-fn help(frame: &mut Frame<'_>, sequencer: bool) {
+fn help(frame: &mut Frame<'_>, sequencer: bool, instrument: Instrument) {
     let bg = rgb565(rack::PLATE);
     frame.rect(0, 32, 480, 250, bg);
     let guide = if sequencer {
@@ -393,6 +394,19 @@ fn help(frame: &mut Frame<'_>, sequencer: bool) {
             ("SHIFT + REC", "Save patterns while stopped"),
             ("SHIFT + A", "Swap instrument. Release SHIFT to load"),
             ("HOME", "Return to the sequencer"),
+        ]
+    } else if instrument == Instrument::Mono {
+        [
+            ("A / CHANNEL", "Select channel. Tap active tab to swap"),
+            ("SHIFT + A", "Swap instrument. Release SHIFT to load"),
+            ("B / SOUND", "Select wave or change VCF ENV source"),
+            ("F5 / PAGE", "Tone, amp envelope, filter envelope"),
+            ("TONE 1-4", "Cutoff, VCF depth, shape, PWM rate"),
+            ("SQUARE", "Raise PWM rate to sweep pulse width"),
+            ("ENV 1-4", "Attack, decay, sustain, release"),
+            ("FOLLOW AMP", "Both envelopes use the amp controls"),
+            ("F6 / SEQ", "Edit patterns. DATA selects a pattern"),
+            ("F1 / OUT", "Route this synth to MIDI and CV/gate"),
         ]
     } else {
         [
@@ -428,7 +442,7 @@ fn help(frame: &mut Frame<'_>, sequencer: bool) {
 }
 
 fn badge(frame: &mut Frame<'_>, channel: usize, instrument: Instrument) {
-    let theme = scheme(instrument.model(channel)).to_rgb565();
+    let theme = scheme(instrument).to_rgb565();
     let bg = theme.selected.fill;
     frame.rect(3, 35, 60, 72, theme.ink);
     frame.rect(5, 37, 56, 68, bg);
@@ -446,6 +460,7 @@ fn badge(frame: &mut Frame<'_>, channel: usize, instrument: Instrument) {
 enum Body {
     Picker(picker::View),
     Bass(bass::View),
+    Synth(synth::View),
     Drums(drums::DrumPanel),
     Mixer(mixer::View),
     Sequence {
@@ -487,11 +502,18 @@ impl Display {
         let state = &controls.settings;
         let instrument = controls.instrument(ch);
         let model = instrument.model(ch);
+        let gate = if instrument == Instrument::Mono {
+            meters.gate(ch, controls.patterns.assignments()[ch])
+        } else {
+            None
+        };
         let header = Header {
             channel: ch,
             instrument,
             can_swap: controls.page != Page::Help && controls.picker.is_none(),
-            title: if instrument.is_bass() {
+            title: if instrument == Instrument::Mono {
+                state.synth[ch].wave_name()
+            } else if instrument == Instrument::Tb303 {
                 FactoryPreset::ALL[usize::from(state.bass[ch].preset)].name()
             } else if controls.page == Page::Seq {
                 drums::voice_label(model, controls.patterns.voice(ch))
@@ -501,7 +523,11 @@ impl Display {
             bpm: state.transport.bpm,
             slot: controls.patterns.slot(ch),
             playing: state.transport.playing(),
-            note: controls.live_note().map(|n| n.0),
+            note: if instrument == Instrument::Mono {
+                gate.map(|note| note.number)
+            } else {
+                controls.live_note().map(|n| n.0)
+            },
         };
         let footer = Footer {
             page: controls.page,
@@ -535,7 +561,12 @@ impl Display {
             })
         } else {
             match controls.page {
-                Page::Sound if instrument.is_bass() => Body::Bass(bass::View {
+                Page::Sound if instrument == Instrument::Mono => Body::Synth(synth::View {
+                    patch: state.synth[ch],
+                    page: controls.synth_page[ch],
+                    velocity: gate.map(|note| note.velocity),
+                }),
+                Page::Sound if instrument == Instrument::Tb303 => Body::Bass(bass::View {
                     program: state.bass[ch].program,
                     automation: automation[ch],
                     bank: controls.row[ch],
@@ -572,7 +603,12 @@ impl Display {
         if self.footer != Some(footer) || host_focus {
             footer.draw(&mut frame);
         }
-        if old != Some(body) {
+        // The synth scope overlaps the temporary channel badge. Reapply
+        // the badge even when the only change underneath is a new sweep.
+        let new_sweep = matches!(body, Body::Synth(v) if v.page == crate::synth::Page::Tone)
+            && self.trace != *trace;
+        let changed = old != Some(body) || new_sweep;
+        if changed {
             match body {
                 Body::Picker(view) => view.draw(
                     &mut frame,
@@ -591,6 +627,15 @@ impl Display {
                         None
                     },
                 ),
+                Body::Synth(view) => {
+                    let previous = if let Some(Body::Synth(v)) = old {
+                        Some(v)
+                    } else {
+                        None
+                    };
+                    view.draw(&mut frame, previous, trace, new_sweep);
+                    self.trace = *trace;
+                }
                 Body::Drums(kit) => drums::draw(
                     &mut frame,
                     &kit,
@@ -631,7 +676,7 @@ impl Display {
                         }
                     }
                 }
-                Body::Help => help(&mut frame, controls.before_help == Page::Seq),
+                Body::Help => help(&mut frame, controls.before_help == Page::Seq, instrument),
             }
         }
         if matches!(body, Body::Bass(..))
@@ -640,7 +685,7 @@ impl Display {
             scope(&mut frame, trace);
             self.trace = *trace;
         }
-        if overlay && (!self.badge || old != Some(body)) {
+        if overlay && (!self.badge || changed) {
             badge(&mut frame, ch, instrument);
         }
         self.header = Some(header);
@@ -672,7 +717,10 @@ mod tests {
                 let pixel = 35 * 480 + 3;
                 assert_eq!(
                     retained[pixel],
-                    scheme(channel).to_rgb565().ink.into_storage()
+                    scheme(controls.instrument(channel))
+                        .to_rgb565()
+                        .ink
+                        .into_storage()
                 );
                 cache.draw(&mut retained, &mut controls, &meters, &FLAT, sounding);
                 fresh.fill(0xbeef);
@@ -685,6 +733,29 @@ mod tests {
                 cache.draw(&mut retained, &mut controls, &meters, &FLAT, sounding);
                 assert_eq!(retained.as_slice(), fresh.as_slice());
             }
+        }
+    }
+
+    #[test]
+    fn moving_synth_scope_preserves_the_channel_badge_until_it_expires() {
+        let mut controls = Controls::new();
+        controls.assign(0, Instrument::Mono);
+        controls.overlay = 2;
+        let meters = Meters::new();
+        let mut display = Display::new();
+        let mut retained = [0; PIXELS];
+        let mut fresh = [0; PIXELS];
+        for trace in [FLAT, [127; crate::scope::WIDTH], FLAT] {
+            let countdown = controls.overlay;
+            let sounding = [[255; 10]; 4];
+            display.draw(&mut retained, &mut controls, &meters, &trace, sounding);
+            controls.overlay = countdown;
+            fresh.fill(0xbeef);
+            Display::new().draw(&mut fresh, &mut controls, &meters, &trace, sounding);
+            assert!(
+                retained == fresh,
+                "scope redraw with badge timer {countdown}"
+            );
         }
     }
 

@@ -26,26 +26,12 @@ impl EnvelopeTarget {
     }
 }
 
-fn turn_time(us: u32, delta: i8, steps: &[u32]) -> u32 {
-    if delta == 0 {
-        return us;
-    }
-    let index = steps.partition_point(|&time| time < us);
-    let next = index.saturating_add_signed(isize::from(delta));
-    steps[next.min(steps.len().saturating_sub(1))]
-}
-
 impl EnvelopeControls {
     pub(super) const fn new(adsr: Adsr) -> Self {
         Self(adsr)
     }
 
-    pub(super) const INITIAL: Self = Self(Adsr {
-        attack_us: 8_000,
-        decay_us: 160_000,
-        sustain_percent: 70,
-        release_us: 125_000,
-    });
+    pub(super) const INITIAL: Self = Self(wavegraph_monosynth::controls::INITIAL_AMP);
 
     pub(super) const WAVETABLE: Self = Self(wavegraph_wavetable::DEFAULT_ENVELOPE);
     pub(super) const WAVETABLE_POSITION: Self =
@@ -53,16 +39,13 @@ impl EnvelopeControls {
     pub(super) const SUPER_SAW_AMP: Self = Self(wavegraph_supersaw::DEFAULT_AMP_ENVELOPE);
     pub(super) const SUPER_SAW_FILTER: Self = Self(wavegraph_supersaw::DEFAULT_FILTER_ENVELOPE);
 
-    fn turn_shape(&mut self, [a, d, s]: [i8; 3], attack: &[u32], decay: &[u32]) {
-        self.0.attack_us = turn_time(self.0.attack_us, a, attack);
-        self.0.decay_us = turn_time(self.0.decay_us, d, decay);
-        self.0.sustain_percent = self.0.sustain_percent.saturating_add_signed(s).min(100);
-    }
-
-    pub(super) fn turn(&mut self, [a, d, s, r]: [i8; 4]) {
-        // SH-101 panel ranges: attack starts at 1.5 ms; decay and release at 2 ms.
-        self.turn_shape([a, d, s], &TIME_US[1..=34], &TIME_US[2..]);
-        self.0.release_us = turn_time(self.0.release_us, r, &TIME_US[2..]);
+    pub(super) fn turn(&mut self, changes: [i8; 4]) {
+        for (stage, delta) in wavegraph_monosynth::controls::Stage::ALL
+            .into_iter()
+            .zip(changes)
+        {
+            stage.turn(&mut self.0, delta);
+        }
     }
 
     pub(super) const fn adsr(self) -> Adsr {

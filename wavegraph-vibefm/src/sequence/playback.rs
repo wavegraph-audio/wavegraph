@@ -1,6 +1,6 @@
 //! Merge a latched sixteenth with its underlying MIDI events. The shared
 //! cursor delivers original messages in order, then asks for any new notes.
-//! Only the bass lines need to hand an open gate across a step boundary.
+//! Both melodic instruments hand an open gate across a step boundary.
 
 use super::{Clip, Cursor, Edit, Instrument, Lane, MidiMessage, Pattern, TICKS_PER_STEP};
 use crate::{
@@ -129,10 +129,10 @@ impl<F: FnMut(usize, MidiMessage)> Gate<'_, F> {
         let target = step.saturating_mul(TICKS_PER_STEP);
         let index = steps.clip.events.partition_point(|e| e.tick() < target);
 
-        // A kit's two-tick strikes always end inside their step. A 303
-        // can have a release on or after the next step. Pair skipped
+        // A kit's two-tick strikes always end inside their step. Melodic
+        // clips can release a note on or after the next step. Pair skipped
         // attacks with their releases, including any still to come.
-        if !self.instrument.is_bass() || step == 0 {
+        if !self.instrument.is_melodic() || step == 0 {
             return Cursor::at_step(step, index, Edit::INHERIT);
         }
 
@@ -165,7 +165,7 @@ impl<F: FnMut(usize, MidiMessage)> Gate<'_, F> {
         // Releases in the omitted tail will never arrive. Forget their
         // suppression bits before a new note can reuse the same pitch.
         self.notes.suppressed = Suppressed::EMPTY;
-        if !self.instrument.is_bass() {
+        if !self.instrument.is_melodic() {
             return;
         }
         // A factory overlap was written for a destination we just skipped.
@@ -197,7 +197,7 @@ impl<F: FnMut(usize, MidiMessage)> Gate<'_, F> {
                     self.send(MidiMessage::Control(SLIDE_CC, self.notes.slide_cc));
                 }
 
-                // Strike first so the 303 and MIDI output see a legato
+                // Strike first so the voice and MIDI output see a legato
                 // change. A repeated pitch can change its accent but its
                 // old release would also close the incoming note.
                 self.notes.held = Some(note.number);
@@ -257,7 +257,7 @@ impl<F: FnMut(usize, MidiMessage)> Playback<Edit> for Gate<'_, F> {
     type Error = Infallible;
 
     fn begin_step(&mut self, _: Position, previous: &Edit, next: &Edit) -> Result<(), Infallible> {
-        if !self.instrument.is_bass() {
+        if !self.instrument.is_melodic() {
             self.notes.original_drums = 0;
             return Ok(());
         }
@@ -294,7 +294,7 @@ impl<F: FnMut(usize, MidiMessage)> Playback<Edit> for Gate<'_, F> {
         edit: &Edit,
         message: MidiMessage,
     ) -> Result<(), Infallible> {
-        if !self.instrument.is_bass() {
+        if !self.instrument.is_melodic() {
             self.original_drum(*edit, message);
         } else if !edit.blank() || !matches!(message, MidiMessage::Control(..)) {
             let replace = edit.bass() != BassEdit::Inherit;
@@ -308,7 +308,7 @@ impl<F: FnMut(usize, MidiMessage)> Playback<Edit> for Gate<'_, F> {
     }
 
     fn edited(&mut self, at: Position, edit: &Edit) -> Result<(), Infallible> {
-        if !self.instrument.is_bass() {
+        if !self.instrument.is_melodic() {
             self.inserted_drums(at.phase, *edit);
             return Ok(());
         }

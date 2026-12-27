@@ -10,6 +10,7 @@ use crate::{
     output::{DISCONNECTED, Port},
     panel::drums::DrumPanel,
     rack::Rack,
+    synth::Patch,
 };
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use wavegraph_303::{FactoryPreset, Message, Parameter, Program};
@@ -68,6 +69,7 @@ pub(crate) struct Settings {
     pub(crate) revision: u32,
     pub(crate) note_route: NoteRoute<u8>,
     pub(crate) bass: [Bass; 4],
+    pub(crate) synth: [Patch; 4],
     pub(crate) levels: [u8; 4],
     pub(crate) muted: [bool; 4],
     pub(crate) kits: [DrumPanel; 4],
@@ -83,6 +85,7 @@ impl Settings {
             bass: core::array::from_fn(|ch| {
                 Bass::new(u8::try_from(Instrument::Tb303.model(ch)).expect("bass preset"))
             }),
+            synth: [Patch::initial(); 4],
             revision: 0,
             note_route: DISCONNECTED,
             levels: [127; 4],
@@ -144,8 +147,11 @@ impl Settings {
                 }
             }
             // A last knob edit can share a snapshot with a switch away.
-            // Keep it on the parked 303, but never send it live keys.
-            if !rack.sequence.instrument(ch).is_bass() {
+            // Keep it on the parked instrument, but never send it live keys.
+            if self.synth[ch] != before.synth[ch] {
+                rack.set_synth(ch, self.synth[ch]);
+            }
+            if !rack.sequence.instrument(ch).is_melodic() {
                 continue;
             }
             let gate = self.notes[ch];
@@ -162,7 +168,7 @@ impl Settings {
         }
         for (ch, kit) in self.kits.iter().enumerate() {
             let instrument = rack.sequence.instrument(ch);
-            if instrument.is_bass() {
+            if instrument.is_melodic() {
                 continue;
             }
             apply_kit(rack, ch, kit, Some(&before.kits[ch]));
@@ -306,7 +312,7 @@ impl Reader<'_> {
             let next = snapshot.assignments[ch];
             if next != self.assignments[ch] {
                 rack.assign(ch, next.instrument, slot);
-                if !next.instrument.is_bass() {
+                if !next.instrument.is_melodic() {
                     apply_kit(rack, ch, &snapshot.settings.kits[ch], None);
                 }
                 self.assignments[ch] = next;
@@ -326,6 +332,7 @@ impl Reader<'_> {
 pub(crate) struct Meters {
     peaks: [AtomicU32; 4],
     active: AtomicU32,
+    gates: [AtomicU32; 4],
     assignments: [AtomicU32; 4],
     // Each playhead carries the sounding slot, even before the audio thread
     // has received a newly selected one from the UI.
@@ -336,6 +343,7 @@ impl Meters {
         Self {
             peaks: [const { AtomicU32::new(0) }; 4],
             active: AtomicU32::new(0),
+            gates: [const { AtomicU32::new(0) }; 4],
             assignments: [const { AtomicU32::new(0) }; 4],
             steps: [const { AtomicU32::new(u32::MAX) }; 4],
         }
@@ -352,6 +360,12 @@ impl Meters {
         self.active
             .store(u32::from_le_bytes(rack.active_drums()), Relaxed);
         for (i, meter) in self.steps.iter().enumerate() {
+            // Pitch and velocity must describe the same held key. A zero
+            // velocity identifies a closed gate, even during the release tail.
+            let gate = rack
+                .gate(i)
+                .map_or(0, |n| u32::from_le_bytes([n.number, n.velocity, 0, 0]));
+            self.gates[i].store(gate, Relaxed);
             let (slot, step) = rack.sequence.position(i).unwrap_or((255, 255));
             let [lo, hi, ..] = rack.sequence.generation().to_le_bytes();
             meter.store(u32::from_le_bytes([slot, step, lo, hi]), Relaxed);
@@ -374,9 +388,19 @@ impl Meters {
             0
         }
     }
+    pub(crate) fn gate(&self, channel: usize, assignment: Assignment) -> Option<Note> {
+        if !self.current(channel, assignment) {
+            return None;
+        }
+        let [number, velocity, ..] = self.gates[channel].load(Relaxed).to_le_bytes();
+        (velocity != 0).then_some(Note { number, velocity })
+    }
     pub(crate) fn clear(&self) {
         self.take_peaks();
         self.active.store(0, Relaxed);
+        for gate in &self.gates {
+            gate.store(0, Relaxed);
+        }
         for generation in &self.assignments {
             generation.store(0, Relaxed);
         }

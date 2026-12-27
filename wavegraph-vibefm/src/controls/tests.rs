@@ -255,6 +255,89 @@ fn tap(c: &mut Controls, x: u16, y: u16) {
     finger(c, 2, x, y);
 }
 
+#[test]
+fn monosynth_encoder_pages_preserve_pwm_and_independent_contours() {
+    use crate::{
+        instrument::Instrument,
+        synth::Page::{Amp, Filter, Tone},
+    };
+
+    let mut c = Controls::new();
+    button(&mut c, 6, true);
+    turn(&mut c, 4, 3.);
+    button(&mut c, 6, false);
+    assert_eq!(c.instrument(0), Instrument::Mono);
+    assert_eq!(c.fifth_label(), c"PAGE");
+    assert_eq!(c.settings.synth[0].value(Tone, 0).as_str(), "1250 Hz");
+    assert_eq!(c.settings.synth[0].label(Tone, 2), "PWM AMT");
+    turn(&mut c, 5, -1.);
+    assert_eq!(c.settings.synth[0].wave_name(), "SAWTOOTH");
+    assert_eq!(c.settings.synth[0].position(Tone, 3), None);
+    turn(&mut c, 3, -127.);
+    turn(&mut c, 5, 1.);
+    assert_eq!(c.settings.synth[0].value(Tone, 3).as_str(), "1.6 Hz");
+    turn(&mut c, 3, -127.);
+    assert_eq!(c.settings.synth[0].label(Tone, 2), "SHAPE");
+
+    button(&mut c, 4, true);
+    assert_eq!(c.synth_page[0], Amp);
+    turn(&mut c, 2, -9.);
+    button(&mut c, 4, true);
+    assert_eq!(c.synth_page[0], Filter);
+    turn(&mut c, 2, 5.);
+    let independent = c.settings.synth[0].envelope(Filter);
+    assert_eq!(independent.sustain_percent, 33);
+    turn(&mut c, 5, -1.);
+    assert_eq!(c.settings.synth[0].envelope(Filter).sustain_percent, 61);
+    turn(&mut c, 2, 1.);
+    turn(&mut c, 5, 1.);
+    assert_eq!(c.settings.synth[0].envelope(Filter), independent);
+    assert_eq!(c.settings.synth[0].envelope(Amp).sustain_percent, 62);
+    button(&mut c, 4, true);
+    assert_eq!(c.synth_page[0], Tone);
+}
+
+#[test]
+fn mono_touch_gestures_cannot_leak_between_controls_or_copies() {
+    use crate::{
+        instrument::Instrument,
+        synth::Page::{Amp, Filter, Tone},
+    };
+
+    let mut c = Controls::new();
+    tap(&mut c, 16, 10);
+    tap(&mut c, 80, 225);
+    assert_eq!(c.instrument(0), Instrument::Mono);
+    let factory = c.settings.synth[0];
+    finger(&mut c, 0, 180, 227);
+    assert_eq!(c.settings.synth[0].position(Tone, 1), Some((50, 100)));
+    finger(&mut c, 1, 60, 100);
+    assert_eq!(c.settings.synth[0].position(Tone, 1), Some((100, 100)));
+    button(&mut c, 4, true);
+    finger(&mut c, 1, 180, 255);
+    assert_eq!(c.settings.synth[0].envelope(Amp), factory.envelope(Amp));
+    finger(&mut c, 2, 180, 255);
+
+    tap(&mut c, 400, 150);
+    finger(&mut c, 0, 300, 252);
+    turn(&mut c, 5, -1.);
+    finger(&mut c, 1, 300, 202);
+    assert_eq!(c.settings.synth[0].envelope(Filter), factory.envelope(Amp));
+    finger(&mut c, 2, 300, 202);
+    tap(&mut c, 400, 52);
+    assert_eq!(c.settings.synth[0].envelope(Filter).sustain_percent, 0);
+
+    c.assign(1, Instrument::Mono);
+    finger(&mut c, 0, 300, 227);
+    let edited = c.settings.synth[0];
+    turn(&mut c, 4, 1.);
+    finger(&mut c, 1, 300, 202);
+    assert_eq!(c.settings.synth[1], factory);
+    c.assign(0, Instrument::Tb303);
+    c.assign(0, Instrument::Mono);
+    assert_eq!(c.settings.synth[0], edited);
+}
+
 fn pad(c: &mut Controls, step: u8, velocity: u8) {
     emit(
         c,

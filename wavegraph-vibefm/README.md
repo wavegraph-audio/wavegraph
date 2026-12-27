@@ -7,8 +7,8 @@
 Start with two 303 bass lines, an 808, and a 909 on a four-channel mixer
 and sample-clocked sequencer. Press **PLAY** to hear the factory rack.
 Turn **A** to select a channel and **SHIFT+A** to change its instrument.
-Each channel can run any of the three instruments, including four copies
-of the same model.
+Each channel can run a TB-303, TR-808, TR-909, or Monosynth. You can
+load four copies of the same instrument.
 
 ## Play
 
@@ -24,7 +24,7 @@ The bundle includes the touch manifest for direct fader and dial drags.
 | SHIFT+A | Browse instruments on this channel. Release SHIFT to load, or press F2 to cancel. |
 | Selected channel tab or MENU | Open the instrument picker without holding SHIFT. |
 | PLAY / STOP | Start the rack from the beginning or stop playback and silence held notes. The rack starts stopped. |
-| F1 OUT | Connect the selected 303 track to MIDI and CV/gate. Press again on that bass track, or press on a drum track, to disconnect. |
+| F1 OUT | Connect a 303 or Monosynth to MIDI and CV/gate. Press again on that track, or press on a drum track, to disconnect. |
 | F2 / K1 / RETURN | Open the selected instrument's sound panel. |
 | F3 / K5 | Open the mixer. Encoders 1 through 4 set the four channel levels. Tap a fader to set it or drag it to ride the level. |
 | F4 | Mute or unmute the selected channel. Each mixer strip also has its own mute button. The fader setting survives mute. |
@@ -75,10 +75,41 @@ slide, and velocities of 100 or higher accent a note. Releasing the latest
 note returns to the previous held note. The VIBE octave buttons transpose
 the keys.
 
-To sequence an external synth, select any 303 with **A** and press
+### Monosynth
+
+On channel 2, hold **SHIFT**, turn **A** three clicks right from the 303,
+and release **SHIFT**. Press **PLAY** to hear the high line through a
+square wave with slow pulse-width modulation (PWM). Each Monosynth has
+its own copy of the low or high pattern bank. Edits to the 303 stay with
+the 303.
+
+On **F2 SOUND**, tap a page or cycle through the three with **F5 PAGE**.
+Drag a fader or turn its numbered encoder. The green trace on TONE shows
+the voice after its amplifier. The envelope pages show the contour being
+edited.
+
+| Page | B | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- | --- |
+| TONE | Sine, triangle, saw, or square | Cutoff | Filter envelope depth | Shape or PWM amount | PWM rate |
+| AMP ENV | Waveform | Attack | Decay | Sustain | Release |
+| VCF ENV | Follow amp or independent | Attack | Decay | Sustain | Release |
+
+Turn the square wave's PWM rate to **OFF** to set a fixed pulse width
+with **3**. Other waveforms keep their shape control and disable the rate
+until you return to square. On **VCF ENV**, **FOLLOW AMP** makes both
+pages edit the same amp envelope. Switch back to **INDEPENDENT** to
+recover the previous filter contour.
+
+Overlapping keys and sequencer slides change pitch immediately and keep
+the envelopes running. Use the 303 for a glide between pitches.
+Velocity controls the level of a Monosynth note.
+
+### MIDI and CV/gate
+
+To sequence an external synth, select a 303 or Monosynth with **A** and press
 **F1 OUT**. The footer shows **OUT 1** through **OUT 4**.
-Press **PLAY**, then select another channel. The connected bass pattern keeps
-driving the output. A live key on that bass takes over until release,
+Press **PLAY**, then select another channel. The connected pattern keeps
+driving the output. A live key on that track takes over until release,
 then its pattern resumes. Changing channel releases the departing track's
 live keys. The mixer fader and mute affect the internal audio, so you can
 listen to the external synth on its own. **STOP** releases the output.
@@ -116,12 +147,12 @@ hit up or down to change its velocity. The rest of the kit keeps playing.
 | In SEQ | Action |
 | --- | --- |
 | 1 or left/right | Move the cursor independently of playback. |
-| 2 or a bar tab | Show another bar. Each bar has 16 steps. The 303 grid reads left to right, one beat per row. Each drum row is a separate voice. |
-| B | Change the 303 pitch, or choose the pitch for the next empty step. On a kit, select a voice. |
+| 2 or a bar tab | Show another bar. Each bar has 16 steps. The melodic grid reads left to right, one beat per row. Each drum row is a separate voice. |
+| B | Change the note pitch, or choose the pitch for the next empty step. On a kit, select a voice. |
 | Pads 1-16 or tap a cell | Add or remove a hit. Pads use strike velocity. Hold SHIFT to select without toggling. Press DATA or ENTER to toggle at the cursor. |
 | 3 | Set velocity. Hold a pad and turn 3, or drag a cell vertically, for a single undoable gesture. |
-| K2 / K3 | Toggle 303 accent or slide. Velocities of 100 and up are accented. A slide holds through to the next step. |
-| SHIFT+2 | Set a 303 gate from 1 to 8 ticks per step. Moving the gate turns off slide. |
+| K2 / K3 | Toggle accent or slide on a 303 or Monosynth. Velocities of 100 and up are marked accented. A slide holds through to the next step. |
+| SHIFT+2 | Set a note gate from 1 to 8 ticks per step. Moving the gate turns off slide. |
 | SHIFT+3 | Set this pattern's loop length in sixteenths, from 1 to the original slot length (up to 64). SHIFT+tap a bar tab to end the loop at that bar. |
 | 4 / SHIFT+4 | Set tempo (30-300 BPM) or global shuffle (0% straight to 100% triplet swing). |
 | K4 | Undo the most recent edit on this channel while its slot is selected. |
@@ -136,7 +167,7 @@ lengths. Edits take effect when playback next reaches the step.
 Press **REC** or tap its indicator in SEQ. While stopped, keys and MIDI
 write at the cursor and advance. During playback, each attack sounds live
 and writes its velocity to the sixteenth most recently reported by audio.
-The edit plays on the next pass. New 303 notes start with a 6/8 gate.
+The edit plays on the next pass. New melodic notes start with a 6/8 gate.
 Set the gate and slide separately after recording. Held duration and
 timing within a step are not recorded.
 
@@ -150,14 +181,14 @@ channel disarms recording.
 Tap **MARK** at one end and turn **1** or **SHIFT+tap** the other end.
 The highlighted range is inclusive. Tap **MARK** again to deselect.
 Without a mark, lane operations cover the selected voice in the visible
-bar. **SHIFT+1** rotates it, and **SHIFT+B** transposes a 303 line.
+bar. **SHIFT+1** rotates it, and **SHIFT+B** transposes a melodic line.
 
 Open **F5 TOOLS** and tap a tool, or turn **1** and press **DATA**.
 
 | Tool | Action |
 | --- | --- |
-| COPY / PASTE | Copy the range or lane, then fill only gaps from the destination cursor to the bar edge. Copy between drum voices or between 303s. |
-| SHIFT+PASTE | Transfer accent and slide between existing 303 notes, keeping destination pitches, gates, and rests. |
+| COPY / PASTE | Copy the range or lane, then fill only gaps from the destination cursor to the bar edge. Copy between drum voices or between melodic tracks, including 303 to Monosynth. |
+| SHIFT+PASTE | Transfer accent and slide between existing notes, keeping destination pitches, gates, and rests. |
 | RAMP | Interpolate velocity between the first and last hit. Rests count toward the distance and stay silent. |
 | CLEAR / RESTORE | Clear the range or lane, or return just the selected cell to the factory performance. |
 | DUPLICATE | Copy the entire bar of notes, including all drum voices, over the next bar. Extend the loop if needed and move to that bar. |
@@ -167,14 +198,16 @@ Open **F5 TOOLS** and tap a tool, or turn **1** and press **DATA**.
 
 Stop playback and press **SHIFT+REC** in SEQ. Look for **SAVED**. The
 host's save event also writes `sequencer.bin`. The next startup restores
-the four instrument assignments, all 192 patterns and loop lengths,
+the four instrument assignments, up to 256 patterns and loop lengths,
 the selected slot for each bank, tempo, and shuffle. Playback starts
 stopped. Mixer levels, sounds, output routing, undo, and the clipboard
 are outside the sequencer save.
 
-Older WGQ1 projects load with the factory assignments and all 64 original
-patterns. The next save writes WGQ2, which older firmware cannot read.
-Keep a copy of the original project if you plan to switch firmware back.
+WGQ1 and WGQ2 projects still load. WGQ1 restores its original 64 patterns
+on the factory rack. Saving writes WGQ2 unless a Monosynth is assigned,
+its bank has edits, or its selected slot differs from the default. In
+those cases the save uses WGQ3 to include the four Monosynth banks.
+Earlier firmware cannot open WGQ3. Keep a copy before switching versions.
 
 ## Build
 

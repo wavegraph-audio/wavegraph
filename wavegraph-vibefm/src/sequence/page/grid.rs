@@ -1,4 +1,4 @@
-//! A bar of bass pads or six synchronized drum lanes. The bar tabs and
+//! A bar of pitched notes or six synchronized drum lanes. The bar tabs and
 //! the playhead have their own strips outside the touchable key faces, so
 //! advancing the transport never has to restore a glyph or an edit marker.
 #![allow(
@@ -6,7 +6,7 @@
     reason = "All positions are inside a 480 x 320 display, with four bars of sixteen steps."
 )]
 
-use super::{BAR, Cell, PatternPage, Tool};
+use super::{BAR, Cell, Instrument, PatternPage, Tool};
 use crate::panel::{Frame, drums::voice_label, ink, note_name, scheme};
 use core::fmt::Write as _;
 use heapless::String;
@@ -124,7 +124,7 @@ impl PatternPage {
         if self.tools {
             return None;
         }
-        if self.instrument(ch).is_bass() {
+        if self.instrument(ch).is_melodic() {
             return (0..BAR)
                 .find(|&i| bass_key(i).contains(point))
                 .map(|step| Hit::Step { step, voice: None });
@@ -182,17 +182,24 @@ fn cursor(frame: &mut Frame<'_>, area: Rect) {
     );
 }
 
-fn bass_pad(frame: &mut Frame<'_>, step: u8, note: Option<Cell>, focused: bool) {
+fn bass_pad(
+    frame: &mut Frame<'_>,
+    instrument: Instrument,
+    step: u8,
+    note: Option<Cell>,
+    focused: bool,
+) {
     let key = bass_key(step);
     let Point { x, y } = key.origin;
-    let face = palette::TB303;
     if focused {
         cursor(frame, key);
     }
-    let (bg, fg) = if note.is_some() {
-        (face.body, face.ink)
-    } else {
+    let (bg, fg) = if note.is_none() {
         (rack::PLATE, rack::MUTED)
+    } else if instrument == Instrument::Mono {
+        (scheme(instrument).scope_peak, rack::INK)
+    } else {
+        (palette::TB303.body, palette::TB303.ink)
     };
     fill(frame, key, bg);
     label(
@@ -307,7 +314,7 @@ impl PatternPage {
         let cell = self.current(ch);
         let mut line = String::<32>::new();
         let mut buf = [0; 4];
-        let target = if self.instrument(ch).is_bass() {
+        let target = if self.instrument(ch).is_melodic() {
             note_name(Some(self.pitch(ch)), &mut buf)
         } else {
             voice_label(self.model(ch), self.voice(ch))
@@ -315,7 +322,7 @@ impl PatternPage {
         write!(line, "{:02}  {target}", current % BAR + 1).expect("step and voice");
         if let Some(cell) = cell {
             write!(line, "  V{:03}", cell.note.velocity).expect("velocity");
-            if self.instrument(ch).is_bass() {
+            if self.instrument(ch).is_melodic() {
                 write!(line, "  G{}/8", cell.gate).expect("gate");
             }
         } else {
@@ -429,7 +436,7 @@ impl PatternPage {
             name.push(if c.is_ascii() { c } else { '-' })
                 .expect("factory name");
         }
-        let trace = scheme(self.model(ch)).scope.trace;
+        let trace = scheme(self.instrument(ch)).scope.trace;
         frame.text(
             Pixel::new(5, 40),
             &name,
@@ -481,7 +488,7 @@ impl PatternPage {
     }
 
     fn draw_bar(&self, frame: &mut Frame<'_>, ch: usize, bar: u8) {
-        if !self.instrument(ch).is_bass() {
+        if !self.instrument(ch).is_melodic() {
             for voice in 0..6 {
                 let (bg, fg) = if self.voice(ch) == voice {
                     (rack::LEVEL, rack::INK)
@@ -503,8 +510,14 @@ impl PatternPage {
             let absolute = bar * BAR + step;
             let marked = self.span(ch).is_some_and(|s| s.indices().contains(&step));
             let current = absolute == self.cursor(ch);
-            if self.instrument(ch).is_bass() {
-                bass_pad(frame, step, self.cell(ch, absolute, 0), current);
+            if self.instrument(ch).is_melodic() {
+                bass_pad(
+                    frame,
+                    self.instrument(ch),
+                    step,
+                    self.cell(ch, absolute, 0),
+                    current,
+                );
                 if marked {
                     let key = bass_key(step);
                     fill(
@@ -563,7 +576,7 @@ impl PatternPage {
             };
             light(frame, tab(bar));
             if !self.tools && bar == self.cursor(ch) / BAR {
-                if self.instrument(ch).is_bass() {
+                if self.instrument(ch).is_melodic() {
                     light(frame, bass_key(step % BAR));
                 } else {
                     for voice in 0..6 {
