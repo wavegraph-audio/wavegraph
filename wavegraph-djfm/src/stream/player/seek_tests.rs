@@ -6,6 +6,31 @@ use sdmmc_async::testing::{FileSpec, RamCard, fat32_image};
 use wavegraph_dj_core::Key;
 
 #[test]
+fn same_track_seek_keeps_overlapping_peaks_and_absolute_export_rows() {
+    let mut q = Queue::new();
+    for bin in 0..200 {
+        q.trace.record(bin * LIVE_FRAMES, 0, 31);
+    }
+    q.trace.detail.append(&[19; 256], 800);
+    q.restart_at(32 * LIVE_FRAMES);
+    assert_eq!(q.len, 0);
+    assert_eq!(q.trace.decoded(150), Some(31));
+    assert!(q.trace.detail.ready());
+    assert_eq!(q.trace.peak(100), Some(19));
+
+    // A discontinuous decoder restart cannot bridge a gap with old PCM.
+    // The absolute export rows still belong to this track until unload.
+    q.restart_at(500 * LIVE_FRAMES);
+    q.trace.record(500 * LIVE_FRAMES, 0, 0);
+    assert_eq!(q.trace.decoded(499), None);
+    assert_eq!(q.trace.decoded(500), Some(0));
+    assert_eq!(q.trace.detail.peak(100), Some(19));
+    q.reset();
+    assert_eq!(q.trace.detail.peak(100), None);
+    assert_eq!(q.trace.decoded(500), None);
+}
+
+#[test]
 fn releasing_reverse_during_a_maximum_packet_keeps_the_forward_seam() {
     // Leave exactly BACK frames free. The decoder has a short run of
     // warmup and then needs a whole FLAC packet spanning the rear seam.
@@ -187,8 +212,7 @@ async fn prime(
     count
 }
 
-#[test]
-fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state() {
+fn stepped_flac() -> Vec<u8> {
     // RFC 9639 sections 8.2 and 9.1. Each stereo packet identifies its
     // 4096-sample interval by two opposite constant channel values.
     let mut data = b"fLaC\x80\0\0\x22".to_vec();
@@ -212,6 +236,12 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
         data.extend(packet);
         data.extend(crc.crc().to_be_bytes());
     }
+    data
+}
+
+#[test]
+fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state() {
+    let data = stepped_flac();
     let files = [FileSpec {
         short: "STEP    FLA",
         name: "",
@@ -302,6 +332,20 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
                 assert_eq!(out.active(), playing);
                 assert_eq!(out.step > 0, playing);
             });
+            // Let the decoder catch the shortened PCM tail, then cross
+            // several packet boundaries. Column 150 is 1.74 seconds ahead
+            // at 44.1 kHz, well beyond either build's audio read-ahead.
+            for _ in 0..180 {
+                player
+                    .pump(&mut volume, &mut |f| f(&mut c))
+                    .await
+                    .expect("resume");
+                access(&pipes[0], |q| {
+                    q.pull(c.decks[0], &mut out);
+                    assert_eq!(out.active(), playing);
+                    assert!(q.trace.peak(150).is_some_and(|v| v & 31 != 0));
+                });
+            }
         }
 
         // Reusing the same deck as an MPEG reader must discard all
@@ -309,6 +353,98 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
         assert!(matches!(player.readers[0].codec, Workspace::Flac(_)));
         player.readers[0].rewind(0);
         assert!(matches!(player.readers[0].codec, Workspace::Mp3(_)));
+    });
+}
+
+#[test]
+fn starved_mp3_restarts_before_the_next_flac_backspin_or_search() {
+    let a = stepped_flac();
+    let b = mp3();
+    let files = [("STEP    FLA", &a), ("VBR     MP3", &b)].map(|(short, data)| FileSpec {
+        short,
+        name: "",
+        long: false,
+        data,
+    });
+    embassy_futures::block_on(async {
+        let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+            .await
+            .expect("mount");
+        let [mut a, mut b] = [decoder(), decoder()];
+        let pipes = [const { Mutex::new(RefCell::new(Queue::new())) }; 2];
+        let [mut first, mut second] = [const { Estimate::EMPTY }; 2];
+        let mut player = Player {
+            readers: [
+                Reader::new(&mut a, &pipes[0], &mut first),
+                Reader::new(&mut b, &pipes[1], &mut second),
+            ],
+            pcm: &mut [[0; BLOCK]; 2],
+            packet: &mut [0; LIMIT + 2],
+            next: 0,
+        };
+        let mut out = Window::SILENT;
+        for search in [false, true] {
+            player.clear();
+            let mut c = Controls::new();
+            for (i, name) in ["STEP.FLA", "VBR.MP3"].into_iter().enumerate() {
+                assert!(c.load_usb(i));
+                let file = volume.open_file(name).await.expect("track");
+                player.install(i, file, c.decks[i].cue, [false; 2]);
+                prime(&mut player, &mut volume, &mut c, i).await;
+            }
+            let target = 40 * 4096 + u32::try_from(HISTORY).expect("history");
+            c.decks[0].jump(u64::from(target));
+            prime(&mut player, &mut volume, &mut c, 0).await;
+            c.decks[0].playing = true;
+            c.decks[1].playing = true;
+            c.decks[0].scrub = -1;
+
+            // Withhold USB until A reaches its rear seam and B runs dry.
+            // Even 18,176 frames run dry within 160 blocks at unity.
+            for _ in 0..160 {
+                for (i, pipe) in pipes.iter().enumerate() {
+                    access(pipe, |q| q.pull(c.decks[i], &mut out));
+                }
+            }
+            assert!(out.starved);
+            assert_eq!(access(&pipes[0], |q| q.history), 0);
+            let stopped = access(&pipes[1], |q| q.consumed);
+            if search {
+                c.decks[0].scrub = 0;
+                access(&pipes[0], |q| q.trace.detail.append(&[19; 256], 800));
+                c.decks[0].jump(0);
+            }
+            player.next = 0;
+            player.readers[0].deferred = 3;
+
+            // B needs exactly three packets. Never skip ahead to compensate
+            // for a missed block, and give A its pending turn immediately.
+            for packet in 1..=3 {
+                player
+                    .pump(&mut volume, &mut |f| f(&mut c))
+                    .await
+                    .expect("MP3 refill");
+                access(&pipes[1], |q| {
+                    assert_eq!(q.consumed, stopped);
+                    q.pull(c.decks[1], &mut out);
+                    assert_eq!(out.starved, packet < 3);
+                    assert_eq!(out.active(), packet == 3);
+                });
+            }
+            assert!(access(&pipes[1], |q| q.consumed > stopped));
+            player
+                .pump(&mut volume, &mut |f| f(&mut c))
+                .await
+                .expect("FLAC refill");
+            access(&pipes[0], |q| {
+                if search {
+                    assert_eq!(q.consumed, 0);
+                    assert_eq!(q.trace.peak(100), Some(19));
+                } else {
+                    assert!(q.history > 0);
+                }
+            });
+        }
     });
 }
 

@@ -1,5 +1,5 @@
-//! One reversible BPM match for the mixer. The pressed deck follows the
-//! other deck's persistent speed. Neither needle moves, and temporary
+//! Try the requested follower first. With both decks stopped, an out-of-range
+//! match can use the other direction. Neither needle moves, and temporary
 //! nudges and scratches never become part of the target.
 
 use super::{Controls, Settings, SyncUnavailable};
@@ -164,7 +164,15 @@ impl Controls {
             self.unlink();
             return;
         }
-        let target = self.match_target(follower);
+        // The limit is relative to each recording. Going from 120 to
+        // 130 BPM needs +8.33%, while 130 to 120 needs only -7.69%.
+        // Choose the target before publishing a notice or touching a fader.
+        let target = match self.match_target(follower) {
+            Err(SyncUnavailable::Range) if self.decks.iter().all(|d| !d.playing) => {
+                self.match_target(follower ^ 1)
+            }
+            result => result,
+        };
         #[cfg(feature = "browser")]
         {
             self.sync_notice = (self.sync_notice.0.wrapping_add(1), target.err());

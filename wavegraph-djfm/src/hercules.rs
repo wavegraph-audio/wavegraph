@@ -943,6 +943,41 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "browser")]
+    #[test]
+    fn stopped_sync_can_reverse_the_match_without_swapping_decks() {
+        for follower in [0, 1] {
+            let mut r = Rig::new();
+            let other = follower ^ 1;
+            for (i, bpm) in [(follower, 12_000), (other, 13_000)] {
+                assert!(r.controls.load_usb(i));
+                r.controls.decks[i].usb_audio = crate::stream::State::Ready;
+                r.controls.decks[i].seek = u64::from(bpm);
+                r.controls.set_bpm(i, bpm);
+            }
+            // The fallback follows the original fader at 121.8 BPM.
+            r.controls.decks[follower].pitch = 15;
+            let before = r.controls.decks;
+            let focus = r.controls.focus;
+            let channels = [0x91, 0x92];
+            r.send([9, channels[follower], 5, 127]);
+            assert_eq!(r.controls.sync_notice, (1, None));
+            assert_eq!(r.controls.focus, focus);
+            assert_eq!(r.controls.decks[follower].pitch, 15);
+            assert_eq!(r.controls.decks[other].pitch, -63);
+            for (i, deck) in r.controls.decks.iter().enumerate() {
+                assert!(!deck.playing);
+                assert_eq!((deck.cue, deck.seek), (before[i].cue, before[i].seek));
+                assert_eq!(deck.fx_tempo().1, 12_180_000);
+            }
+            for ch in channels {
+                assert!(r.leds().contains(&[9, ch, 5, 127]));
+            }
+            r.send([9, channels[other], 5, 127]);
+            assert_eq!(r.controls.decks, before);
+        }
+    }
+
     #[test]
     fn sync_uses_the_pressed_strip_and_waits_for_both_faders_to_pick_up_again() {
         let mut r = Rig::new();

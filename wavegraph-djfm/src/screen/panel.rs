@@ -17,6 +17,29 @@ fn text(args: core::fmt::Arguments<'_>) -> heapless::String<40> {
     out
 }
 
+#[cfg(feature = "browser")]
+fn source_line(mut line: heapless::String<40>, status: &Status) -> (heapless::String<40>, Ink) {
+    // The last USB fault stays latched after recovery. Keep the current
+    // decoder and waveform tags visible beside it whenever they fit.
+    let color = if status.usb_fault[0] != 0 {
+        let fault = core::str::from_utf8(&status.usb_fault).unwrap_or("USB ERROR");
+        line.clear();
+        if fault.starts_with("USB ") {
+            line.push_str("LAST ").expect("five cells");
+        }
+        line.push_str(fault.trim_end()).expect("at most 32 cells");
+        APRICOT
+    } else {
+        WHITE
+    };
+    for (deck, [codec, detail]) in ['A', 'B'].into_iter().zip(status.sources) {
+        if codec != 0 && line.capacity().saturating_sub(line.len()) >= 5 {
+            let _ = write!(line, " {deck}:{}{}", char::from(codec), char::from(detail));
+        }
+    }
+    (line, color)
+}
+
 fn beat_name(beat: Beat) -> &'static str {
     match beat {
         Beat::Echo => "ECHO",
@@ -335,23 +358,10 @@ impl<P: Stored> Canvas<'_, P> {
             return;
         }
         #[cfg(feature = "browser")]
-        if status.usb_fault[0] != 0 {
-            let fault = core::str::from_utf8(&status.usb_fault).unwrap_or("USB ERROR");
-            self.label(120, top + 3 * step, font, fault.trim_end(), APRICOT);
-            return;
-        }
-        #[cfg(feature = "browser")]
-        let midi = {
-            let mut line = midi;
-            for (deck, [codec, detail]) in ['A', 'B'].into_iter().zip(status.sources) {
-                // Preserve all three counters when a long set fills the row.
-                if codec != 0 && line.capacity().saturating_sub(line.len()) >= 5 {
-                    let _ = write!(line, " {deck}:{}{}", char::from(codec), char::from(detail));
-                }
-            }
-            line
-        };
-        self.label(120, top + 3 * step, font, &midi, WHITE);
+        let (midi, color) = source_line(midi, &status);
+        #[cfg(not(feature = "browser"))]
+        let color = WHITE;
+        self.label(120, top + 3 * step, font, &midi, color);
     }
 }
 
@@ -795,6 +805,21 @@ impl<P: Stored> Canvas<'_, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn last_disconnect_leaves_both_current_sources_visible() {
+        let mut status = Status {
+            sources: [*b"F+", *b"M-"],
+            usb_fault: [b' '; 32],
+            ..Status::default()
+        };
+        let fault = b"USB AUDIO DISCONNECTED";
+        status.usb_fault[..fault.len()].copy_from_slice(fault);
+        let (line, color) = source_line(text(format_args!("RX0 TX0 GAPS0")), &status);
+        assert_eq!(line.as_str(), "LAST USB AUDIO DISCONNECTED A:F+ B:M-");
+        assert_eq!(color, APRICOT);
+    }
 
     #[test]
     fn mix_identifies_the_live_route_and_keeps_insert_amounts_separate() {

@@ -329,13 +329,9 @@ impl Reader<'_> {
             filling || (!self.primed && target < prior),
         );
         self.primed = false;
-        self.detail_file = self.detail.map(|d| d.anchor);
         *self.estimate = Estimate::EMPTY;
         self.crossover = wavegraph_media::waveform::Crossover::ZERO;
-        access(self.pipe, |q| {
-            q.rewind();
-            q.position(frame);
-        });
+        access(self.pipe, |q| q.restart_at(frame));
         false
     }
 
