@@ -8,6 +8,13 @@ per channel per packet. Its predictors use the output as history and read
 separately stored low bits directly from the input. Seeking requires no
 previous packets. The container layer handles priming and padding.
 
+For a channel pair, both predictor headers precede the residuals.
+The decoder saves their bit positions and loads each channel's taps
+into the same 31-entry (124-byte) array on the stack. Each tap starts
+as a signed 16-bit value and adapts in 32-bit precision. After checking
+all output lengths, the decoder borrows just the planes of the current
+element in speaker order.
+
 ```rust
 use wavegraph_alac::AlacFrameDecoder;
 use wavegraph_codec::Result;
