@@ -6,9 +6,8 @@ use super::*;
 #[cfg(feature = "hercules")]
 use crate::radio::LinkState;
 
-// After the deck badge and play glyph, both USB titles get the same
-// 27 six-pixel cells. The final 44 pixels hold either lamps or a fader.
-#[cfg(feature = "hercules")]
+// The final 44 pixels hold either lamps or a fader. Each USB title
+// has 30 six-pixel cells starting at x=14 in every view.
 const TITLE_EDGE: u16 = 196;
 
 fn text(args: core::fmt::Arguments<'_>) -> heapless::String<40> {
@@ -154,10 +153,6 @@ fn meter_top(ctl: &Controls) -> u16 {
     }
 }
 
-pub(super) fn title_background(focus: bool) -> Ink {
-    if focus { SELECTED_PLATE } else { PLATE }
-}
-
 /// Show amber for one second after a dropout. Two affected blocks less
 /// than a second apart turn it red, even if the LCD missed the first.
 pub(super) fn lights(status: &Status) -> [Option<Ink>; 2] {
@@ -191,9 +186,9 @@ pub(super) fn lights(status: &Status) -> [Option<Ink>; 2] {
 impl<P: Stored> Canvas<'_, P> {
     // The title divider ends at x=196 and the USB radio starts at 219.
     // The demo has a narrower gap after WG. Keep both lamp cells fixed.
-    fn battery(&mut self, usb: bool, bg: Ink, low: bool) -> Area {
+    fn battery(&mut self, usb: bool, low: bool) -> Area {
         let cell = Area::new(if usb { 204 } else { 132 }, 5, 11, 6);
-        self.rect(cell.x, cell.y, cell.w, cell.h, bg);
+        self.rect(cell.x, cell.y, cell.w, cell.h, BLACK);
         if low {
             for (dx, dy, w, h) in [
                 (0, 0, 9, 1),
@@ -267,14 +262,14 @@ pub(super) fn link_label(link: LinkState) -> (heapless::String<40>, Ink) {
 
 #[cfg(feature = "hercules")]
 impl<P: Stored> Canvas<'_, P> {
-    pub(super) fn crossfader(&mut self, y: u16, focus: bool, crossfader: u8, usb: bool) -> Area {
+    pub(super) fn crossfader(&mut self, y: u16, crossfader: u8, usb: bool) -> Area {
         let (left, width, travel) = if usb {
             (TITLE_EDGE + 3, 40, 20)
         } else {
             (107, 60, 36)
         };
         let cell = Area::new(left, y + 3, width, 12);
-        self.rect(cell.x, cell.y, cell.w, cell.h, title_background(focus));
+        self.rect(cell.x, cell.y, cell.w, cell.h, BLACK);
 
         // Round 0..127 onto an even travel so values 63 and 64
         // both land on the center tick, including on the short rail.
@@ -454,7 +449,6 @@ impl<P: Stored> Canvas<'_, P> {
         previous: Option<(&Controls, &Status)>,
     ) -> Option<Area> {
         let d = controls.decks[i];
-        let focus = controls.focus == i;
         let redraw = previous.is_none_or(|(old, _)| {
             let before = old.decks[i];
             #[cfg(feature = "browser")]
@@ -465,79 +459,64 @@ impl<P: Stored> Canvas<'_, P> {
         });
         let mut area = None;
         if redraw {
-            self.title(i, y, d, focus, usb);
+            self.title(i, y, controls, usb);
             area = Some(Area::new(0, y, 240, 18));
         }
         if i == 0 && (redraw || previous.is_some_and(|(_, prior)| lights(prior) != lights(status)))
         {
-            let lamp = self.lights(usb.is_some(), title_background(focus), status);
+            let lamp = self.lights(usb.is_some(), BLACK, status);
             area.get_or_insert(lamp);
         }
         if i == 0
             && (redraw || previous.is_some_and(|(old, _)| old.battery_low != controls.battery_low))
         {
-            self.battery(usb.is_some(), title_background(focus), controls.battery_low)
+            self.battery(usb.is_some(), controls.battery_low)
                 .include(&mut area);
         }
         #[cfg(feature = "hercules")]
         if i == 1
             && (redraw || previous.is_some_and(|(old, _)| old.crossfader != controls.crossfader))
         {
-            let cell = self.crossfader(y, focus, controls.crossfader, usb.is_some());
+            let cell = self.crossfader(y, controls.crossfader, usb.is_some());
             area.get_or_insert(cell);
         }
         area
     }
 
-    /// Match the picker destination and header even without color. The
-    /// focused deck has a solid plate and the other has an outline.
-    pub(super) fn deck_badge(&mut self, i: usize, x: u16, y: u16, focus: bool, bg: Ink) {
-        let c = DECK[i];
-        self.rect(x, y, 17, 14, c);
-        if !focus {
-            self.rect(x + 1, y + 1, 15, 12, bg);
+    /// The same unboxed letter and focus triangle identify the deck in
+    /// all three views and the picker's destination hint.
+    pub(super) fn deck_label(&mut self, i: usize, x: u16, y: u16, focus: usize) {
+        self.small(x + 3, y, ["A", "B"][i], DECK[i]);
+        if focus == i {
+            // A 5x9 triangle fits between the letter and a full title.
+            for dx in 0..5 {
+                self.rect(x + 6 + dx, y + 1 + dx, 1, 9 - 2 * dx, DECK[i]);
+            }
         }
-        self.bold(x + 8, y + 1, ["A", "B"][i], if focus { INK } else { c });
     }
 
-    fn title(&mut self, i: usize, y: u16, d: Settings, focus: bool, usb: Option<&str>) {
-        let c = DECK[i];
-        let bg = title_background(focus);
-        self.rect(0, y, 240, 18, bg);
-        self.deck_badge(i, 3, y + 2, focus, bg);
+    fn title(&mut self, i: usize, y: u16, controls: &Controls, usb: Option<&str>) {
+        let d = controls.decks[i];
+        self.rect(0, y, 240, 18, BLACK);
+        self.deck_label(i, 2, y + 4, controls.focus);
+        if d.playing {
+            self.rect(2, y + 14, 5, 1, DECK[i]);
+        }
+        let edge = if usb.is_some() { TITLE_EDGE } else { 105 };
+        self.rect(edge, y + 5, 1, 9, EDGE);
         #[cfg(feature = "browser")]
         if let Some(name) = usb {
-            if d.playing {
-                for k in 0_u16..6 {
-                    let indent = k.div_ceil(2);
-                    self.rect(23 + k, y + 5 + indent, 1, 9 - 2 * indent, c);
-                }
-            }
             if let Some(reason) = d.usb_audio.issue() {
                 self.small(44, y + 4, reason, APRICOT);
                 self.small(129, y + 4, &crate::browser::label::<21>(name), WHITE);
             } else {
-                self.small(113, y + 4, &crate::browser::label::<27>(name), WHITE);
+                self.small(104, y + 4, &crate::browser::label::<30>(name), WHITE);
             }
-            self.rect(TITLE_EDGE, y + 5, 1, 9, EDGE);
             return;
         }
-        #[cfg(not(feature = "browser"))]
-        let _ = usb;
-        self.bold(62, y + 3, ["SILVER BOX", "NIGHT SHIFT"][i], WHITE);
-        self.rect(105, y + 5, 1, 9, EDGE);
+        self.bold(52, y + 3, ["SILVER BOX", "NIGHT SHIFT"][i], WHITE);
         #[cfg(not(feature = "hercules"))]
         self.small(125, y + 4, ["WG", "DJFM"][i], MUTED);
-
-        if d.playing {
-            for k in 0_u16..8 {
-                let indent = k.div_ceil(2);
-                self.rect(227 + k, y + 5 + indent, 1, 9 - 2 * indent, c);
-            }
-        } else {
-            self.rect(227, y + 5, 3, 9, MUTED);
-            self.rect(232, y + 5, 3, 9, MUTED);
-        }
     }
 
     #[cfg(not(feature = "hercules"))]
@@ -568,7 +547,7 @@ impl<P: Stored> Canvas<'_, P> {
     /// source at the left edge of its final box, then expand from the
     /// bottom right so no write covers a pixel we still need to read.
     /// Return the exclusive right edge for a smaller fractional digit.
-    pub(super) fn tempo(&mut self, cx: u16, top: u16, bpm: u32) -> u16 {
+    pub(super) fn tempo(&mut self, cx: u16, top: u16, bpm: u32, ink: Ink) -> u16 {
         let mut digits = heapless::String::<3>::new();
         if (1..=999).contains(&bpm) {
             let _ = write!(digits, "{bpm}");
@@ -578,7 +557,7 @@ impl<P: Stored> Canvas<'_, P> {
         let w = u16::try_from(digits.len() * 7).expect("three digits");
         let width = 2 * w - w / 7;
         let left = cx - width.div_ceil(2);
-        self.bold(left + w / 2, top, &digits, WHITE);
+        self.bold(left + w / 2, top, &digits, ink);
         let base = usize::from(top) * WIDTH + usize::from(left);
         for y in (0..13).rev() {
             for k in (0..usize::from(w)).rev() {
@@ -594,7 +573,7 @@ impl<P: Stored> Canvas<'_, P> {
 
     pub(super) fn pitch(&mut self, i: usize, top: u16, pitch: i16) -> Area {
         let x = [0, 240 - RAIL][i];
-        self.rect(x, top, RAIL, 13, BACK);
+        self.rect(x, top, RAIL, 13, BLACK);
         let p = pitch.unsigned_abs();
         let sign = if pitch < 0 { '-' } else { '+' };
         self.bold(
@@ -620,7 +599,7 @@ impl<P: Stored> Canvas<'_, P> {
         let c = DECK[i];
         let top = start.midpoint(106);
         if changed {
-            self.rect(x, start, RAIL, 240 - start, BACK);
+            self.rect(x, start, RAIL, 240 - start, BLACK);
             self.bold(
                 cx,
                 top + 2,
@@ -630,7 +609,7 @@ impl<P: Stored> Canvas<'_, P> {
 
             // A pitch detent is one part per thousand. Round once.
             let speed = u32::try_from(d.tempo_rate()).expect("positive tempo");
-            self.tempo(cx, top + 15, (128 * speed + 500) / 1000);
+            self.tempo(cx, top + 15, (128 * speed + 500) / 1000, c);
             self.small(cx, top + 41, "BPM", MUTED);
             self.pitch(i, top + 52, d.pitch);
             self.small(cx, 180, "ELAPSED", MUTED);
@@ -648,7 +627,7 @@ impl<P: Stored> Canvas<'_, P> {
             );
         }
         for (t, y) in clocks.into_iter().zip([191, 220]) {
-            self.rect(x, y, RAIL, 13, BACK);
+            self.rect(x, y, RAIL, 13, BLACK);
             self.bold(
                 cx,
                 y,
@@ -677,6 +656,24 @@ impl<P: Stored> Canvas<'_, P> {
         let _ = knob.paint(&mut Embedded::new(self));
     }
 
+    fn meter_badges(&mut self, y: u16, ctl: &Controls) -> Area {
+        let top = y + meter_top(ctl);
+        for (i, x) in [3, 220].into_iter().enumerate() {
+            let focus = ctl.focus == i;
+            self.rect(x, top, 17, 14, DECK[i]);
+            if !focus {
+                self.rect(x + 1, top + 1, 15, 12, BLACK);
+            }
+            self.bold(
+                x + 8,
+                top + 1,
+                ["A", "B"][i],
+                if focus { INK } else { DECK[i] },
+            );
+        }
+        Area::new(0, top, 240, 14)
+    }
+
     /// Two 56-pixel inserts and two 64-pixel Beat FX controls follow K1-K4.
     /// The route, algorithm, and bypass state sit above depth and interval.
     pub(super) fn strip(
@@ -687,25 +684,23 @@ impl<P: Stored> Canvas<'_, P> {
         [prior, applied]: [Option<u8>; 2],
     ) -> Option<Area> {
         if ctl.bank == Bank::Mix {
-            if old.is_some_and(|p| {
-                p.decks.map(|d| d.gain) == ctl.decks.map(|d| d.gain)
-                    && indicators(p) == indicators(ctl)
-            }) {
-                return None;
+            if let Some(p) = old
+                && p.decks.map(|d| d.gain) == ctl.decks.map(|d| d.gain)
+                && indicators(p) == indicators(ctl)
+            {
+                // A focus change only needs the rows shared with the meters.
+                return (p.focus != ctl.focus).then(|| self.meter_badges(y, ctl));
             }
-            self.rect(0, y, 240, 30, PLATE);
+            self.rect(0, y, 240, 30, BLACK);
             self.rect(0, y, 240, 1, EDGE);
-            self.rect(119, y + 3, 2, 24, INK);
             for (d, x) in ctl.decks.iter().zip([102, 136]) {
                 self.dial(x, y + 14, d.gain, MUTED);
             }
-            let top = y + meter_top(ctl);
+            self.meter_badges(y, ctl);
             for (i, (ch, beat)) in indicators(ctl).into_iter().enumerate() {
-                let x = [4, 153][i];
-                self.rect(x, top - 2, 83, 17, BLACK);
                 if !ch.is_empty() || !beat.is_empty() {
                     let pair = text(format_args!("{ch}  {beat}"));
-                    self.small(x + 41, y + 19, pair.trim(), DECK[i]);
+                    self.small([45, 194][i], y + 19, pair.trim(), DECK[i]);
                 }
             }
             return Some(Area::new(0, y, 240, 30));
@@ -793,8 +788,8 @@ impl<P: Stored> Canvas<'_, P> {
     ) {
         let cx = x + 27;
         let selected = fill.is_some();
-        self.rect(x, y, 56, 43, fill.unwrap_or(PLATE));
-        self.rect(x + 55, y, 1, 43, INK);
+        self.rect(x, y, 56, 43, fill.unwrap_or(BLACK));
+        self.rect(x + 55, y, 1, 43, BLACK);
         let name = text(format_args!("{} {}", ["A", "B"][i], channel_name(channel)));
         self.small(cx, y, &name, if selected { INK } else { DECK[i] });
         let position = if channel == Channel::Filter {
@@ -820,8 +815,8 @@ impl<P: Stored> Canvas<'_, P> {
         // Keep the route and bypass lamps at fixed positions. Even
         // MASTER and FLANGER fit side by side in the shared readout.
         let (route, color) = match fx.route {
-            Route::A => ("A", MINT),
-            Route::B => ("B", APRICOT),
+            Route::A => ("DECK A", MINT),
+            Route::B => ("DECK B", APRICOT),
             Route::Master => ("MASTER", DELAY),
         };
         self.rect(112, y, 128, 13, INK);
@@ -849,7 +844,7 @@ impl<P: Stored> Canvas<'_, P> {
         label: &str,
         fill: Option<Ink>,
     ) {
-        self.rect(x, y, 64, 30, fill.unwrap_or(SELECTED_PLATE));
+        self.rect(x, y, 64, 30, fill.unwrap_or(BLACK));
         let tick = if fill.is_some() { INK } else { MUTED };
         self.dial(x + 15, y + 14, value, tick);
         self.small(x + 47, y + 3, name, tick);
@@ -859,10 +854,12 @@ impl<P: Stored> Canvas<'_, P> {
 
     pub(super) fn meters(&mut self, y: u16, ctl: &Controls, levels: [[u8; 2]; 2]) -> Area {
         let fx = ctl.bank != Bank::Mix;
-        let (first, pitch, h) = if fx {
-            (y + 44, 6, 2)
+        let (first, inset, pitch, h) = if fx {
+            (y + 44, 0, 6, 2)
         } else {
-            (y + meter_top(ctl), 4, 6)
+            // A 17-pixel badge and a four-pixel gap leave room for
+            // all 20 segments on a three-pixel pitch before the knobs.
+            (y + meter_top(ctl), 24, 3, 6)
         };
         for (i, deck) in levels.into_iter().enumerate() {
             for (channel, level) in deck.into_iter().enumerate() {
@@ -870,7 +867,7 @@ impl<P: Stored> Canvas<'_, P> {
                 // Use a ceiling so the first segment registers activity.
                 let count = (u16::from(level) * 20).div_ceil(255);
                 for j in 0..20 {
-                    let x = if fx { 0 } else { 6 } + j * pitch;
+                    let x = inset + j * pitch;
                     let x = if i == 0 { x } else { 240 - x - (pitch - 1) };
                     let color = match j {
                         0..14 => LIVE,
@@ -891,6 +888,45 @@ mod tests {
 
     #[cfg(feature = "browser")]
     #[test]
+    fn titles_keep_the_focus_triangle_and_all_30_cells_when_play_toggles() {
+        let paused = Controls::new();
+        let status = Status::default();
+        let name = "012345678901234567890123456789";
+        for (i, letter) in ["A", "B"].into_iter().enumerate() {
+            let mut frame = blank();
+            let mut canvas = Canvas(&mut frame);
+            canvas.header(i, 0, Some(name), (&paused, &status), None);
+            let original = *canvas.0;
+
+            // Both the focused and unfocused deck keep their identity.
+            let mut expected = original;
+            let mut reference = Canvas(&mut expected);
+            reference.rect(0, 0, TITLE_EDGE, 18, BLACK);
+            reference.small(5, 4, letter, DECK[i]);
+            if i == paused.focus {
+                for (dx, height) in [9, 7, 5, 3, 1].into_iter().enumerate() {
+                    let dx = u16::try_from(dx).expect("five columns");
+                    reference.rect(8 + dx, 5 + dx, 1, height, DECK[i]);
+                }
+            }
+            reference.small(104, 4, name, WHITE);
+            assert!(canvas.0 == reference.0);
+
+            // Playback only changes the underline beneath the letter.
+            let mut playing = paused;
+            playing.decks[i].playing = true;
+            let still = (&paused, &status);
+            let live = (&playing, &status);
+            assert!(canvas.header(i, 0, Some(name), live, Some(still)).is_some());
+            reference.rect(2, 14, 5, 1, DECK[i]);
+            assert!(canvas.0 == reference.0);
+            assert!(canvas.header(i, 0, Some(name), still, Some(live)).is_some());
+            assert!(*canvas.0 == original);
+        }
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
     fn low_battery_preserves_the_usb_title_and_both_lamps() {
         let mut ctl = Controls::new();
         let mut status = Status {
@@ -898,7 +934,7 @@ mod tests {
             ..Status::default()
         };
         status.refill(true, None, 0);
-        let title = Some("A LONG TITLE THAT USES ALL 27 CELLS");
+        let title = Some("A LONG TITLE THAT USES ALL 30 CELLS");
         let mut frame = [BLACK; WIDTH * WIDTH];
         let _ = Canvas(&mut frame).header(0, 0, title, (&ctl, &status), None);
         let original = frame;
@@ -1017,7 +1053,9 @@ mod tests {
                     assert_eq!(frame[y * WIDTH + x], Rgb565::from(color));
                 }
                 assert_eq!(frame[72 * WIDTH + 127], Rgb565::from(INK));
-                assert_eq!(frame[70 * WIDTH + 180], Rgb565::from(SELECTED_PLATE));
+                for x in [4, 60, 180] {
+                    assert_eq!(frame[70 * WIDTH + x], Rgb565::BLACK);
+                }
                 let mut fresh = [Rgb565::BLACK; WIDTH * WIDTH];
                 Canvas(&mut fresh).strip(56, &ctl, None, [None; 2]);
                 assert!(frame == fresh);
@@ -1026,7 +1064,7 @@ mod tests {
         let old = ctl;
         ctl.editor = Route::Master;
         Canvas(&mut frame).strip(56, &ctl, Some(&old), [None; 2]);
-        assert_eq!(frame[70 * WIDTH + 115], Rgb565::from(SELECTED_PLATE));
+        assert_eq!(frame[70 * WIDTH + 115], Rgb565::BLACK);
         assert_eq!(frame[58 * WIDTH + 155], Rgb565::from(INK));
     }
 

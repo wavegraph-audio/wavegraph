@@ -459,7 +459,7 @@ impl<P: Stored> Canvas<'_, P> {
     ) -> Area {
         let x = [0, 240 - RAIL][i];
         let center = x + RAIL / 2;
-        self.rect(x, CLOCKS, RAIL, 240 - CLOCKS, BACK);
+        self.rect(x, CLOCKS, RAIL, 240 - CLOCKS, BLACK);
         if let Some(reason) = state.issue() {
             self.small(center, CLOCKS, reason, APRICOT);
             self.small(center, CLOCKS + 13, "NO PLAY", MUTED);
@@ -503,7 +503,7 @@ impl<P: Stored> Canvas<'_, P> {
         } else {
             ["BPM", "~BPM"]
         };
-        self.rect(x, y, RAIL, 10, BACK);
+        self.rect(x, y, RAIL, 10, BLACK);
         self.small(
             x + RAIL / 2,
             y,
@@ -523,18 +523,19 @@ impl<P: Stored> Canvas<'_, P> {
     ) {
         let rail = [0, 240 - RAIL][i];
         let center = rail + RAIL / 2;
-        self.rect(rail, top, RAIL, CLOCKS - top, BACK);
+        self.rect(rail, top, RAIL, CLOCKS - top, BLACK);
         // The three large cells take 39 pixels. Allow two pixels for
         // the decimal point and a six-pixel cell for the tenths digit.
         let tempo = live.bpm_tenths;
+        let color = DECK[i];
         if tempo == 0 {
-            self.tempo(center, top + 4, 0);
+            self.tempo(center, top + 4, 0, color);
         } else {
-            let right = self.tempo(center - 4, top + 4, tempo / 10);
-            self.rect(right, top + 24, 2, 2, WHITE);
+            let right = self.tempo(center - 4, top + 4, tempo / 10, color);
+            self.rect(right, top + 24, 2, 2, color);
             let mut tenth = heapless::String::<1>::new();
             let _ = write!(tenth, "{}", tempo % 10);
-            self.small(right + 5, top + 17, &tenth, WHITE);
+            self.small(right + 5, top + 17, &tenth, color);
         }
 
         // Catalog keys outrank decoder estimates. Both use the picker's
@@ -561,11 +562,10 @@ impl<P: Stored> Canvas<'_, P> {
             let gap = if width == 0 { 9 } else { 12 };
             let x = center - (width + gap) / 2;
             let y = row + 7;
-            let color = DECK[i];
             self.rect(x + 2, y, 5, 4, color);
-            self.rect(x + 3, y + 1, 3, 3, BACK);
+            self.rect(x + 3, y + 1, 3, 3, BLACK);
             self.rect(x, y + 4, 9, 6, color);
-            self.rect(x + 4, y + 5, 1, 3, BACK);
+            self.rect(x + 4, y + 5, 1, 3, BLACK);
             let mut offset = heapless::String::<2>::new();
             let _ = write!(offset, "{semitones:+}");
             self.small(center, row - 6, &offset, color);
@@ -582,6 +582,47 @@ mod tests {
     use super::*;
 
     const FALLBACK: Rgb565 = rgb565(wavegraph_dj_core::WAVEFORM_FALLBACK);
+
+    #[test]
+    fn mixer_keeps_each_tempo_in_its_deck_color_on_black() {
+        let mut controls = Controls::new();
+        let mut page = crate::browser::View::default();
+        for (i, slot) in page.loaded.iter_mut().enumerate() {
+            assert!(controls.load_usb(i));
+            controls.decks[i].usb_audio = State::Ready;
+            *slot = Some(Visual {
+                bpm: 12_250,
+                ..Default::default()
+            });
+        }
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut image = blank();
+        screen.content(
+            &mut Canvas(&mut image),
+            &controls,
+            Status::default(),
+            |_| Trace::EMPTY,
+        );
+
+        // The black meter background continues behind and between both gain knobs.
+        let strip = &image[58 * WIDTH..59 * WIDTH];
+        assert!(strip.iter().all(|&pixel| pixel == BLACK));
+        assert_eq!(image[70 * WIDTH + 119], BLACK);
+        for (i, x) in [0, WIDTH - usize::from(RAIL)].into_iter().enumerate() {
+            // Check the three large digits, decimal point, and tenth separately.
+            for part in [0..39, 39..41, 41..usize::from(RAIL)] {
+                let mut lit = false;
+                for y in 90..116 {
+                    let left = y * WIDTH + x;
+                    let row = &image[left + part.start..left + part.end];
+                    assert!(row.iter().all(|&pixel| pixel == BLACK || pixel == DECK[i]));
+                    lit |= row.contains(&DECK[i]);
+                }
+                assert!(lit);
+            }
+        }
+    }
 
     #[test]
     fn deck_rails_show_camelot_for_both_tags_and_estimates() {
@@ -614,7 +655,7 @@ mod tests {
             );
             let x = [0, 240 - RAIL][deck];
             let mut target = Canvas(&mut reference);
-            target.rect(x, row, RAIL, 13, BACK);
+            target.rect(x, row, RAIL, 13, BLACK);
             target.bold(x + RAIL / 2, row, expected, WHITE);
             for y in row..row + 13 {
                 let start = usize::from(y) * WIDTH + usize::from(x);
@@ -708,7 +749,12 @@ mod tests {
         for (i, slot) in page.loaded.iter_mut().enumerate() {
             assert!(controls.load_usb(i));
             controls.decks[i].usb_audio = State::Ready;
-            *slot = Some(Visual::default());
+            *slot = Some(Visual {
+                title: ["Acid Groove (Dub)", "After Hours"][i]
+                    .try_into()
+                    .expect("test title fits"),
+                ..Default::default()
+            });
         }
         let mut screen = Screen::new();
         screen.set_page(page);
@@ -722,13 +768,29 @@ mod tests {
                 |_| Trace::EMPTY,
             );
             for (j, x) in [0, WIDTH - 1].into_iter().enumerate() {
-                let ink = if i == j { DECK[j] } else { BACK };
+                let ink = if i == j { DECK[j] } else { BLACK };
                 for y in [86, 239] {
                     assert_eq!(image[y * WIDTH + x], ink);
                 }
+                // Only the meter has a badge in MIX. The solid fill
+                // follows focus even when neither level changes.
+                let badge = [3, 220][j];
+                assert_eq!(image[64 * WIDTH + badge], DECK[j]);
+                assert_eq!(image[65 * WIDTH + badge + 1], ink);
+                let title = 28 * j * WIDTH;
+                assert!(
+                    image[title + 2 * WIDTH..title + 3 * WIDTH]
+                        .iter()
+                        .all(|&pixel| pixel == BLACK)
+                );
+                // The triangle follows focus even with both decks paused.
+                for (x, y) in [(8, 5), (12, 9), (8, 13)] {
+                    assert_eq!(image[title + y * WIDTH + x], ink);
+                }
             }
             if i == 1 {
-                assert!(dirty[0].is_none() && dirty[1].is_none());
+                assert!(dirty[0].is_none());
+                assert_eq!(dirty[1], Some(Area::new(0, 64, 240, 14)));
             }
         }
     }
@@ -764,7 +826,7 @@ mod tests {
         // A reports metadata and B keeps the estimate marker.
         let mut expected = before;
         for (center, text) in [(24, "SYNC"), (216, "~SYNC")] {
-            Canvas(&mut expected).rect(center - RAIL / 2, 116, RAIL, 10, BACK);
+            Canvas(&mut expected).rect(center - RAIL / 2, 116, RAIL, 10, BLACK);
             Canvas(&mut expected).small(center, 116, text, MINT);
         }
         assert!(image == expected);
@@ -851,7 +913,7 @@ mod tests {
 
                 let mut expected = blank();
                 let mut reference = Canvas(&mut expected);
-                reference.rect(0, CLOCKS, RAIL, 20, BACK);
+                reference.rect(0, CLOCKS, RAIL, 20, BLACK);
                 reference.usb_clock(RAIL / 2, CLOCKS, "", second);
                 for y in CLOCKS..CLOCKS + 20 {
                     let left = usize::from(y) * WIDTH;

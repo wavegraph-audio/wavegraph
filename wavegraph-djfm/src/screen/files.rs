@@ -244,8 +244,9 @@ impl<P: Stored> Canvas<'_, P> {
     }
 
     fn destination(&mut self, focus: usize) -> Area {
-        for (i, x) in [49, 68].into_iter().enumerate() {
-            self.deck_badge(i, x, 223, focus == i, PLATE);
+        self.rect(49, 223, 36, 14, PLATE);
+        for (i, x) in [51, 70].into_iter().enumerate() {
+            self.deck_label(i, x, 225, focus);
         }
         Area::new(49, 223, 36, 14)
     }
@@ -448,9 +449,10 @@ mod tests {
             assert!(dirty[4].is_some() && dirty[5].is_some());
             assert!(dirty[..3].iter().all(Option::is_none));
             assert_eq!(image[38 * WIDTH..220 * WIDTH], a[38 * WIDTH..220 * WIDTH]);
-            for (i, x) in [49, 68].into_iter().enumerate() {
+            for (i, x) in [51, 70].into_iter().enumerate() {
                 let color = if focus == i { DECK[i] } else { PLATE };
-                assert_eq!(image[224 * WIDTH + x + 1], color);
+                assert_eq!(image[223 * WIDTH + x], PLATE);
+                assert_eq!(image[230 * WIDTH + x + 6], color);
             }
             assert_eq!(screen.draw(&mut image, &controls, status), [None; 6]);
         }
@@ -458,18 +460,53 @@ mod tests {
     }
 
     #[test]
+    fn mix_fx_and_picker_draw_identical_title_rows() {
+        let mut controls = Controls::new();
+        let mut page = View::default();
+        for (i, slot) in page.loaded.iter_mut().enumerate() {
+            assert!(controls.load_usb(i));
+            controls.decks[i].usb_audio = crate::stream::State::Ready;
+            controls.decks[i].playing = true;
+            *slot = Some(crate::browser::Visual {
+                title: ["Acid Groove", "012345678901234567890123456789"][i]
+                    .try_into()
+                    .expect("title fits"),
+                ..Default::default()
+            });
+        }
+        let status = Status::default();
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut frame = blank();
+        screen.draw(&mut frame, &controls, status);
+        let mix = frame;
+
+        controls.bank = Bank::Fx;
+        screen.draw(&mut frame, &controls, status);
+        assert_eq!(frame[..18 * WIDTH], mix[..18 * WIDTH]);
+        assert_eq!(frame[28 * WIDTH..46 * WIDTH], mix[28 * WIDTH..46 * WIDTH]);
+
+        // The picker omits the overview between the two title rows.
+        controls.browser.select();
+        screen.draw(&mut frame, &controls, status);
+        assert_eq!(frame[..18 * WIDTH], mix[..18 * WIDTH]);
+        assert_eq!(frame[19 * WIDTH..37 * WIDTH], mix[28 * WIDTH..46 * WIDTH]);
+    }
+
+    #[test]
     fn equal_titles_align_and_crossfader_motion_stays_in_its_cell() {
         let mut controls = Controls::boot();
+        controls.focus = 1;
         let status = Status::default();
         let mut frame = blank();
         for name in ["EMPTY", "012345678901234567890123456789"] {
             for i in 0..2 {
                 Canvas(&mut frame).header(i, [0, 19][i], Some(name), (&controls, &status), None);
             }
-            // Focus changes the plate color. Compare just the white glyphs.
+            // Both titles keep all thirty cells regardless of focus.
             let mut visible = false;
             for row in 4..14 {
-                for x in 30..196 {
+                for x in 14..194 {
                     let a = row * WIDTH + x;
                     let b = a + 19 * WIDTH;
                     visible |= frame[a] == WHITE;
@@ -478,6 +515,10 @@ mod tests {
             }
             assert!(visible);
 
+            // The triangle stays beside B even for a short name.
+            let tip = (19 + 9) * WIDTH + 12;
+            let tail = (19 + 5) * WIDTH + 8;
+            assert_eq!([frame[tip], frame[tail]], [DECK[1]; 2]);
             let before = controls;
             controls.crossfader = 127 - controls.crossfader;
             let dirty = Canvas(&mut frame).header(
@@ -488,6 +529,7 @@ mod tests {
                 Some((&before, &status)),
             );
             assert_eq!(dirty, Some(Area::new(199, 22, 40, 12)));
+            assert_eq!([frame[tip], frame[tail]], [DECK[1]; 2]);
         }
     }
 

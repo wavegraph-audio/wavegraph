@@ -301,7 +301,7 @@ mod tests {
         let mut buffer = [Rgb565::BLACK; WIDTH * WIDTH];
         screen.set_page(View::default());
         screen.draw(&mut buffer, &c, s);
-        assert_eq!(buffer[8 * WIDTH + 222], SELECTED_PLATE);
+        assert_eq!(buffer[8 * WIDTH + 222], BLACK);
         s.ticks = 20;
         s.refill(false, None, s.ticks);
         let dirty = screen.draw(&mut buffer, &c, s);
@@ -316,6 +316,6 @@ mod tests {
         assert_eq!(buffer[8 * WIDTH + 233], Rgb565::new(31, 14, 7));
         s.ticks = 140;
         screen.draw(&mut buffer, &c, s);
-        assert_eq!(buffer[8 * WIDTH + 233], SELECTED_PLATE);
+        assert_eq!(buffer[8 * WIDTH + 233], BLACK);
     }
 }
