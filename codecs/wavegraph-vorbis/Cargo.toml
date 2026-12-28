@@ -10,7 +10,7 @@ categories = ["multimedia::audio", "embedded", "no-std"]
 
 [features]
 default = []
-alloc = []
+alloc = ["wavegraph-codec/alloc"]
 
 [dependencies]
 wavegraph-codec = { workspace = true, features = ["dsp"] }

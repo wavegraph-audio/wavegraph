@@ -10,6 +10,7 @@ categories = ["multimedia::audio", "embedded", "no-std"]
 
 [features]
 default = []
+alloc = []
 dsp = ["dep:wavegraph-fft"]
 mpeg = ["dep:libm"]
 

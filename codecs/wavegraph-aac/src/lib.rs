@@ -26,6 +26,12 @@ use core::fmt;
 use wavegraph_codec::dsp::{ForwardFft, complex::Complex, mdct::DecodeError};
 use wavegraph_codec::{AudioSpec, BitReader, Error, Result, decode_error, unsupported_error};
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(feature = "alloc")]
+pub mod adts;
+
 mod codebooks;
 mod common;
 mod cpe;

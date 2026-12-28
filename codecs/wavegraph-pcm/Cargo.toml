@@ -8,6 +8,9 @@ license = "MPL-2.0"
 repository.workspace = true
 categories = ["multimedia::audio", "embedded", "no-std"]
 
+[features]
+alloc = ["wavegraph-codec/alloc"]
+
 [dependencies]
 wavegraph-codec.workspace = true
 

@@ -10,6 +10,7 @@ categories = ["multimedia::audio", "multimedia::encoding", "embedded", "no-std"]
 keywords = ["mp3", "mpeg", "audio", "decoder"]
 
 [features]
+alloc = ["wavegraph-codec/alloc"]
 compact-pow43 = []
 fft-dct = []
 

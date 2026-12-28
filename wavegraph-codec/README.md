@@ -6,7 +6,8 @@ independently. No decoder depends on a host, file system, or audio device.
 
 | Feature | What it adds | Users |
 | --- | --- | --- |
-| Default | `AudioSpec`, errors, and a checked MSB-first bit reader | All codecs |
+| Default | `AudioSpec`, `PcmFormat`, `IntoPcm16`, errors, and a checked MSB-first bit reader | All codecs |
+| `alloc` | Byte sources, packet readers, ID3, Xiph metadata, Ogg pages, and ISO MP4 | File and stream readers |
 | `mpeg` | Static Huffman trees and a shared table of magnitudes raised to the 4/3 power | MP3 and AAC-LC |
 | `dsp` | Unwindowed inverse MDCT and caller-owned tables from `wavegraph-fft` | AAC-LC and Vorbis |
 
@@ -28,5 +29,6 @@ a retry. `dsp::ForwardFft` accepts an exclusive resource and
 Bitstream-only users need no FFT.
 
 The MPEG tables and reference tests derive from the WaveGraph fork of Symphonia.
+The container readers adapt the audio subset of upstream Symphonia 0.6.1.
 Copyright (c) 2019-2026 The Project Symphonia Developers.
 Distributed under the [Mozilla Public License 2.0](LICENSE).

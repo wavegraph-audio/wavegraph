@@ -1,15 +1,7 @@
-use super::pcm::{PcmReader, audio_track, probe};
+use super::pcm::{PcmReader, Probed, probe};
 use super::{CoverArt, Track, TrackMetadata, TrackSource};
 use std::{io, path::Path};
-use symphonia::core::{
-    errors::Error,
-    formats::FormatReader,
-    io::MediaSourceStream,
-    meta::{Metadata, MetadataContainer, RawTag, RawValue, StandardTag, StandardVisualKey},
-};
-
-#[cfg(any(feature = "wav", feature = "aiff"))]
-mod iff;
+use wavegraph_codec::container::Tags;
 
 /// Read an enabled audio file's display tags without decoding samples.
 ///
@@ -25,11 +17,7 @@ impl TrackSource {
     /// # Errors
     /// Reports file access and unsupported or invalid media errors.
     pub fn read_metadata(&self, include_art: bool) -> io::Result<TrackMetadata> {
-        let file = inspect(self, include_art).map_err(|error| match error {
-            Error::IoError(io) => io,
-            error => io::Error::new(io::ErrorKind::InvalidData, error),
-        })?;
-        Ok(file.metadata)
+        Ok(inspect(self, include_art)?.metadata)
     }
 }
 
@@ -37,46 +25,29 @@ impl TrackSource {
 pub(super) fn open_track(
     source: &TrackSource,
     include_art: bool,
-) -> Result<(TrackMetadata, PcmReader, std::fs::Metadata), Error> {
+) -> io::Result<(TrackMetadata, PcmReader, std::fs::Metadata)> {
     let file = inspect(source, include_art)?;
-    Ok((
-        file.metadata,
-        PcmReader::open(file.format, file.aiff_frames)?,
-        file.stat,
-    ))
+    Ok((file.metadata, PcmReader::open(file.format)?, file.stat))
 }
 
 struct ProbedTrack {
     stat: std::fs::Metadata,
     metadata: TrackMetadata,
-    format: Box<dyn FormatReader>,
-    aiff_frames: Option<u64>,
+    format: Probed,
 }
 
-fn inspect(source: &TrackSource, include_art: bool) -> Result<ProbedTrack, Error> {
+fn inspect(source: &TrackSource, include_art: bool) -> io::Result<ProbedTrack> {
     let path = source.name();
-    let enabled = super::format_enabled(path);
-    if enabled == Some(false) {
-        return Err(Error::Unsupported("audio format disabled"));
+    if super::format_enabled(path) == Some(false) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "audio format disabled",
+        ));
     }
     let file = source.open()?;
     let stat = file.metadata()?;
     let mut tags = DisplayTags::new(path, include_art);
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    #[cfg(any(feature = "wav", feature = "aiff"))]
-    let mut stream = stream;
-    #[cfg(any(feature = "wav", feature = "aiff"))]
-    let chunks = iff::read(&mut stream)?;
-
-    let mut format = probe(path, stream)?;
-    let (track, _) = audio_track(format.as_ref())?;
-    let id = track.id;
-    tags.merge_log(format.metadata(), id);
-    #[cfg(any(feature = "wav", feature = "aiff"))]
-    {
-        tags.merge(&chunks.native);
-        tags.merge(&chunks.id3);
-    }
+    let format = probe(file, Some(stat.len()), &mut tags)?;
     #[cfg(all(any(unix, windows), feature = "onelibrary-db"))]
     if let Some((catalog, musical)) = &source.tags {
         tags.metadata.track = catalog.track.clone();
@@ -87,10 +58,6 @@ fn inspect(source: &TrackSource, include_art: bool) -> Result<ProbedTrack, Error
         stat,
         metadata: tags.metadata,
         format,
-        #[cfg(any(feature = "wav", feature = "aiff"))]
-        aiff_frames: chunks.frames,
-        #[cfg(not(any(feature = "wav", feature = "aiff")))]
-        aiff_frames: None,
     })
 }
 
@@ -122,121 +89,53 @@ impl DisplayTags {
             cover_rank: if include_art { 3 } else { 0 },
         }
     }
+}
 
-    fn merge_log(&mut self, mut log: Metadata<'_>, track_id: u32) {
-        while let Some(revision) = log.current() {
-            self.merge(&revision.media);
-            for entry in &revision.per_track {
-                if entry.track_id == u64::from(track_id) {
-                    self.merge(&entry.metadata);
-                }
+impl Tags for DisplayTags {
+    fn text(&mut self, name: &str, value: &str) {
+        let value = value.trim_matches(|ch: char| ch == '\0' || ch.is_whitespace());
+        if value.is_empty() {
+            return;
+        }
+        let track = &mut self.metadata.track;
+        let matches = |names: &[&str]| names.iter().any(|field| name.eq_ignore_ascii_case(field));
+        if matches(&["TITLE"]) || (name == "ID3V1_TITLE" && self.metadata.title_from_filename) {
+            value.clone_into(&mut track.title);
+            self.metadata.title_from_filename = false;
+        } else if matches(&["ARTIST"]) || (name == "ID3V1_ARTIST" && track.artist.is_empty()) {
+            value.clone_into(&mut track.artist);
+        } else if matches(&["ALBUM"]) || (name == "ID3V1_ALBUM" && track.album.is_empty()) {
+            value.clone_into(&mut track.album);
+        } else if matches(&["TBP", "TBPM", "BPM", "TEMPO"]) {
+            if let Some(bpm) = tagged_bpm(value) {
+                self.metadata.musical.bpm_tenths = Some(bpm);
             }
-            if log.pop().is_none() {
-                break;
-            }
+        } else if matches(&["TKEY", "TKE", "INITIALKEY", "INITIAL KEY", "KEY"])
+            && let Some(key) = crate::key::Key::from_label(value)
+        {
+            self.metadata.musical.key = Some(key);
         }
     }
 
-    fn merge(&mut self, tags: &MetadataContainer) {
-        let track = &mut self.metadata.track;
-        for tag in &tags.tags {
-            let name = raw_tag_name(&tag.raw);
-            if matches!(tag.std, Some(StandardTag::Bpm(_)))
-                || ["TBP", "TBPM", "BPM", "TEMPO"]
-                    .iter()
-                    .any(|key| name.eq_ignore_ascii_case(key))
-            {
-                // The standard BPM tag is integral. Retain decimal tempos in the raw value.
-                if let Some(bpm) = tagged_bpm(&tag.raw.value) {
-                    self.metadata.musical.bpm_tenths = Some(bpm);
-                }
-                continue;
-            }
-            let value = match &tag.std {
-                Some(
-                    StandardTag::TrackTitle(s)
-                    | StandardTag::Artist(s)
-                    | StandardTag::Album(s)
-                    | StandardTag::InitialKey(s),
-                ) => tag_text(s),
-                _ => raw_text(&tag.raw.value),
-            };
-            let Some(value) = value else { continue };
-            match &tag.std {
-                Some(StandardTag::TrackTitle(_)) => {
-                    value.clone_into(&mut track.title);
-                    self.metadata.title_from_filename = false;
-                }
-                Some(StandardTag::Artist(_)) => value.clone_into(&mut track.artist),
-                Some(StandardTag::Album(_)) => value.clone_into(&mut track.album),
-                key if matches!(key, Some(StandardTag::InitialKey(_)))
-                    || ["TKEY", "TKE", "INITIALKEY", "INITIAL KEY", "KEY"]
-                        .iter()
-                        .any(|field| name.eq_ignore_ascii_case(field)) =>
-                {
-                    if let Some(key) = crate::key::Key::from_label(value) {
-                        self.metadata.musical.key = Some(key);
-                    }
-                }
-                _ => (),
-            }
-        }
-        if self.cover_rank == 0 {
-            return;
-        }
-        let preferred = tags
-            .visuals
-            .iter()
-            .filter_map(|visual| {
-                if visual.data.is_empty() || visual.media_type.as_deref() == Some("-->") {
-                    return None;
-                }
-                let rank = match visual.usage {
-                    Some(StandardVisualKey::FrontCover) => 0,
-                    None => 1,
-                    Some(StandardVisualKey::BackCover) => 2,
-                    _ => return None,
-                };
-                (rank < self.cover_rank).then_some((rank, visual))
-            })
-            .min_by_key(|(rank, _)| *rank);
-        if let Some((rank, visual)) = preferred {
+    fn wants_picture(&self) -> bool {
+        self.cover_rank != 0
+    }
+
+    fn picture(&mut self, kind: u8, mime: &str, data: &[u8]) {
+        let rank = match kind {
+            3 => 0, // Front cover.
+            0 => 1, // Unspecified.
+            4 => 2, // Back cover.
+            _ => return,
+        };
+        if rank < self.cover_rank && !data.is_empty() && mime != "-->" {
             self.cover_rank = rank;
             self.metadata.cover_art = Some(CoverArt {
-                media_type: visual.media_type.clone().unwrap_or_default(),
-                data: visual.data.to_vec(),
+                media_type: mime.to_owned(),
+                data: data.to_vec(),
             });
         }
     }
-}
-
-fn tag_text(value: &str) -> Option<&str> {
-    let value = value.trim_matches(|ch: char| ch == '\0' || ch.is_whitespace());
-    (!value.is_empty()).then_some(value)
-}
-
-fn raw_text(value: &RawValue) -> Option<&str> {
-    match value {
-        RawValue::String(s) => tag_text(s),
-        RawValue::StringList(values) => values.iter().find_map(|value| tag_text(value)),
-        _ => None,
-    }
-}
-
-fn raw_tag_name(tag: &RawTag) -> &str {
-    if matches!(tag.key.as_str(), "TXXX" | "TXX")
-        && let Some(name) = tag
-            .sub_fields
-            .iter()
-            .flatten()
-            .find(|field| field.field == "DESCRIPTION")
-            .and_then(|field| raw_text(&field.value))
-    {
-        return name;
-    }
-    tag.key
-        .strip_prefix("com.apple.iTunes:")
-        .unwrap_or(&tag.key)
 }
 
 #[allow(
@@ -244,15 +143,9 @@ fn raw_tag_name(tag: &RawTag) -> &str {
     clippy::cast_sign_loss,
     reason = "The rounded tempo is checked against the positive u16 range."
 )]
-fn tagged_bpm(value: &RawValue) -> Option<core::num::NonZeroU16> {
+fn tagged_bpm(value: &str) -> Option<core::num::NonZeroU16> {
     use core::num::NonZeroU16;
-    let bpm = match value {
-        RawValue::String(_) | RawValue::StringList(_) => raw_text(value)?.parse::<f64>().ok()?,
-        RawValue::Float(n) => *n,
-        RawValue::SignedInt(n) => f64::from(u16::try_from(*n).ok()?),
-        RawValue::UnsignedInt(n) => f64::from(u16::try_from(*n).ok()?),
-        _ => return None,
-    };
+    let bpm = value.parse::<f64>().ok()?;
     let tenths = (bpm * 10.).round();
     if (1.0..=f64::from(u16::MAX)).contains(&tenths) {
         NonZeroU16::new(tenths as u16)
@@ -260,6 +153,7 @@ fn tagged_bpm(value: &RawValue) -> Option<core::num::NonZeroU16> {
         None
     }
 }
+
 #[cfg(all(test, feature = "mp3"))]
 mod tests {
     use super::*;
@@ -268,17 +162,13 @@ mod tests {
     use std::{fs, sync::mpsc};
 
     #[test]
-    fn reads_fractional_tempo_and_key_from_id3_user_text() -> Result<(), Error> {
-        use symphonia::core::meta::MetadataReader;
-        use symphonia::default::meta::Id3v2Reader;
-
+    fn reads_fractional_tempo_and_key_from_id3_user_text() -> io::Result<()> {
         let id3 = b"ID3\x03\0\0\0\0\0\x2f\
             TXXX\0\0\0\x0d\0\0\0TEMPO\x00125.75\
             TXXX\0\0\0\x0e\0\0\0INITIALKEY\0Am";
-        let stream = MediaSourceStream::new(Box::new(io::Cursor::new(id3)), Default::default());
-        let mut reader = Id3v2Reader::try_new(stream, Default::default())?;
         let mut tags = DisplayTags::new(Path::new("set.mp3"), false);
-        tags.merge(&reader.read_all()?.revision.media);
+        wavegraph_codec::container::id3::read(&mut id3.as_slice(), 0, None, &mut tags)
+            .map_err(io::Error::other)?;
         assert_eq!(
             tags.metadata
                 .musical
@@ -291,25 +181,20 @@ mod tests {
     }
 
     #[test]
-    fn tempo_tags_accept_numeric_containers_and_reject_unknown_values() {
-        for value in [
-            RawValue::SignedInt(124),
-            RawValue::UnsignedInt(124),
-            RawValue::Float(124.),
-            RawValue::from("124.0"),
-        ] {
+    fn tempo_tags_accept_decimal_text_and_reject_unknown_values() {
+        for value in ["124", "124.0", "124.00"] {
             assert_eq!(
-                tagged_bpm(&value).map(core::num::NonZeroU16::get),
+                tagged_bpm(value).map(core::num::NonZeroU16::get),
                 Some(1240)
             );
         }
         for tag in ["0", "-1", "NaN", "inf", "1e30", "125-ish"] {
-            assert_eq!(tagged_bpm(&RawValue::from(tag)), None);
+            assert_eq!(tagged_bpm(tag), None);
         }
     }
 
     #[test]
-    fn publishes_normalized_metadata_before_pcm_even_without_a_title() -> Result<(), Error> {
+    fn publishes_normalized_metadata_before_pcm_even_without_a_title() -> io::Result<()> {
         // Two APIC frames, back cover then front, plus an artist and a blank title.
         let partial = b"ID3\x03\0\0\0\0\0\x52\
             APIC\0\0\0\x10\0\0\0image/jpeg\0\x04\0bk\
@@ -332,7 +217,7 @@ mod tests {
                     .expect("decoder event")
             };
             let LoadEvent::Metadata(metadata) = next() else {
-                return Err(Error::DecodeError("expected metadata first"));
+                return Err(io::Error::other("expected metadata first"));
             };
             assert_eq!(metadata.track.title, stem);
             assert!(metadata.title_from_filename);
@@ -358,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_tagged_mp3_in_playable_stereo_pages() -> Result<(), Error> {
+    fn reads_a_tagged_mp3_in_playable_stereo_pages() -> io::Result<()> {
         // Three 128 kbit/s, 44.1 kHz MPEG-1 Layer III frames with silent granules.
         let mut frames = vec![0; 417 * 3];
         for frame in frames.as_chunks_mut::<417>().0 {
