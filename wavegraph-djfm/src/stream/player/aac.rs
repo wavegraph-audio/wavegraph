@@ -187,8 +187,7 @@ pub(super) async fn adts<D: BlockDevice>(
 }
 
 #[cfg(test)]
-pub(super) const FIXTURE: &[u8] =
-    include_bytes!("../../../../codecs/wavegraph-aac/tests/data/stereo.aac");
+pub(super) const FIXTURE: &[u8] = include_bytes!("../../../tests/data/stereo.aac");
 
 #[cfg(test)]
 mod tests;

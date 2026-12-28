@@ -4,13 +4,34 @@ on:
   push:
     tags:
       - 'wavegraph-fm1/v*'
+  pull_request:
+    paths:
+      - '.github/workflows/release-fm1.yml'
+      - '.github/workflows/package-app.yml'
+      - '.github/workflows/publish-app.yml'
+      - '.github/scripts/package-set.rs'
+      - 'wavegraph-fm1/**'
+  workflow_dispatch:
+    inputs:
+      registry_check:
+        description: Verify packaging using published crates.io dependencies
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify:
-    if: github.event.created
+    if: github.event_name == 'push' && github.event.created
     runs-on: ubuntu-latest
     environment: publish
     outputs:
@@ -28,7 +49,7 @@ jobs:
         env:
           PREFIX: ${{ vars.FM1_PRODUCT_PREFIX }}
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
             jq -er '.packages[] | select(.name == "wavegraph-fm1") | .version')
           if [[ "$GITHUB_REF_NAME" != "wavegraph-fm1/v$version" ]]; then
             echo "Tag $GITHUB_REF_NAME does not match wavegraph-fm1 v$version" >&2
@@ -40,8 +61,26 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: cargo test --locked -p wavegraph-fm1 -p wavegraph-fm1-core
 
+  crate:
+    uses: ./.github/workflows/package-app.yml
+    with:
+      package: wavegraph-fm1
+      registry_check: ${{ github.event_name == 'workflow_dispatch' && inputs.registry_check }}
+      test_package: true
+
+  publish:
+    if: github.event_name == 'push' && github.event.created
+    needs: [verify, crate]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/publish-app.yml
+    with:
+      package: wavegraph-fm1
+
   release:
-    needs: verify
+    if: github.event_name == 'push' && github.event.created
+    needs: [verify, publish]
     uses: zvenson/fm1-build/.github/workflows/build.yml@v2
     permissions:
       contents: write

@@ -19,13 +19,12 @@ use wavegraph_fft::ac791n::{ComplexFft, Engine};
 #[cfg(target_os = "none")]
 mod board;
 #[cfg(not(target_os = "none"))]
-#[path = "../../../wavegraph-fft/tests/ac791n/model.rs"]
 mod model;
 
 // Each ADTS packet contains one stereo pair with a shared window.
 // START, SHORT, STOP, START, SHORT, SHORT. The final packet has
 // empty spectra. Check its retained overlap but exclude its timing.
-const INPUT: &[u8; 1644] = include_bytes!("../../../codecs/wavegraph-aac/tests/data/stereo.aac");
+const INPUT: &[u8; 1644] = include_bytes!("../../tests/data/stereo.aac");
 const LENGTHS: [usize; 6] = [512, 64, 512, 512, 64, 64];
 const TOLERANCE: f32 = 0.0001;
 type Stereo = [[f32; 1024]; 2];

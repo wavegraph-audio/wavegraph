@@ -8,6 +8,11 @@ decks and streams MP3, AAC, FLAC, WAV, and AIFF from a FAT32 drive. The Hercules
 and USB images support the DJControl Mix Ultra over Bluetooth LE MIDI.
 They also include [untested controller mappings](#untested-controller-mappings).
 
+For a desktop preview, run `cargo install --locked wavegraph-djfm`, then
+`wavegraph-djfm`. It renders the stereo mix and screen images to
+`djfm-preview/`. To build firmware, use a source checkout and the
+[FM-1 build tools](#build-and-flash).
+
 ## First mix with the built-in records
 
 1. Start with MASTER low. Both records are stopped. Press PLAY to start
@@ -998,7 +1003,19 @@ Before listing a release, test the exact package on hardware. Install
 from V15 and another custom firmware, query the identity after wake,
 swap a playing drive for the computer with the Hercules connected,
 and install another firmware from DJFM. Check recovery on a test unit.
-The release workflow matches `wavegraph-djfm/v<package version>`.
+
+Set the package version in `wavegraph-djfm/Cargo.toml` and update
+`Cargo.lock` in the release commit. Run `release-djfm.yml` manually with
+`registry_check` to test the packaged app against crates.io without
+publishing. For the first release, run
+`cargo publish --locked -p wavegraph-djfm` from a clean checkout of the
+tested commit. Once the crate is indexed, configure Trusted Publishing
+for `wavegraph-audio/wavegraph`, workflow `release-djfm.yml`, and environment
+`publish`. Tag that same commit as `wavegraph-djfm/v<package version>`.
+
+The workflow checks the published crate's commit and directory before
+skipping an existing version. On subsequent tags it publishes the crate
+before starting the firmware release.
 
 Back up the unit before replacing the installed application. With
 M-Bootloader installed, hold REC while powering on, connect USB, choose

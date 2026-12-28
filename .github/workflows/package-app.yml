@@ -1,0 +1,67 @@
+name: Verify application crate
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        required: true
+        type: string
+      registry_check:
+        description: Resolve dependencies from crates.io on a manual run
+        type: boolean
+        default: false
+      test_package:
+        description: Run host tests in the extracted registry package
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+  PACKAGE: ${{ inputs.package }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  crate:
+    if: github.event_name != 'push' || github.event.created
+    runs-on: ubuntu-latest
+    env:
+      WORKSPACE_DEPS: ${{ github.event_name != 'push' && !inputs.registry_check }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/apt-install
+        if: inputs.package == 'wg338'
+        with:
+          packages: pkg-config libasound2-dev
+      - name: Build the unpacked crates.io package
+        run: |
+          packages=("$PACKAGE")
+          if [[ "$WORKSPACE_DEPS" == true ]]; then
+            # Stage workspace crates that the packaged manifests can resolve,
+            # including optional, target-specific, build, and versioned dev dependencies.
+            rustc --edition=2024 .github/scripts/package-set.rs -o "$RUNNER_TEMP/package-set"
+            cargo metadata --locked --no-deps --format-version 1 |
+              jq -r '.packages[] | [.name, .manifest_path, (.dependencies[] |
+                select(.path and (.kind != "dev" or .req != "*")) | .path + "/Cargo.toml")] | @tsv' |
+              "$RUNNER_TEMP/package-set" "$PACKAGE" > "$RUNNER_TEMP/app-packages"
+            mapfile -t packages < "$RUNNER_TEMP/app-packages"
+          fi
+          cargo package --locked --registry crates-io "${packages[@]/#/--package=}"
+      - name: Test the packaged sources outside the checkout
+        if: inputs.test_package && env.WORKSPACE_DEPS == 'false'
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er --arg name "$PACKAGE" '.packages[] | select(.name == $name) | .version')
+          tar -xzf "${CARGO_TARGET_DIR:-target}/package/$PACKAGE-$version.crate" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/$PACKAGE-$version"
+          cargo test --locked --all-features --all-targets

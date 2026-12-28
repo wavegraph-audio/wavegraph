@@ -3,8 +3,8 @@ name = "wavegraph-fm1"
 version.workspace = true
 edition = "2024"
 rust-version = "1.95"
-license.workspace = true
-publish = false
+license = "(Apache-2.0 OR MIT) AND CC0-1.0"
+repository.workspace = true
 build = "assets/bumper.rs"
 description = "Four assignable WaveGraph channels with synths, 808 and 909 kits, and an oscilloscope for FM-1"
 
