@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 264">
+  <title>WaveGraph DJ timing diagram</title>
+  <desc>Two horizontal waveforms. The red kicks in both lanes meet at the vertical white playhead. The crossfader is centered.</desc>
+  <defs>
+    <g id="beat" stroke-width="2.4">
+      <path stroke="#ff675e" d="M0-36v72m3-62v52m3-58v64m3-53v42m3-37v32m3-34v36m3-29v22m3-21v20m3-16v12"/>
+      <path stroke="#68d84a" d="M27-8v16m3-13v10m3-9v8m3-11v14m3-10v6m3-8v10m3-9v8m3-8v8m3-11v14m3-11v8m3-7v6"/>
+    </g>
+    <g id="hat" stroke="#99d4ff" stroke-width="2.4">
+      <path d="M30-19v38m3-35v32m3-26v20m3-18v16m3-15v14m3-13v12"/>
+    </g>
+    <g id="off">
+      <use href="#beat"/>
+      <path stroke="#68d84a" stroke-width="2.4" d="M18-26v52m3-46v40m3-44v48m3-41v34m3-30v26m3-24v22m3-19v16m3-17v18m3-15v12"/>
+    </g>
+    <g id="pair"><use href="#beat"/><use href="#hat"/><use href="#beat" x="60"/><use href="#hat" x="60"/></g>
+    <g id="answer"><use href="#off"/><use href="#beat" x="60"/><use href="#hat" x="60"/></g>
+    <clipPath id="lanes"><rect x="90" y="20" width="360" height="183"/></clipPath>
+    <g id="strip" fill="currentColor">
+      <circle cy="106" r="26" fill="#292f32" stroke="currentColor" stroke-width="3"/>
+      <circle cy="106" r="17" fill="#101419"/>
+      <path d="M-1 82h2v14h-2zM-18 154h36v31h-36z"/>
+      <path fill="#101419" d="M-5 162v15l12-7.5z"/>
+    </g>
+  </defs>
+  <rect width="540" height="264" rx="6" fill="#111719"/>
+  <rect x="90" y="20" width="360" height="183" fill="#030608"/>
+  <path stroke="#324046" d="M90 64h360M90 156h360M90 111h360M150 20v183M210 20v183M330 20v183M390 20v183"/>
+  <g clip-path="url(#lanes)">
+    <g transform="translate(90 64)">
+      <use href="#pair"/><use href="#pair" x="120"/><use href="#pair" x="240"/>
+    </g>
+    <g transform="translate(90 156) scale(1 .91)">
+      <use href="#answer"/><use href="#answer" x="120"/><use href="#answer" x="240"/>
+    </g>
+  </g>
+  <path fill="white" d="M261 11h18l-8 10v182h-2V21z"/>
+  <g font-family="ui-monospace,monospace" font-size="18" font-weight="bold" text-anchor="middle">
+    <g color="#6edecb" fill="currentColor" transform="translate(45)">
+      <text y="37" font-size="26">A</text><text y="60">122.0</text><use href="#strip"/>
+    </g>
+    <g color="#ffaa66" fill="currentColor" transform="translate(495)">
+      <text y="37" font-size="26">B</text><text y="60">122.0</text><use href="#strip"/>
+    </g>
+    <text x="126" y="240" fill="#6edecb">A</text><text x="414" y="240" fill="#ffaa66">B</text>
+  </g>
+  <path stroke="#6f7779" stroke-width="3" d="M148 234h244"/>
+  <path stroke="#9fa7a9" stroke-width="9" stroke-dasharray="2 28" d="M149 234h243"/>
+  <rect x="261" y="220" width="18" height="28" rx="2" fill="#eff2e8"/>
+  <path stroke="#202728" stroke-width="3" d="M270 220v28"/>
+</svg>

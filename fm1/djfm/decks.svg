@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 360">
+  <title>DJFM USB deck diagram</title>
+  <desc>The waveforms move up. A and B have the same tempo. The next two kick drums reach the green line together.</desc>
+  <defs>
+    <g id="kick" stroke-width="3">
+      <path stroke="#ff675e" d="M-40 0h80M-28 4h56M-33 8h66M-20 12h40M-23 16h46M-16 20h32M-10 24h20M-8 28h16"/>
+      <path stroke="#6dd954" d="M-7 32h14M-5 36h10M-7 40h14M-3 44h6M-4 48h8M-6 52h12M-3 56h6"/>
+    </g>
+    <g id="hat" stroke="#99d4ff" stroke-width="3">
+      <path d="M-24 28h48M-12 32h24M-8 36h16M-10 40h20M-6 44h12"/>
+    </g>
+    <g id="phrase">
+      <use href="#kick"/><use href="#hat"/><use href="#kick" y="60"/><use href="#hat" y="60"/>
+    </g>
+    <g id="chord" stroke="#6dd954" stroke-width="3">
+      <path d="M-29 24h58M-32 28h64M-27 32h54M-18 36h36M-8 40h16M-14 44h28M-11 48h22M-8 52h16"/>
+    </g>
+    <g id="gain">
+      <circle r="23" fill="#383c40" stroke="#babfc2" stroke-width="3"/>
+      <circle r="17" fill="#1a1b1d"/>
+      <path stroke="white" stroke-width="4" d="M6-5l10-10"/>
+    </g>
+    <clipPath id="audio"><rect y="81" width="360" height="246"/></clipPath>
+  </defs>
+  <rect width="360" height="360" rx="7" fill="#101010"/>
+  <g font-family="ui-monospace,monospace" font-weight="bold">
+    <g fill="#6edecb">
+      <text x="14" y="28" font-size="20">A</text><text x="12" y="66" font-size="36">122.0</text>
+      <path d="M10 6h118v4H10zM10 72h118v4H10z"/>
+    </g>
+    <g fill="#ffaa66">
+      <text x="237" y="28" font-size="20">B</text><text x="235" y="66" font-size="36">122.0</text>
+    </g>
+    <text x="180" y="53" text-anchor="middle" font-size="20" fill="#ff94cf">DJFM</text>
+    <text x="13" y="349" font-size="16" fill="#ddd">00:14</text>
+    <text x="292" y="349" font-size="16" fill="#ddd">00:06</text>
+  </g>
+  <path fill="#020404" d="M10 81h116v246H10zM234 81h116v246H234z"/>
+  <path stroke="#37444c" stroke-width="2" d="M68 81v246M292 81v246"/>
+  <g clip-path="url(#audio)">
+    <g transform="translate(68 84)">
+      <use href="#phrase"/><use href="#phrase" y="120"/><use href="#kick" y="240"/>
+    </g>
+    <g transform="translate(292 84)">
+      <use href="#phrase"/><use href="#chord"/><use href="#phrase" y="120"/><use href="#chord" y="120"/><use href="#kick" y="240"/>
+    </g>
+  </g>
+  <use href="#gain" x="153" y="114"/><use href="#gain" x="207" y="114"/>
+  <path stroke="#2c3535" stroke-width="16" d="M155 153v150M205 153v150"/>
+  <path stroke="#6edecb" stroke-width="16" stroke-dasharray="5 3" d="M155 303v-119"/>
+  <path stroke="#ffaa66" stroke-width="16" stroke-dasharray="5 3" d="M205 303v-95"/>
+  <path stroke="#58ff76" stroke-width="3" d="M10 204h116M234 204h116"/>
+  <path stroke="#899191" stroke-width="3" d="M140 328h80"/>
+  <path stroke="white" stroke-width="9" d="M180 319v18"/>
+</svg>

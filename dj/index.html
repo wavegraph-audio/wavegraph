@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080f0d">
+  <meta name="description" content="Mix records on your desktop with WaveGraph DJ. Try an instant double, line up the kicks, and trade bass lines with the filters.">
+  <title>WaveGraph DJ · Two decks on your desktop</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
+  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/music.css">
+</head>
+<body class="music decks">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="shell mast">
+    <a class="brand" href="/" aria-label="WaveGraph home">
+      <svg viewBox="0 0 38 28" width="38" height="28" fill="none" aria-hidden="true">
+        <path d="M1 15h6l3-10 5 20 6-23 5 18 3-7h8" stroke="currentColor" stroke-width="2.5"/>
+      </svg>WaveGraph
+    </a>
+    <nav aria-label="Products and source">
+      <a href="/wg338/">WG-338</a>
+      <a href="/dj/" aria-current="page">DJ</a>
+      <a href="/fm1/">FM-1</a>
+      <a href="/fm1/djfm/">DJFM</a>
+      <a href="https://github.com/wavegraph-audio/wavegraph">GitHub ↗</a>
+    </nav>
+  </header>
+  <main class="shell" id="main">
+    <section class="hero">
+      <div>
+        <span class="tag">Desktop / Two decks</span>
+        <h1>WaveGraph <em>DJ</em></h1>
+        <p>Put the same record on both decks. Give one copy a little room sound, take out the bass, and play the two versions against each other.</p>
+        <div class="actions">
+          <a class="primary" href="#run">Run WaveGraph DJ ↓</a>
+          <a href="#double">Try an instant double ↓</a>
+        </div>
+      </div>
+      <div class="art"><img src="decks.svg" width="540" height="264" alt="Timing diagram with deck A above B. Red kick peaks line up on the white playhead."></div>
+    </section>
+    <section class="story" aria-labelledby="run">
+      <div>
+        <span class="tag">First launch</span>
+        <h2 id="run">Bring one record.</h2>
+        <p>A track with a clean kick and a few bars of vocals works well. Or <a href="/wg338/#export">make your own drum tool</a>. A mouse and your computer's audio output are enough.</p>
+      </div>
+      <div>
+        <p>For the controls below, use Rust 1.100 or newer and run this from the <a href="https://github.com/wavegraph-audio/wavegraph">WaveGraph source tree</a>. On Linux, check the <a href="https://github.com/wavegraph-audio/wavegraph/blob/main/.github/workflows/wavegraph-dj.yml">build dependencies</a> first.</p>
+        <pre><code>cargo run --release --locked -p wavegraph-dj</code></pre>
+        <p>Click <strong>Open folder</strong> to scan your music or drag a file straight onto a deck. The default build plays FLAC, PCM WAV and AIFF, MP3, Ogg Vorbis, AAC-LC, and ALAC.</p>
+      </div>
+    </section>
+    <section class="story" aria-labelledby="double">
+      <div>
+        <span class="tag">First mix / Instant doubles</span>
+        <h2 id="double">Make a dub on deck B.</h2>
+        <p>Both copies start at the same point in the audio. Now the transport, volume, and effects on each side are yours to change.</p>
+      </div>
+      <ol>
+        <li>Start with <strong>Master</strong> low and the crossfader left. Drop your track on A. Press <strong>Play</strong> and bring Master up.</li>
+        <li>Drag <strong>A's title</strong> onto B while A plays. Both playheads should move together. Dragging the file from the library again would give you a fresh, paused deck.</li>
+        <li>Drag B's <strong>Filter</strong> up into high-pass. Add a touch of <strong>Reverb</strong> on B. Move the crossfader all the way across over four beats. Listen for the kick to thin out.</li>
+        <li>On the next one, double-click B's Filter to bring the bottom back. Leave the room sound up for one line, then double-click Reverb to dry it out.</li>
+      </ol>
+    </section>
+    <section class="moves" aria-label="Mix two different tracks">
+      <div>
+        <h2>01 / Cue</h2>
+        <h3>Find the first kick</h3>
+        <p>Load another track on the silent deck. Amber marks the first detected attack, which could be a pickup. Click the overview to seek. While paused, press <strong>Cue</strong> to mark your downbeat. Hold there to listen and release to return.</p>
+      </div>
+      <div>
+        <h2>02 / Tempo</h2>
+        <h3>Listen for drift</h3>
+        <p>Drag <strong>Tempo</strong> down to go faster or up to slow down. Hold Shift for fine changes. Turn on <strong>Key Lock</strong> to keep the original key. Watch the two seconds to the right of the white line for the next hit.</p>
+      </div>
+      <div>
+        <h2>03 / Blend</h2>
+        <h3>Trade the low end</h3>
+        <p>Start the new track on beat one with its lows filtered out. Bring it in. As one phrase ends, take the bass out of the old track and open the new filter. Red shows bass energy, green mids, and ice blue highs.</p>
+      </div>
+    </section>
+    <section class="story" aria-labelledby="library">
+      <div>
+        <span class="tag">Library / Hot cues</span>
+        <h2 id="library">Keep your place.</h2>
+        <p>Sort by BPM or Key and mark a few good entries with pads A through H. Click a lit pad to jump and play. Shift-click clears it.</p>
+      </div>
+      <div>
+        <p>In a regular folder, DJ saves analysis and hot cues beside the audio in <code>.wg-anlz</code> and <code>.wg-cues</code> files.</p>
+        <p><strong>Using a rekordbox export?</strong> Opening the volume root can write hot cue edits back to the export. Use a copy for practice. <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dj#saved-analysis">How DJ stores edits ↗</a></p>
+        <p>Connect a Hercules DJControl Mix Ultra with a <strong>USB data cable</strong>. Sound comes from the computer. The <a href="/fm1/djfm/">DJFM firmware</a> uses Bluetooth for the controller and leaves USB free for music.</p>
+        <p><a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dj">Full desktop manual ↗</a></p>
+      </div>
+    </section>
+  </main>
+  <footer class="shell">
+    <a href="/">WaveGraph</a>
+    <a href="/303/">Inside the TB-303</a>
+    <a href="/fm1/tutorial/">Groovebox guide</a>
+    <a href="/fm1/djfm/tutorial/">DJFM guide</a>
+    <a href="https://github.com/wavegraph-audio/wavegraph">Source ↗</a>
+  </footer>
+</body>
+</html>

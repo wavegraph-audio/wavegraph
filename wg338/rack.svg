@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 264">
+  <title>WG-338 rack diagram</title>
+  <desc>Two silver 303s above a charcoal 808 and an ivory 909. Each row has its own pattern and mixer strip.</desc>
+  <defs>
+    <g id="dial">
+      <circle cy="2" r="12" fill="#121618"/>
+      <circle r="11" fill="#525758" stroke="#15191b" stroke-width="2"/>
+      <circle r="8.5" fill="#242527"/>
+      <path d="M0-10v6" stroke="#fff" stroke-width="2"/>
+    </g>
+    <g id="knobs">
+      <use href="#dial" x="99"/><use href="#dial" transform="translate(132) rotate(-42)"/>
+      <use href="#dial" transform="translate(165) rotate(31)"/><use href="#dial" x="198"/>
+      <use href="#dial" transform="translate(231) rotate(48)"/><use href="#dial" transform="translate(264) rotate(-32)"/>
+    </g>
+    <g id="bank">
+      <path fill="#171c1e" d="M305 5h160v40H305z"/>
+      <path stroke="#4b5354" stroke-dasharray="15 4" stroke-width="14" d="M311 16h150m-150 18h150"/>
+      <path fill="currentColor" d="M474 9h6v28h-6zM483 16h6v21h-6z"/>
+      <path stroke="#fff" opacity=".3" d="M501 6v37"/>
+      <path stroke="#c8d2d3" stroke-width="7" d="M494 22h14"/>
+      <use href="#dial" x="527" y="25"/>
+    </g>
+    <g id="bass">
+      <rect width="296" height="49" rx="3" fill="#cbccce"/>
+      <text x="12" y="26" fill="#191d21">303</text>
+      <path stroke="#a34832" stroke-width="3" d="M12 34h56"/>
+      <path stroke="#303135" stroke-dasharray="6 5" stroke-width="5" d="M91 39h176"/>
+      <use href="#bank"/>
+    </g>
+    <g id="drums">
+      <use href="#bank"/>
+      <path stroke="#080b0c" opacity=".55" stroke-width="23" stroke-dasharray="11 2" d="M78 38h208"/>
+      <path stroke="currentColor" stroke-width="6" stroke-dasharray="8 5" d="M78 12h208"/>
+    </g>
+  </defs>
+  <rect width="540" height="264" fill="#101517" rx="5"/>
+  <g font-family="ui-monospace,monospace" font-weight="bold" font-size="22">
+    <text x="10" y="25" fill="#68fb8c" font-size="16">WG-338</text>
+    <text x="110" y="25" fill="#fff" font-size="16">122.0</text>
+    <path fill="#6dd997" d="M189 10v17l14-8.5z"/><circle cx="220" cy="18" r="7" fill="#e2362e"/>
+    <path stroke="#68fb8c" stroke-width="2" fill="none" d="M263 18h23l5-7 8 17 7-23 7 17 8-6 12 2h42l5-7 8 17 7-23 7 17 8-6 12 2h50l6-6 7 10 6-14 7 14 7-4h24"/>
+    <g transform="translate(0 37)" color="#ff6153">
+      <use href="#bass"/><use href="#knobs" y="18"/>
+      <path fill="currentColor" d="M311 9h15v14h-15zM91 36h6v6h-6zM124 36h6v6h-6zM179 36h6v6h-6z"/>
+    </g>
+    <g transform="translate(0 90)" color="#ff91ad">
+      <use href="#bass"/><use href="#knobs" transform="translate(363 18) scale(-1 1)"/>
+      <path fill="currentColor" d="M349 9h15v14h-15zM113 36h6v6h-6zM168 36h6v6h-6zM201 36h6v6h-6z"/>
+    </g>
+    <g transform="translate(0 143)" color="#efb758">
+      <rect width="296" height="55" rx="3" fill="#27282b"/>
+      <text x="12" y="33" fill="#ff8540">808</text><use href="#drums"/>
+      <g stroke-dasharray="11 2" stroke-width="20">
+        <path stroke="#e85a44" d="M78 37h52"/><path stroke="#ef9144" d="M130 37h52"/>
+        <path stroke="#e9c662" d="M182 37h52"/><path stroke="#e3dcc6" d="M234 37h52"/>
+      </g>
+      <path fill="currentColor" d="M330 9h15v14h-15z"/>
+    </g>
+    <g transform="translate(0 202)" color="#eb6e32">
+      <rect width="296" height="55" rx="3" fill="#e5e2d7"/>
+      <text x="12" y="33" fill="#252424">909</text><use href="#drums"/>
+      <path stroke="#fbf9ef" stroke-dasharray="11 2" stroke-width="20" d="M78 37h208"/>
+      <path stroke="#fa6a23" stroke-dasharray="11 41" stroke-width="7" d="M78 30h208"/>
+      <path fill="currentColor" d="M311 9h15v14h-15z"/>
+    </g>
+  </g>
+</svg>

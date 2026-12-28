@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080f0d">
+  <meta name="description" content="Make a house track with two 303 bass lines, an 808, and a 909. Record a take and export eight bars to mix in WaveGraph DJ or DJFM.">
+  <title>WG-338 · WaveGraph</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
+  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/music.css">
+</head>
+<body class="music rack-page">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="shell mast">
+    <a class="brand" href="/" aria-label="WaveGraph home">
+      <svg viewBox="0 0 38 28" width="38" height="28" fill="none" aria-hidden="true">
+        <path d="M1 15h6l3-10 5 20 6-23 5 18 3-7h8" stroke="currentColor" stroke-width="2.5"/>
+      </svg>WaveGraph
+    </a>
+    <nav aria-label="Products and source">
+      <a href="/wg338/" aria-current="page">WG-338</a>
+      <a href="/dj/">DJ</a>
+      <a href="/fm1/">FM-1</a>
+      <a href="/fm1/djfm/">DJFM</a>
+      <a href="https://github.com/wavegraph-audio/wavegraph">GitHub ↗</a>
+    </nav>
+  </header>
+  <main class="shell" id="main">
+    <section class="hero">
+      <div>
+        <span class="tag">Desktop / Groovebox</span>
+        <h1>WG-338</h1>
+        <p>Two silver 303s answer each other over an 808 and a 909. Play the whole rack from one window, record the moves you like, and take a version to the decks.</p>
+        <div class="actions">
+          <a class="primary" href="https://github.com/wavegraph-audio/wavegraph/releases?q=WG-338">Download WG-338 ↗</a>
+          <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wg338#run">Setup and controls ↗</a>
+        </div>
+      </div>
+      <div class="art"><img src="rack.svg" width="540" height="264" alt="Rack diagram with two bass lines above two drum machines. Each instrument has a separate pattern bank."></div>
+    </section>
+    <section class="moves" aria-label="Your first take">
+      <div>
+        <h2>01 / Play</h2>
+        <h3>Find the pocket</h3>
+        <p>Press <kbd>Space</kbd> for Acid Groove at 122 BPM. Switch off <strong>ON</strong> beside the 909 fader. Listen to the 808 by itself under the two bass lines, then put the kick back on beat one.</p>
+      </div>
+      <div>
+        <h2>02 / Change</h2>
+        <h3>Let the bass answer</h3>
+        <p>Click a different number in the pattern bank to the right of the second 303. The underline shows what starts next bar. Drag <strong>Cutoff</strong> up until that line comes forward.</p>
+      </div>
+      <div>
+        <h2>03 / Record</h2>
+        <h3>Keep the good pass</h3>
+        <p>Click the red <strong>REC</strong> beside Play. Change a pattern and ride Cutoff again. Click REC again and open <strong>SONG</strong> to see where you made each move. Save the project to keep editing.</p>
+      </div>
+    </section>
+    <section class="story" aria-labelledby="export">
+      <div>
+        <span class="tag">A record for deck B</span>
+        <h2 id="export">Cut a drum tool.</h2>
+        <p>A drum tool is a short cut of percussion you can play under another record. Leave room for its bass line and voice.</p>
+      </div>
+      <ol>
+        <li>Choose <strong>PATTERN</strong>. Switch off both 303 channels with their mixer <strong>ON</strong> buttons. Leave the drums up.</li>
+        <li>Set <strong>START</strong> to 1 and <strong>END</strong> to 8. Listen through once, then click <strong>EXPORT WAV</strong>. You get eight bars of stereo 24-bit PCM at 44.1 kHz.</li>
+        <li>Switch the bass lines back on. Export the same range under another name. Try <strong>SONG</strong> instead when you want the recorded changes.</li>
+        <li>Load one version on each deck in <a href="/dj/">WaveGraph DJ</a> or copy both to a FAT32 stick for <a href="/fm1/djfm/tutorial/#load">DJFM</a>. Start with the drums and bring the bass in on a downbeat.</li>
+      </ol>
+    </section>
+    <section class="story" aria-labelledby="install">
+      <div><span class="tag">macOS / Windows / Linux</span><h2 id="install">Run the rack.</h2></div>
+      <div>
+        <p>Pick the archive for your platform on the <a href="https://github.com/wavegraph-audio/wavegraph/releases?q=WG-338">releases page</a>. For the current source, run this from the <a href="https://github.com/wavegraph-audio/wavegraph">repository</a> root.</p>
+        <pre><code>cargo run --release --locked -p wg338</code></pre>
+        <p>Want to start in your browser? <a href="/fm1/">Play the FM-1 groovebox</a> or <a href="/303/">listen inside the 303</a>.</p>
+      </div>
+    </section>
+  </main>
+  <footer class="shell">
+    <a href="/">WaveGraph</a>
+    <a href="/303/">Inside the TB-303</a>
+    <a href="/fm1/tutorial/">Groovebox guide</a>
+    <a href="/fm1/djfm/tutorial/">DJFM guide</a>
+    <a href="https://github.com/wavegraph-audio/wavegraph">Source ↗</a>
+  </footer>
+</body>
+</html>

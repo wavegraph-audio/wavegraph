@@ -1,5 +1,25 @@
 # wavegraph.org
 
+Start at [wavegraph.org](https://wavegraph.org/) to follow a track from
+[WG-338](https://wavegraph.org/wg338/) to [WaveGraph DJ](https://wavegraph.org/dj/) or [DJFM](https://wavegraph.org/fm1/djfm/).
+The product pages use site.css and music.css. The rack and deck diagrams
+illustrate the controls and timing. They are not screenshots.
+
+[Learn DJFM!](https://wavegraph.org/fm1/djfm/tutorial/) covers the USB
+browser firmware and the two demo records. Serve the checkout at the
+HTTP root. The guide uses the fonts, print layout, and lesson styles in
+`fm1/tutorial/guide.css`. It works without a firmware image. Try these
+checks before publishing.
+
+- Open `/fm1/djfm/tutorial/?tips=ultra#load`. Switch tips and follow a
+  lesson link. Reload to check the selected tips and lesson.
+- In lesson 3, listen to the four pairs of metronome clicks. Push B six
+  times from its initial 60 ms delay. Both rows and both clicks line up.
+  Drag once, then try a new gap. Audio starts only on request.
+- Check the key map on a phone. Print on A4 and Letter. Each lesson
+  starts on a new page and includes both sets of tips. Disable JavaScript
+  to check the text, lesson links, and diagrams on their own.
+
 Open the [FM-1 emulator](https://wavegraph.org/fm1/). It boots on page load.
 Press **Space** or click **PLAY** for the factory arrangement. Playing the
 panel also enables sound if the browser initially blocks it.

@@ -4,26 +4,30 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#080f0d">
-  <meta name="description" content="WaveGraph is open-source Rust firmware that turns the M-VAVE FM-1 into a four-channel acid-house groovebox.">
-  <title>WaveGraph for the FM-1</title>
+  <meta name="description" content="Open-source music tools in Rust. Make a track in WG-338 or WaveGraph FM-1 and mix it on WaveGraph DJ or DJFM.">
+  <title>WaveGraph · Make tracks and mix records</title>
   <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
-  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/music.css">
 </head>
-<body>
+<body class="music front">
+  <a class="skip" href="#main">Skip to content</a>
   <header class="shell mast">
-    <a class="brand" href="./" aria-label="WaveGraph home">
+    <a class="brand" href="/" aria-label="WaveGraph home">
       <svg viewBox="0 0 38 28" width="38" height="28" fill="none" aria-hidden="true">
         <path d="M1 15h6l3-10 5 20 6-23 5 18 3-7h8" stroke="currentColor" stroke-width="2.5"/>
       </svg>WaveGraph
     </a>
-    <nav aria-label="Project links">
-      <a href="/303/">Inside the TB-303</a>
-      <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1">FM-1 guide</a>
+    <nav aria-label="Products and source">
+      <a href="/wg338/">WG-338</a>
+      <a href="/dj/">DJ</a>
+      <a href="/fm1/">FM-1</a>
+      <a href="/fm1/djfm/">DJFM</a>
       <a href="https://github.com/wavegraph-audio/wavegraph">GitHub ↗</a>
     </nav>
   </header>
-  <main class="shell">
-    <section class="scope" aria-label="WaveGraph for the FM-1">
+  <main class="shell" id="main">
+    <section class="scope" aria-labelledby="intro-title">
       <svg class="trace" viewBox="0 0 1200 400" preserveAspectRatio="none" fill="none" aria-hidden="true">
         <defs>
           <path id="signal" d="M-12 213 C6 209 12 203 21 169 S36 94 46 113 S55 181 69 170 S94 120 111 158 S134 235 151 218 S169 200 181 241 S199 346 214 322 S228 265 241 271 S258 325 274 299 S300 212 318 222 S339 251 351 212 S375 52 387 73 S402 169 416 153 S440 95 457 140 S482 225 500 211 S517 186 530 229 S551 337 566 309 S580 254 593 265 S611 314 627 281 S652 192 671 205 S695 237 707 192 S730 37 744 64 S758 156 773 140 S799 83 815 126 S840 215 858 198 S878 176 890 220 S912 327 927 300 S942 244 955 253 S974 307 990 271 S1014 180 1034 195 S1058 228 1071 181 S1094 27 1108 53 S1122 147 1138 129 S1163 73 1180 115 S1203 203 1220 189"/>
@@ -31,19 +35,73 @@
         <use href="#signal" class="afterglow" transform="translate(0 6)"/>
         <use href="#signal" stroke="currentColor" stroke-width="1.6"/>
       </svg>
-      <div class="mark" aria-hidden="true"><span>WaveGraph</span><b>FM-1</b></div>
+      <div class="headline">
+        <h1 id="intro-title">Make tracks. <em>Mix records.</em></h1>
+        <p>Open-source grooveboxes and DJ decks for your computer and the M-VAVE FM-1.</p>
+      </div>
     </section>
-    <section class="intro" aria-labelledby="intro-title">
+    <section class="lineup" aria-label="Desktop applications">
+      <a href="/wg338/">
+        <div class="art"><img src="/wg338/rack.svg" width="540" height="264" alt=""></div>
+        <span class="tag">Desktop / Groovebox</span>
+        <h2>WG-338 <span aria-hidden="true">↗</span></h2>
+        <p>Two 303s, an 808, and a 909. Ride the cutoff, record the changes, and cut a WAV for your set.</p>
+      </a>
+      <a href="/dj/" class="decks">
+        <div class="art"><img src="/dj/decks.svg" width="540" height="264" alt=""></div>
+        <span class="tag">Desktop / Two decks</span>
+        <h2>WaveGraph DJ <span aria-hidden="true">↗</span></h2>
+        <p>Drop a track on A. Drag its title onto B for an instant double, then work the two copies independently.</p>
+      </a>
+    </section>
+    <section class="lineup hardware" aria-label="M-VAVE FM-1 firmware">
+      <a href="/fm1/">
+        <div class="art"><img src="/fm1/tutorial/images/fm1.svg" width="522" height="318" alt=""></div>
+        <span class="tag">FM-1 / Groovebox</span>
+        <h2>WaveGraph FM-1 <span aria-hidden="true">↗</span></h2>
+        <p>Play the acid rack in your browser. Program a beat and switch scenes from the sixteen white keys.</p>
+      </a>
+      <a href="/fm1/djfm/" class="portable">
+        <div class="art"><img src="/fm1/djfm/decks.svg" width="360" height="360" alt=""></div>
+        <span class="tag">FM-1 / Two decks</span>
+        <h2>WaveGraph DJFM <span aria-hidden="true">↗</span></h2>
+        <p>Mix from a USB stick. Nudge a record with the piano keys or put your hands on a pair of jog wheels.</p>
+      </a>
+    </section>
+    <section class="story" aria-labelledby="edit">
       <div>
-        <h1 id="intro-title">WaveGraph for the FM-1</h1>
-        <p>Open-source Rust firmware for the M-VAVE FM-1. Two sliding basslines meet 808 and 909 drums in a four-channel groovebox, with a scope to show you what you hear.</p>
+        <span class="tag">From the studio to the floor</span>
+        <h2 id="edit">Give the drums eight more bars.</h2>
+      </div>
+      <div>
+        <p>The best part of the record lasts four bars. You can tell because that’s when everybody starts dancing.</p>
+        <p>Take that feeling back to the studio. Make eight bars of drums in <a href="/wg338/#export">WG-338</a>. Put the WAV on deck B in <a href="/dj/">DJ</a> or <a href="/fm1/djfm/">DJFM</a>. Bring them in under the last word on A. Let the vocal echo away and give the floor a little longer with the rhythm.</p>
+        <p>Next time you’re in the studio, you’ll know where to leave room on the record.</p>
+      </div>
+    </section>
+    <section class="story" aria-labelledby="learn">
+      <div>
+        <span class="tag">Field guides</span>
+        <h2 id="learn">Learn by playing.</h2>
+        <p>Build a beat on the FM-1, line up two kicks by ear, or follow a 303 signal from oscillator to output.</p>
       </div>
       <div class="actions">
-        <a class="primary" href="/fm1/">Open FM-1 emulator</a>
         <a href="/fm1/tutorial/">Learn WaveGraph! <span aria-hidden="true">→</span></a>
-        <a href="https://thefirmwarehub.com/firmware/wavegraphfm1/">Install via The Firmware Hub <span aria-hidden="true">↗</span></a>
-        <a href="https://github.com/wavegraph-audio/wavegraph/releases">Firmware releases <span aria-hidden="true">↗</span></a>
-        <a href="https://github.com/wavegraph-audio/wavegraph">View source on GitHub <span aria-hidden="true">↗</span></a>
+        <a href="/fm1/djfm/tutorial/">Learn DJFM! <span aria-hidden="true">→</span></a>
+        <a href="/303/">Inside the TB-303 <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+    <section class="story" aria-labelledby="groovebox">
+      <div>
+        <span class="tag">On the M-VAVE FM-1</span>
+        <h2 id="groovebox">Play the factory rack.</h2>
+        <p>Open the emulator and press Space to start the groovebox. DJFM runs as separate firmware on the hardware.</p>
+      </div>
+      <div class="actions">
+        <a class="primary" href="/fm1/">Open FM-1 emulator <span aria-hidden="true">→</span></a>
+        <a href="https://thefirmwarehub.com/firmware/wavegraphfm1/">Install WaveGraph FM-1 via The Firmware Hub ↗</a>
+        <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1">FM-1 manual ↗</a>
+        <a href="https://github.com/wavegraph-audio/wavegraph/releases">Firmware releases ↗</a>
       </div>
     </section>
     <section class="demo" aria-labelledby="demo-title">
@@ -65,5 +123,12 @@
       </ol>
     </section>
   </main>
+  <footer class="shell">
+    <a href="/">WaveGraph</a>
+    <a href="/303/">Inside the TB-303</a>
+    <a href="/fm1/tutorial/">Groovebox guide</a>
+    <a href="/fm1/djfm/tutorial/">DJFM guide</a>
+    <a href="https://github.com/wavegraph-audio/wavegraph">Source ↗</a>
+  </footer>
 </body>
 </html>
