@@ -88,6 +88,18 @@ jobs:
           cargo test --locked -p wavegraph-djfm --features browser,fft-dct --example codec-bench
           cargo test --locked -p wavegraph-djfm --features browser,fft-dct,wavegraph-mp3/compact-pow43 --example codec-bench
 
+  waveform-colors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo +stable install --locked --version 0.69.0 kani-verifier
+      - run: cargo kani setup
+      - name: Verify live ring membership, PWV3 colors, and tied peaks
+        run: cargo kani -p wavegraph-djfm --bin wavegraph-djfm --features browser --harness color_checks --output-format terse
+
   firmware:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
     with:

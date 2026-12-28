@@ -11,6 +11,8 @@ use fm1_audio::resample::FractionalDelay;
 use wavegraph_core::sample::I24;
 use wavegraph_fm1_core::OUTPUT_FRAMES;
 
+#[cfg(any(test, kani))]
+mod color_checks;
 #[cfg(any(target_os = "none", test))]
 mod estimate;
 #[cfg(any(target_os = "none", test))]
@@ -87,6 +89,37 @@ impl DetailWindow {
 pub(crate) const LIVE_FRAMES: u32 = 512;
 const LIVE_COLUMNS: usize = 256;
 
+/// A pixel keeps the tallest peak and its own spectrum. On a tie a
+/// measured hue beats the missing-analysis marker, even if it came later.
+pub(crate) fn prefer_peak(old: u8, new: u8) -> bool {
+    let height = new & 31;
+    height > old & 31 || (height != 0 && height == old & 31 && old >> 5 == 7 && new >> 5 != 7)
+}
+
+/// Both rings can supply the same lane. A PWV3 row can borrow its hue
+/// from PCM, and a gap in PCM can borrow its height from a partial export.
+/// Track both intervals even when only one clock is driving the scroll.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PeakWindow {
+    exported: bool,
+    rate48: bool,
+    head: u32,
+    live: (u32, u32),
+    revision: u32,
+    detail: (u32, u32, u32),
+}
+
+impl PeakWindow {
+    pub const EMPTY: Self = Self {
+        exported: false,
+        rate48: false,
+        head: 0,
+        live: (0, 0),
+        revision: 0,
+        detail: (0, 0, 0),
+    };
+}
+
 /// Keep a small live envelope even on a drive with no rekordbox export.
 /// Only the LCD uses these peaks, so an empty lane never delays a DAC request.
 #[derive(Clone, Copy)]
@@ -97,6 +130,9 @@ pub(crate) struct Trace {
     pub head: u32,
     pub end: u32,
     first_bin: u32,
+    // A louder run can replace a retained peak without extending the
+    // interval. Only equality between display snapshots matters here.
+    pub revision: u32,
     pub detail: DetailWindow,
     pub bpm: u32,
     // None lets the linker zero-initialize the entire PCM queue in SRAM.
@@ -115,6 +151,7 @@ impl Trace {
         head: 0,
         end: 0,
         first_bin: 0,
+        revision: 0,
         detail: DetailWindow::EMPTY,
         bpm: 0,
         key: None,
@@ -143,7 +180,7 @@ impl Trace {
     /// Merge one 64-frame run into a 512-frame column. A reverse fill can
     /// retire PCM long before the matching peaks leave this ring. Reset a
     /// slot only when it no longer represents the same absolute column.
-    #[cfg(any(target_os = "none", test))]
+    #[cfg(any(target_os = "none", test, kani))]
     pub fn record(&mut self, pos: u32, x: usize, column: u8) {
         let bin = pos / LIVE_FRAMES;
         if self.end == 0 {
@@ -152,30 +189,47 @@ impl Trace {
         let index = usize::try_from(bin).expect("32-bit column") % LIVE_COLUMNS;
         // The high bits identify the spectrum, never the amplitude.
         // Keep the winning run's height and hue together.
-        let louder = |old: u8| column & 31 > old & 31;
-        if self.decoded(bin).is_none_or(louder) {
+        let update = self.decoded(bin).is_none_or(|old| prefer_peak(old, column));
+        let overview = prefer_peak(self.overview[x], column);
+        if update || overview {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        if update {
             self.columns[index] = column;
         }
         // The forward decoder can revisit the middle of the retained
         // interval after a backspin. Only an eviction or a discontinuity
         // can shorten it. Keep the end in 64-frame runs.
         self.end = self.end.max(pos / 64 + 1);
-        if louder(self.overview[x]) {
+        if overview {
             self.overview[x] = column;
         }
         self.progress = u8::try_from(x).expect("overview column");
     }
 
-    /// The display tracks both upper bounds separately. Also invalidate
-    /// a stationary lane when a prepend changes only the lower bound.
-    pub fn window(&self) -> (bool, u32, u32) {
-        if self.detail.covers_forward() {
-            let rows = self.detail.end - self.detail.first;
-            (true, self.detail.head, rows)
-        } else {
-            let first = if self.end == 0 { 0 } else { self.first_bin };
-            (false, self.head, first)
+    /// Snapshot only drawable data. Hide the decoder's progress during
+    /// a distant seek or a pending first reveal. Showing the first PCM
+    /// bin then changes the window even at a stationary frame zero.
+    pub fn window(&self) -> PeakWindow {
+        let exported = self.detail.covers_forward();
+        let mut window = PeakWindow {
+            exported,
+            rate48: self.rate48,
+            head: if exported {
+                self.detail.head
+            } else {
+                self.head
+            },
+            ..PeakWindow::EMPTY
+        };
+        if self.end != 0 {
+            window.live = (self.first_bin, self.end);
+            window.revision = self.revision;
         }
+        if self.detail.total != 0 {
+            window.detail = (self.detail.first, self.detail.end, self.detail.total);
+        }
+        window
     }
 
     /// Match the exported time base where available. With a known
@@ -232,12 +286,17 @@ impl Trace {
     /// Convert either time base to the one-byte preview format. Keep
     /// export heights and borrow color only from matching decoded PCM.
     pub fn display_peak(&self, frame: u32, offset: i32) -> Option<u8> {
-        let level = self.peak(offset)? & 31;
+        Some(self.color_at(frame / LIVE_FRAMES, self.peak(offset)?))
+    }
+
+    /// The same PWV3 height can cover two different live columns. Look
+    /// up the spectrum at the absolute column being painted or saved.
+    pub fn color_at(&self, bin: u32, peak: u8) -> u8 {
         let hue = self
-            .decoded(frame / LIVE_FRAMES)
+            .decoded(bin)
             .filter(|&v| v & 31 != 0)
             .map_or(7, |v| v >> 5);
-        Some(level | (hue << 5))
+        (peak & 31) | (hue << 5)
     }
 
     /// A zero peak is silence. Only missing data may use the cue preview.

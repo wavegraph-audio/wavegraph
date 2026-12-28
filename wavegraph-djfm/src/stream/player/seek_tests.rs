@@ -31,6 +31,38 @@ fn same_track_seek_keeps_overlapping_peaks_and_absolute_export_rows() {
 }
 
 #[test]
+fn completed_reverse_fill_colors_a_stationary_export_without_extending_its_end() {
+    let mut q = Queue::new();
+    let edge = 64 * LIVE_FRAMES;
+    let first = edge - 2 * LIVE_FRAMES;
+    q.position(edge);
+    q.trace.detail.append(&[31; 256], 256);
+    q.feed(edge, 0, 31, &[[0; 2]; 64]);
+    assert!(q.trace.detail.ready());
+    let frame = (q.trace.detail.head - 1) * 588;
+    let before = q.trace.window();
+    let end = q.trace.end;
+    assert_eq!(q.trace.display_peak(frame, -1), Some(0xff));
+
+    // The first run lacks a spectrum. A later run of the same height
+    // supplies it. Publish the new interval only once it is contiguous.
+    q.backfill = Some(Backfill {
+        first,
+        next: first,
+        edge,
+    });
+    for pos in (first..edge).step_by(64) {
+        assert_eq!(q.trace.window(), before);
+        assert_eq!(q.trace.display_peak(frame, -1), Some(0xff));
+        let peak = if pos == first { 0xe7 } else { 0x67 };
+        q.feed(pos, 0, peak, &[[0; 2]; 64]);
+    }
+    assert_eq!(q.trace.end, end);
+    assert_ne!(q.trace.window(), before);
+    assert_eq!(q.trace.display_peak(frame, -1), Some(0x7f));
+}
+
+#[test]
 fn releasing_reverse_during_a_maximum_packet_keeps_the_forward_seam() {
     // Leave exactly BACK frames free. The decoder has a short run of
     // warmup and then needs a whole FLAC packet spanning the rear seam.

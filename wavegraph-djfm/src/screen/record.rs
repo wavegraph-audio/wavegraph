@@ -36,14 +36,13 @@ enum Reveal {
 pub(super) struct Stamp {
     pub generation: u32,
     reveal: Reveal,
-    pub window: (bool, u32, u32),
-    pub detail_end: u32,
+    pub window: crate::stream::PeakWindow,
     pub cursor: Option<u8>,
     pub bpm_tenths: u32,
     pub estimated: bool,
     pub key: &'static str,
     pub remaining: Option<u32>,
-    pub overview_end: u32,
+    pub overview: (u32, u32),
     pub end_frame: u32,
 }
 
@@ -51,14 +50,13 @@ impl Stamp {
     pub const EMPTY: Self = Self {
         generation: 0,
         reveal: Reveal::New,
-        window: (false, 0, 0),
-        detail_end: 0,
+        window: crate::stream::PeakWindow::EMPTY,
         cursor: Some(0),
         bpm_tenths: 0,
         estimated: false,
         key: "",
         remaining: None,
-        overview_end: 0,
+        overview: (0, 0),
         end_frame: 0,
     };
     fn from_trace(trace: &Trace, track: &Visual, deck: &Settings) -> Self {
@@ -70,7 +68,6 @@ impl Stamp {
             generation: trace.generation,
             reveal: Reveal::New,
             window: trace.window(),
-            detail_end: trace.detail.end,
             // A byte offset from a decoder scanning a VBR file says
             // nothing about the requested position. Wait for a time base.
             cursor: (deck.usb_audio != State::Seeking
@@ -82,7 +79,7 @@ impl Stamp {
             estimated: !supplied && bpm_tenths != 0,
             key: trace.key.unwrap_or_default(),
             remaining: trace.remaining(),
-            overview_end: trace.end,
+            overview: (trace.end, trace.revision),
             // The export can supply the end before its first full window
             // arrives. A zero length means the end is still unknown.
             end_frame: if trace.frames != 0 {
@@ -267,32 +264,51 @@ impl CuePreview {
     /// Pin peaks as they pass through the visible lane. A fresh decoder
     /// window may be empty for several frames after a long CUE jump.
     /// Only fill holes inside this track's saved interval.
-    fn column(&mut self, frame: u32, span: u32, value: Option<u8>) -> u8 {
+    fn column(&mut self, trace: &Trace, frame: u32, span: u32, value: Option<u8>) -> u8 {
         // A 588- or 640-frame PWV3 row covers one or two 512-frame bin
         // starts. Match Trace::peak by solving frame <= 512*i < frame+span
         // for i. Rounding both limits up avoids holes or a shifted attack
         // when a cue jump switches the display back to the live grid.
         let start = frame.div_ceil(LIVE_FRAMES);
         let end = frame.saturating_add(span).div_ceil(LIVE_FRAMES);
-        let mut shown = value.unwrap_or_default();
+        let Some(value) = value else {
+            return self
+                .peaks
+                .get(start.wrapping_sub(self.first) as usize)
+                .copied()
+                .unwrap_or(0);
+        };
+
+        // The screen samples the live bin containing the row's first
+        // frame. The cue stores each bin whose *start* falls inside it.
+        // For example, [0, 640) covers starts 0 and 512. They share an
+        // export height, but copying hue 0 into bin 1 shifts the color.
+        let current = frame / LIVE_FRAMES;
+        let shown = self
+            .peaks
+            .get(current.wrapping_sub(self.first) as usize)
+            .map_or(value, |&saved| Self::remember(saved, value));
         for i in start..end {
             let Some(saved) = self.peaks.get_mut(i.wrapping_sub(self.first) as usize) else {
                 continue;
             };
-            if let Some(value) = value {
-                // A freshly read PWV3 window may lead the decoder on CUE.
-                // A known height can update without erasing a saved hue.
-                *saved = if value >> 5 == 7 && value & 31 != 0 && *saved & 31 != 0 {
-                    (value & 31) | (*saved & 0xe0)
-                } else {
-                    value
-                };
-            }
-            if i == start {
-                shown = *saved;
-            }
+            *saved = if i == current {
+                shown
+            } else {
+                Self::remember(*saved, trace.color_at(i, value))
+            };
         }
         shown
+    }
+
+    /// A fresh height may arrive before the matching spectrum on CUE.
+    /// Only reuse color from this exact bin. Real silence clears it.
+    fn remember(saved: u8, value: u8) -> u8 {
+        if value >> 5 == 7 && value & 31 != 0 && saved & 31 != 0 {
+            (value & 31) | (saved & 0xe0)
+        } else {
+            value
+        }
     }
 }
 
@@ -367,10 +383,10 @@ impl<P: Stored> Canvas<'_, P> {
             let mut column = 0;
             while pixel < edge {
                 let peak = trace.display_peak(frame, offset);
-                let value = preview.column(frame, lane.bin, peak);
+                let value = preview.column(trace, frame, lane.bin, peak);
                 available |= peak.is_some() || value & 31 != 0;
                 frame = frame.wrapping_add(lane.bin);
-                if value & 31 > column & 31 {
+                if crate::stream::prefer_peak(column, value) {
                     column = value;
                 }
                 pixel += lane.bin * lane.height;
@@ -577,6 +593,8 @@ impl<P: Stored> Canvas<'_, P> {
     }
 }
 
+#[cfg(test)]
+mod colors;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,7 +1110,7 @@ mod tests {
         let wait = Stamp::EMPTY.next(&mut first, &track, &deck, start);
         let mut before_timeout = trace;
         let wait = wait.next(&mut before_timeout, &track, &deck, 24);
-        assert_eq!(wait.window, (false, 0, 0));
+        assert_eq!(wait.window, crate::stream::PeakWindow::EMPTY);
 
         for (playing, seek, expects_detail, tick) in [
             (true, 0, true, 24),
@@ -1114,7 +1132,8 @@ mod tests {
             let mut late = trace;
             late.detail.append(&[0; 256], 256);
             let exported = shown.next(&mut late, &track, &deck, 26);
-            assert_eq!(exported.window, (true, 0, 256));
+            assert!(late.detail.ready());
+            assert_eq!(exported.window, late.window());
             assert_eq!(late.column(1), 0);
             assert_eq!(exported.remaining, Some(4), "ANLZ supplies time");
 
@@ -1130,7 +1149,7 @@ mod tests {
             assert_eq!(recalled.window, trace.window(), "same track, new cue");
             next.generation += 1;
             let fresh = resumed.next(&mut next, &track, &replacement, 28);
-            assert_eq!(fresh.window, (false, 0, 0));
+            assert_eq!(fresh.window, crate::stream::PeakWindow::EMPTY);
             assert_eq!(next.column(1), 0);
         }
     }
@@ -1360,7 +1379,7 @@ mod tests {
             for i in 0..(149 * stride / LIVE_FRAMES) {
                 let row = (i * LIVE_FRAMES / stride) as usize;
                 assert_eq!(
-                    preview.column(i * LIVE_FRAMES, LIVE_FRAMES, None) & 31,
+                    preview.column(&Trace::EMPTY, i * LIVE_FRAMES, LIVE_FRAMES, None) & 31,
                     rows[row],
                     "{stride} frames per row, bin {i}"
                 );

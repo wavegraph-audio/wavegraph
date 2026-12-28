@@ -97,7 +97,10 @@ impl Queue {
             .max(trace.end.div_ceil(runs).saturating_sub(bins));
         trace.end = trace.end.min((bin + bins) * runs);
         let cell = &mut trace.columns[usize::try_from(bin).expect("column") % LIVE_COLUMNS];
-        if pos == first || pos.is_multiple_of(LIVE_FRAMES) || column & 31 > *cell & 31 {
+        if pos == first
+            || pos.is_multiple_of(LIVE_FRAMES)
+            || crate::stream::prefer_peak(*cell, column)
+        {
             *cell = column;
         }
     }
