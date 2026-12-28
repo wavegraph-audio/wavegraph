@@ -25,10 +25,16 @@ if [[ "$tag" == wavegraph-fm1/v0.1.7 ]]; then
   # The last image built before the repository transfer has the original source identity.
   provenance=(--repo fm1-rust/wavegraph --bundle .github/attestations/wavegraph-fm1-0.1.7.sigstore.json)
 fi
+
+# Pin the annotated fm1-build tag object used by each release workflow.
+case "$version" in
+  0.1.[1-8]|0.2.0) signer_digest=5ba8c359b1744cc53c4530b15eff52d0d5c1255b ;; # v1
+  *) signer_digest=6caadfebef82a25185b370e3fbc8680e6e2d658d ;; # v2
+esac
 gh attestation verify "$stage/$image" "${provenance[@]}" \
   --source-ref "refs/tags/$tag" --source-digest "$source_commit" \
   --signer-workflow zvenson/fm1-build/.github/workflows/build.yml \
-  --signer-digest 5ba8c359b1744cc53c4530b15eff52d0d5c1255b # fm1-build v1 tag object
+  --signer-digest "$signer_digest"
 
 jq -n --arg label "Firmware v$version" --arg image "$image" \
   --arg url "https://github.com/$repo/releases/tag/$tag" \

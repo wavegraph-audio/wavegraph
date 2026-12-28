@@ -50,6 +50,8 @@ The [Pages workflow](.github/workflows/pages.yml) publishes on pushes to
 verifies a release. It downloads the highest stable FM-1 release from GitHub,
 verifies the raw image's attestation, and packages the image and its manifest
 with the site. The emulator fetches both from wavegraph.org on startup.
+The downloader pins the `fm1-build` v1 tag object for v0.1.1 through v0.1.8
+and v0.2.0. New releases require the v2 tag object.
 The site includes the signed bundle for v0.1.7, the last image built in
 `fm1-rust/wavegraph`. Later releases use the new repository's attestations.
 Set the repository's Pages publishing source to **GitHub Actions** to enable
