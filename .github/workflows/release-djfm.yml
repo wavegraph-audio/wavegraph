@@ -3,6 +3,19 @@ name: Release wavegraph-djfm
 on:
   push:
     tags: ['wavegraph-djfm/v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release-djfm.yml'
+      - '.github/workflows/package-app.yml'
+      - '.github/workflows/publish-app.yml'
+      - '.github/scripts/package-set.rs'
+      - 'wavegraph-djfm/**'
+  workflow_dispatch:
+    inputs:
+      registry_check:
+        description: Verify packaging using published crates.io dependencies
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,9 +24,13 @@ env:
   RUSTFLAGS: -Dwarnings
   RUSTDOCFLAGS: -Dwarnings
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify:
-    if: github.event.created
+    if: github.event_name == 'push' && github.event.created
     runs-on: ubuntu-latest
     environment: publish
     steps:
@@ -31,8 +48,26 @@ jobs:
     needs: verify
     uses: ./.github/workflows/wavegraph-djfm.yml
 
+  crate:
+    uses: ./.github/workflows/package-app.yml
+    with:
+      package: wavegraph-djfm
+      registry_check: ${{ github.event_name == 'workflow_dispatch' && inputs.registry_check }}
+      test_package: true
+
+  publish:
+    if: github.event_name == 'push' && github.event.created
+    needs: [checks, crate]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/publish-app.yml
+    with:
+      package: wavegraph-djfm
+
   release:
-    needs: checks
+    if: github.event_name == 'push' && github.event.created
+    needs: [checks, publish]
     uses: zvenson/fm1-build/.github/workflows/build.yml@v2
     permissions:
       contents: write

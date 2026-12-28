@@ -65,10 +65,25 @@ jobs:
               | "\(.name)/v*"' | sort > "$RUNNER_TEMP/expected-tags"
 
           # Keep duplicate tags so two workflows claiming the same crate fail the check.
-          yq -N 'select(.jobs.publish.environment == "publish" and
-            .jobs.publish.permissions.id-token == "write" and
-            (.jobs.publish.steps | any_c((.uses // "") | test("^rust-lang/crates-io-auth-action@"))))
-            | .on.push.tags[]' .github/workflows/*.yml | sort > "$RUNNER_TEMP/publish-tags"
+          # Follow the application publisher to the job that requests the token.
+          # Each application supplies its own package and waits for publication.
+          yq -o=json '.' .github/workflows/publish-app.yml > "$RUNNER_TEMP/app-publisher.json"
+          yq -N -o=json '.' .github/workflows/*.yml |
+            jq -r --slurpfile app "$RUNNER_TEMP/app-publisher.json" '
+              .jobs.publish as $caller
+              | select(.on.push.tags and $caller.permissions["id-token"] == "write")
+              | (if $caller.uses == "./.github/workflows/publish-app.yml" then
+                   select(.on.push.tags == [($caller.with.package + "/v*")])
+                   | select(.jobs.crate.uses != "./.github/workflows/package-app.yml" or
+                       .jobs.crate.with.package == $caller.with.package)
+                   | select($caller.needs | index("crate"))
+                   | select(.jobs.release.needs | index("publish"))
+                   | $app[0].jobs.publish
+                 else $caller end) as $publisher
+              | select($publisher.environment == "publish" and
+                  $publisher.permissions["id-token"] == "write" and
+                  any($publisher.steps[]?; (.uses // "") | test("^rust-lang/crates-io-auth-action@[0-9a-f]{40}$")))
+              | .on.push.tags[]' | sort > "$RUNNER_TEMP/publish-tags"
           diff -u "$RUNNER_TEMP/expected-tags" "$RUNNER_TEMP/publish-tags"
       - name: Check crates.io publication order
         shell: bash

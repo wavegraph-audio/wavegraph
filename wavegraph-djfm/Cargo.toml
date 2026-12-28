@@ -1,11 +1,11 @@
 [package]
 name = "wavegraph-djfm"
-description = "Two-deck performance and timing experiment for the M-VAVE FM-1"
+description = "Two-deck DJ firmware for the M-VAVE FM-1 with a host mixer and display preview"
 version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 license.workspace = true
-publish = false
+repository.workspace = true
 
 [features]
 # Optional pad diagnostics on the actual USB player.

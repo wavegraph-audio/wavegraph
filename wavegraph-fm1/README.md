@@ -2117,12 +2117,19 @@ default features off uses raw PCM for the horn, zap, and both stabs.
 Disabling either `lofi-samples` or `packed-samples` keeps the three hits in
 the main bank so the optional recordings fit in 60 KiB.
 
+Configure crates.io Trusted Publishing for `wavegraph-audio/wavegraph`,
+workflow `release-fm1.yml`, and environment `publish`. Run the workflow
+manually with `registry_check` to test the packaged sources against crates.io
+before tagging. The host executable only prints a target reminder. Use a
+source checkout for the firmware build.
+
 Set the three-digit `FM1_PRODUCT_PREFIX` variable in the GitHub `publish`
-environment before the first Hub release. To cut a release, update the version in `wavegraph-fm1/Cargo.toml` and
+environment before the first Hub release. To cut a release, update the
+version in `wavegraph-fm1/Cargo.toml` and
 `Cargo.lock`, then push a `wavegraph-fm1/vX.Y.Z` tag for that commit. The
 [release workflow] checks the tag against the Cargo version, runs the host
-tests and delegates the tagged build and publication to the Hub's reviewed
-`zvenson/fm1-build` workflow. It attests the final versioned files and
+tests, publishes the crate, and delegates the firmware release to the Hub's
+reviewed `zvenson/fm1-build` workflow. It attests the final versioned files and
 publishes them together with their SHA-256 checksums. The release job uses
 GitHub's OIDC identity. The subsequent job downloads the release files and
 verifies their signer, tag and source commit. For hardware installation, see
@@ -2202,8 +2209,8 @@ The Rust code is licensed under either of
 at your option.
 
 The firmware also includes [CC0 sample recordings](samples/rave/NOTICE.txt),
-[MIT-licensed AfterBirth patterns](../wavegraph-patterns/midi/NOTICE.txt) and
-[Orbitron panel lettering](../wavegraph-ui/assets/panel-type/OFL.txt) under the SIL Open Font License.
+[MIT-licensed AfterBirth patterns](assets/NOTICE.txt), and
+[Orbitron panel lettering](assets/panel-type/OFL.txt) under the SIL Open Font License.
 The [installation guide](INSTALL.md#update-loader-and-boot-area) identifies the
 MPL-2.0 update loader and the notices for the V15 boot area in each release.
 

@@ -422,17 +422,24 @@ Open a successful [firmware run][ci] and extract the Actions artifact
 once. Load the raw Wasm in Playground and keep the inner ZIP intact for
 the plugin. They come from the same build.
 
-For a release, match the version in `firmware.json` to the Cargo package
-version. Push a new `wavegraph-vibefm/v<VERSION>` tag on the tested commit.
-The release workflow repeats the tests, verifies the ZIP against the Wasm,
-and publishes both with SHA256SUMS and a Sigstore provenance bundle.
-Prerelease versions stay marked as prereleases. A manual run only builds
-a test candidate.
+Configure crates.io Trusted Publishing for `wavegraph-audio/wavegraph`,
+workflow `release-vibefm.yml`, and environment `publish`. A manual run
+builds a test candidate without publishing. Select `registry_check` to
+test the unpacked crate against published dependencies.
+
+In the release commit, bump the version in `wavegraph-vibefm/Cargo.toml`
+and `firmware.json` together and update `Cargo.lock`. Push a new
+`wavegraph-vibefm/v<VERSION>` tag on the tested commit. The workflow
+repeats the tests and verifies the ZIP against the Wasm. Once the crate
+is on crates.io, it releases both files on GitHub with SHA256SUMS and a
+Sigstore provenance bundle. Prerelease versions stay marked as prereleases.
 
 ## Build
 
-Use Rust 1.100.1, Zig 0.13.0, and the `zip` command. From the WaveGraph
-repository root, run the following commands.
+The crate includes the startup cue renderer for native builds and tests.
+Use a WaveGraph checkout for the firmware profile, build script, and
+bundle licenses. Run these commands from the repository root with Rust
+1.100.1, Zig 0.13.0, and the `zip` command.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown

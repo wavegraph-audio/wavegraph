@@ -1,0 +1,46 @@
+name: Publish application crate
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+  PACKAGE: ${{ inputs.package }}
+
+jobs:
+  # The caller verifies the package without a registry token. Only this job
+  # requests a crates.io token, after the prior publication check.
+  publish:
+    if: github.event_name == 'push' && github.event.created && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check for a previous crates.io publish
+        id: registry
+        uses: ./.github/actions/check-crate-publish
+        with:
+          package: ${{ inputs.package }}
+      - name: Authenticate with crates.io
+        if: steps.registry.outputs.published == 'false'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@1c0b74064207b121c656e503307dd9efbf11d4b3 # same runtime as v1.0.6
+      - name: Publish the verified application crate
+        if: steps.registry.outputs.published == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --no-verify --registry crates-io -p "$PACKAGE"

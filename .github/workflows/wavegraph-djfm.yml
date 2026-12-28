@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &wavegraph-djfm-paths
       - 'wavegraph-djfm/**'
+      - 'wavegraph-fm1/assets/wordmark.2bpp'
       - 'wavegraph-dj-core/**'
       - 'instruments/wavegraph-303/**'
       - 'instruments/wavegraph-808/**'
@@ -61,6 +62,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: Check the copies shipped in the DJFM crate
+        run: |
+          cmp wavegraph-fm1/assets/wordmark.2bpp wavegraph-djfm/assets/wordmark.2bpp
+          cmp codecs/wavegraph-aac/tests/data/stereo.aac wavegraph-djfm/tests/data/stereo.aac
+          cmp wavegraph-fft/tests/ac791n/model.rs wavegraph-djfm/examples/aac-bench/model.rs
       - name: Host Clippy
         run: cargo clippy --locked -p wavegraph-djfm --all-features --all-targets -- -D warnings
       - name: Host tests

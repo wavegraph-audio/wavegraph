@@ -3,8 +3,9 @@ name = "wavegraph-vibefm"
 version = "0.3.0"
 edition = "2024"
 rust-version.workspace = true
-license.workspace = true
-publish = false
+license = "(Apache-2.0 OR MIT) AND CC0-1.0"
+repository.workspace = true
+exclude = ["/build.sh"]
 description = "A four-channel acid and rhythm rack for VIBE FM"
 
 [dependencies]

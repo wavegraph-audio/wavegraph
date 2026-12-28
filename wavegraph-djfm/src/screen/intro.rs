@@ -36,7 +36,7 @@ impl<P: Stored> Canvas<'_, P> {
 
     pub(super) fn wordmark(&mut self, top: u16) {
         // Four two-bit pixels per byte, highest pair on the left.
-        let title = include_bytes!("../../../wavegraph-fm1/assets/wordmark.2bpp");
+        let title = include_bytes!("../../assets/wordmark.2bpp");
         let inks = [BLACK, LOGO_SHADOW, LOGO_BODY, LOGO_EDGE].map(P::from);
         for (row, packed) in title.as_chunks::<52>().0.iter().enumerate() {
             let base = (usize::from(top) + row) * WIDTH + 16;
