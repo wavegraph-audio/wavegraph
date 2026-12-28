@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
 - Compile the four strings, band gains, and velocity mix from `guitar.wg`.
   Share fractional string playback through `wavegraph-delay`.

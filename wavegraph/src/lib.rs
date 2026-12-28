@@ -6,7 +6,7 @@
 //!
 //! # Embed the host
 //!
-//! Use `wavegraph = { version = "0.3.0-pre", default-features = false }` for a library
+//! Use `wavegraph = { version = "0.3.0", default-features = false }` for a library
 //! dependency. Enable `phrases` to launch live loops through `Control` on the
 //! same clock as the rack. The default build includes this feature.
 #![cfg_attr(

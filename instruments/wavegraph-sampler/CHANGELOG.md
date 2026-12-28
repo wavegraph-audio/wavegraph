@@ -5,7 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.0 (2026-12-27)
+
+- Re-export `Sampler` and `StereoSampler` from the shared one-shot players
+  in `wavegraph-voices`. Stereo playback still requires the `stereo` feature.
 
 - Compile mono and stereo pitched voices from `sampler.wg`. Share the
   playback path and bypass the tone graph for settled dry notes.
