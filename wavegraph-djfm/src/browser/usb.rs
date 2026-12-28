@@ -230,7 +230,7 @@ async fn connection(
     let bus = usb::BusState::new();
     let device = before(deadline, usb::enumerate(port, &bus)).await?;
     let mut drive = before(deadline, device.open()).await?;
-    // Keep all nine sectors in this connection's future. A dropped
+    // Keep all ten sectors in this connection's future. A dropped
     // connection takes every cache tag with it, even on cancellation.
     let mut buffer = ReadBuffer::new();
     if !before(
@@ -254,28 +254,29 @@ async fn connection(
         }
         // Poll for removal even when FAT is serving cache hits. Only an
         // idle wait is cancelled here. A cancelled transfer ends this port.
-        if with_timeout(Duration::from_millis(100), server.requested(exchange))
-            .await
-            .is_err()
+        if !server.has_pending(exchange)
+            && with_timeout(Duration::from_millis(100), server.requested(exchange))
+                .await
+                .is_err()
         {
             continue;
         }
-        *started = now();
-        // The BSP bounds individual packets. Bound the entire sector too,
-        // including status, so a slow command leaves time to re-enumerate.
-        let limit = recovery
-            .deadline(*started)
-            .min(started.saturating_add(1200));
-        before(
-            Instant::from_millis(limit),
-            server.transfer(exchange, &mut buffer, async |lba, sectors| {
+        // Cached sectors need no physical timer. Each actual command,
+        // including status, must still finish within the recovery window.
+        server
+            .transfer(exchange, &mut buffer, async |lba, sectors| {
+                *started = now();
+                let limit = recovery
+                    .deadline(*started)
+                    .min(started.saturating_add(1200));
                 let audio = exchange.action.get() == "AUDIO";
                 let mut read = pin!(drive.read(lba, sectors));
-                core::future::poll_fn(|cx| poll_read(read.as_mut(), cx, audio, fm1::time::cycles))
-                    .await
-            }),
-        )
-        .await?;
+                let operation = core::future::poll_fn(|cx| {
+                    poll_read(read.as_mut(), cx, audio, fm1::time::cycles)
+                });
+                before(Instant::from_millis(limit), operation).await
+            })
+            .await?;
         recovery.recovered();
     }
 }

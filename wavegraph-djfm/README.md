@@ -516,21 +516,30 @@ The audio reader tracks two contiguous sector ranges. It first reads a
 single sector. If the next sector follows, it reads through the next
 four-sector boundary, clipping the request at the end of the device.
 The second range lets the decks alternate without discarding each
-other's data. A separate sector handles isolated reads such as FAT
-lookups. Only an exact sector match can satisfy a request. This also
-applies to audio turns during directory and ANLZ scans.
+other's data. Two more slots keep isolated reads, so crossing a cluster
+boundary on one deck can leave the other deck's FAT entry in cache.
+The reader uses the FAT32 boot sector to find the start of the data
+area. Reads before that boundary stay in the two isolated slots. Even
+adjacent FAT lookups leave both audio ranges intact, and a FAT miss
+between consecutive audio sectors still allows read-ahead. Only an
+exact sector match can satisfy a request. This also applies to audio
+turns during directory and ANLZ scans.
 
-All nine sectors (4,608 bytes) belong to the current USB connection.
+All ten sectors (5,120 bytes) belong to the current USB connection.
 Non-audio requests clear the tags. A disconnect drops the entire cache.
-If a burst fails or times out, the server retains only the outstanding
-sector request and uses single-sector reads for the rest of that mount.
+After a failed or interrupted read, the server replays just the requested
+sector once the drive passes verification. Read-ahead can resume on the
+next sequential request. After three interrupted or failed multi-sector
+reads on the same logical mount, the server uses single-sector commands
+and keeps both isolated cache slots. A quick reconnect keeps the count.
+A new mount starts at zero.
 
 When either playing deck has less than 200 ms left, the shorter queue
 gets priority and the display waits at least 30 ms between paints.
 Below 100 ms it waits at least 60 ms. Controls and audio keep their
 normal cadence.
 
-During an audio read the FM-1 polls the same USB command up to 64 times
+During an audio read the FM-1 polls the same USB command up to 256 times
 per service turn. It checks the timer after each pending poll and yields
 after 250 microseconds. The panel and DAC can still interrupt the turn.
 This reduces the number of trips through the scheduler while the drive
@@ -598,7 +607,10 @@ the source clock.
 The browser shows the filename extension. The decoder checks the bytes
 when you load the track. A two-second dialog names the deck and the
 reason for a rejected load. Its short label stays beside the track.
-**RATE** means an unsupported sample rate. **CHANS** requires stereo.
+**RATE** means an unsupported or invalid sample rate. For example,
+a 96 kHz file shows **Detected 96 kHz** at the bottom of the dialog.
+If DJFM cannot decode the field, it shows **Invalid sample rate**.
+**CHANS** requires stereo.
 **BLOCK** and **PACKET** indicate the FLAC limits above. **BITS** and
 **CODEC** flag unsupported PCM widths or encodings. **AAC** indicates an
 unsupported AAC profile, packet, or container layout. **ERROR** means
@@ -868,8 +880,10 @@ deck labels follow the message when space permits.
 In the browser build A and B show milliseconds of decoded audio ahead
 of each playhead, or available history while holding reverse.
 IN and RUN each show A+B in milliseconds per second of
-source audio, updated independently after at least one second of packets.
-Zero appears before the first measurement. IN covers the reader from
+source audio. Each deck gives an initial estimate after 3,456 frames,
+then updates after each full second of source audio. The first full
+second includes those initial frames. Loading or restarting a decoder
+clears the reading until it has enough data. IN covers the reader from
 request to publication, including USB waits. RUN excludes the gaps
 between polls, retaining parsing, decoding, analysis, and interruptions.
 It also counts time polling USB inside a turn, so RUN can rise while IN
@@ -879,11 +893,16 @@ cannot keep up together. A single high reading can reflect loading or
 a retry. For a deck playing at +2.3%, multiply its IN value by 1.023
 before adding the two costs. Compare several readings over the same passage.
 
-With B playing, load a 96 kHz AIFF on A. Check that A shows **RATE**
-and recommends 44.1 or 48 kHz. B should keep playing without a rise
-in BUF or XR. Repeat with high-rate WAV and FLAC, then load the
-48 kHz copy on A. Play both decks for a minute and check the counters
-again. Repeat with the decks reversed.
+With B playing, load a 96 kHz AIFF on A. Check that the dialog shows
+**It's not 44.1 / 48 kHz** above **Detected 96 kHz** and leaves **RATE**
+beside the title. BUF and XR should stay steady. Repeat with an 88.2 kHz
+WAV and a 192 kHz FLAC and verify the reported rates.
+
+Play two different 48 kHz stereo AIFFs at neutral tempo for a minute.
+Compare the A and B leads, IN, RUN, BUF, and XR with one deck playing
+and with both. Use 16-bit files first, then 24-bit files. The two
+tracks together require 384,000 or 576,000 audio bytes per second,
+respectively. Repeat with the same material in WAV and swap decks.
 
 Set two distant pads on an MP3 and clear one while B plays. Stop
 both decks and let a four-beat master Echo fade. Wait for SAVE to

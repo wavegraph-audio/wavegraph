@@ -106,8 +106,8 @@ pub(super) async fn mp4<D: BlockDevice>(
     let Some((rate, track)) = m4a::open(volume, file, packet).await? else {
         return Ok(Outcome::Unsupported(Format::Aac));
     };
-    if !matches!(rate, 44_100 | 48_000) {
-        return Ok(Outcome::Unsupported(Format::AacRate));
+    if super::clock(rate).is_none() {
+        return Ok(Outcome::Unsupported(Format::Rate(rate)));
     }
     configure(codec, rate, Some(track));
     let Workspace::Aac(aac) = codec else {
@@ -131,11 +131,17 @@ impl Header {
         if h[0] != 0xff || h[1] & 0xf6 != 0xf0 || h[2] >> 6 != 1 || h[6] & 3 != 0 {
             return Err(Format::Aac);
         }
-        let rate = match (h[2] >> 2) & 15 {
-            3 => 48_000,
-            4 => 44_100,
-            _ => return Err(Format::AacRate),
-        };
+        // ADTS carries a frequency index. Unlike AudioSpecificConfig
+        // there is no explicit frequency after index 15 in this header.
+        const RATES: [u32; 13] = [
+            96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
+            8_000, 7_350,
+        ];
+        let index = usize::from((h[2] >> 2) & 15);
+        let rate = *RATES.get(index).ok_or(Format::Rate(0))?;
+        if super::clock(rate).is_none() {
+            return Err(Format::Rate(rate));
+        }
         if ((h[2] & 1) << 2 | (h[3] >> 6)) != 2 {
             return Err(Format::Channels);
         }
@@ -174,7 +180,8 @@ pub(super) async fn adts<D: BlockDevice>(
         return Ok(Outcome::Failed);
     };
     if aac.rate() != h.rate {
-        return Ok(Outcome::Unsupported(Format::AacRate));
+        // Both clocks are supported, but the stream changed mid-track.
+        return Ok(Outcome::Unsupported(Format::Aac));
     }
     Ok(aac.decode(&packet[h.skip..h.bytes], pcm))
 }

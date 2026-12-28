@@ -28,7 +28,11 @@ fn adts_layout_and_rate() {
     assert_eq!(Header::parse(&h), Err(Format::Aac));
     h[6] &= !1;
     h[2] = 0x58;
-    assert_eq!(Header::parse(&h), Err(Format::AacRate));
+    assert_eq!(Header::parse(&h), Err(Format::Rate(24_000)));
+    h[2] = 0x40;
+    assert_eq!(Header::parse(&h), Err(Format::Rate(96_000)));
+    h[2] = 0x7c;
+    assert_eq!(Header::parse(&h), Err(Format::Rate(0)));
     h[2] = 0x50;
     h[3] = 0x40;
     assert_eq!(Header::parse(&h), Err(Format::Channels));

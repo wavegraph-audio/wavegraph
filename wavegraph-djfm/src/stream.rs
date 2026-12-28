@@ -291,8 +291,8 @@ pub(crate) enum State {
     Failed,
 }
 
-/// Preserve the first packet's rejection reason in one byte. Header
-/// checks don't depend on the filename or the library metadata.
+/// Preserve the first packet's rejection reason with the deck. The
+/// filename and library metadata need not agree with the audio header.
 #[cfg(any(target_os = "none", test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Format {
@@ -300,13 +300,11 @@ pub(crate) enum Format {
     Packet,
     Channels,
     Encoding,
-    PcmRate,
+    /// Header rate in Hz. Zero means the field could not be decoded.
+    Rate(u32),
     Depth,
     Ogg,
     Aac,
-    AacRate,
-    Mp3Rate,
-    FlacRate,
     Other,
 }
 
@@ -317,11 +315,17 @@ impl State {
         self.problem().map(|(label, _, _)| label)
     }
 
+    /// Only the LCD needs the numeric detail. The transport keeps RATE.
+    pub fn rejected_rate(self) -> Option<u32> {
+        #[cfg(any(target_os = "none", test))]
+        if let Self::Unsupported(Format::Rate(hz)) = self {
+            return (hz != 0).then_some(hz);
+        }
+        None
+    }
+
     /// The transport keeps the short label after the load dialog fades.
     pub fn problem(self) -> Option<(&'static str, &'static str, &'static str)> {
-        #[cfg(any(target_os = "none", test))]
-        const RATE_HINT: &str = "Use 44.1 or 48 kHz stereo";
-
         match self {
             #[cfg(any(target_os = "none", test))]
             Self::Unsupported(format) => Some(match format {
@@ -337,13 +341,11 @@ impl State {
                     "WAV / AIFF encoding",
                     "Use uncompressed integer PCM",
                 ),
-                Format::PcmRate => ("RATE", "WAV / AIFF sample rate", RATE_HINT),
+                Format::Rate(0) => ("RATE", "Invalid sample rate", "Use 44.1 or 48 kHz stereo"),
+                Format::Rate(_) => ("RATE", "It's not 44.1 / 48 kHz", "Use a resampled copy"),
                 Format::Depth => ("BITS", "PCM bit depth", "Use 16 or 24 bits per sample"),
                 Format::Ogg => ("OGG", "Ogg unsupported", "Use FLAC, MP3, AAC, WAV, AIFF"),
                 Format::Aac => ("AAC", "AAC unsupported", "Use AAC-LC stereo, ADTS/M4A"),
-                Format::AacRate => ("RATE", "AAC sample rate", RATE_HINT),
-                Format::Mp3Rate => ("RATE", "MP3 sample rate", RATE_HINT),
-                Format::FlacRate => ("RATE", "FLAC sample rate", RATE_HINT),
                 Format::Other => ("FORMAT", "Unknown format", "Use FLAC, MP3, AAC, WAV, AIFF"),
             }),
             #[cfg(any(target_os = "none", test))]

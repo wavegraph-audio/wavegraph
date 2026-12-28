@@ -41,6 +41,7 @@ pub(super) struct Medium {
     used: usize,
     next: usize,
     partition: u32,
+    data_start: u32,
     root: Option<u32>,
     confirmed: bool,
     changed: bool,
@@ -49,6 +50,12 @@ pub(super) struct Medium {
 const _: () = assert!(size_of::<Medium>() < 350);
 
 impl Medium {
+    /// Restrict read-ahead to the cluster area once the layout is known.
+    /// A zero boundary leaves the sequential heuristic unchanged.
+    pub fn may_prefetch(&self, block: u32) -> bool {
+        block >= self.data_start
+    }
+
     /// Observe only successfully returned sectors. A reread cannot replace
     /// the original evidence or advance the recent window by itself.
     pub fn record(&mut self, block: u32, data: &[u8; BLOCK_SIZE]) {
@@ -66,6 +73,9 @@ impl Medium {
                 self.partition = first_partition(data).unwrap_or(0);
             }
             if block == self.partition || self.partition.checked_add(6) == Some(block) {
+                self.data_start = data_offset(data)
+                    .and_then(|offset| self.partition.checked_add(offset))
+                    .unwrap_or(0);
                 self.root = root_offset(data).and_then(|offset| self.partition.checked_add(offset));
             } else if self.root == Some(block) {
                 self.confirmed = true;
@@ -126,31 +136,37 @@ fn first_partition(mbr: &[u8; BLOCK_SIZE]) -> Option<u32> {
 
 /// Microsoft FAT specification, FAT32 BIOS parameter block and directory
 /// structure. Use the filesystem's own mount for full geometry validation.
-fn root_offset(boot: &[u8; BLOCK_SIZE]) -> Option<u32> {
-    // Require a 512-byte FAT32 BPB and a usable extended volume serial.
-    // Both the serial and label participate in the full sector checksum.
+fn data_offset(boot: &[u8; BLOCK_SIZE]) -> Option<u32> {
     if boot[510..] != [0x55, 0xaa]
         || boot[11..13] != [0, 2]
         || !boot[13].is_power_of_two()
         || boot[17..19] != [0; 2]
         || boot[22..24] != [0; 2]
-        || !matches!(boot[66], 0x28 | 0x29)
-        || boot[67..71] == [0; 4]
-        || boot[67..71] == [0xff; 4]
     {
         return None;
     }
 
-    // The reserved region and all FAT copies precede cluster 2. Each
-    // cluster before the root adds BPB_SecPerClus sectors to its address.
+    // Cluster 2 starts after BPB_RsvdSecCnt reserved sectors and
+    // BPB_NumFATs copies of the BPB_FATSz32-sector allocation table.
     let reserved = u32::from(u16::from_le_bytes([boot[14], boot[15]]));
     let copies = u32::from(boot[16]);
     let size = u32::from_le_bytes([boot[36], boot[37], boot[38], boot[39]]);
-    let root = u32::from_le_bytes([boot[44], boot[45], boot[46], boot[47]]);
     if reserved == 0 || copies == 0 || size == 0 {
         return None;
     }
-    let data = reserved.checked_add(copies.checked_mul(size)?)?;
+    reserved.checked_add(copies.checked_mul(size)?)
+}
+
+fn root_offset(boot: &[u8; BLOCK_SIZE]) -> Option<u32> {
+    // Only a boot sector with a usable serial can establish identity.
+    // Both the serial and label participate in the full sector checksum.
+    if !matches!(boot[66], 0x28 | 0x29) || boot[67..71] == [0; 4] || boot[67..71] == [0xff; 4] {
+        return None;
+    }
+
+    // Each cluster before the root adds BPB_SecPerClus sectors.
+    let data = data_offset(boot)?;
+    let root = u32::from_le_bytes([boot[44], boot[45], boot[46], boot[47]]);
     data.checked_add(root.checked_sub(2)?.checked_mul(u32::from(boot[13]))?)
 }
 
@@ -224,6 +240,9 @@ mod tests {
 
                 // The fixture has 32 reserved sectors, two 8-sector FATs,
                 // and the root at cluster 2, immediately after both FATs.
+                let first = if mbr { 80 } else { 48 };
+                assert!(!drive.medium.may_prefetch(first - 1));
+                assert!(drive.medium.may_prefetch(first));
                 for offset in [boot + 67, boot + 71, base + 48 * BLOCK_SIZE] {
                     image[offset] ^= 1;
                     assert!(!accepts(&drive.medium, image.clone()));
@@ -245,6 +264,7 @@ mod tests {
         assert!(!accepts(&medium, image.clone()));
         image[67..71].fill(0);
         let drive = mount(image.clone());
+        assert!(!drive.medium.may_prefetch(47));
         assert!(!drive.medium.identifiable());
         assert!(!accepts(&drive.medium, image));
     }
