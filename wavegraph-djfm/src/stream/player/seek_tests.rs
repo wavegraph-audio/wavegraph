@@ -372,10 +372,14 @@ fn mp3_preroll_skips_analysis_until_the_last_complete_warmup_packet() {
     let pcm = [[0; BLOCK]; 2];
     let mut calls = 0;
     for turn in 1..=2 {
-        publish(&pcm, FRAME, false, &pipe, 0, |_| {
-            calls += 1;
-            0
-        });
+        if access(&pipe, |q| q.prime_mp3()) {
+            access(&pipe, Queue::advance_preroll);
+        } else {
+            publish(&pcm, FRAME, false, &pipe, 0, |_| {
+                calls += 1;
+                0
+            });
+        }
         assert_eq!(calls > 0, turn == 2);
         access(&pipe, |q| {
             assert_eq!(q.decoder_end(), turn * packet);
@@ -383,6 +387,25 @@ fn mp3_preroll_skips_analysis_until_the_last_complete_warmup_packet() {
             assert_eq!(q.producer(), 3 * packet);
         });
     }
+}
+
+#[test]
+fn reverse_preroll_keeps_the_last_packet_and_any_partial_overlap() {
+    let mut q = Queue::new();
+    q.decoder = Decoder::Mp3;
+    let packet = u32::try_from(FRAME).expect("packet");
+    for gap in [0, 1, packet, 2 * packet - 1, 2 * packet, 2 * packet + 1] {
+        q.backfill = Some(Backfill {
+            next: 700,
+            first: 700 + gap,
+            edge: 700 + gap + packet,
+        });
+        assert_eq!(q.prime_mp3(), gap >= 2 * packet);
+    }
+    q.decoder = Decoder::Aac;
+    assert!(!q.prime_mp3());
+    q.decoder = Decoder::Flac;
+    assert!(!q.prime_mp3());
 }
 
 #[test]
@@ -435,12 +458,19 @@ fn mp3_platter_restores_the_reservoir_before_extending_history() {
         assert!(out.active());
         let count = 8 + BACK.div_ceil(FRAME);
         for turn in 1..=count {
+            // This fixture decodes to silence. A priming turn can use
+            // scratch in the tail but must leave both PCM heads alone.
+            player.pcm[0][0] = 1;
+            player.pcm[1][0] = 1;
             assert!(
                 player
                     .pump(&mut volume, &mut |f| f(&mut c))
                     .await
                     .expect("reverse")
             );
+            let expected = i32::from(turn < 8);
+            assert_eq!(player.pcm[0][0], expected);
+            assert_eq!(player.pcm[1][0], expected);
             access(&pipes[0], |q| {
                 let decoded = 15 + u32::try_from(turn).expect("turn");
                 assert_eq!(q.decoder_end(), decoded * packet);

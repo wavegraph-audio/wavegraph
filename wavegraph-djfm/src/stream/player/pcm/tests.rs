@@ -82,6 +82,7 @@ fn read(data: &[u8]) -> (Vec<[i32; 2]>, Outcome) {
                 &mut None,
                 &mut track,
                 &mut pcm,
+                false,
             )
             .await
             .expect("read");

@@ -613,6 +613,11 @@ When they cover the 511-byte bit reservoir plus a full synthesis packet,
 the reader can start closer to the requested audio. Otherwise it allows
 ten warmup packets, or starts at the beginning of the track.
 
+Discarded MP3 packets rebuild the bit reservoir without synthesizing
+PCM. DJFM still decodes the last full packet before the requested
+audio to restore filter history. This saves CPU work on backspins.
+The number of USB reads stays the same.
+
 The beat effects follow the recording BPM, adjusted by pitch and bend.
 A sync link uses its unrounded target. Until analysis finds a tempo,
 the base clock runs at 128 BPM. Implausible rates below 3 BPM use
@@ -755,7 +760,9 @@ speed up audio seeking or replace missing samples.
   seconds of detail remain. This leaves one second to refill before
   the gap reaches the bottom of the screen. Below 64 ms, audio always
   goes first. Each sector gives the audio scheduler another turn.
-  Partial exports can still extend the live peaks.
+  During reverse playback, losing the oldest row keeps the remaining
+  export heights and their timing intact. Live peaks fill missing rows
+  above the needle while the previous sector loads.
   Each pair of 150 Hz columns gives one peak in a 768-bin ring. Each
   companion file is limited to 4 MiB.
 - **Live detail** uses the actual decoded PCM when there is no usable detail

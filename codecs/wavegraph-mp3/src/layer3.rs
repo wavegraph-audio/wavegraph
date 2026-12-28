@@ -333,6 +333,35 @@ impl Frame<'_> {
         Ok(part2_3_begin.div_ceil(8) as usize)
     }
 
+    // Both paths consume the same bits and retain the same unread suffix.
+    // A priming packet can discard its spectra after this point.
+    fn read_packet(
+        &mut self,
+        buf: &[u8],
+        header: &FrameHeader,
+        work: &mut [f32],
+        frame_data: &mut FrameData,
+    ) -> Result<()> {
+        let mut bs = BitReader::new(buf);
+
+        // A bad packet breaks the chain of back-references. Keep
+        // history only after both side and main data decode cleanly.
+        let side_info_len = bitstream::read_side_info(&mut bs, header, frame_data)
+            .inspect_err(|_| self.state.reservoir.clear())?;
+        let offset = frame_data.main_data_begin;
+        let body = &buf[side_info_len..];
+        let (data, missing) = self.state.reservoir.main_data(offset, body, work);
+        let consumed = self
+            .read_main_data(header, data, missing, frame_data)
+            .inspect_err(|_| self.state.reservoir.clear())?;
+        self.state.reservoir.retain(data, consumed);
+        Ok(())
+    }
+
+    pub fn prime(&mut self, buf: &[u8], header: &FrameHeader, work: &mut [f32]) -> Result<()> {
+        self.read_packet(buf, header, work, &mut FrameData::default())
+    }
+
     // Inlining this entire frame into the packet wrapper increased
     // instruction counts on all three pi32v2 FFT benchmark streams.
     #[cfg_attr(target_arch = "pi32v2", inline(never))]
@@ -344,21 +373,7 @@ impl Frame<'_> {
         mut dct4: impl FnMut(&[f32; 18], &mut [f32; 18]),
     ) -> Result<()> {
         let mut frame_data = FrameData::default();
-        let mut bs = BitReader::new(buf);
-
-        // A bad packet breaks the chain of back-references. Keep
-        // history only after both side and main data decode cleanly.
-        let side_info_len = bitstream::read_side_info(&mut bs, header, &mut frame_data)
-            .inspect_err(|_| self.state.reservoir.clear())?;
-        let (data, missing) = self.state.reservoir.main_data(
-            frame_data.main_data_begin,
-            &buf[side_info_len..],
-            out[0],
-        );
-        let consumed = self
-            .read_main_data(header, data, missing, &mut frame_data)
-            .inspect_err(|_| self.state.reservoir.clear())?;
-        self.state.reservoir.retain(data, consumed);
+        self.read_packet(buf, header, out[0], &mut frame_data)?;
 
         for gr in 0..header.n_granules() {
             let granule = &mut frame_data.granules[gr];
