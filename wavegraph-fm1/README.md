@@ -10,6 +10,29 @@ the first [TB-303](../instruments/wavegraph-303/). Press PLAY to start this
 four-bar acid-house arrangement at 122 BPM. Hold **HOME** for a guide to the
 current controls.
 
+On an instrument scope, **hold FX for 0.6 seconds** to open Vortex.
+Hold FX again for Ribbon, then Orbit, then Vortex. The FX lamp blinks
+while a scene is open. A short FX tap opens Beat FX on release. Tap
+**HOME** to return to the scope with its control still selected.
+
+The sixteen white keys select [patterns](#pattern-banks) on the focused
+channel. The playing pattern flashes. Turn PRESETS to switch channels.
+The channel number appears for 750 ms after the last turn.
+K1–K4, SELECT and ALGORITHM still edit the instrument. Black keys keep
+their usual playing roles. MIDI and PLAY work as on the scope. Hold GLO
+to mix or HOME for help. The scene starts fresh when the overlay closes.
+
+Tap **EDIT** to switch K1–K4 to visual controls. Their labels appear for
+one second. EDIT blinks until you tap it again or leave the visualizer.
+K1 adjusts twist (shear on Ribbon), K2 trail length, K3 size and K4 color.
+Each has 16 steps on either side of the initial setting. The three scenes
+share these settings until power-off. ALGORITHM still controls the sound.
+To swap instruments, return to the scope first.
+
+Hold **HOME** and tap **SEL** to switch between the focused voice and
+the post-MASTER mix. Some voices scale their trace automatically. When
+the trace goes flat, the trails fade to a still shape.
+
 Available buttons stay readable in the dark. On the scope, **SEL** shines
 steadily when the pattern is enabled and dims when you mute it. You
 can still play the instrument and tap SEL to bring the pattern back.
@@ -131,6 +154,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Control | Action |
 | --- | --- |
 | PLAY/STOP | Start all enabled patterns on beat one from any page (green). Press again to release sequenced notes, silence the kit and stop (red). Live held keys keep sounding. |
+| Hold FX on a scope | Cycle Vortex, Ribbon and Orbit. White keys choose patterns 1–16. Tap HOME to restore the scope. |
 | LFO | Open the focused channel’s modulation page. LFO or HOME returns to the instrument. |
 | SEL in LFO | Enable or bypass modulation. Each instrument starts bypassed with a 5 Hz sine at 25% depth. |
 | KNOBS 1–4 in LFO | Set waveform, rate, depth and destination. Knob 4 lists the controls available on the assigned instrument. |
@@ -187,7 +211,7 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Knobs 1–3 in channel edit | Set the fader, reverb send and delay send on the highlighted channel. |
 | PRESETS in GLO overview or channel edit | Move keyboard and mixer focus to another strip. Hold EDIT to assign an instrument to the focused strip. |
 | HOME in channel edit | Return to the mixer overview. Press HOME again to return to the instrument. |
-| FX on an instrument | Open Beat FX on the focused channel. Tap FX again for Channel FX. HOME stays lit as FX switches banks. Tap HOME on either bank's main page to return to the instrument. |
+| FX on an instrument | Tap to open Beat FX on the focused channel. On a scope this happens on release. Tap FX again for Channel FX. HOME stays lit as FX switches banks. Tap HOME on either bank's main page to return to the instrument. |
 | Channel FX | Edit the channel’s two insert slots and sends. Turn SELECT to pick a slot and ALGORITHM to choose its effect. PRESETS switches channel and keeps the slot selected. For 3-BAND EQ, knobs 1–3 adjust low, mid and high by ±12 dB. Press SEL to bypass the selected effect. HOME returns to the sends, where knobs 2 and 3 set reverb and delay. |
 | Knobs 1–4 with CHORUS selected | Set rate, depth, wet-path tone and wet/dry mix. Both taps fold into the mono strip. |
 | Beat FX | Turn SELECT for Echo, Flanger, Slicer, or PCF. On Echo, turn ALGORITHM right for Spiral and left for Echo. PRESETS chooses the channel. Knob 1 sets the shared beat division. |

@@ -82,6 +82,8 @@ mod usb_fault;
 #[cfg(all(target_os = "none", feature = "qualified-usb"))]
 mod usb_midi;
 #[cfg(any(target_os = "none", test))]
+mod visualizer;
+#[cfg(any(target_os = "none", test))]
 mod wavetable;
 
 #[cfg(target_os = "none")]

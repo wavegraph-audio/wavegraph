@@ -140,6 +140,8 @@ impl Settings {
             preset_since: self.nav.picker_feedback.map(|feedback| feedback.since),
             preset_role: self.nav.preset_role(),
             view: self.nav.view,
+            visual: self.nav.visual(),
+            tuning: self.nav.tuning,
             inserts: track.inserts,
             insert_slot: self.nav.insert_slot(),
             mixer: self.mixer,
@@ -205,6 +207,8 @@ impl Settings {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Labels {
+    pub(super) visual: Option<crate::visualizer::Scene>,
+    pub(super) tuning: crate::visualizer::Tuning,
     pub(super) quick_mix: bool,
     pub(super) beat_steps: wavegraph_fx::StepPattern,
     pub(super) clip_options: crate::clipboard::Options,
@@ -378,7 +382,7 @@ mod app {
     use core::pin::pin;
     use fm1_audio::{FRAME_RATE, OUTPUT_FRAMES, Output, Refill, Stats};
     use fm1_controls::{
-        Button, Encoder, Gesture, Leds, PianoKey, PianoTouch, Scan, TapHold, TouchControls,
+        Button, Encoder, Leds, PianoKey, PianoTouch, Scan, TapHold, TouchControls,
         buttons::{ButtonGroup, DimPwm, FunctionButtonId as Id, Recording},
     };
     use fm1_rticx::{
@@ -921,6 +925,7 @@ mod app {
         #[inline(never)]
         fn cancel_gestures(&mut self) {
             self.home_button.cancel();
+            self.buttons.cancel_fx();
             self.quick_mix.cancel();
             self.octave_chord.cancel();
             self.sel_button = SelButton::default();
@@ -982,7 +987,7 @@ mod app {
                 }
             }
             let home = self.home_tap(&scan, tick);
-            let page = self.buttons.page_press();
+            let page = self.buttons.page_press(&self.nav, tick);
             let other_page = page.is_some()
                 || self.buttons.actions[Id::Edit].pressed()
                 || self.buttons.actions[Id::Rec].pressed();
@@ -1148,6 +1153,19 @@ mod app {
                     .map(|p| (p, banks[self.seq.channel.index()]));
                 self.record_position(assignment.part, keys.house, playing);
             }
+            let visual = self.nav.visual().is_some();
+            let bank = self.seq.page == Some(SeqPage::Pattern);
+            if visual || bank {
+                if channel_changed {
+                    self.pattern_pressed_at = None;
+                }
+                let sounding = self
+                    .seq
+                    .transport
+                    .playing()
+                    .then_some(banks[channel.index()]);
+                self.pattern_keys(&scan, sounding, tick, now, keys.house, quick_mix);
+            }
             if self.nav.view == View::BeatFx(crate::fx::BeatEffect::Filter) {
                 self.nav.filter_picks[channel.index()].enabled ^=
                     self.buttons.actions[Id::Sel].pressed();
@@ -1167,28 +1185,22 @@ mod app {
                             .set(key, self.seq.generator.is_root(key.midi_note()));
                     }
                 }
-            } else if self.seq.page == Some(SeqPage::Pattern) {
-                if channel_changed {
-                    self.pattern_pressed_at = None;
-                }
-                let sounding = self
-                    .seq
-                    .transport
-                    .playing()
-                    .then_some(banks[channel.index()]);
-                self.pattern_keys(&scan, sounding, tick, now, keys.house, quick_mix);
             } else if rows {
                 self.drum_keys(&scan, &touch, quick_mix);
-            } else {
-                self.pattern_pressed_at = None;
-                self.seq.pressed_key_dark = false;
+            } else if !bank {
+                if !visual {
+                    self.pattern_pressed_at = None;
+                    self.seq.pressed_key_dark = false;
+                }
                 let jam = self.seq.page == Some(SeqPage::Jam);
                 let save = self.buttons.actions[Id::Save].is_down();
                 let slices = assignment.part == Part::Sampler && keys.map == KeyMap::Slices;
                 if slices {
                     for note in crate::assets::PAD_NOTES.into_iter().chain([60]) {
                         let key = PianoKey::from_midi_note(note).expect("physical sampler pad");
-                        if jam && SceneKey::from_key(key.index(), save).is_some() {
+                        if (visual && STEP_KEYS.contains(&key.index()))
+                            || (jam && SceneKey::from_key(key.index(), save).is_some())
+                        {
                             continue;
                         }
                         self.leds.set(key, true);
@@ -1201,7 +1213,9 @@ mod app {
                         }
                         continue;
                     }
-                    if quick_mix && MUTE_KEYS.contains(&key.index()) {
+                    if (visual && STEP_KEYS.contains(&key.index()))
+                        || (quick_mix && MUTE_KEYS.contains(&key.index()))
+                    {
                         continue;
                     }
                     let number = key.midi_note();
@@ -1403,13 +1417,15 @@ mod app {
             let assignment = self.nav.rack.assignments[channel.index()];
             let actions = [BankAction::New, BankAction::Duplicate, BankAction::Return];
             let mut action = None;
-            for (key, command) in BLACK_KEYS.into_iter().zip(actions) {
-                let key = PianoKey::new(key).expect("physical black key");
-                let available =
-                    command != BankAction::Return || self.seq.can_return(assignment.part, house_m7);
-                self.leds.set(key, available);
-                if available && scan.pressed(key) && !quick_mix {
-                    action = Some(command);
+            if self.seq.page == Some(SeqPage::Pattern) {
+                for (key, command) in BLACK_KEYS.into_iter().zip(actions) {
+                    let key = PianoKey::new(key).expect("physical black key");
+                    let available = command != BankAction::Return
+                        || self.seq.can_return(assignment.part, house_m7);
+                    self.leds.set(key, available);
+                    if available && scan.pressed(key) && !quick_mix {
+                        action = Some(command);
+                    }
                 }
             }
             if let Some(action) = action {
@@ -1422,13 +1438,8 @@ mod app {
                     &self.saved_song,
                 );
                 self.pattern_pressed_at = Some(tick);
-            } else {
-                for (key, slot) in Slot::KEYS {
-                    if !quick_mix && scan.pressed(PianoKey::new(key).expect("physical bank key")) {
-                        self.seq.choose(assignment.part, slot);
-                        self.pattern_pressed_at = Some(tick);
-                    }
-                }
+            } else if self.nav.choose_pattern(&mut self.seq, scan, quick_mix) {
+                self.pattern_pressed_at = Some(tick);
             }
             let press_lamp = pattern_press_lamp(&mut self.pattern_pressed_at, tick);
             self.seq.pressed_key_dark = press_lamp == Some(false);
@@ -1659,22 +1670,7 @@ mod app {
                 return false;
             }
             let visible = self.home_button.is_held();
-            // Another gesture owns its action. Held notes may keep ringing under the guide.
-            let interrupted = Id::ALL
-                .into_iter()
-                .any(|id| id != Id::Home && self.buttons.actions[id].is_down())
-                || scan.is_down(Button::OctaveDown)
-                || scan.is_down(Button::OctaveUp)
-                || scan.any_encoder_turned()
-                || scan.pressed_keys().next().is_some();
-            let tap = if interrupted {
-                self.home_button.cancel();
-                false
-            } else {
-                self.home_button
-                    .update_scan(Some(()), Button::Home, scan, tick)
-                    == Some(Gesture::Tap)
-            };
+            let tap = self.buttons.home_tap(&mut self.home_button, scan, tick);
             let showing = self.home_button.is_held();
             if showing != visible {
                 self.shared().help_visible.lock(|flag| *flag = showing);
@@ -1994,6 +1990,7 @@ mod app {
 
         #[inline(never)]
         fn apply_panel(&mut self, scan: &Scan, song: Progress, sel: bool, quick_mix: bool) {
+            let knobs = self.nav.route_knobs(scan.knob_deltas(), quick_mix);
             let nav = quick_mix::display(self.nav, quick_mix);
             let seq = self.seq.snapshot(song);
             let channel = nav.focus;
@@ -2040,7 +2037,6 @@ mod app {
                 // A lost release can leave a note held on any TRS channel.
                 self.keys.reset_trs(tracks);
             }
-            let knobs = scan.knob_deltas();
             let select = scan.encoder_delta(Encoder::Select);
             let algorithm = scan.encoder_delta(Encoder::Algorithm);
             match view {
@@ -3004,6 +3000,7 @@ mod app {
                 let low = self.shared().battery_low.lock(|low| *low);
                 screen.set_battery_low(low);
                 let timing = self.shared().timing.lock(|t| *t);
+                let mut visual = false;
                 let interval = if timing.visible || timing.starving || timing.boot != 1 {
                     if screen
                         .timing(&mut lcd, &mut self.clock, timing)
@@ -3026,31 +3023,50 @@ mod app {
                 } else {
                     let frame = self.shared().frame.lock(|f| snapshot.write(*f));
                     let severity = self.shared().overloads.lock(|log| log.severity(ticks()));
-                    let motion = self.shared().motion.lock(|m| *m);
-                    if screen
-                        .paint(&mut lcd, &mut self.clock, frame, severity, &motion)
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                    let labels = &frame.labels;
-                    // The pulse moves continuously between fresh sweeps. Other
-                    // motion is driven by changes to the visible display values.
-                    let animated = labels.seq.transport.playing()
-                        && labels.view.shows_trace(labels.focus)
-                        || labels.preset_since.is_some()
-                        || severity.is_some();
-                    if animated {
-                        Some(20)
-                    } else if matches!(labels.preset_role, super::PresetRole::Audition(_)) {
-                        // Keep the EDIT outline moving even with silent, stopped transport.
-                        Some(40)
+                    if let Some(scene) = frame.labels.visual {
+                        visual = true;
+                        let Ok(interval) = screen
+                            .visual(
+                                &mut lcd,
+                                &mut self.clock,
+                                scene,
+                                frame,
+                                severity,
+                                at.as_ticks(),
+                            )
+                            .await
+                        else {
+                            return;
+                        };
+                        interval
                     } else {
-                        None
+                        let motion = self.shared().motion.lock(|m| *m);
+                        if screen
+                            .paint(&mut lcd, &mut self.clock, frame, severity, &motion)
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        let labels = &frame.labels;
+                        // The pulse moves continuously between fresh sweeps. Other
+                        // motion is driven by changes to the visible display values.
+                        let animated = labels.seq.transport.playing()
+                            && labels.view.shows_trace(labels.focus)
+                            || labels.preset_since.is_some()
+                            || severity.is_some();
+                        if animated {
+                            Some(20)
+                        } else if matches!(labels.preset_role, super::PresetRole::Audition(_)) {
+                            // Keep the EDIT outline moving even with silent, stopped transport.
+                            Some(40)
+                        } else {
+                            None
+                        }
                     }
                 };
                 if low
+                    && !visual
                     && Screen::paint_battery(&mut lcd, &mut self.clock)
                         .await
                         .is_err()

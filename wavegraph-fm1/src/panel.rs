@@ -15,6 +15,7 @@ use crate::{
     fx::{BeatEffect, Device, FilterPick, INSERT_SLOTS, InsertKind},
     instrument::Part,
     sequencer::{SeqPage, Sequencer, pattern::Slot, save::SaveStatus},
+    visualizer::{Scene, Tuning},
 };
 
 pub(super) const CHANNELS: usize = 4;
@@ -25,6 +26,7 @@ pub(super) const CHANNELS: usize = 4;
 pub(super) struct Buttons {
     pub(super) actions: FunctionButtons,
     lights: ButtonLights,
+    fx: TapHold<Channel>,
 }
 
 /// A stalled producer may leave the scanner with the dark sweep of a
@@ -63,17 +65,56 @@ impl Buttons {
         actions.register(Id::Seq);
         Self {
             actions,
+            fx: TapHold::new(60),
             // At least three requests per four sweeps. The touch scanner
             // can reserve two of these slots for keys in PLAY's column.
             lights: ButtonLights::with_floor(96).expect("three quarters of full duty"),
         }
     }
 
-    /// The direct page keys take precedence in physical order, except that
-    /// the caller resolves GLO chords before applying a single page press.
-    pub(super) fn page_press(&self) -> Option<PageButton> {
-        [
-            (Id::Fx, PageButton::Fx),
+    pub(super) fn home_tap(
+        &self,
+        home: &mut TapHold,
+        scan: &fm1_controls::Scan,
+        tick: u32,
+    ) -> bool {
+        // Another gesture owns its action. Held notes may keep ringing under the guide.
+        let interrupted = Id::ALL
+            .into_iter()
+            .any(|id| id != Id::Home && self.actions[id].is_down())
+            || scan.is_down(Button::OctaveDown)
+            || scan.is_down(Button::OctaveUp)
+            || scan.any_encoder_turned()
+            || scan.pressed_keys().next().is_some();
+        if interrupted {
+            home.cancel();
+            false
+        } else {
+            home.update_scan(Some(()), Button::Home, scan, tick) == Some(Gesture::Tap)
+        }
+    }
+
+    pub(super) fn cancel_fx(&mut self) {
+        self.fx.cancel();
+    }
+
+    /// FX opens immediately on other pages. On a scope the release belongs
+    /// to Beat FX only until the 600 ms hold selects a visualization.
+    pub(super) fn page_press(&mut self, nav: &Navigation, tick: u32) -> Option<PageButton> {
+        let scope = nav.view == View::Scope && nav.instrument_swap.is_none();
+        let fx = self.actions[Id::Fx];
+        let target = scope.then_some(nav.focus);
+        let gesture = self.fx.update(target, fx.pressed(), fx.is_down(), tick);
+        if self.actions[Id::Glo].is_down() {
+            // The GLO + FX chord owns both releases in either order.
+            self.cancel_fx();
+        } else if let Some(action) = gesture {
+            return Some(match action {
+                Gesture::Tap => PageButton::Fx,
+                Gesture::Hold => PageButton::Visual,
+            });
+        }
+        let page = [
             (Id::Env, PageButton::Env),
             (Id::Lfo, PageButton::Lfo),
             (Id::Arp, PageButton::Arp),
@@ -81,7 +122,11 @@ impl Buttons {
         ]
         .into_iter()
         .find(|(id, _)| self.actions[*id].pressed())
-        .map(|(_, page)| page)
+        .map(|(_, page)| page);
+        if page.is_some() || self.actions[Id::Edit].pressed() || self.actions[Id::Rec].pressed() {
+            self.cancel_fx();
+        }
+        page
     }
 
     /// Bind only actions this page can consume. Keep the original scan
@@ -101,7 +146,10 @@ impl Buttons {
         let solo = (quick_mix || nav.view.has_solo_button()) && nav.solo == Some(nav.focus);
         for (id, active) in [
             (Id::Glo, quick_mix || nav.view.is_mixer() || master),
-            (Id::Fx, nav.view.is_fx_bank() || master),
+            (
+                Id::Fx,
+                nav.view.is_fx_bank() || master || nav.visual().is_some(),
+            ),
             (Id::Env, nav.view == View::Envelope),
             (Id::Lfo, nav.view == View::Lfo),
             (Id::Arp, nav.view == View::Arp),
@@ -131,7 +179,8 @@ impl Buttons {
             _ => true,
         };
         if edit {
-            let active = nav.instrument_swap.is_some()
+            let active = nav.tuning.editing
+                || nav.instrument_swap.is_some()
                 || matches!(seq.page, Some(SeqPage::Step | SeqPage::Generate))
                 || matches!(
                     nav.view,
@@ -598,6 +647,7 @@ impl ChordMemory {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PageButton {
+    Visual,
     Home,
     Edit,
     HoldEdit,
@@ -779,6 +829,8 @@ pub(super) struct PickerFeedback {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Navigation {
+    visual: Option<Scene>,
+    pub(super) tuning: Tuning,
     pub(super) clip_request: crate::clipboard::Request,
     pub(super) view: View,
     pub(super) focus: Channel,
@@ -801,6 +853,8 @@ pub(super) struct Navigation {
 
 impl Navigation {
     pub(super) const INITIAL: Self = Self {
+        visual: None,
+        tuning: Tuning::INITIAL,
         clip_request: crate::clipboard::Request::INITIAL,
         view: View::Scope,
         focus: Channel::One,
@@ -860,9 +914,65 @@ impl Navigation {
         }
     }
 
+    /// Both the bank and the visualizer launch the focused strip's clip.
+    /// The sequencer can still point to the last channel edited in SEQ.
+    pub(super) fn choose_pattern(
+        &self,
+        seq: &mut Sequencer,
+        scan: &fm1_controls::Scan,
+        quick_mix: bool,
+    ) -> bool {
+        if quick_mix {
+            return false;
+        }
+        let mut changed = false;
+        for (key, slot) in Slot::KEYS {
+            if scan.pressed(PianoKey::new(key).expect("physical bank key")) {
+                seq.channel = self.focus;
+                seq.choose(self.part(), slot);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Only the four sound knobs change owners. SELECT and ALGORITHM
+    /// still reach the instrument, and GLO keeps its momentary faders.
+    pub(super) fn route_knobs(&mut self, knobs: [i8; 4], quick_mix: bool) -> [i8; 4] {
+        if self.tuning.editing && !quick_mix {
+            self.tuning.turn(knobs);
+            [0; 4]
+        } else {
+            knobs
+        }
+    }
+
+    /// Momentary GLO borrows the display with a mixer copy of Navigation.
+    pub(super) fn visual(&self) -> Option<Scene> {
+        if self.view == View::Scope {
+            self.visual
+        } else {
+            None
+        }
+    }
+
     // Page transitions run only on button edges. Keep them out of the SRAM hot path.
     #[cfg_attr(target_os = "none", inline(never))]
     pub(super) fn press(&mut self, button: PageButton) {
+        if button == PageButton::Visual {
+            self.picker_feedback = None;
+            self.visual = Some(Scene::next(self.visual));
+            return;
+        }
+        if self.visual.is_some() && button == PageButton::Edit {
+            self.tuning.editing ^= true;
+            return;
+        }
+        self.tuning.editing = false;
+        if self.visual.take().is_some() && button == PageButton::Home {
+            // Preserve the selected control beneath the full-screen scene.
+            return;
+        }
         if self.instrument_swap.is_some() {
             // Leaving the picker takes the displayed choice immediately.
             self.finish_swap();
@@ -969,12 +1079,14 @@ impl Navigation {
     }
 
     pub(super) fn can_swap(&self) -> bool {
-        matches!(self.view, View::Scope | View::Mixer | View::Channel)
+        self.visual.is_none()
+            && matches!(self.view, View::Scope | View::Mixer | View::Channel)
             && self.instrument_swap.is_none()
     }
 
     pub(super) fn at_instrument_home(&self) -> bool {
         self.view == View::Scope
+            && self.visual.is_none()
             && self.bass_slot.is_none()
             && self.instrument_swap.is_none()
             && self.picker_feedback.is_none()
@@ -1118,6 +1230,152 @@ impl Navigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fx_hold_cycles_once_without_opening_beat_fx_or_losing_the_dial() {
+        use fm1_controls::Scan;
+        let note = PianoKey::WHITE[4].into();
+        let idle = [note];
+        let down = [note, Button::Fx.into()];
+        let mut nav = Navigation::INITIAL;
+        nav.turn(1, 0);
+        let selected = nav;
+        let mut buttons = page_buttons(&nav);
+        for scene in [Scene::Vortex, Scene::Ribbon, Scene::Orbit, Scene::Vortex] {
+            buttons.actions.update(&Scan::from_switches(&idle, &down));
+            assert_eq!(buttons.page_press(&nav, u32::MAX - 9), None);
+            buttons.actions.update(&Scan::from_switches(&down, &down));
+            assert_eq!(buttons.page_press(&nav, 49), None);
+            nav.press(buttons.page_press(&nav, 50).expect("600 ms hold"));
+            assert_eq!(nav.visual(), Some(scene));
+            buttons.bind(&nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+            let mut leds = Leds::default();
+            buttons.render(&mut leds, 125, None, 0);
+            assert!(!leds.is_on(Button::Fx));
+            assert!(leds.is_on(Button::Lfo));
+            assert_eq!(buttons.page_press(&nav, 120), None);
+            buttons.actions.update(&Scan::from_switches(&down, &idle));
+            assert_eq!(buttons.page_press(&nav, 121), None);
+        }
+        let home = [note, Button::Home.into()];
+        let mut gesture = TapHold::new(60);
+        for (from, to, tick) in [
+            (&idle[..], &home[..], 130),
+            (&home, &home, 190),
+            (&home, &idle, 191),
+            (&idle, &home, 200),
+            (&home, &idle, 201),
+        ] {
+            let scan = Scan::from_switches(from, to);
+            buttons.actions.update(&scan);
+            if buttons.home_tap(&mut gesture, &scan, tick) {
+                assert_eq!(tick, 201);
+                nav.press(PageButton::Home);
+            }
+            assert_eq!(gesture.is_held(), tick == 190);
+        }
+        assert_eq!(nav, selected);
+        buttons
+            .actions
+            .update(&Scan::from_switches(&idle, &[note, Button::Lfo.into()]));
+        assert_eq!(buttons.page_press(&nav, 202), Some(PageButton::Lfo));
+    }
+
+    #[test]
+    fn glo_fx_cancels_the_scope_tap_in_both_orders() {
+        use fm1_controls::Scan;
+        let fx = Button::Fx.into();
+        let glo = Button::Glo.into();
+        let both = [fx, glo];
+        for first in [&[][..], &[fx], &[glo]] {
+            for last in [&[][..], &[fx], &[glo]] {
+                let nav = Navigation::INITIAL;
+                let mut buttons = page_buttons(&nav);
+                let mut prev = &[][..];
+                for (tick, keys) in [(0, first), (10, &both[..]), (70, last), (80, &[])] {
+                    buttons.actions.update(&Scan::from_switches(prev, keys));
+                    assert_eq!(buttons.page_press(&nav, tick), None);
+                    assert_eq!(buttons.actions.chord_pressed(Id::Glo, Id::Fx), tick == 10);
+                    prev = keys;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn visual_edit_takes_the_four_knobs_on_press_and_leaves_presets_free() {
+        let mut nav = Navigation::INITIAL;
+        let mut edit = EditButton::default();
+        let turns = [3, -1, 4, 7];
+        nav.press(PageButton::Visual);
+        assert!(!nav.can_swap());
+        assert_eq!(nav.route_knobs(turns, false), turns);
+        nav.press(edit.update(false, true, true, 0).expect("EDIT down"));
+        assert_eq!(edit.update(false, false, true, 61), None);
+        nav.turn(0, 1);
+        assert_eq!(nav.focus, Channel::Two);
+        assert_eq!(nav.instrument_swap, None);
+        assert_eq!(edit.update(false, false, false, 62), None);
+        assert_eq!(
+            page_buttons(&nav).actions[Id::Edit].animation(),
+            Some(Animation::Blink(Rate::Fast))
+        );
+        assert_eq!(nav.route_knobs(turns, true), turns);
+        assert_eq!(nav.tuning.amounts, [0; 4]);
+        assert_eq!(nav.route_knobs(turns, false), [0; 4]);
+        assert_eq!(nav.tuning.amounts, turns);
+        nav.press(PageButton::Visual);
+        assert!(nav.tuning.editing);
+        nav.press(PageButton::Edit);
+        assert_eq!(nav.route_knobs(turns, false), turns);
+        assert_eq!(
+            page_buttons(&nav).actions[Id::Edit].animation(),
+            Some(Animation::Steady)
+        );
+        nav.press(PageButton::Edit);
+        nav.press(PageButton::Home);
+        assert!(nav.can_swap());
+        assert_eq!(nav.route_knobs(turns, false), turns);
+        assert_eq!(nav.tuning.amounts, turns);
+    }
+
+    #[test]
+    fn visual_white_keys_switch_only_the_focused_channel() {
+        use fm1_controls::Scan;
+        let mut nav = Navigation::INITIAL;
+        let mut seq = Sequencer::INITIAL;
+        nav.press(PageButton::Visual);
+        nav.turn(0, 1);
+        assert_eq!(nav.focus, Channel::Two);
+        for (index, slot) in Slot::KEYS {
+            let down = [PianoKey::new(index).expect("white key").into()];
+            let scan = Scan::from_switches(&[], &down);
+            assert!(!nav.choose_pattern(&mut seq, &scan, true));
+            assert!(nav.choose_pattern(&mut seq, &scan, false));
+            assert_eq!(seq.slot(Channel::Two, Part::Bass), slot);
+            assert_eq!(seq.slot(Channel::One, Part::Bass), Slot::FIRST);
+            assert_eq!(seq.page, None);
+            assert!(!nav.choose_pattern(&mut seq, &Scan::from_switches(&down, &down), false));
+        }
+        for key in PianoKey::BLACK {
+            let scan = Scan::from_switches(&[], &[key.into()]);
+            assert!(!nav.choose_pattern(&mut seq, &scan, false));
+        }
+        assert_eq!(nav.visual(), Some(Scene::Vortex));
+    }
+
+    #[test]
+    fn visual_does_not_intercept_other_page_buttons() {
+        let mut nav = Navigation::INITIAL;
+        nav.press(PageButton::Visual);
+        assert!(!nav.at_instrument_home());
+        assert_eq!(crate::quick_mix::display(nav, true).visual(), None);
+        assert_eq!(nav.visual(), Some(Scene::Vortex));
+        nav.press(PageButton::Env);
+        assert_eq!(nav.view, View::Envelope);
+        nav.press(PageButton::Home);
+        assert!(nav.at_instrument_home());
+    }
 
     #[test]
     fn encoder_batches_wrap_before_narrowing_to_a_panel_index() {
@@ -1268,9 +1526,16 @@ mod tests {
             buttons
                 .actions
                 .update(&fm1_controls::Scan::from_switches(&[], &[fx]));
+            let press = buttons.page_press(&nav, 0);
+            assert_eq!(press.is_none(), nav.view == View::Scope);
+            buttons
+                .actions
+                .update(&fm1_controls::Scan::from_switches(&[fx], &[]));
+            let release = buttons.page_press(&nav, 59);
+            assert_eq!(release.is_some(), nav.view == View::Scope);
             nav.press(
-                buttons
-                    .page_press()
+                press
+                    .or(release)
                     .expect("FX remains bound throughout the blink"),
             );
             assert_eq!(nav.view, view);
@@ -1279,9 +1544,6 @@ mod tests {
             assert!(!leds.is_on(Button::Fx));
             assert!(leds.is_on(Button::Home));
             assert!(leds.is_on(Button::Glo));
-            buttons
-                .actions
-                .update(&fm1_controls::Scan::from_switches(&[fx], &[]));
         }
         nav.press(PageButton::Home);
         assert!(nav.at_instrument_home());
