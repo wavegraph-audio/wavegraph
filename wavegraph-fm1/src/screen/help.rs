@@ -108,34 +108,30 @@ macro_rules! rows {
 
 fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
     if let Some(scene) = labels.visual {
-        use crate::visualizer::Scene;
+        let title = labels.tuning.mode.title(scene);
         if labels.tuning.editing {
             return (
-                "VISUAL EDIT",
+                title,
                 rows![
-                    "K1        Twist / ribbon motion",
+                    "ALGO      Change visualizer",
+                    "Hold FX   Next variation",
+                    "K1        Motion",
                     "K2        Trail length",
-                    "K3        Size",
-                    "K4        Color",
+                    "K3 Size   K4 Color",
                     "EDIT      Back to sound knobs",
-                    "PRESETS   Choose channel",
-                    "HOME      Return to scope",
+                    "FX / HOME Return to scope",
                 ],
             );
         }
         return (
-            match scene {
-                Scene::Vortex => "VORTEX",
-                Scene::Ribbon => "RIBBON",
-                Scene::Orbit => "ORBIT",
-            },
+            title,
             rows![
-                "HOME      Return to scope",
-                "Hold FX   Vortex / Ribbon / Orbit",
+                "FX / HOME Return to scope",
+                "Hold FX   Next variation",
                 "HOME+SEL  Voice or post-MASTER mix",
                 "PRESETS   Choose channel",
                 "White 1-16  Choose pattern",
-                "EDIT      K1-4 sound / visuals",
+                "EDIT      ALGO and K1-4 for visuals",
                 "ALGO  Sound    Hold GLO to mix",
             ],
         );

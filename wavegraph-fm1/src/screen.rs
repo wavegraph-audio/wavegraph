@@ -287,6 +287,7 @@ impl Screen {
             .map(|_| labels.channel);
         let state = DisplayState {
             tuning: labels.tuning,
+            playing: labels.seq.transport.playing(),
             badge,
             lamps: (severity, low),
         };
@@ -306,16 +307,36 @@ impl Screen {
                 if let Some(channel) = badge {
                     badge::row(row, y, channel);
                 }
-                if legend && y >= SIZE - 18 {
+                if legend && y >= SIZE - 30 {
                     use fm1_graphics::embedded_graphics::{prelude::Point, text::Alignment};
                     let mut band = mixer::Band::new(row, 0, y, SIZE, 1, style::RACK.surface);
-                    for (x, name) in [
-                        (30, "K1 TWIST"),
-                        (90, "K2 TRAILS"),
-                        (150, "K3 SIZE"),
-                        (210, "K4 COLOR"),
-                    ] {
-                        band.label(name, Point::new(x, 226), Alignment::Center, style::RACK.ink);
+                    if y < SIZE - 16 {
+                        band.label(
+                            "ALGO",
+                            Point::new(83, 213),
+                            Alignment::Center,
+                            style::RACK.ink,
+                        );
+                        band.label(
+                            labels.tuning.mode.title(scene),
+                            Point::new(137, 213),
+                            Alignment::Center,
+                            style::RACK.ink,
+                        );
+                    } else {
+                        for (x, name) in [
+                            (30, "K1 MOVE"),
+                            (90, "K2 TRAILS"),
+                            (150, "K3 SIZE"),
+                            (210, "K4 COLOR"),
+                        ] {
+                            band.label(
+                                name,
+                                Point::new(x, 226),
+                                Alignment::Center,
+                                style::RACK.ink,
+                            );
+                        }
                     }
                 }
                 if let Some(lamp) = severity

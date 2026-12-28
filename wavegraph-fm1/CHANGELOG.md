@@ -7,13 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-- Hold FX on an instrument scope to cycle through Vortex, Ribbon and
-  Orbit. Switch patterns with the sixteen white keys and keep editing
-  the instrument with the knobs and ALGORITHM. Tap HOME to return to
-  the same control. A short FX press opens Beat FX on release.
-- During visuals, PRESETS briefly shows the channel number. Tap EDIT to
-  switch K1–K4 between the instrument and twist, trails, size and color.
-  The knob labels disappear after one second.
+- Hold FX on an instrument scope to open the visualizer. Tap EDIT and
+  turn ALGORITHM for Feedback, Plasma, Tunnel, or Terrain. Hold FX to
+  cycle three variations of each. Tap FX or HOME to return to the
+  selected control. A separate FX tap opens Beat FX.
+- During visuals, the white keys choose patterns and PRESETS briefly
+  shows the channel number. EDIT assigns K1–K4 to motion, trails,
+  size, and color. Hold GLO to mix with white keys 1–4 as mute buttons
+  and 5–16 available to play.
 - On Beat FX Echo, turn ALGORITHM right for Spiral and left for Echo.
   Change the beat division to bend Spiral's pitch while a repeat rings.
   Both modes share the send steps, input gate, and delay memory.

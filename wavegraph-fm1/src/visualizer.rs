@@ -1,5 +1,10 @@
-//! Audio feedback at one cell per 4 × 4 pixels. Only the current and previous
-//! intensities live in the strip. Expand to RGB565 directly in the caller's row.
+//! Four audio visualizers share one intensity grid, clock, palette, and scanout.
+//! The LCD strip holds two 4-bit generations of 60 × 60 cells. Expand a cell
+//! to 4 × 4 pixels, or to 2 × 2 in a quadrant for rotational symmetry.
+//! Fulcrum's [8K Reality](https://www.fulcrum-demo.org/2015/8k-reality/)
+//! shared its rendering loop across scene-specific distance functions.
+//! Here the generators write four-bit light levels. Only Feedback needs
+//! to warp the previous frame. All four reuse the same RGB565 row writer.
 #![forbid(unsafe_code)]
 #![allow(
     clippy::arithmetic_side_effects,
@@ -11,12 +16,11 @@
 use crate::{
     capture::{Trace, WIDTH},
     overload::Severity,
-    panel::Channel,
+    panel::{Channel, turn_index},
 };
 
 const SIDE: usize = 60;
 const CELLS: usize = SIDE * SIDE;
-const PERIOD: u32 = 4; // 100 Hz clock, 25 frames per second.
 type Pixel = [u8; 2];
 type Grid = [u8; CELLS];
 
@@ -37,17 +41,58 @@ impl Scene {
     }
 }
 
-/// Shared across the three scenes until reboot. Zero preserves the original
-/// motion, decay, size and palette. Each side has sixteen encoder steps.
+/// ALGORITHM picks the generator. A long FX press steps through its three
+/// variations, preserving the original Vortex, Ribbon and Orbit cycle.
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub(super) enum Mode {
+    #[default]
+    Feedback,
+    Plasma,
+    Tunnel,
+    Terrain,
+}
+
+impl Mode {
+    const ALL: [Self; 4] = [Self::Feedback, Self::Plasma, Self::Tunnel, Self::Terrain];
+
+    /// The panel clock ticks every 10 ms. Feedback warps its history
+    /// once per paint, so preserve its original 40 ms step. The other
+    /// generators can draw a new field every 30 ms without a warp.
+    fn period(self) -> u32 {
+        match self {
+            Self::Feedback => 4,
+            Self::Plasma | Self::Tunnel | Self::Terrain => 3,
+        }
+    }
+
+    pub(super) fn turn(self, detents: i8) -> Self {
+        Self::ALL[usize::from(turn_index(self as u8, detents, Self::ALL.len()))]
+    }
+
+    pub(super) fn title(self, scene: Scene) -> &'static str {
+        let titles = match self {
+            Self::Feedback => ["VORTEX", "RIBBON", "ORBIT"],
+            Self::Plasma => ["PLASMA 1", "PLASMA 2", "PLASMA 3"],
+            Self::Tunnel => ["TUNNEL 1", "TUNNEL 2", "TUNNEL 3"],
+            Self::Terrain => ["TERRAIN 1", "TERRAIN 2", "TERRAIN 3"],
+        };
+        titles[scene as usize]
+    }
+}
+
+/// Shared until reboot. Zero preserves the original motion, decay, size
+/// and palette. Each side has sixteen encoder steps.
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
 pub(super) struct Tuning {
     pub(super) editing: bool,
+    pub(super) mode: Mode,
     pub(super) amounts: [i8; 4],
 }
 
 impl Tuning {
     pub(super) const INITIAL: Self = Self {
         editing: false,
+        mode: Mode::Feedback,
         amounts: [0; 4],
     };
 
@@ -61,6 +106,7 @@ impl Tuning {
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) struct DisplayState {
     pub(super) tuning: Tuning,
+    pub(super) playing: bool,
     pub(super) badge: Option<Channel>,
     pub(super) lamps: (Option<Severity>, bool),
 }
@@ -98,22 +144,30 @@ impl Machine {
         now: u32,
         display: DisplayState,
     ) -> Step {
-        let fresh = self.owner != Some(surface.scene);
+        let mode = display.tuning.mode;
+        let period = mode.period();
+        surface.mode = mode;
+        let fresh = self.owner != Some(surface.scene) || self.display.tuning.mode != mode;
         let elapsed = now.wrapping_sub(self.last);
-        if !fresh && elapsed < PERIOD {
-            return Step::Wait((PERIOD - elapsed) * 10);
+        if !fresh && elapsed < period {
+            return Step::Wait((period - elapsed) * 10);
         }
         let peak = trace.iter().map(|y| y.abs_diff(96)).max().unwrap_or(0);
-        // Show the key only on entry into EDIT. Turning knobs must leave
-        // the animation unobstructed. Expiry also repaints a sleeping scene.
+        // The focused voice often rests while the rest of the rack plays.
+        // Feedback keeps moving by warping its trails. The other generators
+        // must draw through rests or the picture freezes and jumps to phase
+        // zero. After STOP, live input and the last trails still get a turn.
+        let active = peak != 0 || (mode != Mode::Feedback && display.playing);
+        // Name a new algorithm or variation briefly. K1-K4 leave the view
+        // unobstructed. Expiry also repaints a sleeping scene.
         let legend = if !display.tuning.editing {
             None
-        } else if !self.display.tuning.editing {
+        } else if fresh || !self.display.tuning.editing {
             Some(now)
         } else {
             self.legend.filter(|&start| now.wrapping_sub(start) < 100)
         };
-        if !fresh && !self.lit && peak == 0 && self.display == display && self.legend == legend {
+        if !fresh && !self.lit && !active && self.display == display && self.legend == legend {
             return self.after_paint();
         }
         // Carry partial periods through late draws so the color and
@@ -121,18 +175,20 @@ impl Machine {
         self.phase_ticks = if fresh {
             0
         } else {
-            (self.phase_ticks + elapsed % (7680 * PERIOD)) % (7680 * PERIOD)
+            (self.phase_ticks + elapsed % (7680 * period)) % (7680 * period)
         };
-        let phase = (self.phase_ticks / PERIOD).cast_signed();
+        let phase = (self.phase_ticks / period).cast_signed();
         self.owner = Some(surface.scene);
         self.last = now;
         self.display = display;
         self.legend = legend;
         let [twist, trails, size, color] = display.tuning.amounts;
-        if fresh || !self.lit {
+        let motion = 16 + i32::from(twist);
+        let reset = fresh || !self.lit;
+        if reset {
             self.decay = 0;
             surface.grid.fill(0);
-            self.lit = peak != 0;
+            self.lit = active;
         } else {
             // Q5 loss per painted frame, from 3 levels down to 1/2.
             // Carry fractions across warps. Even the longest trail fades.
@@ -141,23 +197,41 @@ impl Machine {
             } else {
                 32 - i32::from(trails)
             };
-            self.decay += loss as u8;
-            let left = surface.warp(
-                phase,
-                i32::from(peak),
-                16 + i32::from(twist),
-                self.decay >> 5,
-            );
+            self.decay += u8::try_from(loss).expect("Q5 loss in 16..=96");
+            let loss = self.decay >> 5;
+            let left = if mode == Mode::Feedback {
+                surface.warp(phase, i32::from(peak), motion, loss)
+            } else {
+                // Dense fields need shorter exposures than single strokes.
+                // Retain the fractional carry even on a zero-loss frame.
+                let mut left = 0;
+                for level in &mut *surface.grid {
+                    *level = level.saturating_sub(3 * loss);
+                    left |= *level;
+                }
+                left != 0
+            };
             self.decay &= 31;
-            self.lit = peak != 0 || left;
+            self.lit = active || left;
         }
         let p = if self.lit { phase } else { 0 };
-        if peak != 0 || !self.lit {
-            surface.stroke(trace, p, i32::from(peak), 32 + i32::from(size));
+        if active || !self.lit {
+            let size = 32 + i32::from(size);
+            let peak = if mode == Mode::Feedback {
+                i32::from(peak)
+            } else {
+                surface.follow(trace, peak, reset || !self.lit)
+            };
+            match mode {
+                Mode::Feedback => surface.stroke(trace, p, peak, size),
+                Mode::Plasma => surface.plasma(p, peak, motion, size),
+                Mode::Tunnel => surface.tunnel(p, peak, motion, size),
+                Mode::Terrain => surface.terrain(p, motion, size),
+            }
         }
         // Offset the 512-step palette without changing motion.
         let hue = (p + 15 * i32::from(color)).rem_euclid(512);
-        surface.palette(hue as usize + [0, 112, 243][surface.scene as usize]);
+        surface.palette(hue as usize + [0, 112, 243][surface.scene as usize] + 128 * mode as usize);
         Step::Paint
     }
 
@@ -171,7 +245,7 @@ impl Machine {
             || self.legend_visible()
             || self.display.badge.is_some()
         {
-            Step::Wait(PERIOD * 10)
+            Step::Wait(self.display.tuning.mode.period() * 10)
         } else {
             Step::Sleep
         }
@@ -180,16 +254,36 @@ impl Machine {
 
 pub(super) struct Surface<'a> {
     scene: Scene,
+    mode: Mode,
     grid: &'a mut Grid,
     colors: &'a mut [Pixel; 64],
+    signal: &'a mut [u8; SIDE + 1],
 }
 
 fn tri(i: i32) -> i32 {
     64 - ((i & 255) - 128).abs()
 }
 
+// Round off the triangular wave's corners for a smooth 256-step oscillator.
+// On a positive half-cycle let x = tri/64. The parabola 1 - (1 - x)^2
+// reaches 1 with zero slope. Reflect the negative half and return Q6.
+fn wave(i: i32) -> i32 {
+    let a = tri(i);
+    (a * (128 - a.abs())) >> 6
+}
+
+// Four consecutive scope samples share one cell. Subtract their sum from
+// 4 × the resting row (96) to make upward deflection positive, within ±384.
+fn amplitude(trace: &Trace, i: usize) -> i32 {
+    384 - trace.as_chunks::<4>().0[i]
+        .iter()
+        .map(|&v| i32::from(v))
+        .sum::<i32>()
+}
+
 // Q20 quarter sine, round(2^20 sin(i π/120)). Reflect the other quadrants.
-// Products of two Q20 factors (radius below 96 cells) fit signed 64 bits.
+// Feedback projects Q20 radii with a Q40 intermediate. Tunnel uses the
+// same table at lower precision to keep its projection in 32 bits.
 const ONE: i64 = 1 << 20;
 const SINE: [i32; 61] = [
     0, 27449, 54878, 82270, 109606, 136867, 164033, 191088, 218011, 244785, 271391, 297812, 324028,
@@ -222,15 +316,46 @@ fn project(r: i64, i: i32) -> i32 {
 
 impl<'a> Surface<'a> {
     pub(super) fn new(scene: Scene, strip: &'a mut [Pixel; 8 * WIDTH]) -> Self {
-        let (cells, palette) = strip.split_at_mut(CELLS / 2);
+        let (cells, tail) = strip.split_at_mut(CELLS / 2);
+        let (palette, spare) = tail.split_at_mut(64);
         Self {
             scene,
+            mode: Mode::Feedback,
             grid: cells
                 .as_flattened_mut()
                 .first_chunk_mut()
                 .expect("3600 bytes"),
             colors: palette.first_chunk_mut().expect("128 palette bytes"),
+            signal: spare
+                .as_flattened_mut()
+                .first_chunk_mut()
+                .expect("61 signal bytes"),
         }
+    }
+
+    /// Smooth the modulation only. The 112 unused bytes at the end of the
+    /// LCD strip can hold one mean per four scope columns and the peak.
+    /// Halve the distance to each new sample every frame, rounding toward
+    /// the sample so a quiet voice settles exactly. Seed from the first
+    /// trace whenever another page may have overwritten the strip.
+    fn follow(&mut self, trace: &Trace, peak: u8, reset: bool) -> i32 {
+        let update = |old: &mut u8, sample: u8| {
+            *old = if reset {
+                sample
+            } else {
+                let sum = u16::from(*old) + u16::from(sample);
+                u8::try_from((sum + u16::from(sample > *old)) >> 1).expect("mean of two bytes")
+            };
+        };
+        for (i, group) in trace.as_chunks::<4>().0.iter().enumerate() {
+            let sum = group.iter().map(|&v| u16::from(v)).sum::<u16>();
+            update(
+                &mut self.signal[i],
+                u8::try_from((sum + 2) >> 2).expect("mean of four bytes"),
+            );
+        }
+        update(&mut self.signal[SIDE], peak);
+        i32::from(self.signal[SIDE])
     }
 
     /// Q8 source coordinates. Stop just short of 59 so even the bottom
@@ -297,10 +422,147 @@ impl<'a> Surface<'a> {
         *cell = (*cell & 15).max(value);
     }
 
+    /// Join consecutive trace samples with one step along each unfinished
+    /// axis. Chebyshev distance to the endpoint falls by one on every step.
+    fn line(&mut self, (mut x, mut y): (i32, i32), end: (i32, i32), level: u8) {
+        loop {
+            self.point(x, y, level);
+            if (x, y) == end {
+                break;
+            }
+            x += (end.0 - x).signum();
+            y += (end.1 - y).signum();
+        }
+    }
+
+    /// Cross-modulate waves like the kuva1 and kuva2 tables in Future Crew's
+    /// [Second Reality](https://github.com/mtuomi/SecondReality/blob/master/PLZPART/PLZFILL.C#L59-L65).
+    /// Generate the field directly and bend each row with its audio amplitude.
+    fn plasma(&mut self, p: i32, peak: i32, motion: i32, size: i32) {
+        // At the centre setting each cell advances 8 of 256 phase units,
+        // giving 32 cells per cycle. Keep the step in quarters so each
+        // size detent changes the spacing, from 12 down to 4 units/cell.
+        let rate = 64 - size;
+        for (y, row) in self.grid.as_chunks_mut::<SIDE>().0.iter_mut().enumerate() {
+            let bend = (96 - i32::from(self.signal[y])) >> 2;
+            let v = ((i32::try_from(y).expect("row below 60") - 30) * rate) >> 2;
+            let offset = p * 3 + bend + ((wave(v + 2 * p) * motion) >> 4);
+            for (x, level) in row.iter_mut().enumerate() {
+                let u = ((i32::try_from(x).expect("column below 60") - 30) * rate) >> 2;
+                // The third oscillator follows a diagonal, a shear or
+                // equal squared radii. The latter needs no square root.
+                let ripple = match self.scene {
+                    Scene::Vortex => u + v,
+                    Scene::Ribbon => v - (u >> 1),
+                    Scene::Orbit => (u * u + v * v) >> 7,
+                };
+                // Fold the three phases into bright, narrow isocontours.
+                // A peak shifts their phase without moving the palette.
+                let field = wave(u + offset)
+                    + wave(v - 2 * p + wave(u - p))
+                    + wave(ripple - p + (peak >> 2));
+                // A triangular fold gives each palette band equal width.
+                // Reserve 16 of its 128 steps for the dark valleys.
+                let light = (tri(2 * field + p) + 48).max(0) >> 3;
+                *level = (*level).max(u8::try_from(light).expect("four-bit contour"));
+            }
+        }
+    }
+
+    /// Project a chain of rings as in Second Reality's
+    /// [dot tunnel](https://github.com/mtuomi/SecondReality/blob/master/TUNNELI/TUN10.PAS#L147-L168).
+    /// Advance at a constant speed in depth so nearby dots accelerate
+    /// past the listener in screen space.
+    fn tunnel(&mut self, p: i32, peak: i32, motion: i32, size: i32) {
+        // Pinhole projection gives r = focal_length × world_radius / z.
+        // In depth units spaced eight apart, size 32 gives r = 32 cells
+        // at z = 10. Wrap by one ring spacing every eight frames.
+        for ring in 0..14 {
+            let z = 8 * i32::from(ring) + 12 - (p & 7);
+            let radius = (10 * size + peak) * 256 / z;
+            // Oscillate the centre along a continuous path through depth.
+            // Change its curvature, twist and dot count with the variation.
+            let step = [8, 12, 6][self.scene as usize];
+            // Keep four fractional bits until the last step. A whole
+            // intensity cell would move a dot four LCD pixels at a time.
+            let x = 30 * 16 + ((wave(2 * p + z) * motion) >> 3);
+            let y = 30 * 16 + ((wave(p + z * (step - 5)) * motion) >> 3);
+            let spin = p + ((z * motion) >> 4);
+            // A turn is 240 units. Steps of 8, 12 and 6 place exactly
+            // 30, 20 and 40 evenly spaced dots on each ring.
+            for angle in (0..240).step_by(usize::try_from(step).expect("positive spacing")) {
+                // A mean deflection of 96 adds 96/512 = 3/16 to the
+                // radius. Even the nearest ring stays below 140 cells.
+                let index = usize::try_from(angle / 4).expect("nonnegative angle");
+                let a = 96 - i32::from(self.signal[index]);
+                let r = (radius * (512 + a)) >> 9;
+
+                // Q8 radius times Q12 sine fits in 28 magnitude bits.
+                // Round the Q20 product back to sixteenths of a cell.
+                let offset = |angle| {
+                    let s = i32::try_from(sin(angle) >> 8).expect("Q12 sine");
+                    (r * s + (1 << 15)) >> 16
+                };
+                let angle = angle + spin;
+                self.dot(x + offset(60 - angle), y + offset(angle), 15 - ring);
+            }
+        }
+    }
+
+    /// Blend a moving dot across its four neighbors. Each axis contributes
+    /// a Q4 weight, so a bilinear weight of one is 256. At a cell corner
+    /// each neighbor would get only 1/4 of the light. Use 1 - (1 - w)^2
+    /// to keep the dot visible there while preserving zero and full scale.
+    fn dot(&mut self, x: i32, y: i32, level: u8) {
+        let (u, v) = (x >> 4, y >> 4);
+        let (fx, fy) = (x & 15, y & 15);
+        for (row, wy) in [(v, 16 - fy), (v + 1, fy)] {
+            for (col, wx) in [(u, 16 - fx), (u + 1, fx)] {
+                if (0..60).contains(&col) && (0..60).contains(&row) {
+                    let w = wx * wy;
+                    let light = (i32::from(level) * w * (512 - w) + 32768) >> 16;
+                    self.point(col, row, u8::try_from(light).expect("four-bit light"));
+                }
+            }
+        }
+    }
+
+    /// Stack waveform contours from the horizon toward the viewer. Equal
+    /// increments of depth would crowd the distant rows, so use a quadratic
+    /// spacing approximation and increase the height of nearer ridges.
+    fn terrain(&mut self, p: i32, motion: i32, size: i32) {
+        for ridge in 0..10 {
+            // A new ridge crosses the horizon every 16 frames. Squaring
+            // distance in sixteenths spreads the front row to y ≈ 60.
+            let d = 16 * i32::from(ridge) + (p & 15);
+            let base = 12 + ((d * d) >> 9);
+            let mut prev = None;
+            for i in 0..60 {
+                let x: i32 = i - 30;
+                // Move the trace sideways one cell per four depth units.
+                let column = usize::try_from(i + (d >> 2)).expect("nonnegative distance");
+                let sample = 4 * (96 - i32::from(self.signal[column % SIDE]));
+                // A moving folded wave gives the skyline a shape even
+                // between notes. Pin the edges, split it, or lean it.
+                let weight = match self.scene {
+                    Scene::Vortex => 32 - x.abs(),
+                    Scene::Ribbon => 32 - (2 * x.abs() - 30).abs(),
+                    Scene::Orbit => 32 + (x >> 1),
+                };
+                let crest = wave(6 * x + d + p * 2) + wave(11 * x - d + p);
+                let h = (sample + ((motion * crest) >> 3)).abs();
+                // At the centre, a height of 384 and size 32 lift the
+                // nearest ridge by 12 cells. Fade and flatten with depth.
+                let height = (h * weight * size * (96 + d)) >> 23;
+                let point = (i, base - height);
+                self.line(prev.unwrap_or(point), point, 6 + ridge);
+                prev = Some(point);
+            }
+        }
+    }
+
     fn stroke(&mut self, trace: &Trace, p: i32, peak: i32, size: i32) {
-        let groups = trace.as_chunks::<4>().0;
-        let mut px = 0;
-        let mut py = 0;
+        let mut prev = None;
         for i in 0..=60 {
             let k = if i < 60 {
                 i
@@ -310,11 +572,7 @@ impl<'a> Surface<'a> {
                 0
             };
             // Signed amplitude in thirty-seconds of a cell, at most 384.
-            let amp = 384
-                - groups[k as usize]
-                    .iter()
-                    .map(|&a| i32::from(a))
-                    .sum::<i32>();
+            let amp = amplitude(trace, k as usize);
             let (x, y) = if self.scene == Scene::Ribbon {
                 let x = i.min(59);
                 // Scale the excursion about 29.5 in Q5, from half to 1.5x.
@@ -353,18 +611,12 @@ impl<'a> Surface<'a> {
                 }
                 (project(r, 60 - i), project(r, i))
             };
-            if i == 0 {
-                px = x;
-                py = y;
-            }
-            loop {
-                self.point(px, py, if peak != 0 { 15 } else { 10 });
-                if px == x && py == y {
-                    break;
-                }
-                px += (x - px).signum();
-                py += (y - py).signum();
-            }
+            self.line(
+                prev.unwrap_or((x, y)),
+                (x, y),
+                if peak != 0 { 15 } else { 10 },
+            );
+            prev = Some((x, y));
         }
     }
 
@@ -458,7 +710,7 @@ impl<'a> Surface<'a> {
     }
 
     pub(super) fn row(&self, y: usize, pixels: &mut [Pixel]) {
-        if self.scene == Scene::Ribbon {
+        if self.mode != Mode::Feedback || self.scene == Scene::Ribbon {
             self.ribbon(y, pixels);
         } else {
             self.radial(y, pixels);
@@ -493,6 +745,111 @@ mod tests {
             }
         }
         !crc
+    }
+
+    #[test]
+    fn every_mode_owns_its_first_frame_and_responds_to_the_trace() {
+        let mut strip = [[0; 2]; 8 * WIDTH];
+        let mut machine = Machine::default();
+        let mut state = DisplayState::default();
+        state.tuning.editing = true;
+        let mut titles = Vec::new();
+        let mut frames = Vec::new();
+        for scene in SCENES {
+            for mode in Mode::ALL {
+                let title = mode.title(scene);
+                assert!(!titles.contains(&title));
+                titles.push(title);
+                state.tuning.mode = mode;
+                // Same tick, same peak, different waveforms. Stale trails
+                // from the preceding field must not survive a switch.
+                let mut surface = Surface::new(scene, &mut strip);
+                assert_eq!(
+                    machine.advance(&mut surface, &triangle(0), 0, state),
+                    Step::Paint
+                );
+                assert!(machine.legend_visible());
+                let frame = crc(&surface);
+                assert!(!frames.contains(&frame), "{title}");
+                frames.push(frame);
+                let mut clean = [[0; 2]; 8 * WIDTH];
+                let mut reference = Surface::new(scene, &mut clean);
+                Machine::default().advance(&mut reference, &triangle(0), 0, state);
+                assert_eq!(surface.grid, reference.grid, "{title}");
+                Machine::default().advance(&mut reference, &triangle(7), 0, state);
+                assert_ne!(surface.grid, reference.grid, "{title}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rest_in_the_focused_part_keeps_the_picture_moving_until_stop() {
+        for mode in [Mode::Plasma, Mode::Tunnel, Mode::Terrain] {
+            for scene in SCENES {
+                let mut strip = [[0xff; 2]; 8 * WIDTH];
+                let mut machine = Machine::default();
+                let mut state = DisplayState {
+                    playing: true,
+                    ..DisplayState::default()
+                };
+                state.tuning.mode = mode;
+                let mut previous = [0; CELLS];
+                let start = u32::MAX - 10;
+                for frame in 0..24 {
+                    // Reborrow the strip exactly as Screen::visual does.
+                    // Enter on silence, play one note, then rest for 600 ms.
+                    let mut surface = Surface::new(scene, &mut strip);
+                    let now = start.wrapping_add(frame * 3);
+                    let trace = if frame == 3 { triangle(1) } else { FLAT };
+                    assert_eq!(
+                        machine.advance(&mut surface, &trace, now, state),
+                        Step::Paint
+                    );
+                    assert_ne!(*surface.grid, previous, "{mode:?} {scene:?} frame {frame}");
+                    previous = *surface.grid;
+                    assert_eq!(machine.after_paint(), Step::Wait(30));
+                    assert_eq!(
+                        machine.advance(&mut surface, &trace, now.wrapping_add(2), state),
+                        Step::Wait(10)
+                    );
+                }
+                state.playing = false;
+                let mut surface = Surface::new(scene, &mut strip);
+                for frame in 24..36 {
+                    machine.advance(&mut surface, &FLAT, start.wrapping_add(frame * 3), state);
+                }
+                assert_eq!(machine.after_paint(), Step::Sleep);
+                state.playing = true;
+                assert_eq!(
+                    machine.advance(&mut surface, &FLAT, 110, state),
+                    Step::Paint
+                );
+                assert_eq!(machine.after_paint(), Step::Wait(30));
+            }
+        }
+    }
+
+    #[test]
+    fn tunnel_dots_move_between_cells_and_clip_at_the_rim() {
+        let mut strip = [[0; 2]; 8 * WIDTH];
+        let mut s = Surface::new(Scene::Vortex, &mut strip);
+        // Advance one LCD pixel per step. A four-pixel jump leaves no
+        // intermediate light in the neighboring cell.
+        for x in (0..=16).step_by(4) {
+            s.grid.fill(0);
+            s.dot(x, 0, 15);
+            if x == 0 {
+                assert_eq!(s.grid[..2], [15, 0]);
+            } else if x == 16 {
+                assert_eq!(s.grid[..2], [0, 15]);
+            } else {
+                assert!(s.grid[..2].iter().all(|v| (1..15).contains(v)));
+            }
+        }
+        s.grid.fill(0);
+        s.dot(-16, 0, 15);
+        s.dot(60 * 16, 0, 15);
+        assert_eq!(*s.grid, [0; CELLS]);
     }
 
     #[test]
@@ -675,12 +1032,13 @@ mod tests {
 
     #[test]
     fn each_visual_knob_changes_every_scene_and_longest_trails_still_fade() {
-        for scene in SCENES {
+        for (scene, mode) in SCENES.into_iter().flat_map(|s| Mode::ALL.map(|m| (s, m))) {
             let render = |turns| {
                 let mut strip = [[0; 2]; 8 * WIDTH];
                 let mut s = Surface::new(scene, &mut strip);
                 let mut m = Machine::default();
                 let mut state = DisplayState::default();
+                state.tuning.mode = mode;
                 state.tuning.turn(turns);
                 for t in 0..12 {
                     m.advance(&mut s, &triangle(t), 4 * t as u32, state);
@@ -696,7 +1054,7 @@ mod tests {
             for i in 0..4 {
                 let mut turns = [0; 4];
                 turns[i] = 8;
-                assert_ne!(render(turns), original, "{scene:?} knob {i}");
+                assert_ne!(render(turns), original, "{mode:?} {scene:?} knob {i}");
             }
             for limit in [i8::MAX, i8::MIN] {
                 assert_ne!(render([limit; 4]), original);
