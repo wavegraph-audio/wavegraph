@@ -331,6 +331,7 @@ impl Screen {
                     s.starvation,
                     s.buffer_ms,
                     s.supply_ms,
+                    s.trial_ms,
                     s.sources,
                 ),
             )
@@ -571,6 +572,7 @@ mod tests {
         {
             // A focus or pitch change may coincide with the overview cursor
             // crossing a column. Exercise fast seeks, reversals and wrapping.
+            controls.battery_low = (4..9).contains(&n);
             status.rows = [row, 4095 - row];
             status.levels = [[0, 255], [u8::try_from(n * 16).expect("level"), 53]];
             #[cfg(feature = "hercules")]
@@ -701,6 +703,35 @@ mod tests {
             let dirty = screen.draw(&mut frame, &controls, status);
             assert_eq!(dirty[4], Some(Area::new(0, 0, 240, height)));
             assert!(prior != frame);
+        }
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn last_load_on_home_respects_both_header_heights() {
+        let mut ctl = Controls::new();
+        ctl.diagnostics = true;
+        let mut status = Status::default();
+        for (overview, height, step) in [(true, 56, 11), (false, 38, 7)] {
+            ctl.overview = overview;
+            let mut screen = Screen::new();
+            let mut frame = blank();
+            screen.draw(&mut frame, &ctl, status);
+            let old = frame;
+            status.trial_ms = Some([679, 688]);
+            let dirty = screen.draw(&mut frame, &ctl, status);
+            assert_eq!(dirty[4], Some(Area::new(0, 0, 240, height)));
+            let row = (1 + 2 * step) * WIDTH..(1 + 3 * step) * WIDTH;
+            assert!(frame[row.clone()].contains(&APRICOT));
+            let first = frame;
+            status.trial_ms = Some([u16::MAX; 2]);
+            screen.draw(&mut frame, &ctl, status);
+            assert_ne!(frame[row.clone()], first[row.clone()]);
+            assert_eq!(frame[..row.start], first[..row.start]);
+            assert_eq!(frame[row.end..], first[row.end..]);
+            status.trial_ms = None;
+            screen.draw(&mut frame, &ctl, status);
+            assert!(frame == old);
         }
     }
 

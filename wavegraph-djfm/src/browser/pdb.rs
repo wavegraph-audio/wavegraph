@@ -15,6 +15,9 @@ use fm1_fat32::{BlockDevice, Error, File, Volume};
 use heapless::{String, Vec};
 
 type Page = [u8; 4096];
+// Track and artist pages can be discarded together between lookups.
+// The artist ranges and key table in Names survive a LOAD.
+pub(super) type Pages = [Page; 2];
 
 const TRACKS: u32 = 0;
 const ARTISTS: u32 = 2;
@@ -73,9 +76,11 @@ fn header(file: File, buf: &Page, kind: u32) -> Option<Cursor> {
 pub(super) async fn open<D: BlockDevice>(
     volume: &mut Volume<D>,
     mut file: File,
-    buf: &mut Page,
+    pages: &mut Pages,
     names: &mut Names,
 ) -> Result<Option<Cursor>, Error<D::Error>> {
+    let [buf, cache] = pages;
+    cache[..4].fill(0);
     names.clear();
     if file.position() != 0 {
         volume.seek(&mut file, 0).await?;
@@ -92,7 +97,7 @@ pub(super) async fn open<D: BlockDevice>(
             // A missing or malformed optional table must not hide a
             // working track table. A hardware error still ends the mount.
             if let Some(first) = header(file, buf, kind)
-                && let Err(Error::Device(error)) = names.index(volume, first, kind).await
+                && let Err(Error::Device(error)) = names.index(volume, first, kind, cache).await
             {
                 return Err(Error::Device(error));
             }
@@ -159,9 +164,10 @@ impl Cursor {
     pub(super) async fn next<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
-        buf: &mut Page,
+        pages: &mut Pages,
         names: &mut Names,
     ) -> Result<Option<Track>, Error<D::Error>> {
+        let [buf, cache] = pages;
         for _ in 0..32 {
             if !self.read(volume, buf, TRACKS).await? {
                 break;
@@ -173,7 +179,8 @@ impl Cursor {
                 }
                 // The track's main artist is at byte 68. The composer,
                 // original artist, and remixer are separate references.
-                let artist = names.artist(volume, number(row, 68).unwrap_or(0)).await?;
+                let id = number(row, 68).unwrap_or(0);
+                let artist = names.artist(volume, id, cache).await?;
                 if let Some(track) = track(row, artist, names) {
                     return Ok(Some(track));
                 }
@@ -209,11 +216,9 @@ struct Artists {
     anchor: File,
 }
 
-/// Keep one artist page across consecutive tracks, independent of the
-/// track cursor. A compact index and the usual 24 major and minor keys
-/// fit alongside the 4 KiB cache. Out-of-index artists use the path hint.
+/// Retain the compact artist index and 24 major and minor keys even
+/// when the browser lends its pages to the decoder during a load.
 pub(super) struct Names {
-    cache: Page,
     artists: Vec<Artists, 64>,
     keys: Vec<(u32, String<12>), 24>,
 }
@@ -221,14 +226,12 @@ pub(super) struct Names {
 impl Names {
     pub(super) const fn new() -> Self {
         Self {
-            cache: [0; 4096],
             artists: Vec::new(),
             keys: Vec::new(),
         }
     }
 
     pub(super) fn clear(&mut self) {
-        self.cache[..4].fill(0);
         self.artists.clear();
         self.keys.clear();
     }
@@ -240,18 +243,19 @@ impl Names {
         volume: &mut Volume<D>,
         mut cursor: Cursor,
         kind: u32,
+        cache: &mut Page,
     ) -> Result<(), Error<D::Error>> {
         for _ in 0..=self.artists.capacity() {
-            if !cursor.read(volume, &mut self.cache, kind).await? {
+            if !cursor.read(volume, cache, kind).await? {
                 break;
             }
             let mut low = u32::MAX;
             let mut high = 0;
-            while let Some(row) = next_row(&self.cache, &mut cursor.row) {
+            while let Some(row) = next_row(cache, &mut cursor.row) {
                 if kind == KEYS {
                     // Key rows store a pair of IDs before the name.
                     let mut key = String::new();
-                    let row = bounded(&self.cache, row);
+                    let row = bounded(cache, row);
                     if let Some(id) = number(row, 0)
                         && id != 0
                         && row.get(8..).and_then(|s| string(s, &mut key)).is_some()
@@ -279,7 +283,7 @@ impl Names {
                     break;
                 }
             }
-            if !cursor.advance(&self.cache) {
+            if !cursor.advance(cache) {
                 break;
             }
         }
@@ -298,6 +302,7 @@ impl Names {
         &mut self,
         volume: &mut Volume<D>,
         id: u32,
+        cache: &mut Page,
     ) -> Result<Name, Error<D::Error>> {
         // A reordered library can have overlapping ID ranges. Bound
         // extra reads per recording even for damaged or ambiguous IDs.
@@ -312,17 +317,17 @@ impl Names {
             // FAT from the file's first cluster on a fragmented drive.
             let mut file = entry.anchor;
             let page = u32::try_from(file.position() >> 12).expect("FAT32 page");
-            if number(&self.cache, 4) != Some(page) || &self.cache[..4] != TAG {
-                match read_page(volume, &mut file, &mut self.cache, page, ARTISTS).await {
+            if number(cache, 4) != Some(page) || &cache[..4] != TAG {
+                match read_page(volume, &mut file, cache, page, ARTISTS).await {
                     Err(Error::Device(e)) => return Err(Error::Device(e)),
                     Ok(true) => {}
                     _ => continue,
                 }
             }
             let mut slot = 0;
-            while let Some(row) = next_row(&self.cache, &mut slot) {
+            while let Some(row) = next_row(cache, &mut slot) {
                 if number(row, 4) == Some(id)
-                    && let Some(name) = artist_name(bounded(&self.cache, row))
+                    && let Some(name) = artist_name(bounded(cache, row))
                 {
                     return Ok(name);
                 }
@@ -565,7 +570,7 @@ mod tests {
         run(async {
             let mut names = Names::new();
             let (mut volume, file) = disk(export().as_flattened()).await;
-            let mut buf = [0; 4096];
+            let mut buf = [[0; 4096]; 2];
             let mut cursor = open(&mut volume, file, &mut buf, &mut names)
                 .await
                 .expect("read")
@@ -649,7 +654,7 @@ mod tests {
         run(async {
             let (mut volume, file) = disk(pages.as_flattened()).await;
             let mut names = Names::new();
-            let mut buf = [0; 4096];
+            let mut buf = [[0; 4096]; 2];
             let mut cursor = open(&mut volume, file, &mut buf, &mut names)
                 .await
                 .expect("read")
@@ -676,7 +681,7 @@ mod tests {
                 .expect("third");
             assert_eq!(third.artist, "Réa");
             // A corrupt artist pointer is optional and cannot hide audio.
-            names.cache[50..52].fill(0xff);
+            buf[1][50..52].fill(0xff);
             let fallback = last
                 .next(&mut volume, &mut buf, &mut names)
                 .await
@@ -724,7 +729,7 @@ mod tests {
         run(async {
             // Two empty pages link to each other and miss the last page.
             pages[3][12] = 1;
-            let mut buf = [0; 4096];
+            let mut buf = [[0; 4096]; 2];
             let (mut volume, file) = disk(pages.as_flattened()).await;
             let mut cursor = open(&mut volume, file, &mut buf, &mut names)
                 .await

@@ -73,6 +73,10 @@ impl Supply {
         ms: [0; 2],
     };
 
+    fn primed(&self) -> bool {
+        self.frames >= u32::try_from(PREROLL).expect("small preroll")
+    }
+
     fn record(&mut self, elapsed: u32, waiting: u32, frames: usize, rate48: bool) {
         let rate = if rate48 { 48_000 } else { 44_100 };
         self.ticks[0] = self.ticks[0].saturating_add(elapsed);
@@ -80,8 +84,7 @@ impl Supply {
         self.frames += u32::try_from(frames).expect("one packet");
         // Show the cost of the first preroll even if the next read
         // stalls. Keep those packets in the first full-second average.
-        let primed = self.frames >= u32::try_from(PREROLL).expect("small preroll");
-        if self.frames >= rate || (primed && self.ms[0] == 0) {
+        if self.frames >= rate || (self.primed() && self.ms[0] == 0) {
             // Normalize elapsed ms by the actual source duration. Even
             // 60,000 ms * 48,000 Hz fits u32. A short initial interval
             // can still exceed the display range after normalization.
@@ -563,6 +566,12 @@ fn access<T>(pipe: &Pipe, f: impl FnOnce(&mut Queue) -> T) -> T {
 
 #[cfg(target_os = "none")]
 static PIPES: [Pipe; 2] = [const { Mutex::new(RefCell::new(Queue::new())) }; 2];
+
+// Keep the proposed pair together, including a refused LOAD. The live
+// IN counters belong to the tracks that actually made it onto the decks.
+#[cfg(target_os = "none")]
+static LAST_LOAD: Mutex<core::cell::Cell<Option<[u16; 2]>>> =
+    Mutex::new(core::cell::Cell::new(None));
 
 #[cfg(target_os = "none")]
 pub(crate) fn trace(i: usize) -> Trace {
@@ -1082,6 +1091,7 @@ fn display_delay(ms: u32, reverse: bool) -> u32 {
 /// refilled, so leave the display at full speed for that final tail.
 #[cfg(target_os = "none")]
 pub(crate) fn display_budget(decks: &[Settings; 2], status: &mut crate::Status) -> u32 {
+    status.trial_ms = critical_section::with(|cs| LAST_LOAD.borrow(cs).get());
     let mut delay = 0;
     for i in 0..2 {
         let d = &decks[i];
@@ -1122,7 +1132,177 @@ impl Player<'static> {
     }
 }
 
+/// One temporary codec history shared by both samples of a proposed mix.
+/// The browser lends its page buffers until LOAD completes or is cancelled.
+pub(crate) struct Trial(Workspace);
+
+impl Trial {
+    pub(crate) fn new() -> Self {
+        Self(decoder())
+    }
+}
+
+impl Workspace {
+    fn format(&self, flac: Option<&flac::Stream>, raw: Option<&pcm::Stream>) -> (Decoder, bool) {
+        if let Some(s) = flac {
+            return (Decoder::Flac, s.rate48);
+        }
+        if let Some(s) = raw {
+            return (Decoder::Pcm, s.rate48);
+        }
+        match self {
+            Self::Aac(aac) => (Decoder::Aac, aac.rate() == 48_000),
+            Self::Mp3(mp3) => (Decoder::Mp3, mp3.spec().is_some_and(|s| s.rate == 48_000)),
+            Self::Flac(_) => unreachable!("a FLAC frame establishes its own format"),
+        }
+    }
+}
+
+// A busy deck can take precedence over a LOAD. Keep this notice distinct
+// from a pair that was actually measured and found too slow.
+const BUSY: &str = "Deck buffering - retry LOAD";
+const TOO_SLOW: &str = "Unsupported track - USB too slow";
+const PAIR_LIMIT: [&str; 2] = ["USB too slow beside A", "USB too slow beside B"];
+
+/// Check the fastest persistent pitch even if both faders are down at
+/// LOAD. Leave 100 ms/s for analysis and scheduling. An empty deck
+/// contributes zero until there is a second file to measure.
+fn load_notice(cost: [u16; 2], deck: usize) -> Option<&'static str> {
+    // A source second costing m ms needs m * rate / 1000 ms per wall
+    // second. Keep the factor of 1000 on both sides until comparison.
+    const BUDGET: u32 = 900 * 1000;
+    let rate = 1000 + u32::from(Settings::PITCH_LIMIT.unsigned_abs());
+    let scaled = cost.map(|ms| u32::from(ms) * rate);
+    if scaled[deck] > BUDGET {
+        return Some(TOO_SLOW);
+    }
+    (scaled[0] + scaled[1] > BUDGET).then_some(PAIR_LIMIT[deck ^ 1])
+}
+
 impl Player<'_> {
+    /// Time both files in deck order, including a paused partner. A live
+    /// IN reading includes publication and analysis and resets on a seek,
+    /// so comparing it with a dry run would depend on which file came first.
+    pub(crate) async fn check_pair<D: BlockDevice>(
+        &mut self,
+        volume: &mut Volume<D>,
+        input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
+        deck: usize,
+        file: File,
+        trial: &mut Trial,
+        mut cycles: impl FnMut() -> u32,
+    ) -> Result<Option<&'static str>, Error<D::Error>> {
+        let other = deck ^ 1;
+        let mut files = [self.readers[other].start; 2];
+        files[deck] = Some(file);
+        let mut cost = [0; 2];
+        for (i, slot) in files.into_iter().enumerate() {
+            let Some(mut cursor) = slot else { continue };
+            // Keep the reservoir, overlap, and container cursors between
+            // packets of one file. Start the next file from a clean slot.
+            trial.0 = decoder();
+            let mut flac: Option<flac::Stream> = None;
+            let mut raw = None;
+            let mut warm = false;
+            let mut intro = flac::Intro::default();
+            let mut meter = Supply::default();
+            let mut windows = 0;
+            loop {
+                // Between packets give the live deck first claim on USB.
+                // A large FLAC block can exhaust the available space just
+                // below 100 ms. Do not wait for a refill that cannot fit.
+                const REFILLS: usize = 6;
+                for attempt in 0..=REFILLS {
+                    let live = &self.readers[other];
+                    let mut playing = [false; 2];
+                    input(&mut |c| playing = c.decks.map(|d| d.playing));
+                    if playing[deck] {
+                        return Ok(Some(["A PLAYING", "B PLAYING"][deck]));
+                    }
+                    if live.start.is_none() || !playing[other] {
+                        break;
+                    }
+                    let (lead, eof) = queued_ms(live.pipe, 1120);
+                    let full = live.flac.as_ref().is_some_and(|s| {
+                        access(live.pipe, |q| q.len + s.block + HISTORY > CAPACITY)
+                    });
+                    if live.primed && (eof || lead >= 100 || full) {
+                        break;
+                    }
+                    if attempt == REFILLS || !self.pump(volume, input).await? {
+                        return Ok(Some(BUSY));
+                    }
+                }
+
+                // Recheck PLAY and restore the live reserve after the
+                // last packet too, before the new deck starts priming.
+                if windows == 2 {
+                    if let Some(stream) = &flac {
+                        let floor = stream
+                            .read_floor(volume, cursor, self.packet, &mut cycles)
+                            .await?;
+                        cost[i] = cost[i].max(floor);
+                        flac = None;
+                        // Also replenish the live queue after the rate sample.
+                        continue;
+                    }
+                    break;
+                }
+
+                // Exclude header parsing and one whole packet from each
+                // measurement. Count real source frames, since AAC emits
+                // 1024, MP3 emits 1152, and FLAC block sizes vary.
+                let mark = warm.then(&mut cycles);
+                let frame = read_frame(
+                    volume,
+                    &mut cursor,
+                    self.packet,
+                    &mut trial.0,
+                    &mut flac,
+                    &mut raw,
+                    self.pcm,
+                    false,
+                )
+                .await?;
+                let frames = match frame {
+                    Outcome::Frame(frames) => frames,
+                    // A short clip cannot exempt its partner from testing.
+                    Outcome::End => break,
+                    // Keep the normal format and sample-rate notices.
+                    _ => return Ok(None),
+                };
+                if frames == 0 {
+                    return Ok(None);
+                }
+                if let Some(start) = mark {
+                    let elapsed = cycles().wrapping_sub(start);
+                    if let Some(stream) = &flac
+                        && intro.skip(stream, cursor)
+                    {
+                        embassy_futures::yield_now().await;
+                        continue;
+                    }
+                    let (_, rate48) = trial.0.format(flac.as_ref(), raw.as_ref());
+                    meter.record(elapsed, 0, frames, rate48);
+                    if meter.primed() {
+                        // The faster window can be a cache hit. Budget for
+                        // the longer of the two observed service times.
+                        cost[i] = cost[i].max(meter.ms[0]);
+                        meter = Supply::default();
+                        windows += 1;
+                    }
+                } else if let Some(stream) = &flac {
+                    intro = flac::Intro::after_first(stream, cursor);
+                }
+                warm = true;
+                embassy_futures::yield_now().await;
+            }
+        }
+        #[cfg(target_os = "none")]
+        critical_section::with(|cs| LAST_LOAD.borrow(cs).set(Some(cost)));
+        Ok(load_notice(cost, deck))
+    }
+
     pub fn install(&mut self, index: usize, file: File, revision: u8, detect: [bool; 2]) {
         let reader = &mut self.readers[index];
         access(reader.pipe, Queue::reset);
@@ -1167,6 +1347,8 @@ impl Player<'_> {
     }
 
     pub fn clear(&mut self) {
+        #[cfg(target_os = "none")]
+        critical_section::with(|cs| LAST_LOAD.borrow(cs).set(None));
         for reader in &mut self.readers {
             reader.start = None;
             reader.cursor = None;
@@ -1382,8 +1564,8 @@ impl Player<'_> {
             #[cfg(not(target_os = "none"))]
             let result = read.await;
             // Measure gaps between polls separately. These include USB
-            // service and scheduler latency. Time inside a poll includes
-            // any interrupts, so RUN is an upper bound on CPU0 work here.
+            // service and scheduler latency. RUN includes interrupts
+            // inside reader polls and excludes the USB host between them.
             #[cfg(target_os = "none")]
             let (result, waiting) = {
                 let mut future = core::pin::pin!(read);
@@ -1424,19 +1606,9 @@ impl Player<'_> {
                     return Ok(true);
                 }
                 Outcome::Frame(frames) => {
-                    let (decoder, rate48) = if let Some(s) = &reader.flac {
-                        (Decoder::Flac, s.rate48)
-                    } else if let Some(s) = &reader.raw {
-                        (Decoder::Pcm, s.rate48)
-                    } else if let Workspace::Aac(aac) = reader.codec {
-                        (Decoder::Aac, aac.rate() == 48_000)
-                    } else {
-                        let Workspace::Mp3(mp3) = reader.codec else {
-                            unreachable!("a FLAC frame establishes its own format")
-                        };
-                        let rate48 = mp3.spec().is_some_and(|s| s.rate == 48_000);
-                        (Decoder::Mp3, rate48)
-                    };
+                    let flac = reader.flac.as_ref();
+                    let raw = reader.raw.as_ref();
+                    let (decoder, rate48) = reader.codec.format(flac, raw);
                     let integer = matches!(decoder, Decoder::Flac | Decoder::Pcm);
                     // PCM, M4A, and most FLAC files declare a frame count.
                     // After the first packet, total = emitted + remaining.

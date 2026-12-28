@@ -488,12 +488,7 @@ async fn session(
                 && let Some(track) = slot
             {
                 let cache = &mut browser.catalog.cache;
-                cache.remember(
-                    super::cache::Cache::id(&track.path),
-                    track.file.size(),
-                    bpm,
-                    key,
-                );
+                cache.remember(track.cache_id, track.file.size(), bpm, key);
                 #[cfg(feature = "key-lock")]
                 {
                     let source = track.visual.source_key(key);
@@ -558,8 +553,20 @@ async fn session(
                             });
                             accepted
                         },
-                        &mut async |input, vol| {
-                            exchange.audio(player.pump(vol, input)).await.map(|_| ())
+                        &mut async |input, vol, check| {
+                            if let Some((deck, file, scratch)) = check {
+                                let probe = player.check_pair(
+                                    vol,
+                                    input,
+                                    deck.index(),
+                                    file,
+                                    scratch.trial(),
+                                    fm1::time::cycles,
+                                );
+                                exchange.audio(probe).await
+                            } else {
+                                exchange.audio(player.pump(vol, input)).await.map(|_| None)
+                            }
                         },
                     )
                     .await?;
@@ -567,10 +574,7 @@ async fn session(
                     && let Some(track) = &browser.loaded[i]
                 {
                     let cache = &browser.catalog.cache;
-                    let (bpm, key) = cache.lookup(
-                        super::cache::Cache::id(&track.path),
-                        Some(track.file.size()),
-                    );
+                    let (bpm, key) = cache.lookup(track.cache_id, Some(track.file.size()));
                     // Assignment and restore run in one poll. No MIDI
                     // callback can edit the new deck between these steps.
                     let cues =

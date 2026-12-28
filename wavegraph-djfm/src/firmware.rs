@@ -86,6 +86,8 @@ mod app {
         let (ready, updates) = make_channel!((), 1);
         let timers = Clock::start(board.timers.with_panel_scan_rate());
         let delay = timers.clock();
+        let mut panel = board.panel.into_controls();
+        panel.enable_battery();
         static SLOT: ConstStaticCell<Block> = ConstStaticCell::new(Block::new());
         static LINES: ConstStaticCell<Storage> = ConstStaticCell::new(Storage::new());
         let (driver, output) = startup
@@ -111,7 +113,7 @@ mod app {
                 panel: Panel {
                     wake,
                     timers,
-                    panel: board.panel.into_controls().into(),
+                    panel: panel.into(),
                     leds: Leds::default(),
                     lights: ButtonLights::default(),
                     recovery: TapHold::new(2 * Timers::CRYSTAL_HZ),

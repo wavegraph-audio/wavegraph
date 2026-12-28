@@ -15,6 +15,8 @@ use wavegraph_fm1_core::OUTPUT_FRAMES;
 mod estimate;
 #[cfg(any(target_os = "none", test))]
 mod player;
+#[cfg(any(target_os = "none", test))]
+pub(crate) use player::Trial;
 #[cfg(target_os = "none")]
 pub(crate) use player::{Player, bounds, display_budget, pull, trace};
 

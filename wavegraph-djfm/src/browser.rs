@@ -440,10 +440,10 @@ impl Source {
 struct MountedTrack {
     #[cfg(target_os = "none")]
     fingerprint: u64,
-    path: Path,
+    #[cfg(any(target_os = "none", test))]
+    cache_id: u32,
     file: File,
     visual: Visual,
-    analysis: Option<analysis::Path>,
     detail: Option<analysis::Detail>,
 }
 
@@ -505,22 +505,28 @@ impl<'a> Browser<'a> {
             command,
             &mut (),
             |_, d| assign(d),
-            &mut async |_, _| Ok(()),
+            &mut async |_, _, _| Ok(None),
         )
         .await
     }
 
     // Both operations need exclusive access to the controls. Pass
     // the handle through so no lock spans a directory or audio read.
+    // With no candidate, service refills the decks during navigation.
+    // With a candidate, it can return a reason to decline the load.
     async fn act_with<D: BlockDevice, C>(
         &mut self,
         volume: &mut Volume<D>,
         command: Command,
         context: &mut C,
         assign: impl FnOnce(&mut C, Load) -> bool,
-        service: &mut impl AsyncFnMut(&mut C, &mut Volume<D>) -> Result<(), Error<D::Error>>,
+        service: &mut impl AsyncFnMut(
+            &mut C,
+            &mut Volume<D>,
+            Option<(Deck, File, &mut catalog::Scratch)>,
+        ) -> Result<Option<&'static str>, Error<D::Error>>,
     ) -> Result<(), Error<D::Error>> {
-        let mut refill = async |v: &mut Volume<D>| service(context, v).await;
+        let mut refill = async |v: &mut Volume<D>| service(context, v, None).await.map(|_| ());
         self.notice = None;
         // SEL is also the panel's folder opener. Entering Files or a
         // directory never writes a deck, even if the focus is playing.
@@ -572,7 +578,7 @@ impl<'a> Browser<'a> {
                         self.notice = Some("Invalid recording path");
                         return Ok(());
                     };
-                    self.load(volume, load, &source, |d| assign(context, d))
+                    self.load(volume, load, &source, context, assign, service)
                         .await?;
                 }
             }
@@ -598,7 +604,7 @@ impl<'a> Browser<'a> {
                             key: String::new(),
                             analysis: None,
                         };
-                        self.load(volume, load, &source, |d| assign(context, d))
+                        self.load(volume, load, &source, context, assign, service)
                             .await?;
                     } else {
                         self.notice = Some("File path too long");
@@ -615,12 +621,18 @@ impl<'a> Browser<'a> {
         Ok(())
     }
 
-    async fn load<D: BlockDevice>(
+    async fn load<D: BlockDevice, C>(
         &mut self,
         volume: &mut Volume<D>,
         load: Load,
         source: &Source,
-        assign: impl FnOnce(Load) -> bool,
+        context: &mut C,
+        assign: impl FnOnce(&mut C, Load) -> bool,
+        service: &mut impl AsyncFnMut(
+            &mut C,
+            &mut Volume<D>,
+            Option<(Deck, File, &mut catalog::Scratch)>,
+        ) -> Result<Option<&'static str>, Error<D::Error>>,
     ) -> Result<(), Error<D::Error>> {
         let file = match volume.open_file(&source.path).await {
             Ok(file) => file,
@@ -637,15 +649,31 @@ impl<'a> Browser<'a> {
         let count = volume.read_file(&mut probe, &mut header).await?;
         if count == 0 {
             self.notice = Some("Empty file");
-        } else if u64::try_from(count).ok() != Some(file.size().min(12)) {
+            return Ok(());
+        }
+        if u64::try_from(count).ok() != Some(file.size().min(12)) {
             self.notice = Some("Short read");
-        } else if !assign(load) {
+            return Ok(());
+        }
+
+        let check = Some((load.deck, file, &mut self.catalog.scratch));
+        self.notice = match service(context, volume, check).await {
+            Err(Error::Device(e)) => return Err(Error::Device(e)),
+            Err(_) => Some("Could not read track"),
+            Ok(reason) => reason,
+        };
+        if self.notice.is_some() {
+            // Keep the picker, the previous deck, and its cue binding.
+            return Ok(());
+        }
+        if !assign(context, load) {
             self.notice = Some(["A PLAYING", "B PLAYING"][load.deck.index()]);
         } else {
             self.loaded[load.deck.index()] = Some(MountedTrack {
                 #[cfg(target_os = "none")]
                 fingerprint: crate::hot_cues::fingerprint(&source.path, file.size(), &header),
-                path: source.path.clone(),
+                #[cfg(any(target_os = "none", test))]
+                cache_id: cache::Cache::id(&source.path),
                 file,
                 visual: Visual {
                     title: source.title.clone(),
@@ -654,9 +682,17 @@ impl<'a> Browser<'a> {
                     expects_detail: source.analysis.is_some(),
                     ..Visual::default()
                 },
-                analysis: source.analysis.clone(),
                 detail: None,
             });
+            // The USB owner runs analyze before the next command. Preserve
+            // the exact path for PPTH validation only until that read.
+            if let Some(path) = &source.analysis {
+                self.catalog.scratch = catalog::Scratch::Analysis {
+                    deck: load.deck.index(),
+                    recording: source.path.clone(),
+                    companion: Some(path.clone()),
+                };
+            }
         }
         Ok(())
     }
@@ -668,18 +704,21 @@ impl<'a> Browser<'a> {
         volume: &mut Volume<D>,
         service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<bool, Error<D::Error>> {
-        let mut changed = false;
-        for track in self.loaded.iter_mut().flatten() {
-            if let Some(path) = track.analysis.take() {
-                track.detail =
-                    analysis::read(volume, path, &track.path, &mut track.visual, service).await?;
-                // The player takes the cursor before the next LCD snapshot.
-                // Keep the result even after ownership changes hands.
-                track.visual.expects_detail = track.detail.is_some();
-                changed = true;
-            }
-        }
-        Ok(changed)
+        let catalog::Scratch::Analysis {
+            deck,
+            recording,
+            companion,
+        } = &mut self.catalog.scratch
+        else {
+            return Ok(false);
+        };
+        let (Some(path), Some(track)) = (companion.take(), &mut self.loaded[*deck]) else {
+            return Ok(false);
+        };
+        track.detail = analysis::read(volume, path, recording, &mut track.visual, service).await?;
+        // The player takes the cursor before the next LCD snapshot.
+        track.visual.expects_detail = track.detail.is_some();
+        Ok(true)
     }
 
     pub fn view(&self) -> View {
@@ -966,6 +1005,70 @@ mod tests {
     }
 
     #[test]
+    fn load_checks_the_companion_path_once_for_the_assigned_deck() {
+        // Both recordings point to the same DAT. PPTH names only A.WAV,
+        // regardless of which deck receives it or what title is displayed.
+        let dat = b"PMAI\0\0\0\x0c\0\0\0\x46\
+                    PPTH\0\0\0\x10\0\0\0\x1e\0\0\0\x0e\0/\0A\0.\0W\0A\0V\0\0\
+                    PWV3\0\0\0\x18\0\0\0\x1c\0\0\0\x01\0\0\0\x04\0\0\0\0\x07\x30\x1e\x0a";
+        let files = [
+            ("A       WAV", b"RIFF".as_slice()),
+            ("B       WAV", b"RIFF".as_slice()),
+            ("ANLZ0000DAT", dat.as_slice()),
+        ]
+        .map(|(short, data)| FileSpec {
+            short,
+            name: "",
+            long: false,
+            data,
+        });
+        embassy_futures::block_on(async {
+            let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                .await
+                .expect("FAT32");
+            let mut catalog = Catalog::new();
+            let mut browser = Browser::new(volume.open_root(), &mut catalog);
+            for (deck, path, valid) in [(Deck::B, "/A.WAV", true), (Deck::A, "/B.WAV", false)] {
+                let source = Source {
+                    path: path.try_into().expect("recording"),
+                    title: label("Shared title"),
+                    bpm: 0,
+                    key: String::new(),
+                    analysis: Some("/ANLZ0000.DAT".try_into().expect("companion")),
+                };
+                browser
+                    .load(
+                        &mut volume,
+                        Load { deck, visit: None },
+                        &source,
+                        &mut (),
+                        |_, _| true,
+                        &mut async |_, _, check| {
+                            if let Some((_, _, scratch)) = check {
+                                let _ = scratch.trial();
+                            }
+                            Ok(None)
+                        },
+                    )
+                    .await
+                    .expect("load");
+                let track = browser.loaded[deck.index()].as_ref().expect("assigned");
+                assert!(track.visual.expects_detail);
+                for expected in [true, false] {
+                    let changed = browser
+                        .analyze(&mut volume, &mut async |_| Ok(()))
+                        .await
+                        .expect("analysis");
+                    assert_eq!(changed, expected);
+                }
+                let track = browser.loaded[deck.index()].as_ref().expect("assigned");
+                assert_eq!(track.detail.is_some(), valid);
+                assert_eq!(track.visual.expects_detail, valid);
+            }
+        });
+    }
+
+    #[test]
     fn both_loads_survive_navigation_but_only_for_one_mount() {
         let files = [
             FileSpec {
@@ -1016,12 +1119,46 @@ mod tests {
                 .expect("PLAY won during file I/O");
             assert_eq!(browser.view().notice, Some("A PLAYING"));
             assert_eq!(browser.view().loaded, page.loaded);
+            browser
+                .act(&mut volume, Command::Turn(-1), |_| true)
+                .await
+                .expect("return to FLAC");
+            // Refuse the FLAC before the same assignment callback that
+            // clears cues and closes the picker for a controller LOAD.
+            let mut assigned = false;
+            browser
+                .act_with(
+                    &mut volume,
+                    Command::choose(Deck::A, Some(0)),
+                    &mut assigned,
+                    |called, _| {
+                        *called = true;
+                        true
+                    },
+                    &mut async |_, _, check| {
+                        let Some((deck, file, scratch)) = check else {
+                            unreachable!("a nonempty FLAC must reach the trial")
+                        };
+                        assert_eq!(deck, Deck::A);
+                        assert_eq!(file.position(), 0);
+                        let _ = scratch.trial();
+                        Ok(Some("Unsupported track"))
+                    },
+                )
+                .await
+                .expect("rejected load");
+            assert!(!assigned);
+            assert_eq!(browser.view().notice, Some("Unsupported track"));
+            assert_eq!(browser.view().loaded, page.loaded);
             let name = &page.loaded[0].as_ref().expect("A").title;
             assert!(name.starts_with("Fr?quence"));
             assert!(name.ends_with("Mix).flac"));
             assert_eq!(page.loaded[1].as_ref().expect("B").title, "MIX.WAV");
             let first = browser.loaded[0].as_ref().expect("A");
-            assert_eq!(first.path.as_str(), format!("/{}", files[0].name));
+            assert_eq!(
+                first.cache_id,
+                cache::Cache::id(&format!("/{}", files[0].name))
+            );
             assert_eq!(first.file.position(), 0);
             let mut file = first.file;
             let mut magic = [0; 4];

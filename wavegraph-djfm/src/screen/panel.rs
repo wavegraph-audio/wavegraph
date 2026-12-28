@@ -189,6 +189,26 @@ pub(super) fn lights(status: &Status) -> [Option<Ink>; 2] {
 }
 
 impl<P: Stored> Canvas<'_, P> {
+    // The title divider ends at x=196 and the USB radio starts at 219.
+    // The demo has a narrower gap after WG. Keep both lamp cells fixed.
+    fn battery(&mut self, usb: bool, bg: Ink, low: bool) -> Area {
+        let cell = Area::new(if usb { 204 } else { 132 }, 5, 11, 6);
+        self.rect(cell.x, cell.y, cell.w, cell.h, bg);
+        if low {
+            for (dx, dy, w, h) in [
+                (0, 0, 9, 1),
+                (0, 5, 9, 1),
+                (0, 1, 1, 4),
+                (8, 1, 1, 4),
+                (9, 2, 2, 2),
+                (2, 2, 2, 2),
+            ] {
+                self.rect(cell.x + dx, cell.y + dy, w, h, RED);
+            }
+        }
+        cell
+    }
+
     /// Same seven-pixel disc and spacing for both indicators. Keep the
     /// right cell reserved so an audio warning never moves the radio light.
     pub(super) fn lights(&mut self, usb: bool, bg: Ink, status: &Status) -> Area {
@@ -271,11 +291,18 @@ impl<P: Stored> Canvas<'_, P> {
     }
 
     pub(super) fn diagnostics(&mut self, h: u16, status: Status) {
-        use wavegraph_ui::embedded_graphics::mono_font::ascii::FONT_5X8;
-        let (font, top, step) = if h > 38 {
-            (&FONT_6X10, 3, 13)
-        } else {
-            (&FONT_5X8, 1, 9)
+        use wavegraph_ui::embedded_graphics::mono_font::ascii::{FONT_5X7, FONT_5X8};
+        #[cfg(feature = "browser")]
+        let trial = status.trial_ms;
+        #[cfg(not(feature = "browser"))]
+        let trial: Option<[u16; 2]> = None;
+        // Five rows need 54 pixels with the overview, or 35 without.
+        // Keep the full BLE and USB fault rows below the LOAD estimate.
+        let (font, top, step) = match (h > 38, trial.is_some()) {
+            (true, true) => (&FONT_6X10, 1, 11),
+            (false, true) => (&FONT_5X7, 1, 7),
+            (true, false) => (&FONT_6X10, 3, 13),
+            (false, false) => (&FONT_5X8, 1, 9),
         };
         self.rect(0, 0, 240, h, BACK);
         #[cfg(not(feature = "browser"))]
@@ -381,23 +408,24 @@ impl<P: Stored> Canvas<'_, P> {
             if status.has_dropout() { PEAK } else { MINT },
         );
         self.label(120, top + step, font, &peak, WHITE);
-        self.label(120, top + 2 * step, font, &link, color);
+        let mut y = top + 2 * step;
+        if let Some([a, b]) = trial {
+            let line = text(format_args!("LAST LOAD {a}+{b} ms/s"));
+            self.label(120, y, font, &line, APRICOT);
+            y += step;
+        }
+        self.label(120, y, font, &link, color);
+        y += step;
         #[cfg(feature = "key-lock")]
         if status.key_fault {
-            self.label(
-                120,
-                top + 3 * step,
-                font,
-                "KEY LOCK OFF / FFT FAULT",
-                APRICOT,
-            );
+            self.label(120, y, font, "KEY LOCK OFF / FFT FAULT", APRICOT);
             return;
         }
         #[cfg(feature = "browser")]
         let (midi, color) = source_line(midi, &status);
         #[cfg(not(feature = "browser"))]
         let color = WHITE;
-        self.label(120, top + 3 * step, font, &midi, color);
+        self.label(120, y, font, &midi, color);
     }
 }
 
@@ -444,6 +472,12 @@ impl<P: Stored> Canvas<'_, P> {
         {
             let lamp = self.lights(usb.is_some(), title_background(focus), status);
             area.get_or_insert(lamp);
+        }
+        if i == 0
+            && (redraw || previous.is_some_and(|(old, _)| old.battery_low != controls.battery_low))
+        {
+            self.battery(usb.is_some(), title_background(focus), controls.battery_low)
+                .include(&mut area);
         }
         #[cfg(feature = "hercules")]
         if i == 1
@@ -854,6 +888,33 @@ impl<P: Stored> Canvas<'_, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn low_battery_preserves_the_usb_title_and_both_lamps() {
+        let mut ctl = Controls::new();
+        let mut status = Status {
+            link: LinkState::Ready(true),
+            ..Status::default()
+        };
+        status.refill(true, None, 0);
+        let title = Some("A LONG TITLE THAT USES ALL 27 CELLS");
+        let mut frame = [BLACK; WIDTH * WIDTH];
+        let _ = Canvas(&mut frame).header(0, 0, title, (&ctl, &status), None);
+        let original = frame;
+        let old = ctl;
+        ctl.battery_low = true;
+        let mut canvas = Canvas(&mut frame);
+        let dirty = canvas.header(0, 0, title, (&ctl, &status), Some((&old, &status)));
+        assert_eq!(dirty, Some(Area::new(204, 5, 11, 6)));
+        assert_eq!(canvas.0[5 * WIDTH + 204], RED);
+        assert_eq!(canvas.0[8 * WIDTH + 207], RED);
+        assert_eq!(canvas.0[8 * WIDTH + 222], GREEN);
+        assert_eq!(canvas.0[8 * WIDTH + 233], AMBER);
+        let dirty = canvas.header(0, 0, title, (&old, &status), Some((&ctl, &status)));
+        assert_eq!(dirty, Some(Area::new(204, 5, 11, 6)));
+        assert!(frame == original);
+    }
 
     #[cfg(feature = "browser")]
     #[test]

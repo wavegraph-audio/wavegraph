@@ -91,6 +91,9 @@ pub struct Status {
     buffer_ms: [u16; 2],
     #[cfg(feature = "browser")]
     supply_ms: [[u16; 2]; 2],
+    /// Last completed LOAD trial, including refused pairs, in ms per source second.
+    #[cfg(feature = "browser")]
+    trial_ms: Option<[u16; 2]>,
     /// Decoder and exported waveform coverage for each deck on HOME.
     #[cfg(feature = "browser")]
     sources: [[u8; 2]; 2],

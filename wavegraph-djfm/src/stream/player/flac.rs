@@ -8,10 +8,43 @@ use wavegraph_flac::{Crc16Ansi, FlacFrameDecoder, FlacStreamInfo};
 
 const SECTOR: usize = 512;
 
+/// Keep tiny leading frames out of the two LOAD timing windows. Constant
+/// stereo subframes can encode thousands of samples in a few bytes, so
+/// timing them alone misses both USB reads and normal decoding work.
+#[derive(Default)]
+pub(super) struct Intro {
+    start: u64,
+    left: u8,
+}
+
+impl Intro {
+    pub(super) fn after_first(stream: &Stream, cursor: File) -> Self {
+        Self {
+            start: stream.frame_start(cursor),
+            left: 32,
+        }
+    }
+
+    pub(super) fn skip(&mut self, stream: &Stream, cursor: File) -> bool {
+        // RFC 9639 sections 9.1-9.3. A frame with two constant subframes,
+        // header, and CRC fits in 32 bytes. Use size as a heuristic and
+        // cap the extra work at 32 packets (1 KiB of encoded data).
+        let end = stream.frame_start(cursor);
+        if self.left == 0 || end - self.start > 32 {
+            self.left = 0;
+            return false;
+        }
+        self.left -= 1;
+        self.start = end;
+        true
+    }
+}
+
 pub(super) struct Stream {
     decoder: FlacFrameDecoder,
     pub(super) block: usize,
     pub(super) rate48: bool,
+    precision: u8,
     max_bytes: usize,
     pub(super) remaining: Option<u64>,
     // A sync word can straddle two reads. Preserve the preceding byte
@@ -87,6 +120,7 @@ pub(super) async fn start<D: BlockDevice>(
         decoder,
         block,
         rate48,
+        precision: u8::try_from(info.bits_per_sample).unwrap_or(32),
         max_bytes,
         remaining: info.n_samples,
         tail: [0; SECTOR + 1],
@@ -99,10 +133,60 @@ pub(super) async fn start<D: BlockDevice>(
 }
 
 impl Stream {
-    /// The reader may already have borrowed the next header into its
-    /// lookahead. Subtract those bytes to find the exact restart point.
+    /// Estimate the USB time in ms per source second for the remaining
+    /// stream. A silent intro can fit several seconds in a single sector,
+    /// leaving the normal timed decode windows with no USB reads at all.
+    pub(super) async fn read_floor<D: BlockDevice>(
+        &self,
+        volume: &mut Volume<D>,
+        mut cursor: File,
+        packet: &mut Packet,
+        cycles: &mut impl FnMut() -> u32,
+    ) -> Result<u16, Error<D::Error>> {
+        // Skip one four-sector run to drain read-ahead, ending on a
+        // sector boundary. Time the next four runs on a copy of the FAT
+        // cursor. A shorter tail has little sustained USB demand.
+        const RUN: usize = 4 * SECTOR;
+        const SAMPLE: usize = 4 * RUN;
+        let left = cursor.size() - cursor.position();
+        if left < (RUN + SAMPLE) as u64 || self.remaining == Some(0) {
+            return Ok(0);
+        }
+        let offset = usize::try_from(cursor.position() % SECTOR as u64).unwrap_or_default();
+        let skip = RUN - offset;
+        if volume.read_file(&mut cursor, &mut packet[..skip]).await? != skip {
+            return Err(Error::TruncatedFile);
+        }
+        let start = cycles();
+        if volume.read_file(&mut cursor, &mut packet[..SAMPLE]).await? != SAMPLE {
+            return Err(Error::TruncatedFile);
+        }
+        let ticks = u64::from(cycles().wrapping_sub(start));
+
+        // RFC 9639 section 8.2 counts PCM frames per channel. At R Hz,
+        // B remaining audio bytes span N/R seconds, so demand is B*R/N.
+        // Include the next frame's buffered prefix but exclude metadata.
+        // For an unknown total, budget verbatim stereo at source precision.
+        let rate = u64::from(self.decoder.spec().rate);
+        let bytes_per_second = match self.remaining {
+            Some(n) => ((left + self.len as u64) * rate).div_ceil(n),
+            None => (u64::from(self.precision) * rate).div_ceil(4),
+        };
+        // Scale the observed ticks per byte to ms per second. Corrupt
+        // sample counts and very long stalls saturate toward refusal.
+        let scale = SAMPLE as u64 * u64::from(fm1::time::Timers::CRYSTAL_HZ / 1000);
+        let ms = ticks.saturating_mul(bytes_per_second).div_ceil(scale);
+        Ok(u16::try_from(ms).unwrap_or(u16::MAX))
+    }
+
+    // The cursor includes lookahead for the next frame. Exclude it when
+    // measuring a packet or finding the exact restart point.
+    fn frame_start(&self, cursor: File) -> u64 {
+        cursor.position() - self.len as u64
+    }
+
     pub(super) fn bookmark(&self, cursor: File) -> (File, u16) {
-        let start = cursor.position() - self.len as u64;
+        let start = self.frame_start(cursor);
         let skip = u16::try_from(start - self.anchor.position()).expect("FLAC sector");
         (self.anchor, skip)
     }
@@ -241,6 +325,64 @@ impl Stream {
 mod tests {
     use super::*;
     use sdmmc_async::testing::{FileSpec, RamCard, fat32_image};
+
+    #[test]
+    fn quiet_intro_cannot_hide_a_verbatim_flac_body() {
+        let mut data = super::super::seek_tests::quiet_intro_flac(4);
+
+        for (count, expected) in [(12 * 4096_u32, 518), (0, 517)] {
+            data[22..26].copy_from_slice(&count.to_be_bytes());
+            let files = [FileSpec {
+                short: "QUIET   FLA",
+                name: "",
+                long: false,
+                data: &data,
+            }];
+            embassy_futures::block_on(async {
+                let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                    .await
+                    .expect("mount");
+                let mut file = volume.open_file("QUIET.FLA").await.expect("open");
+                volume.seek(&mut file, 4).await.expect("marker");
+                let mut packet = [0; LIMIT + 2];
+                let mut pcm = [[0; BLOCK]; 2];
+                let mut stream = None;
+                assert!(matches!(
+                    start(&mut volume, &mut file, &mut packet, &mut pcm, &mut stream).await,
+                    Ok(Outcome::Frame(4096))
+                ));
+                let mut stream = stream.expect("stream");
+                let warm = file.position();
+                for _ in 0..3 {
+                    assert!(matches!(
+                        stream
+                            .next(&mut volume, &mut file, &mut packet, &mut pcm)
+                            .await,
+                        Ok(Outcome::Frame(4096))
+                    ));
+                    assert_eq!(file.position(), warm);
+                }
+
+                // At 1.5 ms/sector, each 16,394-byte block takes 48.03 ms
+                // for 4096 / 44100 seconds of music. Without a declared
+                // total the estimate uses 16,384 bytes per stereo block.
+                let mut ticks = u32::MAX - 600_000;
+                let floor = stream
+                    .read_floor(&mut volume, file, &mut packet, &mut || {
+                        ticks = ticks.wrapping_add(24 * 24_000);
+                        ticks
+                    })
+                    .await;
+                assert_eq!(floor, Ok(expected));
+                assert!(matches!(
+                    stream
+                        .next(&mut volume, &mut file, &mut packet, &mut pcm)
+                        .await,
+                    Ok(Outcome::Frame(4096))
+                ));
+            });
+        }
+    }
 
     #[test]
     fn both_sync_patterns_inside_a_frame_preserve_the_next_boundary() {

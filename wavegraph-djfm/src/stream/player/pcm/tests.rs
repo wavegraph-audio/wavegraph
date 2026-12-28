@@ -98,6 +98,307 @@ fn read(data: &[u8]) -> (Vec<[i32; 2]>, Outcome) {
 }
 
 #[test]
+fn charge_only_loaded_decks_at_maximum_pitch() {
+    use super::super::{PAIR_LIMIT, TOO_SLOW, load_notice};
+
+    // At +8%, 833 ms/s fits alone or split across the decks. 834 does not.
+    for deck in [0, 1] {
+        let other = deck ^ 1;
+        let mut cost = [0; 2];
+        for solo in [679, 688, 711, 833] {
+            cost[deck] = solo;
+            assert_eq!(load_notice(cost, deck), None);
+        }
+        cost[deck] = 834;
+        assert_eq!(load_notice(cost, deck), Some(TOO_SLOW));
+        assert_eq!(load_notice(cost, other), Some(PAIR_LIMIT[deck]));
+        assert_eq!(load_notice([690, 143], deck), None);
+        assert_eq!(load_notice([690, 144], deck), Some(PAIR_LIMIT[other]));
+        assert_eq!(load_notice([489; 2], deck), Some(PAIR_LIMIT[other]));
+        assert_eq!(load_notice([679, 688], deck), Some(PAIR_LIMIT[other]));
+        assert_eq!(load_notice([u16::MAX; 2], deck), Some(TOO_SLOW));
+    }
+}
+
+fn long_aiff(code: Option<&[u8; 4]>) -> Vec<u8> {
+    let samples = vec![0; 8 * FRAME * 6];
+    let mut data = aiff(24, code, &samples);
+    let comm = data.windows(4).position(|w| w == b"COMM").expect("COMM");
+    let count = u32::try_from(8 * FRAME).expect("fixture");
+    data[comm + 10..comm + 14].copy_from_slice(&count.to_be_bytes());
+    data
+}
+
+#[test]
+fn time_a_second_track_without_publishing_the_trial() {
+    use super::super::{
+        Controls, Estimate, Mutex, PAIR_LIMIT, Player, Queue, Reader, RefCell, TOO_SLOW, Trial,
+        access,
+    };
+
+    // The fixture places COMM after the samples. Its backward seek and
+    // the first packet must be outside both measured windows.
+    let first = wave(24, &vec![0; 8 * FRAME * 6]);
+    let second = long_aiff(None);
+    let pair = [("A       WAV", &first), ("B       AIF", &second)];
+    let files = pair.map(|(short, data)| FileSpec {
+        short,
+        name: "",
+        long: false,
+        data,
+    });
+    embassy_futures::block_on(async {
+        let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+            .await
+            .expect("mount");
+        let a = volume.open_file("A.WAV").await.expect("A");
+        let b = volume.open_file("B.AIF").await.expect("B");
+        let pipes = [const { Mutex::new(RefCell::new(Queue::new())) }; 2];
+        let [mut left, mut right] = [decoder(), decoder()];
+        let [mut x, mut y] = [const { Estimate::EMPTY }; 2];
+        let mut player = Player {
+            readers: [
+                Reader::new(&mut left, &pipes[0], &mut x),
+                Reader::new(&mut right, &pipes[1], &mut y),
+            ],
+            pcm: &mut [[0; BLOCK]; 2],
+            packet: &mut [0; LIMIT + 2],
+            next: 0,
+        };
+        let mut controls = Controls::new();
+        let mut trial = Trial::new();
+        // The same AIFF can cost 666, 833, or 875 ms/s on different drives.
+        for (ms, expected) in [(16, None), (20, None), (21, Some(TOO_SLOW))] {
+            let mut ticks = 0;
+            let solo = player
+                .check_pair(
+                    &mut volume,
+                    &mut |f| f(&mut controls),
+                    1,
+                    b,
+                    &mut trial,
+                    || {
+                        ticks += ms * 24_000;
+                        ticks
+                    },
+                )
+                .await
+                .expect("solo");
+            assert_eq!(solo, expected);
+            assert!(player.readers.iter().all(|r| r.start.is_none()));
+        }
+        assert!(controls.load_usb(0));
+        player.install(0, a, controls.decks[0].cue, [false; 2]);
+        for _ in 0..6 {
+            player
+                .pump(&mut volume, &mut |f| f(&mut controls))
+                .await
+                .expect("prime A");
+        }
+        // Stale live timing cannot veto a new pairing.
+        access(&pipes[0], |q| q.supply.ms[0] = u16::MAX);
+        let pos = player.readers[0].cursor.expect("A cursor").position();
+
+        // A takes 16 ms per packet at 44.1 kHz (612 ms/s). At 48 kHz
+        // B adds 250 ms/s at 6 ms, or 208 at 5 ms. One slow window
+        // is enough even if the live faders are all the way down.
+        controls.decks[0].pitch = -80;
+        controls.decks[1].pitch = -80;
+        for (playing, delays, expected) in [
+            (true, [16, 16], Some(PAIR_LIMIT[0])),
+            (false, [16, 16], Some(PAIR_LIMIT[0])),
+            (true, [21, 21], Some(TOO_SLOW)),
+            (true, [6, 5], Some(PAIR_LIMIT[0])),
+            (false, [5, 6], Some(PAIR_LIMIT[0])),
+            (true, [5, 5], None),
+        ] {
+            controls.decks[0].playing = playing;
+            let mut ticks = u32::MAX - 500_000;
+            let mut calls = 0_usize;
+            let clock = || {
+                let ms = if calls < 12 {
+                    16
+                } else {
+                    delays[(calls - 12) / 6]
+                };
+                calls += 1;
+                ticks = ticks.wrapping_add(ms * 24_000);
+                ticks
+            };
+            let result = player
+                .check_pair(
+                    &mut volume,
+                    &mut |f| f(&mut controls),
+                    1,
+                    b,
+                    &mut trial,
+                    clock,
+                )
+                .await
+                .expect("probe");
+            assert_eq!(result, expected);
+            assert_eq!(calls, 24);
+            assert_eq!(player.readers[0].cursor.expect("A").position(), pos);
+            assert_eq!(access(&pipes[0], |q| q.len), 6 * FRAME);
+            assert_eq!(access(&pipes[1], |q| q.len), 0);
+            assert!(player.readers[1].start.is_none());
+            assert_eq!(controls.decks[0].playing, playing);
+        }
+
+        // The partner is below 100 ms at the fastest motor speed.
+        // Let it regain a packet before touching the candidate.
+        access(&pipes[0], |q| {
+            q.first = 2 * FRAME;
+            q.len = 4 * FRAME;
+            q.position(2 * u32::try_from(FRAME).expect("two packets"));
+        });
+        let result = player
+            .check_pair(
+                &mut volume,
+                &mut |f| f(&mut controls),
+                1,
+                b,
+                &mut trial,
+                || 0,
+            )
+            .await
+            .expect("let A refill");
+        assert_eq!(result, None);
+        assert_eq!(access(&pipes[0], |q| q.len), 5 * FRAME);
+
+        // A PLAY during the warm-up wins before another packet is read.
+        let mut calls = 0;
+        let result = player
+            .check_pair(
+                &mut volume,
+                &mut |f| {
+                    f(&mut controls);
+                    controls.decks[1].playing = true;
+                },
+                1,
+                b,
+                &mut trial,
+                || {
+                    calls += 1;
+                    0
+                },
+            )
+            .await
+            .expect("PLAY during LOAD");
+        assert_eq!(result, Some("B PLAYING"));
+        assert_eq!(calls, 0);
+        assert!(player.readers[1].start.is_none());
+    });
+}
+
+#[test]
+fn mixed_loads_time_the_same_pair_in_either_order() {
+    use super::super::{
+        Controls, Estimate, Mutex, PAIR_LIMIT, Player, Queue, Reader, RefCell, Trial, aac,
+        seek_tests,
+    };
+
+    // Two clock calls per packet, two windows per file. A window
+    // takes three MP3 or PCM packets, four AAC packets, or one FLAC
+    // block. Neither the filenames nor the live counters identify them.
+    let aif = long_aiff(None);
+    let aifc = long_aiff(Some(b"sowt"));
+    let mp3 = seek_tests::mp3();
+    let flac = seek_tests::stepped_flac();
+    let quiet = seek_tests::quiet_intro_flac(24);
+    let adts = aac::FIXTURE.repeat(2);
+    let m4a = aac::test_movie();
+    // A 14 ms AIFF packet at 48 kHz plus 6 ms of MP3 at 44.1 kHz
+    // needs 812 ms/s. One more ms per MP3 packet brings it to 850.
+    // Each run gives the packet count and delays in ms for a passing
+    // and a failing mix. A completely constant FLAC stops skipping after
+    // 32 extra packets, then times two blocks like any other file.
+    for (a, b, runs) in [
+        (&mp3, &aif, &[(6, [6, 7]), (6, [14; 2])][..]),
+        (&aif, &mp3, &[(6, [14; 2]), (6, [6, 7])]),
+        (&flac, &aifc, &[(34, [2, 32]), (6, [2, 14])]),
+        // 24 constant blocks span 2.23 s, including the warm-up. The USB
+        // estimate stays at 518 ms/s beside a 306 ms/s MP3. A 51 ms
+        // read and decode of a dense block raises the FLAC cost to 549.
+        (
+            &quiet,
+            &mp3,
+            &[(23, [0; 2]), (2, [48, 51]), (1, [24; 2]), (6, [8; 2])],
+        ),
+        // With cheaper decoding the 8 KiB USB sample can still veto LOAD.
+        (
+            &quiet,
+            &mp3,
+            &[(23, [0; 2]), (2, [42; 2]), (1, [22, 24]), (6, [9; 2])],
+        ),
+        (&adts, &flac, &[(8, [2, 13]), (34, [2, 30])]),
+        (&m4a, &mp3, &[(14, [2, 12])]),
+        (&adts, &m4a, &[(16, [2, 12])]),
+    ] {
+        let files = [("A       BIN", a), ("B       BIN", b)].map(|(short, data)| FileSpec {
+            short,
+            name: "",
+            long: false,
+            data,
+        });
+        embassy_futures::block_on(async {
+            let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                .await
+                .expect("mount");
+            let pair = [
+                volume.open_file("A.BIN").await.expect("A"),
+                volume.open_file("B.BIN").await.expect("B"),
+            ];
+            for deck in [0, 1] {
+                let pipes = [const { Mutex::new(RefCell::new(Queue::new())) }; 2];
+                let [mut left, mut right] = [decoder(), decoder()];
+                let [mut x, mut y] = [const { Estimate::EMPTY }; 2];
+                let mut player = Player {
+                    readers: [
+                        Reader::new(&mut left, &pipes[0], &mut x),
+                        Reader::new(&mut right, &pipes[1], &mut y),
+                    ],
+                    pcm: &mut [[0; BLOCK]; 2],
+                    packet: &mut [0; LIMIT + 2],
+                    next: 0,
+                };
+                let mut ctl = Controls::new();
+                let other = deck ^ 1;
+                assert!(ctl.load_usb(other));
+                player.install(other, pair[other], ctl.decks[other].cue, [false; 2]);
+                let mut trial = Trial::new();
+                for (case, expected) in [(0, None), (1, Some(PAIR_LIMIT[other]))] {
+                    let mut delays = runs
+                        .iter()
+                        .flat_map(|&(n, ms)| core::iter::repeat_n([0, ms[case]], n).flatten());
+                    let mut ticks = 0;
+                    let clock = || {
+                        ticks += delays.next().expect("extra packet") * 24_000;
+                        ticks
+                    };
+                    let result = player
+                        .check_pair(
+                            &mut volume,
+                            &mut |f| f(&mut ctl),
+                            deck,
+                            pair[deck],
+                            &mut trial,
+                            clock,
+                        )
+                        .await
+                        .expect("pair");
+                    assert_eq!(delays.next(), None);
+                    assert_eq!(result, expected);
+                    assert!(player.readers[deck].start.is_none());
+                    let cursor = player.readers[other].cursor.expect("partner");
+                    assert_eq!(cursor.position(), 0);
+                }
+            }
+        });
+    }
+}
+
+#[test]
 fn stereo_sample_order_and_sign_survive_both_container_byte_orders() {
     for (bits, samples, pair) in [
         (16, &[0x80, 0, 0x12, 0x34][..], [i32::MIN, 0x1234_0000]),
