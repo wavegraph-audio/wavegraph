@@ -278,8 +278,8 @@ Print the bindings or compare the generated calls with handwritten
 dispatch from the workspace root.
 
 ```sh
-cargo run --locked -p wavegraph-compiler --features build --example subtractive
-cargo test --locked -p wavegraph-compiler --features build --example subtractive
+cargo run --locked -p wavegraph-dsp --example subtractive
+cargo test --locked -p wavegraph-dsp --example subtractive
 ```
 
 - Declare each public control with `Inlet::of::<T>`. Use `Inlet::receiver`
@@ -518,15 +518,15 @@ Unless you explicitly state otherwise, you license any contribution you
 intentionally submit for inclusion in this work (as defined in the Apache-2.0
 license) under both licenses above, without additional terms or conditions.
 
-[render]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/tests/render.rs
-[lead]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/examples/subtractive/lead.wg
+[render]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/tests/render.rs
+[lead]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/examples/subtractive/lead.wg
 [synth]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-voices/subtractive.wg
-[lead-rust]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/examples/subtractive/main.rs
-[dispatch]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/examples/subtractive/dispatch.rs
+[lead-rust]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/examples/subtractive/main.rs
+[dispatch]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/examples/subtractive/dispatch.rs
 [fm1-rack]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/assets/rack.rs
 [tr808-wg]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-808/tr808.wg
 [tr909-wg]: https://github.com/wavegraph-audio/wavegraph/blob/main/instruments/wavegraph-909/tr909.wg
-[stereo]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/tests/fixtures/stereo.wg
+[stereo]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/tests/fixtures/stereo.wg
 [grammar]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/GRAMMAR.md
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-compiler?logo=rust
 [crate]: https://crates.io/crates/wavegraph-compiler
