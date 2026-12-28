@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
 - Decode all seven file formats with the in-tree WaveGraph codecs.
   Use upstream Symphonia for desktop containers and tags.

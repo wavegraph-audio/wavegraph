@@ -1195,6 +1195,8 @@ mod tests {
         let first = session.blocks.recv().await.expect("running DSP");
         assert_eq!(first.samples, [[0; 2]; FRAMES]);
         session.publisher.submit(&first);
+        // Recycle the telemetry frame before receiving another block.
+        drop(first);
         let library = wavegraph_media::SongLibrary::open(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"),
         )?;
