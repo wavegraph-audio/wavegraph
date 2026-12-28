@@ -82,6 +82,12 @@ preceding frames to rebuild the reservoir and filter histories. Use a new
 decoder for a different signal format. Missing reservoir data silences
 the affected spectral granules.
 
+For discarded seek preroll, `prime_with_scratch` rebuilds compressed
+history without generating PCM. Pass `Mp3FrameDecoder::PRIME_SCRATCH_LEN`
+floats. After the reservoir covers all back-references, decode two full
+granules normally before using output. This takes one MPEG-1 packet or
+two MPEG-2/2.5 packets. Ordinary sequential playback needs no priming.
+
 The caller handles tags, framing, seeking, gapless trimming, and sample
 rate conversion. Free-format streams are unsupported. The decoder skips
 the optional CRC without verifying it and applies no de-emphasis.

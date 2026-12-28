@@ -91,6 +91,10 @@ impl Mp3FrameDecoder {
     /// Scratch space in floats for two granules of two 576-line spectra.
     pub const SCRATCH_LEN: usize = layer3::SCRATCH_LEN;
 
+    /// Scratch floats for spectral decoding and joining compressed
+    /// history without borrowing the first granule of a PCM output.
+    pub const PRIME_SCRATCH_LEN: usize = Self::SCRATCH_LEN + 576;
+
     /// Create a decoder with empty histories and no established signal format.
     #[must_use]
     pub const fn new() -> Self {
@@ -100,7 +104,7 @@ impl Mp3FrameDecoder {
         }
     }
 
-    /// The first successfully decoded packet establishes the signal format.
+    /// The first successfully decoded or primed packet establishes the format.
     #[must_use]
     pub const fn spec(&self) -> Option<AudioSpec> {
         self.spec
@@ -116,6 +120,52 @@ impl Mp3FrameDecoder {
     /// Clear compressed and synthesis history after a seek. The format is retained.
     pub fn reset(&mut self) {
         self.layer.reset();
+    }
+
+    /// Rebuild the bit reservoir from a complete packet after [`Self::reset`].
+    ///
+    /// Use this only for discarded seek preroll. The decoder validates and
+    /// consumes the compressed data without running either synthesis filter.
+    /// Supply at least [`Self::PRIME_SCRATCH_LEN`] floats of temporary space.
+    ///
+    /// Before exposing PCM, fully decode enough packets with complete
+    /// reservoir data to restore both filters. Layer III hybrid synthesis
+    /// uses the preceding granule's overlap. Its 18 new time slots per
+    /// granule then replace the 16 slots of polyphase history. Allow two
+    /// granules in all (one MPEG-1 packet or two MPEG-2/2.5 packets).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::LimitError`] without changing state if scratch is
+    /// too short. Reset the decoder after a malformed packet.
+    pub fn prime_with_scratch(&mut self, frame: &[u8], scratch: &mut [f32]) -> Result<()> {
+        let (header, payload) = self.packet(frame)?;
+        let (spectra, work) = scratch
+            .split_first_chunk_mut::<{ Self::SCRATCH_LEN }>()
+            .filter(|(_, work)| work.len() >= 576)
+            .ok_or(Error::LimitError("mp3: insufficient priming scratch space"))?;
+        self.layer
+            .with_scratch(spectra)
+            .prime(payload, &header, work)?;
+        self.spec = Some(header.info.spec);
+        Ok(())
+    }
+
+    fn packet<'a>(&self, frame: &'a [u8]) -> Result<(FrameHeader, &'a [u8])> {
+        let (bytes, body) = frame.split_first_chunk::<4>().ok_or(Error::UnexpectedEof)?;
+        let header = FrameHeader::parse(*bytes)?;
+        if header.info.frame_len != frame.len() {
+            return decode_error("mp3: incorrect packet length");
+        }
+        if self.spec.is_some_and(|prior| prior != header.info.spec) {
+            return decode_error("mp3: signal format changed");
+        }
+        // The optional protection word immediately precedes side information.
+        // As in Symphonia, consume its two bytes without validating the checksum.
+        let payload = body
+            .get(if header.has_crc { 2.. } else { 0.. })
+            .ok_or(Error::UnexpectedEof)?;
+        Ok((header, payload))
     }
 
     /// Decode exactly one frame. Returns the untrimmed number of PCM samples
@@ -167,19 +217,8 @@ impl Mp3FrameDecoder {
         scratch: &mut [f32],
         dct4: impl FnMut(&[f32; 18], &mut [f32; 18]),
     ) -> Result<usize> {
-        let (bytes, body) = frame.split_first_chunk::<4>().ok_or(Error::UnexpectedEof)?;
-        let header = FrameHeader::parse(*bytes)?;
-        let Mp3FrameInfo {
-            spec,
-            frames,
-            frame_len,
-        } = header.info;
-        if frame_len != frame.len() {
-            return decode_error("mp3: incorrect packet length");
-        }
-        if self.spec.is_some_and(|prior| prior != spec) {
-            return decode_error("mp3: signal format changed");
-        }
+        let (header, payload) = self.packet(frame)?;
+        let Mp3FrameInfo { spec, frames, .. } = header.info;
 
         // Reserve both buffers before the bit reservoir or filter state can change.
         let scratch =
@@ -193,11 +232,6 @@ impl Mp3FrameDecoder {
             .filter(|planes| planes.iter().all(|p| p.len() >= frames))
             .ok_or(Error::LimitError("mp3: insufficient output space"))?;
 
-        // The optional protection word immediately precedes side information.
-        // As in Symphonia, consume its two bytes without validating the checksum.
-        let payload = body
-            .get(if header.has_crc { 2.. } else { 0.. })
-            .ok_or(Error::UnexpectedEof)?;
         self.layer
             .with_scratch(scratch)
             .decode(payload, &header, planes, dct4)?;

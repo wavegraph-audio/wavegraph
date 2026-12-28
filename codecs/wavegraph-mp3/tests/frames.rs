@@ -162,6 +162,51 @@ fn maximum_back_reference_spans_packets() -> Result<()> {
     assert!(left[..1152].iter().any(|&s| s != 0.0));
     assert!(right[..1152].iter().all(|&s| s == 0.0));
     assert!(left[1152].is_nan() && right[1152].is_nan());
+
+    // The first two frames are silent but the last reaches into the
+    // first one. A failed scratch reservation must leave it intact.
+    let mut fast = Mp3FrameDecoder::new();
+    let mut work = [f32::NAN; Mp3FrameDecoder::PRIME_SCRATCH_LEN];
+    fast.prime_with_scratch(&first, &mut work)?;
+    assert_eq!(fast.spec(), decoder.spec());
+    assert!(matches!(
+        fast.prime_with_scratch(&middle, &mut work[..LEN]),
+        Err(Error::LimitError(_))
+    ));
+    fast.prime_with_scratch(&middle, &mut work)?;
+    let mut output = [[0.0; 1152]; 2];
+    let [a, b] = &mut output;
+    fast.decode_with_scratch(&last, &mut [a, b], &mut scratch)?;
+    assert_eq!(&output[0][..], &left[..1152]);
+    assert_eq!(&output[1][..], &right[..1152]);
+    Ok(())
+}
+
+#[test]
+fn one_full_mpeg1_packet_after_priming_restores_both_filters() -> Result<()> {
+    let [first, second] = dependent_packets();
+    let mut reference = Mp3FrameDecoder::new();
+    let mut fast = Mp3FrameDecoder::new();
+    let mut work = [0.0; Mp3FrameDecoder::PRIME_SCRATCH_LEN];
+    let mut expected = [[0.0; 1152]; 2];
+    let mut actual = expected;
+    // Skip synthesis of a non-silent packet. Both paths must agree
+    // after a complete warmup packet and on subsequent audible PCM.
+    for packet in [&first, &second] {
+        let [l, r] = &mut expected;
+        reference.decode_with_scratch(packet, &mut [l, r], &mut work)?;
+        fast.prime_with_scratch(packet, &mut work)?;
+    }
+    assert!(expected[0].iter().any(|&v| v != 0.0));
+    for (i, packet) in [&first, &second, &first].into_iter().enumerate() {
+        let [l, r] = &mut expected;
+        reference.decode_with_scratch(packet, &mut [l, r], &mut work)?;
+        let [l, r] = &mut actual;
+        fast.decode_with_scratch(packet, &mut [l, r], &mut work)?;
+        if i != 0 {
+            assert_eq!(actual, expected);
+        }
+    }
     Ok(())
 }
 

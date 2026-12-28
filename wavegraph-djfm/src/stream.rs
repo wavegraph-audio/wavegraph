@@ -47,12 +47,18 @@ impl DetailWindow {
         rows: [0; DETAIL_BINS as usize],
     };
 
-    /// If USB service falls behind, use live peaks until both halves
-    /// of the visible interval are available.
+    /// The HOME indicator and the first reveal require the full window.
     pub fn ready(&self) -> bool {
-        self.head < self.total
+        self.covers_forward() && self.first <= self.head.saturating_sub(HALF_WINDOW)
+    }
+
+    /// A reverse step can uncover one old row while every other row
+    /// is still in the export. Keep the export clock while the needle
+    /// and the upcoming half of the lane are covered.
+    pub(crate) fn covers_forward(&self) -> bool {
+        self.first <= self.head
+            && self.head < self.total
             && self.end >= (self.head + HALF_WINDOW).min(self.total)
-            && self.first <= self.head.saturating_sub(HALF_WINDOW)
     }
 
     #[cfg(any(target_os = "none", test))]
@@ -67,7 +73,7 @@ impl DetailWindow {
     }
 
     fn peak(&self, row: u32) -> Option<u8> {
-        (self.first..self.end)
+        (self.first..self.end.min(self.total))
             .contains(&row)
             .then(|| self.rows[usize::try_from(row % DETAIL_BINS).expect("row")])
     }
@@ -143,13 +149,15 @@ impl Trace {
         self.progress = u8::try_from(x).expect("overview column");
     }
 
-    /// Select one clock for the entire lane and expose the matching
-    /// bounds to the retained display, including a change of source.
+    /// The display tracks both upper bounds separately. Also invalidate
+    /// a stationary lane when a prepend changes only the lower bound.
     pub fn window(&self) -> (bool, u32, u32) {
-        if self.detail.ready() {
-            (true, self.detail.head, self.detail.end)
+        if self.detail.covers_forward() {
+            let rows = self.detail.end - self.detail.first;
+            (true, self.detail.head, rows)
         } else {
-            (false, self.head, self.end)
+            let first = if self.end == 0 { 0 } else { self.first_bin };
+            (false, self.head, first)
         }
     }
 
@@ -219,10 +227,17 @@ impl Trace {
     /// Keep a partial export visible beyond the decoded lead by mapping
     /// the live bin's first sample back to its absolute 75 Hz row.
     pub fn peak(&self, offset: i32) -> Option<u8> {
-        if self.detail.ready() {
-            return self
-                .detail
-                .peak(self.detail.head.checked_add_signed(offset)?);
+        if self.detail.covers_forward() {
+            let row = self.detail.head.checked_add_signed(offset)?;
+            if row >= self.detail.total {
+                return None;
+            }
+            // Keep each cached height, including zero. Only an uncovered
+            // row above the needle needs a peak from decoded audio.
+            return self.detail.peak(row).or_else(|| {
+                let stride = if self.rate48 { 640 } else { 588 };
+                self.decoded(row.checked_mul(stride)? / LIVE_FRAMES)
+            });
         }
         let runs = LIVE_FRAMES / 64;
         let index = (self.head / runs).checked_add_signed(offset)?;

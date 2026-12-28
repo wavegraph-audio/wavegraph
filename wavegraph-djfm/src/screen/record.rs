@@ -176,7 +176,7 @@ impl Lane {
         // The display tracks the bin under the needle. One export bin
         // lasts 1/75 s. The live bins each contain 512 source frames.
         let rate = if trace.rate48 { 48_000 } else { 44_100 };
-        let (bin, frame) = if trace.detail.ready() {
+        let (bin, frame) = if trace.detail.covers_forward() {
             (rate / 75, trace.detail.head * (rate / 75))
         } else {
             (LIVE_FRAMES, trace.head / (LIVE_FRAMES / 64) * LIVE_FRAMES)
@@ -1089,6 +1089,35 @@ mod tests {
                 ),
                 [None; 6]
             );
+        }
+    }
+
+    #[test]
+    fn moving_back_one_row_cannot_replace_the_whole_export_with_live_audio() {
+        for stride in [588_u32, 640] {
+            let mut trace = Trace::EMPTY;
+            trace.rate48 = stride == 640;
+            for _ in 0..4 {
+                trace.detail.append(&[8; 256], 1600);
+            }
+            for bin in 360 * stride / LIVE_FRAMES..=450 * stride / LIVE_FRAMES {
+                trace.record(bin * LIVE_FRAMES, 0, 31);
+            }
+            let mut image = blank();
+            let mut preview = CuePreview::EMPTY;
+            for head in [406, 405, 404, 405, 406] {
+                trace.detail.head = head;
+                trace.head = head * stride / 64;
+                let lane = Lane::new(86, &trace);
+                assert_eq!(lane.bin, stride);
+                let mut canvas = Canvas(&mut image);
+                assert!(canvas.live_lane(0, 86, &trace, 0, &Cues::EMPTY, &mut preview));
+                // At ten pixels below the needle, the exported peak
+                // reaches nine pixels from the axis. Live audio reaches 34.
+                let row = usize::from(lane.head + 10) * WIDTH;
+                assert_ne!(image[row + 88], BLACK);
+                assert_eq!(image[row + 103], BLACK);
+            }
         }
     }
 

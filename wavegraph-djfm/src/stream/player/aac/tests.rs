@@ -144,6 +144,7 @@ fn decode(data: &[u8], units: usize) -> Vec<[i32; 2]> {
                     &mut None,
                     &mut None,
                     &mut pcm,
+                    false,
                 )
                 .await
                 .expect("read");
@@ -184,6 +185,7 @@ fn decode(data: &[u8], units: usize) -> Vec<[i32; 2]> {
                 &mut None,
                 &mut None,
                 &mut pcm,
+                false,
             )
             .await
             .expect("bookmark");
@@ -249,6 +251,7 @@ fn two_decks_share_only_packet_and_synthesis_storage() {
                 &mut None,
                 &mut None,
                 &mut pcm,
+                false,
             )
             .await
             .expect("read");

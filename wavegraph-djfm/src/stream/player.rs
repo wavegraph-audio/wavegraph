@@ -252,6 +252,26 @@ impl Queue {
         self.eof = false;
     }
 
+    // Only complete, discarded MP3 packets can skip synthesis. Keep a
+    // full two-granule packet before the first useful frame, including
+    // when the requested history begins partway through a packet.
+    fn prime_mp3(&self) -> bool {
+        let two_packets = u32::try_from(2 * FRAME).expect("two packets");
+        matches!(self.decoder, Decoder::Mp3)
+            && self
+                .backfill
+                .is_some_and(|fill| fill.first.saturating_sub(fill.next) >= two_packets)
+    }
+
+    // The reader owns the backfill cursor for the entire USB turn.
+    // The DAC can move the needle but cannot publish or retarget a fill.
+    fn advance_preroll(&mut self) -> u32 {
+        debug_assert!(self.prime_mp3());
+        let fill = self.backfill.as_mut().expect("MP3 reverse fill");
+        fill.next += u32::try_from(FRAME).expect("one packet");
+        fill.next
+    }
+
     fn source_tag(&self) -> [u8; 2] {
         let detail = &self.trace.detail;
         let coverage = if detail.ready() {
@@ -717,6 +737,7 @@ impl<'a> Reader<'a> {
 
 enum Outcome {
     Frame(usize),
+    Primed,
     End,
     Unsupported(Format),
     Failed,
@@ -732,6 +753,10 @@ const MP3_BYTES: usize = 1045;
 const LIMIT: usize = 28 * 1024;
 type Packet = [u8; LIMIT + 2];
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Borrow the shared packet and PCM planes independently of the active reader."
+)]
 async fn read_frame<D: BlockDevice>(
     volume: &mut Volume<D>,
     file: &mut File,
@@ -740,6 +765,7 @@ async fn read_frame<D: BlockDevice>(
     stream: &mut Option<flac::Stream>,
     raw: &mut Option<pcm::Stream>,
     pcm: &mut Planes,
+    prime_mp3: bool,
 ) -> Result<Outcome, Error<D::Error>> {
     if let Some(flac) = stream {
         return flac.next(volume, file, packet, pcm).await;
@@ -836,14 +862,21 @@ async fn read_frame<D: BlockDevice>(
     // FLAC reserves 4608 words per channel. MP3 emits at most 1152,
     // leaving room for both channels of synthesis scratch in one tail.
     // The decks take turns decoding, so only the history is per deck.
-    const { assert!(BLOCK - FRAME >= Mp3FrameDecoder::SCRATCH_LEN) };
+    const { assert!(BLOCK - FRAME >= Mp3FrameDecoder::PRIME_SCRATCH_LEN) };
     let [left, right] = pcm;
     let (left, tail) = left.split_at_mut(FRAME);
-    let mut floats = [left, &mut right[..FRAME]].map(bytemuck::cast_slice_mut);
     let scratch = bytemuck::cast_slice_mut(tail);
     let Workspace::Mp3(codec) = codec else {
         return Ok(Outcome::Failed);
     };
+    if prime_mp3 {
+        let primed = codec.prime_with_scratch(&packet[..info.frame_len], scratch);
+        return Ok(match primed {
+            Ok(()) => Outcome::Primed,
+            Err(_) => Outcome::Failed,
+        });
+    }
+    let mut floats = [left, &mut right[..FRAME]].map(bytemuck::cast_slice_mut);
     Ok(
         match codec.decode_with_scratch(&packet[..info.frame_len], &mut floats, scratch) {
             Ok(FRAME) => Outcome::Frame(FRAME),
@@ -918,24 +951,7 @@ fn publish(
     // A pull transfers samples from len to consumed. Their sum is
     // the producer's absolute sample number even if the DAC interrupts.
     // Match the saturating elapsed-time counter on very long tracks.
-    let Some(mut pos) = access(pipe, |q| {
-        // The MP3 decoder still consumes every warmup packet. Until
-        // the last full packet before the requested interval, feed()
-        // would only advance the private cursor. Keep that last packet
-        // for the waveform crossover and process any partial overlap.
-        let two_packets = u32::try_from(2 * FRAME).expect("two packets");
-        if frames == FRAME
-            && matches!(q.decoder, Decoder::Mp3)
-            && let Some(fill) = &mut q.backfill
-            && fill.first.saturating_sub(fill.next) >= two_packets
-        {
-            fill.next += u32::try_from(frames).expect("one packet");
-            return None;
-        }
-        Some(q.decoder_end())
-    }) else {
-        return;
-    };
+    let mut pos = access(pipe, |q| q.decoder_end());
     let mut at = 0;
     while at < frames {
         let offset = usize::from(pos.to_le_bytes()[0] & 63);
@@ -1297,7 +1313,7 @@ impl Player<'_> {
             if backward && !changed && reader.primed && !reader.backspin() {
                 continue;
             }
-            let (len, eof) = access(reader.pipe, |q| (q.len, q.eof));
+            let (len, eof, prime_mp3) = access(reader.pipe, |q| (q.len, q.eof, q.prime_mp3()));
             if eof {
                 if len == 0 {
                     // Re-prime at the beginning, paused. No sample from
@@ -1341,6 +1357,7 @@ impl Player<'_> {
                 &mut reader.flac,
                 &mut reader.raw,
                 self.pcm,
+                prime_mp3,
             );
             #[cfg(not(target_os = "none"))]
             let result = read.await;
@@ -1367,6 +1384,22 @@ impl Player<'_> {
                 Err(_) => Outcome::Failed,
             };
             let state = match outcome {
+                Outcome::Primed => {
+                    // Count the actual USB and decoder work. No PCM, peak,
+                    // estimate or playback position belongs to this packet.
+                    let end = access(reader.pipe, |q| {
+                        #[cfg(target_os = "none")]
+                        q.supply.record(
+                            fm1::time::cycles().wrapping_sub(start),
+                            waiting,
+                            FRAME,
+                            q.trace.rate48,
+                        );
+                        q.advance_preroll()
+                    });
+                    reader.remember(i, input, end, FRAME);
+                    return Ok(true);
+                }
                 Outcome::Frame(frames) => {
                     let (decoder, rate48, factor) = if let Some(s) = &reader.flac {
                         (Decoder::Flac, s.rate48, s.factor)
@@ -2018,6 +2051,41 @@ mod tests {
     }
 
     #[test]
+    fn reversing_over_a_sector_keeps_the_export_grid_and_cached_heights() {
+        for stride in [588_u32, 640] {
+            let mut q = Queue::new();
+            q.trace.rate48 = stride == 640;
+            for _ in 0..4 {
+                q.trace.detail.append(&[11; 256], 1600);
+            }
+            // The ring now covers rows 256..1024. Make live peaks
+            // disagree with the export so even a one-frame swap fails.
+            for bin in 255 * stride / LIVE_FRAMES..=406 * stride / LIVE_FRAMES {
+                q.trace.record(bin * LIVE_FRAMES, 0, 29);
+            }
+            q.position(406 * stride);
+            assert!(q.trace.detail.ready());
+            assert_eq!(q.trace.peak(0), Some(11));
+            q.position(405 * stride);
+            assert!(!q.trace.detail.ready());
+            assert_eq!(q.source_tag()[1], b'~');
+            assert_eq!(q.trace.window(), (true, 405, 768));
+            assert_eq!(q.trace.peak(-150), Some(29));
+            assert_eq!(q.trace.peak(-149), Some(11));
+            assert_eq!(q.trace.peak(0), Some(11));
+            assert_eq!(q.trace.peak(149), Some(11));
+
+            // A prepend near the end can leave the upper bound fixed.
+            q.trace.detail.end = 700;
+            let before = q.trace.window();
+            q.trace.detail.first = 0;
+            assert_ne!(q.trace.window(), before);
+            assert!(q.trace.detail.ready());
+            assert_eq!(q.trace.peak(0), Some(11));
+        }
+    }
+
+    #[test]
     fn incomplete_export_extends_a_short_queue_only_where_rows_exist() {
         for rate48 in [false, true] {
             let mut q = Queue::new();
@@ -2145,6 +2213,7 @@ mod tests {
                         &mut streams[index],
                         &mut None,
                         &mut pcm,
+                        false,
                     )
                     .await
                     .expect("read");
