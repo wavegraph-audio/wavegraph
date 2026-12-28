@@ -24,7 +24,7 @@ from Ruby.
 The [WG-338 desktop app](wg338/) puts both bass lines and both drum machines
 on screen with a step editor for each and a live master oscilloscope.
 
-[![Watch WaveGraph running on the M-VAVE FM-1][fm1-demo-thumbnail]][fm1-demo]
+[![Watch the FM-1 demo with the TB-303 waveform on screen][fm1-demo-thumbnail]][fm1-demo]
 
 ## Crates
 
@@ -198,7 +198,7 @@ bundled samples, wavetables and firmware assets.
 [fm1-firmware]: https://github.com/wavegraph-audio/wavegraph/releases/latest
 [fm1-hub]: https://thefirmwarehub.com/firmware/wavegraphfm1/
 [fm1-demo]: https://www.youtube.com/watch?v=Igtve30bLk8
-[fm1-demo-thumbnail]: https://i.ytimg.com/vi/Igtve30bLk8/hq2.jpg
+[fm1-demo-thumbnail]: assets/fm1-demo-303.jpg
 [fm1-docs-badge]: https://img.shields.io/badge/docs-controls-blue
 [fm1-docs]: wavegraph-fm1/README.md#controls
 [fm1-core-version]: https://img.shields.io/crates/v/wavegraph-fm1-core?logo=rust
