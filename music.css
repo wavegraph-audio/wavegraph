@@ -68,10 +68,11 @@
 .lineup .art { margin-bottom: 25px; aspect-ratio: 540 / 264; }
 .art img { display: block; width: 100%; height: auto; }
 .hardware .art {
+  aspect-ratio: auto;
+  padding: clamp(12px, 1.5vw, 18px);
   background: radial-gradient(#35413f 1px, transparent 1px) center/8px 8px #101918;
 }
-.hardware img { width: 72%; }
-.hardware .portable img { width: 45%; }
+.hardware img { max-width: 240px; }
 .hero { align-items: center; }
 .hero .art { background: transparent; }
 .portable .hero img { max-width: 420px; }
