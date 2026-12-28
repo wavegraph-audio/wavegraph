@@ -105,10 +105,39 @@ pub(super) struct Exchange {
     pub awaiting_root: Cell<bool>,
     capacity: Slot<u32>,
     request: Slot<u32>,
+    audio_posted: Cell<bool>,
     reply: Reply,
 }
 
 impl Exchange {
+    /// The port runs first in select. When FAT posts another audio sector
+    /// later in the same poll, let the port serve it immediately. A cached
+    /// four-sector run can take just one trip through the executor.
+    ///
+    /// Retry only a fresh handoff. An outstanding physical READ, a drive
+    /// in recovery, and a decoder yield must each return to the executor.
+    /// Check the same soft time budget as poll_read between handoffs.
+    pub fn poll_audio<F: Future>(
+        &self,
+        mut session: Pin<&mut F>,
+        cx: &mut Context<'_>,
+        mut cycles: impl FnMut() -> u32,
+    ) -> Poll<F::Output> {
+        let start = cycles();
+        for turn in 0..=RUN {
+            self.audio_posted.set(false);
+            let result = session.as_mut().poll(cx);
+            if result.is_ready() || !self.audio_posted.get() {
+                return result;
+            }
+            if turn == RUN || cycles().wrapping_sub(start) >= READ_TICKS {
+                break;
+            }
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+
     /// A decoder turn inside a directory or ANLZ scan still gets
     /// audio batching. Restore the caller's label on either result.
     /// Cancelling the enclosing session always retires the exchange.
@@ -143,6 +172,9 @@ impl BlockDevice for Disk<'_> {
     }
 
     async fn read_block(&mut self, block: u32, dst: &mut Sector) -> Result<(), Self::Error> {
+        self.exchange
+            .audio_posted
+            .set(self.exchange.action.get() == "AUDIO");
         self.exchange.request.signal(block);
         self.exchange.reply.receive(dst).await;
         // Catalog lookup begins with the root. End the mount timeout
@@ -433,6 +465,76 @@ mod tests {
         assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
         assert!(poll_read(read.as_mut(), &mut cx, true, || 0).is_pending());
         assert_eq!(polls.get(), 2 + POLL_LIMIT);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn cached_audio_handoffs_finish_a_run_before_yielding() {
+        let exchange = Exchange::default();
+        exchange.action.set("AUDIO");
+        let mut disk = Disk {
+            exchange: &exchange,
+            blocks: 100,
+        };
+        let mut server = Server {
+            blocks: Some(100),
+            ..Server::default()
+        };
+        let mut buffer = ReadBuffer::new();
+        buffer.runs[0] = 32..36;
+        for (i, sector) in buffer.sectors[1..=RUN].iter_mut().enumerate() {
+            sector.fill(u8::try_from(32 + i).expect("cached sector"));
+        }
+        let service = async {
+            for _ in 0..=RUN {
+                server
+                    .transfer(&exchange, &mut buffer, async |_, _| Err(()))
+                    .await
+                    .expect("cache hit attempted physical I/O");
+            }
+        };
+        let client = async {
+            let mut sector = [0; BLOCK_SIZE];
+            for block in 32_u8..36 {
+                disk.read_block(u32::from(block), &mut sector)
+                    .await
+                    .expect("logical disk");
+                assert_eq!(sector, [block; BLOCK_SIZE]);
+            }
+        };
+        let mut session = core::pin::pin!(select(service, client));
+        let mut cx = Context::from_waker(Waker::noop());
+        let result = exchange.poll_audio(session.as_mut(), &mut cx, || 0);
+        assert!(matches!(result, Poll::Ready(Either::Second(()))));
+    }
+
+    #[test]
+    fn only_new_audio_requests_repeat_within_the_session_budget() {
+        let exchange = Exchange::default();
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+        let polls = Cell::new(0);
+        let mut session = core::pin::pin!(core::future::poll_fn(|_| {
+            polls.set(polls.get() + 1);
+            exchange.audio_posted.set(exchange.action.get() == "AUDIO");
+            Poll::<()>::Pending
+        }));
+        exchange.action.set("LIST");
+        let result = exchange.poll_audio(session.as_mut(), &mut cx, || 0);
+        assert!(result.is_pending());
+        assert_eq!(polls.get(), 1);
+        exchange.action.set("AUDIO");
+        let clock = || match polls.get() {
+            1 => u32::MAX,
+            _ => READ_TICKS,
+        };
+        let result = exchange.poll_audio(session.as_mut(), &mut cx, clock);
+        assert!(result.is_pending());
+        assert_eq!(polls.get(), 2);
+        let result = exchange.poll_audio(session.as_mut(), &mut cx, || 0);
+        assert!(result.is_pending());
+        assert_eq!(polls.get(), 3 + RUN);
         assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
     }
 

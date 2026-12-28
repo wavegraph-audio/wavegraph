@@ -396,20 +396,23 @@ impl Settings {
     }
 
     pub(crate) fn inserts(&mut self, filter: i8, reverb: i8) {
-        // The MIDI knob can leave either processor at an odd value.
-        // Land on dry when one two-unit detent would skip over zero.
+        self.adjust_inserts(filter.saturating_mul(2), reverb.saturating_mul(2));
+    }
+
+    /// Apply changes in parameter units. Panel detents move two units
+    /// and the shared MIDI knob can also move a single unit.
+    pub(crate) fn adjust_inserts(&mut self, filter: i8, reverb: i8) {
         let (cutoff, room) = match self.channel {
             Channel::Filter => (&mut self.amount, &mut self.other_amount),
             Channel::Reverb => (&mut self.other_amount, &mut self.amount),
         };
-        if (*cutoff == 1 && filter == -1) || (*cutoff == -1 && filter == 1) {
+        // Land on dry when a two-unit step would cross zero.
+        if (*cutoff == 1 && filter == -2) || (*cutoff == -1 && filter == 2) {
             *cutoff = 0;
         } else {
-            *cutoff = cutoff
-                .saturating_add(filter.saturating_mul(2))
-                .clamp(-50, 50);
+            *cutoff = cutoff.saturating_add(filter).clamp(-50, 50);
         }
-        *room = room.saturating_add(reverb.saturating_mul(2)).clamp(0, 100);
+        *room = room.saturating_add(reverb).clamp(0, 100);
     }
 }
 

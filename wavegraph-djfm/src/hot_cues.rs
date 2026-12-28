@@ -1,17 +1,24 @@
-//! A small write-back cache for USB hot cues. The service and USB futures
+//! A write-back cache for main cues and hot cues. The service and USB futures
 //! share a single CPU0 task. Neither holds an archive borrow across a yield.
 //! Audio jobs and interrupt handlers never touch the archive or the flash.
 
 use fm1_audio::{Refill, RefillInterval};
 use wavegraph_dj_core::{Cues, Key};
 
-// The owner tag also versions this layout. Each row has the FAT volume
-// serial, an eight-byte track fingerprint, one occupancy bit per pad, and
-// eight little-endian u32 source frames. A clear mask means a free row.
-// Frame zero is a real marker. No native struct padding reaches flash.
+// The DJC1 owner stays the same. Distinguish the two complete layouts
+// by length. Each old row has a 12-byte volume and track ID, a pad mask,
+// and eight little-endian u32 positions. Append the main position and a
+// presence byte. This keeps frame zero distinct from an unset main cue.
 const COUNT: usize = 32;
 type Id = [u8; 12];
-type Row = [u8; 45];
+const LEGACY: usize = 45;
+const MAIN: usize = LEGACY + 4;
+const WIDTH: usize = MAIN + 1;
+type Row = [u8; WIDTH];
+
+fn occupied(row: &Row) -> bool {
+    row[12] != 0 || row[MAIN] != 0
+}
 
 /// Use the file probe already required for assignment. The 64-bit FNV-1a
 /// recurrence folds each byte with XOR, then multiplies modulo 2^64.
@@ -37,18 +44,34 @@ struct Book {
 
 impl Book {
     const EMPTY: Self = Self {
-        rows: [[0; 45]; COUNT],
+        rows: [[0; WIDTH]; COUNT],
         dirty: [false; COUNT],
         active: [None; 2],
     };
 
-    // Only a blank slot or a complete record of this version permits
-    // SAVE. A failed read can leave partial data, even for a known slot.
+    // Only a blank slot or a complete record permits SAVE. A failed
+    // read can leave partial data, even for a known slot.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "All offsets are bounded by the fixed 32-row archive."
+    )]
     fn finish_load(&mut self, loaded: Option<Option<usize>>) -> bool {
-        if loaded == Some(Some(self.rows.as_flattened().len())) {
+        if loaded == Some(Some(COUNT * WIDTH)) && self.rows.iter().all(|row| row[MAIN] <= 1) {
             return true;
         }
-        self.rows.as_flattened_mut().fill(0);
+        let bytes = self.rows.as_flattened_mut();
+        if loaded == Some(Some(COUNT * LEGACY)) {
+            // Expand from the end so the longer rows cannot overwrite
+            // unread input. A migration alone never schedules a write.
+            for i in (0..COUNT).rev() {
+                let from = i * LEGACY;
+                let to = i * WIDTH;
+                bytes.copy_within(from..from + LEGACY, to);
+                bytes[to + LEGACY..to + WIDTH].fill(0);
+            }
+            return true;
+        }
+        bytes.fill(0);
         loaded == Some(None)
     }
 
@@ -60,7 +83,7 @@ impl Book {
     }
 
     fn find(&self, id: Id) -> Option<usize> {
-        self.rows.iter().position(|r| r[12] != 0 && r[..12] == id)
+        self.rows.iter().position(|r| occupied(r) && r[..12] == id)
     }
 
     fn attach(&mut self, deck: usize, serial: Option<u32>, fingerprint: u64) -> Cues {
@@ -74,7 +97,12 @@ impl Book {
         if let Some(i) = self.active[deck].and_then(|id| self.find(id)) {
             self.touch(i);
             let row = &self.rows[0];
-            let frames = row[13..].as_chunks::<4>().0;
+            let frames = row[13..MAIN].as_chunks::<4>().0;
+            if row[MAIN] != 0 {
+                let frame = u32::from_le_bytes(frames[8]);
+                let _ = cues.press(Key::Master, false, u64::from(frame));
+                let _ = cues.release(Key::Master);
+            }
             for slot in 0..8 {
                 if row[12] & (1 << slot) != 0 {
                     let frame = u32::from_le_bytes(frames[usize::from(slot)]);
@@ -92,7 +120,7 @@ impl Book {
     }
 
     fn vacant(&self) -> Option<usize> {
-        self.rows.iter().position(|r| r[12] == 0).or_else(|| {
+        self.rows.iter().position(|r| !occupied(r)).or_else(|| {
             (0..COUNT).rev().find(|&i| {
                 !self.dirty[i]
                     && !self
@@ -104,34 +132,35 @@ impl Book {
         })
     }
 
-    // Apply only the pad that changed. A second deck with the same track
-    // can have a different live snapshot. Never overwrite its other pads.
-    fn edit(&mut self, deck: usize, slot: u8, frame: Option<u64>) -> Option<()> {
+    // Merge only the changed marker. A second deck with the same
+    // recording can have an older snapshot of every other marker.
+    fn edit(&mut self, deck: usize, key: Key, frame: Option<u64>) -> Option<()> {
         let id = self.active[deck]?;
-        if slot >= 8 {
-            return None;
-        }
+        let (index, mask, bit) = match key {
+            Key::Master => (8, MAIN, 1),
+            Key::Pad(slot @ 0..=7) => (usize::from(slot), 12, 1_u8 << slot),
+            Key::Pad(_) => return None,
+        };
         let frame = frame.map(u32::try_from).transpose().ok()?;
         let i = match self.find(id) {
             Some(i) => i,
             None if frame.is_none() => return Some(()),
             None => {
                 let i = self.vacant()?;
-                self.rows[i] = [0; 45];
+                self.rows[i] = [0; WIDTH];
                 self.rows[i][..12].copy_from_slice(&id);
                 i
             }
         };
         self.touch(i);
         let row = &mut self.rows[0];
-        let bit = 1_u8 << slot;
         if frame.is_some() {
-            row[12] |= bit;
+            row[mask] |= bit;
         } else {
-            row[12] &= !bit;
+            row[mask] &= !bit;
         }
-        row[13..].as_chunks_mut::<4>().0[usize::from(slot)] = frame.unwrap_or(0).to_le_bytes();
-        if row[12] == 0 {
+        row[13..MAIN].as_chunks_mut::<4>().0[index] = frame.unwrap_or(0).to_le_bytes();
+        if !occupied(row) {
             row.fill(0);
         }
         self.dirty[0] = true;
@@ -239,7 +268,7 @@ mod device {
         storage::{MAX_LEN, StoragePort, Store},
     };
     use static_cell::ConstStaticCell;
-    use wavegraph_dj_core::Cues;
+    use wavegraph_dj_core::{Cues, Key};
 
     pub(crate) type Shared = core::cell::RefCell<Archive>;
 
@@ -293,8 +322,8 @@ mod device {
             self.book.detach();
         }
 
-        pub(crate) fn edit(&mut self, deck: usize, pad: u8, frame: Option<u64>) -> bool {
-            self.book.edit(deck, pad, frame).is_some() && self.writable
+        pub(crate) fn edit(&mut self, deck: usize, key: Key, frame: Option<u64>) -> bool {
+            self.book.edit(deck, key, frame).is_some() && self.writable
         }
 
         #[inline(never)]
@@ -323,12 +352,76 @@ mod tests {
         book.rows[0][12] = 1;
         assert!(book.finish_load(Some(Some(len))));
         assert_eq!(book.rows[0][12], 1);
+        book.rows[0][MAIN] = 2;
+        assert!(!book.finish_load(Some(Some(len))));
+        assert_eq!(book.rows, Book::EMPTY.rows);
         for loaded in [None, Some(Some(0)), Some(Some(45)), Some(Some(2048))] {
             book.rows[0][12] = 1;
             assert!(!book.finish_load(loaded));
             assert_eq!(book.rows, Book::EMPTY.rows);
         }
         assert!(book.finish_load(Some(None)));
+    }
+
+    #[test]
+    fn load_all_legacy_rows_before_saving_a_main_cue() {
+        let mut book = Book::EMPTY;
+        let bytes = book.rows.as_flattened_mut();
+        bytes.fill(0xa5);
+        let (rows, _) = bytes[..COUNT * LEGACY].as_chunks_mut::<LEGACY>();
+        for (n, row) in rows.iter_mut().enumerate() {
+            let track = u64::try_from(n).expect("small fixture");
+            row[..4].copy_from_slice(&7_u32.to_le_bytes());
+            row[4..12].copy_from_slice(&track.to_le_bytes());
+            row[12] = 0xff;
+            for (i, frame) in row[13..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let value = u32::try_from(n * 8 + i).expect("fixture position");
+                *frame = value.to_le_bytes();
+            }
+        }
+        assert!(book.finish_load(Some(Some(COUNT * LEGACY))));
+        for track in 0..32 {
+            let cues = book.attach(0, Some(7), track);
+            assert_eq!(cues.master(), None);
+            for pad in 0..8 {
+                assert_eq!(cues.hot(pad), Some(track * 8 + u64::from(pad)));
+            }
+        }
+        assert!(!book.dirty.contains(&true));
+        book.edit(0, Key::Master, Some(0)).expect("main at zero");
+        let mut loaded = Book::EMPTY;
+        loaded.rows = book.rows;
+        assert!(loaded.finish_load(Some(Some(COUNT * WIDTH))));
+        let cues = loaded.attach(1, Some(7), 31);
+        assert_eq!(cues.master(), Some(0));
+        assert_eq!(cues.hot(7), Some(255));
+        assert!(!cues.previewing());
+        assert_eq!(loaded.attach(0, Some(7), 0).hot(0), Some(0));
+    }
+
+    #[test]
+    fn main_cue_survives_the_last_pad_clear_and_merges_across_decks() {
+        let mut book = Book::EMPTY;
+        book.attach(0, Some(7), 42);
+        book.attach(1, Some(7), 42);
+        book.edit(0, Key::Master, Some(0)).expect("main only");
+        book.edit(1, Key::Pad(7), Some(12)).expect("pad eight");
+        book.edit(0, Key::Master, Some(1234)).expect("move main");
+        let cues = book.attach(1, Some(7), 42);
+        assert_eq!(cues.master(), Some(1234));
+        assert_eq!(cues.hot(7), Some(12));
+        book.edit(1, Key::Pad(7), None).expect("clear last pad");
+        book.detach();
+        let mut cues = book.attach(0, Some(7), 42);
+        assert_eq!(cues.master(), Some(1234));
+        assert_eq!(cues.hot(7), None);
+        assert!(!cues.previewing());
+        let jump = cues.press(Key::Master, true, 9000).expect("return");
+        assert_eq!(jump.target, 1234);
+        assert!(!jump.playing);
+        assert!(book.edit(0, Key::Master, Some(u64::MAX)).is_none());
+        assert_eq!(book.attach(1, Some(8), 42), Cues::EMPTY);
+        assert_eq!(book.attach(0, Some(7), 42).master(), Some(1234));
     }
 
     #[test]
@@ -341,10 +434,10 @@ mod tests {
         assert_ne!(track, fingerprint("music/set.mp3", 8124, &header));
         assert_ne!(track, fingerprint("music/set.mp3", 8123, &[2; 12]));
         assert_eq!(book.attach(0, Some(10), track), Cues::EMPTY);
-        book.edit(0, 0, Some(0)).expect("frame zero");
-        book.edit(0, 7, Some(88_200)).expect("pad eight");
+        book.edit(0, Key::Pad(0), Some(0)).expect("frame zero");
+        book.edit(0, Key::Pad(7), Some(88_200)).expect("pad eight");
         book.detach();
-        assert!(book.edit(0, 0, None).is_none());
+        assert!(book.edit(0, Key::Pad(0), None).is_none());
 
         let mut loaded = Book::EMPTY;
         loaded
@@ -353,7 +446,7 @@ mod tests {
             .copy_from_slice(book.rows.as_flattened());
         assert_eq!(loaded.attach(0, Some(11), track), Cues::EMPTY);
         assert_eq!(loaded.attach(0, None, track), Cues::EMPTY);
-        assert!(loaded.edit(0, 0, Some(1)).is_none());
+        assert!(loaded.edit(0, Key::Pad(0), Some(1)).is_none());
         let mut cues = loaded.attach(1, Some(10), track);
         assert_eq!(cues.master(), None);
         assert_eq!(cues.hot(0), Some(0));
@@ -361,12 +454,12 @@ mod tests {
         assert!(!cues.previewing());
         assert!(cues.press(Key::Pad(0), false, 9).is_some());
         assert!(!loaded.dirty.contains(&true));
-        loaded.edit(1, 0, None).expect("clear one");
+        loaded.edit(1, Key::Pad(0), None).expect("clear one");
         let cues = loaded.attach(0, Some(10), track);
         assert_eq!(cues.hot(0), None);
         assert_eq!(cues.hot(7), Some(88_200));
-        loaded.edit(0, 7, None).expect("clear last");
-        assert_eq!(loaded.rows[0], [0; 45]);
+        loaded.edit(0, Key::Pad(7), None).expect("clear last");
+        assert_eq!(loaded.rows[0], [0; WIDTH]);
         assert!(loaded.dirty[0]);
     }
 
@@ -375,10 +468,10 @@ mod tests {
         let mut book = Book::EMPTY;
         book.attach(0, Some(10), 17);
         book.attach(1, Some(10), 17);
-        book.edit(0, 1, Some(111)).expect("A");
-        book.edit(1, 2, Some(222)).expect("B");
-        assert!(book.edit(0, 1, Some(u64::MAX)).is_none());
-        assert!(book.edit(0, 8, None).is_none());
+        book.edit(0, Key::Pad(1), Some(111)).expect("A");
+        book.edit(1, Key::Pad(2), Some(222)).expect("B");
+        assert!(book.edit(0, Key::Pad(1), Some(u64::MAX)).is_none());
+        assert!(book.edit(0, Key::Pad(8), None).is_none());
         let cues = book.attach(1, Some(10), 17);
         assert_eq!(cues.hot(1), Some(111));
         assert_eq!(cues.hot(2), Some(222));
@@ -417,17 +510,18 @@ mod tests {
         let mut book = Book::EMPTY;
         for track in 0..32 {
             book.attach(0, Some(1), track);
-            book.edit(0, 0, Some(track)).expect("free row");
+            book.edit(0, Key::Pad(0), Some(track)).expect("free row");
         }
         book.attach(0, Some(2), 0);
-        assert!(book.edit(0, 0, Some(12)).is_none());
+        assert!(book.edit(0, Key::Pad(0), Some(12)).is_none());
         book.dirty.fill(false);
         book.attach(1, Some(1), 0);
         for track in 1..32 {
             book.attach(0, Some(1), track);
         }
         book.attach(0, Some(2), 0);
-        book.edit(0, 0, Some(12)).expect("evict track one");
+        book.edit(0, Key::Pad(0), Some(12))
+            .expect("evict track one");
         assert_eq!(book.attach(1, Some(1), 0).hot(0), Some(0));
         assert_eq!(book.attach(1, Some(1), 1), Cues::EMPTY);
         assert_eq!(book.attach(1, Some(2), 0).hot(0), Some(12));

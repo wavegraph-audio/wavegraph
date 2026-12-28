@@ -23,6 +23,15 @@ pub(crate) fn bounds(_: usize, _: bool) -> (Option<u32>, bool) {
     (Some(u32::MAX), false)
 }
 
+/// Native WAV or AIFF format before reduction to the mixer clock.
+/// Whole kHz identify each supported rate uniquely, including 88.2
+/// and 176.4 kHz. Keep the display snapshot small on both cores.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PcmFormat {
+    pub khz: u8,
+    pub bits: u8,
+}
+
 /// PWV3 has 150 columns/s. Pairing adjacent columns gives 75 bins/s.
 /// Three sectors hold two seconds on either side of the needle even
 /// just after a 256-bin refill overwrites the oldest sector.

@@ -91,9 +91,9 @@ pub struct Status {
     buffer_ms: [u16; 2],
     #[cfg(feature = "browser")]
     supply_ms: [[u16; 2]; 2],
-    /// Decoder and exported waveform coverage for each deck on HOME.
+    /// Decoder and waveform tag plus an optional high-rate PCM label.
     #[cfg(feature = "browser")]
-    sources: [[u8; 2]; 2],
+    sources: [([u8; 2], Option<stream::PcmFormat>); 2],
     #[cfg(feature = "browser")]
     elapsed: [u32; 2],
 }

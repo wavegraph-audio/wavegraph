@@ -32,10 +32,34 @@ fn source_line(mut line: heapless::String<40>, status: &Status) -> (heapless::St
     } else {
         WHITE
     };
-    for (deck, [codec, detail]) in ['A', 'B'].into_iter().zip(status.sources) {
-        if codec != 0 && line.capacity().saturating_sub(line.len()) >= 5 {
-            let _ = write!(line, " {deck}:{}{}", char::from(codec), char::from(detail));
+    // Preserve both compact source tags when a long counter or USB
+    // fault leaves too little room for the input formats.
+    let mut room = line.capacity().saturating_sub(line.len());
+    for ([codec, _], _) in status.sources {
+        if codec != 0 {
+            room = room.saturating_sub(5);
         }
+    }
+    for (deck, ([codec, detail], format)) in ['A', 'B'].into_iter().zip(status.sources) {
+        if codec == 0 || line.capacity().saturating_sub(line.len()) < 5 {
+            continue;
+        }
+        let _ = write!(line, " {deck}:{}", char::from(codec));
+        if let Some(pcm) = format {
+            let rate = match pcm.khz {
+                88 => "88.2",
+                96 => "96",
+                176 => "176.4",
+                192 => "192",
+                _ => "",
+            };
+            let extra = rate.len().saturating_add(3);
+            if !rate.is_empty() && room >= extra {
+                let _ = write!(line, "{rate}/{}", pcm.bits);
+                room = room.saturating_sub(extra);
+            }
+        }
+        let _ = line.push(char::from(detail));
     }
     (line, color)
 }
@@ -108,6 +132,42 @@ fn indicators(ctl: &Controls) -> [(&'static str, &'static str); 2] {
         };
         (ch, beat)
     })
+}
+
+/// Left edges of both FILTER targets and the one whose value is on screen.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct FxTargets {
+    left: [Option<u16>; 2],
+    highlight: Option<(u16, Ink)>,
+}
+
+#[cfg(feature = "hercules")]
+fn fx_targets(ctl: &Controls) -> FxTargets {
+    use crate::controls::FxKnob;
+
+    let knobs = ctl.fx_knobs();
+    let left = [0, 1].map(|i| {
+        knobs[i].map(|target| match target {
+            FxKnob::Insert => match ctl.decks[i].channel {
+                Channel::Filter => 0,
+                Channel::Reverb => 56,
+            },
+            FxKnob::Depth => 112,
+            FxKnob::Interval => 176,
+        })
+    });
+    // Master shares the focused deck's inserts but owns its beat controls.
+    let i = ctl.insert_deck();
+    let highlight = match (ctl.editor, knobs[i]) {
+        (Route::Master, Some(FxKnob::Depth | FxKnob::Interval)) => None,
+        _ => left[i].map(|x| (x, DECK[i])),
+    };
+    FxTargets { left, highlight }
+}
+
+#[cfg(not(feature = "hercules"))]
+fn fx_targets(_: &Controls) -> FxTargets {
+    FxTargets::default()
 }
 
 fn meter_top(ctl: &Controls) -> u16 {
@@ -590,7 +650,7 @@ impl<P: Stored> Canvas<'_, P> {
         Area::new(x, first, RAIL, 240 - first)
     }
 
-    fn dial(&mut self, x: u16, y: u16, value: u8) {
+    fn dial(&mut self, x: u16, y: u16, value: u8, tick: Ink) {
         let knob = Dial {
             center: wavegraph_ui::Point::new(i32::from(x), i32::from(y)),
             scale: 1,
@@ -601,7 +661,7 @@ impl<P: Stored> Canvas<'_, P> {
                 cap: CAP,
                 bevel: BEVEL,
                 pointer: POINTER,
-                tick: MUTED,
+                tick,
             },
         };
         let _ = knob.paint(&mut Embedded::new(self));
@@ -627,7 +687,7 @@ impl<P: Stored> Canvas<'_, P> {
             self.rect(0, y, 240, 1, EDGE);
             self.rect(119, y + 3, 2, 24, INK);
             for (d, x) in ctl.decks.iter().zip([102, 136]) {
-                self.dial(x, y + 14, d.gain);
+                self.dial(x, y + 14, d.gain, MUTED);
             }
             let top = y + meter_top(ctl);
             for (i, (ch, beat)) in indicators(ctl).into_iter().enumerate() {
@@ -641,15 +701,14 @@ impl<P: Stored> Canvas<'_, P> {
             return Some(Area::new(0, y, 240, 30));
         }
 
-        // An assignment change must erase the old marker as well as
-        // drawing the new one. Leave the meters below the knobs alone.
-        #[cfg(feature = "hercules")]
-        let remapped = old.is_some_and(|p| {
-            p.fx_knobs() != ctl.fx_knobs()
-                || p.decks.map(|d| d.channel) != ctl.decks.map(|d| d.channel)
-        });
-        #[cfg(not(feature = "hercules"))]
-        let remapped = false;
+        // A pad can switch decks without changing any knob value. Repaint
+        // both the old and new backgrounds, stopping above the meters.
+        let targets = fx_targets(ctl);
+        let remapped = old.is_some_and(|p| fx_targets(p) != targets);
+        let fill = |x| match targets.highlight {
+            Some((left, ink)) if left == x => Some(ink),
+            _ => None,
+        };
         let mut dirty = None;
         if old.is_none() {
             self.rect(0, y, 240, 50, BLACK);
@@ -663,14 +722,15 @@ impl<P: Stored> Canvas<'_, P> {
                     p.insert_deck() != i || p.decks[i].insert_amount(channel) != amount
                 })
             {
-                self.insert(x, y, i, channel, amount);
+                self.insert(x, y, i, channel, amount, fill(x));
                 Area::new(x, y, 56, 43).include(&mut dirty);
             }
         }
         let fx = ctl.edited_fx();
         let display = |b: BeatFx| (b.route, b.beat, b.enabled);
-        if old.is_none_or(|p| display(p.edited_fx()) != display(fx)) {
-            self.assignment(y, fx);
+        if remapped || old.is_none_or(|p| display(p.edited_fx()) != display(fx)) {
+            let selected = targets.highlight.is_some() && fx.route != Route::Master;
+            self.assignment(y, fx, selected);
             Area::new(112, y, 128, 13).include(&mut dirty);
         }
         let interval = |b: BeatFx, actual: Option<u8>| {
@@ -690,51 +750,50 @@ impl<P: Stored> Canvas<'_, P> {
             let audible = current.2;
             let name = if audible < fx.division { "FIT" } else { "BEAT" };
             let label = crate::division_label(audible);
-            self.beat_control(176, y + 13, value, name, label);
+            self.beat_control(176, y + 13, value, name, label, fill(176));
             Area::new(176, y + 13, 64, 30).include(&mut dirty);
         }
         if remapped || old.is_none_or(|p| p.edited_fx().depth != fx.depth) {
             let label = text(format_args!("{}%", fx.depth));
-            self.beat_control(112, y + 13, fx.depth, "DEPTH", &label);
+            self.beat_control(112, y + 13, fx.depth, "DEPTH", &label, fill(112));
             Area::new(112, y + 13, 64, 30).include(&mut dirty);
         }
-        #[cfg(feature = "hercules")]
         if dirty.is_some() {
-            use crate::controls::FxKnob;
-            // Each accent follows its own FILTER assignment. Both can
-            // address the same control on their respective units.
-            for (i, target) in ctl.fx_knobs().into_iter().enumerate() {
-                let Some(target) = target else { continue };
-                match target {
-                    FxKnob::Insert => {
-                        let left = match ctl.decks[i].channel {
-                            Channel::Filter => 0,
-                            Channel::Reverb => 56,
-                        };
-                        self.rect(left + [2, 51][i], y + 14, 3, 15, DECK[i]);
-                    }
-                    FxKnob::Interval | FxKnob::Depth => {
-                        let left = if target == FxKnob::Interval { 176 } else { 112 };
-                        self.rect(left + [2, 33][i], y + 13, 29, 2, DECK[i]);
-                    }
+            // Keep a uniform side stripe for the other deck, even when
+            // both knobs address the same cell. A left, B right.
+            for (i, left) in targets.left.into_iter().enumerate() {
+                let Some(x) = left else { continue };
+                if targets.highlight != Some((x, DECK[i])) {
+                    let width = if x < 112 { 56 } else { 64 };
+                    self.rect(x + [0, width - 2][i], y + 16, 2, 24, DECK[i]);
                 }
             }
         }
         dirty
     }
 
-    fn insert(&mut self, x: u16, y: u16, i: usize, channel: Channel, amount: i8) {
+    fn insert(
+        &mut self,
+        x: u16,
+        y: u16,
+        i: usize,
+        channel: Channel,
+        amount: i8,
+        fill: Option<Ink>,
+    ) {
         let cx = x + 27;
-        self.rect(x, y, 56, 43, PLATE);
+        let selected = fill.is_some();
+        self.rect(x, y, 56, 43, fill.unwrap_or(PLATE));
         self.rect(x + 55, y, 1, 43, INK);
         let name = text(format_args!("{} {}", ["A", "B"][i], channel_name(channel)));
-        self.small(cx, y, &name, DECK[i]);
+        self.small(cx, y, &name, if selected { INK } else { DECK[i] });
         let position = if channel == Channel::Filter {
             amount + 50
         } else {
             amount
         };
-        self.dial(cx, y + 21, position.unsigned_abs());
+        let tick = if selected { INK } else { MUTED };
+        self.dial(cx, y + 21, position.unsigned_abs(), tick);
         let label = match (channel, amount) {
             (_, 0) => text(format_args!("DRY")),
             (Channel::Filter, p) => text(format_args!(
@@ -744,10 +803,10 @@ impl<P: Stored> Canvas<'_, P> {
             )),
             (_, p) => text(format_args!("{p}%")),
         };
-        self.small(cx, y + 33, &label, WHITE);
+        self.small(cx, y + 33, &label, if selected { INK } else { WHITE });
     }
 
-    fn assignment(&mut self, y: u16, fx: BeatFx) {
+    fn assignment(&mut self, y: u16, fx: BeatFx, selected: bool) {
         // Keep the route and bypass lamps at fixed positions. Even
         // MASTER and FLANGER fit side by side in the shared readout.
         let (route, color) = match fx.route {
@@ -758,7 +817,11 @@ impl<P: Stored> Canvas<'_, P> {
         self.rect(112, y, 128, 13, INK);
         self.rect(113, y + 1, 40, 11, color);
         self.small(133, y + 2, route, INK);
-        self.bold(183, y, beat_name(fx.beat), WHITE);
+        if selected {
+            self.rect(154, y, 58, 13, color);
+        }
+        let ink = if selected { INK } else { WHITE };
+        self.bold(183, y, beat_name(fx.beat), ink);
         self.rect(213, y + 1, 26, 11, if fx.enabled { LIVE } else { EDGE });
         if fx.enabled {
             self.small(226, y + 2, "ON", INK);
@@ -767,11 +830,21 @@ impl<P: Stored> Canvas<'_, P> {
         }
     }
 
-    fn beat_control(&mut self, x: u16, y: u16, value: u8, name: &str, label: &str) {
-        self.rect(x, y, 64, 30, SELECTED_PLATE);
-        self.dial(x + 15, y + 14, value);
-        self.small(x + 47, y + 3, name, MUTED);
-        self.bold(x + 47, y + 14, label, WHITE);
+    fn beat_control(
+        &mut self,
+        x: u16,
+        y: u16,
+        value: u8,
+        name: &str,
+        label: &str,
+        fill: Option<Ink>,
+    ) {
+        self.rect(x, y, 64, 30, fill.unwrap_or(SELECTED_PLATE));
+        let tick = if fill.is_some() { INK } else { MUTED };
+        self.dial(x + 15, y + 14, value, tick);
+        self.small(x + 47, y + 3, name, tick);
+        let ink = if fill.is_some() { INK } else { WHITE };
+        self.bold(x + 47, y + 14, label, ink);
     }
 
     pub(super) fn meters(&mut self, y: u16, ctl: &Controls, levels: [[u8; 2]; 2]) -> Area {
@@ -808,9 +881,26 @@ mod tests {
 
     #[cfg(feature = "browser")]
     #[test]
+    fn home_names_high_rate_pcm_without_hiding_the_other_deck() {
+        let format = crate::stream::PcmFormat { khz: 96, bits: 24 };
+        let mut status = Status {
+            sources: [(*b"P-", Some(format)), (*b"M+", None)],
+            ..Status::default()
+        };
+        let (line, _) = source_line(text(format_args!("RX0 TX0 GAPS0")), &status);
+        assert_eq!(line.as_str(), "RX0 TX0 GAPS0 A:P96/24- B:M+");
+        status.usb_fault = [b' '; 32];
+        let fault = b"USB AUDIO DISCONNECTED";
+        status.usb_fault[..fault.len()].copy_from_slice(fault);
+        let (line, _) = source_line(text(format_args!("")), &status);
+        assert_eq!(line.as_str(), "LAST USB AUDIO DISCONNECTED A:P- B:M+");
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
     fn last_disconnect_leaves_both_current_sources_visible() {
         let mut status = Status {
-            sources: [*b"F+", *b"M-"],
+            sources: [(*b"F+", None), (*b"M-", None)],
             usb_fault: [b' '; 32],
             ..Status::default()
         };
@@ -854,14 +944,14 @@ mod tests {
         ctl.enter_fx(1);
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
         Canvas(&mut frame).strip(56, &ctl, None, [None; 2]);
-        assert_eq!(frame[70 * WIDTH + 2], Rgb565::from(DECK[0]));
+        assert_eq!(frame[72 * WIDTH], Rgb565::from(DECK[0]));
         for (i, pad, columns) in [
-            (0, FxPad::Two, [58, 51]),
-            (0, FxPad::Three, [114, 51]),
-            (1, FxPad::Four, [114, 209]),
-            (1, FxPad::Three, [114, 145]),
-            (1, FxPad::One, [114, 51]),
-            (0, FxPad::One, [2, 51]),
+            (0, FxPad::Two, [56, 54]),
+            (0, FxPad::Three, [112, 54]),
+            (1, FxPad::Four, [112, 238]),
+            (1, FxPad::Three, [112, 174]),
+            (1, FxPad::One, [112, 54]),
+            (0, FxPad::One, [0, 54]),
         ] {
             let old = ctl;
             ctl.fx_pad(i, pad);
@@ -870,12 +960,54 @@ mod tests {
                 Some(Area::new(0, 56, 240, 43))
             );
             for (x, ink) in columns.into_iter().zip(DECK) {
-                assert_eq!(frame[70 * WIDTH + x], Rgb565::from(ink));
+                assert_eq!(frame[72 * WIDTH + x], Rgb565::from(ink));
             }
             let mut fresh = [Rgb565::BLACK; WIDTH * WIDTH];
             Canvas(&mut fresh).strip(56, &ctl, None, [None; 2]);
             assert!(frame == fresh);
         }
+    }
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn beat_pads_recolor_the_whole_assigned_cell_without_rebinding() {
+        use wavegraph_controller::mix_ultra::{FxPad, FxSelector};
+
+        let mut ctl = Controls::new();
+        for i in 0..2 {
+            ctl.fx_pad(i, FxPad::Three);
+        }
+        let knobs = ctl.fx_knobs();
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        Canvas(&mut frame).strip(56, &ctl, None, [None; 2]);
+        for (pad, beat) in [
+            (FxSelector::Five, Beat::Echo),
+            (FxSelector::Six, Beat::Flanger),
+            (FxSelector::Seven, Beat::Spiral),
+            (FxSelector::Eight, Beat::Slicer),
+        ] {
+            // Both decks have the same depth. Only the owner changes.
+            for (i, color) in DECK.into_iter().enumerate() {
+                let old = ctl;
+                ctl.select_beat(i, pad);
+                assert_eq!(ctl.fx_knobs(), knobs);
+                assert_eq!(ctl.edited_fx().beat, beat);
+                Canvas(&mut frame).strip(56, &ctl, Some(&old), [None; 2]);
+                for (x, y) in [(155, 58), (115, 70), (172, 70), (115, 97), (172, 97)] {
+                    assert_eq!(frame[y * WIDTH + x], Rgb565::from(color));
+                }
+                assert_eq!(frame[72 * WIDTH + 127], Rgb565::from(INK));
+                assert_eq!(frame[70 * WIDTH + 180], Rgb565::from(SELECTED_PLATE));
+                let mut fresh = [Rgb565::BLACK; WIDTH * WIDTH];
+                Canvas(&mut fresh).strip(56, &ctl, None, [None; 2]);
+                assert!(frame == fresh);
+            }
+        }
+        let old = ctl;
+        ctl.editor = Route::Master;
+        Canvas(&mut frame).strip(56, &ctl, Some(&old), [None; 2]);
+        assert_eq!(frame[70 * WIDTH + 115], Rgb565::from(SELECTED_PLATE));
+        assert_eq!(frame[58 * WIDTH + 155], Rgb565::from(INK));
     }
 
     #[test]

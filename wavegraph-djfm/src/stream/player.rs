@@ -170,6 +170,7 @@ enum Decoder {
 
 struct Queue {
     decoder: Decoder,
+    high_rate: Option<super::PcmFormat>,
     pcm: [[i16; 2]; CAPACITY],
     first: usize,
     len: usize,
@@ -190,6 +191,7 @@ impl Queue {
     const fn new() -> Self {
         Self {
             decoder: Decoder::Idle,
+            high_rate: None,
             pcm: [[0; 2]; CAPACITY],
             first: 0,
             len: 0,
@@ -247,6 +249,7 @@ impl Queue {
         self.position(frame);
         self.supply = Supply::EMPTY;
         self.decoder = Decoder::Idle;
+        self.high_rate = None;
         self.trace.progress = 0;
         self.refilling = false;
         self.eof = false;
@@ -770,6 +773,8 @@ impl<'a> Reader<'a> {
 }
 
 enum Outcome {
+    // Source frame count. PCM stays packed until the reader can
+    // feed its own decimator. Other codecs fill the shared planes.
     Frame(usize),
     Primed,
     End,
@@ -806,7 +811,7 @@ async fn read_frame<D: BlockDevice>(
     }
     let first = file.position() == 0;
     if let Some(track) = raw {
-        return track.next(volume, file, packet, pcm).await;
+        return track.next(volume, file, packet).await;
     }
     if let Workspace::Aac(aac) = codec
         && aac.is_mp4()
@@ -862,7 +867,7 @@ async fn read_frame<D: BlockDevice>(
         return flac::start(volume, file, packet, pcm, stream).await;
     }
     if first && matches!(&packet[..4], b"RIFF" | b"FORM") {
-        return pcm::start(volume, file, packet, pcm, raw).await;
+        return pcm::start(volume, file, packet, raw).await;
     }
 
     // Each recording establishes one stereo layout and sample rate.
@@ -1117,7 +1122,7 @@ pub(crate) fn display_budget(decks: &[Settings; 2], status: &mut crate::Status) 
         }
         status.buffer_ms[i] = u16::try_from(lead).expect("less than a second buffered");
         (status.supply_ms[i], status.sources[i]) =
-            access(&PIPES[i], |q| (q.supply.ms, q.source_tag()));
+            access(&PIPES[i], |q| (q.supply.ms, (q.source_tag(), q.high_rate)));
     }
     delay
 }
@@ -1380,11 +1385,16 @@ impl Player<'_> {
                 }
                 continue;
             }
-            // The first packet always starts with an empty ring. Once
-            // identified, reserve the largest legal block for this file.
-            let reserve = reader.flac.as_ref().map_or(FRAME, |s| {
+            // Reserve queue frames after any sample rate reduction.
+            // At 96 kHz a full PCM turn adds 576 frames, so waiting for
+            // 1,152 free slots would give up 12 ms of usable read-ahead.
+            let reserve = if let Some(s) = &reader.raw {
+                s.reserve()
+            } else if let Some(s) = &reader.flac {
                 s.block.div_ceil(usize::try_from(s.factor).expect("ratio"))
-            });
+            } else {
+                FRAME
+            };
             // A pull during the read can move the needle either way.
             // The sum of retained history and queued audio can only
             // shrink, keeping this reservation valid across the await.
@@ -1468,7 +1478,11 @@ impl Player<'_> {
                         )
                     };
                     let integer = matches!(decoder, Decoder::Flac | Decoder::Pcm);
-                    let frames = reduce(self.pcm, frames, factor, &mut reader.down);
+                    let frames = if let Some(raw) = &reader.raw {
+                        raw.unpack(self.packet, frames, self.pcm, &mut reader.down)
+                    } else {
+                        reduce(self.pcm, frames, factor, &mut reader.down)
+                    };
                     // PCM, M4A, and most FLAC files declare a frame count.
                     // After the first packet, total = emitted + remaining.
                     // Map the last emitted frame to a column, excluding
@@ -1499,6 +1513,7 @@ impl Player<'_> {
                     if !reader.primed {
                         access(reader.pipe, |q| {
                             q.decoder = decoder;
+                            q.high_rate = reader.raw.as_ref().and_then(pcm::Stream::high_rate);
                             q.trace.rate48 = rate48;
                             if remaining.is_some() {
                                 q.trace.frames = u32::try_from(size).unwrap_or_default();

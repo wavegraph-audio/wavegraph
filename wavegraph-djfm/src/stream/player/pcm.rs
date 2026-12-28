@@ -6,7 +6,7 @@
 //! See the [WAVE format](https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html)
 //! and [AIFF and AIFF-C chunks](https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/AIFF/AIFF.html).
 
-use super::{FRAME, Format, Outcome, Packet, Planes};
+use super::{Decimator, FRAME, Format, Outcome, Packet, Planes};
 use fm1_fat32::{BlockDevice, Error, File, Volume};
 
 pub(super) struct Stream {
@@ -122,12 +122,75 @@ impl Stream {
         }
     }
 
+    /// A read consumes up to FRAME source frames. Only the filtered
+    /// output occupies ring slots. Round up for the first output of
+    /// a partially filled decimation period after a discontinuity.
+    pub(super) fn reserve(&self) -> usize {
+        FRAME.div_ceil(usize::try_from(self.factor).expect("clock ratio"))
+    }
+
+    /// Unpack one stereo read directly into the queue's clock domain.
+    /// Feed high-rate samples straight to the half-band filters so
+    /// only retained frames make a round trip through the planes.
+    pub(super) fn unpack(
+        &self,
+        packet: &Packet,
+        frames: usize,
+        pcm: &mut Planes,
+        down: &mut Decimator<2>,
+    ) -> usize {
+        let stride = 2 * self.width;
+        let pairs = packet.chunks_exact(stride).take(frames);
+        if self.factor == 1 {
+            for (i, pair) in pairs.enumerate() {
+                pcm[0][i] = self.sample(pair);
+                pcm[1][i] = self.sample(&pair[self.width..]);
+            }
+            return frames;
+        }
+
+        // The filter consumes signed PCM16. In packed 24-bit samples
+        // the low byte comes first only in little-endian containers.
+        // Taking the top two bytes gives exactly the old arithmetic
+        // right shift of each left-justified i32, including negatives.
+        let offset = if self.big { 0 } else { self.width - 2 };
+        let sample = |bytes: &[u8]| {
+            let word = [bytes[offset], bytes[offset + 1]];
+            if self.big {
+                i16::from_be_bytes(word)
+            } else {
+                i16::from_le_bytes(word)
+            }
+        };
+        let mut out = 0;
+        for pair in pairs {
+            let stereo = [sample(pair), sample(&pair[self.width..])];
+            if let Some([left, right]) = down.push(stereo, self.factor == 4) {
+                pcm[0][out] = i32::from(left) << 16;
+                pcm[1][out] = i32::from(right) << 16;
+                out += 1;
+            }
+        }
+        out
+    }
+
+    pub(super) fn high_rate(&self) -> Option<super::super::PcmFormat> {
+        let khz = match (self.rate48, self.factor) {
+            (false, 2) => 88,
+            (true, 2) => 96,
+            (false, 4) => 176,
+            (true, 4) => 192,
+            _ => return None,
+        };
+        let bits = u8::try_from(self.width * 8).expect("16-bit or 24-bit PCM");
+        Some(super::super::PcmFormat { khz, bits })
+    }
+
     pub(super) async fn next<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
         file: &mut File,
         packet: &mut Packet,
-        pcm: &mut Planes,
     ) -> Result<Outcome, Error<D::Error>> {
         // The chunk parser has validated the entire stereo extent.
         // A frame index therefore determines the exact byte location,
@@ -141,18 +204,16 @@ impl Stream {
         if self.remaining == 0 {
             return Ok(Outcome::End);
         }
-        // One MP3-sized turn reuses the same room check in the mixer.
-        // Never round the final turn up to a whole sector or block.
+        // Read at most one MPEG frame's worth of source samples and
+        // stop exactly at the end of the declared audio extent.
         let n = self.remaining.min(u32::try_from(FRAME).unwrap_or(u32::MAX));
         let frames = usize::try_from(n).map_err(|_| Error::InvalidPosition)?;
-        let stride = 2 * self.width;
-        let raw = &mut packet[..frames * stride];
+        let len = frames
+            .checked_mul(2 * self.width)
+            .ok_or(Error::InvalidPosition)?;
+        let raw = packet.get_mut(..len).ok_or(Error::InvalidPosition)?;
         if volume.read_file(file, raw).await? != raw.len() {
             return Ok(Outcome::Failed);
-        }
-        for (i, pair) in raw.chunks_exact(stride).enumerate() {
-            pcm[0][i] = self.sample(pair);
-            pcm[1][i] = self.sample(&pair[self.width..]);
         }
         self.remaining -= n;
         Ok(Outcome::Frame(frames))
@@ -166,7 +227,6 @@ pub(super) async fn start<D: BlockDevice>(
     volume: &mut Volume<D>,
     file: &mut File,
     packet: &mut Packet,
-    pcm: &mut Planes,
     slot: &mut Option<Stream>,
 ) -> Result<Outcome, Error<D::Error>> {
     let big = &packet[..4] == b"FORM";
@@ -255,7 +315,7 @@ pub(super) async fn start<D: BlockDevice>(
     let Some(stream) = slot else {
         return Ok(Outcome::Failed);
     };
-    stream.next(volume, file, packet, pcm).await
+    stream.next(volume, file, packet).await
 }
 
 #[cfg(test)]

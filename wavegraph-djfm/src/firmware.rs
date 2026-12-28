@@ -315,18 +315,12 @@ mod app {
                         for _ in 0..16 {
                             match self.radio.receive() {
                                 Ok(Some(packet)) => {
-                                    #[cfg(feature = "browser")]
-                                    let mut edit = None;
                                     self.shared().input.lock(|(c, _)| {
                                         session.timed(c, status, packet, now);
-                                        #[cfg(feature = "browser")]
-                                        if let Some((i, pad)) = session.surface.edited.take() {
-                                            edit = Some((i, pad, c.cues[i].hot(pad)));
-                                        }
                                     });
                                     #[cfg(feature = "browser")]
-                                    if let Some((i, pad, frame)) = edit {
-                                        let staged = archive.borrow_mut().edit(i, pad, frame);
+                                    if let Some((i, key, frame)) = session.surface.edited.take() {
+                                        let staged = archive.borrow_mut().edit(i, key, frame);
                                         self.shared().input.lock(|(c, _)| {
                                             if staged {
                                                 c.cue_save = c.cue_save.edited();
@@ -596,7 +590,7 @@ mod app {
                         let line: &[u8] = match controls.cue_save {
                             Save::Failed => b"CUE SAVE FAILED - RETRY",
                             _ if controls.volatile_cues => b"SOME CUES RAM ONLY",
-                            Save::Dirty(_) => b"HOT CUES UNSAVED",
+                            Save::Dirty(_) => b"CUES UNSAVED",
                             _ => b"",
                         };
                         if !line.is_empty() {
