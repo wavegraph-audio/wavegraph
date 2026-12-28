@@ -8133,7 +8133,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-303"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "micromath",
  "wavegraph-compiler",
@@ -8147,7 +8147,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-808"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "wavegraph-compiler",
  "wavegraph-core",
@@ -8159,7 +8159,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-909"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "wavegraph-compiler",
  "wavegraph-core",
@@ -8195,7 +8195,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-audio"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "fm1-audio",
@@ -8217,7 +8217,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-compiler"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "peg",
  "wavegraph-core",
@@ -8329,7 +8329,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-dsp"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "critical-section",
  "heapless",
@@ -8423,7 +8423,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-fm1-core"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "critical-section",
  "fm1",
@@ -8528,7 +8528,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-mp3"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
  "libm",
@@ -8672,7 +8672,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-voices"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "fm1-assets",
  "micromath",
