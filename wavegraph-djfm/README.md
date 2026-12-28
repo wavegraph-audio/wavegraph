@@ -569,9 +569,9 @@ You can mix any two of these stereo formats. ANLZ is optional.
 | --- | --- | --- |
 | MP3 | 44.1 or 48 kHz | MPEG-1 Layer III |
 | AAC | 44.1 or 48 kHz | AAC-LC in ADTS (`.aac`) or a nonfragmented `.m4a` or `.mp4` file |
-| FLAC | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | Native FLAC, up to 4608 samples per channel and 28 KiB per frame |
-| WAV | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | Packed 16-bit or 24-bit integer PCM, including extensible PCM |
-| AIFF | 44.1, 48, 88.2, 96, 176.4, or 192 kHz | 16-bit or 24-bit integer PCM, including AIFF-C `NONE`, `twos`, and `sowt` |
+| FLAC | 44.1 or 48 kHz | Native FLAC, up to 4608 samples per channel and 28 KiB per frame |
+| WAV | 44.1 or 48 kHz | Packed 16-bit or 24-bit integer PCM, including extensible PCM |
+| AIFF | 44.1 or 48 kHz | 16-bit or 24-bit integer PCM, including AIFF-C `NONE`, `twos`, and `sowt` |
 
 All browser builds include [AAC playback](src/stream/player/aac.rs).
 CPU0 decodes MP3 with software DCTs and AAC with a software FFT for
@@ -587,18 +587,13 @@ version-zero `mp4a` description with `esds`, one media extent,
 Playback includes encoder priming and padding. Edit lists, encrypted
 tracks, HE-AAC, and ALAC are outside this implementation.
 
-DJFM keeps left and right in a stereo PCM16 queue for each deck.
-A [half-band FIR](../wavegraph-dj-core/src/decimate.rs) reduces double
-and quadruple rates to 44.1 or 48 kHz. Its two channel histories
-advance together across packet boundaries and seeks.
-For high-rate WAV and AIFF, the filter reads packed stereo samples
-directly. A 96 kHz turn reads up to 1,152 source frames and reserves
-576 frames at 48 kHz. At 192 kHz it reserves 288 frames.
-Cues, scratch motion, and analysis share that clock. High-rate files
-still require more USB bandwidth and decoder work. Test the pair of
-recordings you intend to mix. Float WAV, RF64, and compressed AIFF-C
-are unsupported. AIFF rates are rounded to the nearest integer Hz before
-matching a supported clock.
+DJFM accepts stereo recordings at 44.1 or 48 kHz. Higher rates can
+starve the other deck because the player must first read the full
+source stream from USB. Resample those tracks before exporting them
+to your drive. For a 96 kHz AIFF, use a 48 kHz copy. Packed 16-bit and
+24-bit PCM both work. Float WAV, RF64, and compressed AIFF-C are
+unsupported. DJFM rounds AIFF rates to the nearest Hz before matching
+the source clock.
 
 The browser shows the filename extension. The decoder checks the bytes
 when you load the track. A two-second dialog names the deck and the
@@ -865,10 +860,7 @@ microseconds, with about 2,901 available per block).
 On HOME the bottom row identifies the active decoder on each deck.
 For example, **A:F+ B:M-** means FLAC with full exported detail on A
 and MP3 with live peaks on B. **A** means AAC. **P** covers WAV and AIFF.
-When space permits, high-rate PCM also shows the original rate in kHz
-and bit depth. For example, **A:P96/24-** identifies stereo 96 kHz
-24-bit PCM without an exported waveform. The suffix
-**+** means the visible PWV3 window is complete, **~** means partial
+The suffix **+** means the visible PWV3 window is complete, **~** means partial
 or outside that window, and **-** means no rows have arrived. **LAST USB**
 reports a saved fault, including one that has already cleared. The current
 deck labels follow the message when space permits.
@@ -887,13 +879,11 @@ cannot keep up together. A single high reading can reflect loading or
 a retry. For a deck playing at +2.3%, multiply its IN value by 1.023
 before adding the two costs. Compare several readings over the same passage.
 
-To check a high-rate mix, play the same passage with the same drive,
-partner track, and pitch settings on both builds. After loading, note
-the change in BUF and XR over a minute with both decks playing. Watch
-A and B in milliseconds and compare several IN and RUN readings. At
-neutral pitch, stereo 96 kHz AIFF or WAV needs 384 kB/s for 16-bit or
-576 kB/s for 24-bit audio before adding the second deck. Repeat with
-a 48 kHz copy to check how much the source rate matters.
+With B playing, load a 96 kHz AIFF on A. Check that A shows **RATE**
+and recommends 44.1 or 48 kHz. B should keep playing without a rise
+in BUF or XR. Repeat with high-rate WAV and FLAC, then load the
+48 kHz copy on A. Play both decks for a minute and check the counters
+again. Repeat with the decks reversed.
 
 Set two distant pads on an MP3 and clear one while B plays. Stop
 both decks and let a four-beat master Echo fade. Wait for SAVE to

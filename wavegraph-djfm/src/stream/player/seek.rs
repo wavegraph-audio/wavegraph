@@ -168,13 +168,11 @@ struct Bookmark {
     cursor: File,
     frame: u32,
     skip: u16,
-    phase: u8,
     // Number of complete MP3 packets to decode before retaining PCM.
     // Zero means use the conservative ten-packet restart distance.
     mp3_warmup: u8,
 }
 
-// The extra byte uses the padding following the decimator phase.
 const _: () = assert!(size_of::<Bookmark>() <= size_of::<File>() + 8);
 
 /// ISO/IEC 11172-3, Layer III main_data_begin can reach back 511 bytes.
@@ -264,16 +262,8 @@ impl Reader<'_> {
             frame.saturating_sub(u32::try_from(2048 + history).expect("AAC preroll"))
         } else if self.flac.is_none() && self.raw.is_none() {
             frame.saturating_sub(u32::try_from(10 * FRAME + history).expect("MP3 preroll"))
-        } else if self.flac.as_ref().is_some_and(|s| s.factor == 1) {
-            // Independent FLAC packets need no filter warmup at native
-            // rate. Even 32 unnecessary samples would cost another read
-            // and decode when the stroke starts at a packet boundary.
-            frame.saturating_sub(u32::try_from(history).expect("history"))
         } else {
-            // Keep a full reverse stroke, plus 32 frames of filter
-            // warmup. Two 31-tap filters span 30 + 2*30 native
-            // intervals, fewer than 23 output periods at 4:1.
-            frame.saturating_sub(u32::try_from(history + 32).expect("history"))
+            frame.saturating_sub(u32::try_from(history).expect("history"))
         }
     }
 
@@ -306,7 +296,6 @@ impl Reader<'_> {
         let stride = self
             .flac
             .as_ref()
-            .filter(|s| s.factor == 1)
             .map_or(STRIDE, |s| u32::try_from(s.block).expect("FLAC block"));
         let near = end / stride;
         if near == start / stride && !coarse {
@@ -332,7 +321,6 @@ impl Reader<'_> {
             cursor,
             frame: end,
             skip,
-            phase: self.down.phase(),
             mp3_warmup: 0,
         });
         let near = usize::try_from(near).expect("32-bit frame");
@@ -404,13 +392,13 @@ impl Reader<'_> {
         // repeatedly decodes the same FLAC packets. Fit a whole native
         // packet and slide the earliest sample onto a known boundary.
         // The next interval then ends exactly where this decode starts.
-        let native = self.flac.as_ref().is_some_and(|s| s.factor == 1);
-        let span = if native { BACK.max(BLOCK) } else { BACK };
+        let flac = self.flac.is_some();
+        let span = if flac { BACK.max(BLOCK) } else { BACK };
         if edge == 0 {
             return false;
         }
         let mut first = edge.saturating_sub(u32::try_from(span).expect("history"));
-        if native && first != 0 {
+        if flac && first != 0 {
             first = self
                 .cursors()
                 .map(|b| b.frame)
@@ -456,7 +444,6 @@ impl Reader<'_> {
                     cursor,
                     frame: 0,
                     skip: 0,
-                    phase: 0,
                     mp3_warmup: 0,
                 })
             });
@@ -471,25 +458,19 @@ impl Reader<'_> {
             };
             self.cursor = Some(b.cursor);
             frame = b.frame;
-            // The codec counts native frames, while all cue points count
-            // queue frames. For factor M, emitting n frames consumes
-            // n*M - phase input frames. This holds for odd FLAC blocks too.
+            // Each source frame occupies one queue frame. Recover
+            // the total first because a saved cursor can be ahead of end.
             if let Some(raw) = &mut self.raw {
-                let total = end * raw.factor - u32::from(self.down.phase()) + raw.remaining;
-                raw.remaining = total - (frame * raw.factor - u32::from(b.phase));
+                raw.remaining = end + raw.remaining - frame;
                 raw.skip = 0;
             } else if let Some(flac) = &mut self.flac {
-                let factor = u64::from(flac.factor);
-                let used = u64::from(end) * factor - u64::from(self.down.phase());
-                let total = used + flac.remaining.unwrap_or_default();
-                let native = u64::from(frame) * factor - u64::from(b.phase);
-                flac.restore(b.cursor, b.skip, total, native);
+                let total = u64::from(end) + flac.remaining.unwrap_or_default();
+                flac.restore(b.cursor, b.skip, total, u64::from(frame));
             } else if let Workspace::Mp3(mp3) = self.codec {
                 mp3.reset();
             } else if let Workspace::Aac(aac) = self.codec {
                 aac.restart(frame);
             }
-            self.down = super::Decimator::new(b.phase);
         }
 
         // On a fresh search, keep any short suffix for reverse strokes.
@@ -498,14 +479,8 @@ impl Reader<'_> {
         if let Some(raw) = &mut self.raw
             && (force || target.saturating_sub(frame) > STRIDE)
         {
-            // Skip whole decimation periods. Keep enough lead-in for
-            // the filter to settle before the earliest audible frame.
-            let jump = limit.saturating_sub(frame).min(raw.remaining / raw.factor);
-            raw.skip = jump * raw.factor;
-            frame += jump;
-            if jump != 0 {
-                self.down = super::Decimator::new(0);
-            }
+            raw.skip = limit.saturating_sub(frame).min(raw.remaining);
+            frame += raw.skip;
         }
         frame
     }

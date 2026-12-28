@@ -12,7 +12,6 @@ pub(super) struct Stream {
     decoder: FlacFrameDecoder,
     pub(super) block: usize,
     pub(super) rate48: bool,
-    pub(super) factor: u32,
     max_bytes: usize,
     pub(super) remaining: Option<u64>,
     // A sync word can straddle two reads. Preserve the preceding byte
@@ -48,7 +47,7 @@ pub(super) async fn start<D: BlockDevice>(
     if info.channels != 2 {
         return Ok(Outcome::Unsupported(Format::Channels));
     }
-    let Some((rate48, factor)) = super::clock(info.sample_rate) else {
+    let Some(rate48) = super::clock(info.sample_rate) else {
         return Ok(Outcome::Unsupported(Format::FlacRate));
     };
     let block = usize::from(info.block_len_max);
@@ -88,7 +87,6 @@ pub(super) async fn start<D: BlockDevice>(
         decoder,
         block,
         rate48,
-        factor,
         max_bytes,
         remaining: info.n_samples,
         tail: [0; SECTOR + 1],

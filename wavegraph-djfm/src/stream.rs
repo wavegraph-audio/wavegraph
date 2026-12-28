@@ -23,15 +23,6 @@ pub(crate) fn bounds(_: usize, _: bool) -> (Option<u32>, bool) {
     (Some(u32::MAX), false)
 }
 
-/// Native WAV or AIFF format before reduction to the mixer clock.
-/// Whole kHz identify each supported rate uniquely, including 88.2
-/// and 176.4 kHz. Keep the display snapshot small on both cores.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct PcmFormat {
-    pub khz: u8,
-    pub bits: u8,
-}
-
 /// PWV3 has 150 columns/s. Pairing adjacent columns gives 75 bins/s.
 /// Three sectors hold two seconds on either side of the needle even
 /// just after a 256-bin refill overwrites the oldest sector.
@@ -328,6 +319,9 @@ impl State {
 
     /// The transport keeps the short label after the load dialog fades.
     pub fn problem(self) -> Option<(&'static str, &'static str, &'static str)> {
+        #[cfg(any(target_os = "none", test))]
+        const RATE_HINT: &str = "Use 44.1 or 48 kHz stereo";
+
         match self {
             #[cfg(any(target_os = "none", test))]
             Self::Unsupported(format) => Some(match format {
@@ -343,17 +337,13 @@ impl State {
                     "WAV / AIFF encoding",
                     "Use uncompressed integer PCM",
                 ),
-                Format::PcmRate => (
-                    "RATE",
-                    "WAV / AIFF sample rate",
-                    "44.1/48/88.2/96/176.4/192 kHz",
-                ),
+                Format::PcmRate => ("RATE", "WAV / AIFF sample rate", RATE_HINT),
                 Format::Depth => ("BITS", "PCM bit depth", "Use 16 or 24 bits per sample"),
                 Format::Ogg => ("OGG", "Ogg unsupported", "Use FLAC, MP3, AAC, WAV, AIFF"),
                 Format::Aac => ("AAC", "AAC unsupported", "Use AAC-LC stereo, ADTS/M4A"),
-                Format::AacRate => ("RATE", "AAC sample rate", "Use 44.1 or 48 kHz stereo"),
-                Format::Mp3Rate => ("RATE", "MP3 sample rate", "Use 44.1 or 48 kHz stereo"),
-                Format::FlacRate => ("RATE", "FLAC sample rate", "44.1/48/88.2/96/176.4/192 kHz"),
+                Format::AacRate => ("RATE", "AAC sample rate", RATE_HINT),
+                Format::Mp3Rate => ("RATE", "MP3 sample rate", RATE_HINT),
+                Format::FlacRate => ("RATE", "FLAC sample rate", RATE_HINT),
                 Format::Other => ("FORMAT", "Unknown format", "Use FLAC, MP3, AAC, WAV, AIFF"),
             }),
             #[cfg(any(target_os = "none", test))]
