@@ -7,8 +7,10 @@ The library drive stays read-only and the Mix Ultra uses Bluetooth.
 Each track loads with key lock on at zero semitones. In MIX, turn
 PRESETS to focus a deck and tap EDIT to toggle its lock.
 
-To keep pending hot cues, stop both decks and press SAVE. Wait for the
-write to finish before switching firmware. An update discards unsaved
+To keep pending hot cues, stop both decks, release the controls, and
+close the browser. DJFM saves after about three seconds of quiet output.
+You can also press SAVE. Wait for SAVE to go dark before switching
+firmware. If it blinks, press SAVE to retry. An update discards unsaved
 edits.
 
 To change firmware, disconnect the entire powered OTG adapter and plug

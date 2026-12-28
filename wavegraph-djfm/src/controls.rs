@@ -4,6 +4,8 @@
 //! library, and selects the unit to edit in FX. K1 and K2 address
 //! separate insert amounts without changing the controller's target.
 
+#[cfg(feature = "key-lock")]
+pub(crate) mod key_sync;
 #[cfg(feature = "hercules")]
 mod pads;
 mod tempo;
@@ -436,6 +438,10 @@ pub struct Controls {
     pub decks: [Settings; 2],
     #[cfg(feature = "browser")]
     supplied: [bool; 2],
+    #[cfg(feature = "key-lock")]
+    pub(crate) keys: [Option<wavegraph_media::key::Key>; 2],
+    #[cfg(feature = "key-lock")]
+    key_synced: [bool; 2],
     /// Sequence number and result of the latest SYNC request. Repeated
     /// presses can refresh the same notice without a clock in the controls.
     #[cfg(feature = "browser")]
@@ -484,6 +490,10 @@ impl Controls {
             decks,
             #[cfg(feature = "browser")]
             supplied: [false; 2],
+            #[cfg(feature = "key-lock")]
+            keys: [None; 2],
+            #[cfg(feature = "key-lock")]
+            key_synced: [false; 2],
             #[cfg(feature = "browser")]
             sync_notice: (0, None),
             #[cfg(feature = "hercules")]
@@ -551,13 +561,30 @@ impl Controls {
         if self.lab.open {
             return false;
         }
-        matches!(self.cue_save, Save::Dirty | Save::Failed) && self.stopped()
+        matches!(self.cue_save, Save::Dirty(_) | Save::Failed) && self.stopped()
+    }
+
+    #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+    pub(crate) fn watch_cues(&mut self) -> bool {
+        use crate::hot_cues::Save;
+        if !matches!(self.cue_save, Save::Dirty(_)) {
+            return false;
+        }
+        if !self.can_save() {
+            self.cue_save = Save::Dirty(0);
+            return false;
+        }
+        true
     }
 
     /// USB and MIDI can change the page between sweeps. Derive it from
     /// live state for input, then again after dispatch for the next sweep.
     /// Keep PWM history in the scanner, outside the mixer's snapshots.
     pub(crate) fn buttons(&self) -> FunctionButtons {
+        self.buttons_for(self.focus)
+    }
+
+    fn buttons_for(&self, focus: usize) -> FunctionButtons {
         let mut buttons = FunctionButtons::new();
         #[cfg(all(feature = "browser", any(target_os = "none", test)))]
         if self.cue_save.busy() {
@@ -624,18 +651,14 @@ impl Controls {
         if effect && !self.edited_fx().enabled {
             buttons.register(Id::Sel).dim();
         }
-        #[cfg(feature = "hercules")]
-        if self.crossfader != 64 {
-            buttons.register(Id::Lfo);
-        }
-        self.focused_buttons(&mut buttons);
+        self.focused_buttons(&mut buttons, focus);
         buttons
     }
 
-    /// Refresh the destination in the same sweep as PRESETS. In the library
-    /// ARP belongs to the browser, even while a deck is playing.
-    fn focused_buttons(&self, buttons: &mut FunctionButtons) {
-        let deck = &self.decks[self.focus];
+    /// Bind the destination deck before sampling a simultaneous PRESETS
+    /// turn and button press. In the library ARP belongs to the browser.
+    fn focused_buttons(&self, buttons: &mut FunctionButtons, focus: usize) {
+        let deck = &self.decks[focus];
         deck.transport(buttons);
         #[cfg(feature = "browser")]
         if self.browser.open {
@@ -656,6 +679,10 @@ impl Controls {
                 buttons.register(Id::Edit).steady();
             } else {
                 buttons.register(Id::Edit).dim();
+            }
+            if self.key_match(focus).is_some() {
+                buttons.register_toggle(Id::Lfo).blink(Rate::Slow);
+                buttons.set_on(Id::Lfo, self.key_synced[focus]);
             }
         }
     }
@@ -691,8 +718,12 @@ impl Controls {
         self.set_bpm(index, 0);
         self.decks[index].set_usb(true);
         #[cfg(feature = "key-lock")]
-        if self.key_fault {
-            self.decks[index].key_lock = false;
+        {
+            self.keys[index] = None;
+            self.key_synced[index] = false;
+            if self.key_fault {
+                self.decks[index].key_lock = false;
+            }
         }
         self.cues[index] = wavegraph_dj_core::Cues::EMPTY;
         true
@@ -702,6 +733,11 @@ impl Controls {
     pub(crate) fn clear_usb(&mut self) {
         self.unlink();
         self.supplied = [false; 2];
+        #[cfg(feature = "key-lock")]
+        {
+            self.keys = [None; 2];
+            self.key_synced = [false; 2];
+        }
         self.startup.mount(false);
         self.cues.fill(wavegraph_dj_core::Cues::EMPTY);
         self.transport = wavegraph_dj_core::DeckFocus::new();
@@ -740,7 +776,13 @@ impl Controls {
     }
 
     fn route(&mut self, scan: &Scan, turn: impl Fn(Encoder) -> i8) {
-        let mut buttons = self.buttons();
+        // A toggle must start with the destination deck's state before
+        // update consumes the edge. Only commit focus after modal pages.
+        let focus = match turn(Encoder::Presets) {
+            0 => self.focus,
+            direction => usize::from(direction > 0),
+        };
+        let mut buttons = self.buttons_for(focus);
         buttons.update(scan);
         #[cfg(all(feature = "browser", any(target_os = "none", test)))]
         {
@@ -785,14 +827,7 @@ impl Controls {
             // Consume the bypass press. Only a fresh SEL opens the library.
             return;
         }
-        // Route all coalesced turns to the bank that will be drawn.
-        // PRESETS owns focus in all banks, even on the sweep that loads
-        // a file. Refresh before interpreting PLAY, SEQ, or EDIT.
-        let focus = turn(Encoder::Presets);
-        if focus != 0 {
-            self.focus = usize::from(focus > 0);
-            self.focused_buttons(&mut buttons);
-        }
+        self.focus = focus;
         let fx = buttons[Id::Fx].pressed();
         if fx {
             #[cfg(feature = "hercules")]
@@ -823,16 +858,7 @@ impl Controls {
             if self.bank == Bank::Mix {
                 #[cfg(feature = "key-lock")]
                 if !fx && buttons[Id::Edit].available() {
-                    let deck = &mut self.decks[self.focus];
-                    if buttons[Id::Edit].pressed() {
-                        deck.key_lock = !deck.key_lock;
-                    }
-                    if deck.key_lock {
-                        deck.semitones = deck
-                            .semitones
-                            .saturating_add(turn(Encoder::Algorithm))
-                            .clamp(-2, 2);
-                    }
+                    self.edit_key(&buttons, turn(Encoder::Algorithm));
                 }
             } else {
                 self.editor = self.editor.turn(selection);
@@ -886,12 +912,8 @@ impl Controls {
         #[cfg(feature = "browser")]
         let home = self.browser.diagnostics(home);
         self.diagnostics = !browsing && home;
-        // Let the player choose when to restore the far deck after a
-        // disconnect. An automatic return could unmute a cued record.
         #[cfg(feature = "hercules")]
-        if buttons[Id::Lfo].pressed() {
-            crate::hercules::crossfade(self, 64);
-        } else if !browsing && self.bank == Bank::Mix {
+        if !browsing && self.bank == Bank::Mix {
             // Move eight MIDI units from the last physical or panel position.
             // Treat the right stop as 128 on the way back so both ends
             // are exactly eight detents from the center at 64.
@@ -978,11 +1000,38 @@ mod tests {
 
     #[cfg(feature = "browser")]
     #[test]
+    fn autosave_waits_for_both_decks_and_the_last_master_echo() {
+        use crate::hot_cues::{Save, quiet};
+        let mut c = Controls::new();
+        assert!(!c.watch_cues());
+        c.cue_save = Save::Dirty(1023);
+        c.decks[1].playing = true;
+        assert!(!c.watch_cues());
+        assert_eq!(c.cue_save, Save::Dirty(0));
+        c.decks[1].playing = false;
+        assert!(c.watch_cues());
+        let mut pcm = [[0; 2]; fm1_audio::OUTPUT_FRAMES];
+        for _ in 0..1023 {
+            c.cue_save = c.cue_save.observe(quiet(&pcm));
+        }
+        assert_eq!(c.cue_save, Save::Dirty(1023));
+        assert_eq!(c.cue_save.edited(), Save::Dirty(0));
+        pcm[127][1] = -256;
+        assert_eq!(c.cue_save.observe(quiet(&pcm)), Save::Dirty(0));
+        pcm[127][1] = 255;
+        assert_eq!(c.cue_save.observe(quiet(&pcm)), Save::Requested);
+        c.cue_save = Save::Failed;
+        assert!(!c.watch_cues());
+        assert_eq!(c.cue_save.edited().observe(true), Save::Failed);
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
     fn save_needs_a_stopped_transport_and_a_pending_change() {
         use crate::hot_cues::Save;
         let mut c = Controls::new();
         assert!(!c.can_save());
-        c.cue_save = Save::Dirty;
+        c.cue_save = Save::Dirty(0);
         assert!(c.can_save());
         c.decks[1].playing = true;
         assert!(!c.can_save());
@@ -1026,7 +1075,7 @@ mod tests {
 
     #[cfg(feature = "hercules")]
     #[test]
-    fn select_moves_the_shared_crossfader_and_lfo_wins_a_simultaneous_turn() {
+    fn select_moves_the_shared_crossfader_independently_of_lfo() {
         let mut c = Controls::new();
         for (ticks, position, gains) in [
             (-8, 0, [128, 0]),
@@ -1037,7 +1086,7 @@ mod tests {
             sweep(&mut c, &[], &[], &[(Select, ticks)]);
             assert_eq!(c.crossfader, position);
             assert_eq!(c.decks.map(|d| d.cross), gains);
-            assert_eq!(c.buttons()[Id::Lfo].available(), position != 64);
+            assert!(!c.buttons()[Id::Lfo].available());
         }
 
         crate::hercules::crossfade(&mut c, 37);
@@ -1046,7 +1095,7 @@ mod tests {
         assert_eq!((c.crossfader, c.focus, c.editor), (37, 1, Route::B));
         sweep(&mut c, &[Button::Fx], &[], &[]);
         sweep(&mut c, &[Button::Lfo], &[], &[(Select, -1)]);
-        assert_eq!(c.crossfader, 64);
+        assert_eq!(c.crossfader, 29);
         assert!(!c.buttons()[Id::Lfo].available());
     }
 
@@ -1174,6 +1223,102 @@ mod tests {
         assert!(!c.buttons().play().available());
         assert!(!c.decks[0].playing);
         assert!(c.decks[1].playing);
+    }
+
+    #[cfg(feature = "key-lock")]
+    #[test]
+    fn lfo_uses_the_destination_toggle_and_never_moves_the_crossfader() {
+        use crate::stream::State;
+        use fm1_controls::buttons::Animation;
+        use wavegraph_media::key::Key;
+        let mut c = Controls::new();
+        let mut lights = ButtonLights::default();
+        assert!(!c.buttons()[Id::Lfo].available());
+        for i in 0..2 {
+            assert!(c.load_usb(i));
+            c.decks[i].usb_audio = State::Ready;
+        }
+        assert!(!c.buttons()[Id::Lfo].available());
+        crate::hercules::crossfade(&mut c, 37);
+        c.keys = [Key::from_label("8B"), Key::from_label("3A")];
+        c.decks[1].semitones = 1;
+        let reference = c.decks[1];
+        assert_eq!(c.focus, 1);
+        // B flat minor raised one semitone is B minor (10A). Match
+        // C major to D major (10B), even on the focus-change sweep.
+        sweep(&mut c, &[Button::Lfo], &[], &[(Presets, -1)]);
+        assert_eq!(c.focus, 0);
+        assert_eq!(c.decks[0].semitones, 2);
+        assert_eq!(c.decks[1], reference);
+        assert_eq!(c.crossfader, 37);
+        assert!(c.buttons()[Id::Lfo].is_on());
+        assert_eq!(
+            c.buttons()[Id::Lfo].animation(),
+            Some(Animation::Blink(Rate::Slow))
+        );
+        let held = [Button::Lfo.into()];
+        c.scan(&Scan::from_switches(&held, &held));
+        assert_eq!(c.decks[0].semitones, 2);
+        for tick in 0..128 {
+            assert_eq!(c.leds(&mut lights, tick).is_on(Button::Lfo), tick < 64);
+        }
+
+        // A press during the dark half still resets a matched deck,
+        // even when the previous focus had its own disengaged toggle.
+        sweep(&mut c, &[], &[], &[(Presets, 1)]);
+        assert!(!c.buttons()[Id::Lfo].is_on());
+        assert!(c.leds(&mut lights, 127).is_on(Button::Lfo));
+        sweep(&mut c, &[Button::Lfo], &[], &[(Presets, -1), (Select, 1)]);
+        assert_eq!(c.decks[0].semitones, 0);
+        assert_eq!(c.crossfader, 45);
+        assert!(!c.buttons()[Id::Lfo].is_on());
+        assert_eq!(c.buttons()[Id::Lfo].animation(), Some(Animation::Steady));
+    }
+
+    #[cfg(feature = "key-lock")]
+    #[test]
+    fn key_sync_is_a_snapshot_and_respects_the_active_page() {
+        use crate::stream::State;
+        use wavegraph_media::key::Key;
+        let mut c = Controls::new();
+        for i in 0..2 {
+            assert!(c.load_usb(i));
+            c.decks[i].usb_audio = State::Ready;
+        }
+        c.focus = 0;
+        c.keys = [Key::from_label("8B"), Key::from_label("11A")];
+        assert!(!c.buttons()[Id::Lfo].available());
+        c.keys[1] = Key::from_label("10A");
+        c.decks[1].key_lock = false;
+        assert!(!c.buttons()[Id::Lfo].available());
+        c.decks[1].key_lock = true;
+        sweep(&mut c, &[Button::Sel], &[], &[]);
+        assert!(!c.buttons()[Id::Lfo].available());
+        sweep(&mut c, &[Button::Home], &[], &[]);
+        sweep(&mut c, &[Button::Fx], &[], &[]);
+        assert!(!c.buttons()[Id::Lfo].available());
+        sweep(&mut c, &[Button::Fx, Button::Lfo], &[], &[]);
+        assert_eq!(c.decks[0].semitones, 0);
+        sweep(&mut c, &[Button::Lfo], &[], &[]);
+        c.keys[1] = None;
+        assert_eq!(c.decks[0].semitones, 2);
+        assert!(c.buttons()[Id::Lfo].is_on());
+        sweep(&mut c, &[Button::Lfo], &[], &[]);
+        assert_eq!(c.decks[0].semitones, 0);
+        c.keys[1] = Key::from_label("10A");
+        sweep(&mut c, &[Button::Lfo], &[], &[]);
+        sweep(&mut c, &[], &[], &[(Algorithm, -1)]);
+        assert_eq!(c.decks[0].semitones, 1);
+        assert!(!c.buttons()[Id::Lfo].is_on());
+        sweep(&mut c, &[Button::Lfo], &[], &[]);
+        assert!(c.load_usb(0));
+        assert!(!c.key_synced[0]);
+        assert_eq!(c.keys[0], None);
+        assert!(!c.buttons()[Id::Lfo].available());
+        c.key_fault = true;
+        c.keys[0] = Key::from_label("8B");
+        c.decks[0].usb_audio = State::Ready;
+        assert!(!c.buttons()[Id::Lfo].available());
     }
 
     #[cfg(feature = "key-lock")]

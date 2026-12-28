@@ -894,7 +894,7 @@ mod tests {
         assert!(!c.decks[0].hold);
         assert_eq!(c.decks[1].cross, 0);
         assert_eq!((status.gaps, status.xruns), (1, 7));
-        assert!(c.buttons()[fm1_controls::buttons::FunctionButtonId::Lfo].available());
+        assert!(!c.buttons()[fm1_controls::buttons::FunctionButtonId::Lfo].available());
         assert_eq!(c.retry, 0);
         c.pairing_failed = true;
         c.apply(
@@ -909,8 +909,9 @@ mod tests {
             |_| false,
             |_| 0,
         );
+        assert_eq!(c.decks[1].cross, 0);
+        s.receive(&mut c, status, [11, 0xb0, 0, 64], 11);
         assert_eq!(c.decks[1].cross, 128);
-        assert!(!c.buttons()[fm1_controls::buttons::FunctionButtonId::Lfo].available());
     }
 
     #[test]

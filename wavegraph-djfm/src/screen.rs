@@ -381,21 +381,32 @@ impl Screen {
                 } else {
                     crate::stream::Trace::EMPTY
                 };
-                if d.usb_audio == crate::stream::State::Seeking {
-                    // Show the requested position through decoder preroll.
-                    // The retained peaks themselves still carry their own
-                    // bounds, so we cannot display data from another time.
+                let seeking = d.usb_audio == crate::stream::State::Seeking;
+                let state_changed = d.usb_audio != previous.usb_audio;
+                let destination = seeking && (state_changed || d.seek != previous.seek);
+                let elapsed = if seeking {
+                    // Project the request before the first USB turn. A scan
+                    // far behind the lane cannot change any visible peaks.
                     let frame = u32::try_from(d.seek).unwrap_or_default();
-                    trace.head = frame / 64;
-                    trace.detail.head = frame / if trace.rate48 { 640 } else { 588 };
-                }
+                    trace.position(frame);
+                    let past = 2 * trace.rate() + crate::stream::LIVE_FRAMES;
+                    if trace.end < frame.saturating_sub(past) / 64 {
+                        trace.end = 0;
+                    }
+                    frame / trace.rate()
+                } else {
+                    status.elapsed[i]
+                };
                 let cues = &controls.cues[i];
                 let changed_cues = *cues != old.cues[i];
                 let sync_changed = controls.sync_active() != old.sync_active();
                 let focus_changed = controls.focus != old.focus;
                 let old = self.live[i];
                 let live = old.next(&mut trace, track, &d, status.ticks);
-                let redraw = layout || d.cue != previous.cue || old.generation != live.generation;
+                let redraw = layout
+                    || destination
+                    || d.cue != previous.cue
+                    || old.generation != live.generation;
                 // PWAV is a whole-song preview. Never use its presence
                 // to suppress sample-clock motion in the detail lane.
                 let draw_lane = redraw
@@ -451,12 +462,11 @@ impl Screen {
                 let pitch = (rail || d.pitch != previous.pitch)
                     .then(|| canvas.pitch(i, record::pitch_y(top), d.pitch));
                 let clocks = (rail
-                    || d.usb_audio != previous.usb_audio
+                    || destination
+                    || state_changed
                     || old.remaining != live.remaining
-                    || prior.elapsed[i] != status.elapsed[i])
-                    .then(|| {
-                        canvas.usb_transport(i, d.usb_audio, status.elapsed[i], live.remaining)
-                    });
+                    || (!seeking && prior.elapsed[i] != status.elapsed[i]))
+                    .then(|| canvas.usb_transport(i, d.usb_audio, elapsed, live.remaining));
                 // Frame only the focused rail. The top and bottom gutters
                 // stay visible in diagnostics without narrowing the digits.
                 if controls.focus == i {
@@ -487,10 +497,13 @@ impl Screen {
                     if old.generation != live.generation || !d.loaded() {
                         preview.clear();
                     }
-                    if layout {
+                    // A new seek needs its own axis and cue flags even
+                    // without peaks. Preserve any matching cue preview.
+                    if layout || destination {
                         preview.painted = false;
                     }
                     if canvas.live_lane(i, top, &trace, live.end_frame, cues, preview) {
+                        preview.painted |= seeking;
                         dirty[0] = Some(if dirty[0].is_some() {
                             Area::new(RAIL, top, 144, 240 - top)
                         } else {

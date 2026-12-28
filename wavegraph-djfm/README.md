@@ -28,6 +28,7 @@ An illuminated function button is available on the current page.
 GLO stays available on the decks and in the library. On the USB decks,
 SEQ glows dimly once a track is assigned and brightly while linked.
 FX blinks while its panel is open. EDIT controls key lock in MIX.
+LFO lights when Key Sync is available and blinks when engaged.
 When SEL controls Beat FX, it glows dimly in bypass and brightly when engaged.
 PLAY/STOP shows amber when stopped and green when playing. PLAY/STOP
 and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
@@ -292,17 +293,21 @@ tap the same pad on successive downbeats to repeat a phrase by hand.
 
 ### Saving USB hot cues
 
-Setting or clearing a hot cue edits RAM. Stop both decks, release the
-platters and piano keys, and close the browser. **SAVE** pulses when
-there are edits to store. Press it to save all pending hot cues in
-internal flash. In a build with `led-lab`, close the lab and hold HOME
+Setting or clearing a hot cue updates RAM immediately. DJFM saves the
+pending edits together in internal flash after about three seconds of
+quiet output with both decks stopped. Release the platters and piano
+keys, finish previews and seeks, and close the browser and LED lab.
+A new edit or an audible effect tail restarts the wait.
+
+**SAVE** pulses while a save is available. Press it to save sooner
+after the effects have faded. In a build with `led-lab`, hold HOME
 while pressing SAVE. SAVE alone still opens the lab.
 
-Let effect tails finish first. The save briefly mutes output and pauses
-controller polling. SAVE stays steady during a write. Wait until SAVE
-goes dark (dim in the lab build) before powering off. A blinking SAVE
-means the write failed. Retry while stopped.
-HOME reports unsaved edits or a RAM-only cue if there is no USB fault.
+A write briefly mutes output and pauses controller polling. SAVE stays
+steady during the write. With both decks still stopped, wait for SAVE
+to go dark (dim in the lab build) before powering off. A blinking SAVE
+means the write failed. Press SAVE to retry. HOME reports unsaved
+edits or a RAM-only cue if there is no USB fault.
 
 DJFM keeps the 32 most recently used recordings across drives in slot
 1. It never reclaims another application's slot. A recording is matched
@@ -352,11 +357,12 @@ touch, bend, and momentary cue previews, keep the faders in place, and
 resume scanning. In MIX turn **SELECT** left toward A or right toward B. The
 FM-1 and Hercules share a crossfader. From center, eight detents reach
 either end. SELECT navigates in the library and chooses which Beat FX
-to edit in FX. **LFO** lights off center. Tap it to
-restore both channels to unity. Turn the controller back on to check
-reconnection and lamp refresh. If pairing fails, hold HOME to record the
-error code and tap **ENV** to retry. For **BLE FAULT**, read the stage on
-HOME and restart the FM-1. Panel playback remains available.
+to edit in FX. To return both channels to unity, turn SELECT back to
+center or move the Hercules crossfader. Turn the controller back on
+to check reconnection and lamp refresh. If pairing fails, hold HOME
+to record the error code and tap **ENV** to retry. For **BLE FAULT**,
+read the stage on HOME and restart the FM-1. Panel playback remains
+available.
 
 ## USB file browser
 
@@ -408,8 +414,8 @@ starts locked at zero semitones. Older build commands that pass
 2. Move K1 for A, K4 for B, or the corresponding Hercules tempo fader.
    BPM and playback speed change together. At `+0` the deck aims to
    keep the original pitch. Turn ALGORITHM to transpose the focused
-   locked deck by up to two semitones in either direction. The key tag
-   stays at the recording's original value.
+   locked deck by up to two semitones in either direction. The rail
+   shows the transposed Camelot key. The library keeps the original.
 3. Tap EDIT to hear ordinary varispeed at the same playhead.
    Re-enabling lock recalls the offset. ARP still rescans the open
    library, and ALGORITHM still selects Beat FX in the effects bank.
@@ -448,6 +454,22 @@ history target and up to 9,600 ahead (200 ms at 48 kHz and
 normal tempo). A long backspin can require an earlier USB read sooner.
 The linear comparison build retains 18,176 frames per deck, with
 6,144 frames of history and up to 12,032 ahead.
+
+### Key Sync
+
+In MIX, turn PRESETS to focus the deck you want to change. With both
+tracks locked and their keys known, **LFO** lights when a compatible
+shift fits the two-semitone range. Tap it to match the other deck's
+current key. LFO blinks on the matched deck. Tap again to return to
+`+0`. Turning ALGORITHM takes over the offset manually.
+
+DJFM chooses the smallest pitch change from the current offset. It
+accepts the same Camelot number on either ring or an immediate neighbor
+on the same ring, including 12 next to 1. For example, against 10A,
+an 8B recording at `+0` shifts up two semitones to 10B. A missing match
+leaves LFO dark. A new estimate or a change on the other deck never
+retunes the mix automatically. Key Sync leaves tempo and the crossfader
+alone.
 
 ### Startup and library
 
@@ -574,6 +596,14 @@ returns that deck to the beginning and pauses it. At the end, the track
 reopens paused. During **SEEK**, PLAY can latch a held preview and a
 new recall can replace an earlier request before the decoder is ready.
 
+The clock shows the requested time above **SEEK** on the next display
+update. The cue flags and playhead move there even if the lane has no
+peaks yet. The overview cursor waits for a known track length or for
+playback to catch up. If the track has exported detail, DJFM reads the
+sector under the new playhead first. Urgent waveform reads on the other
+deck continue while the decoder searches. A new cue supersedes the old
+target at a packet boundary. An active USB transfer runs to completion.
+
 The [cue gestures](../wavegraph-dj-core/src/lib.rs) use the source frame
 that reached the DAC. A buffered jump moves the read position within
 that deck's ring. For longer jumps, the [reader](src/stream/player/seek.rs)
@@ -615,21 +645,25 @@ ten warmup packets, or starts at the beginning of the track.
 
 Discarded MP3 packets rebuild the bit reservoir without synthesizing
 PCM. DJFM still decodes the last full packet before the requested
-audio to restore filter history. This saves CPU work on backspins.
-The number of USB reads stays the same.
+audio to restore filter history. A long MP3 cue search also skips
+synthesis outside the visible history, then decodes the last two
+seconds of peaks above the playhead. BPM and key estimation wait
+until the seek finishes. The first jump after loading a saved cue
+still has to locate packet boundaries on the drive.
 
 The beat effects follow the recording BPM, adjusted by pitch and bend.
 A sync link uses its unrounded target. Until analysis finds a tempo,
 the base clock runs at 128 BPM. Implausible rates below 3 BPM use
 the same fallback. Scrubbing moves the modulation phase without
 retiming feedback. Pause keeps the last repeat spacing while the
-tail decays. The rails show the adjusted BPM, the original
-key, elapsed source time, and pitch. Changing tempo changes the pitch
-unless key lock is enabled. There is no gapless trim in this image.
+tail decays. The rails show adjusted BPM, the Camelot key, elapsed
+source time, and pitch. With key lock off, the rail shows the original
+key and pitch follows tempo. There is no gapless trim in this image.
 
 | Action | FM-1 | Mix Ultra |
 | --- | --- | --- |
-| Crossfade A to B | Turn SELECT in MIX, tap LFO to center | Move the crossfader |
+| Crossfade A to B | Turn SELECT in MIX | Move the crossfader |
+| Match the focused deck's key | LFO in MIX, tap again for +0 | Use the FM-1 |
 | Open the browser | SEL in MIX | Turn or click BROWSE, or press either LOAD once |
 | Choose the destination deck | Turn PRESETS, including in the picker | Use the numbered LOAD button |
 | Move the highlight | Turn SELECT | Turn BROWSE |
@@ -799,8 +833,8 @@ link keeps the tempo captured when engaged until you unlink the decks.
 
 CUE retains the accumulated overview and estimates. Replacing a track
 or retiring its logical mount clears them. All generated data stays in SRAM.
-DJFM never writes to the DJ drive. Only an explicit hot cue save writes
-to the internal cue store.
+DJFM never writes to the DJ drive. USB hot cues are saved in internal
+flash while both decks are stopped.
 
 For a hardware check, start one MP3 on A and browse for a different MP3.
 Verify that LOAD 1 protects A and LOAD 2 returns to the decks with the
@@ -830,6 +864,14 @@ At neutral pitch a sustained IN sum above 1,000 means the two readers
 cannot keep up together. A single high reading can reflect loading or
 a retry. For a deck playing at +2.3%, multiply its IN value by 1.023
 before adding the two costs. Compare several readings over the same passage.
+
+Set two distant pads on an MP3 and clear one while B plays. Stop
+both decks and let a four-beat master Echo fade. Wait for SAVE to
+finish without pressing it, restart, and reload the track. Check that
+only the surviving pad returns. Play B and recall that pad on A before
+the decoder has visited it. Check the time, the two waveforms, and
+BUF. Try a second recall before A is ready. Repeat from Files without
+exported analysis.
 
 Watch BUF while opening large directories and loading tracks with
 analysis. CPU1 PEAK excludes decoding and analysis on CPU0. Mix a stereo

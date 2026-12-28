@@ -104,10 +104,7 @@ impl Queue {
 
     pub(super) fn position(&mut self, frame: u32) {
         self.consumed = frame;
-        self.trace.head = frame / 64;
-        // One 75 Hz row consumes 44100 / 75 = 588 or 48000 / 75 = 640
-        // source frames. This follows bends, pitch, and actual starvation.
-        self.trace.detail.head = frame / if self.trace.rate48 { 640 } else { 588 };
+        self.trace.position(frame);
     }
 
     /// The decoder owns the far end of the ring. Neither the platter

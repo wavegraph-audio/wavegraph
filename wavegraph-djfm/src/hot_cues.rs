@@ -166,10 +166,16 @@ impl Silence {
     }
 }
 
+// The deck meters omit master effects. Check both final Q23 channels,
+// treating residuals below 256 / 2^23 (about -90 dBFS) as silence.
+pub(crate) fn quiet(pcm: &fm1_audio::OutputBlock) -> bool {
+    pcm.as_flattened().iter().all(|x| x.unsigned_abs() < 256)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Save {
     Clean,
-    Dirty,
+    Dirty(u16),
     Requested,
     Muting,
     Muted,
@@ -177,6 +183,27 @@ pub(crate) enum Save {
 }
 
 impl Save {
+    // At 128 frames per block and 44.1 kHz, 1024 quiet blocks span
+    // 2.97 s, longer than a four-beat echo at 90 BPM (2.67 s).
+    // Only the existing stopped, parked path can authorize a write.
+    pub(crate) fn observe(self, quiet: bool) -> Self {
+        match self {
+            Self::Dirty(_) if !quiet => Self::Dirty(0),
+            Self::Dirty(1023) => Self::Requested,
+            Self::Dirty(n) => Self::Dirty(n.saturating_add(1)),
+            state => state,
+        }
+    }
+
+    pub(crate) fn edited(self) -> Self {
+        // Leave a write failure visible until an explicit retry.
+        if self == Self::Failed {
+            self
+        } else {
+            Self::Dirty(0)
+        }
+    }
+
     pub(crate) fn busy(self) -> bool {
         self == Self::Requested || self.paused()
     }
@@ -186,7 +213,7 @@ impl Save {
     // A missing DMA interrupt must never block controls indefinitely.
     pub(crate) fn poll(self, stopped: bool, now: u32, started: &mut u32) -> Self {
         match self {
-            Self::Requested | Self::Muted if !stopped => Self::Dirty,
+            Self::Requested | Self::Muted if !stopped => Self::Dirty(0),
             Self::Requested => {
                 *started = now;
                 Self::Muting
@@ -377,8 +404,8 @@ mod tests {
     fn cancel_on_play_and_timeout_without_flash_authorization() {
         let mut start = 0;
         let request = Save::Requested;
-        assert_eq!(request.poll(false, 10, &mut start), Save::Dirty);
-        assert_eq!(Save::Muted.poll(false, 10, &mut start), Save::Dirty);
+        assert_eq!(request.poll(false, 10, &mut start), Save::Dirty(0));
+        assert_eq!(Save::Muted.poll(false, 10, &mut start), Save::Dirty(0));
         assert_eq!(request.poll(true, u32::MAX, &mut start), Save::Muting);
         assert_eq!(Save::Muting.poll(true, 98, &mut start), Save::Muting);
         assert_eq!(Save::Muting.poll(true, 99, &mut start), Save::Failed);

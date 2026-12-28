@@ -405,6 +405,13 @@ pub(crate) struct Visual {
     pub expects_detail: bool,
 }
 
+impl Visual {
+    // The panel and the rail must agree if a tag arrives after analysis.
+    pub(crate) fn source_key(&self, estimate: &str) -> Option<Key> {
+        self.key.or_else(|| Key::from_label(estimate))
+    }
+}
+
 struct Source {
     path: Path,
     title: String<31>,

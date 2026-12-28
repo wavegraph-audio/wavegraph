@@ -706,12 +706,50 @@ fn seek_both_formats_reprime_only_the_requested_strip_and_pin_cues() {
             assert_eq!(out.frame, u32::from(target));
         }
 
+        // Cross two VBR packet boundaries toward a distant saved cue.
+        // The first identifies the restarted stream. The next must feed
+        // only its reservoir, without exposing PCM or bridging old peaks.
+        let target = 245_321_u32;
+        controls.decks[1].jump(u64::from(target));
+        let mut advanced = 0;
+        for _ in 0..6 {
+            let before = access(&pipes[1], |q| q.decoder_end());
+            player.pcm[0][0] = 1;
+            player
+                .pump(&mut volume, &mut |f| f(&mut controls))
+                .await
+                .expect("cold cue");
+            let end = access(&pipes[1], |q| q.decoder_end());
+            if before != end {
+                advanced += 1;
+                assert_eq!(end, before + u32::try_from(FRAME).expect("packet"));
+                if advanced == 2 {
+                    assert_eq!(player.pcm[0][0], 1);
+                    break;
+                }
+            }
+        }
+        assert_eq!(advanced, 2);
+        access(&pipes[1], |q| {
+            assert_eq!((q.len, q.history, q.trace.end), (0, 0, 0));
+            q.pull(controls.decks[1], &mut out);
+            assert!(!out.active());
+            assert_eq!((out.frame, out.seconds), (target, target / 44_100));
+        });
+
+        // Replace the request while the decoder is still scanning.
+
         // Record a pad after enough packets to require decoder warmup.
         // Move far enough that only its pinned cursor can recall it in
         // fewer than 30 packets. The neighbor stays exactly in place.
         const MARK: u32 = 125_251;
         controls.decks[1].jump(u64::from(MARK));
         prime(&mut player, &mut volume, &mut controls, 1).await;
+        access(&pipes[1], |q| {
+            assert_eq!(q.consumed, MARK);
+            assert_eq!(q.history, HISTORY);
+            assert_eq!(q.trace.peak(-170), Some(0));
+        });
         assert_eq!(
             controls.cues[1].press(Key::Pad(7), false, u64::from(MARK)),
             None
