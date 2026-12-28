@@ -32,34 +32,10 @@ fn source_line(mut line: heapless::String<40>, status: &Status) -> (heapless::St
     } else {
         WHITE
     };
-    // Preserve both compact source tags when a long counter or USB
-    // fault leaves too little room for the input formats.
-    let mut room = line.capacity().saturating_sub(line.len());
-    for ([codec, _], _) in status.sources {
-        if codec != 0 {
-            room = room.saturating_sub(5);
+    for (deck, [codec, detail]) in ['A', 'B'].into_iter().zip(status.sources) {
+        if codec != 0 && line.capacity().saturating_sub(line.len()) >= 5 {
+            let _ = write!(line, " {deck}:{}{}", char::from(codec), char::from(detail));
         }
-    }
-    for (deck, ([codec, detail], format)) in ['A', 'B'].into_iter().zip(status.sources) {
-        if codec == 0 || line.capacity().saturating_sub(line.len()) < 5 {
-            continue;
-        }
-        let _ = write!(line, " {deck}:{}", char::from(codec));
-        if let Some(pcm) = format {
-            let rate = match pcm.khz {
-                88 => "88.2",
-                96 => "96",
-                176 => "176.4",
-                192 => "192",
-                _ => "",
-            };
-            let extra = rate.len().saturating_add(3);
-            if !rate.is_empty() && room >= extra {
-                let _ = write!(line, "{rate}/{}", pcm.bits);
-                room = room.saturating_sub(extra);
-            }
-        }
-        let _ = line.push(char::from(detail));
     }
     (line, color)
 }
@@ -881,26 +857,9 @@ mod tests {
 
     #[cfg(feature = "browser")]
     #[test]
-    fn home_names_high_rate_pcm_without_hiding_the_other_deck() {
-        let format = crate::stream::PcmFormat { khz: 96, bits: 24 };
-        let mut status = Status {
-            sources: [(*b"P-", Some(format)), (*b"M+", None)],
-            ..Status::default()
-        };
-        let (line, _) = source_line(text(format_args!("RX0 TX0 GAPS0")), &status);
-        assert_eq!(line.as_str(), "RX0 TX0 GAPS0 A:P96/24- B:M+");
-        status.usb_fault = [b' '; 32];
-        let fault = b"USB AUDIO DISCONNECTED";
-        status.usb_fault[..fault.len()].copy_from_slice(fault);
-        let (line, _) = source_line(text(format_args!("")), &status);
-        assert_eq!(line.as_str(), "LAST USB AUDIO DISCONNECTED A:P- B:M+");
-    }
-
-    #[cfg(feature = "browser")]
-    #[test]
     fn last_disconnect_leaves_both_current_sources_visible() {
         let mut status = Status {
-            sources: [(*b"F+", None), (*b"M-", None)],
+            sources: [*b"F+", *b"M-"],
             usb_fault: [b' '; 32],
             ..Status::default()
         };

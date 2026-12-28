@@ -115,7 +115,7 @@ impl Block {
                 #[cfg(feature = "browser")]
                 supply_ms: [[0; 2]; 2],
                 #[cfg(feature = "browser")]
-                sources: [([0; 2], None); 2],
+                sources: [[0; 2]; 2],
                 #[cfg(feature = "browser")]
                 elapsed: [0; 2],
             },

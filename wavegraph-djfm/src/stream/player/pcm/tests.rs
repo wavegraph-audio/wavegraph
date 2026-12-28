@@ -70,7 +70,6 @@ fn read(data: &[u8]) -> (Vec<[i32; 2]>, Outcome) {
         let mut file = volume.open_file("TEST.BIN").await.expect("open");
         let mut codec = decoder();
         let mut track = None;
-        let mut down = super::Decimator::new(0);
         let mut packet = [0; LIMIT + 2];
         let mut pcm = [[0; BLOCK]; 2];
         let mut frames = Vec::new();
@@ -93,7 +92,6 @@ fn read(data: &[u8]) -> (Vec<[i32; 2]>, Outcome) {
             assert!((1..=FRAME).contains(&n));
             let stream = track.as_ref().expect("PCM");
             assert_eq!(stream.rate48, data.starts_with(b"FORM"));
-            let n = stream.unpack(&packet, n, &mut pcm, &mut down);
             frames.extend((0..n).map(|i| [pcm[0][i], pcm[1][i]]));
         }
     })
@@ -159,76 +157,43 @@ fn final_partial_turn_stops_before_trailing_metadata() {
 }
 
 #[test]
-fn direct_pcm_matches_planar_decimation_across_odd_reads() {
-    use super::super::reduce;
-    use super::{Decimator, Stream};
+fn reject_high_rate_wav_aiff_and_aifc_before_emitting_samples() {
+    // Doubling the rate increments the AIFF exponent without changing
+    // its significand. Exercise both clock families at 2x and 4x.
+    for base in [44_100_u16, 48_000] {
+        for (multiple, exponent) in [(2, 15), (4, 16)] {
+            let hz = u32::from(base) * multiple;
+            let mut wav = wave(24, &[0; 6]);
+            wav[24..28].copy_from_slice(&hz.to_le_bytes());
+            wav[28..32].copy_from_slice(&(6 * hz).to_le_bytes());
+            let (frames, end) = read(&wav);
+            assert!(frames.is_empty());
+            assert!(matches!(end, Outcome::Unsupported(Format::PcmRate)));
 
-    let mut packet = [0; LIMIT + 2];
-    for (i, byte) in packet.iter_mut().enumerate() {
-        *byte = i.wrapping_mul(197).to_le_bytes()[0];
-    }
-    let mut actual = [[0; BLOCK]; 2];
-    let mut expected = [[0; BLOCK]; 2];
-    for hz in [88_200, 96_000, 176_400, 192_000] {
-        for bits in [16, 24] {
-            for big in [false, true] {
-                let Ok(stream) = Stream::new(hz, 2, bits, big) else {
-                    unreachable!("valid PCM fixture");
-                };
-                let mut native = Decimator::new(0);
-                let mut direct = Decimator::new(0);
-                for frames in [1, 7, FRAME - 1, FRAME, 3] {
-                    let stride = 2 * stream.width;
-                    for (i, pair) in packet.chunks_exact(stride).take(frames).enumerate() {
-                        expected[0][i] = stream.sample(pair);
-                        expected[1][i] = stream.sample(&pair[stream.width..]);
-                    }
-                    let n = reduce(&mut expected, frames, stream.factor, &mut native);
-                    let got = stream.unpack(&packet, frames, &mut actual, &mut direct);
-                    assert_eq!(got, n);
-                    assert!(got <= stream.reserve());
-                    assert_eq!(direct.phase(), native.phase());
-                    assert_eq!(actual[0][..n], expected[0][..n]);
-                    assert_eq!(actual[1][..n], expected[1][..n]);
-                }
+            for code in [None, Some(b"sowt")] {
+                let mut data = aiff(16, code, &[0; 4]);
+                let comm = data.windows(4).position(|w| w == b"COMM").expect("COMM");
+                let start = comm + 8 + 9;
+                data[start] = exponent;
+                data[start + 1..start + 3].copy_from_slice(&base.to_be_bytes());
+                let (frames, end) = read(&data);
+                assert!(frames.is_empty());
+                assert!(matches!(end, Outcome::Unsupported(Format::PcmRate)));
             }
         }
     }
 }
 
 #[test]
-fn high_rate_headers_select_the_same_two_queue_clocks() {
-    for (rate, exponent) in [(88_200_u32, 15), (176_400, 16)] {
-        let mut wav = wave(16, &[0; 4]);
-        wav[24..28].copy_from_slice(&rate.to_le_bytes());
-        wav[28..32].copy_from_slice(&(4 * rate).to_le_bytes());
-        assert_eq!(read(&wav).0.len(), 1);
-
-        // 48 kHz times two or four, preserving the significand.
-        let mut aif = aiff(16, None, &[0; 4]);
-        let comm = aif.windows(4).position(|w| w == b"COMM").expect("COMM");
-        aif[comm + 8 + 9] = exponent;
-        assert_eq!(read(&aif).0.len(), 1);
-    }
-}
-
-#[test]
-fn stereo_96_khz_aiff_comm_preserves_duration() {
-    // A real 18-byte COMM payload. SSND contains eight bytes of offset
-    // and block size followed by two 16-bit samples per native frame.
+fn reject_stereo_96_khz_aiff_from_its_comm_header() {
+    // A real 18-byte COMM payload. No SSND data is needed to reject it.
     let comm = [
         0x00, 0x02, 0x02, 0x4c, 0x25, 0x72, 0x00, 0x10, 0x40, 0x0f, 0xbb, 0x80, 0, 0, 0, 0, 0, 0,
     ];
-    let stream = super::Stream::aiff(&comm, false);
-    assert!(stream.is_ok_and(|s| {
-        s.big
-            && s.width == 2
-            && s.rate48
-            && s.factor == 2
-            && s.remaining == 38_544_754
-            && s.remaining * 4 + 8 == 0x0930_95d0
-            && s.remaining.div_ceil(s.factor) == 19_272_377
-    }));
+    assert!(matches!(
+        super::Stream::aiff(&comm, false),
+        Err(Outcome::Unsupported(Format::PcmRate))
+    ));
 }
 
 #[test]

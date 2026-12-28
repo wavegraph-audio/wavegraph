@@ -576,12 +576,12 @@ fn starved_mp3_restarts_before_the_next_flac_backspin_or_search() {
 }
 
 #[test]
-fn high_rate_pcm_seeks_preserve_antiphase_through_the_mixer() {
+fn pcm_seeks_preserve_antiphase_at_both_supported_rates() {
     use crate::audio::{Block, Mixer, Storage};
     use wavegraph_fm1_core::{AudioBlock, Render};
 
     embassy_futures::block_on(async {
-        for (hz, ratio, delay) in [(96_000_u32, 2, 15), (192_000, 4, 45)] {
+        for hz in [44_100_u32, 48_000] {
             let mut data = ramp();
             data[24..28].copy_from_slice(&hz.to_le_bytes());
             data[28..32].copy_from_slice(&(4 * hz).to_le_bytes());
@@ -613,20 +613,15 @@ fn high_rate_pcm_seeks_preserve_antiphase_through_the_mixer() {
             player.install(0, file, c.decks[0].cue, [false; 2]);
             prime(&mut player, &mut volume, &mut c, 0).await;
 
-            // A symmetric unity-gain stage delays a ramp by 15 input
-            // frames. In a cascade the second delay costs another 2*15.
-            for target in [9400_u32, 321, 6200] {
+            // Both clocks use source frame positions without a filter delay.
+            for target in [9400_u16, 321, 6200] {
                 c.decks[0].jump(u64::from(target));
                 prime(&mut player, &mut volume, &mut c, 0).await;
                 access(&pipes[0], |q| {
-                    assert_eq!(q.trace.frames, 40_000 / ratio);
-                    assert!(q.trace.rate48);
-                    let format = q.high_rate.expect("high-rate WAV");
-                    assert_eq!(u32::from(format.khz), hz / 1000);
-                    assert_eq!(format.bits, 16);
-                    assert_eq!(q.consumed, target);
-                    let expected = u16::try_from(target * ratio - delay).expect("ramp");
-                    let left = expected.cast_signed();
+                    assert_eq!(q.trace.frames, 40_000);
+                    assert_eq!(q.trace.rate48, hz == 48_000);
+                    assert_eq!(q.consumed, u32::from(target));
+                    let left = target.cast_signed();
                     assert_eq!(q.pcm[q.first], [left, left.wrapping_neg()]);
                 });
             }
@@ -634,7 +629,7 @@ fn high_rate_pcm_seeks_preserve_antiphase_through_the_mixer() {
             // The last seek points into a positive left ramp, away
             // from either rail. Test the actual DAC handoff after the
             // gain ramp, across many fractional phases. Rounding in
-            // the half-band filters and mixer can move the last bits.
+            // the interpolator and mixer can move the last bits.
             let mut mixer = Mixer::new(Box::leak(Box::new(Storage::new())));
             let mut block = Block::new();
             block.settings[0] = c.decks[0];

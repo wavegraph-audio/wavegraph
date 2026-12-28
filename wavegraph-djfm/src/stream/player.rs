@@ -12,7 +12,6 @@ use crate::controls::{Controls, Settings};
 use core::cell::RefCell;
 use critical_section::Mutex;
 use fm1_fat32::{BlockDevice, Error, File, Volume};
-use wavegraph_dj_core::decimate::Decimator;
 use wavegraph_mp3::{Mp3FrameDecoder, Mp3FrameInfo};
 
 mod aac;
@@ -170,7 +169,6 @@ enum Decoder {
 
 struct Queue {
     decoder: Decoder,
-    high_rate: Option<super::PcmFormat>,
     pcm: [[i16; 2]; CAPACITY],
     first: usize,
     len: usize,
@@ -191,7 +189,6 @@ impl Queue {
     const fn new() -> Self {
         Self {
             decoder: Decoder::Idle,
-            high_rate: None,
             pcm: [[0; 2]; CAPACITY],
             first: 0,
             len: 0,
@@ -249,7 +246,6 @@ impl Queue {
         self.position(frame);
         self.supply = Supply::EMPTY;
         self.decoder = Decoder::Idle;
-        self.high_rate = None;
         self.trace.progress = 0;
         self.refilling = false;
         self.eof = false;
@@ -631,7 +627,6 @@ struct Reader<'a> {
     detail_file: Option<File>,
     estimate: &'a mut Estimate,
     crossover: wavegraph_media::waveform::Crossover,
-    down: Decimator<2>,
     bookmarks: seek::Bookmarks,
 }
 
@@ -655,7 +650,6 @@ impl<'a> Reader<'a> {
             detail_file: None,
             estimate,
             crossover: wavegraph_media::waveform::Crossover::ZERO,
-            down: Decimator::new(0),
             bookmarks: seek::Bookmarks::EMPTY,
         }
     }
@@ -679,7 +673,6 @@ impl<'a> Reader<'a> {
         self.cursor = self.start;
         self.flac = None;
         self.raw = None;
-        self.down = Decimator::new(0);
         match self.codec {
             Workspace::Mp3(mp3) => mp3.reset_stream(),
             Workspace::Aac(aac) => aac.restart(0),
@@ -773,8 +766,6 @@ impl<'a> Reader<'a> {
 }
 
 enum Outcome {
-    // Source frame count. PCM stays packed until the reader can
-    // feed its own decimator. Other codecs fill the shared planes.
     Frame(usize),
     Primed,
     End,
@@ -811,7 +802,7 @@ async fn read_frame<D: BlockDevice>(
     }
     let first = file.position() == 0;
     if let Some(track) = raw {
-        return track.next(volume, file, packet).await;
+        return track.next(volume, file, packet, pcm).await;
     }
     if let Workspace::Aac(aac) = codec
         && aac.is_mp4()
@@ -867,7 +858,7 @@ async fn read_frame<D: BlockDevice>(
         return flac::start(volume, file, packet, pcm, stream).await;
     }
     if first && matches!(&packet[..4], b"RIFF" | b"FORM") {
-        return pcm::start(volume, file, packet, raw).await;
+        return pcm::start(volume, file, packet, pcm, raw).await;
     }
 
     // Each recording establishes one stereo layout and sample rate.
@@ -924,39 +915,15 @@ async fn read_frame<D: BlockDevice>(
     )
 }
 
-// The short render window still consumes either 44.1 or 48 kHz PCM.
-// Reduce the high-rate families before queueing to preserve cue times,
-// display speed, analysis frequency, and the amount of buffered music.
-fn clock(hz: u32) -> Option<(bool, u32)> {
+/// Select the deck's source clock. A true flag selects 48 kHz.
+/// Reject other rates at the header. Downsampling after the read
+/// still costs the full USB bandwidth while the other deck plays.
+fn clock(hz: u32) -> Option<bool> {
     match hz {
-        44_100 | 88_200 | 176_400 => Some((false, hz / 44_100)),
-        48_000 | 96_000 | 192_000 => Some((true, hz / 48_000)),
+        44_100 => Some(false),
+        48_000 => Some(true),
         _ => None,
     }
-}
-
-// Double and quadruple rates occur only in integer files. Each channel
-// has its own half-band history. One shared phase keeps the outputs
-// paired even if a packet ends between two decimation instants.
-fn reduce(pcm: &mut Planes, frames: usize, factor: u32, down: &mut Decimator<2>) -> usize {
-    if factor == 1 {
-        return frames;
-    }
-    let mut out = 0;
-    for i in 0..frames {
-        // The decoder puts the sign at bit 31. Each PCM16 output
-        // replaces an already consumed frame in those same planes.
-        let frame = pcm
-            .each_ref()
-            .map(|plane| i16::try_from(plane[i] >> 16).expect("PCM16"));
-        if let Some(pair) = down.push(frame, factor == 4) {
-            for (plane, sample) in pcm.iter_mut().zip(pair) {
-                plane[out] = i32::from(sample) << 16;
-            }
-            out += 1;
-        }
-    }
-    out
 }
 
 /// Quantize a producer run to the shared seven-hue DJ palette.
@@ -1122,7 +1089,7 @@ pub(crate) fn display_budget(decks: &[Settings; 2], status: &mut crate::Status) 
         }
         status.buffer_ms[i] = u16::try_from(lead).expect("less than a second buffered");
         (status.supply_ms[i], status.sources[i]) =
-            access(&PIPES[i], |q| (q.supply.ms, (q.source_tag(), q.high_rate)));
+            access(&PIPES[i], |q| (q.supply.ms, q.source_tag()));
     }
     delay
 }
@@ -1385,16 +1352,9 @@ impl Player<'_> {
                 }
                 continue;
             }
-            // Reserve queue frames after any sample rate reduction.
-            // At 96 kHz a full PCM turn adds 576 frames, so waiting for
-            // 1,152 free slots would give up 12 ms of usable read-ahead.
-            let reserve = if let Some(s) = &reader.raw {
-                s.reserve()
-            } else if let Some(s) = &reader.flac {
-                s.block.div_ceil(usize::try_from(s.factor).expect("ratio"))
-            } else {
-                FRAME
-            };
+            // FLAC declares its maximum block size. The other formats
+            // deliver at most one MPEG frame's worth of samples per turn.
+            let reserve = reader.flac.as_ref().map_or(FRAME, |s| s.block);
             // A pull during the read can move the needle either way.
             // The sum of retained history and queued audio can only
             // shrink, keeping this reservation valid across the await.
@@ -1461,28 +1421,20 @@ impl Player<'_> {
                     return Ok(true);
                 }
                 Outcome::Frame(frames) => {
-                    let (decoder, rate48, factor) = if let Some(s) = &reader.flac {
-                        (Decoder::Flac, s.rate48, s.factor)
+                    let (decoder, rate48) = if let Some(s) = &reader.flac {
+                        (Decoder::Flac, s.rate48)
                     } else if let Some(s) = &reader.raw {
-                        (Decoder::Pcm, s.rate48, s.factor)
+                        (Decoder::Pcm, s.rate48)
                     } else if let Workspace::Aac(aac) = reader.codec {
-                        (Decoder::Aac, aac.rate() == 48_000, 1)
+                        (Decoder::Aac, aac.rate() == 48_000)
                     } else {
                         let Workspace::Mp3(mp3) = reader.codec else {
                             unreachable!("a FLAC frame establishes its own format")
                         };
-                        (
-                            Decoder::Mp3,
-                            mp3.spec().is_some_and(|s| s.rate == 48_000),
-                            1,
-                        )
+                        let rate48 = mp3.spec().is_some_and(|s| s.rate == 48_000);
+                        (Decoder::Mp3, rate48)
                     };
                     let integer = matches!(decoder, Decoder::Flac | Decoder::Pcm);
-                    let frames = if let Some(raw) = &reader.raw {
-                        raw.unpack(self.packet, frames, self.pcm, &mut reader.down)
-                    } else {
-                        reduce(self.pcm, frames, factor, &mut reader.down)
-                    };
                     // PCM, M4A, and most FLAC files declare a frame count.
                     // After the first packet, total = emitted + remaining.
                     // Map the last emitted frame to a column, excluding
@@ -1495,12 +1447,6 @@ impl Player<'_> {
                         .or_else(|| match &*reader.codec {
                             Workspace::Aac(aac) => aac.remaining(),
                             _ => None,
-                        })
-                        .map(|left| {
-                            // An odd packet may already have supplied the
-                            // first sample of the next decimation period.
-                            left.saturating_sub(u64::from(reader.down.phase()))
-                                .div_ceil(u64::from(factor))
                         });
                     let (at, size) = if let Some(left) = remaining {
                         let emitted = access(reader.pipe, |q| {
@@ -1513,7 +1459,6 @@ impl Player<'_> {
                     if !reader.primed {
                         access(reader.pipe, |q| {
                             q.decoder = decoder;
-                            q.high_rate = reader.raw.as_ref().and_then(pcm::Stream::high_rate);
                             q.trace.rate48 = rate48;
                             if remaining.is_some() {
                                 q.trace.frames = u32::try_from(size).unwrap_or_default();
@@ -2601,6 +2546,16 @@ mod tests {
             high[at + 5] = header;
             high[at + 12..at + 14].copy_from_slice(&crc.to_be_bytes());
         }
+
+        // One 24-bit stereo frame at 96 kHz. COMM precedes SSND so
+        // the player can reject it before reading the sound chunk.
+        let mut aiff = b"FORM\0\0\0\x34AIFF".to_vec();
+        aiff.extend(b"COMM\0\0\0\x12");
+        aiff.extend([0, 2, 0, 0, 0, 1, 0, 24]);
+        aiff.extend([0x40, 15, 0xbb, 0x80, 0, 0, 0, 0, 0, 0]);
+        aiff.extend(b"SSND\0\0\0\x0e");
+        aiff.extend([0; 14]);
+
         let files = [
             FileSpec {
                 short: "STEREO  AAC",
@@ -2643,6 +2598,12 @@ mod tests {
                 name: "",
                 long: false,
                 data: &high,
+            },
+            FileSpec {
+                short: "HIGH    AIF",
+                name: "",
+                long: false,
+                data: &aiff,
             },
             FileSpec {
                 short: "TRACK   MP3",
@@ -2765,6 +2726,8 @@ mod tests {
                 ("CRC.FLA", State::Failed),
                 ("BLOCK.FLA", State::Unsupported(Format::Block)),
                 ("RATE.FLA", State::Unsupported(Format::FlacRate)),
+                ("HIGH.FLA", State::Unsupported(Format::FlacRate)),
+                ("HIGH.AIF", State::Unsupported(Format::PcmRate)),
                 ("BAD.MP3", State::Failed),
                 ("LOSSLESS.MP3", State::Failed),
                 ("RATE.MP3", State::Unsupported(Format::Mp3Rate)),
@@ -2780,13 +2743,15 @@ mod tests {
                     .expect("handle bad stream");
                 assert_eq!(controls.decks[0].usb_audio, state);
                 assert!(controls.decks[1].playing);
+                assert_eq!(access(&pipes[0], |q| q.len), 0);
+                assert_eq!(access(&pipes[1], |q| q.len), 3 * FRAME);
             }
             for (name, rate48, frames) in [
                 ("FAST.MP3", true, 3456),
                 ("STEREO.AAC", false, 6144),
                 ("TRACK.MP3", false, 3456),
                 ("FAST.MP3", true, 3456),
-                ("HIGH.FLA", true, 4096),
+                ("VALID.FLA", false, 8192),
             ] {
                 assert!(controls.load_usb(0));
                 let file = volume.open_file(name).await.expect("clock");

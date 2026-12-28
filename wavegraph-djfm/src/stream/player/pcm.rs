@@ -6,12 +6,11 @@
 //! See the [WAVE format](https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html)
 //! and [AIFF and AIFF-C chunks](https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/AIFF/AIFF.html).
 
-use super::{Decimator, FRAME, Format, Outcome, Packet, Planes};
+use super::{FRAME, Format, Outcome, Packet, Planes};
 use fm1_fat32::{BlockDevice, Error, File, Volume};
 
 pub(super) struct Stream {
     pub(super) rate48: bool,
-    pub(super) factor: u32,
     pub(super) origin: Option<File>,
     big: bool,
     width: usize,
@@ -33,7 +32,7 @@ impl Stream {
         if channels != 2 {
             return Err(Outcome::Unsupported(Format::Channels));
         }
-        let Some((rate48, factor)) = super::clock(rate) else {
+        let Some(rate48) = super::clock(rate) else {
             return Err(Outcome::Unsupported(Format::PcmRate));
         };
         if !matches!(bits, 16 | 24) {
@@ -41,7 +40,6 @@ impl Stream {
         }
         Ok(Self {
             rate48,
-            factor,
             origin: None,
             big,
             width: usize::from(bits / 8),
@@ -82,9 +80,9 @@ impl Stream {
         }
         // AIFF's extended sample rate has a sign, a 15-bit exponent
         // biased by 16383, and a 64-bit significand with an explicit
-        // integer bit. Accept only positive, normalized numbers in the
-        // three exponent ranges containing the supported clocks.
-        if comm[8] != 0x40 || !(14..=16).contains(&comm[9]) || comm[10] & 0x80 == 0 {
+        // integer bit. Both supported rates lie in [2^15, 2^16), so
+        // the biased exponent must be 16383 + 15 = 0x400e.
+        if comm[8] != 0x40 || comm[9] != 0x0e || comm[10] & 0x80 == 0 {
             return Err(Outcome::Unsupported(Format::PcmRate));
         }
         let big = if aifc {
@@ -97,14 +95,10 @@ impl Stream {
             true
         };
         let field = |i: usize| u16::from_be_bytes([comm[i], comm[i + 1]]);
-        // Round the rate to the nearest Hz before matching a clock.
-        // The exponent e = 0x4000 + comm[9] - 16383 = comm[9] + 1.
-        // For the top 32 significand bits S, the rate in half-Hz units
-        // is floor(S * 2^(e - 30)). The unused bits lie entirely below
-        // this cutoff. Rounding the result upward after division by two
-        // accepts tiny representation errors on either side of a clock.
-        let exponent = comm[9] + 1;
-        let twice = word(&comm[10..], true) >> (30 - exponent);
+        // With exponent 15 the top 32 significand bits S represent
+        // S * 2^(15 - 31) Hz. Shifting by 15 retains the half-Hz bit.
+        // Rounding to the nearest Hz tolerates small encoding errors.
+        let twice = word(&comm[10..], true) >> 15;
         let rate = twice.div_ceil(2);
         let mut stream = Self::new(rate, field(0), field(6), big)?;
         stream.remaining = word(&comm[2..], true);
@@ -122,75 +116,12 @@ impl Stream {
         }
     }
 
-    /// A read consumes up to FRAME source frames. Only the filtered
-    /// output occupies ring slots. Round up for the first output of
-    /// a partially filled decimation period after a discontinuity.
-    pub(super) fn reserve(&self) -> usize {
-        FRAME.div_ceil(usize::try_from(self.factor).expect("clock ratio"))
-    }
-
-    /// Unpack one stereo read directly into the queue's clock domain.
-    /// Feed high-rate samples straight to the half-band filters so
-    /// only retained frames make a round trip through the planes.
-    pub(super) fn unpack(
-        &self,
-        packet: &Packet,
-        frames: usize,
-        pcm: &mut Planes,
-        down: &mut Decimator<2>,
-    ) -> usize {
-        let stride = 2 * self.width;
-        let pairs = packet.chunks_exact(stride).take(frames);
-        if self.factor == 1 {
-            for (i, pair) in pairs.enumerate() {
-                pcm[0][i] = self.sample(pair);
-                pcm[1][i] = self.sample(&pair[self.width..]);
-            }
-            return frames;
-        }
-
-        // The filter consumes signed PCM16. In packed 24-bit samples
-        // the low byte comes first only in little-endian containers.
-        // Taking the top two bytes gives exactly the old arithmetic
-        // right shift of each left-justified i32, including negatives.
-        let offset = if self.big { 0 } else { self.width - 2 };
-        let sample = |bytes: &[u8]| {
-            let word = [bytes[offset], bytes[offset + 1]];
-            if self.big {
-                i16::from_be_bytes(word)
-            } else {
-                i16::from_le_bytes(word)
-            }
-        };
-        let mut out = 0;
-        for pair in pairs {
-            let stereo = [sample(pair), sample(&pair[self.width..])];
-            if let Some([left, right]) = down.push(stereo, self.factor == 4) {
-                pcm[0][out] = i32::from(left) << 16;
-                pcm[1][out] = i32::from(right) << 16;
-                out += 1;
-            }
-        }
-        out
-    }
-
-    pub(super) fn high_rate(&self) -> Option<super::super::PcmFormat> {
-        let khz = match (self.rate48, self.factor) {
-            (false, 2) => 88,
-            (true, 2) => 96,
-            (false, 4) => 176,
-            (true, 4) => 192,
-            _ => return None,
-        };
-        let bits = u8::try_from(self.width * 8).expect("16-bit or 24-bit PCM");
-        Some(super::super::PcmFormat { khz, bits })
-    }
-
     pub(super) async fn next<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
         file: &mut File,
         packet: &mut Packet,
+        pcm: &mut Planes,
     ) -> Result<Outcome, Error<D::Error>> {
         // The chunk parser has validated the entire stereo extent.
         // A frame index therefore determines the exact byte location,
@@ -208,12 +139,15 @@ impl Stream {
         // stop exactly at the end of the declared audio extent.
         let n = self.remaining.min(u32::try_from(FRAME).unwrap_or(u32::MAX));
         let frames = usize::try_from(n).map_err(|_| Error::InvalidPosition)?;
-        let len = frames
-            .checked_mul(2 * self.width)
-            .ok_or(Error::InvalidPosition)?;
+        let stride = 2 * self.width;
+        let len = frames.checked_mul(stride).ok_or(Error::InvalidPosition)?;
         let raw = packet.get_mut(..len).ok_or(Error::InvalidPosition)?;
         if volume.read_file(file, raw).await? != raw.len() {
             return Ok(Outcome::Failed);
+        }
+        for (i, pair) in raw.chunks_exact(stride).enumerate() {
+            pcm[0][i] = self.sample(pair);
+            pcm[1][i] = self.sample(&pair[self.width..]);
         }
         self.remaining -= n;
         Ok(Outcome::Frame(frames))
@@ -227,6 +161,7 @@ pub(super) async fn start<D: BlockDevice>(
     volume: &mut Volume<D>,
     file: &mut File,
     packet: &mut Packet,
+    pcm: &mut Planes,
     slot: &mut Option<Stream>,
 ) -> Result<Outcome, Error<D::Error>> {
     let big = &packet[..4] == b"FORM";
@@ -315,7 +250,7 @@ pub(super) async fn start<D: BlockDevice>(
     let Some(stream) = slot else {
         return Ok(Outcome::Failed);
     };
-    stream.next(volume, file, packet).await
+    stream.next(volume, file, packet, pcm).await
 }
 
 #[cfg(test)]
