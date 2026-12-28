@@ -7,6 +7,7 @@ use crate::{
     stream::{LIVE_FRAMES, State, Trace},
 };
 use wavegraph_dj_core::Cues;
+#[cfg(test)]
 use wavegraph_media::key::Key as MusicalKey;
 
 const CLOCKS: u16 = 197;
@@ -37,7 +38,7 @@ pub(super) struct Stamp {
     reveal: Reveal,
     pub window: (bool, u32, u32),
     pub detail_end: u32,
-    pub cursor: u8,
+    pub cursor: Option<u8>,
     pub bpm_tenths: u32,
     pub estimated: bool,
     pub key: &'static str,
@@ -52,7 +53,7 @@ impl Stamp {
         reveal: Reveal::New,
         window: (false, 0, 0),
         detail_end: 0,
-        cursor: 0,
+        cursor: Some(0),
         bpm_tenths: 0,
         estimated: false,
         key: "",
@@ -70,7 +71,13 @@ impl Stamp {
             reveal: Reveal::New,
             window: trace.window(),
             detail_end: trace.detail.end,
-            cursor: trace.cursor(),
+            // A byte offset from a decoder scanning a VBR file says
+            // nothing about the requested position. Wait for a time base.
+            cursor: (deck.usb_audio != State::Seeking
+                || deck.seek == 0
+                || trace.frames != 0
+                || trace.detail.head < trace.detail.total)
+                .then(|| trace.cursor()),
             bpm_tenths,
             estimated: !supplied && bpm_tenths != 0,
             key: trace.key.unwrap_or_default(),
@@ -175,7 +182,7 @@ impl Lane {
     fn new(top: u16, trace: &Trace) -> Self {
         // The display tracks the bin under the needle. One export bin
         // lasts 1/75 s. The live bins each contain 512 source frames.
-        let rate = if trace.rate48 { 48_000 } else { 44_100 };
+        let rate = trace.rate();
         let (bin, frame) = if trace.detail.covers_forward() {
             (rate / 75, trace.detail.head * (rate / 75))
         } else {
@@ -290,14 +297,20 @@ impl CuePreview {
 }
 
 impl<P: Stored> Canvas<'_, P> {
-    pub(super) fn usb_overview(&mut self, y: u16, overview: &[u8], cursor: u8, decoded: bool) {
+    pub(super) fn usb_overview(
+        &mut self,
+        y: u16,
+        overview: &[u8],
+        cursor: Option<u8>,
+        decoded: bool,
+    ) {
         self.rect(0, y, 240, 10, BLACK);
         for x in 0_u16..234 {
             let column = peak(overview, usize::from(x), 234);
             let level = u16::from(column & 31);
             if level != 0 {
                 let half = (4 * level + 15) / 31;
-                let dim = x < u16::from(cursor);
+                let dim = cursor.is_some_and(|at| x < u16::from(at));
                 let ink = if decoded {
                     Ink::analyzed(column, dim)
                 } else {
@@ -306,7 +319,9 @@ impl<P: Stored> Canvas<'_, P> {
                 self.rect(3 + x, y + 4 - half, 1, 1 + 2 * half, ink);
             }
         }
-        self.rect(3 + u16::from(cursor), y, 1, 10, WHITE);
+        if let Some(at) = cursor {
+            self.rect(3 + u16::from(at), y, 1, 10, WHITE);
+        }
     }
 
     pub(super) fn live_lane(
@@ -447,7 +462,8 @@ impl<P: Stored> Canvas<'_, P> {
         } else if state == State::Loading {
             self.small(center, CLOCKS, "READING", MUTED);
         } else if state == State::Seeking {
-            self.small(center, CLOCKS, "SEEK", MUTED);
+            self.usb_clock(center, CLOCKS, "", seconds);
+            self.small(center, CLOCKS + 20, "SEEK", MUTED);
         } else if state == State::Ready {
             self.usb_clock(center, CLOCKS, "", seconds);
             if let Some(left) = remaining {
@@ -519,7 +535,12 @@ impl<P: Stored> Canvas<'_, P> {
 
         // Catalog keys outrank decoder estimates. Both use the picker's
         // notation, and only a valid estimate gets the leading tilde.
-        let source = track.key.or_else(|| MusicalKey::from_label(live.key));
+        let source = track.source_key(live.key);
+        #[cfg(feature = "key-lock")]
+        let source = match (source, shift) {
+            (Some(key), Some(offset)) => Some(crate::controls::key_sync::transpose(key, offset)),
+            _ => source,
+        };
         let mut key = heapless::String::<4>::new();
         if track.key.is_none() && source.is_some() {
             key.push('~').expect("one estimate marker");
@@ -597,6 +618,33 @@ mod tests {
                 assert_eq!(image[span.clone()], reference[span], "{expected}");
             }
         }
+    }
+
+    #[cfg(feature = "key-lock")]
+    #[test]
+    fn key_rail_transposes_the_tag_without_overwriting_the_recording() {
+        let mut track = Visual {
+            key: MusicalKey::from_label("8B"),
+            ..Visual::default()
+        };
+        let live = Stamp {
+            key: "5A",
+            ..Stamp::EMPTY
+        };
+        let mut image = blank();
+        Canvas(&mut image).usb_info(0, 86, &track, live, Some(2));
+        assert_eq!(track.source_key(live.key), MusicalKey::from_label("8B"));
+        track.key = MusicalKey::from_label("10B");
+        let mut reference = blank();
+        Canvas(&mut reference).usb_info(0, 86, &track, live, Some(0));
+        let y = pitch_y(86).midpoint(CLOCKS) + 6;
+        for row in y..y + 13 {
+            let start = usize::from(row) * WIDTH;
+            let span = start..start + usize::from(RAIL);
+            assert_eq!(image[span.clone()], reference[span]);
+        }
+        track.key = None;
+        assert_eq!(track.source_key(live.key), MusicalKey::from_label("5A"));
     }
 
     #[cfg(feature = "key-lock")]
@@ -765,6 +813,57 @@ mod tests {
             assert_eq!(trace.remaining(), Some(120));
             trace.frames += 1;
             assert_eq!(trace.remaining(), Some(121));
+        }
+    }
+
+    #[test]
+    fn cold_cue_and_retarget_show_the_requested_time_before_audio_arrives() {
+        for rate in [44_100_u32, 48_000] {
+            let mut controls = Controls::new();
+            assert!(controls.load_usb(0));
+            controls.decks[0].usb_audio = State::Ready;
+            let mut page = crate::browser::View::default();
+            page.loaded[0] = Some(Visual::default());
+            let mut screen = Screen::new();
+            screen.set_page(page);
+            let mut image = blank();
+            let status = Status::default();
+            let mut trace = Trace::EMPTY;
+            trace.rate48 = rate == 48_000;
+            let bin = if trace.rate48 { 19 } else { 18 };
+            trace.record(bin * LIVE_FRAMES, 0, 255);
+            screen.content(&mut Canvas(&mut image), &controls, status, |_| trace);
+            let row = (86_usize.midpoint(240) + 8) * WIDTH;
+            assert_ne!(image[row + 84], BLACK);
+
+            // Leave both the DAC clock and the decoder at the start.
+            for second in [128, 64] {
+                controls.decks[0].jump(u64::from(rate * second));
+                let dirty = screen.content(&mut Canvas(&mut image), &controls, status, |_| trace);
+                assert!(dirty[0].is_some() && dirty[2].is_some());
+                assert_eq!(image[row + 84], BLACK);
+                assert_eq!(image[row + 83], AXIS);
+                assert_eq!(screen.live[0].cursor, None);
+
+                let mut expected = blank();
+                let mut reference = Canvas(&mut expected);
+                reference.rect(0, CLOCKS, RAIL, 20, BACK);
+                reference.usb_clock(RAIL / 2, CLOCKS, "", second);
+                for y in CLOCKS..CLOCKS + 20 {
+                    let left = usize::from(y) * WIDTH;
+                    let span = left..left + usize::from(RAIL);
+                    assert_eq!(image[span.clone()], expected[span]);
+                }
+            }
+
+            // A remote packet must not repaint a stationary seek. Once
+            // the length is known, show the target on the overview too.
+            trace.record(44 * LIVE_FRAMES, 0, 255);
+            let dirty = screen.content(&mut Canvas(&mut image), &controls, status, |_| trace);
+            assert!(dirty[0].is_none());
+            trace.frames = 128 * rate;
+            screen.content(&mut Canvas(&mut image), &controls, status, |_| trace);
+            assert_eq!(screen.live[0].cursor, Some(117));
         }
     }
 

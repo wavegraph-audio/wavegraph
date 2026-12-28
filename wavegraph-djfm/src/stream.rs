@@ -123,6 +123,21 @@ impl Trace {
         columns: [0; LIVE_COLUMNS],
     };
 
+    pub fn rate(&self) -> u32 {
+        if self.rate48 { 48_000 } else { 44_100 }
+    }
+
+    pub fn detail_row(&self, frame: u32) -> u32 {
+        frame / if self.rate48 { 640 } else { 588 }
+    }
+
+    // A 75 Hz export row spans 588 or 640 frames. Use the same
+    // projection for playback, the requested cue, and sector selection.
+    pub fn position(&mut self, frame: u32) {
+        self.head = frame / 64;
+        self.detail.head = self.detail_row(frame);
+    }
+
     /// Merge one 64-frame run into a 512-frame column. A reverse fill can
     /// retire PCM long before the matching peaks leave this ring. Reset a
     /// slot only when it no longer represents the same absolute column.

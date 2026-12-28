@@ -252,6 +252,19 @@ impl Queue {
         self.eof = false;
     }
 
+    // During a long MP3 search the reader walks real packet boundaries
+    // for VBR accuracy. Keep two seconds of live history, one extra bin
+    // for display rounding, and one full packet to warm both filters.
+    // The packet being considered also has to fit before that interval.
+    fn scan_mp3(&self, target: u32) -> bool {
+        let past = 2 * self.trace.rate() + LIVE_FRAMES;
+        let packets = u32::try_from(2 * FRAME).expect("two packets");
+        matches!(self.decoder, Decoder::Mp3)
+            && self.backfill.is_none()
+            && self.len == 0
+            && target.saturating_sub(self.consumed) >= past + packets
+    }
+
     // Only complete, discarded MP3 packets can skip synthesis. Keep a
     // full two-granule packet before the first useful frame, including
     // when the requested history begins partway through a packet.
@@ -263,13 +276,21 @@ impl Queue {
                 .is_some_and(|fill| fill.first.saturating_sub(fill.next) >= two_packets)
     }
 
-    // The reader owns the backfill cursor for the entire USB turn.
-    // The DAC can move the needle but cannot publish or retarget a fill.
+    // A reverse fill owns a separate cursor. During a forward scan
+    // the motor is stopped and the queue is empty. A skipped packet
+    // breaks continuity with both the PCM history and the live peaks.
     fn advance_preroll(&mut self) -> u32 {
-        debug_assert!(self.prime_mp3());
-        let fill = self.backfill.as_mut().expect("MP3 reverse fill");
-        fill.next += u32::try_from(FRAME).expect("one packet");
-        fill.next
+        let packet = u32::try_from(FRAME).expect("one packet");
+        if let Some(fill) = &mut self.backfill {
+            fill.next += packet;
+            fill.next
+        } else {
+            debug_assert_eq!(self.len, 0);
+            self.history = 0;
+            self.trace.end = 0;
+            self.position(self.consumed + packet);
+            self.consumed
+        }
     }
 
     fn source_tag(&self) -> [u8; 2] {
@@ -375,12 +396,16 @@ impl Queue {
         out.change = 0;
         out.travel = None;
         out.starved = false;
-        out.seconds = 0;
+        let rate = self.trace.rate();
         out.frame = u32::try_from(deck.seek).unwrap_or_default();
         if !deck.usb || deck.usb_audio != State::Ready {
+            out.seconds = if deck.usb_audio == State::Seeking {
+                out.frame / rate
+            } else {
+                0
+            };
             return;
         }
-        let rate = if self.trace.rate48 { 48000 } else { 44100 };
         out.frame = self.consumed;
         out.seconds = self.consumed / rate;
         let (start, finish, scratch) = self.speeds(deck, rate);
@@ -659,14 +684,23 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Refill when fewer than `ahead` rows remain after the head. On
-    /// a seek, start at the sector covering the oldest visible row.
+    /// During preroll, fetch the sector under the requested needle
+    /// first. Refill its neighbors without following the scan cursor.
     fn next_detail(&self, ahead: u32) -> Option<(u32, u32)> {
         let detail = self.detail?;
+        let seeking = !self.primed && self.target != 0;
         let (head, start, end, reverse) = access(self.pipe, |q| {
             let d = &q.trace.detail;
-            (d.head, d.first, d.end, q.backfill.is_some())
+            let head = if seeking {
+                q.trace.detail_row(self.target)
+            } else {
+                d.head
+            };
+            (head, d.first, d.end, q.backfill.is_some())
         });
+        if seeking && !(start..end).contains(&head) && head < detail.columns.div_ceil(2) {
+            return Some((head / 256 * 256, end));
+        }
         // A 32-row reserve gives about 340 ms at 1.25x reverse. A
         // 768-row ring can hold the leading 300 rows, trailing 182,
         // and one sector of up to 256 without alternating evictions.
@@ -1203,15 +1237,17 @@ impl Player<'_> {
         let next = self.next;
         let other = next ^ 1;
         let mut rates = [0; 2];
-        let mut seeking = false;
+        let mut pending = false;
         let wheels = self
             .readers
             .each_ref()
             .map(|r| access(r.pipe, |q| q.backspin));
         input(&mut |controls| {
-            for ((rate, d), wheel) in rates.iter_mut().zip(&controls.decks).zip(wheels) {
-                seeking |= d.usb_audio == State::Seeking;
-                *rate = travel_rate(d, wheel);
+            for (i, d) in controls.decks.iter().enumerate() {
+                let r = &self.readers[i];
+                pending |= d.usb_audio == State::Seeking
+                    && (r.primed || r.revision != d.cue || u64::from(r.target) != d.seek);
+                rates[i] = travel_rate(d, wheels[i]);
             }
         });
         // After an underrun a forward deck consumes no PCM until it has
@@ -1235,24 +1271,27 @@ impl Player<'_> {
         let lead = lead_ms(self.readers[other].pipe, rates[other]);
         let next_lead = lead_ms(self.readers[next].pipe, rates[next]);
         let available = lead.min(next_lead);
-        if !seeking
-            && available >= DETAIL_LEAD_MS
-            && self.readers.iter().all(|r| r.start.is_none() || r.primed)
-        {
+        // Accept a replacement cue before spending a turn on the old
+        // destination. Once accepted, keep servicing the playing deck's
+        // waveform even if its partner has many packets left to scan.
+        if !pending && available >= DETAIL_LEAD_MS {
+            let settled = self.readers.iter().all(|r| r.start.is_none() || r.primed);
             // The visible half spans two seconds. Request a refill
             // with one second to spare, or two when audio is healthy.
             // At most 300 + 256 new rows leave 212 of 768 for history.
             let urgent = HALF_WINDOW + 75;
             for ahead in [urgent, 2 * HALF_WINDOW] {
-                if ahead > urgent && available < LEAD_MS {
+                if ahead > urgent && (!settled || available < LEAD_MS) {
                     break;
                 }
-                if let Some(i) = self
-                    .readers
-                    .iter()
-                    .position(|r| r.next_detail(ahead).is_some())
-                {
-                    return Some(i);
+                for primed in [true, false] {
+                    if let Some(i) = self.readers.iter().position(|r| {
+                        r.primed == primed
+                            && (primed || r.target != 0)
+                            && r.next_detail(ahead).is_some()
+                    }) {
+                        return Some(i);
+                    }
                 }
             }
         }
@@ -1309,11 +1348,19 @@ impl Player<'_> {
                 });
                 return Ok(true);
             }
+            if changed && seeking && target != 0 && reader.next_detail(HALF_WINDOW).is_some() {
+                // The target now belongs to this reader. Recheck the
+                // partner's lead and fetch visible detail before decoding.
+                return Ok(true);
+            }
 
             if backward && !changed && reader.primed && !reader.backspin() {
                 continue;
             }
-            let (len, eof, prime_mp3) = access(reader.pipe, |q| (q.len, q.eof, q.prime_mp3()));
+            let (len, eof, prime_mp3) = access(reader.pipe, |q| {
+                let scan = seeking && !reader.primed && q.scan_mp3(target);
+                (q.len, q.eof, scan || q.prime_mp3())
+            });
             if eof {
                 if len == 0 {
                     // Re-prime at the beginning, paused. No sample from
@@ -1385,8 +1432,8 @@ impl Player<'_> {
             };
             let state = match outcome {
                 Outcome::Primed => {
-                    // Count the actual USB and decoder work. No PCM, peak,
-                    // estimate or playback position belongs to this packet.
+                    // Keep the packet index without publishing discarded PCM.
+                    // Yield to new requests even if a scan hits the FAT cache.
                     let end = access(reader.pipe, |q| {
                         #[cfg(target_os = "none")]
                         q.supply.record(
@@ -1398,6 +1445,9 @@ impl Player<'_> {
                         q.advance_preroll()
                     });
                     reader.remember(i, input, end, FRAME);
+                    if seeking {
+                        embassy_futures::yield_now().await;
+                    }
                     return Ok(true);
                 }
                 Outcome::Frame(frames) => {
@@ -1458,10 +1508,10 @@ impl Player<'_> {
                     let x = (at.saturating_sub(1) * 234) / size;
                     let x = usize::try_from(x).unwrap_or_default();
                     publish(self.pcm, frames, integer, reader.pipe, x, |samples| {
-                        // A reverse fill resets before each interval.
-                        // Such short fragments cannot train a stable
-                        // tempo or key. Preserve the last good estimates.
-                        if !backward {
+                        // Short reverse fills and discarded seek prefixes
+                        // cannot train a stable tempo or key. Keep the last
+                        // good estimates until playback can resume.
+                        if !backward && !seeking {
                             reader.estimate.push(samples, rate48, reader.detect);
                         }
                         hue(&mut reader.crossover, samples, rate48)
@@ -1971,6 +2021,40 @@ mod tests {
                 player.prioritize(&mut |f| f(&mut controls)).is_none(),
                 "CUE takes priority"
             );
+
+            // A saved cue is beyond every decoded packet. Service A's
+            // visible shortage, then read the sector under B's requested
+            // needle, even though B's decoder is still near the start.
+            let target = 576_u32 * 588;
+            controls.decks[1].jump(u64::from(target));
+            // The fixture only contains analysis, so trying to decode
+            // even one packet before servicing the cue would fail.
+            player.next = 1;
+            assert!(
+                player
+                    .pump(&mut volume, &mut |f| f(&mut controls))
+                    .await
+                    .expect("accept cue")
+            );
+            assert_eq!(controls.decks[1].usb_audio, State::Seeking);
+            access(&pipes[0], |q| q.trace.detail.head = 150);
+            for i in [0, 1] {
+                assert_eq!(player.prioritize(&mut |f| f(&mut controls)), Some(i));
+                assert!(
+                    player
+                        .pump(&mut volume, &mut |f| f(&mut controls))
+                        .await
+                        .expect("detail during seek")
+                );
+            }
+            access(&pipes[0], |q| assert!(q.trace.detail.ready()));
+            access(&pipes[1], |q| {
+                assert!(q.consumed < target);
+                assert_eq!(q.trace.detail.end, 768);
+                assert_eq!(q.trace.detail.peak(576), Some(19));
+            });
+            controls.decks[1].jump(0);
+            assert_eq!(player.prioritize(&mut |f| f(&mut controls)), None);
         });
     }
 

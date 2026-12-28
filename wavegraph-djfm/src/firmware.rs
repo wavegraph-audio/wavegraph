@@ -329,7 +329,7 @@ mod app {
                                         let staged = archive.borrow_mut().edit(i, pad, frame);
                                         self.shared().input.lock(|(c, _)| {
                                             if staged {
-                                                c.cue_save = crate::hot_cues::Save::Dirty;
+                                                c.cue_save = c.cue_save.edited();
                                             } else {
                                                 c.volatile_cues = true;
                                             }
@@ -403,10 +403,13 @@ mod app {
             }
             #[cfg(feature = "browser")]
             let mut intro = crate::startup::Intro::Pending;
+            #[cfg(feature = "browser")]
+            let mut watch = false;
             let (settings, fx, master) = self.shared().input.lock(|(c, m)| {
                 #[cfg(feature = "browser")]
                 {
                     intro = c.intro;
+                    watch = c.watch_cues();
                 }
                 (c.decks, c.fx, *m)
             });
@@ -426,9 +429,16 @@ mod app {
             let Some(output) = self.output.as_mut() else {
                 return;
             };
+            #[cfg(feature = "browser")]
+            let mut quiet = false;
             let Some(half) = self
                 .driver
-                .refill_with_ready_wait(output, master, wait, |_, _| {})
+                .refill_with_ready_wait(output, master, wait, |_, _pcm| {
+                    #[cfg(feature = "browser")]
+                    if watch {
+                        quiet = crate::hot_cues::quiet(_pcm);
+                    }
+                })
                 .expect("CPU1 healthy")
             else {
                 return;
@@ -436,6 +446,12 @@ mod app {
             let accepted = half.current && half.result == Refill::Written;
             let dma_gap = half.dma_gap;
             let finished = half.completed.map(|job| job.slot.status);
+            #[cfg(feature = "browser")]
+            if watch {
+                self.shared().input.lock(|(c, _)| {
+                    c.cue_save = c.cue_save.observe(quiet && accepted && !dma_gap);
+                });
+            }
             #[cfg(feature = "key-lock")]
             if finished.is_some_and(|s| s.key_fault) {
                 self.shared().input.lock(|(controls, _)| {
@@ -580,7 +596,7 @@ mod app {
                         let line: &[u8] = match controls.cue_save {
                             Save::Failed => b"CUE SAVE FAILED - RETRY",
                             _ if controls.volatile_cues => b"SOME CUES RAM ONLY",
-                            Save::Dirty => b"HOT CUES UNSAVED",
+                            Save::Dirty(_) => b"HOT CUES UNSAVED",
                             _ => b"",
                         };
                         if !line.is_empty() {

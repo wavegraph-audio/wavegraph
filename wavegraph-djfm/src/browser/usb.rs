@@ -489,6 +489,11 @@ async fn session(
                     bpm,
                     key,
                 );
+                #[cfg(feature = "key-lock")]
+                {
+                    let source = track.visual.source_key(key);
+                    input(&mut |c| c.keys[i] = source);
+                }
                 refreshed = true;
             }
         }
@@ -567,10 +572,16 @@ async fn session(
                         archive
                             .borrow_mut()
                             .attach(i, label.serial.get(), track.fingerprint);
+                    #[cfg(feature = "key-lock")]
+                    let source = track.visual.source_key(key);
                     input(&mut |controls| {
                         controls.cues[i] = cues;
                         controls.set_bpm(i, track.visual.bpm);
                         controls.estimate_bpm(i, bpm);
+                        #[cfg(feature = "key-lock")]
+                        {
+                            controls.keys[i] = source;
+                        }
                     });
                     player.install(
                         i,
@@ -598,6 +609,10 @@ async fn session(
                                 && (1..100_000).contains(&track.visual.bpm)
                             {
                                 input(&mut |controls| controls.set_bpm(i, track.visual.bpm));
+                            }
+                            #[cfg(feature = "key-lock")]
+                            if let Some(key) = slot.as_ref().and_then(|track| track.visual.key) {
+                                input(&mut |c| c.keys[i] = Some(key));
                             }
                             if let Some(detail) =
                                 slot.as_mut().and_then(|track| track.detail.take())
