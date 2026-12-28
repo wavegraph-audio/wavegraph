@@ -864,6 +864,14 @@ PCM is decoded. Both decks and the desktop use green (`#68D84A`) for
 peaks without spectral data, including exported previews. No analysis
 files are written to the drive.
 
+The `+` on HOME means the exported heights cover the visible window.
+PWV3 stores intensity in its upper bits, so the player still needs PCM
+for the hue. With the full scratch history retained, the standard USB
+build has room for 9,600 frames ahead of the playhead, about 200 to
+218 ms. Most of the two seconds below it can stay green even on pause.
+When equally tall peaks share a pixel, a measured hue wins over green
+fallback. New measurements repaint the lane even if the deck is stopped.
+
 When a catalog track may have exported detail, the centerline and
 playhead appear first. The lane waits for the export, a confirmed miss,
 or up to half a second after **READY**. PLAY takes priority immediately.
@@ -1042,6 +1050,16 @@ ffmpeg -framerate 30 -i target/djfm-preview/frame-%04d.ppm \
     -f s16le -ar 44118 -ac 2 -i target/djfm-preview/mix.s16le \
     -vf 'scale=960:960:flags=neighbor,format=yuv420p' \
     -c:v libx264 -crf 15 -c:a aac -ar 48000 target/djfm-preview/mix.mp4
+```
+
+The host tests replay the dirty rectangles sent to the LCD and check
+the resulting RGB565 colors on both decks. The Linux CI job also uses
+Kani to check which live bins are resident, how a measured hue combines
+with a PWV3 height, and how equal peaks share a pixel. To run those
+checks with Kani installed, use the following command.
+
+```sh
+cargo kani -p wavegraph-djfm --bin wavegraph-djfm --features browser --harness color_checks --output-format terse
 ```
 
 ## Build and flash

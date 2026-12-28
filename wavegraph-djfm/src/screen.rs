@@ -413,14 +413,12 @@ impl Screen {
                 let draw_lane = redraw
                     || changed_cues
                     || old.window != live.window
-                    || old.detail_end != live.detail_end
-                    || old.overview_end != live.overview_end
                     || old.end_frame != live.end_frame;
                 if controls.overview
                     && !controls.diagnostics
                     && (redraw
                         || old.cursor != live.cursor
-                        || (track.overview.is_empty() && old.overview_end != live.overview_end))
+                        || (track.overview.is_empty() && old.overview != live.overview))
                 {
                     let y = if i == 0 { 0 } else { mix / 2 };
                     let peaks = if track.overview.is_empty() {

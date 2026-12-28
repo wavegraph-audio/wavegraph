@@ -1986,7 +1986,9 @@ mod tests {
                 reader.rewind(1);
                 access(&pipes[0], |q| {
                     q.trace.rate48 = rate48;
-                    assert_eq!(q.trace.window(), (false, 0, 0));
+                    let mut empty = Trace::EMPTY;
+                    empty.rate48 = rate48;
+                    assert_eq!(q.trace.window(), empty.window());
                 });
                 for at in [0, 64, 320, 576] {
                     access(&pipes[0], |q| {
@@ -2300,7 +2302,10 @@ mod tests {
             q.position(405 * stride);
             assert!(!q.trace.detail.ready());
             assert_eq!(q.source_tag()[1], b'~');
-            assert_eq!(q.trace.window(), (true, 405, 768));
+            let window = q.trace.window();
+            assert!(window.exported);
+            assert_eq!(window.head, 405);
+            assert_eq!(window.detail, (256, 1024, 1600));
             assert_eq!(q.trace.peak(-150), Some(29));
             assert_eq!(q.trace.peak(-149), Some(11));
             assert_eq!(q.trace.peak(0), Some(11));
