@@ -9,6 +9,9 @@ repository.workspace = true
 categories = ["multimedia::audio", "multimedia::encoding", "embedded", "no-std"]
 keywords = ["aac", "mpeg", "audio", "decoder"]
 
+[features]
+alloc = ["wavegraph-codec/alloc"]
+
 [dependencies]
 wavegraph-codec = { workspace = true, features = ["mpeg", "dsp"] }
 libm = "0.2"

@@ -181,8 +181,8 @@ fn publish(
     metadata: TrackMetadata,
     estimate: Option<usize>,
     notify: &mut impl FnMut(LoadEvent),
-    mut next: impl FnMut() -> Result<Option<Vec<u8>>, symphonia::core::errors::Error>,
-) -> Result<(), symphonia::core::errors::Error> {
+    mut next: impl FnMut() -> io::Result<Option<Vec<u8>>>,
+) -> io::Result<()> {
     if let Some(load) = owner.upgrade() {
         let _ = load.header.set((metadata.track.clone(), estimate));
         notify(LoadEvent::Metadata(metadata));

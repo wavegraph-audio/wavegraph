@@ -28,3 +28,5 @@ TPE1 = "TPE1"
 TKE = "TKE"
 # ISO base media file format track box.
 trak = "trak"
+# ISO base media file format track run box.
+trun = "trun"

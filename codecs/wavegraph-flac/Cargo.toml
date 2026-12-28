@@ -9,6 +9,9 @@ repository.workspace = true
 categories = ["multimedia::audio", "multimedia::encoding", "embedded", "no-std"]
 keywords = ["flac", "audio", "decoder"]
 
+[features]
+alloc = ["wavegraph-codec/alloc"]
+
 [dependencies]
 bytemuck.workspace = true
 wavegraph-codec.workspace = true

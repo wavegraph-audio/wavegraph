@@ -20,6 +20,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(feature = "alloc")]
+pub mod container;
+
 mod common;
 mod layer3;
 mod synthesis;

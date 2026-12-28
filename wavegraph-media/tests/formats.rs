@@ -38,6 +38,38 @@ fn discoveries_follow_the_compiled_formats() {
     }
 }
 
+#[cfg(feature = "wav")]
+#[test]
+fn invalid_wave_layout_never_reaches_the_first_page() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("layout.wav");
+    // The fixture is WAVEFORMATEXTENSIBLE with two packed 24-bit channels.
+    // Both the browser and the asynchronous loader must reject a bad layout
+    // before exposing a track or publishing any audio.
+    for (field, value) in [
+        (22..24, 0_u16),
+        (22..24, u16::MAX),
+        (32..34, 2),
+        (38..40, 25),
+    ] {
+        let mut bytes = *include_bytes!("fixtures/tone.wav");
+        bytes[field].copy_from_slice(&value.to_le_bytes());
+        std::fs::write(&path, bytes)?;
+        assert!(read_track(&path).is_err());
+        let (send, receive) = mpsc::channel();
+        let load = Load::open_with_events(&path, move |event| {
+            let _ = send.send(event);
+        })?;
+        assert!(matches!(
+            receive.recv_timeout(Duration::from_secs(5))?,
+            LoadEvent::Finished
+        ));
+        assert!(load.error().is_some());
+        assert_eq!(load.frames(), 0);
+    }
+    Ok(())
+}
+
 #[test]
 fn scan_and_decode_agree_on_codecs_and_display_tags() -> Result<(), Box<dyn Error>> {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -113,13 +145,15 @@ fn scan_and_decode_agree_on_codecs_and_display_tags() -> Result<(), Box<dyn Erro
         assert!(matches!(event, LoadEvent::Finished), "{name}");
         assert_eq!(load.error(), None, "{name}");
         assert!(load.clip().is_complete(), "{name}");
-        if matches!(
-            name,
-            "tone.wav" | "tone.aiff" | "tone.flac" | "lossless.m4a"
-        ) {
-            // 1,764 source frames at 22,050 Hz resample to twice as many.
-            assert_eq!(load.frames(), 3528, "{name}");
-        }
+        // The source rate is half the graph rate. Vorbis ends at the final
+        // granule (1,764), MP3 keeps 1,775 frames after the LAME trim, and
+        // AAC preserves all three 1,024-frame packets including priming.
+        let native_frames = match name {
+            "tone.mp3" => 1775,
+            "aac.m4a" | "raw.aac" | "tagged.adts" => 3072,
+            _ => 1764,
+        };
+        assert_eq!(load.frames(), 2 * native_frames, "{name}");
         assert_stereo_tone(load.clip(), name);
     }
     Ok(())

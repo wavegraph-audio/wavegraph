@@ -60,4 +60,5 @@ jobs:
         if: env.PACKAGE == 'wavegraph-codec'
         run: cargo build --locked -p wavegraph-codec --features dsp --target thumbv7em-none-eabihf
       - run: cargo build --locked -p "$PACKAGE" --lib --no-default-features --target thumbv7em-none-eabihf
+      - run: cargo build --locked -p "$PACKAGE" --lib --all-features --target thumbv7em-none-eabihf
       - run: cargo doc --locked -p "$PACKAGE" --all-features --no-deps

@@ -16,8 +16,8 @@ through `cap-std`.
 
 ## Desktop file decoding
 
-Each format feature enables the `std` loader, upstream Symphonia container
-and tag readers, and the corresponding [WaveGraph decoder](../codecs/).
+Each format feature enables the `std` loader and the corresponding
+[WaveGraph container, tag, and packet readers](../codecs/).
 WAV and AIFF share the PCM decoder. Choose any combination. WaveGraph DJ
 enables all seven by default.
 
@@ -30,6 +30,11 @@ enables all seven by default.
 | `flac` | Native FLAC (`.flac`) | Vorbis comments and FLAC pictures |
 | `aac` | AAC-LC in MP4 (`.m4a`, `.mp4`) or ADTS (`.aac`, `.adts`) | MP4/iTunes item-list tags and cover art, or leading ID3v2 on ADTS |
 | `alac` | Apple Lossless in MP4 (`.m4a`, `.mp4`, `.alac`) | MP4/iTunes item-list tags and cover art |
+
+The Ogg reader also accepts FLAC when both `vorbis` and `flac` are enabled.
+The MP4 reader selects the first supported mono or stereo audio track.
+With the corresponding decoders enabled it also accepts MP3, FLAC, and
+QuickTime PCM in the same container.
 
 `supports_path` checks the filename extension for discovery and drag-and-drop.
 `read_track` probes the audio track and returns its display fields without

@@ -36,13 +36,19 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --target thumbv7em-none-eabihf --no-self-update
+      - name: Keep Symphonia out of the workspace dependency graph
+        run: |
+          cargo +stable tree --locked --workspace --all-features --target all --prefix none --format '{p}' > "$RUNNER_TEMP/packages"
+          if grep -E '^(wavegraph-)?symphonia(-| )' "$RUNNER_TEMP/packages"; then
+            exit 1
+          fi
       - run: cargo +stable test -p wavegraph-media --locked --no-default-features
       - run: cargo +stable test -p wavegraph-media --locked --no-default-features --features alloc
       - run: cargo +stable test -p wavegraph-media --locked --no-default-features --features std
       - run: cargo +stable test -p wavegraph-media --locked --all-features
       - name: Test each format independently
         run: |
-          for format in mp3 wav aiff vorbis flac aac alac; do
+          for format in decode mp3 wav aiff vorbis flac aac alac; do
             cargo +stable test -p wavegraph-media --locked --no-default-features --features "$format" --test formats
           done
       - run: cargo +stable build -p wavegraph-media --locked --release --no-default-features --target thumbv7em-none-eabihf

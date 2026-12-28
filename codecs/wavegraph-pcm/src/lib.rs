@@ -9,75 +9,18 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(feature = "alloc")]
+pub mod container;
+
 use core::num::NonZeroUsize;
-use core::ops::RangeInclusive;
+pub use wavegraph_codec::PcmFormat;
 use wavegraph_codec::{AudioSpec, Error, Result, decode_error};
 
 #[cfg(test)]
 mod tests;
-
-/// Encoding and byte order of each interleaved sample.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PcmFormat {
-    /// Signed 8-bit.
-    S8,
-    /// Unsigned 8-bit.
-    U8,
-    /// Signed 16-bit, little-endian.
-    S16Le,
-    /// Signed 16-bit, big-endian.
-    S16Be,
-    /// Unsigned 16-bit, little-endian.
-    U16Le,
-    /// Unsigned 16-bit, big-endian.
-    U16Be,
-    /// Signed packed 24-bit, little-endian.
-    S24Le,
-    /// Signed packed 24-bit, big-endian.
-    S24Be,
-    /// Unsigned packed 24-bit, little-endian.
-    U24Le,
-    /// Unsigned packed 24-bit, big-endian.
-    U24Be,
-    /// Signed 32-bit, little-endian.
-    S32Le,
-    /// Signed 32-bit, big-endian.
-    S32Be,
-    /// Unsigned 32-bit, little-endian.
-    U32Le,
-    /// Unsigned 32-bit, big-endian.
-    U32Be,
-    /// IEEE binary32, little-endian.
-    F32Le,
-    /// IEEE binary32, big-endian.
-    F32Be,
-    /// IEEE binary64, little-endian.
-    F64Le,
-    /// IEEE binary64, big-endian.
-    F64Be,
-    /// ITU-T G.711 A-law.
-    ALaw,
-    /// ITU-T G.711 mu-law.
-    MuLaw,
-}
-
-impl PcmFormat {
-    // Integer PCM in WAV and AIFF places valid bits at the most significant
-    // end of the container. Precision affects validation, never packet stride.
-    #[inline]
-    const fn layout(self) -> (usize, RangeInclusive<u32>) {
-        use PcmFormat::*;
-        match self {
-            S8 | U8 => (1, 1..=8),
-            S16Le | S16Be | U16Le | U16Be => (2, 1..=16),
-            S24Le | S24Be | U24Le | U24Be => (3, 1..=24),
-            S32Le | S32Be | U32Le | U32Be => (4, 1..=32),
-            F32Le | F32Be => (4, 32..=32),
-            F64Le | F64Be => (8, 64..=64),
-            ALaw | MuLaw => (1, 16..=16),
-        }
-    }
-}
 
 /// Convert complete interleaved PCM packets to signed 16-bit samples.
 /// The decoder retains only the stream format and frame stride.
@@ -204,19 +147,12 @@ fn convert<const N: usize>(
     Ok(())
 }
 
-// The symmetric scale 2^15 maps -1 exactly to i16::MIN. Rust's saturating
-// float-to-integer conversion maps +1 to i16::MAX, truncates fractions
-// toward zero, and maps NaN to silence, as in Symphonia's FromSample.
-// Keep the input precision throughout so a value just below an integer
-// boundary in f64 cannot round up through an intermediate f32.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Truncation toward zero is the PCM conversion."
-)]
 fn from_f32(value: f32) -> i16 {
-    (value * 32_768.0) as i16
+    wavegraph_codec::IntoPcm16::into_pcm16(value)
 }
 
+// Keep the source precision through scaling. Rounding to f32 first could
+// move a value just below an integer boundary up to the next PCM word.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "Truncation toward zero is the PCM conversion."

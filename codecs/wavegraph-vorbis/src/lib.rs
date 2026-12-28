@@ -19,6 +19,9 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(feature = "alloc")]
+pub mod ogg;
+
 mod common;
 mod compact;
 mod dsp;

@@ -17,11 +17,32 @@ and convert sample rates. Each decoder returns a frame count per channel.
 ## Hosts
 
 [wavegraph-media](../wavegraph-media/) selects decoders with its existing
-seven format features. WAV and AIFF share PCM. The desktop loader uses
-upstream Symphonia for container readers and metadata. Its MP3, FLAC, and
-ADTS readers ship in packages that also contain decoders. WaveGraph calls
-only the readers from those packages. The loader owns gapless trimming,
-stereo PCM16 conversion, and resampling.
+seven format features. The loader keeps one buffered file handle, asks a
+WaveGraph reader for each packet, and publishes stereo PCM16 pages at
+44.1 kHz. A library scan stops after reading the header and display tags.
+
+Enable `alloc` to use the readers without `std`. Implement
+`wavegraph_codec::container::Source` for the storage backend or pass a
+byte slice. The caller supplies a `Tags` sink and a reusable packet buffer.
+Feed each packet to its decoder before discarding the `Trim` counts from
+the beginning and end of the decoded frames. This keeps the decoder's
+history intact and advances the resampler only for audible samples.
+Use `Track::frames` for progress estimates, never to truncate a VBR stream.
+
+| Reader | Crate and module |
+| --- | --- |
+| WAV, AIFF, and AIFF-C | `wavegraph_pcm::container` |
+| MP3 and Xing, LAME, and VBRI timing | `wavegraph_mp3::container` |
+| Native and Ogg FLAC | `wavegraph_flac::container` |
+| Vorbis packets and granule positions | `wavegraph_vorbis::ogg` |
+| AAC-LC in ADTS | `wavegraph_aac::adts` |
+| MP4 sample tables, fragments, and iTunes tags | `wavegraph_codec::container::mp4` |
+| ID3, Ogg framing, and Xiph comments and pictures | `wavegraph_codec::container::{id3, ogg, xiph}` |
+
+For Vorbis, split `track.extra` at byte 30 to get the identification
+and setup packets. Construct the decoder from those packets, then call
+`track.reader.configure(&decoder)?` before reading audio. The reader uses
+the decoder's block sizes to turn page granules into packet trims.
 
 [wavegraph-djfm](../wavegraph-djfm/) reads native MP3 and FLAC from USB
 and uses the two packet decoders directly. Its existing WAV and AIFF path
@@ -53,6 +74,7 @@ Existing calls to `decode_with_scratch` always use the scaled DCT.
 
 These crates derive from the [WaveGraph Symphonia fork at 6eaec30](https://github.com/wavegraph-audio/symphonia/tree/6eaec306d9c763c32f5cf252bc722faeec997011).
 The corresponding upstream project is [Symphonia](https://github.com/pdeljanov/Symphonia).
+The container and metadata readers adapt its 0.6.1 audio formats.
 Keep the MPL-2.0 license and file notices when porting fixes.
 
 | Original source | WaveGraph location |
