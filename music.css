@@ -73,6 +73,16 @@
   background: radial-gradient(#35413f 1px, transparent 1px) center/8px 8px #101918;
 }
 .hardware img { max-width: 240px; }
+.fm1-panel {
+  width: 100%;
+  height: 240px;
+  color: #1c1e21;
+  fill: #eceee7;
+  --rim: #727c7b;
+  --bezel: #070809;
+  --button: #42474c;
+  --keybed: #303538;
+}
 .hero { align-items: center; }
 .hero .art { background: transparent; }
 .portable .hero img { max-width: 420px; }
