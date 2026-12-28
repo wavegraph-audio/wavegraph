@@ -13,14 +13,16 @@ export WAVEGRAPH_BUILD_STD_FEATURES="${WAVEGRAPH_BUILD_STD_FEATURES:-compiler-bu
 export WAVEGRAPH_TARGET_RUSTFLAGS="${WAVEGRAPH_TARGET_RUSTFLAGS:--Zlocation-detail=file} --cfg pi32v2_dsp"
 # Limit inlining on the final browser link to fit the app partition.
 export WAVEGRAPH_LTO_INLINEHINT_THRESHOLD="${WAVEGRAPH_LTO_INLINEHINT_THRESHOLD:-75}"
-# Compare the same player and USB scheduler with linear interpolation.
-feature=phase-fir
-if [ "${1:-}" = --key-lock ]; then
-    feature=key-lock
-    export WAVEGRAPH_TARGET_RUSTFLAGS="$WAVEGRAPH_TARGET_RUSTFLAGS --cfg pi32v2_legacy_copex"
-    shift
-elif [ "${1:-}" = --linear ]; then
+# Both USB players include the phase vocoder. Accept the old spelling
+# so existing build commands keep working.
+feature=key-lock
+if [ "${1:-}" = --linear ]; then
     feature=browser
     shift
+else
+    if [ "${1:-}" = --key-lock ]; then
+        shift
+    fi
+    export WAVEGRAPH_TARGET_RUSTFLAGS="$WAVEGRAPH_TARGET_RUSTFLAGS --cfg pi32v2_legacy_copex"
 fi
 exec "$(dirname "$0")/build-hercules.sh" --features "$feature" "$@"

@@ -4,6 +4,9 @@ Back up the FM-1 before switching firmware. DJFM cannot read another
 instrument's projects. Use the USB-enabled black FM-1 (chip ID `0x6f01`).
 The library drive stays read-only and the Mix Ultra uses Bluetooth.
 
+Each track loads with key lock on at zero semitones. In MIX, turn
+PRESETS to focus a deck and tap EDIT to toggle its lock.
+
 To keep pending hot cues, stop both decks and press SAVE. Wait for the
 write to finish before switching firmware. An update discards unsaved
 edits.

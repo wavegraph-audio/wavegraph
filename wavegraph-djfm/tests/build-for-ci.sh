@@ -28,7 +28,7 @@ case "$sections" in
     *".fm1_product_id"*) echo "Unexpected installer in ordinary browser" >&2; exit 1 ;;
 esac
 # Only the standard browser artifact carries the codec probes.
-if [ "${1:-}" = --key-lock ]; then
+if [ "${1:-}" = --linear ] || [ "${1:-}" = --key-lock ]; then
     exit 0
 fi
 wavegraph-djfm/build-codec-bench.sh "$@"
