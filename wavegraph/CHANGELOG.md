@@ -4,7 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## Unreleased
+## 0.3.0 (2026-12-27)
+
+- Play MIDI files and record the stereo master as 24-bit WAV with the
+  `hardware` feature, also enabled by `media`. The player can send MIDI
+  to external devices on supported desktop platforms.
 
 - Accept live loop uploads over Remote v2 with `phrases`, including in the
   `ffi` shared library. Keep playing the last committed loop if the client

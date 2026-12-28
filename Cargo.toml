@@ -54,7 +54,7 @@ pi32v2 = { version = "0.3.1", default-features = false }
 gpui = { version = "0.3.0", default-features = false }
 heapless = { version = "0.9.4", default-features = false }
 vibefm = "0.2.0"
-wavegraph = { version = "0.3.0-pre", path = "wavegraph", default-features = false }
+wavegraph = { version = "0.3.0", path = "wavegraph", default-features = false }
 wavegraph-arp = { version = "0.3.0", path = "wavegraph-arp" }
 wavegraph-audio = { version = "0.3.0", path = "wavegraph-audio" }
 wavegraph-codec = { version = "0.3.0", path = "wavegraph-codec", default-features = false }
@@ -87,14 +87,14 @@ wavegraph-voices = { version = "0.3.0", path = "wavegraph-voices" }
 wavegraph-303 = { version = "0.3.0", path = "instruments/wavegraph-303" }
 wavegraph-808 = { version = "0.3.0", path = "instruments/wavegraph-808" }
 wavegraph-909 = { version = "0.3.0", path = "instruments/wavegraph-909" }
-wavegraph-fm = { version = "0.3.0-pre", path = "instruments/wavegraph-fm" }
-wavegraph-guitar = { version = "0.3.0-pre", path = "instruments/wavegraph-guitar" }
-wavegraph-hoover = { version = "0.3.0-pre", path = "instruments/wavegraph-hoover" }
-wavegraph-monosynth = { version = "0.3.0-pre", path = "instruments/wavegraph-monosynth" }
-wavegraph-polysynth = { version = "0.3.0-pre", path = "instruments/wavegraph-polysynth" }
-wavegraph-sampler = { version = "0.3.0-pre", path = "instruments/wavegraph-sampler" }
-wavegraph-supersaw = { version = "0.3.0-pre", path = "instruments/wavegraph-supersaw" }
-wavegraph-wavetable = { version = "0.3.0-pre", path = "instruments/wavegraph-wavetable" }
+wavegraph-fm = { version = "0.3.0", path = "instruments/wavegraph-fm" }
+wavegraph-guitar = { version = "0.3.0", path = "instruments/wavegraph-guitar" }
+wavegraph-hoover = { version = "0.3.0", path = "instruments/wavegraph-hoover" }
+wavegraph-monosynth = { version = "0.3.0", path = "instruments/wavegraph-monosynth" }
+wavegraph-polysynth = { version = "0.3.0", path = "instruments/wavegraph-polysynth" }
+wavegraph-sampler = { version = "0.3.0", path = "instruments/wavegraph-sampler" }
+wavegraph-supersaw = { version = "0.3.0", path = "instruments/wavegraph-supersaw" }
+wavegraph-wavetable = { version = "0.3.0", path = "instruments/wavegraph-wavetable" }
 
 [workspace.lints.clippy]
 arithmetic_side_effects = "warn"

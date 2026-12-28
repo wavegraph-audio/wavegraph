@@ -31,7 +31,7 @@ shows how to record a software mix.
 
 ```toml
 [dependencies]
-wavegraph = { version = "0.3.0-pre", default-features = false }
+wavegraph = { version = "0.3.0", default-features = false }
 ```
 
 ```rust
