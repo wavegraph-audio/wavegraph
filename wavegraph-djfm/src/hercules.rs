@@ -458,7 +458,19 @@ impl Surface {
                 self.strips[deck.index()].turn_filter(controls, deck.index(), value);
             }
             Control::Volume(deck, value) => decks[deck.index()].gain = scale(value, 127, 100),
-            Control::Crossfader(value) => crossfade(controls, value),
+            Control::Crossfader(value) => {
+                // Only a moving controller fader takes focus from PRESETS.
+                // MIDI 61..=66 all round to the center pixel on the USB
+                // rail. Keep focus there without flattening the gain curve.
+                if value != controls.crossfader {
+                    controls.focus = match value {
+                        0..=60 => 0,
+                        61..=66 => controls.focus,
+                        _ => 1,
+                    };
+                    crossfade(controls, value);
+                }
+            }
             #[cfg(feature = "browser")]
             Control::Browse(ticks) => controls.browser.browse(ticks),
             #[cfg(feature = "browser")]
@@ -729,17 +741,47 @@ mod tests {
         assert_eq!((b.pitch, b.gain, b.playing), (40, 100, false));
         assert_eq!((r.controls.edited_fx().beat, b.amount), (Beat::Flanger, 2));
 
-        for (v, gains) in [
-            (0, [128, 0]),
-            (32, [128, 64]),
-            (64, [128, 128]),
-            (96, [63, 128]),
-            (127, [0, 128]),
+        for (v, focus, gains) in [
+            (0, 0, [128, 0]),
+            (32, 0, [128, 64]),
+            (64, 0, [128, 128]),
+            (96, 1, [63, 128]),
+            (127, 1, [0, 128]),
         ] {
             r.send([11, 0xb0, 0, v]);
             assert_eq!(r.controls.crossfader, v);
             assert_eq!(r.controls.decks.map(|d| d.cross), gains);
+            assert_eq!(r.controls.focus, focus);
+            assert_eq!(r.controls.editor, Route::B);
         }
+    }
+
+    #[test]
+    fn controller_crossfader_follows_the_mix_without_stealing_manual_focus_at_rest() {
+        let mut r = Rig::new();
+        for (position, side) in [(67, 1), (60, 0), (127, 1), (0, 0)] {
+            r.send([11, 0xb0, 0, position]);
+            assert_eq!(r.controls.focus, side);
+            for center in 61..=66 {
+                r.send([11, 0xb0, 0, center]);
+                assert_eq!(r.controls.focus, side);
+                assert_eq!(r.controls.crossfader, center);
+            }
+        }
+        r.send([11, 0xb0, 0, 96]);
+        r.controls
+            .apply(|_| false, |_| false, |e| -i8::from(e == Encoder::Presets));
+        r.send([11, 0xb0, 0, 96]);
+        assert_eq!(r.controls.focus, 0);
+
+        r.send([11, 0xb0, 0, 97]);
+        assert_eq!(r.controls.focus, 1);
+        assert_eq!(r.controls.running(), [false, false]);
+        r.controls.apply(|b| b == Button::Play, |_| false, |_| 0);
+        assert_eq!(r.controls.running(), [false, true]);
+        r.send([11, 0xb0, 0, 0]);
+        assert_eq!(r.controls.focus, 0);
+        assert_eq!(r.controls.running(), [false, true]);
     }
 
     #[test]

@@ -63,7 +63,9 @@ fn perform(controls: &mut Controls, tick: usize) {
         |encoder| match (encoder, beat, sub) {
             // Lower B for the scratch, launch on bar three, and blend.
             (Presets, 4 | 56, 0) | (Select, 25 | 35, 0) => 1,
-            (Presets, 54, 0) | (Select, 16 | 34 | 46, 0) => -1,
+            // Target A on the PLAY sweep itself. The controller is
+            // still fading toward B and will return focus to it.
+            (Presets, 55, 0) | (Select, 16 | 34 | 46, 0) => -1,
             (Knob3, 4, 0) => -23,
             (Knob3, 8..12, 0 | 2 | 4 | 6) => 1,
             (Knob2, 8..12, 0 | 4) => -1,
@@ -398,6 +400,28 @@ pub(crate) fn run() -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::controls::{Bank, Beat, Channel, Route};
+
+    #[cfg(feature = "hercules")]
+    #[test]
+    fn controller_fade_keeps_b_playing_through_the_outro() {
+        let mut controls = Controls::new();
+        let mut session = crate::session::Session::default();
+        let mut status = crate::Status::default();
+        for tick in 0..512 {
+            perform(&mut controls, tick);
+            controller(
+                &mut session,
+                &mut controls,
+                &mut status,
+                tick,
+                tick * RATE * 60 / 1024,
+            );
+            if tick >= 55 * 8 {
+                assert_eq!(controls.running(), [false, true]);
+                assert_eq!(controls.focus, 1);
+            }
+        }
+    }
 
     #[test]
     fn performance_edits_one_strip_while_the_other_is_live() {

@@ -6,9 +6,9 @@ use super::*;
 #[cfg(feature = "hercules")]
 use crate::radio::LinkState;
 
-// The final 44 pixels hold either lamps or a fader. Each USB title
-// has 30 six-pixel cells starting at x=14 in every view.
-const TITLE_EDGE: u16 = 196;
+// Leave three clear pixels on each side of the focus triangle. The
+// 30 six-pixel USB title cells start at x=18 and end before the divider.
+const TITLE_EDGE: u16 = 198;
 
 fn text(args: core::fmt::Arguments<'_>) -> heapless::String<40> {
     let mut out = heapless::String::new();
@@ -184,7 +184,7 @@ pub(super) fn lights(status: &Status) -> [Option<Ink>; 2] {
 }
 
 impl<P: Stored> Canvas<'_, P> {
-    // The title divider ends at x=196 and the USB radio starts at 219.
+    // The USB radio starts at x=219, leaving room after the title divider.
     // The demo has a narrower gap after WG. Keep both lamp cells fixed.
     fn battery(&mut self, usb: bool, low: bool) -> Area {
         let cell = Area::new(if usb { 204 } else { 132 }, 5, 11, 6);
@@ -264,7 +264,7 @@ pub(super) fn link_label(link: LinkState) -> (heapless::String<40>, Ink) {
 impl<P: Stored> Canvas<'_, P> {
     pub(super) fn crossfader(&mut self, y: u16, crossfader: u8, usb: bool) -> Area {
         let (left, width, travel) = if usb {
-            (TITLE_EDGE + 3, 40, 20)
+            (TITLE_EDGE + 1, 40, 20)
         } else {
             (107, 60, 36)
         };
@@ -448,14 +448,12 @@ impl<P: Stored> Canvas<'_, P> {
         (controls, status): (&Controls, &Status),
         previous: Option<(&Controls, &Status)>,
     ) -> Option<Area> {
-        let d = controls.decks[i];
         let redraw = previous.is_none_or(|(old, _)| {
-            let before = old.decks[i];
             #[cfg(feature = "browser")]
-            if before.usb_audio != d.usb_audio {
+            if old.decks[i].usb_audio != controls.decks[i].usb_audio {
                 return true;
             }
-            old.focus != controls.focus || before.playing != d.playing
+            old.focus != controls.focus
         });
         let mut area = None;
         if redraw {
@@ -490,31 +488,27 @@ impl<P: Stored> Canvas<'_, P> {
         if focus == i {
             // A 5x9 triangle fits between the letter and a full title.
             for dx in 0..5 {
-                self.rect(x + 6 + dx, y + 1 + dx, 1, 9 - 2 * dx, DECK[i]);
+                self.rect(x + 8 + dx, y + 1 + dx, 1, 9 - 2 * dx, DECK[i]);
             }
         }
     }
 
     fn title(&mut self, i: usize, y: u16, controls: &Controls, usb: Option<&str>) {
-        let d = controls.decks[i];
         self.rect(0, y, 240, 18, BLACK);
         self.deck_label(i, 2, y + 4, controls.focus);
-        if d.playing {
-            self.rect(2, y + 14, 5, 1, DECK[i]);
-        }
         let edge = if usb.is_some() { TITLE_EDGE } else { 105 };
         self.rect(edge, y + 5, 1, 9, EDGE);
         #[cfg(feature = "browser")]
         if let Some(name) = usb {
-            if let Some(reason) = d.usb_audio.issue() {
+            if let Some(reason) = controls.decks[i].usb_audio.issue() {
                 self.small(44, y + 4, reason, APRICOT);
                 self.small(129, y + 4, &crate::browser::label::<21>(name), WHITE);
             } else {
-                self.small(104, y + 4, &crate::browser::label::<30>(name), WHITE);
+                self.small(108, y + 4, &crate::browser::label::<30>(name), WHITE);
             }
             return;
         }
-        self.bold(52, y + 3, ["SILVER BOX", "NIGHT SHIFT"][i], WHITE);
+        self.bold(56, y + 3, ["SILVER BOX", "NIGHT SHIFT"][i], WHITE);
         #[cfg(not(feature = "hercules"))]
         self.small(125, y + 4, ["WG", "DJFM"][i], MUTED);
     }
@@ -906,21 +900,23 @@ mod tests {
             if i == paused.focus {
                 for (dx, height) in [9, 7, 5, 3, 1].into_iter().enumerate() {
                     let dx = u16::try_from(dx).expect("five columns");
-                    reference.rect(8 + dx, 5 + dx, 1, height, DECK[i]);
+                    reference.rect(10 + dx, 5 + dx, 1, height, DECK[i]);
                 }
             }
-            reference.small(104, 4, name, WHITE);
+            reference.small(108, 4, name, WHITE);
             assert!(canvas.0 == reference.0);
+            assert_eq!(canvas.0[9 * WIDTH + 198], EDGE);
 
-            // Playback only changes the underline beneath the letter.
+            // Playback alone neither invalidates the title nor changes
+            // its appearance when another event forces a full redraw.
             let mut playing = paused;
             playing.decks[i].playing = true;
             let still = (&paused, &status);
             let live = (&playing, &status);
-            assert!(canvas.header(i, 0, Some(name), live, Some(still)).is_some());
-            reference.rect(2, 14, 5, 1, DECK[i]);
-            assert!(canvas.0 == reference.0);
-            assert!(canvas.header(i, 0, Some(name), still, Some(live)).is_some());
+            assert_eq!(canvas.header(i, 0, Some(name), live, Some(still)), None);
+            canvas.header(i, 0, Some(name), live, None);
+            assert!(*canvas.0 == original);
+            assert_eq!(canvas.header(i, 0, Some(name), still, Some(live)), None);
             assert!(*canvas.0 == original);
         }
     }

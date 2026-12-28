@@ -457,9 +457,8 @@ impl Screen {
                         shift,
                     );
                 }
-                // A detent can change both BPM and percentage. The title
-                // already shows playback, so pausing does not
-                // force another transfer of the two stationary clocks.
+                // A detent can change both BPM and percentage. Pausing
+                // alone does not require redrawing stationary clocks.
                 let pitch = (rail || d.pitch != previous.pitch)
                     .then(|| canvas.pitch(i, record::pitch_y(top), d.pitch));
                 let clocks = (rail

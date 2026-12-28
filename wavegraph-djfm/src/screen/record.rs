@@ -784,7 +784,7 @@ mod tests {
                         .all(|&pixel| pixel == BLACK)
                 );
                 // The triangle follows focus even with both decks paused.
-                for (x, y) in [(8, 5), (12, 9), (8, 13)] {
+                for (x, y) in [(10, 5), (14, 9), (10, 13)] {
                     assert_eq!(image[title + y * WIDTH + x], ink);
                 }
             }
