@@ -1098,6 +1098,7 @@ mod tests {
         ] {
             sweep(&mut c, &[], &[], &[(Select, ticks)]);
             assert_eq!(c.crossfader, position);
+            assert_eq!(c.focus, 0);
             assert_eq!(c.decks.map(|d| d.cross), gains);
             assert!(!c.buttons()[Id::Lfo].available());
         }

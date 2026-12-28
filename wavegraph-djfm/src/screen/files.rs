@@ -452,7 +452,7 @@ mod tests {
             for (i, x) in [51, 70].into_iter().enumerate() {
                 let color = if focus == i { DECK[i] } else { PLATE };
                 assert_eq!(image[223 * WIDTH + x], PLATE);
-                assert_eq!(image[230 * WIDTH + x + 6], color);
+                assert_eq!(image[230 * WIDTH + x + 8], color);
             }
             assert_eq!(screen.draw(&mut image, &controls, status), [None; 6]);
         }
@@ -506,7 +506,7 @@ mod tests {
             // Both titles keep all thirty cells regardless of focus.
             let mut visible = false;
             for row in 4..14 {
-                for x in 14..194 {
+                for x in 18..198 {
                     let a = row * WIDTH + x;
                     let b = a + 19 * WIDTH;
                     visible |= frame[a] == WHITE;
@@ -516,8 +516,8 @@ mod tests {
             assert!(visible);
 
             // The triangle stays beside B even for a short name.
-            let tip = (19 + 9) * WIDTH + 12;
-            let tail = (19 + 5) * WIDTH + 8;
+            let tip = (19 + 9) * WIDTH + 14;
+            let tail = (19 + 5) * WIDTH + 10;
             assert_eq!([frame[tip], frame[tail]], [DECK[1]; 2]);
             let before = controls;
             controls.crossfader = 127 - controls.crossfader;

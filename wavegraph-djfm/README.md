@@ -47,13 +47,17 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
   focused deck. REC stops it and returns to the first downbeat.
   In DJFM, colored bars above and below the deck information show focus.
   MIX, FX, and the library show a plain A or B beside each title.
-  A solid right-pointing triangle beside the focused letter follows
-  PRESETS. An underline marks each playing deck, regardless of focus.
+  A solid right-pointing triangle marks the focused deck even when
+  both tracks are paused.
   Boxed A and B badges appear only beside the MIX meters. The focused
   badge is solid and the other is outlined.
   Starting the first deck selects it. Starting the second keeps focus.
-  Stop either and focus follows the deck still running. Manual focus
-  survives knob turns, cue previews, scratches, and panel refreshes.
+  Stop either and focus follows the deck still running.
+  Moving the controller crossfader selects A on the left or B on the
+  right. Near center the current focus stays put. PRESETS can override
+  the fader until it moves again. In MIX, turning SELECT on the FM-1
+  changes the mix without selecting a deck. Cue previews and scratches
+  also leave focus alone.
 - Pitch spans +/-8% in 0.1% steps. Gain spans 0 to 100%, starting at 70%.
   MASTER controls the final output.
 - GLO hides or restores both horizontal overviews. The USB browser keeps
