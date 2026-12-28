@@ -34,6 +34,14 @@ pub(super) fn draw(band: &mut Band<'_>, channel: Channel, at: Point) {
     band.mask(at, mask, 0, [RACK.ink; 2]);
 }
 
+/// Clip the standard PRESETS tile to one full-screen scanline.
+pub(super) fn row(pixels: &mut [[u8; 2]], y: u16, channel: Channel) {
+    if usize::from(y) < BADGE.height() {
+        let mut band = Band::new(pixels, 0, y, BADGE.width() as u16, 1, RACK.surface);
+        draw(&mut band, channel, Point::zero());
+    }
+}
+
 pub(super) async fn paint(
     lcd: &mut Display,
     clock: &mut Clock,

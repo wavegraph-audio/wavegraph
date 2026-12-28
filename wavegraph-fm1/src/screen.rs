@@ -87,6 +87,24 @@ type Lane = Plot<{ bass_env::WIDTH }, { bass_env::HEIGHT as usize }>;
 const BAND: usize = 8;
 const DOT_X: u16 = SIZE - 10;
 const DOT_Y: u16 = 4;
+const DOT: [u8; 7] = [0x1c, 0x3e, 0x7f, 0x7f, 0x7f, 0x3e, 0x1c];
+// The 11-by-6 outline fits below the dot and inside the swap frame.
+const BATTERY_X: u16 = SIZE - outline::EDGE as u16 - 11;
+const BATTERY_Y: u16 = DOT_Y + 7 + 1;
+const BATTERY: [(u16, u16, u16, u16); 6] = [
+    (0, 0, 9, 1),
+    (0, 5, 9, 1),
+    (0, 1, 1, 4),
+    (8, 1, 1, 4),
+    (9, 2, 2, 2),
+    (2, 2, 2, 2),
+];
+fn lamp_color(lamp: Severity) -> Rgb565 {
+    match lamp {
+        Severity::Amber => Rgb565::new(31, 40, 0),
+        Severity::Red => palette::RED,
+    }
+}
 
 // Keep large panel DMA state machines out of paint_page's poll function.
 // The combined function exceeds the pi32v2 conditional branch range.
@@ -169,6 +187,7 @@ pub(super) struct Screen {
     swap_phase: usize,
     channel_hud: Option<ChannelHud>,
     channel_badge: Option<Channel>,
+    machine: crate::visualizer::Machine,
     battery_low: bool,
     dot: Option<Severity>,
     dot_background: Rgb565,
@@ -209,6 +228,7 @@ impl Screen {
             swap_phase: 0,
             channel_hud: None,
             channel_badge: None,
+            machine: crate::visualizer::Machine::default(),
             battery_low: false,
             dot: None,
             dot_background: STYLE.background,
@@ -239,21 +259,102 @@ impl Screen {
         self.battery_low = low;
     }
 
+    /// The strip is exclusively feedback storage while this page owns the LCD.
+    /// The BSP double buffers scanout separately and flushes the last row.
+    pub(super) async fn visual(
+        &mut self,
+        lcd: &mut Display,
+        clock: &mut Clock,
+        scene: crate::visualizer::Scene,
+        frame: &Frame,
+        severity: Option<Severity>,
+        now: u32,
+    ) -> Result<Option<u32>, Error> {
+        use crate::visualizer::{DisplayState, Step, Surface};
+        if self.page.take().is_some() {
+            self.badge = None;
+            self.channel_hud = None;
+            self.channel_badge = None;
+            self.selector.select(None);
+            self.selector.set_channel_feedback(false);
+            self.change_view(style::RACK.face);
+        }
+        let low = self.battery_low;
+        let labels = &frame.labels;
+        let badge = labels
+            .preset_since
+            .filter(|&since| preset_feedback_visible(since, now, PresetRole::Channel))
+            .map(|_| labels.channel);
+        let state = DisplayState {
+            tuning: labels.tuning,
+            badge,
+            lamps: (severity, low),
+        };
+        let mut surface = Surface::new(scene, self.strip);
+        match self.machine.advance(&mut surface, &frame.trace, now, state) {
+            Step::Sleep => return Ok(None),
+            Step::Wait(ms) => return Ok(Some(ms)),
+            Step::Paint => {}
+        }
+        let legend = self.machine.legend_visible();
+        let mut display = lcd.as_async(clock)?;
+        display
+            .write_rect_rows(0, 0, SIZE, SIZE, |y, row| {
+                surface.row(usize::from(y), row);
+                // Composite directly in the LCD row. Neither overlay may
+                // borrow the feedback strip or become part of the trails.
+                if let Some(channel) = badge {
+                    badge::row(row, y, channel);
+                }
+                if legend && y >= SIZE - 18 {
+                    use fm1_graphics::embedded_graphics::{prelude::Point, text::Alignment};
+                    let mut band = mixer::Band::new(row, 0, y, SIZE, 1, style::RACK.surface);
+                    for (x, name) in [
+                        (30, "K1 TWIST"),
+                        (90, "K2 TRAILS"),
+                        (150, "K3 SIZE"),
+                        (210, "K4 COLOR"),
+                    ] {
+                        band.label(name, Point::new(x, 226), Alignment::Center, style::RACK.ink);
+                    }
+                }
+                if let Some(lamp) = severity
+                    && let Some(&bits) = DOT.get(usize::from(y.wrapping_sub(DOT_Y)))
+                {
+                    let color = lamp_color(lamp).to_be_bytes();
+                    for (x, pixel) in row[usize::from(DOT_X)..].iter_mut().take(7).enumerate() {
+                        if bits & (1 << x) != 0 {
+                            *pixel = color;
+                        }
+                    }
+                }
+                if low && (BATTERY_Y..BATTERY_Y + 6).contains(&y) {
+                    for (dx, dy, w, h) in BATTERY {
+                        if (BATTERY_Y + dy..BATTERY_Y + dy + h).contains(&y) {
+                            row[usize::from(BATTERY_X + dx)..][..usize::from(w)]
+                                .fill(palette::RED.to_be_bytes());
+                        }
+                    }
+                }
+            })
+            .await?;
+        Ok(match self.machine.after_paint() {
+            Step::Wait(ms) => Some(ms),
+            _ => None,
+        })
+    }
+
     pub(super) async fn paint_battery(lcd: &mut Display, clock: &mut Clock) -> Result<(), Error> {
-        // The 11-by-6 outline fits below the dot and inside the swap frame.
-        let x = SIZE - outline::EDGE as u16 - 11;
-        let y = DOT_Y + 7 + 1;
         let mut lcd = lcd.as_async(clock)?;
-        for (dx, dy, w, h) in [
-            (0, 0, 9, 1),
-            (0, 5, 9, 1),
-            (0, 1, 1, 4),
-            (8, 1, 1, 4),
-            (9, 2, 2, 2),
-            (2, 2, 2, 2),
-        ] {
-            lcd.fill_rect(x + dx, y + dy, w, h, palette::RED.into_storage())
-                .await?;
+        for (dx, dy, w, h) in BATTERY {
+            lcd.fill_rect(
+                BATTERY_X + dx,
+                BATTERY_Y + dy,
+                w,
+                h,
+                palette::RED.into_storage(),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -750,6 +851,7 @@ impl Screen {
         clock: &mut Clock,
         t: Timing,
     ) -> Result<(), Error> {
+        self.machine.reset();
         if self.page.replace(Page::Timing) != Some(Page::Timing) {
             self.badge = None;
             self.selector.select(None);
@@ -845,6 +947,7 @@ impl Screen {
         severity: Option<Severity>,
         motion: &Motion,
     ) -> Result<(), Error> {
+        self.machine.reset();
         let labels = &frame.labels;
         let theme = match labels.view {
             View::Mixer | View::Channel | View::Clipboard | View::MasterFx(_) => None,
@@ -945,14 +1048,10 @@ impl Screen {
             }
         }
         if severity != self.dot {
-            let color = match severity {
-                None => self.dot_background,
-                Some(Severity::Amber) => Rgb565::new(31, 40, 0),
-                Some(Severity::Red) => palette::RED,
-            };
+            let color = severity.map_or(self.dot_background, lamp_color);
             // Seven pixels in the reserved final header cell. The rectangle is
             // rewritten only when the lamp or page changes.
-            let pixels = [0x1c_u8, 0x3e, 0x7f, 0x7f, 0x7f, 0x3e, 0x1c].map(|row| {
+            let pixels = DOT.map(|row| {
                 core::array::from_fn::<_, 7, _>(|x| {
                     if row & (1 << x) != 0 {
                         color

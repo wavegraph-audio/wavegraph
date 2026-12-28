@@ -107,6 +107,39 @@ macro_rules! rows {
 }
 
 fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
+    if let Some(scene) = labels.visual {
+        use crate::visualizer::Scene;
+        if labels.tuning.editing {
+            return (
+                "VISUAL EDIT",
+                rows![
+                    "K1        Twist / ribbon motion",
+                    "K2        Trail length",
+                    "K3        Size",
+                    "K4        Color",
+                    "EDIT      Back to sound knobs",
+                    "PRESETS   Choose channel",
+                    "HOME      Return to scope",
+                ],
+            );
+        }
+        return (
+            match scene {
+                Scene::Vortex => "VORTEX",
+                Scene::Ribbon => "RIBBON",
+                Scene::Orbit => "ORBIT",
+            },
+            rows![
+                "HOME      Return to scope",
+                "Hold FX   Vortex / Ribbon / Orbit",
+                "HOME+SEL  Voice or post-MASTER mix",
+                "PRESETS   Choose channel",
+                "White 1-16  Choose pattern",
+                "EDIT      K1-4 sound / visuals",
+                "ALGO  Sound    Hold GLO to mix",
+            ],
+        );
+    }
     if matches!(labels.preset_role, PresetRole::Audition(_)) {
         return (
             "ASSIGN INSTRUMENT",
@@ -532,15 +565,17 @@ impl Screen {
         clock: &mut Clock,
         labels: &Labels,
     ) -> Result<(), Error> {
+        self.machine.reset();
         if self.page == Some(Page::Help) {
             return Ok(());
         }
         self.badge = None;
         self.selector.select(None);
         let (title, lines) = card(labels);
-        let footer = if labels.view == View::Scope
-            && !matches!(labels.preset_role, PresetRole::Audition(_))
-        {
+        let scope = labels.view == View::Scope
+            && labels.visual.is_none()
+            && !matches!(labels.preset_role, PresetRole::Audition(_));
+        let footer = if scope {
             "SEL Pattern on/off  HOME+SEL Voice/DAC"
         } else {
             "RELEASE HOME TO RETURN"
@@ -566,6 +601,14 @@ impl Screen {
                 }
                 let text = core::str::from_utf8(line).expect("ASCII guide");
                 band.label(text, point, Alignment::Left, RACK.ink);
+            }
+            if scope {
+                band.label(
+                    "FX  Tap for Beat FX / Hold for visuals",
+                    Point::new(8, 210),
+                    Alignment::Left,
+                    RACK.muted,
+                );
             }
             band.label(footer, Point::new(8, 222), Alignment::Left, RACK.muted);
             lcd.write_rect_buffered(0, y, SIZE, BAND as u16, band.pixels.as_flattened())
