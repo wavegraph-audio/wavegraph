@@ -1,55 +1,169 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 360">
-  <title>DJFM USB deck diagram</title>
-  <desc>The waveforms move up. A and B have the same tempo. The next two kick drums reach the green line together.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="#ecf0eb"
+     font-family="ui-monospace, monospace" font-size="11" text-anchor="middle">
+  <title>DJFM USB mixer with both overviews open</title>
+  <desc>Two stereo meters flank the gain knobs above a pair of central waveforms.
+    Both decks are playing at 122 BPM. A is selected. The kicks line up at the
+    green playhead. Tempo, pitch, key, and clocks sit along the outer edges.</desc>
+  <!-- Use the LCD coordinates from wavegraph-djfm/src/screen.rs and
+       screen/{panel,record}.rs. Titles, levels, and peaks are illustrative. -->
   <defs>
-    <g id="kick" stroke-width="3">
-      <path stroke="#ff675e" d="M-40 0h80M-28 4h56M-33 8h66M-20 12h40M-23 16h46M-16 20h32M-10 24h20M-8 28h16"/>
-      <path stroke="#6dd954" d="M-7 32h14M-5 36h10M-7 40h14M-3 44h6M-4 48h8M-6 52h12M-3 56h6"/>
+    <g id="playing" shape-rendering="crispEdges">
+      <path d="M23 5h1v1h2v1h2v1h1v3h-1v1h-2v1h-2v1h-1z"/>
+      <path fill="#404040" d="M196 5h1v9h-1z"/>
     </g>
-    <g id="hat" stroke="#99d4ff" stroke-width="3">
-      <path d="M-24 28h48M-12 32h24M-8 36h16M-10 40h20M-6 44h12"/>
+
+    <!-- Six 39-column phrases across each 234-pixel overview. -->
+    <g id="overview" stroke="#68d84a" fill="none" shape-rendering="crispEdges">
+      <path d="M.5 -4v9m1-8v7m1-6v5m1-6v7m1-5v3m1-5v7m1-8v9m1-7v5m1-6v7m1-6v5
+               M10.5 -2v5m1-6v7m1-8v9m1-8v7m1-5v3m1-4v5m1-6v7m1-6v5m1-5v5m1-7v9
+               M20.5 -3v7m1-6v5m1-5v5m1-6v7m1-7v7m1-8v9m1-7v5m1-4v3m1-5v7m1-6v5
+               M30.5 -3v7m1-7v7m1-8v9m1-7v5m1-6v7m1-5v3m1-5v7m1-6v5m1-4v3"/>
     </g>
-    <g id="phrase">
-      <use href="#kick"/><use href="#hat"/><use href="#kick" y="60"/><use href="#hat" y="60"/>
+    <g id="overview-pair">
+      <use href="#overview"/><use href="#overview" transform="translate(78 0) scale(-1 1)"/>
     </g>
-    <g id="chord" stroke="#6dd954" stroke-width="3">
-      <path d="M-29 24h58M-32 28h64M-27 32h54M-18 36h36M-8 40h16M-14 44h28M-11 48h22M-8 52h16"/>
+    <g id="overview-full">
+      <use href="#overview-pair"/><use href="#overview-pair" x="78"/><use href="#overview-pair" x="156"/>
+    </g>
+
+    <!-- The two stereo meters fill inward. Each channel has twenty
+         segments on a four-pixel pitch, with the final six reserved for peaks. -->
+    <g id="meter" shape-rendering="crispEdges">
+      <rect x="-2" y="-2" width="83" height="17" fill="black"/>
+      <g stroke-width="6" stroke-dasharray="3 1">
+        <path stroke="#404040" d="M0 3h80M0 10h80"/>
+        <path stroke="#bade77" d="M0 3h56M0 10h56"/>
+      </g>
     </g>
     <g id="gain">
-      <circle r="23" fill="#383c40" stroke="#babfc2" stroke-width="3"/>
-      <circle r="17" fill="#1a1b1d"/>
-      <path stroke="white" stroke-width="4" d="M6-5l10-10"/>
+      <path fill="#bac6c1" d="M-13 3h1v2h-1zM-11-6h1v2h-1zM0-11h1v2H0zM11-6h1v2h-1zM13 3h1v2h-1z"/>
+      <circle cx="1.5" cy="1.5" r="11" fill="#080808"/>
+      <circle r="10.5" fill="#54565a"/>
+      <circle cx="-1" cy="-1" r="8.5" fill="#f4f5f5"/>
+      <circle cx=".5" cy=".5" r="8" fill="#d9dadc"/>
     </g>
-    <clipPath id="audio"><rect y="81" width="360" height="246"/></clipPath>
+
+    <!-- Keep the decimal in its own small cell beside the doubled digits. -->
+    <path id="two" d="M0 2h2V0h8v2h2v6h-2v2H8v2H6v2H4v2h8v2H0v-4h2v-2h2v-2h2V8h2V2H4v4H0z"/>
+    <g id="tempo">
+      <g transform="translate(0 93)" shape-rendering="crispEdges">
+        <path d="M5 0h4v16h3v2H2v-2h3V5H1V3h2V2h2z"/>
+        <use href="#two" x="13"/><use href="#two" x="26"/>
+        <path d="M39 17h2v2h-2z"/>
+      </g>
+      <text x="44" y="111" font-size="10">0</text>
+      <text x="24" y="124" fill="#bac6c1" font-size="10">BPM</text>
+    </g>
+    <g id="lock" shape-rendering="crispEdges">
+      <path fill-rule="evenodd" d="M2 0h5v4h2v6H0V4h2zM3 1v3h3V1z"/>
+      <path d="M4 5h1v3H4z" fill="#101010"/>
+    </g>
+
+    <!-- One row per LCD pixel. At 122 BPM the four-second, 154-row
+         window has about 19 rows per beat. Both envelopes use that spacing. -->
+    <g id="pulse" stroke="#ce414b">
+      <path d="M-27 0h54M-34 1h68M-31 2h62M-22 3h44M-25 4h50M-20 5h40M-13 6h26M-16 7h32"/>
+      <path stroke="#45cf71" d="M-11 8h22M-12 9h24M-8 10h16M-14 11h28M-8 12h16M-6 13h12M-12 14h24M-7 15h14M-8 16h16M-4 17h8M-6 18h12"/>
+    </g>
+    <path id="hat" stroke="#95daff" d="M-19 9h38M-23 10h46M-16 11h32M-12 12h24M-9 13h18"/>
+    <path id="chord" stroke="#45cf71" d="M-17 6h34M-24 7h48M-19 8h38M-30 9h60M-27 10h54M-22 11h44M-23 12h46M-16 13h32M-20 14h40M-13 15h26M-8 16h16M-11 17h22M-8 18h16"/>
+    <g id="drums">
+      <use href="#pulse"/><use href="#hat"/>
+      <use href="#pulse" transform="translate(0 19) scale(.86 1)"/>
+      <path stroke="#95daff" d="M-26 21h52M-28 22h56M-21 23h42M-11 24h22"/>
+      <use href="#hat" transform="translate(0 19) scale(.68 1)"/>
+    </g>
+    <g id="bass">
+      <use href="#pulse"/><use href="#chord"/>
+      <use href="#pulse" transform="translate(0 19) scale(.92 1)"/>
+      <use href="#chord" transform="translate(0 19) scale(.58 1)"/>
+      <use href="#hat" y="19"/>
+    </g>
+    <clipPath id="detail"><rect x="48" y="86" width="144" height="154"/></clipPath>
   </defs>
-  <rect width="360" height="360" rx="7" fill="#101010"/>
-  <g font-family="ui-monospace,monospace" font-weight="bold">
+
+  <rect width="240" height="240" fill="#101010"/>
+  <g shape-rendering="crispEdges">
+    <path fill="#282828" d="M0 0h240v18H0z"/>
+    <path fill="#181818" d="M0 28h240v18H0z"/>
+    <path fill="#6edecb" d="M3 2h17v14H3z"/>
+    <path fill="#ffaa66" fill-rule="evenodd" d="M3 30h17v14H3zM4 31v12h15V31z"/>
+    <use href="#playing" fill="#6edecb"/><use href="#playing" y="28" fill="#ffaa66"/>
+    <path fill="#50ed82" d="M221 5h3v1h1v1h1v3h-1v1h-1v1h-3v-1h-1v-1h-1V7h1V6h1z"/>
+    <path fill="#404040" d="M209 36h21v2h-21z"/>
+    <path d="M217 32h5v10h-5z"/><path fill="#080808" d="M219 33h1v8h-1z"/>
+  </g>
+  <g font-weight="bold">
+    <text x="11" y="13" fill="#080808">A</text><text x="11" y="41" fill="#ffaa66">B</text>
+  </g>
+  <g font-size="10">
+    <text x="113" y="12">Acid Groove (Dub)</text><text x="113" y="40">After Hours</text>
+    <text x="203" y="40" fill="#6edecb">A</text><text x="235" y="40" fill="#ffaa66">B</text>
+  </g>
+  <g shape-rendering="crispEdges">
+    <path fill="black" d="M0 18h240v10H0zM0 46h240v10H0z"/>
+    <use href="#overview-full" x="3" y="22"/>
+    <use href="#overview-full" x="3" y="50"/>
+    <path fill="black" d="M86 18h20v3H86zM86 24h20v4H86zM145 46h32v3h-32zM145 52h32v4h-32z"/>
+    <path fill="black" opacity=".5" d="M3 18h94v10H3zM3 46h32v10H3z"/>
+    <path d="M97 18h1v10h-1zM35 46h1v10h-1z"/>
+  </g>
+
+  <path fill="#181818" d="M0 56h240v30H0z"/>
+  <path fill="#404040" d="M0 56h240v1H0z"/>
+  <path fill="#080808" d="M119 59h2v24h-2z"/>
+  <g transform="translate(6 64)">
+    <use href="#meter"/>
+    <path stroke="#f2c56d" stroke-width="6" stroke-dasharray="3 1" d="M56 3h12M56 10h8"/>
+  </g>
+  <g transform="translate(234 64) scale(-1 1)">
+    <use href="#meter"/>
+    <path stroke="#f2c56d" stroke-width="6" stroke-dasharray="3 1" d="M56 10h4"/>
+  </g>
+  <use href="#gain" x="102" y="70"/><use href="#gain" x="136" y="70"/>
+  <path stroke="#191a1c" stroke-width="2" d="M104 69l4-2M137 69l4-4"/>
+
+  <g clip-path="url(#detail)" shape-rendering="crispEdges" stroke-linecap="square">
+    <path fill="black" d="M48 86h144v154H48z"/>
+    <g transform="translate(83.5 90.5)">
+      <use href="#bass" y="-38"/>
+      <use href="#bass"/><use href="#bass" y="38"/>
+      <use href="#bass" y="76"/><use href="#bass" y="114"/>
+      <use href="#hat" y="38"/><use href="#hat" y="114"/>
+      <path stroke="#45cf71" d="M-18 33h36M-25 34h50M-16 35h32M-12 36h24M-19 37h38"/>
+      <path stroke="#95daff" d="M-22 69h44M-17 70h34M-12 71h24M-19 72h38"/>
+      <path stroke="#ce414b" d="M-26 103h52M-28 104h56M-21 105h42M-17 106h34M-21 107h42"/>
+      <path stroke="#95daff" d="M-21 126h42M-29 127h58M-16 128h32M-18 129h36"/>
+    </g>
+    <g transform="translate(156.5 90.5)">
+      <use href="#drums" y="-38"/>
+      <use href="#drums"/><use href="#drums" y="38"/>
+      <use href="#drums" y="76"/><use href="#drums" y="114"/>
+      <use href="#chord" transform="translate(0 57) scale(.7 1)"/>
+      <use href="#chord" transform="translate(0 133) scale(.7 1)"/>
+      <path stroke="#95daff" d="M-24 10h48M-17 11h34M-23 12h46M-17 13h34M-14 14h28"/>
+      <path stroke="#45cf71" d="M-18 31h36M-14 32h28M-16 33h32M-10 34h20"/>
+      <path stroke="#95daff" d="M-18 94h36M-26 95h52M-31 96h62M-18 97h36M-23 98h46"/>
+      <path stroke="#45cf71" d="M-21 119h42M-27 120h54M-18 121h36M-16 122h32"/>
+    </g>
+    <path fill="#181818" d="M119 86h2v154h-2z"/>
+    <path fill="#455762" d="M83 86h1v154h-1zM156 86h1v154h-1z"/>
+    <path fill="#31ff7b" d="M48 163h144v1H48z"/>
+  </g>
+
+  <path fill="#6edecb" d="M0 86h48v2H0zM0 238h48v2H0z"/>
+  <use href="#tempo"/><use href="#tempo" x="192"/>
+  <g font-weight="bold">
     <g fill="#6edecb">
-      <text x="14" y="28" font-size="20">A</text><text x="12" y="66" font-size="36">122.0</text>
-      <path d="M10 6h118v4H10zM10 72h118v4H10z"/>
+      <text x="24" y="152">+0.0%</text><text x="24" y="171" font-size="10">+0</text>
+      <use href="#lock" x="11" y="176"/>
     </g>
     <g fill="#ffaa66">
-      <text x="237" y="28" font-size="20">B</text><text x="235" y="66" font-size="36">122.0</text>
+      <text x="216" y="152">+0.0%</text><text x="216" y="171" font-size="10">+0</text>
+      <use href="#lock" x="203" y="176"/>
     </g>
-    <text x="180" y="53" text-anchor="middle" font-size="20" fill="#ff94cf">DJFM</text>
-    <text x="13" y="349" font-size="16" fill="#ddd">00:14</text>
-    <text x="292" y="349" font-size="16" fill="#ddd">00:06</text>
+    <text x="30" y="185">8A</text><text x="222" y="185">9A</text>
+    <text x="24" y="207">2:06</text><text x="216" y="207">0:32</text>
+    <text x="24" y="227">-3:09</text><text x="216" y="227">-3:24</text>
   </g>
-  <path fill="#020404" d="M10 81h116v246H10zM234 81h116v246H234z"/>
-  <path stroke="#37444c" stroke-width="2" d="M68 81v246M292 81v246"/>
-  <g clip-path="url(#audio)">
-    <g transform="translate(68 84)">
-      <use href="#phrase"/><use href="#phrase" y="120"/><use href="#kick" y="240"/>
-    </g>
-    <g transform="translate(292 84)">
-      <use href="#phrase"/><use href="#chord"/><use href="#phrase" y="120"/><use href="#chord" y="120"/><use href="#kick" y="240"/>
-    </g>
-  </g>
-  <use href="#gain" x="153" y="114"/><use href="#gain" x="207" y="114"/>
-  <path stroke="#2c3535" stroke-width="16" d="M155 153v150M205 153v150"/>
-  <path stroke="#6edecb" stroke-width="16" stroke-dasharray="5 3" d="M155 303v-119"/>
-  <path stroke="#ffaa66" stroke-width="16" stroke-dasharray="5 3" d="M205 303v-95"/>
-  <path stroke="#58ff76" stroke-width="3" d="M10 204h116M234 204h116"/>
-  <path stroke="#899191" stroke-width="3" d="M140 328h80"/>
-  <path stroke="white" stroke-width="9" d="M180 319v18"/>
 </svg>
