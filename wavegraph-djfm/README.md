@@ -839,8 +839,9 @@ continues checking for a drive on the mix screen.
 
 Each USB waveform scrolls upward through a centered green playhead.
 Two seconds of source audio fit above it and two below, even with FX
-visible. Dark gray marks time before the start or past a known end.
-Silence and undecoded audio inside the track are black. A white triangle
+visible. A thin horizontal line marks the start and any known end.
+The centerline continues through silence and undecoded audio. Beyond
+the track, the lane stays black with no centerline. A white triangle
 on the left marks the main cue. Eight colors distinguish hot cues on the
 right. Nearby triangles move sideways to keep their time positions exact
 to the displayed bin. Pitch and bend change how fast the audio scrolls.

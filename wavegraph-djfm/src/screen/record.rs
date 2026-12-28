@@ -335,8 +335,8 @@ impl<P: Stored> Canvas<'_, P> {
     ) -> bool {
         let lane = Lane::new(top, trace);
         let axis = [83, 156][i];
-        // The audio queue end moves on every refill. Only an actual
-        // track boundary receives the dark gray background.
+        // The queue end moves on every refill. Only a known track end
+        // can stop the centerline before the bottom of the lane.
         let begin = lane.row(0);
         let end = if end_frame == 0 {
             240
@@ -384,13 +384,17 @@ impl<P: Stored> Canvas<'_, P> {
         }
         preview.painted = available;
         self.rect(axis - 35, top, 71, 240 - top, BLACK);
-        self.rect(axis - 35, top, 71, begin - top, OUTSIDE);
-        self.rect(axis - 35, end, 71, 240 - end, OUTSIDE);
-        for y in top..240 {
-            if (begin..end).contains(&y) {
-                self.usb_column(axis, y, rows[usize::from(y)]);
-            }
+        for y in begin..end {
+            self.usb_column(axis, y, rows[usize::from(y)]);
             self.0[usize::from(y) * WIDTH + usize::from(axis)] = AXIS.into();
+        }
+        // Cap the centerline just outside the playable rows. At zero the
+        // start rule sits above the green playhead, leaving both visible.
+        if begin > top {
+            self.rect(axis - 35, begin - 1, 71, 1, AXIS);
+        }
+        if end > top && end < 240 {
+            self.rect(axis - 35, end, 71, 1, AXIS);
         }
         self.rect([RAIL, 120][i], lane.head, 72, 1, LOGO_EDGE);
 
@@ -1169,9 +1173,13 @@ mod tests {
                 assert_eq!(lcd[head + 3 * WIDTH + 84], Rgb565::BLACK);
                 assert_eq!(lcd[head + 3 * WIDTH + 157], Rgb565::BLACK);
             }
-            for axis in [83, 156] {
+            for (i, axis) in [83, 156].into_iter().enumerate() {
+                let lane = Lane::new(u16::try_from(top).expect("lane top"), &traces[i]);
+                let begin = usize::from(lane.row(0));
                 for y in top..WIDTH {
-                    let ink = if y == top.midpoint(240) {
+                    let ink = if y + 1 < begin {
+                        BLACK
+                    } else if y == top.midpoint(240) {
                         LOGO_EDGE
                     } else {
                         AXIS
@@ -1395,21 +1403,31 @@ mod tests {
     }
 
     #[test]
-    fn only_known_track_limits_shade_the_lane() {
-        let mut frame = blank();
-        let mut trace = Trace::EMPTY;
-        trace.record(0, 0, 0);
-        let pixel = |y: usize| y * WIDTH + 90;
-        Canvas(&mut frame).live_lane(0, 68, &trace, 0, &Cues::EMPTY, &mut { CuePreview::EMPTY });
-        assert_ne!(OUTSIDE, BACK);
-        assert_eq!(frame[pixel(153)], OUTSIDE);
-        assert_eq!(frame[pixel(155)], BLACK);
-        assert_eq!(frame[pixel(239)], BLACK, "unknown duration");
-        Canvas(&mut frame).live_lane(0, 68, &trace, 44_100, &Cues::EMPTY, &mut {
-            CuePreview::EMPTY
-        });
-        assert_eq!(frame[pixel(196)], BLACK, "silence inside the track");
-        assert_eq!(frame[pixel(197)], OUTSIDE, "file ends one second ahead");
+    fn centerline_stops_at_track_limits_but_continues_through_silence() {
+        // The 172-row layout has 43 rows per second, with zero at row 154.
+        for (i, axis) in [83, 156].into_iter().enumerate() {
+            let mut frame = blank();
+            let mut trace = Trace::EMPTY;
+            trace.record(0, 0, 0);
+            let row = |y: usize| y * WIDTH + axis - 35..y * WIDTH + axis + 36;
+            for end in [0, 44_100, 0] {
+                Canvas(&mut frame)
+                    .live_lane(i, 68, &trace, end, &Cues::EMPTY, &mut { CuePreview::EMPTY });
+                assert_eq!(frame[row(152)], [BLACK; 71]);
+                assert_eq!(frame[row(153)], [AXIS; 71]);
+                assert_eq!(frame[row(154)], [LOGO_EDGE; 71]);
+                assert_eq!(frame[196 * WIDTH + axis], AXIS);
+                assert_eq!(frame[196 * WIDTH + axis + 1], BLACK);
+                if end == 0 {
+                    assert_eq!(frame[197 * WIDTH + axis + 1], BLACK);
+                    assert_eq!(frame[239 * WIDTH + axis], AXIS);
+                } else {
+                    assert_eq!(frame[row(197)], [AXIS; 71]);
+                    assert_eq!(frame[row(198)], [BLACK; 71]);
+                    assert_eq!(frame[row(239)], [BLACK; 71]);
+                }
+            }
+        }
     }
 
     #[test]

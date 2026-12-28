@@ -67,9 +67,6 @@ colors! {
     #[cfg(feature = "browser")] LOGO_EDGE = Rgb565::new(6, 63, 15),
     #[cfg(feature = "browser")] MODEL = rgb565(0xff168a),
     #[cfg(feature = "browser")] HIGHLIGHT = rgb565(0xff94cf),
-    // Keep the unplayable time beyond a file distinct from silence
-    // (black) and the controls (0x101010 and 0x181818).
-    #[cfg(feature = "browser")] OUTSIDE = rgb565(0x202020),
     #[cfg(feature = "browser")] LEMON = rgb565(0xfff04e),
     #[cfg(feature = "browser")] AQUA = rgb565(0x20ddff),
     #[cfg(feature = "browser")] VIOLET = rgb565(0xab69ff),
