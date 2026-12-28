@@ -98,8 +98,8 @@ impl Buttons {
         self.fx.cancel();
     }
 
-    /// FX opens immediately on other pages. On a scope the release belongs
-    /// to Beat FX only until the 600 ms hold selects a visualization.
+    /// On a scope a tap opens Beat FX or closes the visualizer. A 600 ms
+    /// hold owns its release, so it cannot also execute the tap.
     pub(super) fn page_press(&mut self, nav: &Navigation, tick: u32) -> Option<PageButton> {
         let scope = nav.view == View::Scope && nav.instrument_swap.is_none();
         let fx = self.actions[Id::Fx];
@@ -141,15 +141,13 @@ impl Buttons {
         sel_setting: Option<bool>,
         recording: Recording,
     ) {
+        let layer = nav.layer(quick_mix);
         let actions = &mut self.actions;
         let master = matches!(nav.view, View::MasterFx(_));
         let solo = (quick_mix || nav.view.has_solo_button()) && nav.solo == Some(nav.focus);
         for (id, active) in [
             (Id::Glo, quick_mix || nav.view.is_mixer() || master),
-            (
-                Id::Fx,
-                nav.view.is_fx_bank() || master || nav.visual().is_some(),
-            ),
+            (Id::Fx, nav.view.is_fx_bank() || master || layer.patterns()),
             (Id::Env, nav.view == View::Envelope),
             (Id::Lfo, nav.view == View::Lfo),
             (Id::Arp, nav.view == View::Arp),
@@ -179,7 +177,7 @@ impl Buttons {
             _ => true,
         };
         if edit {
-            let active = nav.tuning.editing
+            let active = layer == Layer::VisualEdit
                 || nav.instrument_swap.is_some()
                 || matches!(seq.page, Some(SeqPage::Step | SeqPage::Generate))
                 || matches!(
@@ -827,6 +825,48 @@ pub(super) struct PickerFeedback {
     insert: Option<u8>,
 }
 
+/// The topmost control layer owns both a key and its lamp. GLO covers
+/// the visualizer without changing the page or its saved edit state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Layer {
+    Page,
+    Visual,
+    VisualEdit,
+    QuickMix,
+}
+
+impl Layer {
+    pub(super) fn patterns(self) -> bool {
+        matches!(self, Self::Visual | Self::VisualEdit)
+    }
+
+    /// The sampler pad lights and the note dispatcher use the same map.
+    /// Key releases always go to the owner of the original press.
+    pub(super) fn plays(self, key: PianoKey) -> bool {
+        match self {
+            Self::Page => true,
+            Self::QuickMix => !crate::quick_mix::MUTE_KEYS.contains(&key.index()),
+            Self::Visual | Self::VisualEdit => !crate::keys::STEP_KEYS.contains(&key.index()),
+        }
+    }
+
+    pub(super) fn mute_lamps(self, leds: &mut Leds, mixer: &crate::mixer::Mixer) {
+        if self == Self::QuickMix {
+            for (i, index) in crate::quick_mix::MUTE_KEYS.into_iter().enumerate() {
+                let key = PianoKey::new(index).expect("physical mute key");
+                leds.set(key, mixer.0[i].enabled);
+            }
+        }
+    }
+}
+
+/// Deltas still available to the active page after the overlay consumes its own.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Turns {
+    pub(super) knobs: [i8; 4],
+    pub(super) algorithm: i8,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Navigation {
     visual: Option<Scene>,
@@ -916,15 +956,7 @@ impl Navigation {
 
     /// Both the bank and the visualizer launch the focused strip's clip.
     /// The sequencer can still point to the last channel edited in SEQ.
-    pub(super) fn choose_pattern(
-        &self,
-        seq: &mut Sequencer,
-        scan: &fm1_controls::Scan,
-        quick_mix: bool,
-    ) -> bool {
-        if quick_mix {
-            return false;
-        }
+    pub(super) fn choose_pattern(&self, seq: &mut Sequencer, scan: &fm1_controls::Scan) -> bool {
         let mut changed = false;
         for (key, slot) in Slot::KEYS {
             if scan.pressed(PianoKey::new(key).expect("physical bank key")) {
@@ -936,14 +968,35 @@ impl Navigation {
         changed
     }
 
-    /// Only the four sound knobs change owners. SELECT and ALGORITHM
-    /// still reach the instrument, and GLO keeps its momentary faders.
-    pub(super) fn route_knobs(&mut self, knobs: [i8; 4], quick_mix: bool) -> [i8; 4] {
-        if self.tuning.editing && !quick_mix {
-            self.tuning.turn(knobs);
-            [0; 4]
+    pub(super) fn layer(&self, quick_mix: bool) -> Layer {
+        if quick_mix {
+            Layer::QuickMix
+        } else if self.visual().is_none() {
+            Layer::Page
+        } else if self.tuning.editing {
+            Layer::VisualEdit
         } else {
-            knobs
+            Layer::Visual
+        }
+    }
+
+    /// Route ALGORITHM once, before either the preset picker or the voice
+    /// sees its delta. PRESETS and SELECT stay with the instrument.
+    pub(super) fn route_turns(&mut self, quick_mix: bool, knobs: [i8; 4], algorithm: i8) -> Turns {
+        match self.layer(quick_mix) {
+            Layer::VisualEdit => {
+                self.tuning.turn(knobs);
+                self.tuning.mode = self.tuning.mode.turn(algorithm);
+                Turns::default()
+            }
+            Layer::QuickMix => Turns {
+                knobs,
+                algorithm: 0,
+            },
+            Layer::Page | Layer::Visual => {
+                self.turn_algorithm(algorithm);
+                Turns { knobs, algorithm }
+            }
         }
     }
 
@@ -969,8 +1022,10 @@ impl Navigation {
             return;
         }
         self.tuning.editing = false;
-        if self.visual.take().is_some() && button == PageButton::Home {
-            // Preserve the selected control beneath the full-screen scene.
+        if self.visual.take().is_some() && matches!(button, PageButton::Home | PageButton::Fx) {
+            // Both exits dismiss the channel badge. Preserve the selected
+            // control beneath the full-screen scene.
+            self.picker_feedback = None;
             return;
         }
         if self.instrument_swap.is_some() {
@@ -1309,7 +1364,7 @@ mod tests {
         let turns = [3, -1, 4, 7];
         nav.press(PageButton::Visual);
         assert!(!nav.can_swap());
-        assert_eq!(nav.route_knobs(turns, false), turns);
+        assert_eq!(nav.route_turns(false, turns, 0).knobs, turns);
         nav.press(edit.update(false, true, true, 0).expect("EDIT down"));
         assert_eq!(edit.update(false, false, true, 61), None);
         nav.turn(0, 1);
@@ -1320,14 +1375,14 @@ mod tests {
             page_buttons(&nav).actions[Id::Edit].animation(),
             Some(Animation::Blink(Rate::Fast))
         );
-        assert_eq!(nav.route_knobs(turns, true), turns);
+        assert_eq!(nav.route_turns(true, turns, 0).knobs, turns);
         assert_eq!(nav.tuning.amounts, [0; 4]);
-        assert_eq!(nav.route_knobs(turns, false), [0; 4]);
+        assert_eq!(nav.route_turns(false, turns, 0).knobs, [0; 4]);
         assert_eq!(nav.tuning.amounts, turns);
         nav.press(PageButton::Visual);
         assert!(nav.tuning.editing);
         nav.press(PageButton::Edit);
-        assert_eq!(nav.route_knobs(turns, false), turns);
+        assert_eq!(nav.route_turns(false, turns, 0).knobs, turns);
         assert_eq!(
             page_buttons(&nav).actions[Id::Edit].animation(),
             Some(Animation::Steady)
@@ -1335,7 +1390,7 @@ mod tests {
         nav.press(PageButton::Edit);
         nav.press(PageButton::Home);
         assert!(nav.can_swap());
-        assert_eq!(nav.route_knobs(turns, false), turns);
+        assert_eq!(nav.route_turns(false, turns, 0).knobs, turns);
         assert_eq!(nav.tuning.amounts, turns);
     }
 
@@ -1350,18 +1405,158 @@ mod tests {
         for (index, slot) in Slot::KEYS {
             let down = [PianoKey::new(index).expect("white key").into()];
             let scan = Scan::from_switches(&[], &down);
-            assert!(!nav.choose_pattern(&mut seq, &scan, true));
-            assert!(nav.choose_pattern(&mut seq, &scan, false));
+            assert!(nav.choose_pattern(&mut seq, &scan));
             assert_eq!(seq.slot(Channel::Two, Part::Bass), slot);
             assert_eq!(seq.slot(Channel::One, Part::Bass), Slot::FIRST);
             assert_eq!(seq.page, None);
-            assert!(!nav.choose_pattern(&mut seq, &Scan::from_switches(&down, &down), false));
+            assert!(!nav.choose_pattern(&mut seq, &Scan::from_switches(&down, &down)));
         }
         for key in PianoKey::BLACK {
             let scan = Scan::from_switches(&[], &[key.into()]);
-            assert!(!nav.choose_pattern(&mut seq, &scan, false));
+            assert!(!nav.choose_pattern(&mut seq, &scan));
         }
         assert_eq!(nav.visual(), Some(Scene::Vortex));
+    }
+
+    #[test]
+    fn visual_algorithm_owns_the_whole_turn_before_preset_and_voice_dispatch() {
+        use crate::visualizer::Mode;
+        for select in [0, 1] {
+            let mut nav = Navigation::INITIAL;
+            nav.turn(select, 0);
+            nav.press(PageButton::Visual);
+            nav.press(PageButton::Edit);
+            let start = nav;
+            for (delta, mode) in [
+                (-1, Mode::Terrain),
+                (2, Mode::Plasma),
+                (1, Mode::Tunnel),
+                (i8::MIN, Mode::Tunnel),
+                (i8::MAX, Mode::Plasma),
+                (-1, Mode::Feedback),
+            ] {
+                assert_eq!(nav.route_turns(false, [0; 4], delta), Turns::default());
+                assert_eq!(nav.tuning.mode, mode);
+            }
+            assert_eq!(nav, start);
+            nav.press(PageButton::Edit);
+            assert_eq!(nav.route_turns(false, [0; 4], 1).algorithm, 1);
+            assert_eq!(nav.tuning.mode, Mode::Feedback);
+            assert_eq!(nav.bass_presets == start.bass_presets, select != 0);
+        }
+    }
+
+    #[test]
+    fn short_fx_exits_like_home_and_requires_another_tap_for_beat_fx() {
+        use fm1_controls::Scan;
+        for editing in [false, true] {
+            let mut nav = Navigation::INITIAL;
+            nav.turn(1, 0);
+            let selected = nav;
+            nav.press(PageButton::Visual);
+            if editing {
+                nav.press(PageButton::Edit);
+            }
+            let mut buttons = page_buttons(&nav);
+            let down = [Button::Fx.into()];
+            for tick in [0, 70] {
+                buttons.actions.update(&Scan::from_switches(&[], &down));
+                assert_eq!(buttons.page_press(&nav, tick), None);
+                buttons.actions.update(&Scan::from_switches(&down, &[]));
+                nav.press(buttons.page_press(&nav, tick + 59).expect("short tap"));
+                buttons.bind(&nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+                if tick == 0 {
+                    assert_eq!(nav, selected);
+                    assert_eq!(buttons.actions[Id::Fx].animation(), Some(Animation::Steady));
+                    assert_eq!(
+                        buttons.actions[Id::Edit].animation(),
+                        Some(Animation::Steady)
+                    );
+                    assert_eq!(buttons.page_press(&nav, tick + 60), None);
+                }
+            }
+            assert!(matches!(nav.view, View::BeatFx(_)));
+        }
+    }
+
+    #[test]
+    fn both_visual_exits_dismiss_the_channel_badge() {
+        for exit in [PageButton::Fx, PageButton::Home] {
+            let mut nav = Navigation::INITIAL;
+            nav.press(PageButton::Visual);
+            nav.turn(0, 1);
+            nav.poll_pickers(10, true, false);
+            assert!(nav.picker_feedback.is_some());
+            nav.press(exit);
+            assert_eq!(nav.focus, Channel::Two);
+            assert!(nav.at_instrument_home());
+        }
+    }
+
+    #[test]
+    fn holding_glo_over_a_visual_restores_the_playable_keyboard_and_faders() {
+        use crate::{mixer::Mixer, quick_mix};
+        for editing in [false, true] {
+            let mut nav = Navigation::INITIAL;
+            nav.press(PageButton::Visual);
+            if editing {
+                nav.press(PageButton::Edit);
+            }
+            let held = nav;
+            let mut buttons = page_buttons(&nav);
+            let mut glo = quick_mix::button();
+            let mut mixer = Mixer::INITIAL;
+            mixer.0[1].enabled = false;
+            for (tick, down) in [(0, true), (35, true), (40, false)] {
+                assert!(!quick_mix::tap(&mut glo, tick == 0, down, false, tick));
+                let mixing = glo.is_held();
+                let layer = nav.layer(mixing);
+                assert_eq!(mixing, tick == 35);
+                assert_eq!(layer.patterns(), !mixing);
+                assert_eq!(
+                    quick_mix::display(nav, mixing).visual().is_some(),
+                    layer.patterns()
+                );
+                buttons.bind(&nav, &Sequencer::INITIAL, mixing, None, Recording::Idle);
+                assert_eq!(
+                    buttons.actions[Id::Fx].animation(),
+                    Some(if mixing {
+                        Animation::Steady
+                    } else {
+                        Animation::Blink(Rate::Slow)
+                    })
+                );
+                assert_eq!(
+                    buttons.actions[Id::Edit].animation(),
+                    Some(if editing && !mixing {
+                        Animation::Blink(Rate::Fast)
+                    } else {
+                        Animation::Steady
+                    })
+                );
+                let mut leds = Leds::default();
+                if layer.patterns() {
+                    pattern_lamps(&mut leds, Slot::FIRST, Slot::FIRST, None, 0);
+                }
+                layer.mute_lamps(&mut leds, &mixer);
+                for (i, key) in PianoKey::WHITE.into_iter().enumerate() {
+                    assert_eq!(layer.plays(key), mixing && i >= CHANNELS);
+                    assert_eq!(leds.is_on(key), !mixing || (i < CHANNELS && i != 1));
+                }
+                assert!(PianoKey::BLACK.into_iter().all(|key| layer.plays(key)));
+                if mixing {
+                    let knobs = [1, 2, 3, 4];
+                    assert_eq!(
+                        nav.route_turns(mixing, knobs, -1),
+                        Turns {
+                            knobs,
+                            algorithm: 0
+                        }
+                    );
+                }
+                assert_eq!(nav, held);
+            }
+        }
     }
 
     #[test]

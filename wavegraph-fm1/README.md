@@ -10,28 +10,43 @@ the first [TB-303](../instruments/wavegraph-303/). Press PLAY to start this
 four-bar acid-house arrangement at 122 BPM. Hold **HOME** for a guide to the
 current controls.
 
-On an instrument scope, **hold FX for 0.6 seconds** to open Vortex.
-Hold FX again for Ribbon, then Orbit, then Vortex. The FX lamp blinks
-while a scene is open. A short FX tap opens Beat FX on release. Tap
-**HOME** to return to the scope with its control still selected.
+On an instrument scope, **hold FX for 0.6 seconds** to open the
+visualizer. The FX lamp blinks. Hold FX again to cycle through three
+variations. Tap **FX** or **HOME** to return to the scope with its
+control still selected. A separate FX tap there opens Beat FX.
+
+Tap **EDIT**, then turn **ALGORITHM** to change the picture.
+
+| Algorithm | What follows the sound |
+| --- | --- |
+| Feedback (default) | A glowing trace twists into Vortex, flows sideways in Ribbon, or spins in Orbit. |
+| Plasma | The waveform bends bands of color across the screen. |
+| Tunnel | Rings of dots pulse as they rush past you. |
+| Terrain | The waveform lifts ridges that roll toward you. |
+
+While EDIT blinks, K1 sets motion, K2 trail length, K3 size, and K4
+color. Each has 16 steps on either side of the initial setting. The
+labels appear for one second when you enter EDIT or change the picture.
+Tap EDIT again to give ALGORITHM and K1–K4 back to the instrument.
+Leaving the visualizer also ends EDIT. The algorithm and four settings
+last until power-off. Each visit starts on the first variation.
 
 The sixteen white keys select [patterns](#pattern-banks) on the focused
 channel. The playing pattern flashes. Turn PRESETS to switch channels.
 The channel number appears for 750 ms after the last turn.
-K1–K4, SELECT and ALGORITHM still edit the instrument. Black keys keep
-their usual playing roles. MIDI and PLAY work as on the scope. Hold GLO
-to mix or HOME for help. The scene starts fresh when the overlay closes.
+SELECT, black keys, MIDI, and PLAY work as on the scope. Hold HOME for
+help. To swap instruments, return to the scope first.
 
-Tap **EDIT** to switch K1–K4 to visual controls. Their labels appear for
-one second. EDIT blinks until you tap it again or leave the visualizer.
-K1 adjusts twist (shear on Ribbon), K2 trail length, K3 size and K4 color.
-Each has 16 steps on either side of the initial setting. The three scenes
-share these settings until power-off. ALGORITHM still controls the sound.
-To swap instruments, return to the scope first.
+Hold **GLO** for the [momentary mixer](#momentary-mixer), even during
+EDIT. K1–K4 set levels, white keys 1–4 toggle strips, and white keys
+5–16 play as on the scope. Release GLO to restore the same variation
+and EDIT setting with fresh trails.
 
 Hold **HOME** and tap **SEL** to switch between the focused voice and
-the post-MASTER mix. Some voices scale their trace automatically. When
-the trace goes flat, the trails fade to a still shape.
+the post-MASTER mix. Some voices scale their trace automatically.
+Plasma, Tunnel, and Terrain keep moving through rests while PLAY is
+running. Once playback stops and the input goes quiet, the trails
+fade to a still shape.
 
 Available buttons stay readable in the dark. On the scope, **SEL** shines
 steadily when the pattern is enabled and dims when you mute it. You
@@ -154,7 +169,8 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Control | Action |
 | --- | --- |
 | PLAY/STOP | Start all enabled patterns on beat one from any page (green). Press again to release sequenced notes, silence the kit and stop (red). Live held keys keep sounding. |
-| Hold FX on a scope | Cycle Vortex, Ribbon and Orbit. White keys choose patterns 1–16. Tap HOME to restore the scope. |
+| Hold FX on a scope | Open the visualizer. Hold again for the next variation. White keys choose patterns 1–16. Tap FX or HOME to return to the scope. |
+| EDIT in the visualizer | Turn ALGORITHM for Feedback, Plasma, Tunnel, or Terrain. K1–K4 set motion, trails, size, and color. Tap EDIT again to edit sound. |
 | LFO | Open the focused channel’s modulation page. LFO or HOME returns to the instrument. |
 | SEL in LFO | Enable or bypass modulation. Each instrument starts bypassed with a 5 Hz sine at 25% depth. |
 | KNOBS 1–4 in LFO | Set waveform, rate, depth and destination. Knob 4 lists the controls available on the assigned instrument. |

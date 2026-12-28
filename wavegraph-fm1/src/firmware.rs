@@ -363,8 +363,8 @@ mod app {
         mixer::{Mixer, Sends},
         overload::Overloads,
         panel::{
-            Buttons, CHANNELS, Channel, EditButton, Lamps, Navigation, PageButton, SaveButton,
-            SceneKey, SelButton, View, pattern_lamps, pattern_press_lamp,
+            Buttons, CHANNELS, Channel, EditButton, Lamps, Layer, Navigation, PageButton,
+            SaveButton, SceneKey, SelButton, Turns, View, pattern_lamps, pattern_press_lamp,
         },
         quick_mix::{self, MUTE_KEYS},
         remote::{Responder, Snapshot, TransportCommand, TransportInbox},
@@ -1047,10 +1047,11 @@ mod app {
             if !home && !quick_mix && (select != 0 || presets != 0) {
                 self.nav.turn(select, presets);
             }
-            let algorithm = scan.encoder_delta(Encoder::Algorithm);
-            if !quick_mix {
-                self.nav.turn_algorithm(algorithm);
-            }
+            let turns = self.nav.route_turns(
+                quick_mix,
+                scan.knob_deltas(),
+                scan.encoder_delta(Encoder::Algorithm),
+            );
             // Keep the original sweep time when catching up on buffered detents.
             let channel_changed = self.nav.focus != previous_channel;
             if home
@@ -1063,7 +1064,7 @@ mod app {
             self.nav.poll_pickers(
                 tick,
                 !home && !quick_mix && presets != 0,
-                !home && !quick_mix && algorithm != 0,
+                !home && turns.algorithm != 0,
             );
             if self.nav.view == View::Clipboard {
                 self.clipboard_knobs(&scan);
@@ -1080,7 +1081,7 @@ mod app {
                 || self.buttons.actions[Id::Sel].is_down()
                 || self.buttons.actions[Id::Sel].released()
             {
-                self.select_and_mix(&scan, quick_mix, tick)
+                self.select_and_mix(&scan, quick_mix, tick, turns.knobs)
             } else {
                 false
             };
@@ -1153,9 +1154,10 @@ mod app {
                     .map(|p| (p, banks[self.seq.channel.index()]));
                 self.record_position(assignment.part, keys.house, playing);
             }
-            let visual = self.nav.visual().is_some();
+            // REC may have opened the sequencer after the encoder pass.
+            let layer = self.nav.layer(quick_mix);
             let bank = self.seq.page == Some(SeqPage::Pattern);
-            if visual || bank {
+            if layer.patterns() || bank {
                 if channel_changed {
                     self.pattern_pressed_at = None;
                 }
@@ -1164,7 +1166,7 @@ mod app {
                     .transport
                     .playing()
                     .then_some(banks[channel.index()]);
-                self.pattern_keys(&scan, sounding, tick, now, keys.house, quick_mix);
+                self.pattern_keys(&scan, sounding, tick, now, keys.house);
             }
             if self.nav.view == View::BeatFx(crate::fx::BeatEffect::Filter) {
                 self.nav.filter_picks[channel.index()].enabled ^=
@@ -1188,7 +1190,7 @@ mod app {
             } else if rows {
                 self.drum_keys(&scan, &touch, quick_mix);
             } else if !bank {
-                if !visual {
+                if !layer.patterns() {
                     self.pattern_pressed_at = None;
                     self.seq.pressed_key_dark = false;
                 }
@@ -1198,7 +1200,7 @@ mod app {
                 if slices {
                     for note in crate::assets::PAD_NOTES.into_iter().chain([60]) {
                         let key = PianoKey::from_midi_note(note).expect("physical sampler pad");
-                        if (visual && STEP_KEYS.contains(&key.index()))
+                        if !layer.plays(key)
                             || (jam && SceneKey::from_key(key.index(), save).is_some())
                         {
                             continue;
@@ -1213,9 +1215,7 @@ mod app {
                         }
                         continue;
                     }
-                    if (visual && STEP_KEYS.contains(&key.index()))
-                        || (quick_mix && MUTE_KEYS.contains(&key.index()))
-                    {
+                    if !layer.plays(key) {
                         continue;
                     }
                     let number = key.midi_note();
@@ -1237,13 +1237,8 @@ mod app {
                     self.scene_lamps(song, tick);
                 }
             }
-            if quick_mix {
-                for (i, index) in MUTE_KEYS.into_iter().enumerate() {
-                    let key = PianoKey::new(index).expect("physical mute key");
-                    self.leds.set(key, self.faders.0[i].enabled);
-                }
-            }
-            self.apply_panel(&scan, song, sel, quick_mix);
+            layer.mute_lamps(&mut self.leds, &self.faders);
+            self.apply_panel(&scan, song, sel, layer, turns);
             // Render the state that won this sweep, including any tape
             // command or mixer change. A late image never stalls scanning.
             let recording = if self.seq.page == Some(SeqPage::Record)
@@ -1411,7 +1406,6 @@ mod app {
             tick: u32,
             now: u32,
             house_m7: bool,
-            quick_mix: bool,
         ) {
             let channel = self.nav.focus;
             let assignment = self.nav.rack.assignments[channel.index()];
@@ -1423,7 +1417,7 @@ mod app {
                     let available = command != BankAction::Return
                         || self.seq.can_return(assignment.part, house_m7);
                     self.leds.set(key, available);
-                    if available && scan.pressed(key) && !quick_mix {
+                    if available && scan.pressed(key) {
                         action = Some(command);
                     }
                 }
@@ -1438,7 +1432,7 @@ mod app {
                     &self.saved_song,
                 );
                 self.pattern_pressed_at = Some(tick);
-            } else if self.nav.choose_pattern(&mut self.seq, scan, quick_mix) {
+            } else if self.nav.choose_pattern(&mut self.seq, scan) {
                 self.pattern_pressed_at = Some(tick);
             }
             let press_lamp = pattern_press_lamp(&mut self.pattern_pressed_at, tick);
@@ -1705,7 +1699,13 @@ mod app {
         }
 
         #[inline(never)]
-        fn select_and_mix(&mut self, scan: &Scan, momentary: bool, tick: u32) -> bool {
+        fn select_and_mix(
+            &mut self,
+            scan: &Scan,
+            momentary: bool,
+            tick: u32,
+            knobs: [i8; 4],
+        ) -> bool {
             let view = if momentary {
                 View::Mixer
             } else {
@@ -1746,10 +1746,9 @@ mod app {
             }
             quick_mix::mutes(&mut self.faders, focus, sel, mute_edges);
             if view == View::Channel {
-                self.faders
-                    .turn_knobs(focus, [scan.encoder_delta(Encoder::Knob1), 0, 0, 0]);
+                self.faders.turn_knobs(focus, [knobs[0], 0, 0, 0]);
             } else {
-                self.faders.turn_faders(scan.knob_deltas());
+                self.faders.turn_faders(knobs);
             }
             false
         }
@@ -1989,8 +1988,16 @@ mod app {
         }
 
         #[inline(never)]
-        fn apply_panel(&mut self, scan: &Scan, song: Progress, sel: bool, quick_mix: bool) {
-            let knobs = self.nav.route_knobs(scan.knob_deltas(), quick_mix);
+        fn apply_panel(
+            &mut self,
+            scan: &Scan,
+            song: Progress,
+            sel: bool,
+            layer: Layer,
+            turns: Turns,
+        ) {
+            let Turns { knobs, algorithm } = turns;
+            let quick_mix = layer == Layer::QuickMix;
             let nav = quick_mix::display(self.nav, quick_mix);
             let seq = self.seq.snapshot(song);
             let channel = nav.focus;
@@ -2038,7 +2045,6 @@ mod app {
                 self.keys.reset_trs(tracks);
             }
             let select = scan.encoder_delta(Encoder::Select);
-            let algorithm = scan.encoder_delta(Encoder::Algorithm);
             match view {
                 View::Clipboard => {
                     if sel && !nav.clip_request.options.tape && nav.part() == Part::Sampler {

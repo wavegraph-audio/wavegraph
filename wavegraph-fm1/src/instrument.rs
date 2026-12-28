@@ -4430,11 +4430,25 @@ mod tests {
 
     #[test]
     fn dedicated_303_knobs_leave_algorithm_on_overdrive_until_home() -> Result<(), Error> {
+        use crate::panel::PageButton;
+
         let mut nav = Navigation::INITIAL;
         let mut track = Track::new(nav.rack.assignments[0]);
         track.voice.gate.note = Some(note(53, 100));
         nav.turn(1, 0);
         assert_eq!(nav.bass_knob(), Some(Knob::Overdrive));
+
+        // A two-handed edit belongs entirely to the visualizer. Leaving
+        // EDIT gives both hands back to the same selected 303 control.
+        nav.press(PageButton::Visual);
+        nav.press(PageButton::Edit);
+        let before = track;
+        let turns = nav.route_turns(false, [1, 0, 0, 0], 1);
+        track.edit_instrument(&nav, 0, turns.algorithm, turns.knobs, false);
+        assert_eq!(track, before);
+        assert_eq!(nav.tuning.mode, crate::visualizer::Mode::Plasma);
+        assert_eq!(nav.tuning.amounts, [1, 0, 0, 0]);
+        nav.press(PageButton::Edit);
 
         for (algorithm, knobs) in [
             (1, [1, 0, 0, 0]),
@@ -4444,8 +4458,8 @@ mod tests {
             (1, [0; 4]),
         ] {
             let before = track;
-            nav.turn_algorithm(algorithm);
-            track.edit_instrument(&nav, 0, algorithm, knobs, false);
+            let turns = nav.route_turns(false, knobs, algorithm);
+            track.edit_instrument(&nav, 0, turns.algorithm, turns.knobs, false);
             let events = track.events(Some(&before))?;
             for (knob, delta) in [
                 (Knob::Overdrive, algorithm),
@@ -4462,10 +4476,12 @@ mod tests {
             assert_eq!(nav.bass_presets[0], PresetSelection::FIRST);
         }
         assert_eq!(track.bass.detent(Knob::Overdrive), 3);
-        nav.press(crate::panel::PageButton::Home);
-        nav.turn_algorithm(1);
+        nav.press(PageButton::Fx);
+        assert_eq!(nav.bass_knob(), Some(Knob::Overdrive));
+        nav.press(PageButton::Home);
+        let turns = nav.route_turns(false, [0; 4], 1);
         track.sync_panel(nav.bass_presets[0], nav.insert_kinds[0]);
-        track.edit_instrument(&nav, 0, 1, [0; 4], false);
+        track.edit_instrument(&nav, 0, turns.algorithm, turns.knobs, false);
         assert_eq!(nav.bass_control(), None);
         assert_eq!(track.bass, PRESETS[1].controls);
         Ok(())
