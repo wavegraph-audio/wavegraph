@@ -18,6 +18,10 @@ Preserve `-Dwarnings` when adding target-specific flags. Reusable workflows
 do not inherit the caller's `env`, so check the flags where Cargo runs.
 Fix warnings on every supported toolchain, including the crate's MSRV.
 
+When the crate's MSRV permits it, use `as_chunks::<N>()` and
+`as_chunks_mut::<N>()` wherever they can replace `chunks_exact(N)`
+and `chunks_exact_mut(N)`, respectively. This includes tests.
+
 ## Prevent recurring bugs at the source
 
 When two pieces of state can disagree, find the operation that lets

@@ -70,6 +70,7 @@ fn read(data: &[u8]) -> (Vec<[i32; 2]>, Outcome) {
         let mut file = volume.open_file("TEST.BIN").await.expect("open");
         let mut codec = decoder();
         let mut track = None;
+        let mut down = super::Decimator::new(0);
         let mut packet = [0; LIMIT + 2];
         let mut pcm = [[0; BLOCK]; 2];
         let mut frames = Vec::new();
@@ -90,10 +91,9 @@ fn read(data: &[u8]) -> (Vec<[i32; 2]>, Outcome) {
                 return (frames, result);
             };
             assert!((1..=FRAME).contains(&n));
-            assert_eq!(
-                track.as_ref().expect("PCM").rate48,
-                data.starts_with(b"FORM")
-            );
+            let stream = track.as_ref().expect("PCM");
+            assert_eq!(stream.rate48, data.starts_with(b"FORM"));
+            let n = stream.unpack(&packet, n, &mut pcm, &mut down);
             frames.extend((0..n).map(|i| [pcm[0][i], pcm[1][i]]));
         }
     })
@@ -156,6 +156,44 @@ fn final_partial_turn_stops_before_trailing_metadata() {
     assert_eq!(frames.len(), FRAME + 1);
     assert_eq!(frames[FRAME], [256, i32::MIN]);
     assert!(matches!(end, Outcome::End));
+}
+
+#[test]
+fn direct_pcm_matches_planar_decimation_across_odd_reads() {
+    use super::super::reduce;
+    use super::{Decimator, Stream};
+
+    let mut packet = [0; LIMIT + 2];
+    for (i, byte) in packet.iter_mut().enumerate() {
+        *byte = i.wrapping_mul(197).to_le_bytes()[0];
+    }
+    let mut actual = [[0; BLOCK]; 2];
+    let mut expected = [[0; BLOCK]; 2];
+    for hz in [88_200, 96_000, 176_400, 192_000] {
+        for bits in [16, 24] {
+            for big in [false, true] {
+                let Ok(stream) = Stream::new(hz, 2, bits, big) else {
+                    unreachable!("valid PCM fixture");
+                };
+                let mut native = Decimator::new(0);
+                let mut direct = Decimator::new(0);
+                for frames in [1, 7, FRAME - 1, FRAME, 3] {
+                    let stride = 2 * stream.width;
+                    for (i, pair) in packet.chunks_exact(stride).take(frames).enumerate() {
+                        expected[0][i] = stream.sample(pair);
+                        expected[1][i] = stream.sample(&pair[stream.width..]);
+                    }
+                    let n = reduce(&mut expected, frames, stream.factor, &mut native);
+                    let got = stream.unpack(&packet, frames, &mut actual, &mut direct);
+                    assert_eq!(got, n);
+                    assert!(got <= stream.reserve());
+                    assert_eq!(direct.phase(), native.phase());
+                    assert_eq!(actual[0][..n], expected[0][..n]);
+                    assert_eq!(actual[1][..n], expected[1][..n]);
+                }
+            }
+        }
+    }
 }
 
 #[test]

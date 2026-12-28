@@ -59,8 +59,12 @@ fn storage() -> &'static mut Catalog {
 /// Do not stack their scratch spaces on the 44 KiB supervisor stack.
 /// The boundary must be on the poll itself, not the future constructor.
 #[inline(never)]
-fn poll_session<F: Future>(session: Pin<&mut F>, cx: &mut Context<'_>) -> Poll<F::Output> {
-    session.poll(cx)
+fn poll_session<F: Future>(
+    exchange: &Exchange,
+    session: Pin<&mut F>,
+    cx: &mut Context<'_>,
+) -> Poll<F::Output> {
+    exchange.poll_audio(session, cx, fm1::time::cycles)
 }
 
 fn waiting() {
@@ -103,7 +107,7 @@ pub(crate) async fn run(
                 ),
                 session(&exchange, &mut input, catalog, &mut player, archive),
             ));
-            core::future::poll_fn(|cx| poll_session(active.as_mut(), cx)).await
+            core::future::poll_fn(|cx| poll_session(&exchange, active.as_mut(), cx)).await
         };
         let exit = match result {
             Either::First(exit) => exit,

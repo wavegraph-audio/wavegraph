@@ -19,8 +19,8 @@ use wavegraph_dj_core::{Jump, Key, tempo};
 #[derive(Default)]
 pub(crate) struct Surface {
     pub mapping: &'static Mapping,
-    #[cfg(all(feature = "browser", target_os = "none"))]
-    pub edited: Option<(usize, u8)>,
+    #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+    pub edited: Option<(usize, Key, Option<u64>)>,
     strips: [Strip; 2],
 }
 
@@ -34,7 +34,7 @@ struct Strip {
     fader: Option<i16>,
     /// Last physical FILTER position, independent of its selected target.
     knob: Option<u8>,
-    /// Signed remainder in fiftieths of an interval step.
+    /// Signed interval travel, with FX_TRAVEL units per step.
     beat_travel: i16,
     /// A short dark interval acknowledges a retrigger on an occupied pad.
     flash: Option<(u8, u32)>,
@@ -56,6 +56,19 @@ fn jump(d: &mut Settings, action: Option<Jump>) {
         d.playing = j.playing;
         d.bend = 0;
     }
+}
+
+// Number of MIDI counts for the full range of a shared FX control.
+const FX_TRAVEL: i16 = 60;
+
+/// Difference the scaled positions so single counts, missed messages,
+/// and direction changes agree. Each count moves one or two units and
+/// any 60 consecutive counts span exactly 100. No fractional edit can
+/// leak into another pad. A larger move already reaches either limit.
+fn fx_delta(previous: u8, value: u8) -> i8 {
+    let units = |v: u8| i16::from(v).saturating_mul(100) / FX_TRAVEL;
+    let movement = units(value).saturating_sub(units(previous));
+    i8::try_from(movement.clamp(-100, 100)).expect("bounded FX movement")
 }
 
 impl Strip {
@@ -96,29 +109,27 @@ impl Strip {
         let Some(previous) = previous else {
             return;
         };
-        let delta = value.cast_signed().saturating_sub(previous.cast_signed());
+        let delta = fx_delta(previous, value);
         let unit = controls.fx.unit_mut(Route::DECKS[i]);
         match target {
-            // Like the panel inserts, two units per count cover the
-            // full range in 50 counts, about 40% of the physical travel.
-            FxKnob::Insert if deck.channel == Channel::Reverb => deck.inserts(0, delta),
-            FxKnob::Insert => deck.inserts(delta, 0),
+            FxKnob::Insert if deck.channel == Channel::Reverb => deck.adjust_inserts(0, delta),
+            FxKnob::Insert => deck.adjust_inserts(delta, 0),
             FxKnob::Depth => {
-                unit.depth = fm1_controls::turn_bounded(unit.depth, delta, 2, 0..=100);
+                unit.depth = fm1_controls::turn_bounded(unit.depth, delta, 1, 0..=100);
             }
             FxKnob::Interval => {
-                // Map 50 counts to all detents, including Flanger's two
-                // extra steps. Carry the fraction across small packets.
-                const RANGE: i16 = 50;
+                // Intervals have fewer steps. Accumulate raw counts
+                // until the selected algorithm crosses a whole step.
                 let max = unit.max_division();
-                let movement = i16::from(delta).saturating_mul(i16::from(max));
+                let counts = i16::from(value).saturating_sub(i16::from(previous));
+                let movement = counts.saturating_mul(i16::from(max));
                 let travel = self.beat_travel.saturating_add(movement);
-                let steps = i8::try_from(travel / RANGE).expect("at most 18 steps");
+                let steps = i8::try_from(travel / FX_TRAVEL).expect("bounded interval");
                 unit.division = fm1_controls::turn_bounded(unit.division, steps, 1, 0..=max);
                 self.beat_travel = match unit.division {
                     0 if travel < 0 => 0,
                     n if n == max && travel > 0 => 0,
-                    _ => travel % RANGE,
+                    _ => travel % FX_TRAVEL,
                 };
             }
         }
@@ -347,9 +358,10 @@ impl Surface {
                 }
                 let at = position(d, &status, i);
                 let cues = &mut controls.cues[i];
-                #[cfg(all(feature = "browser", target_os = "none"))]
+                #[cfg(all(feature = "browser", any(target_os = "none", test)))]
                 let old = match control {
-                    Control::HotCue { slot, .. } if d.usb => Some((slot, cues.hot(slot))),
+                    Control::Cue(_, true) if d.usb => Some((Key::Master, cues.master())),
+                    Control::HotCue { slot, .. } if d.usb => Some((Key::Pad(slot), cues.hot(slot))),
                     _ => None,
                 };
                 let strip = &mut self.strips[i];
@@ -415,11 +427,15 @@ impl Surface {
                     }
                     _ => unreachable!(),
                 };
-                #[cfg(all(feature = "browser", target_os = "none"))]
-                if let Some((slot, before)) = old
-                    && cues.hot(slot) != before
-                {
-                    self.edited = Some((i, slot));
+                #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+                if let Some((key, before)) = old {
+                    let after = match key {
+                        Key::Master => cues.master(),
+                        Key::Pad(slot) => cues.hot(slot),
+                    };
+                    if after != before {
+                        self.edited = Some((i, key, after));
+                    }
                 }
                 jump(d, action);
                 if !matches!(control, Control::Jog { .. }) {
@@ -1186,24 +1202,42 @@ mod tests {
     }
 
     #[test]
-    fn flanger_spans_sixteen_beats_in_fifty_counts_without_pickup() {
+    fn shared_fx_turns_respond_to_each_count_and_reverse_exactly() {
+        for start in 0..=67_u8 {
+            let end = start + 60;
+            let mut total = 0_i16;
+            for v in start..end {
+                let step = fx_delta(v, v + 1);
+                assert!(matches!(step, 1 | 2));
+                assert_eq!(fx_delta(v + 1, v), -step);
+                total += i16::from(step);
+            }
+            assert_eq!(total, 100);
+            assert_eq!(fx_delta(start, end), 100);
+            assert_eq!(fx_delta(end, start), -100);
+            assert_eq!(fx_delta(start, start), 0);
+        }
+    }
+
+    #[test]
+    fn flanger_spans_sixteen_beats_in_sixty_counts_without_pickup() {
         let mut r = Rig::new();
-        r.send([11, 0xb1, 1, 75]);
+        r.send([11, 0xb1, 1, 85]);
         r.send([9, 0x96, 0x23, 127]);
         r.send([9, 0x96, 0x25, 127]);
         r.send([11, 0xb1, 1, 25]);
         assert_eq!(r.controls.edited_fx().division, 0);
-        for value in 26..=74 {
+        for value in 26..=84 {
             r.send([11, 0xb1, 1, value]);
         }
         assert_eq!(r.controls.edited_fx().division, 6);
-        r.send([11, 0xb1, 1, 75]);
+        r.send([11, 0xb1, 1, 85]);
         assert_eq!(r.controls.edited_fx().division, 7);
         r.send([9, 0x96, 0x27, 127]);
         assert_eq!(r.controls.edited_fx().beat, Beat::Slicer);
         assert_eq!(r.controls.edited_fx().division, 5);
         assert_eq!(r.controls.fx_knobs()[0], Some(FxKnob::Interval));
-        r.send([11, 0xb1, 1, 65]);
+        r.send([11, 0xb1, 1, 73]);
         assert_eq!(r.controls.edited_fx().division, 4);
     }
 
@@ -1236,17 +1270,17 @@ mod tests {
         r.send([11, 0xb1, 1, 88]);
         let d = r.controls.decks[0];
         assert_eq!(d.insert_amount(Channel::Filter), -2);
-        assert_eq!(d.insert_amount(Channel::Reverb), 50);
+        assert_eq!(d.insert_amount(Channel::Reverb), 42);
         r.send([9, 0x96, 0x22, 127]);
         r.send([9, 0x97, 0x21, 127]);
         check(&r, [2, 1]);
         r.send([11, 0xb1, 1, 89]);
         assert_eq!(r.controls.edited_fx().route, Route::B);
         assert_eq!(r.controls.fx.unit(Route::A).depth, 37);
-        r.send([11, 0xb2, 1, 114]);
+        r.send([11, 0xb2, 1, 124]);
         assert_eq!(r.controls.decks[1].amount, 100);
-        r.send([11, 0xb2, 1, 113]);
-        assert_eq!(r.controls.decks[1].amount, 98);
+        r.send([11, 0xb2, 1, 123]);
+        assert_eq!(r.controls.decks[1].amount, 99);
 
         // A panel edit changes the starting point, never the MIDI delta.
         r.controls.fx.unit_mut(Route::A).depth = 10;
@@ -1258,23 +1292,56 @@ mod tests {
 
         r.send([9, 0x97, 0x23, 127]);
         check(&r, [2, 3]);
-        for v in 114..=122 {
+        for v in (112..=122).rev() {
             r.send([11, 0xb2, 1, v]);
         }
         assert_eq!(r.controls.edited_fx().division, 3);
-        r.send([11, 0xb2, 1, 123]);
-        assert_eq!(r.controls.edited_fx().division, 4);
-        r.send([11, 0xb2, 1, 83]);
+        r.send([11, 0xb2, 1, 111]);
+        assert_eq!(r.controls.edited_fx().division, 2);
+        r.send([11, 0xb2, 1, 87]);
         assert_eq!(r.controls.edited_fx().division, 0);
         r.send([9, 0x96, 0x21, 127]);
         r.send([11, 0xb1, 1, 89]);
-        assert_eq!(r.controls.decks[0].amount, 48);
+        assert_eq!(r.controls.decks[0].amount, 40);
         r.send([9, 0x91, 0x0f, 127]);
         assert_eq!(r.controls.decks[0].insert_amount(Channel::Filter), -2);
-        assert_eq!(r.controls.decks[0].insert_amount(Channel::Reverb), 48);
+        assert_eq!(r.controls.decks[0].insert_amount(Channel::Reverb), 40);
         assert!(r.controls.edited_fx().enabled);
         assert_eq!(r.controls.editor, Route::B);
         check(&r, [0, 3]);
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn usb_main_cue_only_stages_changes_to_the_marker() {
+        use crate::stream::State;
+        let mut r = Rig::new();
+        assert!(r.controls.load_usb(0));
+        r.controls.decks[0].usb_audio = State::Ready;
+        r.status.revisions[0] = r.controls.decks[0].cue;
+        for pos in [0, 123_456] {
+            r.status.positions[0] = pos;
+            r.send([9, 0x91, 6, 127]);
+            let edit = r.surface.edited.take();
+            assert_eq!(edit, Some((0, Key::Master, Some(pos))));
+            r.send([9, 0x91, 6, 0]);
+            assert_eq!(r.surface.edited, None);
+        }
+
+        // Audition, release, and returning from live playback all leave
+        // the stored marker intact and must not restart autosave.
+        r.send([9, 0x91, 6, 127]);
+        assert!(r.controls.cues[0].previewing());
+        r.send([9, 0x91, 6, 0]);
+        assert_eq!(r.surface.edited, None);
+        r.controls.decks[0].usb_audio = State::Ready;
+        r.controls.decks[0].playing = true;
+        r.status.revisions[0] = r.controls.decks[0].cue;
+        r.status.positions[0] = 456_789;
+        r.send([9, 0x91, 6, 127]);
+        assert_eq!(r.controls.decks[0].seek, 123_456);
+        assert!(!r.controls.decks[0].playing);
+        assert_eq!(r.surface.edited, None);
     }
 
     #[cfg(feature = "browser")]
@@ -1294,10 +1361,15 @@ mod tests {
         r.status.revisions[0] = r.controls.decks[0].cue;
         r.status.positions[0] = 123_456;
         r.send([9, 0x96, 1, 127]);
+        assert_eq!(
+            r.surface.edited.take(),
+            Some((0, Key::Pad(1), Some(123_456)))
+        );
         r.send([9, 0x96, 1, 0]);
         assert!(!r.controls.decks[0].playing);
         r.status.positions[0] = 987_654;
         r.send([9, 0x96, 1, 127]);
+        assert_eq!(r.surface.edited, None);
         assert_eq!(r.controls.decks[0].seek, 123_456);
         assert!(r.controls.decks[0].playing);
         assert!(!r.controls.load_usb(0));

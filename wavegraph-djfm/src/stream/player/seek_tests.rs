@@ -621,6 +621,9 @@ fn high_rate_pcm_seeks_preserve_antiphase_through_the_mixer() {
                 access(&pipes[0], |q| {
                     assert_eq!(q.trace.frames, 40_000 / ratio);
                     assert!(q.trace.rate48);
+                    let format = q.high_rate.expect("high-rate WAV");
+                    assert_eq!(u32::from(format.khz), hz / 1000);
+                    assert_eq!(format.bits, 16);
                     assert_eq!(q.consumed, target);
                     let expected = u16::try_from(target * ratio - delay).expect("ramp");
                     let left = expected.cast_signed();

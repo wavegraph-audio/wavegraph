@@ -291,12 +291,13 @@ to play from its marker. Releasing it pauses back at that marker. To
 continue, press PLAY before letting go. With the deck already running,
 tap the same pad on successive downbeats to repeat a phrase by hand.
 
-### Saving USB hot cues
+### Saving USB cues
 
-Setting or clearing a hot cue updates RAM immediately. DJFM saves the
-pending edits together in internal flash after about three seconds of
-quiet output with both decks stopped. Release the platters and piano
-keys, finish previews and seeks, and close the browser and LED lab.
+Setting or moving the main cue and setting or clearing a hot cue update
+RAM immediately. DJFM saves the edits together in internal flash after
+about three seconds of quiet output with both decks stopped. Release
+the platters and piano keys, finish previews and seeks, and close the
+browser and LED lab.
 A new edit or an audible effect tail restarts the wait.
 
 **SAVE** pulses while a save is available. Press it to save sooner
@@ -315,7 +316,12 @@ by FAT32 volume serial, full path ignoring ASCII case, file size, and
 the first 12 bytes. Renaming a file can lose the match. Cloned drives
 or replacements with the same identifying data can recall old cues.
 Loading the same track twice gives each deck a snapshot. The last edit
-to each pad wins at the next load.
+to each marker wins at the next load. The main cue and all eight pads
+can coexist, including a main cue set at the start of the track.
+
+Existing hot cues load without a main cue. The first save after an
+edit upgrades the archive. Earlier firmware cannot read the larger
+record. Loading a track alone never requests a flash write.
 
 An absent serial, unreadable store, or a cache full of unsaved or loaded
 records can leave edits in RAM only. Save before editing another full
@@ -329,14 +335,18 @@ cue exists. Occupied pads light steadily and briefly go dark on recall.
 
 The Mix Ultra controls its FX bank lights. Enter FX on both sides.
 Try pad 3 on A and pad 4 on B to control A's depth and B's interval.
-The top row shows the FILTER knob assignment. The bottom row shows the
-algorithm. Changing algorithms preserves the knob assignment, depth,
-and bypass state of an open bank. Switching from an 8- or 16-beat Flanger
-sweep to another effect sets its interval to 4 beats. A pad press brings
-its strip into view.
+Pads 1 to 4 assign FILTER. The FM-1 fills the selected knob's entire
+background in mint for A or orange for B. A thin stripe marks the other
+deck's assignment, on the left for A or the right for B.
+
+Pads 5 to 8 bring that deck into view and highlight the algorithm name
+in the same color. For example, press 3 and then 8 to adjust Slicer
+depth. Changing algorithms preserves the knob assignment, depth, and
+bypass state of an open bank. Switching from an 8- or 16-beat Flanger
+sweep to another effect sets its interval to 4 beats.
 
 In FX, the knob edits the saved value from wherever the knob sits.
-Filter, Reverb, Depth, and Beat interval cover their full range in 50 of
+Filter, Reverb, Depth, and Beat interval cover their full range in 60 of
 the 127 MIDI counts. Small turns add up across messages. After connecting,
 the first knob message establishes its position. Switching pads keeps
 that position.
@@ -526,6 +536,12 @@ after 250 microseconds. The panel and DAC can still interrupt the turn.
 This reduces the number of trips through the scheduler while the drive
 transfers 64-byte packets. It leaves the USB recovery deadlines intact.
 
+The port and FAT reader share one task. If the reader asks for the next
+audio sector after the port has already polled, the task can pass control
+back to the port immediately. It allows up to four extra polls, checks
+a 250 microsecond budget between polls, and yields when a physical read
+is still pending. Both decks retain their own four-sector cache ranges.
+
 The first reconnect starts detection immediately. The BSP requires 25 ms
 to settle and 100 ms of stable samples. Further storage attempts back off
 50, 100, 200, then at most 400 ms each, overlapping detection. An
@@ -575,6 +591,9 @@ DJFM keeps left and right in a stereo PCM16 queue for each deck.
 A [half-band FIR](../wavegraph-dj-core/src/decimate.rs) reduces double
 and quadruple rates to 44.1 or 48 kHz. Its two channel histories
 advance together across packet boundaries and seeks.
+For high-rate WAV and AIFF, the filter reads packed stereo samples
+directly. A 96 kHz turn reads up to 1,152 source frames and reserves
+576 frames at 48 kHz. At 192 kHz it reserves 288 frames.
 Cues, scratch motion, and analysis share that clock. High-rate files
 still require more USB bandwidth and decoder work. Test the pair of
 recordings you intend to mix. Float WAV, RF64, and compressed AIFF-C
@@ -833,8 +852,8 @@ link keeps the tempo captured when engaged until you unlink the decks.
 
 CUE retains the accumulated overview and estimates. Replacing a track
 or retiring its logical mount clears them. All generated data stays in SRAM.
-DJFM never writes to the DJ drive. USB hot cues are saved in internal
-flash while both decks are stopped.
+DJFM never writes to the DJ drive. It saves USB main cues and hot cues
+in internal flash while both decks are stopped.
 
 For a hardware check, start one MP3 on A and browse for a different MP3.
 Verify that LOAD 1 protects A and LOAD 2 returns to the decks with the
@@ -845,7 +864,10 @@ microseconds, with about 2,901 available per block).
 
 On HOME the bottom row identifies the active decoder on each deck.
 For example, **A:F+ B:M-** means FLAC with full exported detail on A
-and MP3 with live peaks on B. **A** means AAC. **P** covers WAV and AIFF. The suffix
+and MP3 with live peaks on B. **A** means AAC. **P** covers WAV and AIFF.
+When space permits, high-rate PCM also shows the original rate in kHz
+and bit depth. For example, **A:P96/24-** identifies stereo 96 kHz
+24-bit PCM without an exported waveform. The suffix
 **+** means the visible PWV3 window is complete, **~** means partial
 or outside that window, and **-** means no rows have arrived. **LAST USB**
 reports a saved fault, including one that has already cleared. The current
@@ -864,6 +886,14 @@ At neutral pitch a sustained IN sum above 1,000 means the two readers
 cannot keep up together. A single high reading can reflect loading or
 a retry. For a deck playing at +2.3%, multiply its IN value by 1.023
 before adding the two costs. Compare several readings over the same passage.
+
+To check a high-rate mix, play the same passage with the same drive,
+partner track, and pitch settings on both builds. After loading, note
+the change in BUF and XR over a minute with both decks playing. Watch
+A and B in milliseconds and compare several IN and RUN readings. At
+neutral pitch, stereo 96 kHz AIFF or WAV needs 384 kB/s for 16-bit or
+576 kB/s for 24-bit audio before adding the second deck. Repeat with
+a 48 kHz copy to check how much the source rate matters.
 
 Set two distant pads on an MP3 and clear one while B plays. Stop
 both decks and let a four-beat master Echo fade. Wait for SAVE to
