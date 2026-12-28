@@ -5,7 +5,7 @@ use core::f64::consts::TAU;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test;
 use wavegraph_fft::{
-    Length, RealFft, RealFftError, TwiddleTable,
+    Length, PackedRealFft, PackedRealPlan, RealFft, RealFftError, TransformError, TwiddleTable,
     num_complex::{Complex32, Complex64},
 };
 
@@ -125,6 +125,85 @@ fn borrowed_plans_match_fourier_sums() {
             assert_eq!(plan.get_scratch_len(), 0);
             check_fourier_sums(plan, n);
         }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn borrowed_packed_plan_rejects_wrong_sizes_and_remains_usable() {
+    // Taking the resource by value also exercises forwarding through &mut F.
+    fn check(mut fft: impl PackedRealFft<Error = TransformError>) {
+        assert_eq!(fft.bins_len(), 3);
+        let original = [Complex32::new(7., 9.); 4];
+        let mut data = original;
+        for len in [0, 2, 4] {
+            let error = Err(TransformError::LengthMismatch);
+            assert_eq!(fft.forward_packed(&mut data[..len]), error);
+            assert_eq!(data, original);
+            assert_eq!(fft.inverse_packed(&mut data[..len]), error);
+            assert_eq!(data, original);
+        }
+
+        // For [1, 2, 3, 4], DC is the sum, Nyquist the alternating
+        // sum, and bin one uses weights [1, -i, -1, i].
+        let mut bins = [
+            Complex32::new(1., 2.),
+            Complex32::new(3., 4.),
+            Complex32::new(f32::NAN, f32::NAN),
+        ];
+        fft.forward_packed(&mut bins).expect("four samples");
+        assert_eq!(bins[0], Complex32::new(10., 0.));
+        assert_eq!(bins[1], Complex32::new(-2., 2.));
+        assert_eq!(bins[2], Complex32::new(-2., 0.));
+
+        // Neither endpoint has an imaginary component. Ignore both
+        // poisoned lanes and restore the sample pairs with gain four.
+        bins[0].im = f32::NAN;
+        bins[2].im = f32::NAN;
+        fft.inverse_packed(&mut bins).expect("three bins");
+        assert_eq!(bins[0], Complex32::new(4., 8.));
+        assert_eq!(bins[1], Complex32::new(12., 16.));
+        assert_eq!(bins[2], Complex32::default());
+    }
+
+    let mut roots = [Complex32::default(); 2];
+    let plan = RealFft::new(4, &mut roots).expect("power of two");
+    let mut fft = PackedRealPlan::new(plan, &mut []).expect("borrowed plan needs no scratch");
+    check(&mut fft);
+}
+
+#[cfg(feature = "alloc")]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn planned_packed_fft_checks_scratch_at_setup_and_reuses_it() {
+    // The inner 101-point prime transform requires scratch on every backend.
+    let mut planner = wavegraph_fft::FftPlanner::<f64>::new();
+    let plan = planner.plan_fft_real(202).expect("even length");
+    let required = plan.get_scratch_len();
+    let mut scratch = vec![Complex64::new(7., 9.); required];
+    let short = required.checked_sub(1).expect("prime FFT needs scratch");
+    assert_eq!(
+        PackedRealPlan::new(plan, &mut scratch[..short]).err(),
+        Some(TransformError::InsufficientScratch)
+    );
+    assert!(scratch.iter().all(|&z| z == Complex64::new(7., 9.)));
+
+    let plan = planner.plan_fft_real(202).expect("even length");
+    let mut fft = PackedRealPlan::new(plan, &mut scratch).expect("exact scratch");
+    let mut bins = [Complex64::default(); 102];
+    assert_eq!(fft.bins_len(), bins.len());
+    // An impulse delayed by half the block has spectrum exp(-i*pi*k)
+    // = (-1)^k. Sample 101 occupies the imaginary lane of pair 50.
+    bins[50].im = 1.;
+    fft.forward_packed(&mut bins).expect("analysis");
+    for (k, bin) in bins.iter().enumerate() {
+        let sign = if k.is_multiple_of(2) { 1. } else { -1. };
+        assert!((bin.re - sign).hypot(bin.im) < 1e-10);
+    }
+    fft.inverse_packed(&mut bins).expect("synthesis");
+    for (i, pair) in bins.iter().enumerate() {
+        let expected = if i == 50 { 202. } else { 0. };
+        assert!(pair.re.hypot(pair.im - expected) < 1e-10);
     }
 }
 

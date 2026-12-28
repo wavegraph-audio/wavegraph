@@ -467,7 +467,9 @@ Each hop places a 1,024-frame stereo window on the existing transport
 clock. The decks alternate every 128 DAC frames. Both channels use the
 same peak rotations. The hardware FFT and COPEX handle transforms and
 phase arithmetic. A separate FIR clock sets musical pitch. See the
-[vocoder](src/key_lock.rs) and its [phase tracker](src/key_lock/phase.rs).
+[DJFM adapter](src/key_lock.rs) and the shared
+[wavegraph-vocoder](../wavegraph-vocoder/) engine with its
+[phase tracker](../wavegraph-vocoder/src/phase.rs).
 Wide attacks can mask sustained music, so the tracker holds the previous
 clean spectrum for up to about 45 ms. Dense attacks may still sound rough.
 
@@ -475,6 +477,16 @@ Scratching plays the original audio directly. Rim nudges change tempo.
 The deck also uses ordinary FIR while it primes (about 23 to 26 ms),
 after a cue, or if the decoder cannot supply the full analysis window.
 An FFT fault disables both locks until reboot and displays a HOME warning.
+
+To compare the portable vocoder and WaveGraph DJ's WSOLA at both
+tempo limits on the host, run the following command. It reports the
+frequency of a 440 Hz tone and the timing error of a separate pulse.
+This uses the software FFT and portable FIR. The mixer tests cover
+the board's lane scaling, resampling banks, and alternating deck schedule.
+
+```sh
+cargo run --locked -p wavegraph-djfm --features key-lock --example compare-stretch
+```
 
 Even with both locks off this build reserves 52 KiB from the two stereo
 queues for processing. Each ring holds 11,520 frames, with a 1,920-frame

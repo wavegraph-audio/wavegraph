@@ -1,0 +1,48 @@
+name: wavegraph-vocoder
+
+on:
+  pull_request:
+    paths: &wavegraph-vocoder-paths
+      - 'wavegraph-vocoder/**'
+      - 'wavegraph-fft/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/wavegraph-vocoder.yml'
+  push:
+    branches: [main]
+    paths: *wavegraph-vocoder-paths
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rust: [1.88.0, stable]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+          targets: thumbv7em-none-eabihf
+          components: clippy
+      - run: cargo test --locked -p wavegraph-vocoder
+      - run: cargo build --locked -p wavegraph-vocoder --release --target thumbv7em-none-eabihf
+      - if: matrix.rust == 'stable'
+        run: cargo clippy --locked -p wavegraph-vocoder --all-targets -- -D warnings
+      - run: cargo doc --locked -p wavegraph-vocoder --no-deps

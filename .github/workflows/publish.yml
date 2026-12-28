@@ -41,6 +41,7 @@ on:
       - 'wavegraph-supersaw/v*'
       - 'wavegraph-ui/v*'
       - 'wavegraph-vm/v*'
+      - 'wavegraph-vocoder/v*'
       - 'wavegraph-voices/v*'
       - 'wavegraph-vorbis/v*'
       - 'wavegraph-wavetable/v*'

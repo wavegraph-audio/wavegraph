@@ -1,21 +1,17 @@
 //! Identity phase locking, following Laroche and Dolson, "Improved
 //! Phase Vocoder Time-Scale Modification of Audio" (1999), p. 329,
-//! https://doi.org/10.1109/89.759041. Both channels share the peak
+//! <https://doi.org/10.1109/89.759041>. Both channels share the peak
 //! regions and rotations. This preserves their phase differences even
 //! when the input cancels completely in a mono sum.
-use super::{
-    BINS, HALF, Input, MARGIN, N, Pair,
-    fft::{Complex32, Fft},
-    rounded,
-};
+use super::{BINS, HALF, Input, MARGIN, MAX_HOP, N};
+use crate::{Complex32, PackedRealFft, PhaseMath, Stereo, rounded};
 use core::f32::consts::FRAC_1_PI;
-use pi32v2::copex;
 
 const ZERO: Complex32 = Complex32::new(0., 0.);
 
-// All indices and advances are less than three windows long.
+// All indices and accumulated advances fit in 16 bits.
 #[inline(always)]
-fn small(x: usize) -> f32 {
+pub(super) fn small(x: usize) -> f32 {
     f32::from(u16::try_from(x).expect("window index"))
 }
 
@@ -44,10 +40,10 @@ impl Scan {
     /// window. A separate cursor for each channel would smear the stereo image.
     pub(super) fn align(
         &mut self,
-        input: &Input,
+        input: &Input<'_>,
         source: i32,
         step: i32,
-        residue: i32,
+        residue: u16,
     ) -> (i32, Edge) {
         // Let x measure source frames from the integer part of the needle.
         // The FIR reads synthesis position 32 + r at the needle fraction f.
@@ -56,21 +52,26 @@ impl Scan {
         // Subtract that position from x to get the analysis window's start.
         #[allow(
             clippy::cast_precision_loss,
-            reason = "Only local Q16 fractions and steps < 81000 are converted."
+            reason = "Only local Q16 fractions and steps < 81,000 are converted."
         )]
         let (f, pad, ratio) = (
-            input.fraction as f32 / 65536.,
-            32. + residue as f32 / 65536.,
+            f32::from(input.fraction) / 65536.,
+            32. + f32::from(residue) / 65536.,
             step as f32 / source as f32,
         );
         // Position the center of an unanchored window on the time map.
         // Search the union of that window and the requested output span.
         // Otherwise a compressed edge just outside one could sound twice.
-        let nominal = f + (512. - pad) / ratio - 512.;
+        let half = small(HALF);
+        let nominal = f + (half - pad) / ratio - half;
         // The upper endpoint is the larger of the last nominal and
         // time-scaled source coordinates. Round out by at least four
         // samples to match the alignment tolerance below.
-        let limit = rounded((nominal + 1029.).max(f + (1029. - pad) / ratio));
+        let extent = small(N + 5);
+        let limit = rounded((nominal + extent).max(f + (extent - pad) / ratio));
+        // Always inspect 256 preceding frames, independently of hop
+        // length. Reserve the preceding sample for the first difference.
+        let margin = i32::try_from(MARGIN).expect("small margin");
         let end = usize::try_from(limit + 256)
             .expect("positive span")
             .min(input.pcm.len() - MARGIN + 256);
@@ -85,7 +86,8 @@ impl Scan {
         // jump over 12x the running mean and a PCM16 noise floor of 384
         // counts is a candidate. Ignore the release until this window ends.
         let samples = &input.pcm[MARGIN - 256..];
-        for (i, &now) in (begin..end).zip(&samples[begin..end]) {
+        for (j, &now) in samples[begin..end].iter().enumerate() {
+            let i = begin + j;
             // Store 64 times the mean. The test delta > 12 * mean/64
             // reduces to 16 * delta > 3 * mean. With PCM16 differences
             // no larger than 65535, every product fits in u32.
@@ -93,7 +95,9 @@ impl Scan {
             if delta > 384 && 16 * delta > 3 * mean && i >= 64 {
                 let x = small(i) - 256.;
                 let target = pad + (x - f) * ratio;
-                if (-4.0..1028.0).contains(&target) || (-4.0..1028.0).contains(&(x - nominal)) {
+                if (-4.0..small(N + 4)).contains(&target)
+                    || (-4.0..small(N + 4)).contains(&(x - nominal))
+                {
                     // A short click returns near baseline within 0.25 ms.
                     // A longer pulse can swamp even the lowest spectral bins.
                     let after = input.pcm[(MARGIN - 256 + i + 10).min(input.pcm.len() - 1)];
@@ -104,7 +108,7 @@ impl Scan {
                         Edge::Extended
                     };
                     self.resume(input.frame, i, mean);
-                    return (rounded(x - target).clamp(-320, 320), kind);
+                    return (rounded(x - target).clamp(-margin, margin), kind);
                 }
             }
             // m' = m + (delta - m)/64, scaled by 64 with nearest rounding.
@@ -112,7 +116,7 @@ impl Scan {
             last = now;
         }
         self.resume(input.frame, end, mean);
-        (rounded(nominal).clamp(-320, 320), Edge::None)
+        (rounded(nominal).clamp(-margin, margin), Edge::None)
     }
 
     fn resume(&mut self, frame: u32, i: usize, mean: u32) {
@@ -122,15 +126,16 @@ impl Scan {
     }
 }
 
-pub(super) struct Workspace {
-    pub(super) timings: [u16; 4],
+/// Two spectra and combined channel powers for one active hop.
+/// Share this scratch between sequential streams of the same size.
+pub struct Workspace {
     pair: [[Complex32; BINS]; 2],
     power: [f32; BINS],
 }
 
 // A periodic Hann w(i) = (1 - cos(2 pi i / N))/2 uses the real part
 // of the FFT roots. Mirror at compile time to read both halves linearly.
-// Evaluate once in flash so startup needs neither COPEX nor a RAM table.
+// Evaluate once in flash so startup needs neither trigonometry nor a RAM table.
 static HANN: [f32; N] = {
     let roots = wavegraph_fft::TwiddleTable::<f32, HALF>::new();
     let mut window = [1.; N];
@@ -145,11 +150,26 @@ static HANN: [f32; N] = {
     window
 };
 
+impl core::fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Workspace")
+            .field("bins", &BINS)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Workspace {
-    pub(super) const fn new() -> Self {
+    /// Reserve all scratch in the caller's storage.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             pair: [[ZERO; BINS]; 2],
-            timings: [0; 4],
             power: [0.; BINS],
         }
     }
@@ -157,7 +177,11 @@ impl Workspace {
     pub(super) fn hann(i: usize) -> f32 {
         HANN[i]
     }
-    pub(super) fn forward(&mut self, src: &[Pair], fft: &mut Fft) -> bool {
+    pub(super) fn forward<F: PackedRealFft + ?Sized>(
+        &mut self,
+        src: &[Stereo],
+        fft: &mut F,
+    ) -> Result<(), F::Error> {
         // The packed real FFT takes successive even and odd samples
         // in each complex slot. The last slot receives the Nyquist bin.
         let [left, right] = &mut self.pair;
@@ -167,10 +191,17 @@ impl Workspace {
             left[i] = Complex32::new(f32::from(a[0]) * even, f32::from(b[0]) * odd);
             right[i] = Complex32::new(f32::from(a[1]) * even, f32::from(b[1]) * odd);
         }
-        self.pair.iter_mut().all(|bins| fft.forward(bins))
+        self.pair
+            .iter_mut()
+            .try_for_each(|bins| fft.forward_packed(bins))
     }
-    pub(super) fn inverse(&mut self, fft: &mut Fft) -> bool {
-        self.pair.iter_mut().all(|bins| fft.inverse(bins))
+    pub(super) fn inverse<F: PackedRealFft + ?Sized>(
+        &mut self,
+        fft: &mut F,
+    ) -> Result<(), F::Error> {
+        self.pair
+            .iter_mut()
+            .try_for_each(|bins| fft.inverse_packed(bins))
     }
     #[inline(always)]
     pub(super) fn time(&self, i: usize) -> [f32; 2] {
@@ -187,7 +218,7 @@ impl Workspace {
 // the ambiguity in the phase residual around the expected bin advance.
 #[allow(
     clippy::cast_possible_truncation,
-    reason = "Even eight hops of 511 samples at Nyquist span fewer than 2048 turns."
+    reason = "Advance spans at most ten hops, each shorter than 1024 frames."
 )]
 #[inline(always)]
 fn wrap(x: f32) -> f32 {
@@ -201,7 +232,8 @@ pub(super) struct Phases {
     right: [u32; BINS.div_ceil(32)],
     held_input: i16,
     held_output: usize,
-    prediction: [f32; 32],
+    // Predict frequencies below sample_rate / 32 for both profiles.
+    prediction: [f32; N / 32],
 }
 
 impl Phases {
@@ -212,11 +244,11 @@ impl Phases {
             right: [0; BINS.div_ceil(32)],
             held_input: 0,
             held_output: 0,
-            prediction: [0.; 32],
+            prediction: [0.; N / 32],
         }
     }
 
-    pub(super) fn lock(
+    pub(super) fn lock<M: PhaseMath>(
         &mut self,
         w: &mut Workspace,
         mut advance: Option<i16>,
@@ -255,7 +287,7 @@ impl Phases {
         // During an attack rotate only established tones above the
         // broadband floor. A loud edge never resets the entire spectrum.
         let floor = if attack {
-            sum * (6.0 / 511.0)
+            sum * (6.0 / small(HALF - 1))
         } else {
             maximum * 1.0e-7
         };
@@ -270,16 +302,16 @@ impl Phases {
             {
                 if let Some(left) = peak {
                     let split = (left + k) / 2 + 1;
-                    self.region(w, start..split, Some(left), advance, hop, attack);
+                    self.region::<M>(w, start..split, Some(left), advance, hop, attack);
                     start = split;
                 }
                 peak = Some(k);
             }
         }
-        self.region(w, start..HALF, peak, advance, hop, attack);
+        self.region::<M>(w, start..HALF, peak, advance, hop, attack);
     }
 
-    fn region(
+    fn region<M: PhaseMath>(
         &mut self,
         w: &mut Workspace,
         range: core::ops::Range<usize>,
@@ -306,18 +338,15 @@ impl Phases {
                 // b*A. A peak within half a turn of its bin over A samples
                 // then has measured frequency b + residual/A.
                 let z = w.pair[ch][k] * old.conj();
-                // Hardware forward lanes are integer multiples of 1/4.
-                // Their finite products are zero or normal, so the
-                // bounded COPEX path suffices. Normalize signed zeros
-                // because either branch of the argument gives the same
-                // phase modulo one whole turn.
-                let observed = copex::atan2(z.im + 0., z.re + 0.) * FRAC_1_PI;
+                // Normalize signed zeros before a backend computes the
+                // argument. Either branch agrees modulo a whole turn.
+                let observed = M::atan2(z.im + 0., z.re + 0.) * FRAC_1_PI;
                 // Over a long gap, even half a bin of frequency error
                 // can exceed half a turn. For bass and low mids use the
                 // last measured peak to select the nearest whole turn.
                 // A regular hop is short enough to use the bin center.
-                let center = small(k) / 512.0;
-                let b = if hop > 313 && k < self.prediction.len() && self.prediction[k] > 0. {
+                let center = small(k) / small(HALF);
+                let b = if hop > MAX_HOP && k < self.prediction.len() && self.prediction[k] > 0. {
                     self.prediction[k]
                 } else {
                     center
@@ -334,7 +363,7 @@ impl Phases {
         } else {
             0.
         };
-        let (sin, cos) = copex::sin_cos_pi(phase);
+        let (sin, cos) = M::sin_cos_pi(phase);
         let rotor = Complex32::new(cos, sin);
 
         if peak == Some(1) {
@@ -344,8 +373,8 @@ impl Phases {
             // W(f)/W(f-1) ~= (2a-b)/(a+4b). Adjacent signs alternate
             // at the window center. The conjugate doubles the real change.
             // A shared ratio preserves stereo and is bounded since a>0.
-            let a = copex::sqrt(w.power[1]);
-            let b = copex::sqrt(w.power[2]);
+            let a = M::sqrt(w.power[1]);
+            let b = M::sqrt(w.power[2]);
             let dc = 2. * (2. * a - b) / (a + 4. * b);
             for bins in &mut w.pair {
                 bins[0].re += dc * (bins[1].re - (bins[1] * rotor).re);

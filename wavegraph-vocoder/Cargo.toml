@@ -1,0 +1,18 @@
+[package]
+name = "wavegraph-vocoder"
+description = "Allocation-free stereo time stretching and pitch shifting with identity phase locking"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["algorithms", "multimedia::audio", "no-std"]
+keywords = ["audio", "dsp", "pitch-shift", "time-stretch", "phase-vocoder"]
+
+[dependencies]
+bytemuck.workspace = true
+libm = "0.2"
+wavegraph-fft.workspace = true
+
+[lints]
+workspace = true

@@ -345,7 +345,7 @@ impl Queue {
         // Input frames per DAC frame equal rate * 544 / 24000000.
         // Scaling by 65536 gives 65510 at 44.1 kHz or 71303 at 48 kHz.
         // Pitch and rim or panel bend are in tenths of one percent.
-        let unity = if self.trace.rate48 { 71303 } else { 65510 };
+        let unity = Settings::unity_step(self.trace.rate48);
         let motor = if deck.scrub != 0 {
             i32::from(deck.scrub.signum()) * (unity * 5 + 2) / 4
         } else if deck.playing && !deck.hold {
