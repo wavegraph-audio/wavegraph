@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.0 (2026-12-27)
+
+- Compile the drum signal paths and note routing from `tr808.wg` and
+  use the shared percussion voices in `wavegraph-voices`.
+
 ## 0.2.0 (2026-12-12)
 
 - Publish the four timbre controls and six stem gains with their MIDI mappings.
