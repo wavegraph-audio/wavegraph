@@ -68,20 +68,20 @@ wavegraph-compiler = { version = "0.3.0-pre", path = "wavegraph-compiler" }
 wavegraph-controller = { version = "0.3.0", path = "wavegraph-controller" }
 wavegraph-dj-core = { version = "0.3.0", path = "wavegraph-dj-core" }
 wavegraph-lfo = { version = "0.3.0", path = "wavegraph-lfo" }
-wavegraph-media = { version = "0.3.0-pre", path = "wavegraph-media", default-features = false }
+wavegraph-media = { version = "0.3.0", path = "wavegraph-media", default-features = false }
 wavegraph-core = { version = "0.3.0", path = "wavegraph-core" }
 wavegraph-delay = { version = "0.3.0", path = "wavegraph-delay" }
 wavegraph-dsp = { version = "0.3.0-pre", path = "wavegraph-dsp" }
 wavegraph-envelopes = { version = "0.3.0", path = "wavegraph-envelopes" }
 wavegraph-fft = { version = "0.3.0", path = "wavegraph-fft", default-features = false }
 wavegraph-fm1-core = { version = "0.3.0-pre", path = "wavegraph-fm1-core" }
-wavegraph-fx = { version = "0.3.0-pre", path = "wavegraph-fx" }
-wavegraph-instrument = { version = "0.3.0-pre", path = "wavegraph-instrument" }
-wavegraph-patterns = { version = "0.3.0-pre", path = "wavegraph-patterns", default-features = false }
+wavegraph-fx = { version = "0.3.0", path = "wavegraph-fx" }
+wavegraph-instrument = { version = "0.3.0", path = "wavegraph-instrument" }
+wavegraph-patterns = { version = "0.3.0", path = "wavegraph-patterns", default-features = false }
 wavegraph-rbox = { version = "0.3.0", path = "wavegraph-rbox", default-features = false }
-wavegraph-remote = { version = "0.3.0-pre", path = "wavegraph-remote", default-features = false }
+wavegraph-remote = { version = "0.3.0", path = "wavegraph-remote", default-features = false }
 wavegraph-sequencer = { version = "0.3.0", path = "wavegraph-sequencer" }
-wavegraph-ui = { version = "0.3.0-pre", path = "wavegraph-ui" }
+wavegraph-ui = { version = "0.3.0", path = "wavegraph-ui" }
 wavegraph-vm = { version = "0.3.0", path = "wavegraph-vm" }
 wavegraph-voices = { version = "0.3.0-pre", path = "wavegraph-voices" }
 wavegraph-303 = { version = "0.3.0-pre", path = "instruments/wavegraph-303" }

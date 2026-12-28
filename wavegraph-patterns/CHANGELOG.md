@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
 - Add `Clip::to_phrase` behind the optional `phrases` feature for composing
   variations of factory clips.
