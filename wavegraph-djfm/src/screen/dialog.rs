@@ -41,6 +41,24 @@ pub(super) struct Dialogs {
     sync_sequence: u8,
 }
 
+/// Keep fractional rates exact. A rejected 48,001 Hz file must never
+/// look like 48 kHz on the LCD. The longest u32 fits in 23 cells.
+#[cfg(feature = "browser")]
+fn detected_rate(hz: u32) -> heapless::String<24> {
+    let mut line = heapless::String::new();
+    let khz = hz / 1000;
+    let fraction = hz % 1000;
+    if fraction == 0 {
+        write!(line, "Detected {khz} kHz")
+    } else if fraction.is_multiple_of(100) {
+        write!(line, "Detected {khz}.{} kHz", fraction / 100)
+    } else {
+        write!(line, "Detected {hz} Hz")
+    }
+    .expect("rate fits the dialog");
+    line
+}
+
 impl Dialogs {
     pub(super) const fn new() -> Self {
         Self {
@@ -165,12 +183,20 @@ impl Dialogs {
         if !dirty.iter().flatten().any(|a| a.y < 157 && a.y + a.h > 83) {
             return;
         }
+        #[cfg(feature = "browser")]
+        let rate;
         let (kind, title, detail, accent) = match notice {
             Notice::Lost(peer) => ("BLUETOOTH MIDI", "Connection lost", peer.label(), APRICOT),
             #[cfg(feature = "browser")]
             Notice::Rejected(i, state) => {
                 let Some((_, title, detail)) = state.problem() else {
                     return;
+                };
+                let detail = if let Some(hz) = state.rejected_rate() {
+                    rate = detected_rate(hz);
+                    rate.as_str()
+                } else {
+                    detail
                 };
                 (["DECK A", "DECK B"][*i], title, detail, APRICOT)
             }
@@ -297,13 +323,29 @@ mod tests {
     }
 
     #[test]
+    fn rate_notice_keeps_the_rejected_clock_and_the_short_label() {
+        use crate::stream::{Format, State};
+
+        let state = State::Unsupported(Format::Rate(96_000));
+        assert_eq!(state.issue(), Some("RATE"));
+        let (_, title, _) = state.problem().expect("load error");
+        assert_eq!(title, "It's not 44.1 / 48 kHz");
+        let hz = state.rejected_rate().expect("valid header");
+        assert_eq!(detected_rate(hz).as_str(), "Detected 96 kHz");
+        assert_eq!(detected_rate(88_200).as_str(), "Detected 88.2 kHz");
+        assert_eq!(detected_rate(48_001).as_str(), "Detected 48001 Hz");
+        assert_eq!(detected_rate(u32::MAX).as_str(), "Detected 4294967295 Hz");
+        assert_eq!(State::Unsupported(Format::Rate(0)).rejected_rate(), None);
+    }
+
+    #[test]
     fn load_errors_expire_once_per_deck_and_cue() {
         use crate::stream::{Format, State};
 
         let mut dialogs = Dialogs::new();
         let mut status = Status::default();
         let mut controls = Controls::new();
-        let failure = State::Unsupported(Format::FlacRate);
+        let failure = State::Unsupported(Format::Rate(96_000));
         for i in 0..2 {
             assert!(controls.load_usb(i));
             controls.decks[i].usb_audio = failure;

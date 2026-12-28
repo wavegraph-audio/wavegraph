@@ -78,16 +78,19 @@ impl Supply {
         self.ticks[0] = self.ticks[0].saturating_add(elapsed);
         self.ticks[1] = self.ticks[1].saturating_add(elapsed.saturating_sub(waiting));
         self.frames += u32::try_from(frames).expect("one packet");
-        if self.frames >= rate {
-            // The last packet can cross the one-second boundary. Divide
-            // measured ms by the actual source duration (frames / rate).
-            // Cap exceptional stalls at one minute. Then even at 48 kHz
-            // the numerator fits a u32, avoiding division in software.
+        // Show the cost of the first preroll even if the next read
+        // stalls. Keep those packets in the first full-second average.
+        let primed = self.frames >= u32::try_from(PREROLL).expect("small preroll");
+        if self.frames >= rate || (primed && self.ms[0] == 0) {
+            // Normalize elapsed ms by the actual source duration. Even
+            // 60,000 ms * 48,000 Hz fits u32. A short initial interval
+            // can still exceed the display range after normalization.
             self.ms = self.ticks.map(|ticks| {
                 let duration = ticks / (fm1::time::Timers::CRYSTAL_HZ / 1000);
-                u16::try_from(duration.min(60_000) * rate / self.frames)
-                    .expect("at least one second")
+                u16::try_from(duration.min(60_000) * rate / self.frames).unwrap_or(u16::MAX)
             });
+        }
+        if self.frames >= rate {
             self.frames = 0;
             self.ticks = [0; 2];
         }
@@ -876,8 +879,8 @@ async fn read_frame<D: BlockDevice>(
     let Ok(info) = Mp3FrameInfo::parse([packet[0], packet[1], packet[2], packet[3]]) else {
         return Ok(Outcome::Unsupported(Format::Other));
     };
-    if !matches!(info.spec.rate, 44100 | 48000) {
-        return Ok(Outcome::Unsupported(Format::Mp3Rate));
+    if clock(info.spec.rate).is_none() {
+        return Ok(Outcome::Unsupported(Format::Rate(info.spec.rate)));
     }
     if info.spec.channels != 2 {
         return Ok(Outcome::Unsupported(Format::Channels));
@@ -1647,14 +1650,26 @@ mod tests {
     fn supply_normalizes_the_packet_crossing_one_source_second() {
         for (rate48, rate) in [(false, 44_100), (true, 48_000)] {
             let mut meter = Supply::default();
-            for _ in 0..9 {
+            meter.record(1_800_000, 600_000, rate / 10, rate48);
+            assert_eq!(meter.ms, [750, 500]);
+            for _ in 0..8 {
                 meter.record(1_200_000, 600_000, rate / 10, rate48);
             }
-            assert_eq!(meter.ms, [0, 0]);
-            meter.record(1_440_000, 720_000, rate * 12 / 100, rate48);
+            assert_eq!(meter.ms, [750, 500]);
+            meter.record(840_000, 720_000, rate * 12 / 100, rate48);
             assert_eq!(meter.ms, [500, 250]);
             assert_eq!((meter.frames, meter.ticks), (0, [0; 2]));
         }
+    }
+
+    #[test]
+    fn first_pcm_preroll_reports_a_slow_drive_without_wrapping() {
+        let mut meter = Supply::default();
+        meter.record(240_000_000, 120_000_000, FRAME, true);
+        meter.record(0, 0, FRAME, true);
+        assert_eq!(meter.ms, [0, 0]);
+        meter.record(0, 0, FRAME, true);
+        assert_eq!(meter.ms, [u16::MAX; 2]);
     }
 
     #[test]
@@ -2725,12 +2740,12 @@ mod tests {
             for (name, state) in [
                 ("CRC.FLA", State::Failed),
                 ("BLOCK.FLA", State::Unsupported(Format::Block)),
-                ("RATE.FLA", State::Unsupported(Format::FlacRate)),
-                ("HIGH.FLA", State::Unsupported(Format::FlacRate)),
-                ("HIGH.AIF", State::Unsupported(Format::PcmRate)),
+                ("RATE.FLA", State::Unsupported(Format::Rate(32_000))),
+                ("HIGH.FLA", State::Unsupported(Format::Rate(96_000))),
+                ("HIGH.AIF", State::Unsupported(Format::Rate(96_000))),
                 ("BAD.MP3", State::Failed),
                 ("LOSSLESS.MP3", State::Failed),
-                ("RATE.MP3", State::Unsupported(Format::Mp3Rate)),
+                ("RATE.MP3", State::Unsupported(Format::Rate(32_000))),
                 ("MONO.MP3", State::Unsupported(Format::Channels)),
                 ("SHORT.MP3", State::Failed),
             ] {

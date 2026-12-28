@@ -48,7 +48,7 @@ pub(super) async fn start<D: BlockDevice>(
         return Ok(Outcome::Unsupported(Format::Channels));
     }
     let Some(rate48) = super::clock(info.sample_rate) else {
-        return Ok(Outcome::Unsupported(Format::FlacRate));
+        return Ok(Outcome::Unsupported(Format::Rate(info.sample_rate)));
     };
     let block = usize::from(info.block_len_max);
     if block > BLOCK {

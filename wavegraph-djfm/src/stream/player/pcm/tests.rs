@@ -168,7 +168,7 @@ fn reject_high_rate_wav_aiff_and_aifc_before_emitting_samples() {
             wav[28..32].copy_from_slice(&(6 * hz).to_le_bytes());
             let (frames, end) = read(&wav);
             assert!(frames.is_empty());
-            assert!(matches!(end, Outcome::Unsupported(Format::PcmRate)));
+            assert!(matches!(end, Outcome::Unsupported(Format::Rate(n)) if n == hz));
 
             for code in [None, Some(b"sowt")] {
                 let mut data = aiff(16, code, &[0; 4]);
@@ -178,7 +178,7 @@ fn reject_high_rate_wav_aiff_and_aifc_before_emitting_samples() {
                 data[start + 1..start + 3].copy_from_slice(&base.to_be_bytes());
                 let (frames, end) = read(&data);
                 assert!(frames.is_empty());
-                assert!(matches!(end, Outcome::Unsupported(Format::PcmRate)));
+                assert!(matches!(end, Outcome::Unsupported(Format::Rate(n)) if n == hz));
             }
         }
     }
@@ -192,8 +192,24 @@ fn reject_stereo_96_khz_aiff_from_its_comm_header() {
     ];
     assert!(matches!(
         super::Stream::aiff(&comm, false),
-        Err(Outcome::Unsupported(Format::PcmRate))
+        Err(Outcome::Unsupported(Format::Rate(96_000)))
     ));
+}
+
+#[test]
+fn aiff_invalid_rate_fields_never_wrap_into_a_supported_rate() {
+    let mut comm = [0; 18];
+    comm[1] = 2;
+    comm[7] = 16;
+    comm[10..].fill(0xff);
+    // Too small, rounding past u32::MAX, too large, and negative.
+    for exponent in [0x3ffd_u16, 0x401e, 0x401f, 0xc00e] {
+        comm[8..10].copy_from_slice(&exponent.to_be_bytes());
+        assert!(matches!(
+            super::Stream::aiff(&comm, false),
+            Err(Outcome::Unsupported(Format::Rate(0)))
+        ));
+    }
 }
 
 #[test]
@@ -205,11 +221,15 @@ fn aiff_rate_rounding_distinguishes_noise_from_a_different_clock() {
         data[start..start + 4].copy_from_slice(&fraction.to_be_bytes());
         assert_eq!(read(&data).0.len(), 1);
     }
-    for bad in [0xbb80_8000_u32, 0xbb81_0000, 0x5dc0_0000] {
+    for (bad, hz) in [
+        (0xbb80_8000_u32, 48_001),
+        (0xbb81_0000, 48_001),
+        (0x5dc0_0000, 0),
+    ] {
         data[start..start + 4].copy_from_slice(&bad.to_be_bytes());
         assert!(matches!(
             read(&data).1,
-            Outcome::Unsupported(Format::PcmRate)
+            Outcome::Unsupported(Format::Rate(n)) if n == hz
         ));
     }
 }
@@ -225,7 +245,7 @@ fn short_extents_and_unsupported_formats_fail_before_any_samples() {
     low_rate[24..28].copy_from_slice(&32000_u32.to_le_bytes());
     assert!(matches!(
         read(&low_rate).1,
-        Outcome::Unsupported(Format::PcmRate)
+        Outcome::Unsupported(Format::Rate(32_000))
     ));
     assert!(matches!(
         read(&aiff(16, Some(b"ulaw"), &[0; 4])).1,

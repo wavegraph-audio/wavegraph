@@ -33,7 +33,7 @@ impl Stream {
             return Err(Outcome::Unsupported(Format::Channels));
         }
         let Some(rate48) = super::clock(rate) else {
-            return Err(Outcome::Unsupported(Format::PcmRate));
+            return Err(Outcome::Unsupported(Format::Rate(rate)));
         };
         if !matches!(bits, 16 | 24) {
             return Err(Outcome::Unsupported(Format::Depth));
@@ -78,13 +78,24 @@ impl Stream {
         if comm.len() < 18 {
             return Err(Outcome::Failed);
         }
-        // AIFF's extended sample rate has a sign, a 15-bit exponent
-        // biased by 16383, and a 64-bit significand with an explicit
-        // integer bit. Both supported rates lie in [2^15, 2^16), so
-        // the biased exponent must be 16383 + 15 = 0x400e.
-        if comm[8] != 0x40 || comm[9] != 0x0e || comm[10] & 0x80 == 0 {
-            return Err(Outcome::Unsupported(Format::PcmRate));
+        // AIFF COMM stores the rate as an extended float with an explicit
+        // integer bit. A normalized significand S and biased exponent E
+        // mean S * 2^(E - 16383 - 63) Hz. Retain the half-Hz bit by
+        // shifting S right by 16383 + 62 - E before rounding up.
+        // Only exponents -1 through 31 can round to a positive u32.
+        // Adding the bias 16383 gives 16382..=16414. Negative rates
+        // set the sign bit, which also puts them outside that range.
+        let field = |i: usize| u16::from_be_bytes([comm[i], comm[i + 1]]);
+        let exponent = field(8);
+        if !(16_382..=16_414).contains(&exponent) || comm[10] & 0x80 == 0 {
+            return Err(Outcome::Unsupported(Format::Rate(0)));
         }
+        let bytes = comm[10..18].try_into().map_err(|_| Outcome::Failed)?;
+        let significand = u64::from_be_bytes(bytes);
+        let twice = significand >> (16_383 + 62 - exponent);
+        let Ok(rate) = u32::try_from(twice.div_ceil(2)) else {
+            return Err(Outcome::Unsupported(Format::Rate(0)));
+        };
         let big = if aifc {
             match comm.get(18..22) {
                 Some(b"NONE" | b"twos") => true,
@@ -94,25 +105,42 @@ impl Stream {
         } else {
             true
         };
-        let field = |i: usize| u16::from_be_bytes([comm[i], comm[i + 1]]);
-        // With exponent 15 the top 32 significand bits S represent
-        // S * 2^(15 - 31) Hz. Shifting by 15 retains the half-Hz bit.
-        // Rounding to the nearest Hz tolerates small encoding errors.
-        let twice = word(&comm[10..], true) >> 15;
-        let rate = twice.div_ceil(2);
         let mut stream = Self::new(rate, field(0), field(6), big)?;
         stream.remaining = word(&comm[2..], true);
         Ok(stream)
     }
 
-    // Place the sign bit at bit 31 as in the FLAC decoder. Preserve
-    // the low eight bits of 24-bit audio until conversion to PCM16.
-    fn sample(&self, s: &[u8]) -> i32 {
+    // Choose one layout per packet. Each fixed-size array is a complete
+    // stereo frame, so neither channel needs a width or byte-order test
+    // in the loop. Match the left-aligned FLAC planes, including the
+    // low eight bits of 24-bit samples until conversion at publication.
+    fn unpack(&self, raw: &[u8], pcm: &mut Planes) {
+        let [left, right] = pcm;
         match (self.big, self.width) {
-            (true, 2) => i32::from_be_bytes([s[0], s[1], 0, 0]),
-            (true, _) => i32::from_be_bytes([s[0], s[1], s[2], 0]),
-            (false, 2) => i32::from_le_bytes([0, 0, s[0], s[1]]),
-            (false, _) => i32::from_le_bytes([0, s[0], s[1], s[2]]),
+            (true, 2) => {
+                for (i, &[a, b, c, d]) in raw.as_chunks::<4>().0.iter().enumerate() {
+                    left[i] = i32::from_be_bytes([a, b, 0, 0]);
+                    right[i] = i32::from_be_bytes([c, d, 0, 0]);
+                }
+            }
+            (false, 2) => {
+                for (i, &[a, b, c, d]) in raw.as_chunks::<4>().0.iter().enumerate() {
+                    left[i] = i32::from_le_bytes([0, 0, a, b]);
+                    right[i] = i32::from_le_bytes([0, 0, c, d]);
+                }
+            }
+            (true, _) => {
+                for (i, &[a, b, c, d, e, f]) in raw.as_chunks::<6>().0.iter().enumerate() {
+                    left[i] = i32::from_be_bytes([a, b, c, 0]);
+                    right[i] = i32::from_be_bytes([d, e, f, 0]);
+                }
+            }
+            (false, _) => {
+                for (i, &[a, b, c, d, e, f]) in raw.as_chunks::<6>().0.iter().enumerate() {
+                    left[i] = i32::from_le_bytes([0, a, b, c]);
+                    right[i] = i32::from_le_bytes([0, d, e, f]);
+                }
+            }
         }
     }
 
@@ -145,10 +173,7 @@ impl Stream {
         if volume.read_file(file, raw).await? != raw.len() {
             return Ok(Outcome::Failed);
         }
-        for (i, pair) in raw.chunks_exact(stride).enumerate() {
-            pcm[0][i] = self.sample(pair);
-            pcm[1][i] = self.sample(&pair[self.width..]);
-        }
+        self.unpack(raw, pcm);
         self.remaining -= n;
         Ok(Outcome::Frame(frames))
     }
