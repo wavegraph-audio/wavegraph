@@ -46,6 +46,11 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
 - Turn PRESETS toward A (left) or B (right). PLAY stops or resumes the
   focused deck. REC stops it and returns to the first downbeat.
   In DJFM, colored bars above and below the deck information show focus.
+  MIX, FX, and the library show a plain A or B beside each title.
+  A solid right-pointing triangle beside the focused letter follows
+  PRESETS. An underline marks each playing deck, regardless of focus.
+  Boxed A and B badges appear only beside the MIX meters. The focused
+  badge is solid and the other is outlined.
   Starting the first deck selects it. Starting the second keeps focus.
   Stop either and focus follows the deck still running. Manual focus
   survives knob turns, cue previews, scratches, and panel refreshes.
@@ -733,8 +738,9 @@ A sync link uses its unrounded target. Until analysis finds a tempo,
 the base clock runs at 128 BPM. Implausible rates below 3 BPM use
 the same fallback. Scrubbing moves the modulation phase without
 retiming feedback. Pause keeps the last repeat spacing while the
-tail decays. The rails show adjusted BPM, the Camelot key, elapsed
-source time, and pitch. With key lock off, the rail shows the original
+tail decays. The meters and deck readouts sit on black. Adjusted BPM
+and pitch are mint on A and orange on B. The Camelot key and clocks
+stay white. With key lock off, the rail shows the original
 key and pitch follows tempo. There is no gapless trim in this image.
 
 | Action | FM-1 | Mix Ultra |

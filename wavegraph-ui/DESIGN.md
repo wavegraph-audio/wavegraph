@@ -16,6 +16,11 @@ lights can carry the character of a 303 even after its keyboard folds away.
 Skip literal flourishes such as animated patch cables. **When in doubt, favor
 color.** [1, 2]
 
+**Color should never be necessary to understand the interface.** Pair
+color with text, shape, or position. In DJFM, an A or B beside each
+track title identifies the deck, a solid triangle shows focus, and
+an underline marks playback. All three cues work in grayscale.
+
 Live's Device View and Reason's rack both let a producer fold a device to
 make room for another. In WaveGraph, decide which actions still belong on the
 strip. A pattern selector and a cutoff knob can be enough to play a bass

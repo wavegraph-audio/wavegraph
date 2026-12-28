@@ -41,7 +41,7 @@ colors! {
     INK = rgb565(0x080808),
     BACK = rgb565(0x101010),
     PLATE = rgb565(0x181818),
-    SELECTED_PLATE = rgb565(0x282828),
+    #[cfg(feature = "led-lab")] SELECTED_PLATE = rgb565(0x282828),
     EDGE = rgb565(0x404040),
     AXIS = rgb565(0x455762),
     BAR = rgb565(0x3d4c56),
