@@ -6,7 +6,7 @@ The product pages use site.css and music.css. The rack and deck diagrams
 illustrate the controls and timing. They are not screenshots.
 
 [Learn DJFM!](https://wavegraph.org/fm1/djfm/tutorial/) covers the USB
-browser firmware and the two demo records. Serve the checkout at the
+browser firmware and the two demo tracks. Serve the checkout at the
 HTTP root. The guide uses the fonts, print layout, and lesson styles in
 `fm1/tutorial/guide.css`. It works without a firmware image. Try these
 checks before publishing.
