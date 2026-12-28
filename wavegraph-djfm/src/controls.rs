@@ -255,6 +255,9 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Limit in tenths of a percent, before momentary pitch bend.
+    pub(crate) const PITCH_LIMIT: i16 = 80;
+
     pub(crate) fn insert_amount(&self, channel: Channel) -> i8 {
         if self.channel == channel {
             self.amount
@@ -274,7 +277,7 @@ impl Settings {
     /// Persistent tempo in parts per thousand. One pitch detent is 0.1%.
     /// Show the setting even with the motor stopped or a hand on the rim.
     pub(crate) fn tempo_rate(&self) -> i16 {
-        1000_i16.saturating_add(self.pitch.clamp(-80, 80))
+        1000_i16.saturating_add(self.pitch.clamp(-Self::PITCH_LIMIT, Self::PITCH_LIMIT))
     }
 
     /// Both the USB resampler and the beat clock use this running rate.
@@ -391,7 +394,10 @@ impl Settings {
     }
 
     fn mix(&mut self, outer: i8, inner: i8) {
-        self.pitch = self.pitch.saturating_add(i16::from(outer)).clamp(-80, 80);
+        self.pitch = self
+            .pitch
+            .saturating_add(i16::from(outer))
+            .clamp(-Self::PITCH_LIMIT, Self::PITCH_LIMIT);
         self.gain = turn_bounded(self.gain, inner, 2, 0..=100);
     }
 
@@ -466,6 +472,8 @@ pub struct Controls {
     #[cfg(feature = "hercules")]
     modes: pads::FxModes,
     pub diagnostics: bool,
+    /// Confirmed by the panel scanner, independent of audio dropouts.
+    pub battery_low: bool,
     /// A latched FFT failure removes key editing until the next boot.
     #[cfg(feature = "key-lock")]
     pub key_fault: bool,
@@ -515,6 +523,7 @@ impl Controls {
             #[cfg(feature = "hercules")]
             modes: pads::FxModes::new(),
             diagnostics: false,
+            battery_low: false,
             #[cfg(feature = "key-lock")]
             key_fault: false,
             #[cfg(feature = "hercules")]
@@ -691,6 +700,7 @@ impl Controls {
     }
 
     pub fn scan(&mut self, scan: &Scan) {
+        self.battery_low = scan.battery_low() == Some(true);
         self.route(scan, |encoder| scan.encoder_delta(encoder));
     }
 

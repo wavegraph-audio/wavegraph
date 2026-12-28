@@ -50,11 +50,11 @@ impl Source {
     async fn next<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
-        bytes: &mut [u8; 4096],
+        bytes: &mut pdb::Pages,
         names: &mut pdb::Names,
     ) -> Result<Option<Track>, Error<D::Error>> {
         match self {
-            Self::Snapshot(cursor) => cursor.next(volume, bytes).await,
+            Self::Snapshot(cursor) => cursor.next(volume, &mut bytes[0]).await,
             Self::Device(cursor) => cursor.next(volume, bytes, names).await,
         }
     }
@@ -175,15 +175,68 @@ enum Direction {
     Backward,
 }
 
+// Only disposable read-ahead belongs here. Keep the selected rows,
+// bookmarks, artist index, and analysis hints intact across a refusal.
+// A fresh scan starts with invalid page tags even after cancellation.
+pub(super) struct Scan {
+    bytes: pdb::Pages,
+    prefix: heapless::Vec<Song, { ROWS - 1 }>,
+    resume: Option<(Source, u32)>,
+}
+
+impl Scan {
+    const EMPTY: Self = Self {
+        bytes: [[0; 4096]; 2],
+        prefix: heapless::Vec::new(),
+        resume: None,
+    };
+}
+
+// A catalog scan, a trial decode, and the accepted track's ANLZ read
+// run in sequence. None needs space on the USB task's startup stack.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "The backing store is static and all variants reuse the same memory."
+)]
+pub(super) enum Scratch {
+    Browse(Scan),
+    #[cfg(any(target_os = "none", test))]
+    Check(crate::stream::Trial),
+    Analysis {
+        deck: usize,
+        recording: Path,
+        companion: Option<super::analysis::Path>,
+    },
+}
+
+impl Scratch {
+    fn scan(&mut self) -> &mut Scan {
+        if !matches!(self, Self::Browse(_)) {
+            *self = Self::Browse(Scan::EMPTY);
+        }
+        let Self::Browse(scan) = self else {
+            unreachable!("restored the catalog pages")
+        };
+        scan
+    }
+
+    #[cfg(any(target_os = "none", test))]
+    pub(super) fn trial(&mut self) -> &mut crate::stream::Trial {
+        *self = Self::Check(crate::stream::Trial::new());
+        let Self::Check(trial) = self else {
+            unreachable!("installed the trial decoder")
+        };
+        trial
+    }
+}
+
 /// Keep two screens in static RAM, outside the interrupt and worker stacks.
 /// A cursor per row recovers both full paths only when LOAD needs them.
 pub(crate) struct Catalog {
     pub(super) cache: Cache,
-    bytes: [u8; 4096],
+    pub(super) scratch: Scratch,
     names: pdb::Names,
     rows: heapless::Vec<Row, CACHE>,
-    prefix: heapless::Vec<Song, { ROWS - 1 }>,
-    resume: Option<(Source, u32)>,
     first: Option<Source>,
     parent: Option<Parent>,
     more: bool,
@@ -209,11 +262,9 @@ impl Catalog {
     pub const fn new() -> Self {
         Self {
             cache: Cache::new(),
-            bytes: [0; 4096],
+            scratch: Scratch::Browse(Scan::EMPTY),
             names: pdb::Names::new(),
             rows: heapless::Vec::new(),
-            prefix: heapless::Vec::new(),
-            resume: None,
             first: None,
             parent: None,
             more: false,
@@ -236,8 +287,9 @@ impl Catalog {
         self.available = false;
         self.active = false;
         self.hint = None;
+        let bytes = &mut self.scratch.scan().bytes;
         if let Some(file) = find(volume, "/tracks.json").await?
-            && let Some(cursor) = snapshot::open(volume, file, &mut self.bytes).await?
+            && let Some(cursor) = snapshot::open(volume, file, &mut bytes[0]).await?
         {
             self.available = true;
             if self.start(volume, Source::Snapshot(cursor)).await? {
@@ -252,8 +304,9 @@ impl Catalog {
             self.available = true;
             self.hint = Some("OneLibrary needs tracks.json");
         }
+        let bytes = &mut self.scratch.scan().bytes;
         if let Some(file) = find(volume, "/PIONEER/rekordbox/export.pdb").await?
-            && let Some(cursor) = pdb::open(volume, file, &mut self.bytes, &mut self.names).await?
+            && let Some(cursor) = pdb::open(volume, file, bytes, &mut self.names).await?
         {
             self.available = true;
             if self.start(volume, Source::Device(cursor)).await? {
@@ -325,14 +378,15 @@ impl Catalog {
     ) -> Result<Track, Error<D::Error>> {
         let mut before = self.selected().ok_or(Error::InvalidName)?.before;
         before
-            .next(volume, &mut self.bytes, &mut self.names)
+            .next(volume, &mut self.scratch.scan().bytes, &mut self.names)
             .await?
             .ok_or(Error::InvalidName)
     }
 
     pub(super) fn cancel_warm(&mut self) {
-        self.prefix.clear();
-        self.resume = None;
+        let scan = self.scratch.scan();
+        scan.prefix.clear();
+        scan.resume = None;
     }
 
     #[cfg(any(target_os = "none", test))]
@@ -350,31 +404,34 @@ impl Catalog {
         let Details::Artist(count) = row.details else {
             return false;
         };
-        let (before, ordinal) = self.resume.unwrap_or((row.before, 0));
-        if self.prefix.is_full() || u32::try_from(self.prefix.len()).expect("prefix") >= count {
+        let first = row.before;
+        let scan = self.scratch.scan();
+        let (before, ordinal) = scan.resume.unwrap_or((first, 0));
+        if scan.prefix.is_full() || u32::try_from(scan.prefix.len()).expect("prefix") >= count {
             return false;
         }
         let mut next = before;
-        let Ok(Some(track)) = next.next(volume, &mut self.bytes, &mut self.names).await else {
+        let Ok(Some(track)) = next.next(volume, &mut scan.bytes, &mut self.names).await else {
             return false;
         };
         let ordinal = ordinal.saturating_add(1);
-        if self
+        let matches = self
             .selected()
-            .is_some_and(|r| track.artist.eq_ignore_ascii_case(&r.sort.name))
-        {
+            .is_some_and(|r| track.artist.eq_ignore_ascii_case(&r.sort.name));
+        let scan = self.scratch.scan();
+        if matches {
             let Ok(title) = track.title.as_str().try_into() else {
                 return false;
             };
-            let _ = self.prefix.push(Song {
+            let _ = scan.prefix.push(Song {
                 before,
                 ordinal,
                 title,
                 tags: Tags::new(&track.path, track.bpm, &track.key),
             });
         }
-        self.resume = Some((next, ordinal));
-        !self.prefix.is_full() && u32::try_from(self.prefix.len()).expect("prefix") < count
+        scan.resume = Some((next, ordinal));
+        !scan.prefix.is_full() && u32::try_from(scan.prefix.len()).expect("prefix") < count
     }
 
     /// Keep the least keys above a forward boundary or the
@@ -391,6 +448,7 @@ impl Catalog {
         let Some(mut source) = self.first else {
             return Ok(());
         };
+        let scan = self.scratch.scan();
         let reverse = matches!(direction, Direction::Backward);
         self.rows.clear();
         // The root records the first occurrence and exact match count.
@@ -401,10 +459,10 @@ impl Catalog {
         if let Some(parent) = &self.parent {
             source = parent.before;
             remaining = parent.songs;
-            if let Some((next, seen)) = self.resume.take() {
+            if let Some((next, seen)) = scan.resume.take() {
                 source = next;
                 ordinal = seen;
-                for song in &self.prefix {
+                for song in &scan.prefix {
                     let sort = SortKey {
                         name: song.title.as_str().try_into().expect("short title"),
                         ordinal: song.ordinal,
@@ -420,7 +478,7 @@ impl Catalog {
                     );
                     remaining = remaining.saturating_sub(1);
                 }
-                self.prefix.clear();
+                scan.prefix.clear();
             }
         }
         self.more = reverse;
@@ -440,7 +498,7 @@ impl Catalog {
             }
             let before = source;
             let Some(track) = source
-                .next(volume, &mut self.bytes, &mut self.names)
+                .next(volume, &mut scan.bytes, &mut self.names)
                 .await?
             else {
                 break;
@@ -787,7 +845,7 @@ mod tests {
                 .expect("mount");
             assert_eq!(browser.view().detail, "2 tracks");
             browser.catalog.warm_artist(&mut volume).await;
-            assert_eq!(browser.catalog.prefix.len(), 1);
+            assert_eq!(browser.catalog.scratch.scan().prefix.len(), 1);
             browser
                 .act(&mut volume, Command::Select, |_| false)
                 .await
@@ -801,6 +859,10 @@ mod tests {
             let cache = &mut browser.catalog.cache;
             let second = Cache::id("/Second.wav");
             cache.remember(second, 42, 12_175, "Bbm");
+            assert_eq!(browser.view().items[2].title, "Room [122BPM, 4A, WAV]");
+            // Reusing the pages for a rejected LOAD cannot disturb the
+            // selected row or the drive-scoped cache on the next scan.
+            let _ = browser.catalog.scratch.trial();
             assert_eq!(browser.view().items[2].title, "Room [122BPM, 4A, WAV]");
             let source = browser
                 .catalog
@@ -934,9 +996,10 @@ mod tests {
                     Command::Turn(6),
                     &mut refills,
                     |_, _| false,
-                    &mut async |count: &mut u32, _| {
+                    &mut async |count: &mut u32, _, check| {
+                        assert!(check.is_none());
                         *count = count.saturating_add(1);
-                        Ok(())
+                        Ok(None)
                     },
                 )
                 .await
@@ -959,7 +1022,7 @@ mod tests {
                             break;
                         }
                     }
-                    assert_eq!(browser.catalog.prefix.len(), 3);
+                    assert_eq!(browser.catalog.scratch.scan().prefix.len(), 3);
                     assert_eq!(browser.view(), artist);
                 }
                 // A playing deck still permits opening folders with SEL.
@@ -1025,7 +1088,7 @@ mod tests {
             for _ in 0..5 {
                 browser.catalog.warm_artist(&mut volume).await;
             }
-            assert_eq!(browser.catalog.prefix.len(), 5);
+            assert_eq!(browser.catalog.scratch.scan().prefix.len(), 5);
             assert_eq!(browser.view(), root);
             browser
                 .act(&mut volume, Command::Select, |_| false)

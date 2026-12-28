@@ -67,7 +67,7 @@ fn words(values: &[u32]) -> Vec<u8> {
 
 // Package the codec's generated stereo fixture as two chunks with a gap.
 // Locate moov after mdat so the first decode must seek backwards.
-fn movie(repeats: usize) -> Vec<u8> {
+pub(super) fn movie(repeats: usize) -> Vec<u8> {
     let mut file = atom(b"ftyp", b"M4A \0\0\0\0isom");
     let first = u32::try_from(file.len() + 8).expect("offset");
     let units = u32::try_from(6 * repeats).expect("short fixture");

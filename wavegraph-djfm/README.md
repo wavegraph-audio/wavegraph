@@ -204,6 +204,10 @@ Save each image separately if comparing them.
    goes out a second after the latest miss. BUF counts each starved
    deck separately, even when both run dry in the same output block.
 
+A red battery outline to the left of the Bluetooth light means the
+FM-1 has confirmed a low battery. It clears when the panel reports
+recovery. The round light on the right still reports audio dropouts.
+
 The Mix Ultra uses `led_method = "alternate_127"`. Alternating channels
 keeps explicit MIDI status bytes in a burst. With only one deck changing,
 DJFM can repeat a current lamp on the other deck within the same four
@@ -511,6 +515,48 @@ remains. When a queue runs dry, that deck waits at the same source position
 and resumes after 3,456 samples have arrived or the reader reaches EOF.
 A forward deck rebuilding that minimum after a stall gets priority over
 a reverse fill or search on the other deck.
+
+LOAD checks the selected file on the current USB drive before replacing
+anything, even on an empty mixer. If the other deck holds a track, LOAD
+checks both in A, B order. A paused partner counts too. This covers WAV,
+AIFF, AIFF-C, MP3, native FLAC, and AAC in ADTS or M4A.
+
+DJFM reads from the beginning of each file in deck order, using the
+normal decoder and a separate history. It skips timing the header
+and first packet, then times two windows of at least 3,456 source
+frames each. Between packets it gives a playing deck priority.
+**Deck buffering - retry LOAD** means the playing deck needs more lead.
+
+DJFM uses the slower window's read and decode time per second of source
+audio. A quiet FLAC intro can fit in the first USB read. After warm-up,
+the trial decodes up to 32 consecutive FLAC packets of 32 bytes or less
+before starting the windows. This can get past about three seconds of
+constant audio at 44.1 kHz with 4,096-sample blocks. A longer or more
+complex intro can still hide the cost of decoding a later passage.
+
+For FLAC with enough data left, DJFM also times an 8 KiB read and uses
+the remaining audio bytes and STREAMINFO sample count to estimate the
+average USB cost. If the sample count is unknown, it assumes uncompressed
+stereo at the file's bit depth. This USB estimate sets a minimum for the
+measured cost. Adding it to a decode window would count USB reads twice.
+
+DJFM budgets both decks at +8% even if the faders are down. One track
+or the pair together can use up to 900 ms per second. The other 100 ms
+are an estimated allowance for analysis, queue updates, and scheduling.
+An expensive first track may leave little room for a second one.
+
+- **Unsupported track - USB too slow** means the selection exceeds
+  900 ms/s at +8%, even if the other deck is empty.
+- **USB too slow beside A** or **USB too slow beside B** means the
+  selection fits alone but fails alongside the named deck.
+
+The picker keeps the old track and its cues. Try a lower-bitrate file
+or a faster drive.
+
+The trial does not publish audio or train the analyzer. Short clips
+contribute only complete windows. Format errors keep their usual notices.
+A pass cannot predict later bitrate peaks, retries, fragmentation,
+or the extra demand of a temporary pitch bend.
 
 The audio reader tracks two contiguous sector ranges. It first reads a
 single sector. If the next sector follows, it reads through the next
@@ -886,19 +932,32 @@ second includes those initial frames. Loading or restarting a decoder
 clears the reading until it has enough data. IN covers the reader from
 request to publication, including USB waits. RUN excludes the gaps
 between polls, retaining parsing, decoding, analysis, and interruptions.
-It also counts time polling USB inside a turn, so RUN can rise while IN
-falls. Compare IN, the queue leads, and changes in BUF first.
+The USB host runs beside the reader. Its transfer work and scheduler
+delays both contribute to the gap between IN and RUN. Compare IN, the
+queue leads, and changes in BUF first.
 At neutral pitch a sustained IN sum above 1,000 means the two readers
 cannot keep up together. A single high reading can reflect loading or
 a retry. For a deck playing at +2.3%, multiply its IN value by 1.023
 before adding the two costs. Compare several readings over the same passage.
+
+**LAST LOAD** shows the last completed trial's A+B estimates in the same
+units as IN, before the +8% allowance. An empty deck contributes zero.
+After a refusal these numbers describe the proposed mix, while IN still
+describes the tracks on the decks. Multiply the sum by 1.08 to compare
+with the 900 ms/s budget. For example, 690+0 fits, as does 690+143.
+At 690+144 the second track would take the pair over budget.
 
 With B playing, load a 96 kHz AIFF on A. Check that the dialog shows
 **It's not 44.1 / 48 kHz** above **Detected 96 kHz** and leaves **RATE**
 beside the title. BUF and XR should stay steady. Repeat with an 88.2 kHz
 WAV and a 192 kHz FLAC and verify the reported rates.
 
-Play two different 48 kHz stereo AIFFs at neutral tempo for a minute.
+Try an AIFF and an MP3 in both load orders. Repeat with a FLAC that
+starts quietly. On refusal, check LAST LOAD and verify that the previous
+track and cues still work. For accepted pairs compare LAST LOAD with IN
+at neutral tempo and check for dropouts at +8% on both decks.
+
+If accepted, play two different 48 kHz stereo AIFFs at neutral tempo for a minute.
 Compare the A and B leads, IN, RUN, BUF, and XR with one deck playing
 and with both. Use 16-bit files first, then 24-bit files. The two
 tracks together require 384,000 or 576,000 audio bytes per second,
@@ -1020,8 +1079,9 @@ summary for the budgets and the `wavegraph-djfm-stack` artifact for the
 individual call paths.
 
 During radio startup, CPU0 holds the USB service future on its user
-stack. Initialize the listing in place and borrow the selected track
-path across reads so the future never needs a second copy of either.
+stack. Initialize the listing in place. The catalog scan, trial decoder,
+and pending ANLZ paths share one scratch area. After validating the
+recording path, the decks only need its cache ID for later lookups.
 CI reserves 4 KiB above the measured startup route to catch regressions
 in the size of the future or the calibration call chain.
 

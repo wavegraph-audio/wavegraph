@@ -171,7 +171,7 @@ fn ramp() -> Vec<u8> {
 
 /// Each packet has zero granule lengths. Alternate two bitrates and
 /// change padding so a guessed constant byte offset misses the sync.
-fn mp3() -> Vec<u8> {
+pub(super) fn mp3() -> Vec<u8> {
     let mut data = Vec::new();
     for pair in 0..120 {
         for (tag, n) in [(0x10, 104), (0x22, 131)] {
@@ -212,7 +212,7 @@ async fn prime(
     count
 }
 
-fn stepped_flac() -> Vec<u8> {
+pub(super) fn stepped_flac() -> Vec<u8> {
     // RFC 9639 sections 8.2 and 9.1. Each stereo packet identifies its
     // 4096-sample interval by two opposite constant channel values.
     let mut data = b"fLaC\x80\0\0\x22".to_vec();
@@ -236,6 +236,35 @@ fn stepped_flac() -> Vec<u8> {
         data.extend(packet);
         data.extend(crc.crc().to_be_bytes());
     }
+    data
+}
+
+pub(super) fn quiet_intro_flac(intro: usize) -> Vec<u8> {
+    // Preserve the constant intro and the next eight valid headers.
+    // Replace the latter payloads with stereo verbatim subframes.
+    let source = stepped_flac();
+    let mut data = source[..42].to_vec();
+    data[4] = 0;
+    data.extend([0x81, 0, 0x80, 0]);
+    data.resize(data.len() + 32_768, 0); // padding is not audio
+    let frames = source[42..].as_chunks::<14>().0;
+    let (constant, body) = frames.split_at(intro);
+    for frame in constant {
+        data.extend(frame);
+    }
+    for frame in &body[..8] {
+        let at = data.len();
+        data.extend(&frame[..6]);
+        for _ in 0..2 {
+            data.push(2);
+            data.resize(data.len() + 8192, 0);
+        }
+        let mut crc = wavegraph_flac::Crc16Ansi::new(0);
+        crc.process_buf_bytes(&data[at..]);
+        data.extend(crc.crc().to_be_bytes());
+    }
+    let samples = (u32::try_from(intro).expect("fixture") + 8) * 4096;
+    data[22..26].copy_from_slice(&samples.to_be_bytes());
     data
 }
 

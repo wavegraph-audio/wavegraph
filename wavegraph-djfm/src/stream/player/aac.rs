@@ -191,4 +191,9 @@ pub(super) const FIXTURE: &[u8] =
     include_bytes!("../../../../codecs/wavegraph-aac/tests/data/stereo.aac");
 
 #[cfg(test)]
+pub(super) fn test_movie() -> Vec<u8> {
+    tests::movie(2)
+}
+
+#[cfg(test)]
 mod tests;
