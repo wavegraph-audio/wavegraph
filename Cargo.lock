@@ -8221,9 +8221,7 @@ version = "0.3.0-pre"
 dependencies = [
  "peg",
  "wavegraph-core",
- "wavegraph-dsp",
  "wavegraph-vm",
- "wavegraph-voices",
 ]
 
 [[package]]
@@ -8335,6 +8333,7 @@ version = "0.3.0-pre"
 dependencies = [
  "critical-section",
  "heapless",
+ "wavegraph-compiler",
  "wavegraph-core",
  "wavegraph-vm",
  "wavegraph-voices",

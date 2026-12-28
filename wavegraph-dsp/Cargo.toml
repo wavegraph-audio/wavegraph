@@ -20,10 +20,15 @@ wavegraph-core.workspace = true
 wavegraph-vm.workspace = true
 
 [dev-dependencies]
+wavegraph-compiler = { workspace = true, features = ["build"] }
 wavegraph-voices = { workspace = true, features = ["pcm"] }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 critical-section = { version = "1.2", features = ["std"] }
+
+[[example]]
+name = "subtractive"
+test = true
 
 [[test]]
 name = "ffi"

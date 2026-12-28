@@ -4,6 +4,8 @@ on:
   pull_request:
     paths: &wavegraph-dsp-paths
       - 'wavegraph-dsp/**'
+      - 'wavegraph-compiler/**'
+      - 'wavegraph-lfo/**'
       - 'wavegraph-envelopes/**'
       - 'wavegraph-core/**'
       - 'wavegraph-vm/**'
