@@ -19,7 +19,8 @@ through `cap-std`.
 Each format feature enables the `std` loader and the corresponding
 [WaveGraph container, tag, and packet readers](../codecs/).
 WAV and AIFF share the PCM decoder. Choose any combination. WaveGraph DJ
-enables all seven by default.
+enables all seven by default. The `aac`, `mp3`, and `vorbis` features use
+`wavegraph-fft` and require Rust 1.101 or later.
 
 | Feature | Audio files | Metadata used for display |
 | --- | --- | --- |

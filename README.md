@@ -96,9 +96,12 @@ Apple Lossless, and Vorbis. Each decoder supports caller-owned storage.
 | [`wavegraph-supersaw`](instruments/wavegraph-supersaw/) | JP-inspired seven-saw unison with detune and mix | [![crates.io][supersaw-version]][supersaw-crate] | [![docs.rs][supersaw-docs-badge]][supersaw-docs] |
 | [`wavegraph-wavetable`](instruments/wavegraph-wavetable/) | Four-voice wavetable scanning with house organ, analog organ, resonant saw, and vocal banks | [![crates.io][wavetable-version]][wavetable-crate] | [![docs.rs][wavetable-docs-badge]][wavetable-docs] |
 
-Most crates require Rust 1.88.
-The desktop host, `wg338`, `wavegraph-audio`, `wavegraph-fm1-core`, `wavegraph-fm1`, and `wavegraph-djfm`
-require Rust 1.95. The `wavegraph-dj` desktop app requires Rust 1.100.
+Most crates require Rust 1.88. The desktop host, `wg338`, `wavegraph-audio`,
+`wavegraph-fm1-core`, and `wavegraph-fm1` require Rust 1.95.
+`wavegraph-fft`, `wavegraph-vocoder`, the AAC, MP3, and Vorbis decoders,
+`wavegraph-dj`, and `wavegraph-djfm` require Rust 1.101. The same minimum
+applies when an optional feature pulls in one of those crates.
+
 The DSP engine, instruments and FM-1 audio backend run
 without `std` or a heap allocator. The patch compiler uses `alloc`.
 To build the API documentation from a checkout, run `cargo doc --workspace --no-deps --open`.

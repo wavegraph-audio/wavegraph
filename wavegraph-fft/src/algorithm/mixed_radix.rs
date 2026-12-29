@@ -332,28 +332,26 @@ impl<T: FftNum> MixedRadixSmall<T> {
     ) -> Result<(), crate::TransformError> {
         // SIX STEP FFT:
         // STEP 1: transpose
-        unsafe { array_utils::transpose_small(self.width, self.height, buffer, scratch) };
+        array_utils::transpose_small(self.width, self.height, buffer, scratch);
 
         // STEP 2: perform FFTs of size `height`
         self.height_size_fft.process_with_scratch(scratch, buffer)?;
 
         // STEP 3 & 4: Apply twiddle factors and transpose
-        unsafe {
-            array_utils::transpose_small_twiddle(
-                self.height,
-                self.width,
-                scratch,
-                buffer,
-                &self.twiddles,
-            )
-        };
+        array_utils::transpose_small_twiddle(
+            self.height,
+            self.width,
+            scratch,
+            buffer,
+            &self.twiddles,
+        );
 
         // STEP 5: perform FFTs of size `width`
         self.width_size_fft
             .process_outofplace_with_scratch(buffer, scratch, &mut [])?;
 
         // STEP 6: transpose again
-        unsafe { array_utils::transpose_small(self.width, self.height, scratch, buffer) };
+        array_utils::transpose_small(self.width, self.height, scratch, buffer);
         Ok(())
     }
 
@@ -365,27 +363,25 @@ impl<T: FftNum> MixedRadixSmall<T> {
     ) -> Result<(), crate::TransformError> {
         // SIX STEP FFT:
         // STEP 1: transpose
-        unsafe { array_utils::transpose_small(self.width, self.height, input, output) };
+        array_utils::transpose_small(self.width, self.height, input, output);
 
         // STEP 2: perform FFTs of size `height`
         self.height_size_fft.process_with_scratch(output, scratch)?;
 
         // STEP 3 & 4: Apply twiddle factors and transpose
-        unsafe {
-            array_utils::transpose_small_twiddle(
-                self.height,
-                self.width,
-                output,
-                scratch,
-                &self.twiddles,
-            )
-        };
+        array_utils::transpose_small_twiddle(
+            self.height,
+            self.width,
+            output,
+            scratch,
+            &self.twiddles,
+        );
 
         // STEP 5: perform FFTs of size `width`
         self.width_size_fft.process_with_scratch(scratch, output)?;
 
         // STEP 6: transpose again
-        unsafe { array_utils::transpose_small(self.width, self.height, scratch, output) };
+        array_utils::transpose_small(self.width, self.height, scratch, output);
         Ok(())
     }
 
@@ -397,27 +393,25 @@ impl<T: FftNum> MixedRadixSmall<T> {
     ) -> Result<(), crate::TransformError> {
         // SIX STEP FFT:
         // STEP 1: transpose
-        unsafe { array_utils::transpose_small(self.width, self.height, input, output) };
+        array_utils::transpose_small(self.width, self.height, input, output);
 
         // STEP 2: perform FFTs of size `height`
         self.height_size_fft.process_with_scratch(output, input)?;
 
         // STEP 3 & 4: Apply twiddle factors and transpose
-        unsafe {
-            array_utils::transpose_small_twiddle(
-                self.height,
-                self.width,
-                output,
-                input,
-                &self.twiddles,
-            )
-        };
+        array_utils::transpose_small_twiddle(
+            self.height,
+            self.width,
+            output,
+            input,
+            &self.twiddles,
+        );
 
         // STEP 5: perform FFTs of size `width`
         self.width_size_fft.process_with_scratch(input, output)?;
 
         // STEP 6: transpose again
-        unsafe { array_utils::transpose_small(self.width, self.height, input, output) };
+        array_utils::transpose_small(self.width, self.height, input, output);
         Ok(())
     }
 }
@@ -493,7 +487,7 @@ mod unit_tests {
         // Regression test for a memory safety issue: MixedRadixSmall accepts safe
         // user-provided Fft trait objects, so adversarial `len()` values must be
         // rejected before a wrapped length can validate a tiny buffer and then
-        // reach unsafe transpose_small with the original huge dimensions.
+        // reach transpose_small with the original huge dimensions.
         let width_fft: Arc<dyn Fft<f32> + Send + Sync> = Arc::new(BigScratchAlgorithm {
             len: usize::MAX,
             inplace_scratch: 0,

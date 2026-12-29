@@ -247,22 +247,17 @@ pub fn check_parallel_fft<V: SimdVector + core::fmt::Debug, const LEN: usize>(
         let mut transposed_input = vec![Complex::zero(); LEN * V::COMPLEX_PER_VECTOR];
         let mut transposed_expected_output = vec![Complex::zero(); LEN * V::COMPLEX_PER_VECTOR];
 
-        unsafe {
-            array_utils::transpose_small(LEN, V::COMPLEX_PER_VECTOR, input, &mut transposed_input)
-        };
-        unsafe {
-            array_utils::transpose_small(
-                LEN,
-                V::COMPLEX_PER_VECTOR,
-                expected_output,
-                &mut transposed_expected_output,
-            )
-        };
+        array_utils::transpose_small(LEN, V::COMPLEX_PER_VECTOR, input, &mut transposed_input);
+        array_utils::transpose_small(
+            LEN,
+            V::COMPLEX_PER_VECTOR,
+            expected_output,
+            &mut transposed_expected_output,
+        );
 
         // Load data into vectors
-        let data = core::array::from_fn(|i| unsafe {
-            transposed_input.as_slice().load(i * V::COMPLEX_PER_VECTOR)
-        });
+        let data =
+            core::array::from_fn(|i| transposed_input.as_slice().load(i * V::COMPLEX_PER_VECTOR));
 
         // Compute column FFT
         let data = fft.parallel_fft(data);
@@ -270,11 +265,9 @@ pub fn check_parallel_fft<V: SimdVector + core::fmt::Debug, const LEN: usize>(
         // store back to memory
         let mut result = vec![Complex::zero(); LEN * V::COMPLEX_PER_VECTOR];
         for (i, vector) in data.into_iter().enumerate() {
-            unsafe {
-                result
-                    .as_mut_slice()
-                    .store(vector, i * V::COMPLEX_PER_VECTOR)
-            };
+            result
+                .as_mut_slice()
+                .store(vector, i * V::COMPLEX_PER_VECTOR);
         }
 
         assert!(

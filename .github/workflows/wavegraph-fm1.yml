@@ -49,7 +49,7 @@ jobs:
       - run: cargo test -p wavegraph-fm1 --no-default-features --locked
 
   firmware:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@4bac6a4bdbeb19a57817e7ebd6ac438fbe7c77df
     with:
       script: wavegraph-fm1/tests/build-for-ci.sh
       # Exercise both release formats from one link with a fixture prefix.

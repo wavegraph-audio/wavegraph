@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   pi32v2:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@4bac6a4bdbeb19a57817e7ebd6ac438fbe7c77df
     with:
       args: |-
         --locked
@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        rust: [1.88.0, stable, beta]
+        rust: [1.101.0, stable, beta]
     steps:
       - &checkout
         uses: actions/checkout@v7
@@ -75,28 +75,39 @@ jobs:
       # Link a real consumer on a target without pointer-width atomics.
       # A library build alone would miss an accidental allocator dependency.
       - name: Link without alloc at the MSRV
-        if: matrix.rust == '1.88.0'
+        if: matrix.rust == '1.101.0'
+        shell: bash
         run: |
           rustup target add thumbv6m-none-eabi
           cargo check -p wavegraph-fft --locked --lib --no-default-features --target thumbv6m-none-eabi
           cargo check -p wavegraph-fft --locked --lib --no-default-features --features ac791n,mdct --target thumbv6m-none-eabi
-          cargo build -p wavegraph-fft --locked --lib --no-default-features --features mdct --target thumbv6m-none-eabi
-          out=target/thumbv6m-none-eabi/debug
+          # Use the rlibs from this build. Cargo can put each dependency
+          # in its own directory, even when the top-level rlib stays put.
+          cargo build -p wavegraph-fft --locked --lib --no-default-features --features mdct \
+            --target thumbv6m-none-eabi --message-format=json-render-diagnostics |
+            jq -r '
+              select(.reason == "compiler-artifact") | .target.name as $name |
+              .filenames[] | select(endswith(".rlib")) |
+              if $name == "wavegraph_fft" then "--extern=wavegraph_fft=" + .
+              else "-Ldependency=" + sub("/[^/]+$"; "") end
+            ' > "$RUNNER_TEMP/fft.rsp"
           rustc --edition 2024 -Dwarnings --target thumbv6m-none-eabi \
-            -C panic=abort -C link-arg=--entry=fft_probe -L "dependency=$out/deps" \
-            --extern "wavegraph_fft=$out/libwavegraph_fft.rlib" \
-            wavegraph-fft/tests/no_alloc/link.rs -o "$out/fft_probe"
+            -C panic=abort -C link-arg=--entry=fft_probe @"$RUNNER_TEMP/fft.rsp" \
+            wavegraph-fft/tests/no_alloc/link.rs -o "$RUNNER_TEMP/fft_probe"
       # Host tests link std and can unify dependency features with dev-dependencies.
       # Build the library alone on targets where std is unavailable.
       - name: Build without std at the MSRV
-        if: matrix.rust == '1.88.0'
+        if: matrix.rust == '1.101.0'
         run: |
           rustup target add thumbv7em-none-eabihf aarch64-unknown-none x86_64-unknown-none
           cargo build -p wavegraph-fft --locked --lib --no-default-features --features alloc --target thumbv7em-none-eabihf
           cargo check -p wavegraph-fft --locked --lib --no-default-features --target aarch64-unknown-none --features neon
-          RUSTFLAGS="$RUSTFLAGS -Ctarget-feature=+avx2,+fma" cargo check -p wavegraph-fft --locked --lib --no-default-features --target x86_64-unknown-none --features avx,sse
+          # The bare-metal ABI forbids SSE. Check the scalar fallback
+          # with both features enabled, then compile the kernels on Linux.
+          cargo check -p wavegraph-fft --locked --lib --no-default-features --target x86_64-unknown-none --features avx,sse
+          RUSTFLAGS="$RUSTFLAGS -Ctarget-feature=+avx2,+fma" cargo check -p wavegraph-fft --locked --lib --no-default-features --target x86_64-unknown-linux-gnu --features avx,sse
       - name: Check NEON and WebAssembly SIMD at the MSRV
-        if: matrix.rust == '1.88.0'
+        if: matrix.rust == '1.101.0'
         run: |
           rustup target add aarch64-unknown-linux-gnu wasm32-unknown-unknown
           cargo check -p wavegraph-fft --locked --lib --target aarch64-unknown-linux-gnu --all-features

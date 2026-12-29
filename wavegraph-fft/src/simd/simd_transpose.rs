@@ -5,8 +5,7 @@ use crate::common::RadixFactor;
 use crate::simd::simd_array::{SimdComplexArray, SimdComplexArrayMut};
 use crate::simd::simd_vector::SimdVector;
 
-// A wrapped product could otherwise pass a buffer length check before an
-// unchecked load or store. Validate both dimensions before entering a loop.
+// Validate the full rectangle before touching either slice.
 #[inline(always)]
 fn check_shape(
     width: usize,
@@ -49,12 +48,8 @@ pub enum TransposeAlgorithm {
 /// computing a remainder reversal on each column index.
 ///
 /// EXTERNAL_UNROLL_FACTOR is a hint about what a smart unroll factor might be for the hot loop of this transpose.
-///
-/// SAFETY:
-/// - The required CPU features for `V` must be present
-/// - Every element of `reversed_columns` must be less than `reversed_columns.len()`
 #[inline(always)]
-pub unsafe fn table_transpose<V: SimdVector, const EXTERNAL_UNROLL_FACTOR: usize>(
+pub fn table_transpose<V: SimdVector, const EXTERNAL_UNROLL_FACTOR: usize>(
     height: usize,
     reversed_columns: &[usize],
     input: &[Complex<V::ScalarType>],
@@ -62,37 +57,30 @@ pub unsafe fn table_transpose<V: SimdVector, const EXTERNAL_UNROLL_FACTOR: usize
 ) {
     // Separate kernels give each vector width a fixed array size.
     match V::COMPLEX_PER_VECTOR {
-        1 => unsafe {
-            table_transpose_1complex::<V, EXTERNAL_UNROLL_FACTOR>(
-                height,
-                reversed_columns,
-                input,
-                output,
-            )
-        },
-        2 => unsafe {
-            table_transpose_2complex::<V, EXTERNAL_UNROLL_FACTOR>(
-                height,
-                reversed_columns,
-                input,
-                output,
-            )
-        },
+        1 => table_transpose_1complex::<V, EXTERNAL_UNROLL_FACTOR>(
+            height,
+            reversed_columns,
+            input,
+            output,
+        ),
+        2 => table_transpose_2complex::<V, EXTERNAL_UNROLL_FACTOR>(
+            height,
+            reversed_columns,
+            input,
+            output,
+        ),
         _ => unreachable!(),
     }
 }
 
 /// Variant of `table_transpose` specialized for `V::COMPLEX_PER_VECTOR == 1`,
 /// and thus there are no SIMD optimizations to be made.
-///
-/// SAFETY:
-/// - Every element of `reversed_columns` must be less than `reversed_columns.len()`
 #[inline(always)]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "The checked area bounds every row offset and the planner bounds each reversed column."
 )]
-unsafe fn table_transpose_1complex<V: SimdVector, const D: usize>(
+fn table_transpose_1complex<V: SimdVector, const D: usize>(
     height: usize,
     reversed_columns: &[usize],
     input: &[Complex<V::ScalarType>],
@@ -107,26 +95,11 @@ unsafe fn table_transpose_1complex<V: SimdVector, const D: usize>(
         for y in 0..height {
             let row = x + y * width;
             for (i, &r) in rev.iter().enumerate() {
-                // Both indexes below are unchecked, so here is why neither can leave the slices.
-                // Both slices are `width * height` long, asserted above, so an index is in range
-                // as long as it stays below `width * height`.
-                //
-                // The read is from `row + i`, which is `group * D + y * width + i`. The loops cap
-                // each term: `group` reaches `width / D - 1` because `chunks_exact(D)` over a
-                // slice of length `width` yields `width / D` chunks, `y` reaches `height - 1`,
-                // and `i` reaches `D - 1`. Substituting all three gives
-                // `(width / D - 1) * D + (height - 1) * width + D - 1`, and since D divides
-                // `width` that simplifies to `width * height - 1`.
-                let value = unsafe { *input.get_unchecked(row + i) };
+                // The row has width / D whole groups. The reversed column
+                // selects the output row, with y as its column index.
+                let value = input[row + i];
 
-                // The write is to `y + r * height`. `r` comes out of `reversed_columns`, and
-                // `SimdRadixN::new` asserts that every entry there is below the width, so `r`
-                // reaches at most `width - 1`. With `y` capped at `height - 1` as above, the
-                // largest index is `height - 1 + (width - 1) * height`, which is
-                // `width * height - 1`.
-                unsafe {
-                    *output.get_unchecked_mut(y + r * height) = value;
-                }
+                output[y + r * height] = value;
             }
         }
     }
@@ -134,16 +107,12 @@ unsafe fn table_transpose_1complex<V: SimdVector, const D: usize>(
 
 /// Variant of `table_transpose` specialized for `V::COMPLEX_PER_VECTOR == 2`,
 /// and uses SIMD instructions optimized for loading, transposing, and storing 2 elements per vector.
-///
-/// SAFETY:
-/// - The required CPU features for `V` must be present
-/// - Every element of `reversed_columns` must be less than `reversed_columns.len()`
 #[inline(always)]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Each group starts at a multiple of the strip width within the checked column table."
 )]
-unsafe fn table_transpose_2complex<V: SimdVector, const EXTERNAL_UNROLL_FACTOR: usize>(
+fn table_transpose_2complex<V: SimdVector, const EXTERNAL_UNROLL_FACTOR: usize>(
     height: usize,
     reversed_columns: &[usize],
     input: &[Complex<V::ScalarType>],
@@ -156,16 +125,7 @@ unsafe fn table_transpose_2complex<V: SimdVector, const EXTERNAL_UNROLL_FACTOR: 
     let (reverse_chunks, reverse_remainder) = reversed_columns.as_chunks::<UNROLL_X>();
 
     for (group, rev) in reverse_chunks.iter().enumerate() {
-        unsafe {
-            table_transpose_strip_2complex::<V, 4>(
-                input,
-                output,
-                rev,
-                width,
-                height,
-                group * UNROLL_X,
-            )
-        };
+        table_transpose_strip_2complex::<V, 4>(input, output, rev, width, height, group * UNROLL_X);
     }
 
     // The outer radix divides the width. A radix of four therefore
@@ -174,42 +134,36 @@ unsafe fn table_transpose_2complex<V: SimdVector, const EXTERNAL_UNROLL_FACTOR: 
         // Specialize the last strip on its exact width so the inner
         // loop needs no branch for missing columns.
         match reverse_remainder.len() {
-            3 => unsafe {
-                table_transpose_strip_2complex::<V, 3>(
-                    input,
-                    output,
-                    reverse_remainder
-                        .try_into()
-                        .expect("remainder length matches the selected strip width"),
-                    width,
-                    height,
-                    reverse_chunks.len() * UNROLL_X,
-                )
-            },
-            2 => unsafe {
-                table_transpose_strip_2complex::<V, 2>(
-                    input,
-                    output,
-                    reverse_remainder
-                        .try_into()
-                        .expect("remainder length matches the selected strip width"),
-                    width,
-                    height,
-                    reverse_chunks.len() * UNROLL_X,
-                )
-            },
-            1 => unsafe {
-                table_transpose_strip_2complex::<V, 1>(
-                    input,
-                    output,
-                    reverse_remainder
-                        .try_into()
-                        .expect("remainder length matches the selected strip width"),
-                    width,
-                    height,
-                    reverse_chunks.len() * UNROLL_X,
-                )
-            },
+            3 => table_transpose_strip_2complex::<V, 3>(
+                input,
+                output,
+                reverse_remainder
+                    .try_into()
+                    .expect("remainder length matches the selected strip width"),
+                width,
+                height,
+                reverse_chunks.len() * UNROLL_X,
+            ),
+            2 => table_transpose_strip_2complex::<V, 2>(
+                input,
+                output,
+                reverse_remainder
+                    .try_into()
+                    .expect("remainder length matches the selected strip width"),
+                width,
+                height,
+                reverse_chunks.len() * UNROLL_X,
+            ),
+            1 => table_transpose_strip_2complex::<V, 1>(
+                input,
+                output,
+                reverse_remainder
+                    .try_into()
+                    .expect("remainder length matches the selected strip width"),
+                width,
+                height,
+                reverse_chunks.len() * UNROLL_X,
+            ),
             0 => {}
             _ => unreachable!(),
         }
@@ -220,18 +174,12 @@ unsafe fn table_transpose_2complex<V: SimdVector, const EXTERNAL_UNROLL_FACTOR: 
 /// from `input` to `output`, using `rev` as a lookup table to reorder the output rows.
 ///
 /// `base_x` specifies the input column to start from.
-///
-/// SAFETY:
-/// - The required CPU features for `V` must be present
-/// - Every element of `rev` must be < `width`
-/// - width * height == input.len() == output.len()
-/// - base_x + STRIP_WIDTH <= width
 #[inline(always)]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "The strip lies within the checked matrix and partial loads and stores handle odd edges."
 )]
-unsafe fn table_transpose_strip_2complex<V: SimdVector, const STRIP_WIDTH: usize>(
+fn table_transpose_strip_2complex<V: SimdVector, const STRIP_WIDTH: usize>(
     input: &[Complex<V::ScalarType>],
     mut output: &mut [Complex<V::ScalarType>],
     rev: &[usize; STRIP_WIDTH],
@@ -256,34 +204,30 @@ unsafe fn table_transpose_strip_2complex<V: SimdVector, const STRIP_WIDTH: usize
             let x = chunk_x * V::COMPLEX_PER_VECTOR;
 
             // Transpose a 2x2 square of data
-            unsafe {
-                let values = [
-                    input.load(y * width + base_x + x),
-                    input.load((y + 1) * width + base_x + x),
-                ];
-                let transposed = V::transpose_complex_2x2(values);
+            let values = [
+                input.load(y * width + base_x + x),
+                input.load((y + 1) * width + base_x + x),
+            ];
+            let transposed = V::transpose_complex_2x2(values);
 
-                // Instead of the standard transpose algorithm where we write `y + x * height`,
-                // we look up the precomputed remainder-reversed value corresponding to this x value, and use that in place of `x`.
-                output.store(transposed[0], y + rev[x] * height);
-                output.store(transposed[1], y + rev[x + 1] * height);
-            }
+            // Instead of the standard transpose algorithm where we write `y + x * height`,
+            // we look up the precomputed remainder-reversed value corresponding to this x value, and use that in place of `x`.
+            output.store(transposed[0], y + rev[x] * height);
+            output.store(transposed[1], y + rev[x + 1] * height);
         }
 
         if remainder_x == 1 {
             // STRIP_WIDTH is odd, so the final column needs special handling
             let x = chunks_x * V::COMPLEX_PER_VECTOR;
-            unsafe {
-                let values = [
-                    input.load1_lo(y * width + base_x + x),
-                    input.load1_lo((y + 1) * width + base_x + x),
-                ];
-                let transposed = V::transpose_complex_2x2(values);
+            let values = [
+                input.load1_lo(y * width + base_x + x),
+                input.load1_lo((y + 1) * width + base_x + x),
+            ];
+            let transposed = V::transpose_complex_2x2(values);
 
-                // Instead of the standard transpose algorithm where we write `y + x * height`,
-                // we look up the precomputed remainder-reversed value corresponding to this x value, and use that in place of `x`.
-                output.store(transposed[0], y + rev[x] * height);
-            }
+            // Instead of the standard transpose algorithm where we write `y + x * height`,
+            // we look up the precomputed remainder-reversed value corresponding to this x value, and use that in place of `x`.
+            output.store(transposed[0], y + rev[x] * height);
         }
     }
 
@@ -292,28 +236,24 @@ unsafe fn table_transpose_strip_2complex<V: SimdVector, const STRIP_WIDTH: usize
         let y = chunks_y * V::COMPLEX_PER_VECTOR;
         for chunk_x in 0..chunks_x {
             let x = chunk_x * V::COMPLEX_PER_VECTOR;
-            unsafe {
-                // Our 2x2 array will consist of the final row paired with a zero vector.
-                // When we transpose it, we'll get two vectors, each with a populated first element and empty second element.
-                let values = [input.load(y * width + base_x + x), V::zero_vector()];
-                let transposed = V::transpose_complex_2x2(values);
+            // Our 2x2 array will consist of the final row paired with a zero vector.
+            // When we transpose it, we'll get two vectors, each with a populated first element and empty second element.
+            let values = [input.load(y * width + base_x + x), V::zero_vector()];
+            let transposed = V::transpose_complex_2x2(values);
 
-                // Instead of the standard transpose algorithm where we write `y + x * height`,
-                // we look up the precomputed remainder-reversed value corresponding to this x value, and use that in place of `x`.
-                output.store1_lo(transposed[0], y + rev[x] * height);
-                output.store1_lo(transposed[1], y + rev[x + 1] * height);
-            }
+            // Instead of the standard transpose algorithm where we write `y + x * height`,
+            // we look up the precomputed remainder-reversed value corresponding to this x value, and use that in place of `x`.
+            output.store1_lo(transposed[0], y + rev[x] * height);
+            output.store1_lo(transposed[1], y + rev[x + 1] * height);
         }
         if remainder_x == 1 {
             // Both STRIP_WIDTH and height are odd, so we have a single element in the far corner that just needs a straight copy
             let x = chunks_x * V::COMPLEX_PER_VECTOR;
-            unsafe {
-                let value: V = input.load1_lo(y * width + base_x + x);
+            let value: V = input.load1_lo(y * width + base_x + x);
 
-                // Instead of the standard transpose algorithm where we write `y + x * height`,
-                // we look up the precomputed remainder-reversed value corresponding to this x value, and use that in place of `x`.
-                output.store1_lo(value, y + rev[x] * height);
-            }
+            // Instead of the standard transpose algorithm where we write `y + x * height`,
+            // we look up the precomputed remainder-reversed value corresponding to this x value, and use that in place of `x`.
+            output.store1_lo(value, y + rev[x] * height);
         }
     }
 }
@@ -324,127 +264,24 @@ unsafe fn table_transpose_strip_2complex<V: SimdVector, const STRIP_WIDTH: usize
 /// Executes a standard transpose on that array, reading from `input` and writing to `output`.
 ///
 /// Designed for cases where `WIDTH` is small and can be unrolled for improved performance.
-///
-/// SAFETY:
-/// - The required CPU features for `V` must be present
 #[inline(always)]
-pub unsafe fn unrolled_transpose<V: SimdVector, const WIDTH: usize>(
-    height: usize,
-    input: &[Complex<V::ScalarType>],
-    output: &mut [Complex<V::ScalarType>],
-) {
-    // Separate kernels give each vector width a fixed array size.
-    match V::COMPLEX_PER_VECTOR {
-        1 => unrolled_transpose_1complex::<V, WIDTH>(height, input, output),
-        2 => unsafe { unrolled_transpose_2complex::<V, WIDTH>(height, input, output) },
-        _ => unreachable!(),
-    }
-}
-
-/// Variant of `unrolled_transpose` specialized for `V::COMPLEX_PER_VECTOR == 1`,
-/// and thus there are no SIMD optimizations to be made.
-#[inline(always)]
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "Both row-major indices are below the checked matrix area."
-)]
-fn unrolled_transpose_1complex<V: SimdVector, const WIDTH: usize>(
+pub fn unrolled_transpose<V: SimdVector, const WIDTH: usize>(
     height: usize,
     input: &[Complex<V::ScalarType>],
     output: &mut [Complex<V::ScalarType>],
 ) {
     check_shape(WIDTH, height, input.len(), output.len()).expect("validated transpose plan");
-
-    // In the 1 complex per vector case there's no hand-unrolling to do, so the loop is way easier to analyze
-    // We expect that the compiler will auto-unroll the inner WIDTH loop.
-    for y in 0..height {
-        for x in 0..WIDTH {
-            let value = unsafe { *input.get_unchecked(y * WIDTH + x) };
-            unsafe {
-                *output.get_unchecked_mut(y + x * height) = value;
-            }
-        }
-    }
-}
-
-/// Variant of `unrolled_transpose` specialized for `V::COMPLEX_PER_VECTOR == 2`,
-/// and uses SIMD instructions optimized for loading, transposing, and storing 2 elements per vector.
-///
-/// SAFETY:
-/// - The required CPU features for `V` must be present
-#[inline(always)]
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "The checked area bounds the 2 x 2 blocks and partial vectors handle odd edges."
-)]
-unsafe fn unrolled_transpose_2complex<V: SimdVector, const WIDTH: usize>(
-    height: usize,
-    input: &[Complex<V::ScalarType>],
-    mut output: &mut [Complex<V::ScalarType>],
-) {
-    check_shape(WIDTH, height, input.len(), output.len()).expect("validated transpose plan");
-
-    // Transpose complete 2 x 2 blocks first. Odd dimensions leave
-    // a final column or row that requires a partial load or store.
-    let (chunks_y, remainder_y) = (
-        height / V::COMPLEX_PER_VECTOR,
-        height % V::COMPLEX_PER_VECTOR,
-    );
-    let (chunks_x, remainder_x) = (WIDTH / V::COMPLEX_PER_VECTOR, WIDTH % V::COMPLEX_PER_VECTOR);
-
-    for chunk_y in 0..chunks_y {
-        let y = chunk_y * V::COMPLEX_PER_VECTOR;
-        for chunk_x in 0..chunks_x {
-            let x = chunk_x * V::COMPLEX_PER_VECTOR;
-
-            // Transpose a 2x2 square of data
-            unsafe {
-                let values = [input.load(y * WIDTH + x), input.load((y + 1) * WIDTH + x)];
-                let transposed = V::transpose_complex_2x2(values);
-
-                output.store(transposed[0], y + x * height);
-                output.store(transposed[1], y + (x + 1) * height);
-            }
-        }
-
-        if remainder_x == 1 {
-            // WIDTH is odd, so the final column needs special handling
-            let x = chunks_x * V::COMPLEX_PER_VECTOR;
-            unsafe {
-                let values = [
-                    input.load1_lo(y * WIDTH + x),
-                    input.load1_lo((y + 1) * WIDTH + x),
-                ];
-                let transposed = V::transpose_complex_2x2(values);
-
-                output.store(transposed[0], y + x * height);
-            }
-        }
+    if height == 0 {
+        return;
     }
 
-    if remainder_y == 1 {
-        // The height is odd, so the final row needs special handling
-        let y = chunks_y * V::COMPLEX_PER_VECTOR;
-        for chunk_x in 0..chunks_x {
-            let x = chunk_x * V::COMPLEX_PER_VECTOR;
-            unsafe {
-                // Our 2x2 array will consist of the final row paired with a zero vector.
-                // When we transpose it, we'll get two vectors, each with a populated first element and empty second element.
-                let values = [input.load(y * WIDTH + x), V::zero_vector()];
-                let transposed = V::transpose_complex_2x2(values);
-
-                output.store1_lo(transposed[0], y + x * height);
-                output.store1_lo(transposed[1], y + (x + 1) * height);
-            }
-        }
-
-        if remainder_x == 1 {
-            // Both WIDTH and height are odd, so we have a single element in the far corner that just needs a straight copy
-            let x = chunks_x * V::COMPLEX_PER_VECTOR;
-            unsafe {
-                let value: V = input.load1_lo(y * WIDTH + x);
-                output.store1_lo(value, y + x * height);
-            }
+    // Splitting the input into fixed-width rows gives LLVM the stride
+    // at compile time. The checked shape gives each output column one
+    // element per input row, including an odd final row.
+    let rows = input.as_chunks::<WIDTH>().0;
+    for (x, column) in output.chunks_exact_mut(height).enumerate() {
+        for (dest, row) in column.iter_mut().zip(rows) {
+            *dest = row[x];
         }
     }
 }

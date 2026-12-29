@@ -3,7 +3,7 @@ name = "wavegraph-dj"
 description = "A two-deck WaveGraph desktop audio player and mixer"
 version.workspace = true
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license.workspace = true
 repository.workspace = true
 

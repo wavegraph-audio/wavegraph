@@ -1,3 +1,4 @@
+use super::avx_vector::avx;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::any::TypeId;
@@ -26,22 +27,21 @@ macro_rules! boilerplate_mixedradix {
             assert_eq!(id_a, id_t);
 
             if crate::cpu::avx_fma() {
-                // Safety: new_with_avx requires the "avx" feature set. Since we know it's present, we're safe
+                // SAFETY: The constructor checked AVX and FMA above.
                 Ok(unsafe { Self::new_with_avx(inner_fft) })
             } else {
                 Err(())
             }
         }
 
-        #[target_feature(enable = "avx", enable = "fma")]
-        unsafe fn perform_fft_inplace(
+        #[target_feature(enable = "avx,fma")]
+        fn perform_fft_inplace(
             &self,
             buffer: &mut [Complex<T>],
             scratch: &mut [Complex<T>],
         ) -> Result<(), crate::TransformError> {
             // Perform the column FFTs
-            // Safety: self.perform_column_butterflies() requires the "avx" and "fma" instruction sets, and we return Err() in our constructor if the instructions aren't available
-            unsafe {
+            {
                 // Specialization workaround: See the comments in FftPlannerAvx::new() for why these calls to array_utils::workaround_transmute are necessary
                 let transmuted_buffer: &mut [Complex<A>] =
                     array_utils::workaround_transmute_mut(buffer);
@@ -58,8 +58,7 @@ macro_rules! boilerplate_mixedradix {
             )?;
 
             // Transpose
-            // Safety: self.transpose() requires the "avx" instruction set, and we return Err() in our constructor if the instructions aren't available
-            unsafe {
+            {
                 // Specialization workaround: See the comments in FftPlannerAvx::new() for why these calls to array_utils::workaround_transmute are necessary
                 let transmuted_scratch: &mut [Complex<A>] =
                     array_utils::workaround_transmute_mut(scratch);
@@ -71,14 +70,14 @@ macro_rules! boilerplate_mixedradix {
             Ok(())
         }
 
-        #[target_feature(enable = "avx", enable = "fma")]
-        unsafe fn perform_fft_immut(
+        #[target_feature(enable = "avx,fma")]
+        fn perform_fft_immut(
             &self,
             input: &[Complex<T>],
             output: &mut [Complex<T>],
             scratch: &mut [Complex<T>],
         ) -> Result<(), crate::TransformError> {
-            unsafe {
+            {
                 // Perform the column FFTs
                 let (scratch, inner_scratch) = scratch.split_at_mut(input.len());
                 {
@@ -109,14 +108,14 @@ macro_rules! boilerplate_mixedradix {
             Ok(())
         }
 
-        #[target_feature(enable = "avx", enable = "fma")]
-        unsafe fn perform_fft_out_of_place(
+        #[target_feature(enable = "avx,fma")]
+        fn perform_fft_out_of_place(
             &self,
             input: &mut [Complex<T>],
             output: &mut [Complex<T>],
             scratch: &mut [Complex<T>],
         ) -> Result<(), crate::TransformError> {
-            unsafe {
+            {
                 // Perform the column FFTs
                 {
                     // Specialization workaround: See the comments in FftPlannerAvx::new() for why these calls to array_utils::workaround_transmute are necessary
@@ -175,7 +174,11 @@ macro_rules! mixedradix_gen_data {
         for x in (0..len_per_row).step_by(width) {
             for y in 1..ROW_COUNT {
                 twiddles.push(AvxVector::make_mixedradix_twiddle_chunk(
-                    x, y, len, direction,
+                    avx(),
+                    x,
+                    y,
+                    len,
+                    direction,
                 ));
             }
         }
@@ -207,251 +210,247 @@ macro_rules! mixedradix_gen_data {
 
 macro_rules! mixedradix_column_butterflies {
     ($row_count: expr, $butterfly_fn: expr, $butterfly_fn_lo: expr) => {
-        #[target_feature(enable = "avx", enable = "fma")]
+        #[target_feature(enable = "avx,fma")]
         #[allow(
             clippy::arithmetic_side_effects,
             reason = "The checked row count times row length bounds every offset. Each partial column has a full twiddle block."
         )]
-        unsafe fn perform_column_butterflies_immut(
+        fn perform_column_butterflies_immut(
             &self,
             input: impl AvxArray<A>,
             mut buffer: impl AvxArrayMut<A>,
         ) {
-            unsafe {
-                // How many rows this FFT has, ie 2 for 2xn, 4 for 4xn, etc
-                const ROW_COUNT: usize = $row_count;
-                const TWIDDLES_PER_COLUMN: usize = ROW_COUNT - 1;
+            // How many rows this FFT has, ie 2 for 2xn, 4 for 4xn, etc
+            const ROW_COUNT: usize = $row_count;
+            const TWIDDLES_PER_COLUMN: usize = ROW_COUNT - 1;
 
-                let len_per_row = self.len() / ROW_COUNT;
-                let chunk_count = len_per_row / A::VectorType::COMPLEX_PER_VECTOR;
+            let len_per_row = self.len() / ROW_COUNT;
+            let chunk_count = len_per_row / A::VectorType::COMPLEX_PER_VECTOR;
 
-                // process the column FFTs
-                for (c, twiddle_chunk) in self
-                    .common_data
-                    .twiddles
-                    .chunks_exact(TWIDDLES_PER_COLUMN)
-                    .take(chunk_count)
-                    .enumerate()
-                {
-                    let index_base = c * A::VectorType::COMPLEX_PER_VECTOR;
+            // process the column FFTs
+            for (c, twiddle_chunk) in self
+                .common_data
+                .twiddles
+                .chunks_exact(TWIDDLES_PER_COLUMN)
+                .take(chunk_count)
+                .enumerate()
+            {
+                let index_base = c * A::VectorType::COMPLEX_PER_VECTOR;
 
-                    // Load columns from the input into registers
-                    let mut columns = [AvxVector::zero(); ROW_COUNT];
+                // Load columns from the input into registers
+                let mut columns = [AvxVector::zero(avx()); ROW_COUNT];
+                for i in 0..ROW_COUNT {
+                    columns[i] = input.load_complex(avx(), index_base + len_per_row * i);
+                }
+
+                // apply our butterfly function down the columns
+                let output = $butterfly_fn(columns, self);
+
+                // always write the first row directly back without twiddles
+                buffer.store_complex(avx(), output[0], index_base);
+
+                // for every other row, apply twiddle factors and then write back to memory
+                for i in 1..ROW_COUNT {
+                    let twiddle = twiddle_chunk[i - 1];
+                    let output = AvxVector::mul_complex(avx(), twiddle, output[i]);
+                    buffer.store_complex(avx(), output, index_base + len_per_row * i);
+                }
+            }
+
+            // finally, we might have a remainder chunk
+            // Normally, we can fit COMPLEX_PER_VECTOR complex numbers into an AVX register, but we only have `partial_remainder` columns left, so we need special logic to handle these final columns
+            let partial_remainder = len_per_row % A::VectorType::COMPLEX_PER_VECTOR;
+            if partial_remainder > 0 {
+                let partial_remainder_base = chunk_count * A::VectorType::COMPLEX_PER_VECTOR;
+                let partial_remainder_twiddle_base =
+                    self.common_data.twiddles.len() - TWIDDLES_PER_COLUMN;
+                let final_twiddle_chunk =
+                    &self.common_data.twiddles[partial_remainder_twiddle_base..];
+
+                if partial_remainder > 2 {
+                    // Load 3 columns into full AVX vectors to process our remainder
+                    let mut columns = [AvxVector::zero(avx()); ROW_COUNT];
                     for i in 0..ROW_COUNT {
-                        columns[i] = input.load_complex(index_base + len_per_row * i);
+                        columns[i] = input
+                            .load_partial3_complex(avx(), partial_remainder_base + len_per_row * i);
                     }
 
                     // apply our butterfly function down the columns
-                    let output = $butterfly_fn(columns, self);
+                    let mid = $butterfly_fn(columns, self);
 
-                    // always write the first row directly back without twiddles
-                    buffer.store_complex(output[0], index_base);
+                    // always write the first row without twiddles
+                    buffer.store_partial3_complex(avx(), mid[0], partial_remainder_base);
 
-                    // for every other row, apply twiddle factors and then write back to memory
+                    // for the remaining rows, apply twiddle factors and then write back to memory
                     for i in 1..ROW_COUNT {
-                        let twiddle = twiddle_chunk[i - 1];
-                        let output = AvxVector::mul_complex(twiddle, output[i]);
-                        buffer.store_complex(output, index_base + len_per_row * i);
+                        let twiddle = final_twiddle_chunk[i - 1];
+                        let output = AvxVector::mul_complex(avx(), twiddle, mid[i]);
+                        buffer.store_partial3_complex(avx(),
+                            output,
+                            partial_remainder_base + len_per_row * i,
+                        );
                     }
-                }
-
-                // finally, we might have a remainder chunk
-                // Normally, we can fit COMPLEX_PER_VECTOR complex numbers into an AVX register, but we only have `partial_remainder` columns left, so we need special logic to handle these final columns
-                let partial_remainder = len_per_row % A::VectorType::COMPLEX_PER_VECTOR;
-                if partial_remainder > 0 {
-                    let partial_remainder_base = chunk_count * A::VectorType::COMPLEX_PER_VECTOR;
-                    let partial_remainder_twiddle_base =
-                        self.common_data.twiddles.len() - TWIDDLES_PER_COLUMN;
-                    let final_twiddle_chunk =
-                        &self.common_data.twiddles[partial_remainder_twiddle_base..];
-
-                    if partial_remainder > 2 {
-                        // Load 3 columns into full AVX vectors to process our remainder
-                        let mut columns = [AvxVector::zero(); ROW_COUNT];
+                } else {
+                    // Load 1 or 2 columns into half vectors to process our remainder. Thankfully, the compiler is smart enough to eliminate this branch on f64, since the partial remainder can only possibly be 1
+                    let mut columns = [AvxVector::zero(avx()); ROW_COUNT];
+                    if partial_remainder == 1 {
                         for i in 0..ROW_COUNT {
-                            columns[i] = input
-                                .load_partial3_complex(partial_remainder_base + len_per_row * i);
-                        }
-
-                        // apply our butterfly function down the columns
-                        let mid = $butterfly_fn(columns, self);
-
-                        // always write the first row without twiddles
-                        buffer.store_partial3_complex(mid[0], partial_remainder_base);
-
-                        // for the remaining rows, apply twiddle factors and then write back to memory
-                        for i in 1..ROW_COUNT {
-                            let twiddle = final_twiddle_chunk[i - 1];
-                            let output = AvxVector::mul_complex(twiddle, mid[i]);
-                            buffer.store_partial3_complex(
-                                output,
+                            columns[i] = input.load_partial1_complex(avx(),
                                 partial_remainder_base + len_per_row * i,
                             );
                         }
                     } else {
-                        // Load 1 or 2 columns into half vectors to process our remainder. Thankfully, the compiler is smart enough to eliminate this branch on f64, since the partial remainder can only possibly be 1
-                        let mut columns = [AvxVector::zero(); ROW_COUNT];
-                        if partial_remainder == 1 {
-                            for i in 0..ROW_COUNT {
-                                columns[i] = input.load_partial1_complex(
-                                    partial_remainder_base + len_per_row * i,
-                                );
-                            }
-                        } else {
-                            for i in 0..ROW_COUNT {
-                                columns[i] = input.load_partial2_complex(
-                                    partial_remainder_base + len_per_row * i,
-                                );
-                            }
+                        for i in 0..ROW_COUNT {
+                            columns[i] = input.load_partial2_complex(avx(),
+                                partial_remainder_base + len_per_row * i,
+                            );
                         }
+                    }
 
-                        // apply our butterfly function down the columns
-                        let mut mid = $butterfly_fn_lo(columns, self);
+                    // apply our butterfly function down the columns
+                    let mut mid = $butterfly_fn_lo(columns, self);
 
-                        // apply twiddle factors
-                        for i in 1..ROW_COUNT {
-                            mid[i] =
-                                AvxVector::mul_complex(final_twiddle_chunk[i - 1].lo(), mid[i]);
+                    // apply twiddle factors
+                    for i in 1..ROW_COUNT {
+                        mid[i] =
+                            AvxVector::mul_complex(avx(), final_twiddle_chunk[i - 1].lo(avx()), mid[i]);
+                    }
+
+                    // store output
+                    if partial_remainder == 1 {
+                        for i in 0..ROW_COUNT {
+                            buffer.store_partial1_complex(avx(),
+                                mid[i],
+                                partial_remainder_base + len_per_row * i,
+                            );
                         }
-
-                        // store output
-                        if partial_remainder == 1 {
-                            for i in 0..ROW_COUNT {
-                                buffer.store_partial1_complex(
-                                    mid[i],
-                                    partial_remainder_base + len_per_row * i,
-                                );
-                            }
-                        } else {
-                            for i in 0..ROW_COUNT {
-                                buffer.store_partial2_complex(
-                                    mid[i],
-                                    partial_remainder_base + len_per_row * i,
-                                );
-                            }
+                    } else {
+                        for i in 0..ROW_COUNT {
+                            buffer.store_partial2_complex(avx(),
+                                mid[i],
+                                partial_remainder_base + len_per_row * i,
+                            );
                         }
                     }
                 }
             }
         }
-        #[target_feature(enable = "avx", enable = "fma")]
+        #[target_feature(enable = "avx,fma")]
         #[allow(
             clippy::arithmetic_side_effects,
             reason = "The checked row count times row length bounds every offset. Each partial column has a full twiddle block."
         )]
-        unsafe fn perform_column_butterflies(&self, mut buffer: impl AvxArrayMut<A>) {
-            unsafe {
-                // How many rows this FFT has, ie 2 for 2xn, 4 for 4xn, etc
-                const ROW_COUNT: usize = $row_count;
-                const TWIDDLES_PER_COLUMN: usize = ROW_COUNT - 1;
+        fn perform_column_butterflies(&self, mut buffer: impl AvxArrayMut<A>) {
+            // How many rows this FFT has, ie 2 for 2xn, 4 for 4xn, etc
+            const ROW_COUNT: usize = $row_count;
+            const TWIDDLES_PER_COLUMN: usize = ROW_COUNT - 1;
 
-                let len_per_row = self.len() / ROW_COUNT;
-                let chunk_count = len_per_row / A::VectorType::COMPLEX_PER_VECTOR;
+            let len_per_row = self.len() / ROW_COUNT;
+            let chunk_count = len_per_row / A::VectorType::COMPLEX_PER_VECTOR;
 
-                // process the column FFTs
-                for (c, twiddle_chunk) in self
-                    .common_data
-                    .twiddles
-                    .chunks_exact(TWIDDLES_PER_COLUMN)
-                    .take(chunk_count)
-                    .enumerate()
-                {
-                    let index_base = c * A::VectorType::COMPLEX_PER_VECTOR;
+            // process the column FFTs
+            for (c, twiddle_chunk) in self
+                .common_data
+                .twiddles
+                .chunks_exact(TWIDDLES_PER_COLUMN)
+                .take(chunk_count)
+                .enumerate()
+            {
+                let index_base = c * A::VectorType::COMPLEX_PER_VECTOR;
 
-                    // Load columns from the buffer into registers
-                    let mut columns = [AvxVector::zero(); ROW_COUNT];
+                // Load columns from the buffer into registers
+                let mut columns = [AvxVector::zero(avx()); ROW_COUNT];
+                for i in 0..ROW_COUNT {
+                    columns[i] = buffer.load_complex(avx(), index_base + len_per_row * i);
+                }
+
+                // apply our butterfly function down the columns
+                let output = $butterfly_fn(columns, self);
+
+                // always write the first row directly back without twiddles
+                buffer.store_complex(avx(), output[0], index_base);
+
+                // for every other row, apply twiddle factors and then write back to memory
+                for i in 1..ROW_COUNT {
+                    let twiddle = twiddle_chunk[i - 1];
+                    let output = AvxVector::mul_complex(avx(), twiddle, output[i]);
+                    buffer.store_complex(avx(), output, index_base + len_per_row * i);
+                }
+            }
+
+            // finally, we might have a remainder chunk
+            // Normally, we can fit COMPLEX_PER_VECTOR complex numbers into an AVX register, but we only have `partial_remainder` columns left, so we need special logic to handle these final columns
+            let partial_remainder = len_per_row % A::VectorType::COMPLEX_PER_VECTOR;
+            if partial_remainder > 0 {
+                let partial_remainder_base = chunk_count * A::VectorType::COMPLEX_PER_VECTOR;
+                let partial_remainder_twiddle_base =
+                    self.common_data.twiddles.len() - TWIDDLES_PER_COLUMN;
+                let final_twiddle_chunk =
+                    &self.common_data.twiddles[partial_remainder_twiddle_base..];
+
+                if partial_remainder > 2 {
+                    // Load 3 columns into full AVX vectors to process our remainder
+                    let mut columns = [AvxVector::zero(avx()); ROW_COUNT];
                     for i in 0..ROW_COUNT {
-                        columns[i] = buffer.load_complex(index_base + len_per_row * i);
+                        columns[i] = buffer
+                            .load_partial3_complex(avx(), partial_remainder_base + len_per_row * i);
                     }
 
                     // apply our butterfly function down the columns
-                    let output = $butterfly_fn(columns, self);
+                    let mid = $butterfly_fn(columns, self);
 
-                    // always write the first row directly back without twiddles
-                    buffer.store_complex(output[0], index_base);
+                    // always write the first row without twiddles
+                    buffer.store_partial3_complex(avx(), mid[0], partial_remainder_base);
 
-                    // for every other row, apply twiddle factors and then write back to memory
+                    // for the remaining rows, apply twiddle factors and then write back to memory
                     for i in 1..ROW_COUNT {
-                        let twiddle = twiddle_chunk[i - 1];
-                        let output = AvxVector::mul_complex(twiddle, output[i]);
-                        buffer.store_complex(output, index_base + len_per_row * i);
+                        let twiddle = final_twiddle_chunk[i - 1];
+                        let output = AvxVector::mul_complex(avx(), twiddle, mid[i]);
+                        buffer.store_partial3_complex(avx(),
+                            output,
+                            partial_remainder_base + len_per_row * i,
+                        );
                     }
-                }
-
-                // finally, we might have a remainder chunk
-                // Normally, we can fit COMPLEX_PER_VECTOR complex numbers into an AVX register, but we only have `partial_remainder` columns left, so we need special logic to handle these final columns
-                let partial_remainder = len_per_row % A::VectorType::COMPLEX_PER_VECTOR;
-                if partial_remainder > 0 {
-                    let partial_remainder_base = chunk_count * A::VectorType::COMPLEX_PER_VECTOR;
-                    let partial_remainder_twiddle_base =
-                        self.common_data.twiddles.len() - TWIDDLES_PER_COLUMN;
-                    let final_twiddle_chunk =
-                        &self.common_data.twiddles[partial_remainder_twiddle_base..];
-
-                    if partial_remainder > 2 {
-                        // Load 3 columns into full AVX vectors to process our remainder
-                        let mut columns = [AvxVector::zero(); ROW_COUNT];
+                } else {
+                    // Load 1 or 2 columns into half vectors to process our remainder. Thankfully, the compiler is smart enough to eliminate this branch on f64, since the partial remainder can only possibly be 1
+                    let mut columns = [AvxVector::zero(avx()); ROW_COUNT];
+                    if partial_remainder == 1 {
                         for i in 0..ROW_COUNT {
-                            columns[i] = buffer
-                                .load_partial3_complex(partial_remainder_base + len_per_row * i);
-                        }
-
-                        // apply our butterfly function down the columns
-                        let mid = $butterfly_fn(columns, self);
-
-                        // always write the first row without twiddles
-                        buffer.store_partial3_complex(mid[0], partial_remainder_base);
-
-                        // for the remaining rows, apply twiddle factors and then write back to memory
-                        for i in 1..ROW_COUNT {
-                            let twiddle = final_twiddle_chunk[i - 1];
-                            let output = AvxVector::mul_complex(twiddle, mid[i]);
-                            buffer.store_partial3_complex(
-                                output,
+                            columns[i] = buffer.load_partial1_complex(avx(),
                                 partial_remainder_base + len_per_row * i,
                             );
                         }
                     } else {
-                        // Load 1 or 2 columns into half vectors to process our remainder. Thankfully, the compiler is smart enough to eliminate this branch on f64, since the partial remainder can only possibly be 1
-                        let mut columns = [AvxVector::zero(); ROW_COUNT];
-                        if partial_remainder == 1 {
-                            for i in 0..ROW_COUNT {
-                                columns[i] = buffer.load_partial1_complex(
-                                    partial_remainder_base + len_per_row * i,
-                                );
-                            }
-                        } else {
-                            for i in 0..ROW_COUNT {
-                                columns[i] = buffer.load_partial2_complex(
-                                    partial_remainder_base + len_per_row * i,
-                                );
-                            }
+                        for i in 0..ROW_COUNT {
+                            columns[i] = buffer.load_partial2_complex(avx(),
+                                partial_remainder_base + len_per_row * i,
+                            );
                         }
+                    }
 
-                        // apply our butterfly function down the columns
-                        let mut mid = $butterfly_fn_lo(columns, self);
+                    // apply our butterfly function down the columns
+                    let mut mid = $butterfly_fn_lo(columns, self);
 
-                        // apply twiddle factors
-                        for i in 1..ROW_COUNT {
-                            mid[i] =
-                                AvxVector::mul_complex(final_twiddle_chunk[i - 1].lo(), mid[i]);
+                    // apply twiddle factors
+                    for i in 1..ROW_COUNT {
+                        mid[i] =
+                            AvxVector::mul_complex(avx(), final_twiddle_chunk[i - 1].lo(avx()), mid[i]);
+                    }
+
+                    // store output
+                    if partial_remainder == 1 {
+                        for i in 0..ROW_COUNT {
+                            buffer.store_partial1_complex(avx(),
+                                mid[i],
+                                partial_remainder_base + len_per_row * i,
+                            );
                         }
-
-                        // store output
-                        if partial_remainder == 1 {
-                            for i in 0..ROW_COUNT {
-                                buffer.store_partial1_complex(
-                                    mid[i],
-                                    partial_remainder_base + len_per_row * i,
-                                );
-                            }
-                        } else {
-                            for i in 0..ROW_COUNT {
-                                buffer.store_partial2_complex(
-                                    mid[i],
-                                    partial_remainder_base + len_per_row * i,
-                                );
-                            }
+                    } else {
+                        for i in 0..ROW_COUNT {
+                            buffer.store_partial2_complex(avx(),
+                                mid[i],
+                                partial_remainder_base + len_per_row * i,
+                            );
                         }
                     }
                 }
@@ -464,12 +463,12 @@ macro_rules! mixedradix_transpose{
     ($row_count: expr, $transpose_fn: path, $transpose_fn_lo: path, $($unroll_workaround_index:expr);*, $($remainder3_unroll_workaround_index:expr);*) => (
 
     // Transpose the input (treated as a nxc array) into the output (as a cxn array)
-    #[target_feature(enable = "avx")]
+    #[target_feature(enable = "avx,fma")]
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "Transposition preserves the checked matrix length and the vector width is always positive."
     )]
-    unsafe fn transpose(&self, input: &[Complex<A>], mut output: &mut [Complex<A>]) { unsafe {
+    fn transpose(&self, input: &[Complex<A>], mut output: &mut [Complex<A>]) { {
         const ROW_COUNT : usize = $row_count;
 
         let len_per_row = self.len() / ROW_COUNT;
@@ -481,13 +480,13 @@ macro_rules! mixedradix_transpose{
             let output_index_base = input_index_base * ROW_COUNT;
 
             // Load rows from the input into registers
-            let mut rows : [A::VectorType; ROW_COUNT] = [AvxVector::zero(); ROW_COUNT];
+            let mut rows : [A::VectorType; ROW_COUNT] = [AvxVector::zero(avx()); ROW_COUNT];
             for i in 0..ROW_COUNT {
-                rows[i] = input.load_complex(input_index_base + len_per_row*i);
+                rows[i] = input.load_complex(avx(), input_index_base + len_per_row*i);
             }
 
             // transpose the rows to the columns
-            let transposed = $transpose_fn(rows);
+            let transposed = $transpose_fn(avx(), rows);
 
             // store the transposed rows contiguously
             // IE, unlike the way we loaded the data, which was to load it strided across each of our rows
@@ -499,7 +498,7 @@ macro_rules! mixedradix_transpose{
             // if we don't manually unroll the loop, the compiler will insert unnecessary writes+reads to the stack which tank performance
             // once the compiler bug is fixed, this can be replaced by a "for i in 0..ROW_COUNT" loop
             $(
-                output.store_complex(transposed[$unroll_workaround_index], output_index_base + A::VectorType::COMPLEX_PER_VECTOR * $unroll_workaround_index);
+                output.store_complex(avx(), transposed[$unroll_workaround_index], output_index_base + A::VectorType::COMPLEX_PER_VECTOR * $unroll_workaround_index);
             )*
         }
 
@@ -511,33 +510,33 @@ macro_rules! mixedradix_transpose{
         if partial_remainder == 1 {
             // If the partial remainder is 1, there's no transposing to do - just gather from across the rows and store contiguously
             for i in 0..ROW_COUNT {
-                let input_cell = input.get_unchecked(input_index_base + len_per_row*i);
-                let output_cell = output.get_unchecked_mut(output_index_base + i);
+                let input_cell = &input[input_index_base + len_per_row*i];
+                let output_cell = &mut output[output_index_base + i];
                 *output_cell = *input_cell;
             }
         } else if partial_remainder == 2 {
             // If the partial remainder is 2, use the provided transpose_lo function to do a transpose on half-vectors
-            let mut rows = [AvxVector::zero(); ROW_COUNT];
+            let mut rows = [AvxVector::zero(avx()); ROW_COUNT];
             for i in 0..ROW_COUNT {
-                rows[i] = input.load_partial2_complex(input_index_base + len_per_row*i);
+                rows[i] = input.load_partial2_complex(avx(), input_index_base + len_per_row*i);
             }
 
-            let transposed = $transpose_fn_lo(rows);
+            let transposed = $transpose_fn_lo(avx(), rows);
 
             // use the same macro hack as above to unroll the loop
             $(
-                output.store_partial2_complex(transposed[$unroll_workaround_index], output_index_base + <A::VectorType as AvxVector256>::HalfVector::COMPLEX_PER_VECTOR * $unroll_workaround_index);
+                output.store_partial2_complex(avx(), transposed[$unroll_workaround_index], output_index_base + <A::VectorType as AvxVector256>::HalfVector::COMPLEX_PER_VECTOR * $unroll_workaround_index);
             )*
         }
         else if partial_remainder == 3 {
             // If the partial remainder is 3, we have to load full vectors, use the full transpose, and then write out a variable number of outputs
-            let mut rows = [AvxVector::zero(); ROW_COUNT];
+            let mut rows = [AvxVector::zero(avx()); ROW_COUNT];
             for i in 0..ROW_COUNT {
-                rows[i] = input.load_partial3_complex(input_index_base + len_per_row*i);
+                rows[i] = input.load_partial3_complex(avx(), input_index_base + len_per_row*i);
             }
 
             // transpose the rows to the columns
-            let transposed = $transpose_fn(rows);
+            let transposed = $transpose_fn(avx(), rows);
 
             // We're going to write constant number of full vectors, and then some constant-sized partial vector
             // Sadly, because of rust limitations, we can't make full_vector_count a const, so we have to cross our fingers that the compiler optimizes it to a constant
@@ -552,15 +551,15 @@ macro_rules! mixedradix_transpose{
             // if we don't manually unroll the loop, the compiler will insert unnecessary writes+reads to the stack which tank performance
             // once the compiler bug is fixed, this can be replaced by a "for i in 0..full_vector_count" loop
             $(
-                output.store_complex(transposed[$remainder3_unroll_workaround_index], output_index_base + A::VectorType::COMPLEX_PER_VECTOR * $remainder3_unroll_workaround_index);
+                output.store_complex(avx(), transposed[$remainder3_unroll_workaround_index], output_index_base + A::VectorType::COMPLEX_PER_VECTOR * $remainder3_unroll_workaround_index);
             )*
 
             // write out our partial vector. again, this is a compile-time constant, even if we can't represent that within rust yet
             match final_remainder_count {
                 0 => {},
-                1 => output.store_partial1_complex(transposed[full_vector_count].lo(), output_index_base + full_vector_count * A::VectorType::COMPLEX_PER_VECTOR),
-                2 => output.store_partial2_complex(transposed[full_vector_count].lo(), output_index_base + full_vector_count * A::VectorType::COMPLEX_PER_VECTOR),
-                3 => output.store_partial3_complex(transposed[full_vector_count], output_index_base + full_vector_count * A::VectorType::COMPLEX_PER_VECTOR),
+                1 => output.store_partial1_complex(avx(), transposed[full_vector_count].lo(avx()), output_index_base + full_vector_count * A::VectorType::COMPLEX_PER_VECTOR),
+                2 => output.store_partial2_complex(avx(), transposed[full_vector_count].lo(avx()), output_index_base + full_vector_count * A::VectorType::COMPLEX_PER_VECTOR),
+                3 => output.store_partial3_complex(avx(), transposed[full_vector_count], output_index_base + full_vector_count * A::VectorType::COMPLEX_PER_VECTOR),
                 _ => unreachable!(),
             }
         }
@@ -571,22 +570,20 @@ pub struct MixedRadix2xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix2xnAvx);
+boilerplate_avx_fft!(MixedRadix2xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix2xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            Self {
-                common_data: mixedradix_gen_data!(2, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        Self {
+            common_data: mixedradix_gen_data!(2, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
     mixedradix_column_butterflies!(
         2,
-        |columns, _: _| AvxVector::column_butterfly2(columns),
-        |columns, _: _| AvxVector::column_butterfly2(columns)
+        |columns, _: _| AvxVector::column_butterfly2(avx(), columns),
+        |columns, _: _| AvxVector::column_butterfly2(avx(), columns)
     );
     mixedradix_transpose!(2,
         AvxVector::transpose2_packed,
@@ -601,23 +598,34 @@ pub struct MixedRadix3xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix3xnAvx);
+boilerplate_avx_fft!(MixedRadix3xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix3xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            Self {
-                twiddles_butterfly3: AvxVector::broadcast_twiddle(1, 3, inner_fft.fft_direction()),
-                common_data: mixedradix_gen_data!(3, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        Self {
+            twiddles_butterfly3: AvxVector::broadcast_twiddle(
+                avx(),
+                1,
+                3,
+                inner_fft.fft_direction(),
+            ),
+            common_data: mixedradix_gen_data!(3, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
     mixedradix_column_butterflies!(
         3,
-        |columns, this: &Self| AvxVector::column_butterfly3(columns, this.twiddles_butterfly3),
-        |columns, this: &Self| AvxVector::column_butterfly3(columns, this.twiddles_butterfly3.lo())
+        |columns, this: &Self| AvxVector::column_butterfly3(
+            avx(),
+            columns,
+            this.twiddles_butterfly3
+        ),
+        |columns, this: &Self| AvxVector::column_butterfly3(
+            avx(),
+            columns,
+            this.twiddles_butterfly3.lo(avx())
+        )
     );
     mixedradix_transpose!(3,
         AvxVector::transpose3_packed,
@@ -632,23 +640,29 @@ pub struct MixedRadix4xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix4xnAvx);
+boilerplate_avx_fft!(MixedRadix4xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix4xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            Self {
-                twiddles_butterfly4: AvxVector::make_rotation90(inner_fft.fft_direction()),
-                common_data: mixedradix_gen_data!(4, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        Self {
+            twiddles_butterfly4: AvxVector::make_rotation90(avx(), inner_fft.fft_direction()),
+            common_data: mixedradix_gen_data!(4, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
     mixedradix_column_butterflies!(
         4,
-        |columns, this: &Self| AvxVector::column_butterfly4(columns, this.twiddles_butterfly4),
-        |columns, this: &Self| AvxVector::column_butterfly4(columns, this.twiddles_butterfly4.lo())
+        |columns, this: &Self| AvxVector::column_butterfly4(
+            avx(),
+            columns,
+            this.twiddles_butterfly4
+        ),
+        |columns, this: &Self| AvxVector::column_butterfly4(
+            avx(),
+            columns,
+            this.twiddles_butterfly4.lo(avx())
+        )
     );
     mixedradix_transpose!(4,
         AvxVector::transpose4_packed,
@@ -663,30 +677,33 @@ pub struct MixedRadix5xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix5xnAvx);
+boilerplate_avx_fft!(MixedRadix5xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix5xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            Self {
-                twiddles_butterfly5: [
-                    AvxVector::broadcast_twiddle(1, 5, inner_fft.fft_direction()),
-                    AvxVector::broadcast_twiddle(2, 5, inner_fft.fft_direction()),
-                ],
-                common_data: mixedradix_gen_data!(5, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        Self {
+            twiddles_butterfly5: [
+                AvxVector::broadcast_twiddle(avx(), 1, 5, inner_fft.fft_direction()),
+                AvxVector::broadcast_twiddle(avx(), 2, 5, inner_fft.fft_direction()),
+            ],
+            common_data: mixedradix_gen_data!(5, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
     mixedradix_column_butterflies!(
         5,
-        |columns, this: &Self| AvxVector::column_butterfly5(columns, this.twiddles_butterfly5),
         |columns, this: &Self| AvxVector::column_butterfly5(
+            avx(),
+            columns,
+            this.twiddles_butterfly5
+        ),
+        |columns, this: &Self| AvxVector::column_butterfly5(
+            avx(),
             columns,
             [
-                this.twiddles_butterfly5[0].lo(),
-                this.twiddles_butterfly5[1].lo()
+                this.twiddles_butterfly5[0].lo(avx()),
+                this.twiddles_butterfly5[1].lo(avx())
             ]
         )
     );
@@ -703,23 +720,34 @@ pub struct MixedRadix6xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix6xnAvx);
+boilerplate_avx_fft!(MixedRadix6xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix6xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            Self {
-                twiddles_butterfly3: AvxVector::broadcast_twiddle(1, 3, inner_fft.fft_direction()),
-                common_data: mixedradix_gen_data!(6, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        Self {
+            twiddles_butterfly3: AvxVector::broadcast_twiddle(
+                avx(),
+                1,
+                3,
+                inner_fft.fft_direction(),
+            ),
+            common_data: mixedradix_gen_data!(6, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
     mixedradix_column_butterflies!(
         6,
-        |columns, this: &Self| AvxVector256::column_butterfly6(columns, this.twiddles_butterfly3),
-        |columns, this: &Self| AvxVector128::column_butterfly6(columns, this.twiddles_butterfly3)
+        |columns, this: &Self| AvxVector256::column_butterfly6(
+            avx(),
+            columns,
+            this.twiddles_butterfly3
+        ),
+        |columns, this: &Self| AvxVector128::column_butterfly6(
+            avx(),
+            columns,
+            this.twiddles_butterfly3
+        )
     );
     mixedradix_transpose!(6,
         AvxVector::transpose6_packed,
@@ -734,32 +762,35 @@ pub struct MixedRadix7xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix7xnAvx);
+boilerplate_avx_fft!(MixedRadix7xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix7xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            Self {
-                twiddles_butterfly7: [
-                    AvxVector::broadcast_twiddle(1, 7, inner_fft.fft_direction()),
-                    AvxVector::broadcast_twiddle(2, 7, inner_fft.fft_direction()),
-                    AvxVector::broadcast_twiddle(3, 7, inner_fft.fft_direction()),
-                ],
-                common_data: mixedradix_gen_data!(7, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        Self {
+            twiddles_butterfly7: [
+                AvxVector::broadcast_twiddle(avx(), 1, 7, inner_fft.fft_direction()),
+                AvxVector::broadcast_twiddle(avx(), 2, 7, inner_fft.fft_direction()),
+                AvxVector::broadcast_twiddle(avx(), 3, 7, inner_fft.fft_direction()),
+            ],
+            common_data: mixedradix_gen_data!(7, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
     mixedradix_column_butterflies!(
         7,
-        |columns, this: &Self| AvxVector::column_butterfly7(columns, this.twiddles_butterfly7),
         |columns, this: &Self| AvxVector::column_butterfly7(
+            avx(),
+            columns,
+            this.twiddles_butterfly7
+        ),
+        |columns, this: &Self| AvxVector::column_butterfly7(
+            avx(),
             columns,
             [
-                this.twiddles_butterfly7[0].lo(),
-                this.twiddles_butterfly7[1].lo(),
-                this.twiddles_butterfly7[2].lo()
+                this.twiddles_butterfly7[0].lo(avx()),
+                this.twiddles_butterfly7[1].lo(avx()),
+                this.twiddles_butterfly7[2].lo(avx())
             ]
         )
     );
@@ -776,24 +807,30 @@ pub struct MixedRadix8xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix8xnAvx);
+boilerplate_avx_fft!(MixedRadix8xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix8xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            Self {
-                twiddles_butterfly4: AvxVector::make_rotation90(inner_fft.fft_direction()),
-                common_data: mixedradix_gen_data!(8, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        Self {
+            twiddles_butterfly4: AvxVector::make_rotation90(avx(), inner_fft.fft_direction()),
+            common_data: mixedradix_gen_data!(8, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
 
     mixedradix_column_butterflies!(
         8,
-        |columns, this: &Self| AvxVector::column_butterfly8(columns, this.twiddles_butterfly4),
-        |columns, this: &Self| AvxVector::column_butterfly8(columns, this.twiddles_butterfly4.lo())
+        |columns, this: &Self| AvxVector::column_butterfly8(
+            avx(),
+            columns,
+            this.twiddles_butterfly4
+        ),
+        |columns, this: &Self| AvxVector::column_butterfly8(
+            avx(),
+            columns,
+            this.twiddles_butterfly4.lo(avx())
+        )
     );
     mixedradix_transpose!(8,
         AvxVector::transpose8_packed,
@@ -810,43 +847,48 @@ pub struct MixedRadix9xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix9xnAvx);
+boilerplate_avx_fft!(MixedRadix9xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix9xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            let inverse = inner_fft.fft_direction();
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        let inverse = inner_fft.fft_direction();
 
-            let twiddle1 = AvxVector::broadcast_twiddle(1, 9, inner_fft.fft_direction());
-            let twiddle2 = AvxVector::broadcast_twiddle(2, 9, inner_fft.fft_direction());
-            let twiddle4 = AvxVector::broadcast_twiddle(4, 9, inner_fft.fft_direction());
+        let twiddle1 = AvxVector::broadcast_twiddle(avx(), 1, 9, inner_fft.fft_direction());
+        let twiddle2 = AvxVector::broadcast_twiddle(avx(), 2, 9, inner_fft.fft_direction());
+        let twiddle4 = AvxVector::broadcast_twiddle(avx(), 4, 9, inner_fft.fft_direction());
 
-            Self {
-                twiddles_butterfly9: [
-                    AvxVector::broadcast_twiddle(1, 9, inverse),
-                    AvxVector::broadcast_twiddle(2, 9, inverse),
-                    AvxVector::broadcast_twiddle(4, 9, inverse),
-                ],
-                twiddles_butterfly9_lo: [
-                    AvxVector256::merge(twiddle1, twiddle2),
-                    AvxVector256::merge(twiddle2, twiddle4),
-                ],
-                twiddles_butterfly3: AvxVector::broadcast_twiddle(1, 3, inner_fft.fft_direction()),
-                common_data: mixedradix_gen_data!(9, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+        Self {
+            twiddles_butterfly9: [
+                AvxVector::broadcast_twiddle(avx(), 1, 9, inverse),
+                AvxVector::broadcast_twiddle(avx(), 2, 9, inverse),
+                AvxVector::broadcast_twiddle(avx(), 4, 9, inverse),
+            ],
+            twiddles_butterfly9_lo: [
+                AvxVector256::merge(avx(), twiddle1, twiddle2),
+                AvxVector256::merge(avx(), twiddle2, twiddle4),
+            ],
+            twiddles_butterfly3: AvxVector::broadcast_twiddle(
+                avx(),
+                1,
+                3,
+                inner_fft.fft_direction(),
+            ),
+            common_data: mixedradix_gen_data!(9, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
 
     mixedradix_column_butterflies!(
         9,
         |columns, this: &Self| AvxVector256::column_butterfly9(
+            avx(),
             columns,
             this.twiddles_butterfly9,
             this.twiddles_butterfly3
         ),
         |columns, this: &Self| AvxVector128::column_butterfly9(
+            avx(),
             columns,
             this.twiddles_butterfly9_lo,
             this.twiddles_butterfly3
@@ -865,36 +907,39 @@ pub struct MixedRadix11xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix11xnAvx);
+boilerplate_avx_fft!(MixedRadix11xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix11xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            Self {
-                twiddles_butterfly11: [
-                    AvxVector::broadcast_twiddle(1, 11, inner_fft.fft_direction()),
-                    AvxVector::broadcast_twiddle(2, 11, inner_fft.fft_direction()),
-                    AvxVector::broadcast_twiddle(3, 11, inner_fft.fft_direction()),
-                    AvxVector::broadcast_twiddle(4, 11, inner_fft.fft_direction()),
-                    AvxVector::broadcast_twiddle(5, 11, inner_fft.fft_direction()),
-                ],
-                common_data: mixedradix_gen_data!(11, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        Self {
+            twiddles_butterfly11: [
+                AvxVector::broadcast_twiddle(avx(), 1, 11, inner_fft.fft_direction()),
+                AvxVector::broadcast_twiddle(avx(), 2, 11, inner_fft.fft_direction()),
+                AvxVector::broadcast_twiddle(avx(), 3, 11, inner_fft.fft_direction()),
+                AvxVector::broadcast_twiddle(avx(), 4, 11, inner_fft.fft_direction()),
+                AvxVector::broadcast_twiddle(avx(), 5, 11, inner_fft.fft_direction()),
+            ],
+            common_data: mixedradix_gen_data!(11, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
     mixedradix_column_butterflies!(
         11,
-        |columns, this: &Self| AvxVector::column_butterfly11(columns, this.twiddles_butterfly11),
         |columns, this: &Self| AvxVector::column_butterfly11(
+            avx(),
+            columns,
+            this.twiddles_butterfly11
+        ),
+        |columns, this: &Self| AvxVector::column_butterfly11(
+            avx(),
             columns,
             [
-                this.twiddles_butterfly11[0].lo(),
-                this.twiddles_butterfly11[1].lo(),
-                this.twiddles_butterfly11[2].lo(),
-                this.twiddles_butterfly11[3].lo(),
-                this.twiddles_butterfly11[4].lo()
+                this.twiddles_butterfly11[0].lo(avx()),
+                this.twiddles_butterfly11[1].lo(avx()),
+                this.twiddles_butterfly11[2].lo(avx()),
+                this.twiddles_butterfly11[3].lo(avx()),
+                this.twiddles_butterfly11[4].lo(avx())
             ]
         )
     );
@@ -912,30 +957,30 @@ pub struct MixedRadix12xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix12xnAvx);
+boilerplate_avx_fft!(MixedRadix12xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix12xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            let inverse = inner_fft.fft_direction();
-            Self {
-                twiddles_butterfly4: AvxVector::make_rotation90(inverse),
-                twiddles_butterfly3: AvxVector::broadcast_twiddle(1, 3, inverse),
-                common_data: mixedradix_gen_data!(12, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        let inverse = inner_fft.fft_direction();
+        Self {
+            twiddles_butterfly4: AvxVector::make_rotation90(avx(), inverse),
+            twiddles_butterfly3: AvxVector::broadcast_twiddle(avx(), 1, 3, inverse),
+            common_data: mixedradix_gen_data!(12, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
 
     mixedradix_column_butterflies!(
         12,
         |columns, this: &Self| AvxVector256::column_butterfly12(
+            avx(),
             columns,
             this.twiddles_butterfly3,
             this.twiddles_butterfly4
         ),
         |columns, this: &Self| AvxVector128::column_butterfly12(
+            avx(),
             columns,
             this.twiddles_butterfly3,
             this.twiddles_butterfly4
@@ -955,278 +1000,296 @@ pub struct MixedRadix16xnAvx<A: AvxNum, T> {
     common_data: CommonSimdData<T, A::VectorType>,
     _phantom: core::marker::PhantomData<T>,
 }
-boilerplate_avx_fft_commondata!(MixedRadix16xnAvx);
+boilerplate_avx_fft!(MixedRadix16xnAvx, common_data);
 
 impl<A: AvxNum, T: FftNum> MixedRadix16xnAvx<A, T> {
-    #[target_feature(enable = "avx")]
-    unsafe fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        unsafe {
-            let inverse = inner_fft.fft_direction();
-            Self {
-                twiddles_butterfly4: AvxVector::make_rotation90(inner_fft.fft_direction()),
-                twiddles_butterfly16: [
-                    AvxVector::broadcast_twiddle(1, 16, inverse),
-                    AvxVector::broadcast_twiddle(3, 16, inverse),
-                ],
-                common_data: mixedradix_gen_data!(16, inner_fft),
-                _phantom: core::marker::PhantomData,
-            }
+    #[target_feature(enable = "avx,fma")]
+    fn new_with_avx(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
+        let inverse = inner_fft.fft_direction();
+        Self {
+            twiddles_butterfly4: AvxVector::make_rotation90(avx(), inner_fft.fft_direction()),
+            twiddles_butterfly16: [
+                AvxVector::broadcast_twiddle(avx(), 1, 16, inverse),
+                AvxVector::broadcast_twiddle(avx(), 3, 16, inverse),
+            ],
+            common_data: mixedradix_gen_data!(16, inner_fft),
+            _phantom: core::marker::PhantomData,
         }
     }
 
-    #[target_feature(enable = "avx", enable = "fma")]
+    #[target_feature(enable = "avx,fma")]
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "The checked row count times row length bounds every offset. Each partial column has a full twiddle block."
     )]
-    unsafe fn perform_column_butterflies(&self, mut buffer: impl AvxArrayMut<A>) {
-        unsafe {
-            // How many rows this FFT has, ie 2 for 2xn, 4 for 4xn, etc
-            const ROW_COUNT: usize = 16;
-            const TWIDDLES_PER_COLUMN: usize = ROW_COUNT - 1;
+    fn perform_column_butterflies(&self, mut buffer: impl AvxArrayMut<A>) {
+        // How many rows this FFT has, ie 2 for 2xn, 4 for 4xn, etc
+        const ROW_COUNT: usize = 16;
+        const TWIDDLES_PER_COLUMN: usize = ROW_COUNT - 1;
 
-            let len_per_row = self.len() / ROW_COUNT;
-            let chunk_count = len_per_row / A::VectorType::COMPLEX_PER_VECTOR;
+        let len_per_row = self.len() / ROW_COUNT;
+        let chunk_count = len_per_row / A::VectorType::COMPLEX_PER_VECTOR;
 
-            // process the column FFTs
-            for (c, twiddle_chunk) in self
-                .common_data
-                .twiddles
-                .as_chunks::<TWIDDLES_PER_COLUMN>()
-                .0
-                .iter()
-                .take(chunk_count)
-                .enumerate()
-            {
-                let index_base = c * A::VectorType::COMPLEX_PER_VECTOR;
+        // process the column FFTs
+        for (c, twiddle_chunk) in self
+            .common_data
+            .twiddles
+            .as_chunks::<TWIDDLES_PER_COLUMN>()
+            .0
+            .iter()
+            .take(chunk_count)
+            .enumerate()
+        {
+            let index_base = c * A::VectorType::COMPLEX_PER_VECTOR;
 
-                column_butterfly16_loadfn!(
-                    |index| buffer.load_complex(index_base + len_per_row * index),
-                    |mut data, index| {
-                        if index > 0 {
-                            data = AvxVector::mul_complex(data, twiddle_chunk[index - 1]);
-                        }
-                        buffer.store_complex(data, index_base + len_per_row * index)
-                    },
-                    self.twiddles_butterfly16,
-                    self.twiddles_butterfly4
-                );
-            }
-
-            // finally, we might have a single partial chunk.
-            // Normally, we can fit 4 complex numbers into an AVX register, but we only have `partial_remainder` columns left, so we need special logic to handle these final columns
-            let partial_remainder = len_per_row % A::VectorType::COMPLEX_PER_VECTOR;
-            if partial_remainder > 0 {
-                let partial_remainder_base = chunk_count * A::VectorType::COMPLEX_PER_VECTOR;
-                let partial_remainder_twiddle_base =
-                    self.common_data.twiddles.len() - TWIDDLES_PER_COLUMN;
-                let final_twiddle_chunk =
-                    &self.common_data.twiddles[partial_remainder_twiddle_base..];
-
-                match partial_remainder {
-                    1 => {
-                        column_butterfly16_loadfn!(
-                            |index| buffer.load_partial1_complex(
-                                partial_remainder_base + len_per_row * index
-                            ),
-                            |mut data, index| {
-                                if index > 0 {
-                                    let twiddle: A::VectorType = final_twiddle_chunk[index - 1];
-                                    data = AvxVector::mul_complex(data, twiddle.lo());
-                                }
-                                buffer.store_partial1_complex(
-                                    data,
-                                    partial_remainder_base + len_per_row * index,
-                                )
-                            },
-                            [
-                                self.twiddles_butterfly16[0].lo(),
-                                self.twiddles_butterfly16[1].lo()
-                            ],
-                            self.twiddles_butterfly4.lo()
-                        );
+            column_butterfly16_loadfn!(
+                |index| buffer.load_complex(avx(), index_base + len_per_row * index),
+                |mut data, index| {
+                    if index > 0 {
+                        data = AvxVector::mul_complex(avx(), data, twiddle_chunk[index - 1]);
                     }
-                    2 => {
-                        column_butterfly16_loadfn!(
-                            |index| buffer.load_partial2_complex(
-                                partial_remainder_base + len_per_row * index
-                            ),
-                            |mut data, index| {
-                                if index > 0 {
-                                    let twiddle: A::VectorType = final_twiddle_chunk[index - 1];
-                                    data = AvxVector::mul_complex(data, twiddle.lo());
-                                }
-                                buffer.store_partial2_complex(
-                                    data,
-                                    partial_remainder_base + len_per_row * index,
-                                )
-                            },
-                            [
-                                self.twiddles_butterfly16[0].lo(),
-                                self.twiddles_butterfly16[1].lo()
-                            ],
-                            self.twiddles_butterfly4.lo()
-                        );
-                    }
-                    3 => {
-                        column_butterfly16_loadfn!(
-                            |index| buffer.load_partial3_complex(
-                                partial_remainder_base + len_per_row * index
-                            ),
-                            |mut data, index| {
-                                if index > 0 {
-                                    data = AvxVector::mul_complex(
-                                        data,
-                                        final_twiddle_chunk[index - 1],
-                                    );
-                                }
-                                buffer.store_partial3_complex(
-                                    data,
-                                    partial_remainder_base + len_per_row * index,
-                                )
-                            },
-                            self.twiddles_butterfly16,
-                            self.twiddles_butterfly4
-                        );
-                    }
-                    _ => unreachable!(),
+                    buffer.store_complex(avx(), data, index_base + len_per_row * index)
+                },
+                self.twiddles_butterfly16,
+                self.twiddles_butterfly4
+            );
+        }
+
+        // finally, we might have a single partial chunk.
+        // Normally, we can fit 4 complex numbers into an AVX register, but we only have `partial_remainder` columns left, so we need special logic to handle these final columns
+        let partial_remainder = len_per_row % A::VectorType::COMPLEX_PER_VECTOR;
+        if partial_remainder > 0 {
+            let partial_remainder_base = chunk_count * A::VectorType::COMPLEX_PER_VECTOR;
+            let partial_remainder_twiddle_base =
+                self.common_data.twiddles.len() - TWIDDLES_PER_COLUMN;
+            let final_twiddle_chunk = &self.common_data.twiddles[partial_remainder_twiddle_base..];
+
+            match partial_remainder {
+                1 => {
+                    column_butterfly16_loadfn!(
+                        |index| buffer.load_partial1_complex(
+                            avx(),
+                            partial_remainder_base + len_per_row * index
+                        ),
+                        |mut data, index| {
+                            if index > 0 {
+                                let twiddle: A::VectorType = final_twiddle_chunk[index - 1];
+                                data = AvxVector::mul_complex(avx(), data, twiddle.lo(avx()));
+                            }
+                            buffer.store_partial1_complex(
+                                avx(),
+                                data,
+                                partial_remainder_base + len_per_row * index,
+                            )
+                        },
+                        [
+                            self.twiddles_butterfly16[0].lo(avx()),
+                            self.twiddles_butterfly16[1].lo(avx())
+                        ],
+                        self.twiddles_butterfly4.lo(avx())
+                    );
                 }
+                2 => {
+                    column_butterfly16_loadfn!(
+                        |index| buffer.load_partial2_complex(
+                            avx(),
+                            partial_remainder_base + len_per_row * index
+                        ),
+                        |mut data, index| {
+                            if index > 0 {
+                                let twiddle: A::VectorType = final_twiddle_chunk[index - 1];
+                                data = AvxVector::mul_complex(avx(), data, twiddle.lo(avx()));
+                            }
+                            buffer.store_partial2_complex(
+                                avx(),
+                                data,
+                                partial_remainder_base + len_per_row * index,
+                            )
+                        },
+                        [
+                            self.twiddles_butterfly16[0].lo(avx()),
+                            self.twiddles_butterfly16[1].lo(avx())
+                        ],
+                        self.twiddles_butterfly4.lo(avx())
+                    );
+                }
+                3 => {
+                    column_butterfly16_loadfn!(
+                        |index| buffer.load_partial3_complex(
+                            avx(),
+                            partial_remainder_base + len_per_row * index
+                        ),
+                        |mut data, index| {
+                            if index > 0 {
+                                data = AvxVector::mul_complex(
+                                    avx(),
+                                    data,
+                                    final_twiddle_chunk[index - 1],
+                                );
+                            }
+                            buffer.store_partial3_complex(
+                                avx(),
+                                data,
+                                partial_remainder_base + len_per_row * index,
+                            )
+                        },
+                        self.twiddles_butterfly16,
+                        self.twiddles_butterfly4
+                    );
+                }
+                _ => unreachable!(),
             }
         }
     }
-    #[target_feature(enable = "avx", enable = "fma")]
+    #[target_feature(enable = "avx,fma")]
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "The checked row count times row length bounds every offset. Each partial column has a full twiddle block."
     )]
-    unsafe fn perform_column_butterflies_immut(
+    fn perform_column_butterflies_immut(
         &self,
         input: impl AvxArray<A>,
         mut buffer: impl AvxArrayMut<A>,
     ) {
-        unsafe {
-            // How many rows this FFT has, ie 2 for 2xn, 4 for 4xn, etc
-            const ROW_COUNT: usize = 16;
-            const TWIDDLES_PER_COLUMN: usize = ROW_COUNT - 1;
+        // How many rows this FFT has, ie 2 for 2xn, 4 for 4xn, etc
+        const ROW_COUNT: usize = 16;
+        const TWIDDLES_PER_COLUMN: usize = ROW_COUNT - 1;
 
-            let len_per_row = self.len() / ROW_COUNT;
-            let chunk_count = len_per_row / A::VectorType::COMPLEX_PER_VECTOR;
+        let len_per_row = self.len() / ROW_COUNT;
+        let chunk_count = len_per_row / A::VectorType::COMPLEX_PER_VECTOR;
 
-            // process the column FFTs
-            for (c, twiddle_chunk) in self
-                .common_data
-                .twiddles
-                .as_chunks::<TWIDDLES_PER_COLUMN>()
-                .0
-                .iter()
-                .take(chunk_count)
-                .enumerate()
-            {
-                let index_base = c * A::VectorType::COMPLEX_PER_VECTOR;
+        // process the column FFTs
+        for (c, twiddle_chunk) in self
+            .common_data
+            .twiddles
+            .as_chunks::<TWIDDLES_PER_COLUMN>()
+            .0
+            .iter()
+            .take(chunk_count)
+            .enumerate()
+        {
+            let index_base = c * A::VectorType::COMPLEX_PER_VECTOR;
 
-                column_butterfly16_loadfn!(
-                    |index| input.load_complex(index_base + len_per_row * index),
-                    |mut data, index| {
-                        if index > 0 {
-                            data = AvxVector::mul_complex(data, twiddle_chunk[index - 1]);
-                        }
-                        buffer.store_complex(data, index_base + len_per_row * index)
-                    },
-                    self.twiddles_butterfly16,
-                    self.twiddles_butterfly4
-                );
-            }
+            column_butterfly16_loadfn!(
+                |index| input.load_complex(avx(), index_base + len_per_row * index),
+                |mut data, index| {
+                    if index > 0 {
+                        data = AvxVector::mul_complex(avx(), data, twiddle_chunk[index - 1]);
+                    }
+                    buffer.store_complex(avx(), data, index_base + len_per_row * index)
+                },
+                self.twiddles_butterfly16,
+                self.twiddles_butterfly4
+            );
+        }
 
-            // finally, we might have a single partial chunk.
-            // Normally, we can fit 4 complex numbers into an AVX register, but we only have `partial_remainder` columns left, so we need special logic to handle these final columns
-            let partial_remainder = len_per_row % A::VectorType::COMPLEX_PER_VECTOR;
-            if partial_remainder > 0 {
-                let partial_remainder_base = chunk_count * A::VectorType::COMPLEX_PER_VECTOR;
-                let partial_remainder_twiddle_base =
-                    self.common_data.twiddles.len() - TWIDDLES_PER_COLUMN;
-                let final_twiddle_chunk =
-                    &self.common_data.twiddles[partial_remainder_twiddle_base..];
+        // finally, we might have a single partial chunk.
+        // Normally, we can fit 4 complex numbers into an AVX register, but we only have `partial_remainder` columns left, so we need special logic to handle these final columns
+        let partial_remainder = len_per_row % A::VectorType::COMPLEX_PER_VECTOR;
+        if partial_remainder > 0 {
+            let partial_remainder_base = chunk_count * A::VectorType::COMPLEX_PER_VECTOR;
+            let partial_remainder_twiddle_base =
+                self.common_data.twiddles.len() - TWIDDLES_PER_COLUMN;
+            let final_twiddle_chunk = &self.common_data.twiddles[partial_remainder_twiddle_base..];
 
-                match partial_remainder {
-                    1 => {
-                        for c in 0..self.len() / len_per_row {
-                            let cs = c * len_per_row + len_per_row - partial_remainder;
-                            buffer.store_partial1_complex(input.load_partial1_complex(cs), cs);
-                        }
-                        column_butterfly16_loadfn!(
-                            |index| buffer.load_partial1_complex(
-                                partial_remainder_base + len_per_row * index
-                            ),
-                            |mut data, index| {
-                                if index > 0 {
-                                    let twiddle: A::VectorType = final_twiddle_chunk[index - 1];
-                                    data = AvxVector::mul_complex(data, twiddle.lo());
-                                }
-                                buffer.store_partial1_complex(
-                                    data,
-                                    partial_remainder_base + len_per_row * index,
-                                )
-                            },
-                            [
-                                self.twiddles_butterfly16[0].lo(),
-                                self.twiddles_butterfly16[1].lo()
-                            ],
-                            self.twiddles_butterfly4.lo()
+            match partial_remainder {
+                1 => {
+                    for c in 0..self.len() / len_per_row {
+                        let cs = c * len_per_row + len_per_row - partial_remainder;
+                        buffer.store_partial1_complex(
+                            avx(),
+                            input.load_partial1_complex(avx(), cs),
+                            cs,
                         );
                     }
-                    2 => {
-                        for c in 0..self.len() / len_per_row {
-                            let cs = c * len_per_row + len_per_row - partial_remainder;
-                            buffer.store_partial2_complex(input.load_partial2_complex(cs), cs);
-                        }
-                        column_butterfly16_loadfn!(
-                            |index| buffer.load_partial2_complex(
-                                partial_remainder_base + len_per_row * index
-                            ),
-                            |mut data, index| {
-                                if index > 0 {
-                                    let twiddle: A::VectorType = final_twiddle_chunk[index - 1];
-                                    data = AvxVector::mul_complex(data, twiddle.lo());
-                                }
-                                buffer.store_partial2_complex(
-                                    data,
-                                    partial_remainder_base + len_per_row * index,
-                                )
-                            },
-                            [
-                                self.twiddles_butterfly16[0].lo(),
-                                self.twiddles_butterfly16[1].lo()
-                            ],
-                            self.twiddles_butterfly4.lo()
-                        );
-                    }
-                    3 => {
-                        for c in 0..self.len() / len_per_row {
-                            let cs = c * len_per_row + len_per_row - partial_remainder;
-                            buffer.store_partial3_complex(input.load_partial3_complex(cs), cs);
-                        }
-                        column_butterfly16_loadfn!(
-                            |index| buffer.load_partial3_complex(
-                                partial_remainder_base + len_per_row * index
-                            ),
-                            |mut data, index| {
-                                if index > 0 {
-                                    data = AvxVector::mul_complex(
-                                        data,
-                                        final_twiddle_chunk[index - 1],
-                                    );
-                                }
-                                buffer.store_partial3_complex(
-                                    data,
-                                    partial_remainder_base + len_per_row * index,
-                                )
-                            },
-                            self.twiddles_butterfly16,
-                            self.twiddles_butterfly4
-                        );
-                    }
-                    _ => unreachable!(),
+                    column_butterfly16_loadfn!(
+                        |index| buffer.load_partial1_complex(
+                            avx(),
+                            partial_remainder_base + len_per_row * index
+                        ),
+                        |mut data, index| {
+                            if index > 0 {
+                                let twiddle: A::VectorType = final_twiddle_chunk[index - 1];
+                                data = AvxVector::mul_complex(avx(), data, twiddle.lo(avx()));
+                            }
+                            buffer.store_partial1_complex(
+                                avx(),
+                                data,
+                                partial_remainder_base + len_per_row * index,
+                            )
+                        },
+                        [
+                            self.twiddles_butterfly16[0].lo(avx()),
+                            self.twiddles_butterfly16[1].lo(avx())
+                        ],
+                        self.twiddles_butterfly4.lo(avx())
+                    );
                 }
+                2 => {
+                    for c in 0..self.len() / len_per_row {
+                        let cs = c * len_per_row + len_per_row - partial_remainder;
+                        buffer.store_partial2_complex(
+                            avx(),
+                            input.load_partial2_complex(avx(), cs),
+                            cs,
+                        );
+                    }
+                    column_butterfly16_loadfn!(
+                        |index| buffer.load_partial2_complex(
+                            avx(),
+                            partial_remainder_base + len_per_row * index
+                        ),
+                        |mut data, index| {
+                            if index > 0 {
+                                let twiddle: A::VectorType = final_twiddle_chunk[index - 1];
+                                data = AvxVector::mul_complex(avx(), data, twiddle.lo(avx()));
+                            }
+                            buffer.store_partial2_complex(
+                                avx(),
+                                data,
+                                partial_remainder_base + len_per_row * index,
+                            )
+                        },
+                        [
+                            self.twiddles_butterfly16[0].lo(avx()),
+                            self.twiddles_butterfly16[1].lo(avx())
+                        ],
+                        self.twiddles_butterfly4.lo(avx())
+                    );
+                }
+                3 => {
+                    for c in 0..self.len() / len_per_row {
+                        let cs = c * len_per_row + len_per_row - partial_remainder;
+                        buffer.store_partial3_complex(
+                            avx(),
+                            input.load_partial3_complex(avx(), cs),
+                            cs,
+                        );
+                    }
+                    column_butterfly16_loadfn!(
+                        |index| buffer.load_partial3_complex(
+                            avx(),
+                            partial_remainder_base + len_per_row * index
+                        ),
+                        |mut data, index| {
+                            if index > 0 {
+                                data = AvxVector::mul_complex(
+                                    avx(),
+                                    data,
+                                    final_twiddle_chunk[index - 1],
+                                );
+                            }
+                            buffer.store_partial3_complex(
+                                avx(),
+                                data,
+                                partial_remainder_base + len_per_row * index,
+                            )
+                        },
+                        self.twiddles_butterfly16,
+                        self.twiddles_butterfly4
+                    );
+                }
+                _ => unreachable!(),
             }
         }
     }

@@ -1,23 +1,4 @@
-//! The WASM SIMD side of `SimdRadix4`.
-//!
-//! The algorithm itself lives in `src/simd/simd_radix4.rs`, shared by every SIMD backend, and the
-//! `SimdVector` impls it runs on are in `wasm_simd_vector.rs`. All that is left here is the wrapper type
-//! and tests.
-
-use alloc::sync::Arc;
-
-use crate::{
-    Fft, FftNum,
-    simd::{simd_radix4::SimdRadix4, simd_vector::SimdVector},
-};
-
-pub struct WasmSimdRadix4<V: SimdVector, T: FftNum>(SimdRadix4<V, T>);
-impl<V: SimdVector, T: FftNum> WasmSimdRadix4<V, T> {
-    pub fn new(k: u32, base_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        Self(SimdRadix4::new(k, base_fft))
-    }
-}
-boilerplate_simd_fft!(WasmSimdRadix4, #[target_feature(enable = "simd128")]);
+pub(crate) use crate::simd::simd_radix4::SimdRadix4 as WasmSimdRadix4;
 
 #[cfg(test)]
 mod unit_tests {
@@ -25,7 +6,10 @@ mod unit_tests {
     use crate::wasm_simd::wasm_simd_vector::{WasmVector32, WasmVector64};
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    use super::*;
+    use super::WasmSimdRadix4;
+    use crate::Fft;
+    use crate::simd::simd_vector::SimdVector;
+    use alloc::sync::Arc;
 
     fn new_fn<V: SimdVector + 'static>(
         k: u32,

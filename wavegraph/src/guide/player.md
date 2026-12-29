@@ -15,7 +15,8 @@ to a UTF-8 `.wg` file. Ctrl-C exits. Restart the player to load edits to a file.
 
 From the workspace root, `cargo run --release --locked -p wavegraph -- my-patch.wg`
 plays a file using the checkout. Device playback supports macOS 14.2+, 64-bit
-Linux and Windows. Building requires Rust 1.95+ and, on Debian or Ubuntu,
+Linux and Windows. The default build requires Rust 1.95+. Enabling `media`,
+`aac`, `mp3`, or `vorbis` requires Rust 1.101+. On Debian or Ubuntu, install
 `libasound2-dev` and `pkg-config`.
 
 # Control the rack with `wr`

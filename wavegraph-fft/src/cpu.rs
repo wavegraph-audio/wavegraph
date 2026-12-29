@@ -18,19 +18,19 @@ macro_rules! detect {
     };
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "avx"))]
+#[cfg(wavegraph_avx)]
 #[inline]
 pub(crate) fn avx_fma() -> bool {
     detect!("avx") && detect!("fma")
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "avx"))]
+#[cfg(wavegraph_avx)]
 #[inline]
 pub(crate) fn avx2() -> bool {
     detect!("avx2")
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "sse"))]
+#[cfg(wavegraph_sse)]
 #[inline]
 pub(crate) fn sse41() -> bool {
     detect!("sse4.1")

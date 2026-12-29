@@ -1,13 +1,11 @@
 use core::arch::x86_64::*;
 use num_complex::Complex;
-use num_traits::Zero;
 
+use crate::FftDirection;
+use crate::simd::native::native_ops;
 use crate::simd::prime::{Prime, PrimeVector};
-use crate::simd::simd_array::SimdComplexArray;
 use crate::simd::simd_vector::SimdVector;
 use crate::sse::sse_butterflies::*;
-use crate::sse::sse_utils::transpose_complex_2x2_f32;
-use crate::{FftDirection, twiddles};
 
 // Read these indexes from an SseArray and build an array of simd vectors.
 // Takes a name of a vector to read from, and a list of indexes to read.
@@ -105,27 +103,49 @@ macro_rules! write_complex_to_array_strided {
     }
 }
 
-impl PrimeVector for __m128 {
-    #[target_feature(enable = "sse4.1")]
-    unsafe fn with_features<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
-        run(input, output)
-    }
+/// Only this module can construct the witness. Generic plans obtain
+/// one after checking the CPU. A specialized kernel can also obtain
+/// one directly because its caller already established the features.
+#[derive(Clone, Copy)]
+pub struct Isa(());
 
+impl Isa {
+    #[inline]
+    fn detect() -> Self {
+        assert!(crate::cpu::sse41());
+        Self(())
+    }
+}
+
+#[inline(always)]
+#[target_feature(enable = "sse4.1")]
+pub(super) fn ops() -> Isa {
+    Isa(())
+}
+
+impl crate::simd::simd_vector::InstructionSet for Isa {
     #[inline(always)]
-    unsafe fn prepare_difference(difference: Self) -> Self {
-        unsafe { super::sse_utils::Rotate90F32::new(FftDirection::Inverse).rotate(difference) }
+    fn with_features<I, O, R>(self, run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+        #[target_feature(enable = "sse4.1")]
+        fn execute<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+            run(input, output)
+        }
+        // SAFETY: The witness guarantees the features on this CPU.
+        unsafe { execute(run, input, output) }
+    }
+}
+
+impl PrimeVector for __m128 {
+    native_ops! {
+        sse;
+        fn prepare_difference(difference: __m128) -> __m128 { super::sse_utils::Rotate90F32::new(FftDirection::Inverse).rotate(difference) }
     }
 }
 
 impl PrimeVector for __m128d {
-    #[target_feature(enable = "sse4.1")]
-    unsafe fn with_features<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
-        run(input, output)
-    }
-
-    #[inline(always)]
-    unsafe fn prepare_difference(difference: Self) -> Self {
-        unsafe { super::sse_utils::Rotate90F64::new(FftDirection::Inverse).rotate(difference) }
+    native_ops! {
+        sse;
+        fn prepare_difference(difference: __m128d) -> __m128d { super::sse_utils::Rotate90F64::new(FftDirection::Inverse).rotate(difference) }
     }
 }
 
@@ -142,76 +162,22 @@ impl SimdVector for __m128d {
     type Butterfly6 = SseF64ParallelButterfly6;
     type Butterfly7 = Prime<Self, 7, 3>;
 
-    #[inline(always)]
-    unsafe fn zero_vector() -> Self {
-        unsafe { _mm_setzero_pd() }
+    type Isa = Isa;
+    fn detect() -> Isa {
+        Isa::detect()
     }
+    crate::simd::simd_vector::complex_lanes!(f64);
 
-    #[inline(always)]
-    unsafe fn load_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        unsafe { _mm_loadu_pd(ptr as *const f64) }
-    }
-
-    #[inline(always)]
-    unsafe fn load1_lo_complex(_ptr: *const Complex<Self::ScalarType>) -> Self {
-        unimplemented!("Impossible to do a partial load of complex f64's");
-    }
-
-    #[inline(always)]
-    unsafe fn load1_dup_complex(_ptr: *const Complex<Self::ScalarType>) -> Self {
-        unimplemented!("Unused: a dup load of one complex f64 is just load_complex");
-    }
-
-    #[inline(always)]
-    unsafe fn store_complex(ptr: *mut Complex<Self::ScalarType>, data: Self) {
-        unsafe {
-            _mm_storeu_pd(ptr as *mut f64, data);
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn store1_lo_complex(_ptr: *mut Complex<Self::ScalarType>, _data: Self) {
-        unimplemented!("Impossible to do a partial store of complex f64's");
-    }
-
-    #[inline(always)]
-    unsafe fn store1_hi_complex(_ptr: *mut Complex<Self::ScalarType>, _data: Self) {
-        unimplemented!("Impossible to do a partial store of complex f64's");
-    }
-
-    #[inline(always)]
-    unsafe fn neg(a: Self) -> Self {
-        unsafe { _mm_xor_pd(a, _mm_set1_pd(-0.0)) }
-    }
-    #[inline(always)]
-    unsafe fn add(a: Self, b: Self) -> Self {
-        unsafe { _mm_add_pd(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn sub(a: Self, b: Self) -> Self {
-        unsafe { _mm_sub_pd(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn mul(a: Self, b: Self) -> Self {
-        unsafe { _mm_mul_pd(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn fmadd(acc: Self, a: Self, b: Self) -> Self {
-        unsafe { _mm_add_pd(acc, _mm_mul_pd(a, b)) }
-    }
-    #[inline(always)]
-    unsafe fn nmadd(acc: Self, a: Self, b: Self) -> Self {
-        unsafe { _mm_sub_pd(acc, _mm_mul_pd(a, b)) }
-    }
-
-    #[inline(always)]
-    unsafe fn broadcast_scalar(value: Self::ScalarType) -> Self {
-        unsafe { _mm_set1_pd(value) }
-    }
-
-    #[inline(always)]
-    unsafe fn mul_complex(left: Self, right: Self) -> Self {
-        unsafe {
+    native_ops! {
+        sse;
+        fn neg(a: __m128d) -> __m128d { _mm_xor_pd(a, _mm_set1_pd(-0.0)) }
+        fn add(a: __m128d, b: __m128d) -> __m128d { _mm_add_pd(a, b) }
+        fn sub(a: __m128d, b: __m128d) -> __m128d { _mm_sub_pd(a, b) }
+        fn mul(a: __m128d, b: __m128d) -> __m128d { _mm_mul_pd(a, b) }
+        fn fmadd(acc: __m128d, a: __m128d, b: __m128d) -> __m128d { _mm_add_pd(acc, _mm_mul_pd(a, b)) }
+        fn nmadd(acc: __m128d, a: __m128d, b: __m128d) -> __m128d { _mm_sub_pd(acc, _mm_mul_pd(a, b)) }
+        fn broadcast_scalar(value: f64) -> __m128d { _mm_set1_pd(value) }
+        fn mul_complex(left: __m128d, right: __m128d) -> __m128d {
             // SSE3, taken from Intel performance manual
             let mut temp1 = _mm_unpacklo_pd(right, right);
             let mut temp2 = _mm_unpackhi_pd(right, right);
@@ -220,11 +186,7 @@ impl SimdVector for __m128d {
             temp2 = _mm_shuffle_pd(temp2, temp2, 0x01);
             _mm_addsub_pd(temp1, temp2)
         }
-    }
-
-    #[inline(always)]
-    unsafe fn mul_complex_conjugated(left: Self, right: Self) -> Self {
-        unsafe {
+        fn mul_complex_conjugated(left: __m128d, right: __m128d) -> __m128d {
             // Same partial products as mul_complex, but addsub subtracts the low lane and adds the
             // high one, while conjugating needs the opposite. Negating one input of the addsub and
             // swapping the two gets there, at the cost of one xor against a hoistable constant.
@@ -238,49 +200,28 @@ impl SimdVector for __m128d {
     }
 
     #[inline(always)]
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "the column and row are bounded by the checked mixed-radix transform dimensions"
-    )]
-    unsafe fn make_mixedradix_twiddle_chunk(
-        x: usize,
-        y: usize,
-        len: usize,
-        direction: FftDirection,
-    ) -> Self {
-        unsafe {
-            let mut twiddle_chunk = [Complex::<f64>::zero(); Self::COMPLEX_PER_VECTOR];
-            for (i, twiddle) in twiddle_chunk.iter_mut().enumerate() {
-                *twiddle = twiddles::compute_twiddle(y * (x + i), len, direction);
-            }
-
-            twiddle_chunk.as_slice().load(0)
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn make_butterfly2(direction: FftDirection) -> Self::Butterfly2 {
+    fn make_butterfly2(direction: FftDirection) -> Self::Butterfly2 {
         Self::Butterfly2::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly3(direction: FftDirection) -> Self::Butterfly3 {
+    fn make_butterfly3(direction: FftDirection) -> Self::Butterfly3 {
         Self::Butterfly3::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly4(direction: FftDirection) -> Self::Butterfly4 {
+    fn make_butterfly4(direction: FftDirection) -> Self::Butterfly4 {
         Self::Butterfly4::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly5(direction: FftDirection) -> Self::Butterfly5 {
+    fn make_butterfly5(direction: FftDirection) -> Self::Butterfly5 {
         Self::Butterfly5::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly6(direction: FftDirection) -> Self::Butterfly6 {
+    fn make_butterfly6(direction: FftDirection) -> Self::Butterfly6 {
         Self::Butterfly6::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly7(direction: FftDirection) -> Self::Butterfly7 {
-        unsafe { Self::Butterfly7::new(direction) }
+    fn make_butterfly7(direction: FftDirection) -> Self::Butterfly7 {
+        Self::Butterfly7::new(direction)
     }
 }
 
@@ -297,97 +238,22 @@ impl SimdVector for __m128 {
     type Butterfly6 = SseF32ParallelButterfly6;
     type Butterfly7 = Prime<Self, 7, 3>;
 
-    #[inline(always)]
-    unsafe fn zero_vector() -> Self {
-        unsafe { _mm_setzero_ps() }
+    type Isa = Isa;
+    fn detect() -> Isa {
+        Isa::detect()
     }
+    crate::simd::simd_vector::complex_lanes!(f32);
 
-    #[inline(always)]
-    unsafe fn load_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        unsafe { _mm_loadu_ps(ptr as *const f32) }
-    }
-
-    #[inline(always)]
-    unsafe fn load1_lo_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        // SAFETY: One Complex32 is eight readable bytes, only four-byte aligned.
-        // The unaligned load zeroes the high pair.
-        unsafe { _mm_castsi128_ps(_mm_loadu_si64(ptr.cast())) }
-    }
-
-    #[inline(always)]
-    unsafe fn load1_dup_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        // SAFETY: The caller provides one readable pair. Duplicate it in registers.
-        unsafe {
-            let pair = Self::load1_lo_complex(ptr);
-            _mm_movelh_ps(pair, pair)
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn store_complex(ptr: *mut Complex<Self::ScalarType>, data: Self) {
-        unsafe {
-            _mm_storeu_ps(ptr as *mut f32, data);
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn store1_lo_complex(ptr: *mut Complex<Self::ScalarType>, data: Self) {
-        // SAFETY: The caller provides one writable Complex32, with no extra alignment.
-        unsafe { _mm_storeu_si64(ptr.cast(), _mm_castps_si128(data)) }
-    }
-
-    #[inline(always)]
-    unsafe fn store1_hi_complex(ptr: *mut Complex<Self::ScalarType>, data: Self) {
-        // SAFETY: Move the high pair down and write just one unaligned pair.
-        unsafe {
-            let high = _mm_srli_si128::<8>(_mm_castps_si128(data));
-            _mm_storeu_si64(ptr.cast(), high);
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn reverse_complex(data: Self) -> Self {
-        unsafe { super::sse_utils::reverse_complex_elements_f32(data) }
-    }
-
-    #[inline(always)]
-    unsafe fn transpose_complex_2x2(data: [Self; 2]) -> [Self; 2] {
-        unsafe { transpose_complex_2x2_f32(data[0], data[1]) }
-    }
-
-    #[inline(always)]
-    unsafe fn neg(a: Self) -> Self {
-        unsafe { _mm_xor_ps(a, _mm_set1_ps(-0.0)) }
-    }
-    #[inline(always)]
-    unsafe fn add(a: Self, b: Self) -> Self {
-        unsafe { _mm_add_ps(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn sub(a: Self, b: Self) -> Self {
-        unsafe { _mm_sub_ps(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn mul(a: Self, b: Self) -> Self {
-        unsafe { _mm_mul_ps(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn fmadd(acc: Self, a: Self, b: Self) -> Self {
-        unsafe { _mm_add_ps(acc, _mm_mul_ps(a, b)) }
-    }
-    #[inline(always)]
-    unsafe fn nmadd(acc: Self, a: Self, b: Self) -> Self {
-        unsafe { _mm_sub_ps(acc, _mm_mul_ps(a, b)) }
-    }
-
-    #[inline(always)]
-    unsafe fn broadcast_scalar(value: Self::ScalarType) -> Self {
-        unsafe { _mm_set1_ps(value) }
-    }
-
-    #[inline(always)]
-    unsafe fn mul_complex(left: Self, right: Self) -> Self {
-        unsafe {
+    native_ops! {
+        sse;
+        fn neg(a: __m128) -> __m128 { _mm_xor_ps(a, _mm_set1_ps(-0.0)) }
+        fn add(a: __m128, b: __m128) -> __m128 { _mm_add_ps(a, b) }
+        fn sub(a: __m128, b: __m128) -> __m128 { _mm_sub_ps(a, b) }
+        fn mul(a: __m128, b: __m128) -> __m128 { _mm_mul_ps(a, b) }
+        fn fmadd(acc: __m128, a: __m128, b: __m128) -> __m128 { _mm_add_ps(acc, _mm_mul_ps(a, b)) }
+        fn nmadd(acc: __m128, a: __m128, b: __m128) -> __m128 { _mm_sub_ps(acc, _mm_mul_ps(a, b)) }
+        fn broadcast_scalar(value: f32) -> __m128 { _mm_set1_ps(value) }
+        fn mul_complex(left: __m128, right: __m128) -> __m128 {
             //SSE3, taken from Intel performance manual
             let mut temp1 = _mm_shuffle_ps(right, right, 0xA0);
             let mut temp2 = _mm_shuffle_ps(right, right, 0xF5);
@@ -396,11 +262,7 @@ impl SimdVector for __m128 {
             temp2 = _mm_shuffle_ps(temp2, temp2, 0xB1);
             _mm_addsub_ps(temp1, temp2)
         }
-    }
-
-    #[inline(always)]
-    unsafe fn mul_complex_conjugated(left: Self, right: Self) -> Self {
-        unsafe {
+        fn mul_complex_conjugated(left: __m128, right: __m128) -> __m128 {
             // See the f64 version for why this swaps the addsub inputs and negates one of them.
             let mut temp1 = _mm_shuffle_ps(right, right, 0xA0);
             let mut temp2 = _mm_shuffle_ps(right, right, 0xF5);
@@ -412,48 +274,37 @@ impl SimdVector for __m128 {
     }
 
     #[inline(always)]
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "the column and row are bounded by the checked mixed-radix transform dimensions"
-    )]
-    unsafe fn make_mixedradix_twiddle_chunk(
-        x: usize,
-        y: usize,
-        len: usize,
-        direction: FftDirection,
-    ) -> Self {
-        unsafe {
-            let mut twiddle_chunk = [Complex::<f32>::zero(); Self::COMPLEX_PER_VECTOR];
-            for (i, twiddle) in twiddle_chunk.iter_mut().enumerate() {
-                *twiddle = twiddles::compute_twiddle(y * (x + i), len, direction);
-            }
-
-            twiddle_chunk.as_slice().load(0)
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn make_butterfly2(direction: FftDirection) -> Self::Butterfly2 {
+    fn make_butterfly2(direction: FftDirection) -> Self::Butterfly2 {
         Self::Butterfly2::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly3(direction: FftDirection) -> Self::Butterfly3 {
+    fn make_butterfly3(direction: FftDirection) -> Self::Butterfly3 {
         Self::Butterfly3::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly4(direction: FftDirection) -> Self::Butterfly4 {
+    fn make_butterfly4(direction: FftDirection) -> Self::Butterfly4 {
         Self::Butterfly4::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly5(direction: FftDirection) -> Self::Butterfly5 {
+    fn make_butterfly5(direction: FftDirection) -> Self::Butterfly5 {
         Self::Butterfly5::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly6(direction: FftDirection) -> Self::Butterfly6 {
+    fn make_butterfly6(direction: FftDirection) -> Self::Butterfly6 {
         Self::Butterfly6::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly7(direction: FftDirection) -> Self::Butterfly7 {
-        unsafe { Self::Butterfly7::new(direction) }
+    fn make_butterfly7(direction: FftDirection) -> Self::Butterfly7 {
+        Self::Butterfly7::new(direction)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn complex_lanes() {
+    crate::simd::simd_array::check_lanes::<__m128, __m128d>(
+        bytemuck::must_cast,
+        bytemuck::must_cast,
+        bytemuck::must_cast,
+    );
 }

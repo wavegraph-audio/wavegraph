@@ -30,8 +30,9 @@ struct CommonSimdData<T, V> {
     direction: FftDirection,
 }
 
+// Rader stores plan metadata directly. The other plans share CommonSimdData.
 macro_rules! boilerplate_avx_fft {
-    ($struct_name:ident, $len_fn:expr, $inplace_scratch_len_fn:expr, $out_of_place_scratch_len_fn:expr, $immut_scratch_len_fn:expr) => {
+    ($struct_name:ident $(, $data:ident)?) => {
         impl<A: AvxNum, T: FftNum> Fft<T> for $struct_name<A, T> {
             fn process_immutable_with_scratch(
                 &self,
@@ -39,91 +40,7 @@ macro_rules! boilerplate_avx_fft {
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
             ) -> Result<(), crate::TransformError> {
-                unsafe {
-                    super::avx_fft_helper_immut(
-                        input,
-                        output,
-                        scratch,
-                        self.len(),
-                        self.get_immutable_scratch_len(),
-                        |in_chunk, out_chunk, scratch| {
-                            self.perform_fft_immut(in_chunk, out_chunk, scratch)
-                        },
-                    )
-                }
-            }
-
-            fn process_outofplace_with_scratch(
-                &self,
-                input: &mut [Complex<T>],
-                output: &mut [Complex<T>],
-                scratch: &mut [Complex<T>],
-            ) -> Result<(), crate::TransformError> {
-                unsafe {
-                    super::avx_fft_helper_outofplace(
-                        input,
-                        output,
-                        scratch,
-                        self.len(),
-                        self.get_outofplace_scratch_len(),
-                        |in_chunk, out_chunk, scratch| {
-                            self.perform_fft_out_of_place(in_chunk, out_chunk, scratch)
-                        },
-                    )
-                }
-            }
-            fn process_with_scratch(
-                &self,
-                buffer: &mut [Complex<T>],
-                scratch: &mut [Complex<T>],
-            ) -> Result<(), crate::TransformError> {
-                unsafe {
-                    super::avx_fft_helper_inplace(
-                        buffer,
-                        scratch,
-                        self.len(),
-                        self.get_inplace_scratch_len(),
-                        |chunk, scratch| self.perform_fft_inplace(chunk, scratch),
-                    )
-                }
-            }
-            #[inline(always)]
-            fn get_inplace_scratch_len(&self) -> usize {
-                $inplace_scratch_len_fn(self)
-            }
-            #[inline(always)]
-            fn get_outofplace_scratch_len(&self) -> usize {
-                $out_of_place_scratch_len_fn(self)
-            }
-            #[inline(always)]
-            fn get_immutable_scratch_len(&self) -> usize {
-                $immut_scratch_len_fn(self)
-            }
-        }
-        impl<A: AvxNum, T> Length for $struct_name<A, T> {
-            #[inline(always)]
-            fn len(&self) -> usize {
-                $len_fn(self)
-            }
-        }
-        impl<A: AvxNum, T> Direction for $struct_name<A, T> {
-            #[inline(always)]
-            fn fft_direction(&self) -> FftDirection {
-                self.direction
-            }
-        }
-    };
-}
-
-macro_rules! boilerplate_avx_fft_commondata {
-    ($struct_name:ident) => {
-        impl<A: AvxNum, T: FftNum> Fft<T> for $struct_name<A, T> {
-            fn process_immutable_with_scratch(
-                &self,
-                input: &[Complex<T>],
-                output: &mut [Complex<T>],
-                scratch: &mut [Complex<T>],
-            ) -> Result<(), crate::TransformError> {
+                // SAFETY: Construction checks AVX and FMA, plus AVX2 for Rader's FFT.
                 unsafe {
                     super::avx_fft_helper_immut(
                         input,
@@ -143,6 +60,7 @@ macro_rules! boilerplate_avx_fft_commondata {
                 output: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
             ) -> Result<(), crate::TransformError> {
+                // SAFETY: Construction checks AVX and FMA, plus AVX2 for Rader's FFT.
                 unsafe {
                     super::avx_fft_helper_outofplace(
                         input,
@@ -161,6 +79,7 @@ macro_rules! boilerplate_avx_fft_commondata {
                 buffer: &mut [Complex<T>],
                 scratch: &mut [Complex<T>],
             ) -> Result<(), crate::TransformError> {
+                // SAFETY: Construction checks AVX and FMA, plus AVX2 for Rader's FFT.
                 unsafe {
                     super::avx_fft_helper_inplace(
                         buffer,
@@ -173,27 +92,27 @@ macro_rules! boilerplate_avx_fft_commondata {
             }
             #[inline(always)]
             fn get_inplace_scratch_len(&self) -> usize {
-                self.common_data.inplace_scratch_len
+                self$(.$data)?.inplace_scratch_len
             }
             #[inline(always)]
             fn get_outofplace_scratch_len(&self) -> usize {
-                self.common_data.outofplace_scratch_len
+                self$(.$data)?.outofplace_scratch_len
             }
             #[inline(always)]
             fn get_immutable_scratch_len(&self) -> usize {
-                self.common_data.immut_scratch_len
+                self$(.$data)?.immut_scratch_len
             }
         }
         impl<A: AvxNum, T> Length for $struct_name<A, T> {
             #[inline(always)]
             fn len(&self) -> usize {
-                self.common_data.len
+                self$(.$data)?.len
             }
         }
         impl<A: AvxNum, T> Direction for $struct_name<A, T> {
             #[inline(always)]
             fn fft_direction(&self) -> FftDirection {
-                self.common_data.direction
+                self$(.$data)?.direction
             }
         }
     };
@@ -202,7 +121,7 @@ macro_rules! boilerplate_avx_fft_commondata {
 // A wrapper for the FFT helper functions that make sure the entire thing happens with the benefit of the AVX and FMA target features,
 // so that things like loading twiddle factor registers etc can be lifted out of the loop
 #[target_feature(enable = "avx", enable = "fma")]
-pub unsafe fn avx_fft_helper_immut<T>(
+pub fn avx_fft_helper_immut<T>(
     input: &[T],
     output: &mut [T],
     scratch: &mut [T],
@@ -223,7 +142,7 @@ pub unsafe fn avx_fft_helper_immut<T>(
 // A wrapper for the FFT helper functions that make sure the entire thing happens with the benefit of the AVX and FMA target features,
 // so that things like loading twiddle factor registers etc can be lifted out of the loop
 #[target_feature(enable = "avx", enable = "fma")]
-pub unsafe fn avx_fft_helper_outofplace<T>(
+pub fn avx_fft_helper_outofplace<T>(
     input: &mut [T],
     output: &mut [T],
     scratch: &mut [T],
@@ -244,7 +163,7 @@ pub unsafe fn avx_fft_helper_outofplace<T>(
 // A wrapper for the FFT helper functions that make sure the entire thing happens with the benefit of the AVX and FMA target features,
 // so that things like loading twiddle factor registers etc can be lifted out of the loop
 #[target_feature(enable = "avx", enable = "fma")]
-pub unsafe fn avx_fft_helper_inplace<T>(
+pub fn avx_fft_helper_inplace<T>(
     buffer: &mut [T],
     scratch: &mut [T],
     chunk_size: usize,

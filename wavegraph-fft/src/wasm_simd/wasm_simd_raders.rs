@@ -1,24 +1,4 @@
-//! The WASM SIMD side of `SimdRaders`.
-//!
-//! The algorithm itself lives in `src/simd/simd_raders.rs`, shared by every SIMD backend, and the
-//! `SimdVector` impls it runs on are in `wasm_simd_vector.rs`. All that is left here is the wrapper
-//! type and tests.
-
-use alloc::sync::Arc;
-
-use crate::{
-    Fft, FftNum,
-    simd::{simd_raders::SimdRaders, simd_vector::SimdVector},
-};
-
-pub struct WasmSimdRaders<V: SimdVector, T: FftNum>(SimdRaders<V, T>);
-
-impl<V: SimdVector, T: FftNum> WasmSimdRaders<V, T> {
-    pub fn new(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Result<Self, crate::TransformError> {
-        SimdRaders::new(inner_fft).map(Self)
-    }
-}
-boilerplate_simd_fft!(WasmSimdRaders, #[target_feature(enable = "simd128")]);
+pub(crate) use crate::simd::simd_raders::SimdRaders as WasmSimdRaders;
 
 #[cfg(test)]
 mod unit_tests {
@@ -26,7 +6,10 @@ mod unit_tests {
     use crate::wasm_simd::wasm_simd_vector::{WasmVector32, WasmVector64};
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    use super::*;
+    use super::WasmSimdRaders;
+    use crate::Fft;
+    use crate::simd::simd_vector::SimdVector;
+    use alloc::sync::Arc;
 
     fn new_fn<V: SimdVector + 'static>(
         inner_fft: Arc<dyn Fft<V::ScalarType> + Send + Sync>,

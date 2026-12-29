@@ -2,21 +2,21 @@
 # Run inside fm1-build's tagged checkout, before it hashes and attests the files.
 set -euo pipefail
 prefix=${1:?missing FM-1 product prefix}
-export RUSTUP_TOOLCHAIN=1.100.1
+export RUSTUP_TOOLCHAIN=1.101.0
 tools=$(mktemp -d)
 trap 'rm -rf -- "$tools"' EXIT
 
-# Same patched compiler and LLVM archives as fm1-rust's tagged BSP workflow.
+# Match the compiler and LLVM archives in the pinned FM-1 CI workflow.
 install_tools() {
     local repo=$1 tag=$2 hash=$3 dest=$4
     local file="pi32v2-${repo#pi32v2-}-${tag#pi32v2-}-linux-x64.tar.xz"
-    curl -fsSL --retry 3 -o "$tools/$file" "https://github.com/jvitkauskas/$repo/releases/download/$tag/$file"
+    curl -fsSL --retry 3 -o "$tools/$file" "https://github.com/tidelands/$repo/releases/download/$tag/$file"
     echo "$hash  $tools/$file" | sha256sum --check
     mkdir "$dest"
     tar -xf "$tools/$file" --strip-components=1 -C "$dest"
 }
-install_tools pi32v2-rust pi32v2-1.100.1-3 149f4842f2f54000f0c86f532b61c8c7eb867c74f65f299ff436332a29bf4113 "$tools/rust"
-install_tools pi32v2-llvm pi32v2-23.1.8-5 2263abc2e20d76c1050af14a5896f8b7d9e23c957fc85d4b1e3156a434d41567 "$tools/llvm"
+install_tools pi32v2-rust pi32v2-1.101.0-1 eca2aaec782b4efa91ec91145af8bae16474741a8cfbb8fca02f20ac08cde7f1 "$tools/rust"
+install_tools pi32v2-llvm pi32v2-23.1.8-6 18573c12d80b9c94d69b5a977e6a1f971d8c79729eec958a7bf882fe6d35a983 "$tools/llvm"
 
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
 # Use the fm1-cli 0.3.0 source revision for the target, linker wrapper,

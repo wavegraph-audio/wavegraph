@@ -1,3 +1,4 @@
+use super::wasm_simd_vector::ops;
 use super::wasm_simd_vector::{WasmVector32, WasmVector64};
 use core::arch::wasm32::*;
 
@@ -38,39 +39,39 @@ impl Rotate90F32 {
     }
 
     #[inline(always)]
-    pub unsafe fn rotate_45(&self, values: WasmVector32) -> WasmVector32 {
-        unsafe {
-            let rotated = self.rotate(values);
-            let sum = SimdVector::add(rotated, values);
-            SimdVector::mul(
-                sum,
-                SimdVector::broadcast_scalar(core::f32::consts::FRAC_1_SQRT_2),
-            )
-        }
+    #[target_feature(enable = "simd128")]
+    pub fn rotate_45(&self, values: WasmVector32) -> WasmVector32 {
+        let rotated = self.rotate(values);
+        let sum = SimdVector::add(ops(), rotated, values);
+        SimdVector::mul(
+            ops(),
+            sum,
+            SimdVector::broadcast_scalar(ops(), core::f32::consts::FRAC_1_SQRT_2),
+        )
     }
 
     #[inline(always)]
-    pub unsafe fn rotate_135(&self, values: WasmVector32) -> WasmVector32 {
-        unsafe {
-            let rotated = self.rotate(values);
-            let diff = SimdVector::sub(rotated, values);
-            SimdVector::mul(
-                diff,
-                SimdVector::broadcast_scalar(core::f32::consts::FRAC_1_SQRT_2),
-            )
-        }
+    #[target_feature(enable = "simd128")]
+    pub fn rotate_135(&self, values: WasmVector32) -> WasmVector32 {
+        let rotated = self.rotate(values);
+        let diff = SimdVector::sub(ops(), rotated, values);
+        SimdVector::mul(
+            ops(),
+            diff,
+            SimdVector::broadcast_scalar(ops(), core::f32::consts::FRAC_1_SQRT_2),
+        )
     }
 
     #[inline(always)]
-    pub unsafe fn rotate_225(&self, values: WasmVector32) -> WasmVector32 {
-        unsafe {
-            let rotated = self.rotate(values);
-            let diff = SimdVector::add(rotated, values);
-            SimdVector::mul(
-                diff,
-                SimdVector::broadcast_scalar(-core::f32::consts::FRAC_1_SQRT_2),
-            )
-        }
+    #[target_feature(enable = "simd128")]
+    pub fn rotate_225(&self, values: WasmVector32) -> WasmVector32 {
+        let rotated = self.rotate(values);
+        let diff = SimdVector::add(ops(), rotated, values);
+        SimdVector::mul(
+            ops(),
+            diff,
+            SimdVector::broadcast_scalar(ops(), -core::f32::consts::FRAC_1_SQRT_2),
+        )
     }
 }
 
@@ -148,7 +149,8 @@ pub fn reverse_complex_elements_f32(values: WasmVector32) -> WasmVector32 {
 /// values: a.re, a.im, b.re, b.im
 /// --> b.re, b.im, -a.re, -a.im
 #[inline(always)]
-pub unsafe fn reverse_complex_and_negate_hi_f32(values: WasmVector32) -> WasmVector32 {
+#[target_feature(enable = "simd128")]
+pub fn reverse_complex_and_negate_hi_f32(values: WasmVector32) -> WasmVector32 {
     WasmVector32(v128_xor(
         u32x4_shuffle::<2, 3, 0, 1>(values.0, values.0),
         f32x4(0.0, 0.0, -0.0, -0.0),
@@ -158,16 +160,14 @@ pub unsafe fn reverse_complex_and_negate_hi_f32(values: WasmVector32) -> WasmVec
 // Invert sign of high (2nd) complex
 // values: a.re, a.im, b.re, b.im
 // -->  a.re, a.im, -b.re, -b.im
-//#[inline(always)]
-//pub unsafe fn negate_hi_f32(values: float32x4_t) -> float32x4_t {
 //    vcombine_f32(vget_low_f32(values), vneg_f32(vget_high_f32(values)))
-//}
 
 /// Duplicate low (1st) complex
 /// values: a.re, a.im, b.re, b.im
 /// --> a.re, a.im, a.re, a.im
 #[inline(always)]
-pub unsafe fn duplicate_lo_f32(values: WasmVector32) -> WasmVector32 {
+#[target_feature(enable = "simd128")]
+pub fn duplicate_lo_f32(values: WasmVector32) -> WasmVector32 {
     WasmVector32(u64x2_shuffle::<0, 0>(values.0, values.0))
 }
 
@@ -175,17 +175,16 @@ pub unsafe fn duplicate_lo_f32(values: WasmVector32) -> WasmVector32 {
 /// values: a.re, a.im, b.re, b.im
 /// --> b.re, b.im, b.re, b.im
 #[inline(always)]
-pub unsafe fn duplicate_hi_f32(values: WasmVector32) -> WasmVector32 {
+#[target_feature(enable = "simd128")]
+pub fn duplicate_hi_f32(values: WasmVector32) -> WasmVector32 {
     WasmVector32(u64x2_shuffle::<1, 1>(values.0, values.0))
 }
 
 /// transpose a 2x2 complex matrix given as [x0, x1], [x2, x3]
 /// result is [x0, x2], [x1, x3]
 #[inline(always)]
-pub unsafe fn transpose_complex_2x2_f32(
-    left: WasmVector32,
-    right: WasmVector32,
-) -> [WasmVector32; 2] {
+#[target_feature(enable = "simd128")]
+pub fn transpose_complex_2x2_f32(left: WasmVector32, right: WasmVector32) -> [WasmVector32; 2] {
     let temp02 = extract_lo_lo_f32(left, right);
     let temp13 = extract_hi_hi_f32(left, right);
     [temp02, temp13]
@@ -224,39 +223,39 @@ impl Rotate90F64 {
     }
 
     #[inline(always)]
-    pub unsafe fn rotate_45(&self, values: WasmVector64) -> WasmVector64 {
-        unsafe {
-            let rotated = self.rotate(values);
-            let sum = SimdVector::add(rotated, values);
-            SimdVector::mul(
-                sum,
-                SimdVector::broadcast_scalar(core::f64::consts::FRAC_1_SQRT_2),
-            )
-        }
+    #[target_feature(enable = "simd128")]
+    pub fn rotate_45(&self, values: WasmVector64) -> WasmVector64 {
+        let rotated = self.rotate(values);
+        let sum = SimdVector::add(ops(), rotated, values);
+        SimdVector::mul(
+            ops(),
+            sum,
+            SimdVector::broadcast_scalar(ops(), core::f64::consts::FRAC_1_SQRT_2),
+        )
     }
 
     #[inline(always)]
-    pub unsafe fn rotate_135(&self, values: WasmVector64) -> WasmVector64 {
-        unsafe {
-            let rotated = self.rotate(values);
-            let diff = SimdVector::sub(rotated, values);
-            SimdVector::mul(
-                diff,
-                SimdVector::broadcast_scalar(core::f64::consts::FRAC_1_SQRT_2),
-            )
-        }
+    #[target_feature(enable = "simd128")]
+    pub fn rotate_135(&self, values: WasmVector64) -> WasmVector64 {
+        let rotated = self.rotate(values);
+        let diff = SimdVector::sub(ops(), rotated, values);
+        SimdVector::mul(
+            ops(),
+            diff,
+            SimdVector::broadcast_scalar(ops(), core::f64::consts::FRAC_1_SQRT_2),
+        )
     }
 
     #[inline(always)]
-    pub unsafe fn rotate_225(&self, values: WasmVector64) -> WasmVector64 {
-        unsafe {
-            let rotated = self.rotate(values);
-            let diff = SimdVector::add(rotated, values);
-            SimdVector::mul(
-                diff,
-                SimdVector::broadcast_scalar(-core::f64::consts::FRAC_1_SQRT_2),
-            )
-        }
+    #[target_feature(enable = "simd128")]
+    pub fn rotate_225(&self, values: WasmVector64) -> WasmVector64 {
+        let rotated = self.rotate(values);
+        let diff = SimdVector::add(ops(), rotated, values);
+        SimdVector::mul(
+            ops(),
+            diff,
+            SimdVector::broadcast_scalar(ops(), -core::f64::consts::FRAC_1_SQRT_2),
+        )
     }
 }
 
@@ -272,74 +271,48 @@ mod unit_tests {
 
     #[wasm_bindgen_test]
     fn test_positive_rotation_f32() {
-        unsafe {
-            let rotate = Rotate90F32::new(FftDirection::Inverse);
-            let rotate_hi = Rotate90HiF32::new(FftDirection::Inverse);
-            let input = WasmVector32(f32x4(1.0, 2.0, 69.0, 420.0));
-            let actual_hi = rotate_hi.rotate_hi(input);
-            let expected_hi = WasmVector32(f32x4(1.0, 2.0, -420.0, 69.0));
-            assert_eq!(
-                core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(actual_hi),
-                core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(expected_hi)
-            );
+        let rotate = Rotate90F32::new(FftDirection::Inverse);
+        let rotate_hi = Rotate90HiF32::new(FftDirection::Inverse);
+        let input = WasmVector32(f32x4(1.0, 2.0, 69.0, 420.0));
+        let actual_hi = rotate_hi.rotate_hi(input);
+        let expected_hi = WasmVector32(f32x4(1.0, 2.0, -420.0, 69.0));
+        assert_eq!(actual_hi.to_pair(), expected_hi.to_pair());
 
-            let actual = rotate.rotate(input);
-            let expected = WasmVector32(f32x4(-2.0, 1.0, -420.0, 69.0));
-            assert_eq!(
-                core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(actual),
-                core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(expected)
-            );
-        }
+        let actual = rotate.rotate(input);
+        let expected = WasmVector32(f32x4(-2.0, 1.0, -420.0, 69.0));
+        assert_eq!(actual.to_pair(), expected.to_pair());
     }
 
     #[wasm_bindgen_test]
     fn test_negative_rotation_f32() {
-        unsafe {
-            let rotate = Rotate90F32::new(FftDirection::Forward);
-            let rotate_hi = Rotate90HiF32::new(FftDirection::Forward);
-            let input = WasmVector32(f32x4(1.0, 2.0, 69.0, 420.0));
-            let actual_hi = rotate_hi.rotate_hi(input);
-            let expected_hi = WasmVector32(f32x4(1.0, 2.0, 420.0, -69.0));
-            assert_eq!(
-                core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(actual_hi),
-                core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(expected_hi)
-            );
+        let rotate = Rotate90F32::new(FftDirection::Forward);
+        let rotate_hi = Rotate90HiF32::new(FftDirection::Forward);
+        let input = WasmVector32(f32x4(1.0, 2.0, 69.0, 420.0));
+        let actual_hi = rotate_hi.rotate_hi(input);
+        let expected_hi = WasmVector32(f32x4(1.0, 2.0, 420.0, -69.0));
+        assert_eq!(actual_hi.to_pair(), expected_hi.to_pair());
 
-            let actual = rotate.rotate(input);
-            let expected = WasmVector32(f32x4(2.0, -1.0, 420.0, -69.0));
-            assert_eq!(
-                core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(actual),
-                core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(expected)
-            );
-        }
+        let actual = rotate.rotate(input);
+        let expected = WasmVector32(f32x4(2.0, -1.0, 420.0, -69.0));
+        assert_eq!(actual.to_pair(), expected.to_pair());
     }
 
     #[wasm_bindgen_test]
     fn test_negative_rotation_f64() {
-        unsafe {
-            let rotate = Rotate90F64::new(FftDirection::Forward);
-            let input = WasmVector64(f64x2(69.0, 420.0));
-            let actual = rotate.rotate(input);
-            let expected = WasmVector64(f64x2(420.0, -69.0));
-            assert_eq!(
-                core::mem::transmute::<WasmVector64, Complex<f64>>(actual),
-                core::mem::transmute::<WasmVector64, Complex<f64>>(expected)
-            );
-        }
+        let rotate = Rotate90F64::new(FftDirection::Forward);
+        let input = WasmVector64(f64x2(69.0, 420.0));
+        let actual = rotate.rotate(input);
+        let expected = WasmVector64(f64x2(420.0, -69.0));
+        assert_eq!(actual.to_pair(), expected.to_pair());
     }
 
     #[wasm_bindgen_test]
     fn test_positive_rotation_f64() {
-        unsafe {
-            let rotate = Rotate90F64::new(FftDirection::Inverse);
-            let input = WasmVector64(f64x2(69.0, 420.0));
-            let actual = rotate.rotate(input);
-            let expected = WasmVector64(f64x2(-420.0, 69.0));
-            assert_eq!(
-                core::mem::transmute::<WasmVector64, Complex<f64>>(actual),
-                core::mem::transmute::<WasmVector64, Complex<f64>>(expected)
-            );
-        }
+        let rotate = Rotate90F64::new(FftDirection::Inverse);
+        let input = WasmVector64(f64x2(69.0, 420.0));
+        let actual = rotate.rotate(input);
+        let expected = WasmVector64(f64x2(-420.0, 69.0));
+        assert_eq!(actual.to_pair(), expected.to_pair());
     }
 
     #[wasm_bindgen_test]
@@ -347,61 +320,45 @@ mod unit_tests {
         let input = WasmVector32(f32x4(1.0, 5.0, 9.0, 13.0));
         let actual = reverse_complex_elements_f32(input);
         let expected = WasmVector32(f32x4(9.0, 13.0, 1.0, 5.0));
-        unsafe {
-            assert_eq!(
-                core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(actual),
-                core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(expected)
-            );
-        }
+
+        assert_eq!(actual.to_pair(), expected.to_pair());
     }
 
     #[wasm_bindgen_test]
     fn test_mul_complex_f64() {
-        unsafe {
-            // let right = vld1q_f64([1.0, 2.0].as_ptr());
-            let right = WasmVector64(f64x2(1.0, 2.0));
-            // let left = vld1q_f64([5.0, 7.0].as_ptr());
-            let left = WasmVector64(f64x2(5.0, 7.0));
-            let res = SimdVector::mul_complex(left, right);
-            // let expected = vld1q_f64([1.0 * 5.0 - 2.0 * 7.0, 1.0 * 7.0 + 2.0 * 5.0].as_ptr());
-            let expected = WasmVector64(f64x2(1.0 * 5.0 - 2.0 * 7.0, 1.0 * 7.0 + 2.0 * 5.0));
-            assert_eq!(
-                core::mem::transmute::<WasmVector64, Complex<f64>>(res),
-                core::mem::transmute::<WasmVector64, Complex<f64>>(expected)
-            );
-        }
+        let right = WasmVector64(f64x2(1.0, 2.0));
+        let left = WasmVector64(f64x2(5.0, 7.0));
+        let res = SimdVector::mul_complex(ops(), left, right);
+        let expected = WasmVector64(f64x2(1.0 * 5.0 - 2.0 * 7.0, 1.0 * 7.0 + 2.0 * 5.0));
+        assert_eq!(res.to_pair(), expected.to_pair());
     }
 
     #[wasm_bindgen_test]
     fn test_mul_complex_f32() {
-        unsafe {
-            let val1 = Complex::<f32>::new(1.0, 2.5);
-            let val2 = Complex::<f32>::new(3.2, 4.75);
-            let val3 = Complex::<f32>::new(5.75, 6.25);
-            let val4 = Complex::<f32>::new(7.4, 8.5);
+        let val1 = Complex::<f32>::new(1.0, 2.5);
+        let val2 = Complex::<f32>::new(3.2, 4.75);
+        let val3 = Complex::<f32>::new(5.75, 6.25);
+        let val4 = Complex::<f32>::new(7.4, 8.5);
 
-            let nbr2 = WasmVector32(v128_load([val3, val4].as_ptr() as *const v128));
-            let nbr1 = WasmVector32(v128_load([val1, val2].as_ptr() as *const v128));
-            let res = SimdVector::mul_complex(nbr1, nbr2);
-            let res = core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(res);
-            let expected = [val1 * val3, val2 * val4];
-            assert_eq!(res, expected);
-        }
+        let nbr2 = WasmVector32::from_pair(val3, val4);
+        let nbr1 = WasmVector32::from_pair(val1, val2);
+        let res = SimdVector::mul_complex(ops(), nbr1, nbr2);
+        let res = res.to_pair();
+        let expected = [val1 * val3, val2 * val4];
+        assert_eq!(res, expected);
     }
 
     #[wasm_bindgen_test]
     fn test_pack() {
-        unsafe {
-            let nbr2 = WasmVector32(f32x4(5.0, 6.0, 7.0, 8.0));
-            let nbr1 = WasmVector32(f32x4(1.0, 2.0, 3.0, 4.0));
-            let first = extract_lo_lo_f32(nbr1, nbr2);
-            let second = extract_hi_hi_f32(nbr1, nbr2);
-            let first = core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(first);
-            let second = core::mem::transmute::<WasmVector32, [Complex<f32>; 2]>(second);
-            let first_expected = [Complex::new(1.0, 2.0), Complex::new(5.0, 6.0)];
-            let second_expected = [Complex::new(3.0, 4.0), Complex::new(7.0, 8.0)];
-            assert_eq!(first, first_expected);
-            assert_eq!(second, second_expected);
-        }
+        let nbr2 = WasmVector32(f32x4(5.0, 6.0, 7.0, 8.0));
+        let nbr1 = WasmVector32(f32x4(1.0, 2.0, 3.0, 4.0));
+        let first = extract_lo_lo_f32(nbr1, nbr2);
+        let second = extract_hi_hi_f32(nbr1, nbr2);
+        let first = first.to_pair();
+        let second = second.to_pair();
+        let first_expected = [Complex::new(1.0, 2.0), Complex::new(5.0, 6.0)];
+        let second_expected = [Complex::new(3.0, 4.0), Complex::new(7.0, 8.0)];
+        assert_eq!(first, first_expected);
+        assert_eq!(second, second_expected);
     }
 }

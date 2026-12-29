@@ -1,24 +1,4 @@
-//! The WASM SIMD side of `SimdRadixN`.
-//!
-//! The algorithm itself lives in `src/simd/simd_radixn.rs`, shared by every SIMD backend, and the
-//! `SimdVector` impls it runs on are in `wasm_simd_vector.rs`. All that is left here is the wrapper type
-//! and tests.
-
-use alloc::sync::Arc;
-
-use crate::{
-    Fft, FftNum,
-    common::RadixFactor,
-    simd::{simd_radixn::SimdRadixN, simd_vector::SimdVector},
-};
-
-pub struct WasmSimdRadixN<V: SimdVector, T: FftNum>(SimdRadixN<V, T>);
-impl<V: SimdVector, T: FftNum> WasmSimdRadixN<V, T> {
-    pub fn new(factors: &[RadixFactor], base_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        Self(SimdRadixN::new(factors, base_fft))
-    }
-}
-boilerplate_simd_fft!(WasmSimdRadixN, #[target_feature(enable = "simd128")]);
+pub(crate) use crate::simd::simd_radixn::SimdRadixN as WasmSimdRadixN;
 
 #[cfg(test)]
 mod unit_tests {
@@ -26,7 +6,11 @@ mod unit_tests {
     use crate::wasm_simd::wasm_simd_vector::{WasmVector32, WasmVector64};
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    use super::*;
+    use super::WasmSimdRadixN;
+    use crate::Fft;
+    use crate::common::RadixFactor;
+    use crate::simd::simd_vector::SimdVector;
+    use alloc::sync::Arc;
 
     fn new_fn<V: SimdVector + 'static>(
         factors: &[RadixFactor],

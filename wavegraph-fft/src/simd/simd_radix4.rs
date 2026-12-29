@@ -27,9 +27,10 @@ use crate::{Fft, FftDirection};
 const RADIX: usize = 4;
 
 /// FFT algorithm for lengths of the form `base * 4^k`.
-/// This is generic over SIMD instruction set and is designed to be embedded into a
-/// feature-specific struct (such as SseRadix4 or NeonRadix4), and not created directly.
+/// The vector type selects the arithmetic and the CPU features.
+/// Construction checks those features before the plan can be run.
 pub struct SimdRadix4<V: SimdVector, T> {
+    isa: V::Isa,
     twiddles: Box<[V]>,
 
     base_fft: Arc<dyn Fft<T> + Send + Sync>,
@@ -45,6 +46,8 @@ pub struct SimdRadix4<V: SimdVector, T> {
     outofplace_scratch_len: usize,
     immut_scratch_len: usize,
 }
+
+boilerplate_simd_fft!(SimdRadix4);
 
 impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
     /// Plans a transform of length `4^k * base_fft.len()`.
@@ -70,7 +73,7 @@ impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
                 // There are 4^k columns, so reverse exactly k base-4 digits.
                 let reversed_columns: Box<[usize]> =
                     (0..width).map(|x| reverse_bits::<RADIX>(x, k)).collect();
-                // `table_transpose` indexes unchecked, and relies on this.
+                // Every reversed column must name an output row.
                 assert!(reversed_columns.iter().all(|&r| r < width));
 
                 TransposeAlgorithm::TableTranspose(RadixFactor::Factor4, reversed_columns)
@@ -91,13 +94,14 @@ impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
         };
 
         Self {
+            isa: V::detect(),
             twiddles,
 
             base_fft,
             base_len,
 
             transpose_algorithm,
-            butterfly4: unsafe { V::make_butterfly4(direction) },
+            butterfly4: V::make_butterfly4(direction),
 
             len,
             direction,
@@ -111,19 +115,19 @@ impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
     /// The flat transpose that reorders the input down to base-sized chunks.
     #[inline(always)]
     fn transpose(&self, input: &[Complex<T>], output: &mut [Complex<T>]) {
-        let input = unsafe { workaround_transmute(input) };
-        let output = unsafe { workaround_transmute_mut(output) };
+        let input = workaround_transmute(input);
+        let output = workaround_transmute_mut(output);
 
         match &self.transpose_algorithm {
             TransposeAlgorithm::Copy => {
                 output.copy_from_slice(input);
             }
-            TransposeAlgorithm::UnrolledTranspose(_) => unsafe {
+            TransposeAlgorithm::UnrolledTranspose(_) => {
                 unrolled_transpose::<V, 4>(self.base_len, input, output)
-            },
-            TransposeAlgorithm::TableTranspose(_, reversed_columns) => unsafe {
+            }
+            TransposeAlgorithm::TableTranspose(_, reversed_columns) => {
                 table_transpose::<V, 4>(self.base_len, reversed_columns, input, output)
-            },
+            }
         }
     }
 
@@ -133,25 +137,29 @@ impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
         clippy::arithmetic_side_effects,
         reason = "Each layer repeats the checked lengths and twiddle counts from plan_layers."
     )]
-    unsafe fn cross_ffts(&self, output: &mut [Complex<T>]) {
-        unsafe {
-            let out: &mut [Complex<V::ScalarType>] = workaround_transmute_mut(output);
+    fn cross_ffts(&self, output: &mut [Complex<T>]) {
+        let out: &mut [Complex<V::ScalarType>] = workaround_transmute_mut(output);
 
-            let mut cross_fft_len = self.base_len;
-            let mut layer_twiddles: &[V] = &self.twiddles;
+        let mut cross_fft_len = self.base_len;
+        let mut layer_twiddles: &[V] = &self.twiddles;
 
-            while cross_fft_len < out.len() {
-                let num_columns = cross_fft_len;
-                cross_fft_len *= RADIX;
+        while cross_fft_len < out.len() {
+            let num_columns = cross_fft_len;
+            cross_fft_len *= RADIX;
 
-                // Dispatch once per layer rather than once per chunk, so each layer runs a single
-                // monomorphized loop over its chunks. Mirrors the scalar `RadixN`.
-                cross_layer_chunks::<V, 4>(out, layer_twiddles, num_columns, &self.butterfly4);
+            // Dispatch once per layer rather than once per chunk, so each layer runs a single
+            // monomorphized loop over its chunks. Mirrors the scalar `RadixN`.
+            cross_layer_chunks::<V, 4>(
+                self.isa,
+                out,
+                layer_twiddles,
+                num_columns,
+                &self.butterfly4,
+            );
 
-                // skip past all the twiddle factors used in this layer
-                let twiddle_offset = num_columns.div_ceil(V::COMPLEX_PER_VECTOR) * (RADIX - 1);
-                layer_twiddles = &layer_twiddles[twiddle_offset..];
-            }
+            // skip past all the twiddle factors used in this layer
+            let twiddle_offset = num_columns.div_ceil(V::COMPLEX_PER_VECTOR) * (RADIX - 1);
+            layer_twiddles = &layer_twiddles[twiddle_offset..];
         }
     }
 
@@ -164,7 +172,7 @@ impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
     ) -> Result<(), crate::TransformError> {
         self.transpose(input, output);
         self.base_fft.process_with_scratch(output, scratch)?;
-        unsafe { self.cross_ffts(output) };
+        self.cross_ffts(output);
         Ok(())
     }
 
@@ -180,7 +188,7 @@ impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
         // when we weren't handed any of our own
         let base_scratch = if !scratch.is_empty() { scratch } else { input };
         self.base_fft.process_with_scratch(output, base_scratch)?;
-        unsafe { self.cross_ffts(output) };
+        self.cross_ffts(output);
         Ok(())
     }
 
@@ -197,7 +205,7 @@ impl<V: SimdVector, T: FftNum> SimdRadix4<V, T> {
         // where the caller wants it without a final copy.
         self.base_fft
             .process_outofplace_with_scratch(transposed, buffer, inner_scratch)?;
-        unsafe { self.cross_ffts(buffer) };
+        self.cross_ffts(buffer);
         Ok(())
     }
     #[inline(always)]
