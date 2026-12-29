@@ -8033,7 +8033,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-aac"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libm",
  "wavegraph-codec",
@@ -8071,7 +8071,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-codec"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libm",
  "wavegraph-fft",
@@ -8088,7 +8088,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-controller"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "midir",
  "objc2 0.6.5",
@@ -8226,7 +8226,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-flac"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
  "pi32v2",
@@ -8356,7 +8356,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-media"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -8392,7 +8392,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-mp3"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytemuck",
  "libm",
@@ -8412,7 +8412,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-pcm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "wavegraph-codec",
 ]
@@ -8536,7 +8536,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-vocoder"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "libm",
@@ -8557,7 +8557,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-vorbis"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "num-traits",
  "wavegraph-codec",

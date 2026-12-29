@@ -73,7 +73,7 @@ It can run a new instrument without a dependency on its crate.
 | [`wavegraph-ui`](wavegraph-ui/) | Portable controls for instrument panels | [![crates.io][ui-version]][ui-crate] | [![docs.rs][ui-docs-badge]][ui-docs] |
 | [`wavegraph-vibefm`](wavegraph-vibefm/) | Four-channel acid rack, mixer, and step sequencer for VIBE FM | [![Firmware release][vibefm-version]][vibefm-firmware] | [![play][vibefm-docs-badge]][vibefm-docs] |
 | [`wavegraph-vm`](wavegraph-vm/) | Verify signal bytecode, bind native processors, and render blocks | [![crates.io][vm-version]][vm-crate] | [![docs.rs][vm-docs-badge]][vm-docs] |
-| [`wavegraph-vocoder`](wavegraph-vocoder/) | Stereo time stretching and pitch shifting with identity phase locking | Unreleased | [Usage](wavegraph-vocoder/README.md#process-a-buffered-track) |
+| [`wavegraph-vocoder`](wavegraph-vocoder/) | Stereo time stretching and pitch shifting with identity phase locking | [![crates.io][vocoder-version]][vocoder-crate] | [![docs.rs][vocoder-docs-badge]][vocoder-docs] |
 | [`wavegraph-voices`](wavegraph-voices/) | Oscillators, filters, percussion, PCM playback, and voice allocation | [![crates.io][voices-version]][voices-crate] | [![docs.rs][voices-docs-badge]][voices-docs] |
 | [`wg338`](wg338/) | GPU-drawn four-instrument rack and step sequencer | [![crates.io][wg338-version]][wg338-crate] | [![controls][controls-badge]][wg338-docs] |
 
@@ -275,6 +275,10 @@ guides for their credits and distribution notices.
 [vm-crate]: https://crates.io/crates/wavegraph-vm
 [vm-docs-badge]: https://docs.rs/wavegraph-vm/badge.svg
 [vm-docs]: https://docs.rs/wavegraph-vm/
+[vocoder-version]: https://img.shields.io/crates/v/wavegraph-vocoder?logo=rust
+[vocoder-crate]: https://crates.io/crates/wavegraph-vocoder
+[vocoder-docs-badge]: https://docs.rs/wavegraph-vocoder/badge.svg
+[vocoder-docs]: https://docs.rs/wavegraph-vocoder/
 [voices-version]: https://img.shields.io/crates/v/wavegraph-voices?logo=rust
 [voices-crate]: https://crates.io/crates/wavegraph-voices
 [voices-docs-badge]: https://docs.rs/wavegraph-voices/badge.svg

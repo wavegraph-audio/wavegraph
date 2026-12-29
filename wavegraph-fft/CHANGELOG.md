@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-29)
 
 - Require Rust 1.101 to inline functions with target features. Check CPU
   support when constructing native plans and use bounds-checked sample
   access throughout the scalar and SIMD transforms.
-
+- Share transform kernels between the scalar and SIMD backends and
+  between builds with and without `std`.
 - Share the prime-length FFT butterflies across SSE, Neon, FCMA, and
   WebAssembly SIMD. The kernels no longer require a source generator.
 - Add `PackedRealFft` for bidirectional, in-place real transforms.

@@ -1,7 +1,7 @@
 [package]
 name = "wavegraph-codec"
 description = "Shared allocation-free packet decoding primitives for WaveGraph"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version.workspace = true
 license = "MPL-2.0"
