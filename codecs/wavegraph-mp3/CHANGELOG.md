@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2 (2026-12-29)
+
+- Add a Layer III packet reader under `alloc`. Read Xing, Info, and
+  VBRI headers and apply LAME delay and padding when trimming audio.
+- Require Rust 1.101 for the FFT backend.
+
 ## 0.3.1 (2026-12-27)
 
 - Rebuild the Layer III bit reservoir after a seek with `prime_with_scratch`

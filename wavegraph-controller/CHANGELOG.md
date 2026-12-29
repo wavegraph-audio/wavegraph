@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 (2026-12-29)
+
+- Share panel input decoding and LED feedback across controller
+  mappings through `panel` and `Mapping`. Preserve the existing
+  `mix_ultra` imports for Mix Ultra clients.
+
 ## 0.3.0 (2026-12-27)
 
 - Compile MIDI mappings from TOML. Add experimental support for the

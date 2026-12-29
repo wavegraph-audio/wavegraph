@@ -58,18 +58,18 @@ vibefm = "0.2.0"
 wavegraph = { version = "0.3.0", path = "wavegraph", default-features = false }
 wavegraph-arp = { version = "0.3.0", path = "wavegraph-arp" }
 wavegraph-audio = { version = "0.3.0", path = "wavegraph-audio" }
-wavegraph-codec = { version = "0.3.0", path = "wavegraph-codec", default-features = false }
-wavegraph-aac = { version = "0.3.0", path = "codecs/wavegraph-aac", default-features = false }
+wavegraph-codec = { version = "0.3.1", path = "wavegraph-codec", default-features = false }
+wavegraph-aac = { version = "0.3.1", path = "codecs/wavegraph-aac", default-features = false }
 wavegraph-alac = { version = "0.3.0", path = "codecs/wavegraph-alac", default-features = false }
-wavegraph-flac = { version = "0.3.0", path = "codecs/wavegraph-flac", default-features = false }
-wavegraph-mp3 = { version = "0.3.1", path = "codecs/wavegraph-mp3", default-features = false }
-wavegraph-pcm = { version = "0.3.0", path = "codecs/wavegraph-pcm", default-features = false }
-wavegraph-vorbis = { version = "0.3.0", path = "codecs/wavegraph-vorbis", default-features = false }
+wavegraph-flac = { version = "0.3.1", path = "codecs/wavegraph-flac", default-features = false }
+wavegraph-mp3 = { version = "0.3.2", path = "codecs/wavegraph-mp3", default-features = false }
+wavegraph-pcm = { version = "0.3.1", path = "codecs/wavegraph-pcm", default-features = false }
+wavegraph-vorbis = { version = "0.3.1", path = "codecs/wavegraph-vorbis", default-features = false }
 wavegraph-compiler = { version = "0.3.0", path = "wavegraph-compiler" }
-wavegraph-controller = { version = "0.3.0", path = "wavegraph-controller" }
+wavegraph-controller = { version = "0.3.1", path = "wavegraph-controller" }
 wavegraph-dj-core = { version = "0.3.0", path = "wavegraph-dj-core" }
 wavegraph-lfo = { version = "0.3.0", path = "wavegraph-lfo" }
-wavegraph-media = { version = "0.3.0", path = "wavegraph-media", default-features = false }
+wavegraph-media = { version = "0.3.1", path = "wavegraph-media", default-features = false }
 wavegraph-core = { version = "0.3.0", path = "wavegraph-core" }
 wavegraph-delay = { version = "0.3.0", path = "wavegraph-delay" }
 wavegraph-dsp = { version = "0.3.0", path = "wavegraph-dsp" }
@@ -84,7 +84,7 @@ wavegraph-remote = { version = "0.3.0", path = "wavegraph-remote", default-featu
 wavegraph-sequencer = { version = "0.3.0", path = "wavegraph-sequencer" }
 wavegraph-ui = { version = "0.3.0", path = "wavegraph-ui" }
 wavegraph-vm = { version = "0.3.0", path = "wavegraph-vm" }
-wavegraph-vocoder = { version = "0.3.0-pre", path = "wavegraph-vocoder" }
+wavegraph-vocoder = { version = "0.3.0", path = "wavegraph-vocoder" }
 wavegraph-voices = { version = "0.3.0", path = "wavegraph-voices" }
 wavegraph-303 = { version = "0.3.0", path = "instruments/wavegraph-303" }
 wavegraph-808 = { version = "0.3.0", path = "instruments/wavegraph-808" }
