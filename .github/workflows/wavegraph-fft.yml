@@ -102,14 +102,6 @@ jobs:
           cargo check -p wavegraph-fft --locked --lib --target aarch64-unknown-linux-gnu --all-features
           cargo check -p wavegraph-fft --locked --tests --target wasm32-unknown-unknown --features wasm_simd,mdct
           cargo check -p wavegraph-fft --locked --lib --no-default-features --target wasm32-unknown-unknown --features wasm_simd
-      - name: Check generated prime butterflies
-        if: matrix.rust == 'stable'
-        working-directory: wavegraph-fft
-        run: |
-          for arch in sse neon fcma wasm_simd; do
-            cargo run --locked --manifest-path tools/gen_simd_butterflies/Cargo.toml -- \
-              "$arch" 7 11 13 17 19 23 29 31 --check "src/$arch/${arch}_prime_butterflies.rs"
-          done
 
   arm64:
     runs-on: ubuntu-24.04-arm

@@ -15,15 +15,15 @@ use crate::{
     plan::bluestein_len,
 };
 
-/// The largest direct kernel has length 32. A generated
-/// prime and a handwritten butterfly must never claim the same length.
+/// The largest direct kernel has length 32. The shared prime kernels and
+/// the backend's own butterflies must never claim the same length.
 pub(crate) struct Butterflies([bool; 33]);
 
 impl Butterflies {
-    pub(crate) const fn new(hand: &[usize], primes: &[usize]) -> Self {
+    pub(crate) const fn new(hand: &[usize]) -> Self {
         let mut result = Self([false; 33]);
         result.add(hand);
-        result.add(primes);
+        result.add(super::prime::LENGTHS);
         result
     }
 
@@ -252,7 +252,6 @@ macro_rules! simd_planner {
         $name:ident, $available:expr,
         vectors: $v32:ty, $v64:ty,
         stages: $radix4:ident, $radixn:ident, $rader:ident, $bluestein:ident,
-        primes: $primes:ident,
         butterflies: { $($len:literal => ($f32:ident, $f64:ident)),+ $(,)? }
     ) => {
         use alloc::sync::Arc;
@@ -264,9 +263,7 @@ macro_rules! simd_planner {
             simd::planner::{Butterflies, Recipe, Recipes},
         };
 
-        const BUTTERFLIES: Butterflies = Butterflies::new(
-            &[$($len),+], $primes::prime_butterfly_lens()
-        );
+        const BUTTERFLIES: Butterflies = Butterflies::new(&[$($len),+]);
 
         $(#[$doc])*
         pub struct $name<T: FftNum> {
@@ -330,8 +327,11 @@ macro_rules! simd_planner {
                     Recipe::Butterfly(n) => match *n {
                         $($len => if single { Arc::new($f32::new(dir)) } else { Arc::new($f64::new(dir)) },)+
                         // SAFETY: new checked the backend and precision. Only
-                        // generated lengths remain after the handwritten cases.
-                        _ => unsafe { $primes::construct_prime_butterfly(*n, dir) },
+                        // prime lengths remain after the handwritten cases.
+                        _ => unsafe {
+                            if single { crate::simd::prime::plan::<T, $v32>(*n, dir) }
+                            else { crate::simd::prime::plan::<T, $v64>(*n, dir) }
+                        },
                     },
                     Recipe::Radix4 { k, base } => {
                         let base = self.build(base, dir)?;
@@ -368,11 +368,28 @@ macro_rules! simd_planner {
 
             #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
             #[cfg_attr(not(target_arch = "wasm32"), test)]
+            fn prime_butterflies_match_dft() {
+                use crate::test_utils::check_fft_algorithm;
+
+                let mut single = $name::<f32>::new().expect("backend available for kernel tests");
+                let mut double = $name::<f64>::new().expect("backend available for kernel tests");
+                for &len in crate::simd::prime::LENGTHS {
+                    for dir in [FftDirection::Forward, FftDirection::Inverse] {
+                        let f32_plan = single.plan_fft(len, dir).expect("valid prime length");
+                        let f64_plan = double.plan_fft(len, dir).expect("valid prime length");
+                        check_fft_algorithm(f32_plan.as_ref(), len, dir);
+                        check_fft_algorithm(f64_plan.as_ref(), len, dir);
+                    }
+                }
+            }
+
+            #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+            #[cfg_attr(not(target_arch = "wasm32"), test)]
             fn recipes_match_the_available_kernels() {
                 crate::simd::planner::tests::check_recipes(&BUTTERFLIES);
 
                 let mut planner = $name::<f64>::new().expect("backend available for kernel tests");
-                for len in [$($len,)*].into_iter().chain($primes::prime_butterfly_lens().iter().copied()) {
+                for len in [$($len,)*] {
                     assert_eq!(planner.plan_fft_forward(len).expect("valid transform dimensions").len(), len);
                 }
 

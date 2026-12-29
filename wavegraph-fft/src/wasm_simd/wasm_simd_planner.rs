@@ -1,8 +1,8 @@
 use super::wasm_simd_vector::{WasmVector32, WasmVector64};
 use super::{
     wasm_simd_bluesteins::WasmSimdBluesteins, wasm_simd_butterflies::*,
-    wasm_simd_prime_butterflies, wasm_simd_raders::WasmSimdRaders,
-    wasm_simd_radix4::WasmSimdRadix4, wasm_simd_radixn::WasmSimdRadixN,
+    wasm_simd_raders::WasmSimdRaders, wasm_simd_radix4::WasmSimdRadix4,
+    wasm_simd_radixn::WasmSimdRadixN,
 };
 use crate::simd::planner::simd_planner;
 
@@ -28,7 +28,6 @@ simd_planner! {
     FftPlannerWasmSimd, true,
     vectors: WasmVector32, WasmVector64,
     stages: WasmSimdRadix4, WasmSimdRadixN, WasmSimdRaders, WasmSimdBluesteins,
-    primes: wasm_simd_prime_butterflies,
     butterflies: {
         1 => (WasmSimdF32Butterfly1, WasmSimdF64Butterfly1),
         2 => (WasmSimdF32Butterfly2, WasmSimdF64Butterfly2),
