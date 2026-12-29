@@ -9,7 +9,7 @@
 //! other. In particular never cancel a client read and reuse this exchange.
 //! Neither the interrupt handlers nor CPU1 wait on this path.
 
-use super::medium::Medium;
+use super::{READ_SECTORS as RUN, medium::Medium};
 use core::{
     cell::{Cell, RefCell},
     convert::Infallible,
@@ -28,20 +28,29 @@ const READ_TICKS: u32 = fm1::time::Timers::CRYSTAL_HZ / 4_000;
 // Fast status polls should usually run to the time limit. Retain a
 // finite count as a backstop if the hardware clock stops advancing.
 const POLL_LIMIT: usize = 256;
+// Keep the executor's bound on fresh cache handoffs independent of
+// the size of the storage command being tested.
+const HANDOFF_LIMIT: usize = 4;
 
-/// Poll one physical READ without unwinding the entire storage task for
-/// every USB packet. The FM-1 bulk driver checks the controller and wakes
-/// itself while waiting. A four-sector read has 32 data packets of 64 bytes.
+/// Coalesce self-wakes from polled USB packets within one audio READ.
+/// The command and status wrappers poll in both builds. In IRQ mode
+/// only the data batches can sleep waiting for a hardware wake.
 ///
 /// Coalesce those wakes only inside the audio transfer. On either limit
 /// we schedule the real task unconditionally, so even a stalled clock or
 /// a lost inner wake cannot strand the transfer. The outer task still owns
 /// timeouts and reconnection. Panel and DAC interrupts remain enabled.
+///
+/// A batch can finish while the no-op waker is installed. If that happens
+/// before the snapshot, the local loop or its bounded wake makes progress.
+/// If the snapshot says armed, the real poll sees completion or installs
+/// the task waker. Never sleep based on the snapshot alone.
 #[inline(never)]
 pub(super) fn poll_read<F: Future>(
     mut read: Pin<&mut F>,
     cx: &mut Context<'_>,
     audio: bool,
+    mut armed: impl FnMut() -> bool,
     mut cycles: impl FnMut() -> u32,
 ) -> Poll<F::Output> {
     if !audio {
@@ -53,6 +62,10 @@ pub(super) fn poll_read<F: Future>(
     for _ in 0..POLL_LIMIT {
         if let Poll::Ready(result) = read.as_mut().poll(&mut local) {
             return Poll::Ready(result);
+        }
+        if armed() {
+            // This poll also observes a batch that has just completed.
+            return read.poll(cx);
         }
         // The free-running timer wraps about every 179 seconds.
         if cycles().wrapping_sub(start) >= READ_TICKS {
@@ -102,6 +115,12 @@ impl Reply {
 /// stale LOAD from crossing over to a replacement drive.
 #[derive(Default)]
 pub(super) struct Exchange {
+    #[cfg(feature = "usb-queue")]
+    pub closing: Cell<bool>,
+    #[cfg(feature = "usb-queue")]
+    pub pcm: Cell<Option<crate::stream::PcmDemand>>,
+    #[cfg(feature = "usb-queue")]
+    pub pair_active: Cell<bool>,
     pub action: Cell<&'static str>,
     pub mounted: Cell<bool>,
     pub awaiting_root: Cell<bool>,
@@ -113,8 +132,8 @@ pub(super) struct Exchange {
 
 impl Exchange {
     /// The port runs first in select. When FAT posts another audio sector
-    /// later in the same poll, let the port serve it immediately. A cached
-    /// four-sector run can take just one trip through the executor.
+    /// later in the same poll, let the port serve it immediately. Allow
+    /// one cached run for a known PCM packet, otherwise four handoffs.
     ///
     /// Retry only a fresh handoff. An outstanding physical READ, a drive
     /// in recovery, and a decoder yield must each return to the executor.
@@ -126,13 +145,20 @@ impl Exchange {
         mut cycles: impl FnMut() -> u32,
     ) -> Poll<F::Output> {
         let start = cycles();
-        for turn in 0..=RUN {
+        #[cfg(feature = "usb-queue")]
+        const MAX: usize = RUN;
+        #[cfg(not(feature = "usb-queue"))]
+        const MAX: usize = HANDOFF_LIMIT;
+        for turn in 0..=MAX {
             self.audio_posted.set(false);
             let result = session.as_mut().poll(cx);
             if result.is_ready() || !self.audio_posted.get() {
                 return result;
             }
-            if turn == RUN || cycles().wrapping_sub(start) >= READ_TICKS {
+            let limit = HANDOFF_LIMIT;
+            #[cfg(feature = "usb-queue")]
+            let limit = if self.pcm.get().is_some() { RUN } else { limit };
+            if turn >= limit || cycles().wrapping_sub(start) >= READ_TICKS {
                 break;
             }
         }
@@ -211,13 +237,25 @@ const BURST_LIMIT: u8 = 3;
 
 // Two files can cross cluster boundaries in different FAT sectors.
 // Keep both isolated lookups without evicting either audio run.
-const RUN: usize = 4;
-const SLOTS: usize = 2 + 2 * RUN;
+const SLOTS: usize = if cfg!(feature = "usb-queue") {
+    2
+} else {
+    2 + 2 * RUN
+};
+
+#[cfg(feature = "usb-queue")]
+pub(super) struct Ahead {
+    pub block: u32,
+    pub victim: usize,
+    pub next: Option<u32>,
+}
 
 /// This belongs to one physical connection. Reattachment always starts
 /// with empty tags, including when reusing the same logical mount.
 pub(super) struct ReadBuffer {
     pub sectors: [Sector; SLOTS],
+    #[cfg(feature = "usb-queue")]
+    pub pages: [fm1::usb_host::CachePage; 2],
     singles: [Option<u32>; 2],
     replace: usize,
     promote: Option<u32>,
@@ -226,8 +264,27 @@ pub(super) struct ReadBuffer {
 }
 
 impl ReadBuffer {
-    pub const fn new() -> Self {
+    #[cfg(any(not(feature = "usb-queue"), test))]
+    pub fn new() -> Self {
+        #[cfg(feature = "usb-queue")]
+        {
+            extern crate alloc;
+            use alloc::boxed::Box;
+            Self::from_pages(Box::leak(Box::new([[[0; BLOCK_SIZE]; RUN]; 2])))
+        }
+        #[cfg(not(feature = "usb-queue"))]
+        Self::empty()
+    }
+
+    #[cfg(feature = "usb-queue")]
+    pub fn from_pages(pages: &'static mut [[Sector; RUN]; 2]) -> Self {
+        Self::empty(pages.each_mut().map(fm1::usb_host::CachePage::new))
+    }
+
+    fn empty(#[cfg(feature = "usb-queue")] pages: [fm1::usb_host::CachePage; 2]) -> Self {
         Self {
+            #[cfg(feature = "usb-queue")]
+            pages,
             sectors: [[0; BLOCK_SIZE]; SLOTS],
             singles: [None; 2],
             replace: 0,
@@ -237,7 +294,27 @@ impl ReadBuffer {
         }
     }
 
-    fn forget(&mut self) {
+    fn run(&mut self, i: usize) -> &mut [Sector] {
+        #[cfg(feature = "usb-queue")]
+        {
+            self.pages[i].storage().expect("completed cache loan")
+        }
+        #[cfg(not(feature = "usb-queue"))]
+        {
+            &mut self.sectors[Self::base(i)..][..RUN]
+        }
+    }
+
+    fn sector(&mut self, slot: usize) -> &Sector {
+        #[cfg(feature = "usb-queue")]
+        if slot >= 2 {
+            let n = slot.wrapping_sub(2);
+            return &self.run(n / RUN)[n % RUN];
+        }
+        &self.sectors[slot]
+    }
+
+    pub fn forget(&mut self) {
         self.singles = [None; 2];
         self.replace = 0;
         self.promote = None;
@@ -274,6 +351,10 @@ impl ReadBuffer {
 }
 
 impl Server {
+    pub(super) fn singles_only(&self) -> bool {
+        self.failed_bursts >= BURST_LIMIT
+    }
+
     pub fn has_pending(&self, exchange: &Exchange) -> bool {
         self.pending.is_some() || exchange.request.signaled()
     }
@@ -315,9 +396,90 @@ impl Server {
         block
     }
 
+    // Keep an exact hit on the previous successor eligible even if this
+    // request has no packet hint. Only scheduling a new pair needs one.
+    #[cfg(feature = "usb-queue")]
+    pub fn ahead(&self, exchange: &Exchange, buffer: &ReadBuffer) -> Option<Ahead> {
+        let block = self.pending?;
+        let blocks = self.blocks?;
+        if exchange.action.get() != "AUDIO"
+            || self.in_flight.is_some()
+            || self.singles_only()
+            || !block.is_multiple_of(8)
+            || block.checked_add(8)? > blocks
+            || !self.medium.may_prefetch(block)
+            || buffer.singles.contains(&Some(block))
+            || buffer.runs.iter().any(|r| r.contains(&block))
+        {
+            return None;
+        }
+        let victim = buffer
+            .runs
+            .iter()
+            .position(|r| !r.is_empty() && r.end == block)?;
+        let next = (block.checked_add(16).is_some_and(|end| end <= blocks)
+            && self.medium.may_pair(block, exchange.pcm.get())
+            && !buffer
+                .runs
+                .iter()
+                .any(|r| r.contains(&block.saturating_add(8))))
+        .then(|| block.saturating_add(8));
+        Some(Ahead {
+            block,
+            victim,
+            next,
+        })
+    }
+
+    #[cfg(feature = "usb-queue")]
+    pub fn begin_pair(&mut self, buffer: &mut ReadBuffer, plan: &Ahead) {
+        buffer.runs[plan.victim] = 0..0;
+        buffer.promote = None;
+        self.in_flight = Some(ReadKind::Burst);
+    }
+
+    #[cfg(feature = "usb-queue")]
+    pub fn publish_first(&mut self, exchange: &Exchange, block: u32, sector: &Sector) {
+        // Keep Burst until both commands complete so a failed successor
+        // counts once on reentry. The demand has already been satisfied.
+        self.medium.record(block, sector);
+        self.pending = None;
+        exchange.reply.publish(sector);
+    }
+
+    #[cfg(feature = "usb-queue")]
+    pub fn install(&mut self, buffer: &mut ReadBuffer, plan: &Ahead) {
+        buffer.runs[plan.victim] = plan.block..plan.block.saturating_add(8);
+        buffer.victim = plan.victim ^ 1;
+        buffer.promote = None;
+        self.in_flight = None;
+    }
+
+    // At a fragmented cluster switch there may be no physical continuation.
+    // A PCM body read still benefits from a burst. Use the deck's preferred
+    // cache page only after FAT requests a real sector and the volume
+    // confirms room for a whole run. Do not speculate during recovery.
+    fn burst_page(
+        &self,
+        buffer: &mut ReadBuffer,
+        block: u32,
+        #[cfg(feature = "usb-queue")] exchange: &Exchange,
+    ) -> Option<usize> {
+        let page = buffer.continuation(block);
+        #[cfg(feature = "usb-queue")]
+        if page.is_none()
+            && self.in_flight.is_none()
+            && let Some(pcm) = exchange.pcm.get()
+            && self.medium.same_cluster(block, 8)
+        {
+            return Some(usize::from(pcm.second));
+        }
+        page
+    }
+
     /// FAT still requests one sector at a time. Once audio reads become
-    /// sequential, share command and status overhead across up to
-    /// four sectors. Never assume the next FAT cluster is contiguous.
+    /// sequential, share command and status overhead across one run.
+    /// Never assume the next FAT cluster is contiguous.
     pub async fn transfer<E>(
         &mut self,
         exchange: &Exchange,
@@ -335,15 +497,20 @@ impl Server {
         if !audio || self.in_flight.is_some() {
             buffer.forget();
         }
-        let batch = audio && self.failed_bursts < BURST_LIMIT && self.medium.may_prefetch(block);
+        let batch = audio && !self.singles_only() && self.medium.may_prefetch(block);
         let slot = if let Some(hit) = buffer.hit(block) {
             hit
         } else if batch
-            && let Some(i) = buffer.continuation(block)
+            && let Some(i) = self.burst_page(
+                buffer,
+                block,
+                #[cfg(feature = "usb-queue")]
+                exchange,
+            )
             && let Some(blocks) = self.blocks
             && block < blocks
         {
-            // Stop at the next four-sector boundary to limit speculation
+            // Stop at the next run boundary to limit speculation
             // on fragmented disks. Also clip the last group to the device.
             let width = u32::try_from(RUN).expect("small run");
             let offset = block.checked_rem(width).expect("nonzero run");
@@ -359,7 +526,7 @@ impl Server {
             } else {
                 ReadKind::Single
             });
-            fetch(block, &mut buffer.sectors[start..][..len]).await?;
+            fetch(block, &mut buffer.run(i)[..len]).await?;
             buffer.runs[i] = block..block.saturating_add(count);
             buffer.victim = i ^ 1;
             start
@@ -379,7 +546,7 @@ impl Server {
         };
         self.in_flight = None;
         // Fingerprint exactly the requested bytes, even for a cache hit.
-        let sector = &buffer.sectors[slot];
+        let sector = buffer.sector(slot);
         self.medium.record(block, sector);
         self.pending = None;
         exchange.reply.publish(sector);
@@ -473,10 +640,19 @@ mod tests {
             }
             Err::<(), _>(42)
         });
-        assert!(poll_read(read.as_mut(), &mut cx, false, || unreachable!()).is_pending());
+        assert!(
+            poll_read(
+                read.as_mut(),
+                &mut cx,
+                false,
+                || unreachable!(),
+                || unreachable!()
+            )
+            .is_pending()
+        );
         assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
         assert_eq!(
-            poll_read(read.as_mut(), &mut cx, true, || 0),
+            poll_read(read.as_mut(), &mut cx, true, || false, || 0),
             Poll::Ready(Err(42))
         );
         assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
@@ -496,16 +672,72 @@ mod tests {
             u32::MAX
                 .wrapping_add(u32::try_from(polls.get()).expect("bounded polls") * (READ_TICKS / 2))
         };
-        assert!(poll_read(read.as_mut(), &mut cx, true, clock).is_pending());
+        assert!(poll_read(read.as_mut(), &mut cx, true, || false, clock).is_pending());
         assert_eq!(polls.get(), 2);
         assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
-        assert!(poll_read(read.as_mut(), &mut cx, true, || 0).is_pending());
+        assert!(poll_read(read.as_mut(), &mut cx, true, || false, || 0).is_pending());
         assert_eq!(polls.get(), 2 + POLL_LIMIT);
         assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
     }
 
     #[test]
-    fn cached_audio_handoffs_finish_a_run_before_yielding() {
+    fn an_interrupt_owned_batch_sleeps_on_the_real_waker() {
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+        let polls = Cell::new(0);
+        let real = Cell::new(false);
+        let mut read = core::pin::pin!(core::future::poll_fn(|cx| {
+            polls.set(polls.get() + 1);
+            real.set(cx.waker().will_wake(&waker));
+            Poll::<()>::Pending
+        }));
+        // Two polls of the command wrapper, then USB0 takes the data.
+        let armed = || polls.get() >= 3;
+        assert!(poll_read(read.as_mut(), &mut cx, true, armed, || 0).is_pending());
+        assert_eq!(polls.get(), 4);
+        assert!(real.get());
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 0, "no self-wake");
+    }
+
+    #[test]
+    fn a_completion_racing_the_armed_check_cannot_strand_an_audio_read() {
+        // The last packet woke only the local no-op waker. If we
+        // sampled Armed just before it arrived, repoll with the task
+        // waker. If we sampled Done, exercise both budget outcomes.
+        for (saw_armed, expired) in [(true, true), (false, true), (false, false)] {
+            let wakes = Arc::new(Wakes::default());
+            let waker = Waker::from(wakes.clone());
+            let mut cx = Context::from_waker(&waker);
+            let done = Cell::new(false);
+            let waiter = Cell::new(None);
+            let mut read = core::pin::pin!(core::future::poll_fn(|cx| {
+                if done.get() {
+                    assert_eq!(cx.waker().will_wake(&waker), saw_armed);
+                    return Poll::Ready(42);
+                }
+                waiter.set(Some(cx.waker().clone()));
+                Poll::Pending
+            }));
+            let interrupt = || {
+                assert!(!done.replace(true));
+                waiter.take().expect("registered").wake();
+                saw_armed
+            };
+            let clock = || if done.get() && expired { READ_TICKS } else { 0 };
+            let mut result = poll_read(read.as_mut(), &mut cx, true, interrupt, clock);
+            if expired && !saw_armed {
+                assert!(result.is_pending());
+                assert_eq!(wakes.0.swap(0, Ordering::Relaxed), 1);
+                result = poll_read(read.as_mut(), &mut cx, true, || unreachable!(), clock);
+            }
+            assert_eq!(result, Poll::Ready(42));
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn four_cached_audio_handoffs_finish_before_yielding() {
         let exchange = Exchange::default();
         exchange.action.set("AUDIO");
         let mut disk = Disk {
@@ -518,12 +750,11 @@ mod tests {
         };
         let mut buffer = ReadBuffer::new();
         buffer.runs[0] = 32..36;
-        let start = ReadBuffer::base(0);
-        for (i, sector) in buffer.sectors[start..][..RUN].iter_mut().enumerate() {
+        for (i, sector) in buffer.run(0).iter_mut().enumerate() {
             sector.fill(u8::try_from(32 + i).expect("cached sector"));
         }
         let service = async {
-            for _ in 0..=RUN {
+            for _ in 0..=HANDOFF_LIMIT {
                 server
                     .transfer(&exchange, &mut buffer, async |_, _| Err(()))
                     .await
@@ -571,8 +802,36 @@ mod tests {
         assert_eq!(polls.get(), 2);
         let result = exchange.poll_audio(session.as_mut(), &mut cx, || 0);
         assert!(result.is_pending());
-        assert_eq!(polls.get(), 3 + RUN);
+        assert_eq!(polls.get(), 3 + 4, "four fresh handoffs at either width");
         assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
+        #[cfg(feature = "usb-queue")]
+        {
+            exchange
+                .pcm
+                .set(crate::stream::PcmDemand::new(54, 4608, false));
+            let before = polls.get();
+            assert!(
+                exchange
+                    .poll_audio(session.as_mut(), &mut cx, || 0)
+                    .is_pending()
+            );
+            assert_eq!(polls.get() - before, 1 + RUN);
+            let before = polls.get();
+            let clock = || {
+                if polls.get() == before {
+                    u32::MAX
+                } else {
+                    READ_TICKS
+                }
+            };
+            assert!(
+                exchange
+                    .poll_audio(session.as_mut(), &mut cx, clock)
+                    .is_pending()
+            );
+            assert_eq!(polls.get() - before, 1);
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 4);
+        }
     }
 
     #[test]
@@ -714,8 +973,8 @@ mod tests {
                 (68, 4),
                 (36, 1),
                 (37, 1),
-                (56, 4),
-                (72, 4)
+                (56, RUN),
+                (72, RUN)
             ]
         );
     }
@@ -829,7 +1088,7 @@ mod tests {
                 (end - 2, 1),
                 (end - 1, 1),
                 (7, 1),
-                (8, 4),
+                (8, RUN),
                 (9, 1),
             ]
         );
@@ -851,7 +1110,7 @@ mod tests {
         // the partial response nor the other deck's old run is reusable.
         let result = block_on(select(
             server.transfer(&exchange, &mut buffer, async |block, dst| {
-                assert_eq!((block, dst.len()), (40, 4));
+                assert_eq!((block, dst.len()), (40, RUN));
                 dst[0].fill(0xa5);
                 core::future::pending::<Result<(), ()>>().await
             }),
@@ -861,7 +1120,7 @@ mod tests {
         assert_eq!(server.pending, Some(40));
         assert!(exchange.reply.try_take().is_none());
 
-        for (sector, count) in [(40, 1), (81, 1), (82, 2)] {
+        for (sector, count) in [(40, 1), (81, 1), (82, RUN - 2)] {
             if sector != 40 {
                 exchange.request.signal(sector);
             }
@@ -889,10 +1148,27 @@ mod tests {
 
         // After each interrupted burst, fail its first single-sector
         // replay too. These retries must never count as burst failures.
-        for block in [40, 41, 44, 45, 48, 49, 50, 49, 50, 51, 52] {
+        let width = u32::try_from(RUN).expect("small run");
+        let a = 40;
+        let b = a + width;
+        let c = b + width;
+        for block in [
+            a,
+            a + 1,
+            b,
+            b + 1,
+            c,
+            c + 1,
+            c + 2,
+            c + 1,
+            c + 2,
+            c + 3,
+            c + width,
+        ] {
             exchange.request.signal(block);
-            if matches!(block, 40 | 44 | 48) {
-                for count in [4, 1] {
+            if [a, b, c].contains(&block) {
+                assert!(!server.singles_only());
+                for count in [RUN, 1] {
                     let read = server.transfer(&exchange, &mut buffer, async |lba, dst| {
                         assert_eq!((lba, dst.len()), (block, count));
                         dst[0].fill(0xa5);
@@ -913,19 +1189,21 @@ mod tests {
             assert_eq!(exchange.reply.try_take(), Some([17; BLOCK_SIZE]));
         }
         // Each replay stands alone. After the third failed burst, even
-        // 52 is a single, but repeated requests for 49 and 50 still hit.
+        // the next aligned read is a single. Both isolated slots still hit.
+        assert!(server.singles_only());
+        assert!(!Server::default().singles_only());
         assert_eq!(
             reads,
             [
-                (40, 1),
-                (41, 3),
-                (44, 1),
-                (45, 3),
-                (48, 1),
-                (49, 1),
-                (50, 1),
-                (51, 1),
-                (52, 1),
+                (a, 1),
+                (a + 1, RUN - 1),
+                (b, 1),
+                (b + 1, RUN - 1),
+                (c, 1),
+                (c + 1, 1),
+                (c + 2, 1),
+                (c + 3, 1),
+                (c + width, 1),
             ]
         );
     }
@@ -1080,3 +1358,117 @@ mod tests {
         assert!(restored.get());
     }
 }
+
+#[cfg(all(test, feature = "usb-queue"))]
+mod queue_tests {
+    use super::*;
+    use embassy_futures::block_on;
+
+    fn mounted(cluster: u8) -> (Server, Exchange, ReadBuffer) {
+        let mut s = Server {
+            blocks: Some(512),
+            pending: Some(72),
+            ..Server::default()
+        };
+        let x = Exchange::default();
+        x.action.set("AUDIO");
+        // The cached run ends at sector 72. This packet begins there
+        // and needs a ninth sector at 80 in the same 32-sector cluster.
+        x.pcm
+            .set(crate::stream::PcmDemand::new(8 * 512, 4608, false));
+        let mut boot = [0; 512];
+        boot[11..13].copy_from_slice(&512u16.to_le_bytes());
+        boot[13] = cluster;
+        boot[14] = 32;
+        boot[16] = 1;
+        boot[32..36].copy_from_slice(&512u32.to_le_bytes());
+        boot[36] = 32;
+        boot[44] = 2;
+        boot[66] = 0x29;
+        boot[67] = 1;
+        boot[510..].copy_from_slice(&[0x55, 0xaa]);
+        s.medium.record(0, &boot);
+        s.medium.record(64, &[1; 512]);
+        let mut buf = ReadBuffer::new();
+        buf.runs = [64..72, 144..152];
+        buf.run(1).fill([0x88; 512]);
+        (s, x, buf)
+    }
+
+    #[test]
+    fn only_a_packet_crossing_the_run_can_queue_a_successor() {
+        let (s, x, buf) = mounted(32);
+        let plan = || s.ahead(&x, &buf).expect("eligible for a staged hit");
+        for second in [false, true] {
+            for (bytes, next) in [(4096, None), (4097, Some(80))] {
+                x.pcm
+                    .set(crate::stream::PcmDemand::new(8 * 512, bytes, second));
+                assert_eq!(plan().next, next);
+            }
+            // A compressed frame or a header follows the PCM turn.
+            x.pcm.set(None);
+            let p = plan();
+            assert_eq!((p.block, p.next, p.victim), (72, None, 0));
+        }
+    }
+
+    #[test]
+    fn queue_requires_actual_continuation_and_a_complete_same_cluster_pair() {
+        let (mut s, x, mut buf) = mounted(32);
+        let p = s.ahead(&x, &buf).expect("queued plan");
+        assert_eq!((p.block, p.next, p.victim), (72, Some(80), 0));
+        s.blocks = Some(87);
+        assert!(s.ahead(&x, &buf).expect("queued plan").next.is_none());
+        s.blocks = Some(79);
+        assert!(s.ahead(&x, &buf).is_none());
+        s.blocks = Some(512);
+        s.pending = Some(u32::MAX - 7);
+        assert!(s.ahead(&x, &buf).is_none());
+        s.pending = Some(72);
+        buf.singles[0] = Some(72);
+        assert!(s.ahead(&x, &buf).is_none());
+        buf.singles[0] = None;
+        x.action.set("FAT");
+        assert!(s.ahead(&x, &buf).is_none());
+        x.action.set("AUDIO");
+        s.failed_bursts = BURST_LIMIT;
+        assert!(s.ahead(&x, &buf).is_none());
+        s.failed_bursts = 0;
+        buf.forget();
+        assert!(s.ahead(&x, &buf).is_none());
+        let (s, x, buf) = mounted(16);
+        assert!(s.ahead(&x, &buf).expect("queued plan").next.is_none());
+    }
+    #[test]
+    fn queued_credit_tracks_demand_not_prediction() {
+        let (mut s, x, mut buf) = mounted(32);
+        let p = s.ahead(&x, &buf).expect("queued plan");
+        assert!(!x.closing.get() && !x.pair_active.get());
+        s.begin_pair(&mut buf, &p);
+        assert!(buf.runs[0].is_empty() && s.ahead(&x, &buf).is_none());
+        assert!(x.reply.try_take().is_none());
+        buf.run(0).fill([0xab; 512]);
+        s.publish_first(&x, 72, &buf.run(0)[0]);
+        assert_eq!(x.reply.try_take(), Some([0xab; 512]));
+        assert!(s.pending.is_none() && s.in_flight.is_some());
+        s.install(&mut buf, &p);
+        assert!(x.reply.try_take().is_none());
+        assert!(buf.hit(80).is_none());
+        assert_eq!(buf.runs[1], 144..152);
+        s.pending = Some(145);
+        block_on(s.transfer(&x, &mut buf, async |_, _| Err(()))).expect("cache hit");
+        assert_eq!(x.reply.try_take(), Some([0x88; 512]));
+        s.pending = Some(80);
+        x.pcm.set(None);
+        let q = s.ahead(&x, &buf).expect("queued plan");
+        assert_eq!(q.next, None);
+        buf.run(q.victim).fill([0xcd; 512]);
+        s.install(&mut buf, &q);
+        block_on(s.transfer(&x, &mut buf, async |_, _| Err(()))).expect("cache hit");
+        assert_eq!(x.reply.try_take(), Some([0xcd; 512]));
+        assert!(x.reply.try_take().is_none());
+    }
+}
+
+#[cfg(all(test, feature = "usb-queue"))]
+mod pcm_tests;

@@ -44,13 +44,13 @@ repository = "https://github.com/wavegraph-audio/wavegraph"
 
 [workspace.dependencies]
 bytemuck = { version = "1.25.2", default-features = false }
-fm1 = "0.3.6"
+fm1 = "0.3.7"
 fm1-assets = { version = "0.3.0", default-features = false }
 fm1-audio = { version = "0.3.2", default-features = false }
 fm1-bluetooth = "0.3.1"
 fm1-controls = "0.3.1"
 fm1-graphics = { version = "0.3.0", features = ["embedded-graphics"] }
-fm1-rticx = "0.3.0"
+fm1-rticx = "0.3.1"
 pi32v2 = { version = "0.3.1", default-features = false }
 gpui = { version = "0.3.0", default-features = false }
 heapless = { version = "0.9.4", default-features = false }

@@ -39,6 +39,89 @@ fn source_line(mut line: heapless::String<40>, status: &Status) -> (heapless::St
     (line, color)
 }
 
+#[cfg(all(feature = "usb-meter", any(target_os = "none", test)))]
+fn meter_lines([a, b]: [u16; 2], r: crate::browser::meter::Report) -> [heapless::String<40>; 2] {
+    let width = if r.singles_only {
+        1
+    } else {
+        crate::browser::READ_SECTORS
+    };
+    [
+        text(format_args!(
+            "L{a}+{b} T{} S{} C{} U{}",
+            r.elapsed, r.sectors, r.calls, r.singles
+        )),
+        #[cfg(feature = "usb-queue")]
+        text(format_args!(
+            "D{} Q{} H{} X{} {width} W{}",
+            r.wall, r.pairs, r.hits, r.max_gap_us, r.assist
+        )),
+        #[cfg(all(feature = "usb-irq", not(feature = "usb-queue")))]
+        text(format_args!(
+            "D{} G{} M{} {width} I{} W{}",
+            r.wall, r.gap, r.peak, r.irq, r.assist
+        )),
+        #[cfg(not(feature = "usb-irq"))]
+        text(format_args!(
+            "D{} G{} M{} {width}={}/{}/{}",
+            r.wall, r.gap, r.peak, r.adjacent_us, r.jump_us, r.jumps
+        )),
+    ]
+}
+
+#[cfg(all(feature = "usb-meter", test))]
+#[test]
+fn meter_fits_even_when_every_field_saturates() {
+    let v = u16::MAX;
+    let r = crate::browser::meter::Report {
+        elapsed: v,
+        sectors: v,
+        calls: v,
+        singles: v,
+        wall: v,
+        gap: v,
+        peak: v,
+        adjacent_us: v,
+        jump_us: v,
+        jumps: v,
+        singles_only: false,
+        #[cfg(feature = "usb-irq")]
+        irq: v,
+        #[cfg(feature = "usb-irq")]
+        assist: v,
+        #[cfg(feature = "usb-queue")]
+        pairs: v,
+        #[cfg(feature = "usb-queue")]
+        hits: v,
+        #[cfg(feature = "usb-queue")]
+        max_gap_us: v,
+    };
+    let [a, b] = meter_lines([v; 2], r);
+    assert_eq!(a, "L65535+65535 T65535 S65535 C65535 U65535");
+    #[cfg(feature = "usb-queue")]
+    assert_eq!(b, "D65535 Q65535 H65535 X65535 8 W65535");
+    #[cfg(all(feature = "usb-irq", not(feature = "usb-queue")))]
+    assert!(b.ends_with(" I65535 W65535"));
+    #[cfg(not(feature = "usb-irq"))]
+    assert_eq!(
+        b,
+        if cfg!(feature = "usb-read8") {
+            "D65535 G65535 M65535 8=65535/65535/65535"
+        } else {
+            "D65535 G65535 M65535 4=65535/65535/65535"
+        }
+    );
+    let mut fallback = r;
+    fallback.singles_only = true;
+    let [_, b] = meter_lines([v; 2], fallback);
+    #[cfg(feature = "usb-queue")]
+    assert_eq!(b, "D65535 Q65535 H65535 X65535 1 W65535");
+    #[cfg(all(feature = "usb-irq", not(feature = "usb-queue")))]
+    assert_eq!(b, "D65535 G65535 M65535 1 I65535 W65535");
+    #[cfg(not(feature = "usb-irq"))]
+    assert_eq!(b, "D65535 G65535 M65535 1=65535/65535/65535");
+}
+
 fn beat_name(beat: Beat) -> &'static str {
     match beat {
         Beat::Echo => "ECHO",
@@ -404,12 +487,30 @@ impl<P: Stored> Canvas<'_, P> {
         );
         self.label(120, top + step, font, &peak, WHITE);
         let mut y = top + 2 * step;
-        if let Some([a, b]) = trial {
-            let line = text(format_args!("LAST LOAD {a}+{b} ms/s"));
-            self.label(120, y, font, &line, APRICOT);
+        #[cfg(all(feature = "usb-meter", target_os = "none"))]
+        let meter = if status.packet_aes != crate::radio::PacketAes::Fault
+            && matches!(status.link, LinkState::Ready(_) | LinkState::Off)
+        {
+            trial
+                .zip(crate::browser::usb::usb_sample())
+                .map(|(load, report)| meter_lines(load, report))
+        } else {
+            None
+        };
+        #[cfg(not(all(feature = "usb-meter", target_os = "none")))]
+        let meter: Option<[heapless::String<40>; 2]> = None;
+        if let Some([load, timing]) = meter {
+            self.label(120, y, font, &load, APRICOT);
             y += step;
+            self.label(120, y, font, &timing, WHITE);
+        } else {
+            if let Some([a, b]) = trial {
+                let line = text(format_args!("LAST LOAD {a}+{b} ms/s"));
+                self.label(120, y, font, &line, APRICOT);
+                y += step;
+            }
+            self.label(120, y, font, &link, color);
         }
-        self.label(120, y, font, &link, color);
         y += step;
         #[cfg(feature = "key-lock")]
         if status.key_fault {

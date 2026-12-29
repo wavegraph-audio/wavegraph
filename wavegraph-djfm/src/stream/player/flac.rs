@@ -143,11 +143,10 @@ impl Stream {
         packet: &mut Packet,
         cycles: &mut impl FnMut() -> u32,
     ) -> Result<u16, Error<D::Error>> {
-        // Skip one four-sector run to drain read-ahead, ending on a
-        // sector boundary. Time the next four runs on a copy of the FAT
-        // cursor. A shorter tail has little sustained USB demand.
-        const RUN: usize = 4 * SECTOR;
-        const SAMPLE: usize = 4 * RUN;
+        // Drain one run of read-ahead, ending on a sector boundary.
+        // Keep the timed payload at 8 KiB for both read widths.
+        const RUN: usize = crate::browser::READ_SECTORS * SECTOR;
+        const SAMPLE: usize = 16 * SECTOR;
         let left = cursor.size() - cursor.position();
         if left < (RUN + SAMPLE) as u64 || self.remaining == Some(0) {
             return Ok(0);

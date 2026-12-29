@@ -2,6 +2,30 @@
 //! independent inputs. Host tests run the same assertions on every build.
 use super::*;
 
+/// The row just before the retained interval can be anywhere in a
+/// block. Even a full read containing that row must fit in one slice.
+fn check_detail_block(row: u32, rgb: bool) {
+    let first = DetailWindow::block_start(row, rgb);
+    let rows = if rgb { 128 } else { 256 };
+    assert!(first <= row && row - first < rows);
+    assert!(first.is_multiple_of(rows));
+    assert!(first % DETAIL_BINS + rows <= DETAIL_BINS);
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn detail_block_fits_the_ring() {
+    check_detail_block(kani::any(), kani::any());
+}
+
+#[test]
+fn every_detail_ring_offset() {
+    for row in DETAIL_BINS..2 * DETAIL_BINS {
+        check_detail_block(row, false);
+        check_detail_block(row, true);
+    }
+}
+
 /// A slot can be reused every 256 bins. Describe membership in 64-frame
 /// producer runs instead of repeating the reader's rounded end calculation.
 fn check_slot(first: u32, runs: u32, bin: u32, byte: u8) {
@@ -45,6 +69,57 @@ fn check_color(rate48: bool, row: u16, export: u8, live: u8) {
     assert_eq!(trace.display_peak(frame, offset), Some(hue << 5 | height));
     if hue != 7 && height != 0 {
         assert_ne!(trace.window(), before);
+    }
+}
+
+/// Hold the source row fixed while the needle passes it. A PWV5 word
+/// carries its own hue even before any PCM has arrived. Recording a
+/// different spectrum later must leave that same word intact.
+fn check_crossing(rate48: bool, distance: u8, word: u16, live: u8) {
+    let mut trace = Trace::EMPTY;
+    trace.rate48 = rate48;
+    trace.detail.rgb = true;
+    trace.detail.total = 512;
+    trace.detail.end = 512;
+    let peak = color_column(word.to_be_bytes());
+    assert_eq!(u16::from(peak & 31), (word >> 2) & 31);
+    if word >> 7 == 0 {
+        assert_eq!(peak >> 5, 7);
+        return;
+    }
+    assert_ne!(peak >> 5, 7);
+    trace.detail.rows[256] = peak;
+
+    let stride = trace.rate() / 75;
+    let frame = 256 * stride;
+    let offset = i32::from(distance);
+    let travel = u32::from(distance) * stride;
+    trace.position(frame - travel);
+    assert_eq!(trace.display_peak(frame, offset), Some(peak));
+    trace.record(frame, 0, live);
+    trace.position(frame + travel);
+    assert_eq!(trace.display_peak(frame, -offset), Some(peak));
+    trace.position(frame - travel);
+    assert_eq!(trace.display_peak(frame, offset), Some(peak));
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn exported_rgb_survives_the_playhead_crossing() {
+    let distance: u8 = kani::any();
+    kani::assume(distance <= 150);
+    check_crossing(kani::any(), distance, kani::any(), kani::any());
+}
+
+#[test]
+fn all_color_detail_words_across_the_needle() {
+    for word in 0..=u16::MAX {
+        check_crossing(false, 120, word, 31);
+        check_crossing(true, 120, word, 0x7f);
+    }
+    for distance in 0..=150 {
+        check_crossing(false, distance, 0xe07c, 0x7f);
+        check_crossing(true, distance, 0x03fc, 31);
     }
 }
 
@@ -101,6 +176,50 @@ fn all_visible_export_offsets_and_ring_boundaries() {
         for runs in [0, 1, 8, 9, 2047, 2048, 2049, u32::MAX] {
             for bin in [0, 1, 255, 256, 257, u32::MAX / 8, u32::MAX] {
                 check_slot(first, runs, bin, 0x51);
+            }
+        }
+    }
+}
+
+// A stationary needle can be waiting for both a decoded row near it
+// and a much later exported row. A refill must repaint only its own bin.
+fn check_refill(rate48: bool, row: u8, live: u8, export: u8) {
+    let mut trace = Trace::EMPTY;
+    trace.rate48 = rate48;
+    let stride = trace.rate() / 75;
+    let ahead = i32::from(row);
+    let near = (256 + u32::from(row)) * stride;
+    let far = 356 * stride;
+    trace.position(256 * stride);
+    trace.detail.end = 512;
+    trace.detail.total = 512;
+    trace.detail.rows[256 + usize::from(row)] = export;
+    trace.detail.rows[356] = export;
+    let fallback = Some(0xe0 | (export & 31));
+    trace.record(256 * stride - 512, 0, 31);
+    let before = trace.window();
+    assert_eq!(trace.display_peak(near, ahead), fallback);
+    trace.record(near, 0, live);
+    assert_ne!(trace.window(), before);
+    let hue = if live & 31 == 0 { 0xe0 } else { live & 0xe0 };
+    assert_eq!(trace.display_peak(near, ahead), Some(hue | (export & 31)));
+    assert_eq!(trace.display_peak(far, 100), fallback);
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn stopped_refill_only_colors_the_measured_future() {
+    let row: u8 = kani::any();
+    kani::assume((1..=14).contains(&row));
+    check_refill(kani::any(), row, kani::any(), kani::any());
+}
+
+#[test]
+fn refill_at_a_stationary_head() {
+    for row in 1..=14 {
+        for rate48 in [false, true] {
+            for live in [0, 0x20, 0x39, 0x8d, 0xff] {
+                check_refill(rate48, row, live, 0xff);
             }
         }
     }

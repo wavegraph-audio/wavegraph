@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "djfm-pcm-plan"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["usb-queue"]
+usb-queue = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

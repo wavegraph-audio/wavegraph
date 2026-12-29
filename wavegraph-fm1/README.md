@@ -2033,8 +2033,8 @@ cargo install --locked --no-default-features --version '=0.3.0' fm1-cli
 
 Set `RUSTC` to `bin/rustc` from [pi32v2-rust 1.101.0-1] and
 `PI32V2_BIN` to the `bin` directory from [pi32v2-llvm 23.1.8-6].
-Use the [FM-1 build tools] from the `fm1-cli` 0.3.0 release for the
-target specification and linker wrapper. Keep both files in the checkout.
+Use the pinned [FM-1 build tools] for the target specification and
+linker wrapper. Keep both files in the checkout.
 With `fm1-rust` and WaveGraph in sibling directories, run from the WaveGraph root
 
 ```sh
@@ -2249,7 +2249,7 @@ license) under both licenses above, without additional terms or conditions.
 [flasher-install]: https://github.com/jvitkauskas/m-flasher/blob/018e3de02f7395f576a5b49f183102e045d09535/src/ops.rs
 [flash-layout]: https://sbegueria.github.io/fm1-dev-wiki/Flash-Storage.html
 [fm1-emu]: https://github.com/joakimeriksson/fm1-emu
-[FM-1 build tools]: https://github.com/fm1-rust/fm1-rust/tree/0fd47d4b52fc321c1f24f2f5b61f05853111c3d0/fm1
+[FM-1 build tools]: https://github.com/fm1-rust/fm1-rust/tree/13089efab3d1daa9f730ad9e0587cd8049d8c017/fm1
 
 [accent-sweep]: https://www.firstpr.com.au/rwi/dfish/303-unique.html
 [audio-realism]: https://www.audiorealism.se/uploads/4/5/5/4/45545237/abl3-operation-manual.pdf

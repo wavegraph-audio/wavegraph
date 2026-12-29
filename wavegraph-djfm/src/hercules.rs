@@ -1046,6 +1046,51 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "browser")]
+    #[test]
+    fn stopped_sync_splits_pitch_and_restores_both_manual_settings() {
+        // The middle pair requires exactly 62.5 detents each way. The
+        // last pair has a single shared tempo at the two pitch limits.
+        for (low, high, up, down, target) in [
+            (12_000, 14_000, 77, -77, 12_923_077),
+            (12_000, 13_600, 63, -63, 12_750_000),
+            (11_500, 13_500, 80, -80, 12_420_000),
+        ] {
+            for (slow, fast) in [(0, 1), (1, 0)] {
+                let mut r = Rig::new();
+                for (i, bpm, pitch) in [(slow, low, 11), (fast, high, -8)] {
+                    assert!(r.controls.load_usb(i));
+                    r.controls.decks[i].usb_audio = crate::stream::State::Ready;
+                    r.controls.decks[i].pitch = pitch;
+                    r.controls.set_bpm(i, bpm);
+                }
+                let before = r.controls.decks;
+                let focus = r.controls.focus;
+                r.send([9, 0x91, 5, 127]);
+                assert_eq!(r.controls.sync_notice, (1, None));
+                assert_eq!(r.controls.focus, focus);
+                assert_eq!(r.controls.decks[slow].pitch, up);
+                assert_eq!(r.controls.decks[fast].pitch, down);
+                for (i, bpm) in [(slow, low), (fast, high)] {
+                    let deck = r.controls.decks[i];
+                    assert!(!deck.playing);
+                    assert_eq!(deck.fx_tempo(), (bpm, i64::from(target)));
+                    // The motor uses the shared tempo, including the
+                    // fraction that the displayed pitch cannot show.
+                    for (rate48, unity) in [(false, 65_510.), (true, 71_303.)] {
+                        let expected = unity * f64::from(target) / (1000. * f64::from(bpm));
+                        assert!((f64::from(deck.source_step(rate48)) - expected).abs() <= 0.5);
+                    }
+                }
+                for ch in [0x91, 0x92] {
+                    assert!(r.leds().contains(&[9, ch, 5, 127]));
+                }
+                r.send([9, 0x92, 5, 127]);
+                assert_eq!(r.controls.decks, before);
+            }
+        }
+    }
+
     #[test]
     fn sync_uses_the_pressed_strip_and_waits_for_both_faders_to_pick_up_again() {
         let mut r = Rig::new();

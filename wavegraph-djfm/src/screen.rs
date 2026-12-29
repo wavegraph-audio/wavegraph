@@ -179,6 +179,10 @@ pub(crate) struct Screen {
     #[cfg(feature = "browser")]
     scroll_start: u32,
     #[cfg(feature = "browser")]
+    last_metrics: u32,
+    #[cfg(feature = "browser")]
+    metrics_pending: bool,
+    #[cfg(feature = "browser")]
     live: [record::Stamp; 2],
     #[cfg(feature = "browser")]
     previews: [record::CuePreview; 2],
@@ -196,6 +200,10 @@ impl Screen {
             next: None,
             #[cfg(feature = "browser")]
             scroll_start: 0,
+            #[cfg(feature = "browser")]
+            last_metrics: 0,
+            #[cfg(feature = "browser")]
+            metrics_pending: false,
             #[cfg(feature = "browser")]
             live: [record::Stamp::EMPTY; 2],
             #[cfg(feature = "browser")]
@@ -284,8 +292,10 @@ impl Screen {
         }
         let layout = self.previous.is_none()
             || old.bank != controls.bank
-            || old.overview != controls.overview
-            || old.diagnostics != controls.diagnostics;
+            || old.overview != controls.overview;
+        // HOME replaces just the titles and overviews. Rebuilding the lanes
+        // here would also discard held peaks while a USB window is missing.
+        let header = layout || old.diagnostics != controls.diagnostics;
         self.previous = Some((*controls, status));
 
         // Each title occupies 18 rows and one separator. The overview
@@ -332,13 +342,46 @@ impl Screen {
                     s.buffer_ms,
                     s.supply_ms,
                     s.trial_ms,
+                    #[cfg(feature = "usb-meter")]
+                    (s.ticks / fm1::time::Timers::TICK_HZ),
                     s.sources,
                 ),
             )
         };
-        if controls.diagnostics && (layout || metrics(prior) != metrics(status)) {
-            canvas.diagnostics(mix, status);
-            dirty[4] = Some(Area::new(0, 0, 240, mix));
+        if controls.diagnostics {
+            let changed = metrics(prior) != metrics(status);
+            #[cfg(feature = "browser")]
+            let changed = {
+                // Buffer levels and BUF can change every frame. Keep sampling
+                // them, but give USB time between header transfers. Remember
+                // a change even if the next few snapshots are identical.
+                self.metrics_pending |= changed;
+                let playing = controls
+                    .decks
+                    .iter()
+                    .any(|d| d.usb && (d.playing || d.jog != 0 || d.scrub != 0));
+                let urgent = status.link != prior.link
+                    || status.packet_aes != prior.packet_aes
+                    || status.usb_fault != prior.usb_fault
+                    || status.trial_ms != prior.trial_ms;
+                #[cfg(feature = "key-lock")]
+                let urgent = urgent || status.key_fault != prior.key_fault;
+                let due =
+                    status.ticks.wrapping_sub(self.last_metrics) >= fm1::time::Timers::TICK_HZ / 4;
+                self.metrics_pending && (!playing || urgent || due)
+            };
+            if header || changed {
+                canvas.diagnostics(mix, status);
+                dirty[4] = Some(Area::new(0, 0, 240, mix));
+                #[cfg(feature = "browser")]
+                {
+                    self.last_metrics = status.ticks;
+                    self.metrics_pending = false;
+                }
+            }
+        } else if header && !layout {
+            // Titles leave black gutters and separators untouched.
+            canvas.rect(0, 0, 240, mix, BLACK);
         }
 
         for i in 0..2 {
@@ -360,12 +403,12 @@ impl Screen {
                     y,
                     usb,
                     (controls, &status),
-                    (!layout).then_some((&old, &prior)),
+                    (!header).then_some((&old, &prior)),
                 );
                 if usb.is_none() && controls.overview {
                     let (start, end) = (wave::cursor(before), wave::cursor(row));
-                    if layout || start != end {
-                        let cursor = canvas.overview(i, y + 18, start, end, layout);
+                    if header || start != end {
+                        let cursor = canvas.overview(i, y + 18, start, end, header);
                         dirty[4 + i] = Some(if dirty[4 + i].is_some() {
                             Area::new(0, y, 240, 28)
                         } else {
@@ -416,7 +459,8 @@ impl Screen {
                     || old.end_frame != live.end_frame;
                 if controls.overview
                     && !controls.diagnostics
-                    && (redraw
+                    && (header
+                        || redraw
                         || old.cursor != live.cursor
                         || (track.overview.is_empty() && old.overview != live.overview))
                 {
@@ -542,6 +586,10 @@ impl Screen {
         if layout {
             dirty = [None; 6];
             dirty[0] = Some(Area::new(0, 0, 240, 240));
+        } else if header && !controls.diagnostics {
+            // Restore both titles and the cleared gaps in a single window.
+            dirty[4] = Some(Area::new(0, 0, 240, mix));
+            dirty[5] = None;
         }
         dirty
     }
@@ -701,6 +749,87 @@ mod tests {
             assert_eq!(dirty[4], Some(Area::new(0, 0, 240, height)));
             assert!(prior != frame);
         }
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn home_replaces_only_the_header_on_stationary_usb_decks() {
+        let mut controls = Controls::new();
+        let mut page = crate::browser::View::default();
+        for (i, slot) in page.loaded.iter_mut().enumerate() {
+            assert!(controls.load_usb(i));
+            controls.decks[i].usb_audio = crate::stream::State::Ready;
+            *slot = Some(crate::browser::Visual::default());
+        }
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut frame = blank();
+        let mut draw = |frame: &mut Pixels, controls: &Controls| {
+            screen.content(&mut Canvas(frame), controls, Status::default(), |_| {
+                crate::stream::Trace::EMPTY
+            })
+        };
+        for (overview, h) in [(true, 56), (false, 38)] {
+            controls.overview = overview;
+            draw(&mut frame, &controls);
+            let normal = frame;
+            let top = usize::from(h) * WIDTH;
+            for held in [true, false] {
+                controls.diagnostics = held;
+                let dirty = draw(&mut frame, &controls);
+                assert_eq!(dirty[..4], [None; 4]);
+                assert_eq!(dirty[4], Some(Area::new(0, 0, 240, h)));
+                assert_eq!(dirty[5], None);
+                assert!(frame[top..] == normal[top..]);
+                assert_eq!(frame[..top] != normal[..top], held);
+            }
+        }
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn home_coalesces_playback_samples_and_flushes_the_last_change_across_wrap() {
+        let mut controls = Controls::new();
+        assert!(controls.load_usb(0));
+        controls.decks[0].usb_audio = crate::stream::State::Ready;
+        controls.decks[0].playing = true;
+        controls.diagnostics = true;
+        let mut screen = Screen::new();
+        let mut frame = blank();
+        let mut status = Status {
+            ticks: u32::MAX - 12,
+            ..Status::default()
+        };
+        screen.draw(&mut frame, &controls, status);
+        let initial = frame;
+        for _ in 0..24 {
+            status.ticks = status.ticks.wrapping_add(1);
+            status.starvation += 1;
+            assert_eq!(screen.draw(&mut frame, &controls, status)[4], None);
+        }
+        assert!(frame == initial);
+        // No new sample arrives on the due frame. The pending one still paints.
+        status.ticks += 1;
+        assert!(screen.draw(&mut frame, &controls, status)[4].is_some());
+        let mut fresh = blank();
+        Screen::new().draw(&mut fresh, &controls, status);
+        assert!(frame == fresh && frame != initial);
+        status.ticks += 25;
+        assert_eq!(screen.draw(&mut frame, &controls, status)[4], None);
+        status.buffer_ms = [50, 61];
+        assert!(screen.draw(&mut frame, &controls, status)[4].is_some());
+        status.buffer_ms = [44, 55];
+        assert_eq!(screen.draw(&mut frame, &controls, status)[4], None);
+        status.usb_fault[0] = b'!';
+        assert!(screen.draw(&mut frame, &controls, status)[4].is_some());
+        status.packet_aes = crate::radio::PacketAes::Fault;
+        assert!(screen.draw(&mut frame, &controls, status)[4].is_some());
+        controls.decks[0].playing = false;
+        controls.decks[0].jog = -10;
+        status.starvation += 1;
+        assert_eq!(screen.draw(&mut frame, &controls, status)[4], None);
+        controls.decks[0].jog = 0;
+        assert!(screen.draw(&mut frame, &controls, status)[4].is_some());
     }
 
     #[cfg(feature = "browser")]

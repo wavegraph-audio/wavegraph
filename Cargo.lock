@@ -2388,9 +2388,9 @@ dependencies = [
 
 [[package]]
 name = "fm1"
-version = "0.3.6"
+version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd808734891befac52229334193957c41a16b0254030f2301ed5320b441c17c3"
+checksum = "f40ea74e5904f2988dacc91dc661eaeb46849a49e5e76c700c6d057af906e182"
 dependencies = [
  "crc",
  "critical-section",
@@ -2448,9 +2448,9 @@ dependencies = [
 
 [[package]]
 name = "fm1-fat32"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9617d7a791068c8cbd20df4f883d070bc445d4823ae90093308f3959e1e3e2cd"
+checksum = "369a5ede125e7f00e47d5b923092fab192de68ed6bd24a93d245cd9872288848"
 dependencies = [
  "embassy-time",
  "embassy-usb",
@@ -2473,9 +2473,9 @@ dependencies = [
 
 [[package]]
 name = "fm1-rticx"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f27f49e44a2b3d0f967541dfe7489d90d103d8d6ec1e76b8d78e6e0bb08c8a3"
+checksum = "d012839442fdf0041e8858637b90be9a2bcb89302c83d9b28c60fe5398676bf2"
 dependencies = [
  "critical-section",
  "fm1",

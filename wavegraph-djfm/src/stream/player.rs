@@ -21,6 +21,8 @@ mod jog_tests;
 #[cfg(all(test, feature = "key-lock"))]
 mod lock_tests;
 mod pcm;
+#[cfg(all(test, feature = "usb-queue"))]
+pub(crate) mod pcm_tests;
 mod seek;
 #[cfg(test)]
 mod seek_tests;
@@ -228,6 +230,7 @@ impl Queue {
         self.trace.detail.first = 0;
         self.trace.detail.end = 0;
         self.trace.detail.total = 0;
+        self.trace.detail.rgb = false;
         self.restart_at(0);
     }
 
@@ -300,7 +303,9 @@ impl Queue {
 
     fn source_tag(&self) -> [u8; 2] {
         let detail = &self.trace.detail;
-        let coverage = if detail.ready() {
+        let coverage = if detail.ready() && detail.rgb {
+            b'C'
+        } else if detail.ready() {
             b'+'
         } else if detail.total == 0 {
             b'-'
@@ -706,18 +711,28 @@ impl<'a> Reader<'a> {
             };
             (head, d.first, d.end, q.backfill.is_some())
         });
-        if seeking && !(start..end).contains(&head) && head < detail.columns.div_ceil(2) {
-            return Some((head / 256 * 256, end));
+        let block = |row| super::DetailWindow::block_start(row, detail.rgb);
+        if (seeking || detail.rgb)
+            && !(start..end).contains(&head)
+            && head < detail.columns.div_ceil(2)
+        {
+            return Some((block(head), end));
         }
         // A 32-row reserve gives about 340 ms at 1.25x reverse. A
         // 768-row ring can hold the leading 300 rows, trailing 182,
         // and one sector of up to 256 without alternating evictions.
         let oldest = head.saturating_sub(HALF_WINDOW + if reverse { 32 } else { 0 });
-        let sector = oldest / 256 * 256;
         let first = if start > oldest {
-            sector
+            // The 150 rows behind a cue can span two color reads.
+            // Prepend the block containing the first missing neighbor.
+            // A short final read can leave start partway into a block.
+            if (start..end).contains(&head) {
+                block(start.saturating_sub(1))
+            } else {
+                block(oldest)
+            }
         } else {
-            end.max(sector)
+            end.max(block(oldest))
         };
         (first * 2 < detail.columns && first <= head + ahead).then_some((first, end))
     }
@@ -734,29 +749,40 @@ impl<'a> Reader<'a> {
         let (Some(detail), Some(file)) = (self.detail, self.detail_file.as_mut()) else {
             return Ok(false);
         };
+        let width = if detail.rgb { 2 } else { 1 };
         let offset = first * 2;
-        let start = detail.anchor.position() + u64::try_from(detail.skip).expect("sector");
-        let at = start + u64::from(offset);
+        let skip = usize::from(detail.skip);
+        let start = detail.anchor.position() + u64::from(detail.skip);
+        let at = start + u64::from(offset * width);
         // A prepend leaves the file cursor before the surviving suffix.
         // Resume forward reads at the true end of that cached suffix.
         if first != end || (end != 0 && file.position() != at) {
             volume.seek(file, at).await?;
         } else if end == 0
-            && detail.skip != 0
-            && volume.read_file(file, &mut packet[..detail.skip]).await? != detail.skip
+            && skip != 0
+            && volume.read_file(file, &mut packet[..skip]).await? != skip
         {
             return Err(Error::TruncatedFile);
         }
-        let n = usize::try_from((detail.columns - offset).min(512)).expect("sector");
+        let n = usize::try_from(((detail.columns - offset) * width).min(512)).expect("sector");
         if volume.read_file(file, &mut packet[..n]).await? != n {
             return Err(Error::TruncatedFile);
         }
-        // Collapse pairs in place, keeping the intensity bits of the
-        // taller column. A final odd column stands on its own.
-        for i in 0..n.div_ceil(2) {
+        // Collapse in place outside the audio lock. The two-byte
+        // entries have already been validated against the tag length.
+        let columns = if detail.rgb {
+            for i in 0..n / 2 {
+                packet[i] = super::color_column([packet[2 * i], packet[2 * i + 1]]);
+            }
+            n / 2
+        } else {
+            n
+        };
+        // Keep the taller column's own color, including an odd tail.
+        for i in 0..columns.div_ceil(2) {
             let a = packet[2 * i];
-            let b = packet[(2 * i + 1).min(n - 1)];
-            packet[i] = if a & 31 > b & 31 { a } else { b };
+            let b = packet[(2 * i + 1).min(columns - 1)];
+            packet[i] = if super::prefer_peak(a, b) { b } else { a };
         }
         access(self.pipe, |q| {
             let prior = q.trace.detail.first;
@@ -764,9 +790,10 @@ impl<'a> Reader<'a> {
                 q.trace.detail.first = first;
             }
             q.trace.detail.end = first;
+            q.trace.detail.rgb = detail.rgb;
             q.trace
                 .detail
-                .append(&packet[..n.div_ceil(2)], detail.columns.div_ceil(2));
+                .append(&packet[..columns.div_ceil(2)], detail.columns.div_ceil(2));
             // A connected prepend replaces only the oldest sector.
             // Retain every consecutive row still backed by the ring.
             if first < prior && q.trace.detail.end >= prior {
@@ -1467,6 +1494,21 @@ impl Player<'_> {
         volume: &mut Volume<D>,
         input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
     ) -> Result<bool, Error<D::Error>> {
+        self.pump_with_demand(
+            volume,
+            input,
+            #[cfg(feature = "usb-queue")]
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn pump_with_demand<D: BlockDevice>(
+        &mut self,
+        volume: &mut Volume<D>,
+        input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
+        #[cfg(feature = "usb-queue")] demand: Option<&core::cell::Cell<Option<super::PcmDemand>>>,
+    ) -> Result<bool, Error<D::Error>> {
         let detail_first = self.prioritize(input);
         let audio_turns = if detail_first.is_some() { 0 } else { 2 };
         for _ in 0..audio_turns {
@@ -1551,6 +1593,15 @@ impl Player<'_> {
             };
             #[cfg(target_os = "none")]
             let start = fm1::time::cycles();
+            #[cfg(feature = "usb-queue")]
+            if let Some(slot) = demand {
+                slot.set(
+                    reader
+                        .raw
+                        .as_ref()
+                        .and_then(|raw| raw.demand(cursor, i == 1)),
+                );
+            }
             let read = read_frame(
                 volume,
                 cursor,
@@ -1580,6 +1631,10 @@ impl Player<'_> {
                 .await;
                 (result, gaps)
             };
+            #[cfg(feature = "usb-queue")]
+            if let Some(slot) = demand {
+                slot.set(None);
+            }
             let outcome = match result {
                 Ok(outcome) => outcome,
                 Err(Error::Device(e)) => return Err(Error::Device(e)),
@@ -1913,6 +1968,162 @@ mod tests {
             assert_eq!(controls.decks[0].usb_audio, State::Ready);
             assert_eq!(access(&pipes[0], |q| q.consumed), 1_024);
             assert_eq!(queued(), [4 * FRAME - 1_024, 8 * FRAME]);
+        });
+    }
+
+    #[test]
+    fn reverse_after_short_monochrome_tail() {
+        reverse_after_short_tail(false);
+    }
+
+    #[test]
+    fn reverse_after_short_color_tail() {
+        reverse_after_short_tail(true);
+    }
+
+    fn reverse_after_short_tail(rgb: bool) {
+        // Fill two whole rings plus 100 rows. The last row has only
+        // one column. Vary heights so a stale slot is distinguishable.
+        const ROWS: u32 = 1636;
+        let height = |row: u32| u8::try_from(row % 31 + 1).expect("five bits");
+        let mut data = Vec::new();
+        for column in 0..2 * ROWS - 1 {
+            let h = height(column / 2);
+            if rgb {
+                data.extend((0xe000 | (u16::from(h) << 2)).to_be_bytes());
+            } else {
+                data.push(h);
+            }
+        }
+        let files = [FileSpec {
+            short: "ANLZ0000EXT",
+            name: "",
+            long: false,
+            data: &data,
+        }];
+        embassy_futures::block_on(async {
+            let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                .await
+                .expect("mount");
+            let anchor = volume.open_file("ANLZ0000.EXT").await.expect("detail");
+            let mut codec = decoder();
+            let mut estimate = Estimate::EMPTY;
+            let pipe = Mutex::new(RefCell::new(Queue::new()));
+            let mut reader = Reader::new(&mut codec, &pipe, &mut estimate);
+            reader.detail = Some(Detail {
+                anchor,
+                skip: 0,
+                columns: 2 * ROWS - 1,
+                rgb,
+            });
+            reader.detail_file = Some(anchor);
+            reader.primed = true;
+            let mut packet = [0; LIMIT + 2];
+            // A jump can bypass the adjacent prepend. Jog one row at
+            // a time, then reverse direction again and reread the tail.
+            for row in (0..ROWS).chain((0..ROWS).rev()).chain(0..ROWS) {
+                access(&pipe, |q| q.trace.position(row * 588));
+                for _ in 0..7 {
+                    if !reader
+                        .refill_detail(&mut volume, &mut packet)
+                        .await
+                        .expect("read")
+                    {
+                        break;
+                    }
+                }
+                assert!(reader.next_detail(2 * HALF_WINDOW).is_none());
+                access(&pipe, |q| {
+                    let detail = &q.trace.detail;
+                    assert!(detail.ready(), "row {row}");
+                    assert_eq!(detail.peak(row), Some(height(row)));
+                    if row == ROWS - 1 {
+                        assert_eq!((detail.first, detail.end), (868, ROWS));
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn color_export_follows_a_stopped_needle_across_refills_in_both_directions() {
+        use crate::browser::{Visual, analysis};
+
+        // Start the first word on the final byte of a sector. Alternate
+        // the taller column and leave the final red peak unpaired.
+        const COUNT: u32 = 2 * 1200 + 1;
+        let mut data = b"PMAI".to_vec();
+        data.extend(487_u32.to_be_bytes());
+        data.extend((511 + 2 * COUNT).to_be_bytes());
+        data.resize(487, 0);
+        data.extend(b"PWV5");
+        for n in [24, 24 + 2 * COUNT, 2, COUNT, 0x0096_0305] {
+            data.extend(n.to_be_bytes());
+        }
+        for index in 0..COUNT {
+            let word: u16 = match index % 4 {
+                0 => 0xe07c, // red, height 31
+                3 => 0x03f8, // blue, height 30
+                _ => 0x1c04, // green, height 1
+            };
+            data.extend(word.to_be_bytes());
+        }
+        let files = [FileSpec {
+            short: "ANLZ0000EXT",
+            name: "",
+            long: false,
+            data: &data,
+        }];
+        embassy_futures::block_on(async {
+            let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                .await
+                .expect("mount");
+            let detail = analysis::read(
+                &mut volume,
+                "/ANLZ0000.DAT".try_into().expect("path"),
+                "a.flac",
+                &mut Visual::default(),
+                &mut async |_| Ok(()),
+            )
+            .await
+            .expect("read")
+            .expect("detail");
+            assert!(detail.rgb);
+            let mut codec = decoder();
+            let mut estimate = Estimate::EMPTY;
+            let pipe = Mutex::new(RefCell::new(Queue::new()));
+            let mut reader = Reader::new(&mut codec, &pipe, &mut estimate);
+            reader.detail = Some(detail);
+            reader.detail_file = Some(detail.anchor);
+            let mut packet = [0; LIMIT + 2];
+            for row in [512_u32, 0, 256, 512, 768, 1024, 1200, 768, 512, 256, 0] {
+                // A seek can land at the very first row of a read. The
+                // two preceding reads must never evict that first row.
+                reader.target = row * 588;
+                access(&pipe, |q| q.trace.position(reader.target));
+                for _ in 0..7 {
+                    if !reader
+                        .refill_detail(&mut volume, &mut packet)
+                        .await
+                        .expect("read")
+                    {
+                        break;
+                    }
+                    access(&pipe, |q| assert!(q.trace.detail.peak(row).is_some()));
+                }
+                assert!(reader.next_detail(2 * HALF_WINDOW).is_none());
+                access(&pipe, |q| {
+                    assert_eq!(q.source_tag()[1], b'C');
+                    assert_eq!(q.trace.detail.total, 1201);
+                    assert_eq!(q.trace.end, 0, "no audio decoded");
+                    for offset in -150..150 {
+                        if let Some(at) = row.checked_add_signed(offset).filter(|&at| at <= 1200) {
+                            let peak = if at % 2 == 0 { 31 } else { (3 << 5) | 30 };
+                            assert_eq!(q.trace.display_peak(at * 588, offset), Some(peak));
+                        }
+                    }
+                });
+            }
         });
     }
 

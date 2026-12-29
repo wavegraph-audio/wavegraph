@@ -144,6 +144,22 @@ impl Stream {
         }
     }
 
+    fn count(&self) -> u32 {
+        self.remaining
+            .min(u32::try_from(FRAME).expect("PCM packet"))
+    }
+
+    // The intent is used only for body reads, never for seeking or
+    // parsing. Leave the first packet and LOAD on the generic path.
+    #[cfg(feature = "usb-queue")]
+    pub(super) fn demand(&self, file: &File, second: bool) -> Option<super::super::PcmDemand> {
+        if self.skip != 0 {
+            return None;
+        }
+        let bytes = u64::from(self.count()) * 2 * self.width as u64;
+        super::super::PcmDemand::new(file.position(), bytes, second)
+    }
+
     pub(super) async fn next<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
@@ -165,7 +181,7 @@ impl Stream {
         }
         // Read at most one MPEG frame's worth of source samples and
         // stop exactly at the end of the declared audio extent.
-        let n = self.remaining.min(u32::try_from(FRAME).unwrap_or(u32::MAX));
+        let n = self.count();
         let frames = usize::try_from(n).map_err(|_| Error::InvalidPosition)?;
         let stride = 2 * self.width;
         let len = frames.checked_mul(stride).ok_or(Error::InvalidPosition)?;

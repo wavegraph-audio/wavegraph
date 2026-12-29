@@ -286,40 +286,50 @@ mod tests {
         use fm1_controls::Button;
 
         let mut c = Controls::new();
-        for (i, bpm) in [12_000, 13_000].into_iter().enumerate() {
+        for i in 0..2 {
             assert!(c.load_usb(i));
             c.decks[i].usb_audio = crate::stream::State::Ready;
-            c.set_bpm(i, bpm);
         }
+        c.set_bpm(0, 12_000);
         c.focus = 0;
         let press = |c: &mut Controls| c.apply(|b| b == Button::Seq, |_| false, |_| 0);
         let mut dialogs = Dialogs::new();
         let status = Status::default();
         let range = Notice::Sync(SyncUnavailable::Range);
-        for playing in [[true, false], [false, true], [true, true]] {
-            c.decks[0].playing = playing[0];
-            c.decks[1].playing = playing[1];
-            let before = c.decks;
-            press(&mut c);
-            dialogs.update(status, &c, None);
-            assert_eq!(c.decks, before);
-            assert_eq!(dialogs.current, Some((status.ticks, range)));
+        // At 130 the reverse direction works. At 140 both rates must
+        // change. Neither fallback may touch a running mix.
+        for bpm in [13_000, 14_000] {
+            c.set_bpm(1, bpm);
+            for playing in [[true, false], [false, true], [true, true]] {
+                c.decks[0].playing = playing[0];
+                c.decks[1].playing = playing[1];
+                let before = c.decks;
+                press(&mut c);
+                dialogs.update(status, &c, None);
+                assert_eq!(c.decks, before);
+                assert_eq!(dialogs.current, Some((status.ticks, range)));
+            }
         }
 
-        // Neither direction works at 120 and 140. A successful retry at
-        // 120 and 130 clears the old hint with a single button press.
+        // At -8%, 140.87 still plays at 129.6004 BPM, just above
+        // 120 at +8%. Even though the LCD rounds both to 129.6, refuse.
         c.decks[0].playing = false;
         c.decks[1].playing = false;
-        c.set_bpm(1, 14_000);
+        c.set_bpm(1, 14_087);
         let before = c.decks;
         press(&mut c);
         assert_eq!(c.sync_notice.1, Some(SyncUnavailable::Range));
         assert_eq!(c.decks, before);
-        c.set_bpm(1, 13_000);
+        dialogs.update(status, &c, None);
+        assert_eq!(dialogs.current, Some((status.ticks, range)));
+
+        // One press at 120 and 140 now clears the hint and links both.
+        c.set_bpm(1, 14_000);
         press(&mut c);
         assert!(dialogs.update(status, &c, None));
         assert_eq!(dialogs.current, None);
-        assert_eq!(c.decks.map(|d| d.pitch), [0, -77]);
+        assert_eq!(c.decks.map(|d| d.pitch), [77, -77]);
+        assert_eq!(c.decks.map(|d| d.bpm_tenths(0)), [1292; 2]);
     }
 
     #[test]

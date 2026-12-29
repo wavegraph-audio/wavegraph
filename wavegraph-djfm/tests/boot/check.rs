@@ -21,7 +21,9 @@ fn main() {
     // Match the browser reservations in hercules.ld at the top of SRAM.
     // A sampled SP below their floor is a definite failure. Sampling cannot
     // prove a bound for shorter calls or for every interrupt interleaving.
-    const FLOOR: u32 = 0x01c7_c000 - (41 + 44) * 1024;
+    let floor = env::args().nth(2).expect("linked CPU0 stack floor in hex");
+    let floor = u32::from_str_radix(&floor, 16).expect("invalid stack floor");
+    assert!((0x01c0_0000..0x01c7_c000).contains(&floor));
     let mut lowest = u32::MAX;
     let mut qualified = false;
     let mut splash = None;
@@ -36,7 +38,7 @@ fn main() {
         }
         if qualified && !machine.cpu.user {
             lowest = lowest.min(machine.cpu.sp);
-            assert!(lowest >= FLOOR, "CPU0 SSP {lowest:#x} below {FLOOR:#x}");
+            assert!(lowest >= floor, "CPU0 SSP {lowest:#x} below {floor:#x}");
         }
 
         // A single successful LCD flush also occurs in a broken build.
@@ -57,5 +59,5 @@ fn main() {
         splash.unwrap() != machine.soc.lcd.fb[..],
         "LCD stuck on splash"
     );
-    println!("Lowest sampled CPU0 SSP {lowest:#x}, floor {FLOOR:#x}");
+    println!("Lowest sampled CPU0 SSP {lowest:#x}, floor {floor:#x}");
 }
