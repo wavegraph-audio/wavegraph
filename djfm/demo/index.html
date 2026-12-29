@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080f0d">
+  <meta name="description" content="Mix Silver Box and Night Shift in your browser with the standalone WaveGraph DJFM firmware and an emulated M-VAVE FM-1.">
+  <title>DJFM emulator · WaveGraph</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
+  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/music.css">
+</head>
+<body class="music instrument portable">
+  <header class="shell mast">
+    <a class="brand" href="/" aria-label="WaveGraph home">
+      <svg viewBox="0 0 38 28" width="38" height="28" fill="none" aria-hidden="true">
+        <path d="M1 15h6l3-10 5 20 6-23 5 18 3-7h8" stroke="currentColor" stroke-width="2.5"/>
+      </svg>WaveGraph
+    </a>
+    <nav aria-label="DJFM links">
+      <a href="/djfm/">WaveGraph DJFM</a>
+      <a href="/djfm/tutorial/" target="_blank" rel="noopener">Learn DJFM! ↗</a>
+      <a href="/fm1/demo/">Try FM-1 →</a>
+    </nav>
+  </header>
+  <main id="player" class="shell" data-app="djfm">
+    <div class="player-bar">
+      <h1>DJFM emulator</h1>
+      <a id="firmware-source"></a>
+      <div class="player-actions">
+        <button id="enable-sound" type="button" hidden>Enable sound</button>
+        <button id="power-on" type="button" hidden>Power on</button>
+        <button id="power-off" type="button" hidden>Power off</button>
+      </div>
+    </div>
+    <noscript>Enable JavaScript to play the DJFM emulator.</noscript>
+    <p id="player-status" role="status"></p>
+    <canvas id="panel" width="1280" height="820" tabindex="0" aria-label="Playable FM-1 front panel running DJFM" aria-describedby="controls" hidden></canvas>
+    <div class="player-help">
+      <span id="controls"><kbd>Space</kbd> plays or pauses. <kbd>←</kbd> / <kbd>→</kbd> select A or B. Drag K2 and K3 up or down for gain.</span>
+      <a href="https://github.com/joakimeriksson/fm1-emu">fm1-emu by Joakim Eriksson</a>
+    </div>
+  </main>
+  <section class="shell first-mix" aria-labelledby="first-mix">
+    <h2 id="first-mix">Your first mix · 128 BPM</h2>
+    <p>Press <strong>Space</strong> to start Silver Box. Pull <strong>K3</strong> down, then press <strong>→</strong> to select Night Shift. Count four kicks and press <strong>Space</strong> on the next one. Ease K3 up as you bring K2 down.</p>
+    <p>On the panel, drag <strong>PRESETS</strong> up for B or down for A, then tap <strong>PLAY</strong>. Both tracks loop after 32 bars. For USB and Bluetooth, use the <a href="/djfm/#setup">hardware firmware</a>.</p>
+  </section>
+  <footer class="shell">
+    <a href="/djfm/">← WaveGraph DJFM</a>
+    <a href="/djfm/tutorial/#mix" target="_blank" rel="noopener">Practice the handoff ↗</a>
+    <a href="/djfm/#setup">Set up an FM-1</a>
+  </footer>
+  <script type="module" src="/emulator/player.js"></script>
+</body>
+</html>

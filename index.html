@@ -20,7 +20,7 @@
     </a>
     <nav aria-label="Products and source">
       <a href="/fm1/">FM-1</a>
-      <a href="/fm1/djfm/">DJFM</a>
+      <a href="/djfm/">DJFM</a>
       <a href="/wg338/">WG-338</a>
       <a href="/dj/">DJ</a>
       <a href="https://github.com/wavegraph-audio/wavegraph">GitHub ↗</a>
@@ -40,26 +40,38 @@
         <p>Open-source grooveboxes and DJ decks for the M-VAVE FM-1 and your computer.</p>
       </div>
     </section>
-    <section class="lineup hardware" aria-label="M-VAVE FM-1 firmware">
-      <a href="/fm1/">
-        <div class="art">
-          <svg class="fm1-panel" viewBox="0 0 522 318" aria-hidden="true">
-            <g transform="translate(33 22) rotate(-5 225 131)">
-              <use href="/fm1/tutorial/images/fm1.svg#panel"/>
-              <image href="/fm1/tutorial/images/rack.png" x="147" y="16.5" width="150" height="150"/>
-            </g>
-          </svg>
+    <section class="lineup hardware" id="groovebox" aria-label="M-VAVE FM-1 firmware">
+      <article>
+        <a href="/fm1/">
+          <div class="art">
+            <svg class="fm1-panel" viewBox="0 0 522 318" aria-hidden="true">
+              <g transform="translate(33 22) rotate(-5 225 131)">
+                <use href="/fm1/tutorial/images/fm1.svg#panel"/>
+                <image href="/fm1/tutorial/images/rack.png" x="147" y="16.5" width="150" height="150"/>
+              </g>
+            </svg>
+          </div>
+          <span class="tag">FM-1 / Groovebox</span>
+          <h2>WaveGraph FM-1 <span aria-hidden="true">↗</span></h2>
+          <p>Program a 909 beat, slide two 303s past each other, and switch scenes from the sixteen white keys.</p>
+        </a>
+        <div class="shortcuts">
+          <a href="/fm1/demo/">Play FM-1 →</a>
+          <a href="/fm1/tutorial/">Field guide →</a>
         </div>
-        <span class="tag">FM-1 / Groovebox</span>
-        <h2>WaveGraph FM-1 <span aria-hidden="true">↗</span></h2>
-        <p>Play the acid rack in your browser. Program a beat and switch scenes from the sixteen white keys.</p>
-      </a>
-      <a href="/fm1/djfm/" class="portable">
-        <div class="art"><img src="/fm1/djfm/decks.svg" width="360" height="360" alt=""></div>
-        <span class="tag">FM-1 / Two decks</span>
-        <h2>WaveGraph DJFM <span aria-hidden="true">↗</span></h2>
-        <p>Mix from a USB stick. Nudge a track with the piano keys or put your hands on a pair of jog wheels.</p>
-      </a>
+      </article>
+      <article class="portable">
+        <a href="/djfm/">
+          <div class="art"><img src="/djfm/decks.svg" width="360" height="360" alt=""></div>
+          <span class="tag">FM-1 / Two decks</span>
+          <h2>WaveGraph DJFM <span aria-hidden="true">↗</span></h2>
+          <p>Mix from a USB stick. Nudge a track with the piano keys or put your hands on a pair of jog wheels.</p>
+        </a>
+        <div class="shortcuts">
+          <a href="/djfm/demo/">Play DJFM →</a>
+          <a href="/djfm/tutorial/">Field guide →</a>
+        </div>
+      </article>
     </section>
     <section class="lineup" aria-label="Desktop applications">
       <a href="/wg338/">
@@ -82,7 +94,7 @@
       </div>
       <div>
         <p>Take a track that opens with a vocal. What if it started with just the drums?</p>
-        <p>Set <a href="/wg338/#export">WG-338</a> to the track’s tempo, mute both 303s, and export eight bars of drums. Load the WAV on deck A in <a href="/dj/">WaveGraph DJ</a> or <a href="/fm1/djfm/">DJFM</a> and cue the vocal on B.</p>
+        <p>Set <a href="/wg338/#export">WG-338</a> to the track’s tempo, mute both 303s, and export eight bars of drums. Load the WAV on deck A in <a href="/dj/">WaveGraph DJ</a> or <a href="/djfm/">DJFM</a> and cue the vocal on B.</p>
         <p>Bring the vocal in after four bars. Then try all eight and drop the vocal on the next downbeat. Which intro would you keep?</p>
       </div>
     </section>
@@ -94,47 +106,16 @@
       </div>
       <div class="actions">
         <a href="/fm1/tutorial/">Learn WaveGraph! <span aria-hidden="true">→</span></a>
-        <a href="/fm1/djfm/tutorial/">Learn DJFM! <span aria-hidden="true">→</span></a>
+        <a href="/djfm/tutorial/">Learn DJFM! <span aria-hidden="true">→</span></a>
         <a href="/303/">Inside the TB-303 <span aria-hidden="true">→</span></a>
       </div>
-    </section>
-    <section class="story" aria-labelledby="groovebox">
-      <div>
-        <span class="tag">On the M-VAVE FM-1</span>
-        <h2 id="groovebox">Play the factory rack.</h2>
-        <p>Open the emulator and press Space to start the groovebox. DJFM runs as separate firmware on the hardware.</p>
-      </div>
-      <div class="actions">
-        <a class="primary" href="/fm1/">Open FM-1 emulator <span aria-hidden="true">→</span></a>
-        <a href="https://thefirmwarehub.com/firmware/wavegraphfm1/">Install WaveGraph FM-1 via The Firmware Hub ↗</a>
-        <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1">FM-1 manual ↗</a>
-        <a href="https://github.com/wavegraph-audio/wavegraph/releases">Firmware releases ↗</a>
-      </div>
-    </section>
-    <section class="demo" aria-labelledby="demo-title">
-      <header>
-        <h2 id="demo-title">FM-1 demo</h2>
-        <a href="https://www.youtube.com/watch?v=Igtve30bLk8">Watch on YouTube <span aria-hidden="true">↗</span></a>
-      </header>
-      <iframe title="WaveGraph FM-1 demo" src="https://www.youtube-nocookie.com/embed/Igtve30bLk8"
-        loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
-        allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
-    </section>
-    <section class="patch" aria-labelledby="patch-title">
-      <h2 id="patch-title">Factory arrangement</h2>
-      <ol class="channels">
-        <li><small>CH 01</small><strong>TB-303</strong><span>Saw bassline</span></li>
-        <li><small>CH 02</small><strong>TB-303</strong><span>Square bassline</span></li>
-        <li><small>CH 03</small><strong>TR-808</strong><span>Syncopated percussion</span></li>
-        <li><small>CH 04</small><strong>TR-909</strong><span>Four-on-the-floor drums</span></li>
-      </ol>
     </section>
   </main>
   <footer class="shell">
     <a href="/">WaveGraph</a>
     <a href="/303/">Inside the TB-303</a>
     <a href="/fm1/tutorial/">Groovebox guide</a>
-    <a href="/fm1/djfm/tutorial/">DJFM guide</a>
+    <a href="/djfm/tutorial/">DJFM guide</a>
     <a href="https://github.com/wavegraph-audio/wavegraph">Source ↗</a>
   </footer>
 </body>

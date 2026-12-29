@@ -2,6 +2,12 @@
 .cover .panel { width: min(85%, 320px); justify-self: center; }
 .cover p.jump:not(.orientation) { font: 15px/1.6 var(--mono); }
 #load { margin-top: 0; }
+#demo img { display: none; }
+@media screen {
+  #demo { display: flex; gap: 22px; align-items: center; flex-wrap: wrap; }
+  #demo img { display: block; width: min(100%, 240px); height: auto; }
+  #demo p { flex: 1 1 30ch; margin: 0; }
+}
 #mix { --accent: #0b684e; --tint: #d6f3ed; }
 #timing { --accent: #984312; --tint: #fbe6d7; }
 #echo { --accent: #574489; --tint: #ebe7f8; }

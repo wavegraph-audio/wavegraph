@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080f0d">
+  <meta name="description" content="Play the WaveGraph FM-1 groovebox in your browser.">
+  <title>FM-1 emulator · WaveGraph</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
+  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/music.css">
+</head>
+<body class="music instrument">
+  <header class="shell mast">
+    <a class="brand" href="/" aria-label="WaveGraph home">
+      <svg viewBox="0 0 38 28" width="38" height="28" fill="none" aria-hidden="true">
+        <path d="M1 15h6l3-10 5 20 6-23 5 18 3-7h8" stroke="currentColor" stroke-width="2.5"/>
+      </svg>WaveGraph
+    </a>
+    <nav aria-label="FM-1 links">
+      <a href="/fm1/">WaveGraph FM-1</a>
+      <a href="/fm1/tutorial/" target="_blank" rel="noopener">Learn WaveGraph! ↗</a>
+      <a href="/djfm/demo/">Try DJFM →</a>
+    </nav>
+  </header>
+  <main id="player" class="shell" data-app="fm1">
+    <div class="player-bar">
+      <h1>FM-1 emulator</h1>
+      <a id="firmware-source"></a>
+      <div class="player-actions">
+        <button id="enable-sound" type="button" hidden>Enable sound</button>
+        <button id="power-on" type="button" hidden>Power on</button>
+        <button id="power-off" type="button" hidden>Power off</button>
+      </div>
+    </div>
+    <noscript>Enable JavaScript to play the FM-1 emulator.</noscript>
+    <p id="player-status" role="status"></p>
+    <canvas id="panel" width="1280" height="820" tabindex="0" aria-label="Playable FM-1 front panel" aria-describedby="controls" hidden></canvas>
+    <div class="player-help">
+      <span id="controls"><kbd>Space</kbd> or PLAY starts the rack. Play notes with <kbd>A W S E D F</kbd>. Drag K1 up to open the filter.</span>
+      <a href="https://github.com/joakimeriksson/fm1-emu">fm1-emu by Joakim Eriksson</a>
+    </div>
+  </main>
+  <footer class="shell">
+    <a href="/fm1/">← WaveGraph FM-1</a>
+    <a href="/fm1/tutorial/#drums" target="_blank" rel="noopener">Program a 909 beat ↗</a>
+    <a href="/fm1/#setup">Install on an FM-1</a>
+  </footer>
+  <script type="module" src="/emulator/player.js"></script>
+</body>
+</html>

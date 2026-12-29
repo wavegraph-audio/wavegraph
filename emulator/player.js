@@ -5,6 +5,8 @@ const start = document.querySelector("#power-on");
 const stop = document.querySelector("#power-off");
 const sound = document.querySelector("#enable-sound");
 const firmwareLink = document.querySelector("#firmware-source");
+const djfm = document.querySelector("#player").dataset.app === "djfm";
+const appName = djfm ? "DJFM" : "the FM-1";
 const sampleRate = 44100;
 let session = null;
 
@@ -15,9 +17,9 @@ async function fetchAsset(path, signal, cache = "default") {
 }
 
 async function loadFirmware(signal) {
-  const manifest = await fetchAsset("firmware/current.json", signal, "no-cache");
+  const manifest = await fetchAsset(djfm ? "djfm/current.json" : "firmware/current.json", signal, "no-cache");
   const { image, label, url } = await manifest.json();
-  const response = await fetchAsset(`firmware/${image}`, signal);
+  const response = await fetchAsset(new URL(image, manifest.url), signal);
   const bytes = await response.arrayBuffer();
   firmwareLink.href = url;
   firmwareLink.textContent = label;
@@ -35,7 +37,7 @@ function powerOff(message = "") {
   pointers.clear();
   canvas.hidden = true;
   status.hidden = false;
-  status.textContent = message || "FM-1 powered off.";
+  status.textContent = message || (djfm ? "DJFM powered off." : "FM-1 powered off.");
   sound.hidden = true;
   stop.hidden = true;
   start.hidden = false;
@@ -113,7 +115,7 @@ async function powerOn() {
   firmwareLink.textContent = "";
   firmwareLink.removeAttribute("href");
   status.hidden = false;
-  status.textContent = "Starting the FM-1…";
+  status.textContent = `Starting ${appName}…`;
   stop.hidden = false;
   try {
     s.audio = new AudioContext({ latencyHint: "interactive" });
@@ -130,7 +132,7 @@ async function powerOn() {
     canvas.height = s.panel.panel_height();
     s.worker = new Worker(new URL("machine.js", import.meta.url), { type: "module" });
     s.worker.onerror = event => {
-      if (session === s) powerOff(`Couldn’t run the FM-1. ${event.message || "Try starting it again."}`);
+      if (session === s) powerOff(`Couldn’t run ${appName}. ${event.message || "Try starting it again."}`);
     };
     s.worker.onmessage = ({ data }) => {
       if (session !== s) return;
@@ -141,7 +143,7 @@ async function powerOn() {
           requestAudio(s);
         }
         if (data.type === "audio") schedule(s, data);
-      } catch (error) { powerOff(`Couldn’t run the FM-1. ${error.message}`); }
+      } catch (error) { powerOff(`Couldn’t run ${appName}. ${error.message}`); }
     };
     s.audio.onstatechange = () => {
       if (session !== s || !s.ready) return;
@@ -150,7 +152,7 @@ async function powerOn() {
     };
     s.worker.postMessage({ type: "boot", module, firmware }, [firmware]);
   } catch (error) {
-    if (session === s) powerOff(`Couldn’t start the FM-1. ${error.message}`);
+    if (session === s) powerOff(`Couldn’t start ${appName}. ${error.message}`);
   }
 }
 
@@ -215,6 +217,11 @@ const notes = ["KeyA", "KeyW", "KeyS", "KeyE", "KeyD", "KeyF", "KeyT", "KeyG", "
   "KeyU", "KeyJ", "KeyK", "KeyO", "KeyL", "KeyP", "Semicolon", "Quote"];
 canvas.addEventListener("keydown", event => {
   if (!session?.ready || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (djfm && (event.code === "ArrowLeft" || event.code === "ArrowRight")) {
+    event.preventDefault();
+    if (!event.repeat) turn(1, event.code === "ArrowLeft" ? -1 : 1); // PRESETS
+    return;
+  }
   const note = notes.indexOf(event.code);
   if (note < 0 && event.code !== "Space") return;
   event.preventDefault();

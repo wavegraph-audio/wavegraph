@@ -4,43 +4,115 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#080f0d">
-  <meta name="description" content="Play the WaveGraph FM-1 groovebox in your browser.">
-  <title>FM-1 emulator · WaveGraph</title>
+  <meta name="description" content="Make acid house on an M-VAVE FM-1. Play two 303s, an 808, and a 909 in your browser, learn the sequencer, and install the open-source firmware.">
+  <title>WaveGraph FM-1 · A four-channel groovebox</title>
   <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
-  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/music.css">
 </head>
-<body>
+<body class="music groovebox">
+  <a class="skip" href="#main">Skip to content</a>
   <header class="shell mast">
     <a class="brand" href="/" aria-label="WaveGraph home">
       <svg viewBox="0 0 38 28" width="38" height="28" fill="none" aria-hidden="true">
         <path d="M1 15h6l3-10 5 20 6-23 5 18 3-7h8" stroke="currentColor" stroke-width="2.5"/>
       </svg>WaveGraph
     </a>
-    <nav aria-label="Project links">
-      <a href="/fm1/djfm/">DJFM</a>
-      <a href="tutorial/" target="_blank" rel="noopener">Learn WaveGraph! ↗</a>
-      <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1">FM-1 guide</a>
-      <a href="https://github.com/wavegraph-audio/wavegraph/releases">Firmware releases ↗</a>
+    <nav aria-label="Products and source">
+      <a href="/fm1/" aria-current="page">FM-1</a>
+      <a href="/djfm/">DJFM</a>
+      <a href="/wg338/">WG-338</a>
+      <a href="/dj/">DJ</a>
+      <a href="https://github.com/wavegraph-audio/wavegraph">GitHub ↗</a>
     </nav>
   </header>
-  <main id="player" class="shell">
-    <div class="player-bar">
-      <h1>FM-1 emulator</h1>
-      <a id="firmware-source"></a>
-      <div class="player-actions">
-        <button id="enable-sound" type="button" hidden>Enable sound</button>
-        <button id="power-on" type="button" hidden>Power on</button>
-        <button id="power-off" type="button" hidden>Power off</button>
+  <main class="shell" id="main">
+    <section class="hero">
+      <div>
+        <span class="tag">M-VAVE FM-1 / Groovebox firmware</span>
+        <h1>WaveGraph <em>FM-1</em></h1>
+        <p>Two 303s, an 808, and a 909 on one keyboard. Write a bassline, give it an answer on the second 303, and play the arrangement live.</p>
+        <div class="actions">
+          <a class="primary" href="/fm1/demo/">Play FM-1 in your browser <span aria-hidden="true">→</span></a>
+          <a href="/fm1/tutorial/">Learn WaveGraph! <span aria-hidden="true">→</span></a>
+          <a href="#setup">Install on your FM-1 ↓</a>
+        </div>
       </div>
-    </div>
-    <noscript>Enable JavaScript to play the FM-1 emulator.</noscript>
-    <p id="player-status" role="status"></p>
-    <canvas id="panel" width="1280" height="820" tabindex="0" aria-label="Playable FM-1 front panel" aria-describedby="controls" hidden></canvas>
-    <div class="player-help">
-      <span id="controls">Press PLAY or Space for the pattern. Play notes with A W S E D F. Drag knobs up or down.</span>
-      <a href="https://github.com/joakimeriksson/fm1-emu">fm1-emu by Joakim Eriksson</a>
-    </div>
+      <div class="art">
+        <svg class="fm1-panel" viewBox="0 0 522 318" role="img" aria-label="Black FM-1 with the TB-303 Acid House patch on its display">
+          <g transform="translate(33 22) rotate(-5 225 131)">
+            <use href="/fm1/tutorial/images/fm1.svg#panel"/>
+            <image href="/fm1/tutorial/images/rack.png" x="147" y="16.5" width="150" height="150"/>
+          </g>
+        </svg>
+      </div>
+    </section>
+    <section class="patch" aria-labelledby="patch-title">
+      <div class="listen">
+        <div>
+          <span class="tag">Factory rack / 122 BPM</span>
+          <h2 id="patch-title">Listen for the second 303.</h2>
+          <p>Follow the low sawtooth slides, then pick out the higher square wave answering them.</p>
+        </div>
+        <audio controls preload="metadata" aria-label="Hear four bars of the factory rack" src="tutorial/audio/factory.mp3"></audio>
+      </div>
+      <ol class="channels">
+        <li><small>CH 01</small><strong>TB-303</strong><span>Saw bassline</span></li>
+        <li><small>CH 02</small><strong>TB-303</strong><span>Square bassline</span></li>
+        <li><small>CH 03</small><strong>TR-808</strong><span>Syncopated percussion</span></li>
+        <li><small>CH 04</small><strong>TR-909</strong><span>Four-on-the-floor drums</span></li>
+      </ol>
+    </section>
+    <section class="moves" aria-label="From a drum pattern to a live take">
+      <div>
+        <h2>01 / Drums</h2>
+        <img src="tutorial/images/kick.png" width="240" height="240" alt="TR-909 sequencer with kicks on steps 1, 5, 9, and 13.">
+        <h3>Start on the one</h3>
+        <p>Sixteen white keys give you sixteen steps. Tap in four kicks, put a hat between each pair, and <a href="tutorial/#drums">try the beat</a>. Leave the last hat out. Hear how the next kick stands out?</p>
+      </div>
+      <div>
+        <h2>02 / Bass</h2>
+        <img src="tutorial/images/rack.png" width="240" height="240" alt="TB-303 controls and the live waveform of the Acid House bassline.">
+        <h3>Open the filter</h3>
+        <p>Put <a href="tutorial/#bass">a note on each kick</a>. Turn up the resonance and ride the cutoff with K1. Follow <a href="/303/">Saw and Square</a> through the circuit to hear what gives the 303 its bite.</p>
+      </div>
+      <div>
+        <h2>03 / Scenes</h2>
+        <img src="tutorial/images/queue.png" width="240" height="240" alt="Scene A is live, scene B is queued, and the take is recording.">
+        <h3>Play the arrangement</h3>
+        <p>Save the groove as scene A and a fill as B. Queue B while A plays. All four channels switch together on the next bar. <a href="tutorial/#jam">Record the changes</a> and loop the take.</p>
+      </div>
+    </section>
+    <section class="demo" aria-labelledby="demo-title">
+      <header>
+        <h2 id="demo-title">Watch WaveGraph on the FM-1</h2>
+        <a href="https://www.youtube.com/watch?v=Igtve30bLk8">Watch on YouTube <span aria-hidden="true">↗</span></a>
+      </header>
+      <iframe title="WaveGraph FM-1 demo" src="https://www.youtube-nocookie.com/embed/Igtve30bLk8"
+        loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
+        allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
+    </section>
+    <section class="story" aria-labelledby="setup">
+      <div>
+        <span class="tag">On the hardware</span>
+        <h2 id="setup">Install WaveGraph FM-1.</h2>
+        <p>Back up your FM-1 before flashing. Installation resets the writable sequencer bank. If you already run WaveGraph, <a href="https://github.com/wavegraph-audio/wavegraph/blob/main/wg338/README.md#synchronize-with-an-fm-1">save your bank with WG-338</a> first.</p>
+        <p>Ready to mix your own tracks from USB? <a href="/djfm/">WaveGraph DJFM</a> is separate firmware for the same instrument.</p>
+      </div>
+      <div class="actions">
+        <a class="primary" href="https://thefirmwarehub.com/firmware/wavegraphfm1/">Install via The Firmware Hub ↗</a>
+        <a href="https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/INSTALL.md">Installation notes ↗</a>
+        <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1">FM-1 manual ↗</a>
+        <a href="https://github.com/wavegraph-audio/wavegraph/releases">Firmware releases ↗</a>
+      </div>
+    </section>
   </main>
-  <script type="module" src="../emulator/player.js"></script>
+  <footer class="shell">
+    <a href="/">WaveGraph</a>
+    <a href="/303/">Inside the TB-303</a>
+    <a href="/fm1/tutorial/">Groovebox guide</a>
+    <a href="/djfm/tutorial/">DJFM guide</a>
+    <a href="https://github.com/wavegraph-audio/wavegraph">Source ↗</a>
+  </footer>
 </body>
 </html>

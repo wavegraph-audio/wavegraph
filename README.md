@@ -1,18 +1,29 @@
 # wavegraph.org
 
-Start at [wavegraph.org](https://wavegraph.org/) to follow a track from
-[WG-338](https://wavegraph.org/wg338/) to [WaveGraph DJ](https://wavegraph.org/dj/) or [DJFM](https://wavegraph.org/fm1/djfm/).
-The product pages use site.css and music.css. The rack and deck diagrams
-illustrate the controls and timing. They are not screenshots.
+[wavegraph.org](https://wavegraph.org/) links to four apps. The FM-1 apps
+each have a product page, an emulator, and a six-lesson field guide.
 
-[Learn DJFM!](https://wavegraph.org/fm1/djfm/tutorial/) covers the USB
-browser firmware and the two demo tracks. Serve the checkout at the
+| App | Product | Emulator | Field guide |
+| --- | --- | --- | --- |
+| WaveGraph FM-1 | [/fm1/](https://wavegraph.org/fm1/) | [/fm1/demo/](https://wavegraph.org/fm1/demo/) | [/fm1/tutorial/](https://wavegraph.org/fm1/tutorial/) |
+| WaveGraph DJFM | [/djfm/](https://wavegraph.org/djfm/) | [/djfm/demo/](https://wavegraph.org/djfm/demo/) | [/djfm/tutorial/](https://wavegraph.org/djfm/tutorial/) |
+
+The desktop apps live at [WG-338](https://wavegraph.org/wg338/) and
+[WaveGraph DJ](https://wavegraph.org/dj/). The product pages share
+`site.css` and `music.css`. Only the demos load the emulator.
+
+## Field guides
+
+[Learn DJFM!](https://wavegraph.org/djfm/tutorial/) covers the USB
+player and the two demo tracks. Serve the checkout at the
 HTTP root. The guide uses the fonts, print layout, and lesson styles in
 `fm1/tutorial/guide.css`. It works without a firmware image. Try these
 checks before publishing.
 
-- Open `/fm1/djfm/tutorial/?tips=ultra#load`. Switch tips and follow a
-  lesson link. Reload to check the selected tips and lesson.
+- Open the old `/fm1/djfm/#usb` and `/fm1/djfm/tutorial/?tips=ultra#load`
+  bookmarks. The redirects should keep the section and selected tips
+  at `/djfm/#usb` and `/djfm/tutorial/?tips=ultra#load`. Switch tips
+  and follow a lesson link. Reload to check the selected tips and lesson.
 - In lesson 3, listen to the four pairs of metronome clicks. Push B six
   times from its initial 60 ms delay. Both rows and both clicks line up.
   Drag once, then try a new gap. Audio starts only on request.
@@ -20,9 +31,11 @@ checks before publishing.
   starts on a new page and includes both sets of tips. Disable JavaScript
   to check the text, lesson links, and diagrams on their own.
 
-Open the [FM-1 emulator](https://wavegraph.org/fm1/). It boots on page load.
-Press **Space** or click **PLAY** for the factory arrangement. Playing the
-panel also enables sound if the browser initially blocks it.
+The catalog, DJFM page, and guide share `djfm/decks.svg`. It illustrates
+the USB mixer, with example titles, waveforms, and cues. The screenshot
+in `djfm/tutorial/standalone.png` comes from the standalone emulator with
+both tracks playing. Its white playhead sits higher than the green line
+on the USB player.
 
 [Learn WaveGraph!](https://wavegraph.org/fm1/tutorial/) walks through a
 909 beat, a 303 bassline, and a two-scene take. The static files under
@@ -45,6 +58,16 @@ scope traces, and recordings live with `instruments/wavegraph-303` on
 `main`. The Pages build publishes that revision's rustdoc beside the
 tour. Changes to the instrument source or tour assets trigger a rebuild.
 
+## Emulators
+
+Open the [FM-1 emulator](https://wavegraph.org/fm1/demo/) and press
+**Space** or click **PLAY** for the factory arrangement. In the
+[DJFM emulator](https://wavegraph.org/djfm/demo/), press **Space** to
+start Silver Box, press **Right** to focus Night Shift, and press
+**Space** to start it. Drag K2 and K3 to mix. Both players boot on
+page load. Playing the panel also enables sound if the browser initially
+blocks it.
+
 The [Pages workflow](.github/workflows/pages.yml) publishes on pushes to
 `gh-pages` and after the [firmware release workflow](https://github.com/wavegraph-audio/wavegraph/blob/main/.github/workflows/release-fm1.yml)
 verifies a release. It downloads the highest stable FM-1 release from GitHub,
@@ -57,9 +80,24 @@ The site includes the signed bundle for v0.1.7, the last image built in
 Set the repository's Pages publishing source to **GitHub Actions** to enable
 artifact deployments.
 
-For a local preview, run `.github/scripts/fetch-firmware.sh` from the repository
-root with an authenticated GitHub CLI, Bash, jq and GNU sort. Then serve the
-checkout with a static HTTP server and open `/fm1/`.
+DJFM uses the standalone image with its two built-in tracks. The USB
+build starts with empty decks and needs a drive. The web player has no
+USB or Bluetooth input. The raw image in `emulator/djfm/` comes from the
+`wavegraph-djfm-demo` artifact of [run 52604105537](https://github.com/wavegraph-audio/wavegraph/actions/runs/52604105537)
+at `6b77c5d9f28aba76a84e94beacb068d3d8fe7960`. Its SHA-256 is
+`ea10e411966c51b361d4f2d46f4e90ccb4012d094182f2652bef6627cdf5cd43`.
+
+To refresh DJFM, use the `wavegraph-djfm-demo` artifact from the `demo`
+job of `wavegraph-djfm.yml` or run `./wavegraph-djfm/build-demo.sh`
+in the source checkout. Replace the pinned
+image with `target/pi32v2-none/firmware/wavegraph-djfm.bin` named for the
+new commit. Update `emulator/djfm/current.json`, the run, and the digest
+together. This lets the site keep working after the CI artifact expires.
+
+For a local preview, serve the checkout at the HTTP root. DJFM is ready to
+play. For the groovebox, run `.github/scripts/fetch-firmware.sh` from the
+repository root with an authenticated GitHub CLI, Bash, jq, and GNU sort.
+Open `/fm1/demo/` and `/djfm/demo/`.
 
 The web core and panel come from [fm1-emu 736aded](https://github.com/joakimeriksson/fm1-emu/tree/736aded65c8e2e9d652cf595fca248734483a877).
 The worker places the application at XIP offset `0x120` and boots it at

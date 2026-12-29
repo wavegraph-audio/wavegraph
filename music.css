@@ -29,7 +29,7 @@
 .music .skip:focus { top: 10px; }
 .music nav { font-size: .94rem; }
 .music nav [aria-current], .music a:hover { color: var(--accent); }
-.music h1, .story h2, .lineup h2 {
+.music h1, .story h2, .lineup h2, .listen h2 {
   color: #f4f4ec;
   font: 700 clamp(2.4rem, 4vw, 3.8rem)/1 var(--display);
   text-transform: none;
@@ -49,9 +49,21 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 clamp(24px, 5vw, 70px);
 }
-.lineup a, .story, .hero, .moves { border-top: 1px solid var(--line); padding-block: clamp(28px, 4vw, 50px); }
-.scope + .lineup a { border: 0; }
+.lineup > *, .story, .hero, .moves { border-top: 1px solid var(--line); padding-block: clamp(28px, 4vw, 50px); }
+.scope + .lineup > * { border: 0; }
 .lineup a { display: block; }
+.hardware article { display: flex; flex-direction: column; }
+.shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin-top: auto;
+  padding-top: 20px;
+  font: .93rem var(--mono);
+}
+.shortcuts a { padding-block: 8px; border-bottom: 1px solid var(--line); }
+.shortcuts a:first-child { color: var(--accent); border-color: currentColor; }
+.shortcuts a:hover { color: white; }
 .lineup .art { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .tag {
   display: block;
@@ -67,7 +79,7 @@
 .art { display: grid; place-items: center; background: #111719; overflow: hidden; }
 .lineup .art { margin-bottom: 25px; aspect-ratio: 540 / 264; }
 .art img { display: block; width: 100%; height: auto; }
-.hardware .art {
+.hardware .art, .groovebox .hero .art {
   aspect-ratio: auto;
   padding: clamp(12px, 1.5vw, 18px);
   background: radial-gradient(#35413f 1px, transparent 1px) center/8px 8px #101918;
@@ -84,7 +96,12 @@
   --keybed: #303538;
 }
 .hero { align-items: center; }
+.hero h1 em { white-space: nowrap; }
+@media (min-width: 761px) {
+  .groovebox .hero h1, .portable .hero h1 { font-size: min(7vw, 6.1rem); }
+}
 .hero .art { background: transparent; }
+.hero .fm1-panel { height: auto; }
 .portable .hero img { max-width: 420px; }
 .hero .actions { margin-top: 26px; justify-content: start; }
 .music .actions a { min-height: 46px; font-size: .94rem; gap: 14px; }
@@ -106,6 +123,49 @@
 .moves { grid-template-columns: repeat(3, minmax(0,1fr)); }
 .moves h2 { margin: 0 0 16px; font-size: 1rem; color: var(--accent); }
 .moves h3 { margin: 0; }
+.moves img { display: block; width: min(100%, 190px); height: auto; margin: 22px 0; }
+.listen {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 22px;
+  padding: clamp(28px, 4vw, 50px) 0 26px;
+}
+.listen audio { width: min(100%, 360px); }
+.handoff {
+  margin: 0;
+  align-self: center;
+  padding: clamp(16px, 3vw, 36px);
+  background: #111719;
+  font: .9rem/1.5 var(--mono);
+}
+.handoff figcaption { color: #b6c6bb; }
+.bars { display: grid; grid-template-columns: repeat(5, 1fr); margin-top: 18px; }
+.track {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin: 12px 0 20px;
+  gap: 6px;
+}
+/* Five groups of four bars. A's kick drops out for the fourth group.
+   B starts at bar 9 and carries the beat through the gap. */
+.silver { color: #6edecb; --kick: linear-gradient(to right, currentColor 60%, #263334 60% 80%, currentColor 80%); }
+.night { color: #ffae66; --kick: linear-gradient(to right, #263334 40%, currentColor 40%); }
+.track::after {
+  content: "";
+  width: 100%;
+  height: 22px;
+  background: repeating-linear-gradient(to right, transparent 0 calc(20% - 4px), #111719 calc(20% - 4px) 20%),
+    repeating-linear-gradient(to right, transparent 0 calc(5% - 2px), #111719 calc(5% - 2px) 5%), var(--kick);
+}
+.instrument .player-bar h1 { font: 600 1.1rem var(--mono); letter-spacing: 0; color: var(--accent); }
+.instrument kbd { color: var(--accent); }
+.instrument footer { margin-top: 26px; }
+.first-mix { padding-top: 14px; }
+.first-mix h2 { color: var(--accent); }
+.first-mix p { max-width: 78ch; }
 .music footer {
   display: flex;
   flex-wrap: wrap;
@@ -122,6 +182,8 @@
   .hero, .story, .moves { row-gap: 24px; }
   .hero .art { grid-row: 1; }
   .hero img { max-width: 440px; }
+  .hero .fm1-panel { max-width: 410px; }
+  .moves img { float: left; width: min(32%, 145px); margin: 4px 18px 8px 0; }
   .portable .hero img { width: min(65%, 245px); }
   .music h1 { font-size: clamp(2.9rem, 12vw, 4.4rem); }
   .headline em { display: block; }
