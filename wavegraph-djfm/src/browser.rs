@@ -14,7 +14,7 @@ mod directory;
 mod drive;
 #[cfg(any(target_os = "none", test))]
 mod medium;
-#[cfg(all(feature = "usb-meter", any(target_os = "none", test)))]
+#[cfg(any(target_os = "none", test))]
 pub(crate) mod meter;
 mod pdb;
 #[cfg(any(target_os = "none", test))]
@@ -28,7 +28,7 @@ pub(crate) mod usb;
 /// Maximum sectors in one sequential read. Keep the FLAC warmup and
 /// the latency bins in sync with the physical cache.
 #[cfg(any(target_os = "none", test))]
-pub(crate) const READ_SECTORS: usize = if cfg!(feature = "usb-read8") { 8 } else { 4 };
+pub(crate) const READ_SECTORS: usize = 8;
 
 pub(crate) use catalog::Catalog;
 use directory::{List, Path, ROWS};
@@ -40,7 +40,7 @@ use heapless::String;
 use wavegraph_controller::Deck;
 use wavegraph_media::key::{Key, KeyType};
 
-/// A Hercules LOAD belongs to the picker visit in which it was pressed.
+/// A controller LOAD belongs to the picker visit in which it was pressed.
 /// A panel SEL has no automatic return to the decks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Load {
@@ -782,7 +782,7 @@ impl<'a> Browser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Status, controls::Controls, hercules::Surface};
+    use crate::{Status, controller::Surface, controls::Controls};
     use fm1_controls::Encoder;
     use sdmmc_async::testing::{FileSpec, RamCard, fat32_image};
 
@@ -824,7 +824,7 @@ mod tests {
         assert!(controls.decks[0].playing);
         assert!(!controls.edited_fx().enabled);
         assert_eq!(controls.decks[1].gain, 68);
-        let mut surface = Surface::default();
+        let mut surface = Surface::mix_ultra();
         for p in [[11, 0xb0, 1, 127], [9, 0x92, 13, 127], [9, 0x92, 7, 127]] {
             assert!(surface.apply(&mut controls, Status::default(), p, 1));
         }
@@ -912,7 +912,7 @@ mod tests {
     #[test]
     fn a_playing_deck_is_protected_and_usb_cannot_start_the_demo() {
         let mut controls = Controls::new();
-        let mut surface = Surface::default();
+        let mut surface = Surface::mix_ultra();
         controls.decks[0].playing = true;
         assert!(!controls.load_usb(0));
         assert!(controls.load_usb(1));

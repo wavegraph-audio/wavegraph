@@ -99,7 +99,7 @@ results. Keep the calibrated default in the BSP so both apps inherit it.
 
 ### Bind external buttons and lamps together
 
-For DJFM, derive one `wavegraph_controller::mix_ultra::Buttons` layout
+For DJFM, derive one `wavegraph_controller::panel::Buttons` layout
 from the live decks. Use it to decode presses and drive the lamps.
 Register a control for steady light or a blink. Use `indicate` when
 the lamp represents state, such as an occupied hot cue. Preserve
@@ -119,7 +119,7 @@ replacement so another recording can never inherit it.
 Preserve overlapping samples and analysis across scrubs, backspins,
 cue jumps, and USB retries. Refill behind a reversing playhead in place.
 Do not turn each jog message into a transport reset. Test the piano
-keys and Hercules jogs across multiple buffer boundaries, both playing
+keys and controller jogs across multiple buffer boundaries, both playing
 and paused. Check intermediate display frames during delayed refills
 as well as the final playhead and audio.
 

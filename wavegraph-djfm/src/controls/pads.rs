@@ -2,7 +2,7 @@
 //! Panel visibility is independent of both the routing and the audio latch.
 
 use super::{Bank, Beat, Channel, Controls, FxKnob, Route};
-use wavegraph_controller::mix_ultra::{FxPad, FxSelector};
+use wavegraph_controller::panel::{FxPad, FxSelector};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct FxModes {
@@ -38,7 +38,6 @@ impl Controls {
     }
 
     fn show_fx(&mut self) {
-        #[cfg(feature = "browser")]
         if self.browser.open {
             self.browser.home();
         }

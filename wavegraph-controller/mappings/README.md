@@ -12,8 +12,8 @@ keeps its USB port free for a music drive.
 | [AlphaTheta DDJ-FLX2](alphatheta/ddj-flx2.toml) | Untested | On each deck, press SHIFT + BEAT SYNC, then pad 1 for Hot Cue mode |
 
 **Have one of these?** [Ask for test firmware or report results in #515](https://github.com/wavegraph-audio/wavegraph/issues/515).
-The [hardware checklist](../../wavegraph-djfm/README.md#untested-controller-mappings)
-works without a USB drive. A partial report helps too.
+Use the [hardware checklist](../../wavegraph-djfm/README.md#untested-controller-mappings)
+to report what works. A partial report helps too.
 
 ## Add your controller
 
@@ -107,13 +107,15 @@ From the repository root, run these checks with stable Rust.
 
 ```sh
 cargo test --locked -p wavegraph-controller
-cargo test --locked -p wavegraph-djfm --features hercules
+cargo test --locked -p wavegraph-djfm
 ```
 
 The build checks names, channels, addresses, pad counts, and lamp
 settings. With the [FM-1 build environment](../../wavegraph-fm1/README.md#build-and-flash),
-run `./wavegraph-djfm/build-hercules.sh` for the built-in records or
-`./wavegraph-djfm/build-browser.sh` for USB playback. Rebuild after
+run `./wavegraph-djfm/build.sh` or `./wavegraph-djfm/build-browser.sh`
+for USB playback and Bluetooth MIDI. This is the default player. There
+is no separate controller image. The panel-only demo uses
+`./wavegraph-djfm/build-demo.sh`. Rebuild after
 each edit and flash the resulting firmware to the **FM-1**. Include
 your model, firmware version, test results, and any missing controls
 when you submit the file. Mark untested mappings as such.

@@ -18,10 +18,10 @@ mod aac;
 mod flac;
 #[cfg(test)]
 mod jog_tests;
-#[cfg(all(test, feature = "key-lock"))]
+#[cfg(test)]
 mod lock_tests;
 mod pcm;
-#[cfg(all(test, feature = "usb-queue"))]
+#[cfg(test)]
 pub(crate) mod pcm_tests;
 mod seek;
 #[cfg(test)]
@@ -29,23 +29,12 @@ mod seek_tests;
 
 const FRAME: usize = 1152;
 const BLOCK: usize = 4608;
-// Stereo PCM16 at four bytes per frame uses 142 KiB for both decks.
-// This adds 24 KiB to the previous 118 KiB ring allocation.
+// Stereo PCM16 at four bytes per frame uses 90 KiB for both decks.
 // Signed Q16 must cover the entire occupied arc without overflowing.
-#[cfg(not(feature = "key-lock"))]
-const CAPACITY: usize = 18_176;
-// Two smaller stereo rings release 53,248 bytes for the FFT, phase
-// histories, overlap sums, and the single alternating analysis window.
-#[cfg(feature = "key-lock")]
 const CAPACITY: usize = 11_520;
 const _: () = assert!(CAPACITY < 1 << 15);
-// Retain 139 ms at 44.1 kHz or 128 ms at 48 kHz behind the needle.
-// This leaves 12,032 frames for USB read-ahead at full history.
-#[cfg(not(feature = "key-lock"))]
-const HISTORY: usize = 6144;
-#[cfg(feature = "key-lock")]
-// Leave 9600 frames ahead of the head (200 ms at 48 kHz), enough
-// for two complete, maximum-size FLAC packets and a DAC refill.
+// At 48 kHz, retain 40 ms of history and leave 9,600 frames (200 ms)
+// ahead of the head for two maximum-size FLAC packets and a DAC refill.
 const HISTORY: usize = 1920;
 // Three MPEG frames give 72 ms at 48 kHz, or about 78 ms at 44.1 kHz.
 // Use the same lead after starvation as when first enabling PLAY.
@@ -378,7 +367,6 @@ impl Queue {
 
     // Capture before advancing the cursor. The existing pull still owns
     // every transport decision, including whether this block can play.
-    #[cfg(all(feature = "key-lock", any(target_os = "none", test)))]
     fn pull_job(
         &mut self,
         index: usize,
@@ -473,18 +461,13 @@ impl Queue {
             }
         }
 
-        // Keep transport coordinates independent of the optional FIR.
+        // Keep transport coordinates independent of the FIR guards.
         // Extend the copy by up to GUARD frames on each side, using
         // only the occupied arc of this ring. A guard is never a reason
         // to wait for a read or change the position of the playhead.
         let first = (self.first + CAPACITY - back) % CAPACITY;
-        #[cfg(feature = "phase-fir")]
-        let (src, extra) = {
-            let extra = (self.history - back).min(GUARD);
-            ((first + CAPACITY - extra) % CAPACITY, extra)
-        };
-        #[cfg(not(feature = "phase-fir"))]
-        let (src, extra) = (first, 0);
+        let extra = (self.history - back).min(GUARD);
+        let src = (first + CAPACITY - extra) % CAPACITY;
         let count = extra + back + (ahead + GUARD).min(self.len);
         let begin = GUARD - extra;
         let stop = begin + count;
@@ -498,15 +481,12 @@ impl Queue {
         if stop < end_of_pairs {
             out.pcm[stop..end_of_pairs].fill([0; 2]);
         }
-        #[cfg(feature = "phase-fir")]
-        {
-            out.valid = [begin, stop];
-            out.bank = if self.trace.rate48 {
-                super::FractionalDelay::Hz48000
-            } else {
-                super::FractionalDelay::Hz44100
-            };
-        }
+        out.valid = [begin, stop];
+        out.bank = if self.trace.rate48 {
+            super::FractionalDelay::Hz48000
+        } else {
+            super::FractionalDelay::Hz44100
+        };
         out.phase = self.phase + base;
         out.step = start;
         out.change = finish - start;
@@ -522,7 +502,7 @@ impl Queue {
         self.phase = end & 65535;
         self.first = (first + used) % CAPACITY;
         // A complete file has no next packet to reserve space for.
-        // Keep the tail for instant cue recall even in the smaller ring.
+        // Keep the tail for instant cue recall.
         let limit = if (deck.scrub < 0 || wheel_back) && end <= out.phase {
             // A reverse fill can make more than HISTORY frames valid.
             // Keep them until the gesture ends or motion reverses.
@@ -590,16 +570,8 @@ pub(crate) fn bounds(i: usize, playing: bool) -> (Option<u32>, bool) {
 }
 
 #[cfg(target_os = "none")]
-pub(crate) fn pull(
-    i: usize,
-    deck: Settings,
-    out: &mut Window,
-    #[cfg(feature = "key-lock")] input: &mut crate::key_lock::Input,
-) {
-    #[cfg(feature = "key-lock")]
+pub(crate) fn pull(i: usize, deck: Settings, out: &mut Window, input: &mut crate::key_lock::Input) {
     access(&PIPES[i], |q| q.pull_job(i, deck, out, input));
-    #[cfg(not(feature = "key-lock"))]
-    access(&PIPES[i], |q| q.pull(deck, out));
 }
 
 // Each deck owns one codec slot. MP3 stores its reservoir and synthesis
@@ -1044,8 +1016,9 @@ pub(crate) struct Player<'a> {
 // they tie, restoring round robin even if one is still loading or seeking.
 const LEAD_MS: u32 = 200;
 
-// A full stereo ring retains 12,032 frames ahead of the head. Reserving
-// one 4,608-frame FLAC packet leaves at most 138 ms at 48 kHz and +12%.
+// With full history, the ring holds 9,600 frames ahead of the head.
+// Reserving one 4,608-frame FLAC packet leaves 4,992 frames, about
+// 93 ms at 48 kHz and +12%.
 // Another deck's read can consume much of that. Allow urgent waveform
 // reads down to one preroll at that speed, 3456 / (48 * 1.12) = 64 ms.
 const DETAIL_LEAD_MS: u32 = 64;
@@ -1099,7 +1072,7 @@ fn travel_rate(d: &Settings, wheel: Backspin) -> i16 {
 /// rate, a 200 ms lead spans twelve updates. Below that, give USB more
 /// time by leaving at least 30 ms between paints. Under 100 ms, a single
 /// FLAC packet can exhaust the other deck. Leave at least 60 ms then.
-/// A reverse fill can never reach 200 ms in the smaller ring. Return
+/// A reverse fill cannot guarantee a 200 ms lead. Return
 /// to full speed once a waveform read is safe, slowing to 60 ms below
 /// half that reserve. Keep the partner's forward thresholds unchanged.
 #[cfg(any(target_os = "none", test))]
@@ -1388,23 +1361,17 @@ impl Player<'_> {
         }
     }
 
-    // At 48 kHz and +12% bend plus tempo, the smaller ring can hold
+    // At 48 kHz and +12% bend plus tempo, the ring can hold
     // 9600 / (48000 * 1.12) = 178 ms. Two 4096-frame FLAC packets
     // give 152 ms, and a third cannot fit. Let a paused deck in that
-    // state prefetch a folder. The standard build reserves 200 ms
-    // of audio plus one display interval as before.
+    // state prefetch a folder by accepting a 150 ms lead.
     pub(crate) fn can_prefetch(&self) -> bool {
-        let reserve = if cfg!(feature = "key-lock") {
-            150
-        } else {
-            LEAD_MS + 17
-        };
         self.readers.iter().all(|r| {
             if r.start.is_none() {
                 return true;
             }
             let (ms, eof) = queued_ms(r.pipe, 1120);
-            r.primed && (eof || ms >= reserve)
+            r.primed && (eof || ms >= 150)
         })
     }
 
@@ -1494,20 +1461,14 @@ impl Player<'_> {
         volume: &mut Volume<D>,
         input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
     ) -> Result<bool, Error<D::Error>> {
-        self.pump_with_demand(
-            volume,
-            input,
-            #[cfg(feature = "usb-queue")]
-            None,
-        )
-        .await
+        self.pump_with_demand(volume, input, None).await
     }
 
     pub(crate) async fn pump_with_demand<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
         input: &mut impl FnMut(&mut dyn FnMut(&mut Controls)),
-        #[cfg(feature = "usb-queue")] demand: Option<&core::cell::Cell<Option<super::PcmDemand>>>,
+        demand: Option<&core::cell::Cell<Option<super::PcmDemand>>>,
     ) -> Result<bool, Error<D::Error>> {
         let detail_first = self.prioritize(input);
         let audio_turns = if detail_first.is_some() { 0 } else { 2 };
@@ -1593,7 +1554,6 @@ impl Player<'_> {
             };
             #[cfg(target_os = "none")]
             let start = fm1::time::cycles();
-            #[cfg(feature = "usb-queue")]
             if let Some(slot) = demand {
                 slot.set(
                     reader
@@ -1631,7 +1591,6 @@ impl Player<'_> {
                 .await;
                 (result, gaps)
             };
-            #[cfg(feature = "usb-queue")]
             if let Some(slot) = demand {
                 slot.set(None);
             }
@@ -2303,25 +2262,16 @@ mod tests {
                 controls.decks[i].playing = true;
                 player.install(i, file, controls.decks[i].cue, [false; 2]);
                 player.readers[i].primed = true;
-                access(pipe, |q| {
-                    q.len = if cfg!(feature = "key-lock") {
-                        7000
-                    } else {
-                        9000
-                    }
-                });
+                access(pipe, |q| q.len = 7000);
             }
             assert!(!player.can_prefetch());
-            #[cfg(feature = "key-lock")]
-            {
-                for pipe in &pipes {
-                    access(pipe, |q| {
-                        q.len = 2 * 4096;
-                        q.trace.rate48 = true;
-                    });
-                }
-                assert!(player.can_prefetch());
+            for pipe in &pipes {
+                access(pipe, |q| {
+                    q.len = 2 * 4096;
+                    q.trace.rate48 = true;
+                });
             }
+            assert!(player.can_prefetch());
             for pipe in &pipes {
                 access(pipe, |q| {
                     q.history = HISTORY;

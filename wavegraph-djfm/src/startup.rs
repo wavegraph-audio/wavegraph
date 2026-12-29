@@ -124,7 +124,7 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Status, hercules::Surface};
+    use crate::{Status, controller::Surface};
     use fm1_controls::{
         Button, Encoder, Scan,
         buttons::{Animation, ButtonLights, DimPwm, FunctionButtonId as Id, Rate},
@@ -313,7 +313,7 @@ mod tests {
         c.startup.mount(true);
         c.check_startup(u32::MAX - 49, ready, false);
         press(&mut c, Button::Sel);
-        let mut surface = Surface::default();
+        let mut surface = Surface::mix_ultra();
         for packet in [[9, 0x90, 0, 127], [11, 0xb0, 1, 1], [9, 0x91, 13, 127]] {
             assert!(surface.apply(&mut c, Status::default(), packet, 1));
         }

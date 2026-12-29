@@ -1,24 +1,19 @@
 //! Persistent failures and brief feedback for rejected SYNC presses.
 //! Keep notices local to the LCD so they never consume a gesture.
 use super::*;
-#[cfg(feature = "browser")]
 use crate::controls::SyncUnavailable;
 use crate::radio::PeerName;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Notice {
     Lost(PeerName),
-    #[cfg(feature = "browser")]
     Usb(&'static str, &'static str),
-    #[cfg(feature = "browser")]
     Rejected(usize, crate::stream::State),
-    #[cfg(feature = "browser")]
     Sync(SyncUnavailable),
 }
 
 impl Notice {
     fn duration(self) -> u32 {
-        #[cfg(feature = "browser")]
         if matches!(self, Self::Sync(_)) {
             return fm1::time::Timers::TICK_HZ;
         }
@@ -30,20 +25,15 @@ impl Notice {
 pub(super) struct Dialogs {
     peer: Option<PeerName>,
     current: Option<(u32, Notice)>,
-    #[cfg(feature = "browser")]
     usb_error: bool,
     lost: Option<(u32, PeerName)>,
-    #[cfg(feature = "browser")]
     home: u8,
-    #[cfg(feature = "browser")]
     shown: [Option<u8>; 2],
-    #[cfg(feature = "browser")]
     sync_sequence: u8,
 }
 
 /// Keep fractional rates exact. A rejected 48,001 Hz file must never
 /// look like 48 kHz on the LCD. The longest u32 fits in 23 cells.
-#[cfg(feature = "browser")]
 fn detected_rate(hz: u32) -> heapless::String<24> {
     let mut line = heapless::String::new();
     let khz = hz / 1000;
@@ -64,14 +54,10 @@ impl Dialogs {
         Self {
             peer: None,
             current: None,
-            #[cfg(feature = "browser")]
             usb_error: false,
             lost: None,
-            #[cfg(feature = "browser")]
             home: 0,
-            #[cfg(feature = "browser")]
             shown: [None; 2],
-            #[cfg(feature = "browser")]
             sync_sequence: 0,
         }
     }
@@ -79,8 +65,8 @@ impl Dialogs {
     pub(super) fn update(
         &mut self,
         status: Status,
-        #[cfg(feature = "browser")] controls: &Controls,
-        #[cfg(feature = "browser")] page: Option<&crate::browser::View>,
+        controls: &Controls,
+        page: Option<&crate::browser::View>,
     ) -> bool {
         let before = self.current;
         let now = status.ticks;
@@ -103,7 +89,6 @@ impl Dialogs {
             self.lost = Some((now, peer));
         }
 
-        #[cfg(feature = "browser")]
         {
             // Consume each request once. Success clears an old hint
             // immediately. A USB, decoder, or link failure takes priority.
@@ -183,11 +168,9 @@ impl Dialogs {
         if !dirty.iter().flatten().any(|a| a.y < 157 && a.y + a.h > 83) {
             return;
         }
-        #[cfg(feature = "browser")]
         let rate;
         let (kind, title, detail, accent) = match notice {
             Notice::Lost(peer) => ("BLUETOOTH MIDI", "Connection lost", peer.label(), APRICOT),
-            #[cfg(feature = "browser")]
             Notice::Rejected(i, state) => {
                 let Some((_, title, detail)) = state.problem() else {
                     return;
@@ -200,9 +183,7 @@ impl Dialogs {
                 };
                 (["DECK A", "DECK B"][*i], title, detail, APRICOT)
             }
-            #[cfg(feature = "browser")]
             Notice::Usb(title, hint) => ("USB STORAGE", *title, *hint, APRICOT),
-            #[cfg(feature = "browser")]
             Notice::Sync(reason) => {
                 let hint = match reason {
                     SyncUnavailable::Tracks => "Both decks need a ready track",
@@ -222,7 +203,7 @@ impl Dialogs {
     }
 }
 
-#[cfg(all(test, feature = "browser"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::browser::View;

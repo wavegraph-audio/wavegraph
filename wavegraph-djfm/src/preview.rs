@@ -106,7 +106,7 @@ fn image(file: File, pixels: &[Rgb565]) -> io::Result<()> {
 /// Open B into the mix across bar three. At bar thirteen, slide to B as
 /// A drops its kick. Simulate a packet gap before the outro and leave
 /// the crossfader at B, with channel gains still under panel control.
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 fn controller(
     session: &mut crate::session::Session,
     controls: &mut Controls,
@@ -354,7 +354,7 @@ pub(crate) fn run() -> io::Result<()> {
     let mut mixer = Mixer::new(Box::leak(Box::new(Storage::new())));
     let mut block = Block::new();
     let mut controls = Controls::new();
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     let mut session = crate::session::Session::default();
     let mut screen = Screen::new();
     let mut pixels = [Rgb565::BLACK; 240 * 240];
@@ -366,7 +366,7 @@ pub(crate) fn run() -> io::Result<()> {
         // Each tick and each video frame spans more than one DAC block.
         if first * 1024 >= tick * RATE * 60 {
             perform(&mut controls, tick);
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             controller(&mut session, &mut controls, &mut block.status, tick, first);
             tick += 1;
         }
@@ -385,8 +385,7 @@ pub(crate) fn run() -> io::Result<()> {
         }
         if first * FPS >= picture * RATE {
             screen.draw(&mut pixels, &controls, block.status);
-            if frames || STILLS.contains(&picture) || (cfg!(feature = "hercules") && picture == 30)
-            {
+            if frames || STILLS.contains(&picture) || (cfg!(feature = "browser") && picture == 30) {
                 let path = directory.join(format!("frame-{picture:04}.ppm"));
                 image(File::create(path)?, &pixels)?;
             }
@@ -401,7 +400,7 @@ mod tests {
     use super::*;
     use crate::controls::{Bank, Beat, Channel, Route};
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn controller_fade_keeps_b_playing_through_the_outro() {
         let mut controls = Controls::new();

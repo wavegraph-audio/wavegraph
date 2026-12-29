@@ -14,6 +14,7 @@ pub mod host;
 mod mapping;
 pub use mapping::{Feedback, Gesture, LedMethod, LedWrites, Mapping, PadLeds};
 pub mod mix_ultra;
+pub mod panel;
 pub mod usb_midi;
 
 /// A physical deck on a two-deck controller.

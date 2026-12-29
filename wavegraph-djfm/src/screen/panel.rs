@@ -3,7 +3,7 @@
 //! second pair edits the selected deck or master. Both stereo meters
 //! stay visible in the bottom six rows.
 use super::*;
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 use crate::radio::LinkState;
 
 // Leave three clear pixels on each side of the focus triangle. The
@@ -39,7 +39,7 @@ fn source_line(mut line: heapless::String<40>, status: &Status) -> (heapless::St
     (line, color)
 }
 
-#[cfg(all(feature = "usb-meter", any(target_os = "none", test)))]
+#[cfg(all(feature = "browser", any(target_os = "none", test)))]
 fn meter_lines([a, b]: [u16; 2], r: crate::browser::meter::Report) -> [heapless::String<40>; 2] {
     let width = if r.singles_only {
         1
@@ -51,25 +51,14 @@ fn meter_lines([a, b]: [u16; 2], r: crate::browser::meter::Report) -> [heapless:
             "L{a}+{b} T{} S{} C{} U{}",
             r.elapsed, r.sectors, r.calls, r.singles
         )),
-        #[cfg(feature = "usb-queue")]
         text(format_args!(
             "D{} Q{} H{} X{} {width} W{}",
             r.wall, r.pairs, r.hits, r.max_gap_us, r.assist
         )),
-        #[cfg(all(feature = "usb-irq", not(feature = "usb-queue")))]
-        text(format_args!(
-            "D{} G{} M{} {width} I{} W{}",
-            r.wall, r.gap, r.peak, r.irq, r.assist
-        )),
-        #[cfg(not(feature = "usb-irq"))]
-        text(format_args!(
-            "D{} G{} M{} {width}={}/{}/{}",
-            r.wall, r.gap, r.peak, r.adjacent_us, r.jump_us, r.jumps
-        )),
     ]
 }
 
-#[cfg(all(feature = "usb-meter", test))]
+#[cfg(all(feature = "browser", test))]
 #[test]
 fn meter_fits_even_when_every_field_saturates() {
     let v = u16::MAX;
@@ -79,47 +68,19 @@ fn meter_fits_even_when_every_field_saturates() {
         calls: v,
         singles: v,
         wall: v,
-        gap: v,
-        peak: v,
-        adjacent_us: v,
-        jump_us: v,
-        jumps: v,
-        singles_only: false,
-        #[cfg(feature = "usb-irq")]
-        irq: v,
-        #[cfg(feature = "usb-irq")]
         assist: v,
-        #[cfg(feature = "usb-queue")]
         pairs: v,
-        #[cfg(feature = "usb-queue")]
         hits: v,
-        #[cfg(feature = "usb-queue")]
         max_gap_us: v,
+        ..Default::default()
     };
     let [a, b] = meter_lines([v; 2], r);
     assert_eq!(a, "L65535+65535 T65535 S65535 C65535 U65535");
-    #[cfg(feature = "usb-queue")]
     assert_eq!(b, "D65535 Q65535 H65535 X65535 8 W65535");
-    #[cfg(all(feature = "usb-irq", not(feature = "usb-queue")))]
-    assert!(b.ends_with(" I65535 W65535"));
-    #[cfg(not(feature = "usb-irq"))]
-    assert_eq!(
-        b,
-        if cfg!(feature = "usb-read8") {
-            "D65535 G65535 M65535 8=65535/65535/65535"
-        } else {
-            "D65535 G65535 M65535 4=65535/65535/65535"
-        }
-    );
     let mut fallback = r;
     fallback.singles_only = true;
     let [_, b] = meter_lines([v; 2], fallback);
-    #[cfg(feature = "usb-queue")]
     assert_eq!(b, "D65535 Q65535 H65535 X65535 1 W65535");
-    #[cfg(all(feature = "usb-irq", not(feature = "usb-queue")))]
-    assert_eq!(b, "D65535 G65535 M65535 1 I65535 W65535");
-    #[cfg(not(feature = "usb-irq"))]
-    assert_eq!(b, "D65535 G65535 M65535 1=65535/65535/65535");
 }
 
 fn beat_name(beat: Beat) -> &'static str {
@@ -142,12 +103,12 @@ pub(super) fn motion(d: Settings) -> &'static str {
     // Match the transport's precedence. A panel scrub moves even a held
     // platter. Opposing panel and rim nudges can cancel while playing.
     let bend = 40 * i16::from(d.nudge);
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     let bend = bend + i16::from(d.bend);
     match (d.scrub, bend.signum(), d.playing) {
         (-1, _, _) => "REV",
         (1, _, _) => "FWD",
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         (_, _, _) if d.hold => "HOLD",
         (_, -1, true) => "DRAG",
         (_, 1, true) => "PUSH",
@@ -199,7 +160,7 @@ struct FxTargets {
     highlight: Option<(u16, Ink)>,
 }
 
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 fn fx_targets(ctl: &Controls) -> FxTargets {
     use crate::controls::FxKnob;
 
@@ -223,7 +184,7 @@ fn fx_targets(ctl: &Controls) -> FxTargets {
     FxTargets { left, highlight }
 }
 
-#[cfg(not(feature = "hercules"))]
+#[cfg(not(feature = "browser"))]
 fn fx_targets(_: &Controls) -> FxTargets {
     FxTargets::default()
 }
@@ -248,7 +209,7 @@ pub(super) fn lights(status: &Status) -> [Option<Ink>; 2] {
     } else {
         Some(AMBER)
     };
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     let radio = match status.link {
         LinkState::Ready(_) => Some(GREEN),
         LinkState::Scanning
@@ -261,7 +222,7 @@ pub(super) fn lights(status: &Status) -> [Option<Ink>; 2] {
         }
         _ => None,
     };
-    #[cfg(not(feature = "hercules"))]
+    #[cfg(not(feature = "browser"))]
     let radio = None;
     [radio, audio]
 }
@@ -305,7 +266,7 @@ impl<P: Stored> Canvas<'_, P> {
 }
 
 /// Reserve the detailed radio state and recovery instructions for HOME.
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 pub(super) fn link_label(link: LinkState) -> (heapless::String<40>, Ink) {
     let warning = PEAK;
     let (label, color) = match link {
@@ -343,7 +304,7 @@ pub(super) fn link_label(link: LinkState) -> (heapless::String<40>, Ink) {
     (text(format_args!("{label}")), color)
 }
 
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 impl<P: Stored> Canvas<'_, P> {
     pub(super) fn crossfader(&mut self, y: u16, crossfader: u8, usb: bool) -> Area {
         let (left, width, travel) = if usb {
@@ -370,10 +331,7 @@ impl<P: Stored> Canvas<'_, P> {
 
     pub(super) fn diagnostics(&mut self, h: u16, status: Status) {
         use wavegraph_ui::embedded_graphics::mono_font::ascii::{FONT_5X7, FONT_5X8};
-        #[cfg(feature = "browser")]
         let trial = status.trial_ms;
-        #[cfg(not(feature = "browser"))]
-        let trial: Option<[u16; 2]> = None;
         // Five rows need 54 pixels with the overview, or 35 without.
         // Keep the full BLE and USB fault rows below the LOAD estimate.
         let (font, top, step) = match (h > 38, trial.is_some()) {
@@ -383,18 +341,9 @@ impl<P: Stored> Canvas<'_, P> {
             (false, false) => (&FONT_5X8, 1, 9),
         };
         self.rect(0, 0, 240, h, BACK);
-        #[cfg(not(feature = "browser"))]
-        let fps = text(format_args!(
-            "DJFM  {} FPS  XR {}",
-            status.fps, status.xruns
-        ));
-        #[cfg(feature = "browser")]
         let fps = {
-            #[cfg(not(feature = "key-lock"))]
-            let label = "DJFM";
             // The rail shows what was requested. HOME shows which decks
             // actually contributed vocoder output in the last DAC refill.
-            #[cfg(feature = "key-lock")]
             let label = match status.locked {
                 [true, true] => "KLAB",
                 [true, false] => "KLA-",
@@ -413,9 +362,6 @@ impl<P: Stored> Canvas<'_, P> {
             let _ = line.push_str(&supply);
             line
         };
-        #[cfg(not(feature = "browser"))]
-        let peak = text(format_args!("CPU1 PEAK {} / 2901 US", status.render_us));
-        #[cfg(feature = "browser")]
         let peak = {
             let mut line = text(format_args!(
                 "CPU1 {}us A{} B{}ms",
@@ -431,7 +377,6 @@ impl<P: Stored> Canvas<'_, P> {
         let (link, color) = link_label(status.link);
         // A click and both LOAD presses fit together, newest on the left.
         // Leave pairing errors and reconnect instructions visible.
-        #[cfg(feature = "browser")]
         let aes = if status.link != LinkState::Ready(true) {
             "OPEN"
         } else if status.packet_aes == crate::radio::PacketAes::Hardware {
@@ -439,7 +384,6 @@ impl<P: Stored> Canvas<'_, P> {
         } else {
             "ENC"
         };
-        #[cfg(feature = "browser")]
         let link = if matches!(status.link, LinkState::Ready(_)) {
             let mut line = text(format_args!("BLE {aes} MIDI"));
             for [status, key, value] in status.midi {
@@ -453,7 +397,6 @@ impl<P: Stored> Canvas<'_, P> {
         };
         // While playing locked, report the stages of one actual peak
         // block. Summing separate stage maxima could exceed any real job.
-        #[cfg(feature = "key-lock")]
         let (link, color) = if status.locked != [false; 2]
             && status.lock_us != [0; 4]
             && matches!(status.link, LinkState::Ready(_) | LinkState::Off)
@@ -467,7 +410,6 @@ impl<P: Stored> Canvas<'_, P> {
         } else {
             (link, color)
         };
-        #[cfg(feature = "browser")]
         let (link, color) = if status.packet_aes == crate::radio::PacketAes::Fault {
             (text(format_args!("BLE AES FAULT / RESTART FM-1")), PEAK)
         } else {
@@ -487,7 +429,7 @@ impl<P: Stored> Canvas<'_, P> {
         );
         self.label(120, top + step, font, &peak, WHITE);
         let mut y = top + 2 * step;
-        #[cfg(all(feature = "usb-meter", target_os = "none"))]
+        #[cfg(target_os = "none")]
         let meter = if status.packet_aes != crate::radio::PacketAes::Fault
             && matches!(status.link, LinkState::Ready(_) | LinkState::Off)
         {
@@ -497,7 +439,7 @@ impl<P: Stored> Canvas<'_, P> {
         } else {
             None
         };
-        #[cfg(not(all(feature = "usb-meter", target_os = "none")))]
+        #[cfg(not(target_os = "none"))]
         let meter: Option<[heapless::String<40>; 2]> = None;
         if let Some([load, timing]) = meter {
             self.label(120, y, font, &load, APRICOT);
@@ -512,15 +454,11 @@ impl<P: Stored> Canvas<'_, P> {
             self.label(120, y, font, &link, color);
         }
         y += step;
-        #[cfg(feature = "key-lock")]
         if status.key_fault {
             self.label(120, y, font, "KEY LOCK OFF / FFT FAULT", APRICOT);
             return;
         }
-        #[cfg(feature = "browser")]
         let (midi, color) = source_line(midi, &status);
-        #[cfg(not(feature = "browser"))]
-        let color = WHITE;
         self.label(120, y, font, &midi, color);
     }
 }
@@ -572,7 +510,7 @@ impl<P: Stored> Canvas<'_, P> {
             self.battery(usb.is_some(), controls.battery_low)
                 .include(&mut area);
         }
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         if i == 1
             && (redraw || previous.is_some_and(|(old, _)| old.crossfader != controls.crossfader))
         {
@@ -610,11 +548,11 @@ impl<P: Stored> Canvas<'_, P> {
             return;
         }
         self.bold(56, y + 3, ["SILVER BOX", "NIGHT SHIFT"][i], WHITE);
-        #[cfg(not(feature = "hercules"))]
+        #[cfg(not(feature = "browser"))]
         self.small(125, y + 4, ["WG", "DJFM"][i], MUTED);
     }
 
-    #[cfg(not(feature = "hercules"))]
+    #[cfg(not(feature = "browser"))]
     pub(super) fn diagnostics(&mut self, h: u16, status: Status) {
         self.rect(0, 0, 240, h, BACK);
         self.bold(
@@ -1079,7 +1017,7 @@ mod tests {
         assert_eq!(indicators(&ctl), [("LP", "M SPIRAL"), ("HP", "M SPIRAL")]);
         ctl.fx.enable(Route::Master, false);
         assert_eq!(indicators(&ctl), [("LP", ""), ("HP", "")]);
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         {
             ctl.decks[0].select_insert(Channel::Reverb);
             assert_eq!(indicators(&ctl)[0].0, "LP");
@@ -1088,10 +1026,10 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn fx_markers_move_independently_and_leave_no_stale_accents() {
-        use wavegraph_controller::mix_ultra::FxPad;
+        use wavegraph_controller::panel::FxPad;
         let mut ctl = Controls::new();
         ctl.enter_fx(0);
         ctl.enter_fx(1);
@@ -1121,10 +1059,10 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn beat_pads_recolor_the_whole_assigned_cell_without_rebinding() {
-        use wavegraph_controller::mix_ultra::{FxPad, FxSelector};
+        use wavegraph_controller::panel::{FxPad, FxSelector};
 
         let mut ctl = Controls::new();
         for i in 0..2 {

@@ -2,7 +2,7 @@
 
 use crate::{
     Control, Deck, EqBand, Jog,
-    mix_ultra::{ButtonLights, Buttons, FxPad, FxSelector, Input, PadMode},
+    panel::{ButtonLights, Buttons, FxPad, FxSelector, Input, PadMode},
 };
 use wavegraph_core::midi::MidiMessage;
 
@@ -154,12 +154,6 @@ pub(crate) enum Binding {
 
 include!(concat!(env!("OUT_DIR"), "/mappings.rs"));
 
-impl Default for &'static Mapping {
-    fn default() -> Self {
-        ULTRA
-    }
-}
-
 // Sign-extend a validated seven-bit relative encoder value.
 const fn signed_ticks(value: u8) -> i8 {
     i8::from_ne_bytes([value << 1]) >> 1
@@ -168,6 +162,8 @@ const fn signed_ticks(value: u8) -> i8 {
 impl Mapping {
     /// Match a complete advertised name, ignoring ASCII case and separators.
     /// A mapping may also accept an explicit unit suffix from `_1` to `_16`.
+    /// Unknown names return `None`. The default reference is the Mix Ultra
+    /// compatibility mapping and should only be used for that model.
     #[must_use]
     pub fn from_ble_name(name: &[u8]) -> Option<&'static Self> {
         let name = name.strip_suffix(&[0]).unwrap_or(name).trim_ascii();

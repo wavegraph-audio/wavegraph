@@ -16,13 +16,9 @@ use core::{
 use embassy_futures::select::{Either, select};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-#[cfg(feature = "usb-irq")]
-use fm1::usb_host::InterruptStorageHost as StorageHost;
-#[cfg(not(feature = "usb-irq"))]
-use fm1::usb_host::StorageHost;
 use fm1::{
     usb::{UsbPort, UsbProbe},
-    usb_host::{Error as UsbError, Port},
+    usb_host::{Error as UsbError, InterruptStorageHost, Port},
     usb_midi::{MidiDevice, update::FirmwareUpdate},
 };
 use fm1_fat32::{Error, usb};
@@ -93,12 +89,11 @@ pub(crate) async fn run(
     }
     let mut socket = Socket::Probe(port.probe());
     let catalog = storage();
-    #[cfg(feature = "usb-queue")]
     let mut buffer = {
-        // Exactly the two former ReadBuffer runs. Their ownership can
-        // move through PUMP even if a CPU0 future is forgotten.
-        static PAGES: static_cell::ConstStaticCell<[[[u8; 512]; 8]; 2]> =
-            static_cell::ConstStaticCell::new([[[0; 512]; 8]; 2]);
+        // The controller can own either cache page even if a CPU0
+        // future is forgotten. Both pages must outlive the task.
+        static PAGES: static_cell::ConstStaticCell<[[[u8; 512]; super::READ_SECTORS]; 2]> =
+            static_cell::ConstStaticCell::new([[[0; 512]; super::READ_SECTORS]; 2]);
         ReadBuffer::from_pages(PAGES.take())
     };
     let mut player = Player::take();
@@ -109,32 +104,26 @@ pub(crate) async fn run(
         let mut started = now();
         let exchange = Exchange::default();
         let result = {
-            let owner = serve(
+            let mut owner = pin!(serve(
                 &mut socket,
-                #[cfg(feature = "usb-queue")]
                 &mut buffer,
                 &exchange,
                 mount.limit(),
                 &mut started,
                 drive_after,
-            );
-            #[cfg(feature = "usb-queue")]
-            let mut retained = pin!(owner);
-            #[cfg(feature = "usb-queue")]
-            let owner = retained.as_mut();
+            ));
             let result = {
                 let mut active = pin!(select(
-                    owner,
+                    owner.as_mut(),
                     session(&exchange, &mut input, catalog, &mut player, archive)
                 ));
                 core::future::poll_fn(|cx| poll_session(&exchange, active.as_mut(), cx)).await
             };
-            #[cfg(feature = "usb-queue")]
             if matches!(result, Either::Second(_)) && exchange.pair_active.get() {
-                // A rescan or orderly consumer exit can race the speculative
-                // tail. Keep the owner and its original deadline alive.
+                // A rescan or orderly consumer exit can race the queued
+                // read. Keep the owner and its original deadline alive.
                 exchange.closing.set(true);
-                let _exit = retained.as_mut().await;
+                let _exit = owner.as_mut().await;
             }
             result
         };
@@ -225,7 +214,6 @@ enum Exit {
     Timeout,
 }
 
-#[cfg(feature = "usb-meter")]
 mod samples {
     use super::super::meter::Report;
     use core::cell::Cell;
@@ -242,7 +230,6 @@ mod samples {
         (super::now().saturating_sub(end) < 2000).then_some(report)
     }
 }
-#[cfg(feature = "usb-meter")]
 pub(crate) use samples::current as usb_sample;
 
 fn now() -> u64 {
@@ -267,27 +254,23 @@ async fn before<T>(
 
 /// Each attempt owns all USB-specific borrows. A deadline or failed I/O
 /// drops the drive, device, bus and port together. No cursor or controller
-/// reference to the old transport crosses the next call to embassy_port.
+/// reference to the old transport crosses the next call to with_port_async.
 async fn connection(
     port: &Port<'_>,
-    #[cfg(feature = "usb-queue")] buffer: &mut ReadBuffer,
+    buffer: &mut ReadBuffer,
     exchange: &Exchange,
     server: &mut Server,
     recovery: &mut Recovery,
     started: &mut u64,
 ) -> Result<Exit, UsbError> {
-    #[cfg(feature = "usb-meter")]
     samples::set(None);
     let deadline = Instant::from_millis(recovery.deadline(*started));
     let bus = usb::BusState::new();
     let device = before(deadline, usb::enumerate(port, &bus)).await?;
     let mut drive = before(deadline, device.open()).await?;
-    // The queued build retains raw storage across connections. No tag
-    // survives a handoff, even when the new medium has identical LBAs.
-    #[cfg(feature = "usb-queue")]
+    // The cache pages survive a reconnect. Discard their tags even
+    // when the new medium has identical LBAs.
     buffer.forget();
-    #[cfg(not(feature = "usb-queue"))]
-    let buffer = &mut ReadBuffer::new();
     if !before(
         deadline,
         server.attach(exchange, &mut drive, &mut buffer.sectors[0]),
@@ -297,9 +280,7 @@ async fn connection(
         return Ok(Exit::Changed);
     }
 
-    #[cfg(feature = "usb-meter")]
     let mut meter = super::meter::Meter::new(now());
-    #[cfg(feature = "usb-irq")]
     let mut baseline = port.bulk_in_stats().unwrap_or_default();
 
     // A verified reattachment completes an idle disconnect. For an
@@ -323,72 +304,66 @@ async fn connection(
         }
         // Cached sectors need no physical timer. Each actual command,
         // including status, must still finish within the recovery window.
-        #[cfg(feature = "usb-meter")]
         let mut sample = None;
-        #[cfg(feature = "usb-queue")]
         let mut paired = false;
-        #[cfg(not(feature = "usb-queue"))]
-        let paired = false;
-        #[cfg(feature = "usb-queue")]
-        {
-            server.requested(exchange).await;
-            if let Some(plan) = server.ahead(exchange, buffer) {
-                let page = buffer.pages[plan.victim]
-                    .storage()
-                    .ok_or(UsbError::NotReady)?;
-                if drive.take_queued(plan.block, page) {
-                    // The ordinary hit path below records the demanded
-                    // sector exactly once. No time or bytes charged twice.
-                    server.install(buffer, &plan);
-                    meter.hit();
-                } else if let Some(next) = plan.next {
-                    server.begin_pair(buffer, &plan);
-                    *started = now();
-                    let limit = recovery
-                        .deadline(*started)
-                        .min(started.saturating_add(1200));
-                    let mut timing = super::meter::Read::default();
-                    exchange.pair_active.set(true);
-                    let result = {
-                        let mut job = pin!(drive.read_queued_irq(
-                            plan.block,
-                            next,
-                            &mut buffer.pages[plan.victim],
-                            |group| server.publish_first(exchange, plan.block, &group[0])
-                        ));
-                        let operation = core::future::poll_fn(|cx| {
-                            if exchange.closing.get() {
-                                port.discard_queued();
-                            }
-                            timing.enter(fm1::time::cycles());
-                            let r = poll_read(
-                                job.as_mut(),
-                                cx,
-                                true,
-                                || port.bulk_in_armed(),
-                                fm1::time::cycles,
-                            );
-                            timing.leave(fm1::time::cycles());
-                            r
-                        });
-                        before(Instant::from_millis(limit), operation).await
-                    };
-                    exchange.pair_active.set(false);
-                    let result = result?;
-                    if exchange.closing.get() {
-                        return Ok(Exit::Rescan);
-                    }
-                    if !result.delivered {
-                        return Err(UsbError::Protocol);
-                    }
-                    server.install(buffer, &plan);
-                    let end = now();
-                    meter.pair(result.gap);
-                    sample = meter
-                        .complete(end, plan.block, if result.issued { 16 } else { 8 }, &timing)
-                        .map(|report| (end, report));
-                    paired = true;
+        server.requested(exchange).await;
+        if let Some(plan) = server.ahead(exchange, buffer) {
+            let page = buffer.pages[plan.victim]
+                .storage()
+                .ok_or(UsbError::NotReady)?;
+            if drive.take_queued(plan.block, page) {
+                // The ordinary hit path below records the demanded
+                // sector exactly once. No time or bytes charged twice.
+                server.install(buffer, &plan);
+                meter.hit();
+            } else if let Some(next) = plan.next {
+                server.begin_pair(buffer, &plan);
+                *started = now();
+                let limit = recovery
+                    .deadline(*started)
+                    .min(started.saturating_add(1200));
+                exchange.pair_active.set(true);
+                let (result, begin, finish) = {
+                    let mut job = pin!(drive.read_queued_irq(
+                        plan.block,
+                        next,
+                        &mut buffer.pages[plan.victim],
+                        |group| server.publish_first(exchange, plan.block, &group[0])
+                    ));
+                    let operation = core::future::poll_fn(|cx| {
+                        if exchange.closing.get() {
+                            port.discard_queued();
+                        }
+                        poll_read(
+                            job.as_mut(),
+                            cx,
+                            true,
+                            || port.bulk_in_armed(),
+                            fm1::time::cycles,
+                        )
+                    });
+                    let begin = fm1::time::cycles();
+                    (
+                        before(Instant::from_millis(limit), operation).await,
+                        begin,
+                        fm1::time::cycles(),
+                    )
+                };
+                exchange.pair_active.set(false);
+                let result = result?;
+                if exchange.closing.get() {
+                    return Ok(Exit::Rescan);
                 }
+                if !result.delivered {
+                    return Err(UsbError::Protocol);
+                }
+                server.install(buffer, &plan);
+                let end = now();
+                meter.pair(result.gap);
+                sample = meter
+                    .complete(end, if result.issued { 16 } else { 8 }, begin, finish)
+                    .map(|report| (end, report));
+                paired = true;
             }
         }
         if !paired {
@@ -399,12 +374,7 @@ async fn connection(
                         .deadline(*started)
                         .min(started.saturating_add(1200));
                     let audio = exchange.action.get() == "AUDIO";
-                    #[cfg(feature = "usb-meter")]
-                    let (n, mut timing) = (
-                        u16::try_from(sectors.len()).unwrap_or(u16::MAX),
-                        super::meter::Read::default(),
-                    );
-                    #[cfg(feature = "usb-command")]
+                    let n = u16::try_from(sectors.len()).unwrap_or(u16::MAX);
                     let mut read = pin!(async {
                         // Only an exact full run can use the autonomous command.
                         // The end of a file and single-sector recovery still work.
@@ -414,52 +384,40 @@ async fn connection(
                             drive.read(lba, sectors).await
                         }
                     });
-                    #[cfg(not(feature = "usb-command"))]
-                    let mut read = pin!(drive.read(lba, sectors));
                     let operation = core::future::poll_fn(|cx| {
-                        #[cfg(feature = "usb-meter")]
-                        timing.enter(fm1::time::cycles());
-                        // Coalesce audio wrapper polls in both builds. Yield
-                        // an armed batch only after installing the Service waker.
-                        #[cfg(feature = "usb-irq")]
-                        let armed = || port.bulk_in_armed();
-                        #[cfg(not(feature = "usb-irq"))]
-                        let armed = || false;
-                        let result = poll_read(read.as_mut(), cx, audio, armed, fm1::time::cycles);
-                        #[cfg(feature = "usb-meter")]
-                        timing.leave(fm1::time::cycles());
-                        result
+                        poll_read(
+                            read.as_mut(),
+                            cx,
+                            audio,
+                            || port.bulk_in_armed(),
+                            fm1::time::cycles,
+                        )
                     });
+                    let begin = fm1::time::cycles();
                     let result = before(Instant::from_millis(limit), operation).await;
-                    #[cfg(feature = "usb-meter")]
+                    let finish = fm1::time::cycles();
                     if result.is_ok() {
                         let end = now();
                         sample = meter
-                            .complete(end, lba, n, &timing)
+                            .complete(end, n, begin, finish)
                             .map(|report| (end, report));
                     }
                     result
                 })
                 .await?;
         }
-        #[cfg(feature = "usb-meter")]
         if let Some((end, mut report)) = sample {
             // The first call on a reattached port may just have counted
             // a cancelled burst. Report the policy after that transition.
             report.singles_only = server.singles_only();
-            #[cfg(feature = "usb-irq")]
-            {
-                let stats = port.bulk_in_stats().unwrap_or_default();
-                report.irq = u16::try_from(stats.irq_packets.saturating_sub(baseline.irq_packets))
-                    .unwrap_or(u16::MAX);
-                report.assist = u16::try_from(
-                    stats
-                        .assisted_packets
-                        .saturating_sub(baseline.assisted_packets),
-                )
-                .unwrap_or(u16::MAX);
-                baseline = stats;
-            }
+            let stats = port.bulk_in_stats().unwrap_or_default();
+            report.assist = u16::try_from(
+                stats
+                    .assisted_packets
+                    .saturating_sub(baseline.assisted_packets),
+            )
+            .unwrap_or(u16::MAX);
+            baseline = stats;
             samples::set(Some((end, report)));
         }
         recovery.recovered();
@@ -471,7 +429,7 @@ async fn connection(
 /// a write, interpret a browser gesture, or advance a decoder.
 async fn serve(
     socket: &mut Socket,
-    #[cfg(feature = "usb-queue")] buffer: &mut ReadBuffer,
+    buffer: &mut ReadBuffer,
     exchange: &Exchange,
     mount_limit: Option<u64>,
     started: &mut u64,
@@ -496,14 +454,7 @@ async fn serve(
     };
     match select(
         mount_expired,
-        physical(
-            socket,
-            #[cfg(feature = "usb-queue")]
-            buffer,
-            exchange,
-            started,
-            drive_after,
-        ),
+        physical(socket, buffer, exchange, started, drive_after),
     )
     .await
     {
@@ -516,7 +467,7 @@ async fn serve(
 /// handoff below moves the token, after all driver borrows have ended.
 enum Socket {
     Probe(UsbProbe),
-    Host(StorageHost),
+    Host(InterruptStorageHost),
     Midi(MidiDevice),
     Switching,
 }
@@ -538,7 +489,7 @@ impl Socket {
         &mut self,
         until: Option<u64>,
         drive_after: u64,
-    ) -> Result<&mut StorageHost, Exit> {
+    ) -> Result<&mut InterruptStorageHost, Exit> {
         let mut search = Search::after(drive_after);
         'search: loop {
             // A fresh probe also reports a replacement with the same line
@@ -562,16 +513,10 @@ impl Socket {
                             // no late accesses across endpoint switches and no
                             // stale address or RxPktRdy after reset or reissue.
                             // Only UsbIn and the TIMER5 watchdog service EP1.
-                            // usb-command also requires clean TX completion
+                            // Each command also requires clean TX completion
                             // (TxPktRdy and FIFO empty) to retire CBW reads
                             // before USB0 advances to the first IN token.
-                            unsafe {
-                                #[cfg(feature = "usb-irq")]
-                                let host = port.into_interrupt_storage_host();
-                                #[cfg(not(feature = "usb-irq"))]
-                                let host = port.into_storage_host();
-                                Self::Host(host)
-                            }
+                            Self::Host(unsafe { port.into_interrupt_storage_host() })
                         });
                         let Self::Host(host) = self else {
                             unreachable!()
@@ -603,7 +548,7 @@ impl Socket {
 
 async fn physical(
     socket: &mut Socket,
-    #[cfg(feature = "usb-queue")] buffer: &mut ReadBuffer,
+    buffer: &mut ReadBuffer,
     exchange: &Exchange,
     mount_started: &mut u64,
     mut drive_after: u64,
@@ -619,12 +564,10 @@ async fn physical(
         if recovery.limit().is_none() {
             *mount_started = started;
         }
-        #[cfg(feature = "usb-irq")]
         let error = match host
             .with_port_async(async |port| {
                 match connection(
                     port,
-                    #[cfg(feature = "usb-queue")]
                     buffer,
                     exchange,
                     &mut server,
@@ -642,16 +585,6 @@ async fn physical(
             Ok(exit) => return exit,
             Err(error) => error,
         };
-        #[cfg(not(feature = "usb-irq"))]
-        let error = {
-            let port = host.embassy_port();
-            match connection(&port, exchange, &mut server, &mut recovery, &mut started).await {
-                Ok(exit) => return exit,
-                Err(UsbError::Transfer) => port.last_error().unwrap_or(UsbError::Transfer),
-                Err(other) => other,
-            }
-        };
-        #[cfg(feature = "usb-queue")]
         if exchange.closing.get() {
             return Exit::Unreadable;
         }
@@ -717,12 +650,7 @@ async fn session(
     loop {
         exchange.action.set("AUDIO");
         let pumped = player
-            .pump_with_demand(
-                &mut volume,
-                input,
-                #[cfg(feature = "usb-queue")]
-                Some(&exchange.pcm),
-            )
+            .pump_with_demand(&mut volume, input, Some(&exchange.pcm))
             .await?;
         // Move changes into the index before another LOAD can replace
         // either path. No path scan or index lookup on ordinary packets.
@@ -733,7 +661,6 @@ async fn session(
             {
                 let cache = &mut browser.catalog.cache;
                 cache.remember(track.cache_id, track.file.size(), bpm, key);
-                #[cfg(feature = "key-lock")]
                 {
                     let source = track.visual.source_key(key);
                     input(&mut |c| c.keys[i] = source);
@@ -810,12 +737,7 @@ async fn session(
                                 exchange.audio(probe).await
                             } else {
                                 exchange
-                                    .audio(player.pump_with_demand(
-                                        vol,
-                                        input,
-                                        #[cfg(feature = "usb-queue")]
-                                        Some(&exchange.pcm),
-                                    ))
+                                    .audio(player.pump_with_demand(vol, input, Some(&exchange.pcm)))
                                     .await
                                     .map(|_| None)
                             }
@@ -833,13 +755,11 @@ async fn session(
                         archive
                             .borrow_mut()
                             .attach(i, label.serial.get(), track.fingerprint);
-                    #[cfg(feature = "key-lock")]
                     let source = track.visual.source_key(key);
                     input(&mut |controls| {
                         controls.cues[i] = cues;
                         controls.set_bpm(i, track.visual.bpm);
                         controls.estimate_bpm(i, bpm);
-                        #[cfg(feature = "key-lock")]
                         {
                             controls.keys[i] = source;
                         }
@@ -859,12 +779,7 @@ async fn session(
                 let result = browser
                     .analyze(&mut volume, &mut async |vol| {
                         exchange
-                            .audio(player.pump_with_demand(
-                                vol,
-                                input,
-                                #[cfg(feature = "usb-queue")]
-                                Some(&exchange.pcm),
-                            ))
+                            .audio(player.pump_with_demand(vol, input, Some(&exchange.pcm)))
                             .await
                             .map(|_| ())
                     })
@@ -879,7 +794,6 @@ async fn session(
                             {
                                 input(&mut |controls| controls.set_bpm(i, track.visual.bpm));
                             }
-                            #[cfg(feature = "key-lock")]
                             if let Some(key) = slot.as_ref().and_then(|track| track.visual.key) {
                                 input(&mut |c| c.keys[i] = Some(key));
                             }

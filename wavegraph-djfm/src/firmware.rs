@@ -53,22 +53,21 @@ mod app {
         // reset hook stopped CPU1 and the board has not been acquired.
         // The link reserves both stacks. The large histories and display
         // surface are statics and never travel through either stack.
-        #[cfg(not(feature = "hercules"))]
+        #[cfg(not(feature = "browser"))]
         let (board, startup) = unsafe { DSP.boot() };
         // Radio calibration needs the board's 24 MHz clock while CPU1
         // is still held. Borrow it for the handshake before the panel
         // clock takes ownership of the timers.
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         let board = fm1::Board::take().expect("board");
-        #[cfg(feature = "key-lock")]
+        #[cfg(feature = "browser")]
         let fft = crate::key_lock::fft::Fft::new(&board);
-        #[cfg(feature = "bench")]
+        #[cfg(all(feature = "bench", not(feature = "browser")))]
         let bench = crate::bench::Bench::new(&board);
         #[cfg(feature = "browser")]
         let stick = {
             let port = board.take_usb().expect("one USB0 owner");
             // Clear retained loader enables before RTICX installs IRQ 9.
-            #[cfg(feature = "usb-irq")]
             let port = port.probe().into_port();
             Some(port.into())
         };
@@ -78,9 +77,9 @@ mod app {
         let archive = Some(crate::hot_cues::Archive::load(&board));
         #[cfg(djfm_hub)]
         let installer = install::Installer::new(&board);
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         let radio = crate::radio::Radio::new(board.radio.bluetooth());
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         // SAFETY: The reset hook and stacks are the same as for DSP.boot().
         // RTICX still masks CPU0 interrupts. Radio setup has returned.
         // SOFT6, the debug registers, and the exception vector remain free.
@@ -102,7 +101,7 @@ mod app {
             .start_blocking(board.audio, SLOT.take(), || {
                 Mixer::new(
                     LINES.take(),
-                    #[cfg(feature = "key-lock")]
+                    #[cfg(feature = "browser")]
                     fft,
                 )
             })
@@ -134,9 +133,9 @@ mod app {
                     archive,
                     #[cfg(djfm_hub)]
                     installer,
-                    #[cfg(feature = "hercules")]
+                    #[cfg(feature = "browser")]
                     radio,
-                    #[cfg(feature = "bench")]
+                    #[cfg(all(feature = "bench", not(feature = "browser")))]
                     bench,
                 },
                 audio: Audio {
@@ -175,10 +174,10 @@ mod app {
     }
     impl RticTask for Panel {
         fn exec(&mut self) {
-            #[cfg(feature = "usb-irq")]
+            #[cfg(feature = "browser")]
             let tick = fm1::time::ticks();
             self.timers.on_interrupt();
-            #[cfg(feature = "usb-irq")]
+            #[cfg(feature = "browser")]
             if tick != fm1::time::ticks() {
                 fm1::usb_host::on_usb0_tick();
             }
@@ -191,7 +190,7 @@ mod app {
             };
             let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
             let reset = self.recovery.update_level(both, cycles());
-            if reset || cfg!(any(feature = "bench", feature = "hercules")) {
+            if reset || cfg!(any(feature = "bench", feature = "browser")) {
                 let _ = self.wake.try_send(reset);
             }
             let mut input = self.shared().input;
@@ -217,9 +216,9 @@ mod app {
         archive: Option<crate::hot_cues::Archive>,
         #[cfg(djfm_hub)]
         installer: install::Installer,
-        #[cfg(feature = "bench")]
+        #[cfg(all(feature = "bench", not(feature = "browser")))]
         bench: crate::bench::Bench,
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         radio: crate::radio::Radio,
     }
     impl RticAsyncTask for Service {
@@ -255,13 +254,13 @@ mod app {
         async fn service(&mut self, #[cfg(feature = "browser")] archive: &crate::hot_cues::Shared) {
             #[cfg(feature = "browser")]
             let mut started = 0;
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             let mut session = crate::session::Session::default();
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             let mut last_retry = 0;
             loop {
                 if self.polls.recv().await.expect("panel owns wake sender") {
-                    #[cfg(feature = "bench")]
+                    #[cfg(all(feature = "bench", not(feature = "browser")))]
                     {
                         self.bench.detach();
                     }
@@ -289,13 +288,13 @@ mod app {
                         continue;
                     }
                 }
-                #[cfg(feature = "bench")]
+                #[cfg(all(feature = "bench", not(feature = "browser")))]
                 if let Some(event) = self.bench.poll() {
                     self.shared()
                         .input
                         .lock(|(controls, _)| event.apply(controls));
                 }
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "browser")]
                 {
                     // Never wait on the radio with a shared resource held.
                     // Take one short lock per gesture, so a panel sweep or
@@ -303,10 +302,7 @@ mod app {
                     let now = fm1::time::ticks();
                     let status = self.shared().status.lock(|s| *s);
                     let (retry, standalone) = self.shared().input.lock(|(c, _)| {
-                        #[cfg(feature = "browser")]
                         let standalone = c.startup == crate::startup::Startup::Standalone;
-                        #[cfg(not(feature = "browser"))]
-                        let standalone = false;
                         (c.retry, standalone)
                     });
                     if standalone {
@@ -323,7 +319,6 @@ mod app {
                             c.detach_fx();
                         });
                     }
-                    #[cfg(feature = "browser")]
                     // A hardware failure can drop the link before the next
                     // frame. Query the latched fault even while scanning.
                     let aes = if self.shared().input.lock(|(c, _)| c.diagnostics) {
@@ -338,7 +333,6 @@ mod app {
                                     self.shared().input.lock(|(c, _)| {
                                         session.timed(c, status, packet, now);
                                     });
-                                    #[cfg(feature = "browser")]
                                     if let Some((i, key, frame)) = session.surface.edited.take() {
                                         let staged = archive.borrow_mut().edit(i, key, frame);
                                         self.shared().input.lock(|(c, _)| {
@@ -374,10 +368,7 @@ mod app {
                     }
                     self.shared().status.lock(|s| {
                         session.publish(s);
-                        #[cfg(feature = "browser")]
-                        {
-                            s.packet_aes = aes;
-                        }
+                        s.packet_aes = aes;
                     });
                 }
             }
@@ -436,13 +427,13 @@ mod app {
             // synth firmware, allow only a current job to catch up. Cap
             // this at 1/12 of a block (242 us) to leave USB time on CPU0.
             // A sustained overload still drops blocks and increments XR.
-            #[cfg(feature = "key-lock")]
+            #[cfg(feature = "browser")]
             let wait = if settings.iter().any(|d| d.playing && d.key_lock) {
                 fm1_audio::BLOCK_TICKS / 12
             } else {
                 0
             };
-            #[cfg(not(feature = "key-lock"))]
+            #[cfg(not(feature = "browser"))]
             let wait = 0;
             let Some(output) = self.output.as_mut() else {
                 return;
@@ -470,7 +461,7 @@ mod app {
                     c.cue_save = c.cue_save.observe(quiet && accepted && !dma_gap);
                 });
             }
-            #[cfg(feature = "key-lock")]
+            #[cfg(feature = "browser")]
             if finished.is_some_and(|s| s.key_fault) {
                 self.shared().input.lock(|(controls, _)| {
                     if !controls.key_fault {
@@ -487,18 +478,9 @@ mod app {
                 #[cfg(feature = "browser")]
                 {
                     block.intro = intro;
-                    #[cfg(feature = "key-lock")]
-                    {
-                        block.analysis.next();
-                    }
+                    block.analysis.next();
                     for (i, window) in block.usb.iter_mut().enumerate() {
-                        crate::stream::pull(
-                            i,
-                            settings[i],
-                            window,
-                            #[cfg(feature = "key-lock")]
-                            &mut block.analysis,
-                        );
+                        crate::stream::pull(i, settings[i], window, &mut block.analysis);
                     }
                 }
                 host.begin_block(|()| Ok(()))
@@ -514,12 +496,12 @@ mod app {
             // position and peaks for a block that actually reached the DAC.
             self.shared().status.lock(|s| {
                 if let Some(done) = &finished {
-                    #[cfg(feature = "key-lock")]
+                    #[cfg(feature = "browser")]
                     if done.render_us >= s.render_us {
                         s.lock_us = done.lock_us;
                     }
                     s.render_us = s.render_us.max(done.render_us);
-                    #[cfg(feature = "key-lock")]
+                    #[cfg(feature = "browser")]
                     {
                         s.key_fault = done.key_fault;
                     }
@@ -542,10 +524,10 @@ mod app {
         }
     }
 
-    #[cfg(feature = "usb-irq")]
+    #[cfg(feature = "browser")]
     #[task(binds=USB0,priority=2,init=generated)]
     struct UsbIn;
-    #[cfg(feature = "usb-irq")]
+    #[cfg(feature = "browser")]
     impl RticTask for UsbIn {
         fn exec(&mut self) {
             fm1::usb_host::on_usb0_interrupt();

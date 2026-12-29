@@ -7,7 +7,7 @@ use fm1_controls::{
     buttons::{ButtonGroup, FunctionButtonId as Id, FunctionButtons},
     turn_bounded,
 };
-use wavegraph_controller::{Deck, LedMethod, Mapping, mix_ultra::PadMode, usb_midi};
+use wavegraph_controller::{Deck, LedMethod, Mapping, panel::PadMode, usb_midi};
 
 pub(crate) const METHODS: [&str; 8] = [
     "Grouped 127",
@@ -62,17 +62,23 @@ impl Lab {
     }
 
     fn supported(self) -> bool {
-        let map = self.mapping.unwrap_or_default();
+        let Some(map) = self.mapping else {
+            return false;
+        };
         [Deck::A, Deck::B]
             .into_iter()
             .all(|deck| (0..4).all(|slot| map.pad_lamp(deck, self.bank(), slot).is_some()))
+    }
+
+    pub fn connected_to(self, mapping: &Mapping) -> bool {
+        self.mapping == Some(mapping)
     }
 
     // Load the physical controller's defaults only when its mapping
     // changes. Reopening the lab must preserve the last comparison.
     #[cfg(any(target_os = "none", test))]
     pub fn connect(&mut self, mapping: &'static Mapping) {
-        if self.mapping == Some(mapping) {
+        if self.connected_to(mapping) {
             return;
         }
         let profile = mapping.pad_leds();
@@ -176,7 +182,7 @@ impl Lab {
         let deck = if deck == 0 { Deck::A } else { Deck::B };
         let mut lamp = self
             .mapping
-            .unwrap_or_default()
+            .expect("trial requires a connected controller")
             .pad_lamp(deck, self.bank(), slot)
             .expect("trial requires four mapped lamps per deck");
         if slot != pad {
@@ -298,12 +304,48 @@ mod tests {
     use fm1_bluetooth::midi::{Encode, Encoder as MidiEncoder};
     use fm1_controls::Button;
 
+    fn mix_ultra() -> Lab {
+        Lab {
+            mapping: Some(Peer::mix_ultra().mapping),
+            ..Lab::new()
+        }
+    }
+
+    #[test]
+    fn trials_wait_for_the_connected_mapping() {
+        let mut trial = Trial::default();
+        assert_eq!(trial.poll(Lab::new(), 0, |_| true), 0);
+        assert!(!trial.report.active);
+
+        let mut c = Controls::new();
+        let mut session = Session::mix_ultra();
+        c.lab.open = true;
+        session.tick(&mut c, 1);
+        let other = Peer::from_report(b"DDJ-200").expect("DDJ-200");
+        assert!(session.transition(LinkState::Ready(true), other, 2));
+        let mut sent = false;
+        session.feedback(&c, Status::default(), 2, |_| {
+            sent = true;
+            true
+        });
+        assert!(!sent);
+        session.tick(&mut c, 3);
+        session.feedback(&c, Status::default(), 3, |[_, channel, ..]| {
+            assert!(matches!(channel, 0x97 | 0x99));
+            true
+        });
+        let mut status = Status::default();
+        session.publish(&mut status);
+        assert!(status.lab.active);
+        assert!(status.lab.queued > 0);
+    }
+
     #[test]
     fn four_changes_really_have_distinct_wire_encodings() {
         let bytes = |method| {
             let lab = Lab {
                 method,
-                ..Lab::new()
+                ..mix_ultra()
             };
             let mut encoder = MidiEncoder::new();
             let mut buffer = [0; 20];
@@ -330,7 +372,7 @@ mod tests {
         assert_eq!(bytes(4)[2..5], [0x96, 33, 127]);
         let on_first = Lab {
             method: 4,
-            ..Lab::new()
+            ..mix_ultra()
         };
         assert_eq!(on_first.event(3, 0, true), [9, 0x96, 35, 127]);
         assert_eq!(on_first.event(3, 4, true), [9, 0x97, 35, 127]);
@@ -348,7 +390,7 @@ mod tests {
                         fx,
                         writes,
                         hold: 0,
-                        ..Lab::new()
+                        ..mix_ultra()
                     };
                     let mut trial = Trial::default();
                     let mut physical = [[true; 4]; 2];
@@ -383,7 +425,7 @@ mod tests {
         let mut trial = Trial::default();
         let lab = Lab {
             gap: 2,
-            ..Lab::new()
+            ..mix_ultra()
         };
         let mut first = None;
         assert_eq!(
@@ -433,7 +475,7 @@ mod tests {
         // Empty decks have steady lamps. HOME must restore the entire
         // live mapping, including the FX selectors, four writes per poll.
         let buttons = session.surface.buttons(&c, &status);
-        let frame = session.surface.mapping.feedback(&buttons, 4);
+        let frame = ultra.mapping.feedback(&buttons, 4);
         let expected = frame.messages();
         let mut paint = Vec::new();
         for t in (4..).step_by(2).take(expected.len().div_ceil(4)) {

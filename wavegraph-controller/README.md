@@ -18,6 +18,11 @@ See the [mapping directory and authoring guide](mappings/README.md)
 for a minimal example, supported controls, and hardware test steps.
 The desktop MIDI monitor still looks for the Mix Ultra.
 
+Run `./wavegraph-djfm/build.sh` or `./wavegraph-djfm/build-browser.sh`
+from the workspace root for USB playback with Bluetooth MIDI controllers.
+The panel-only demo uses `./wavegraph-djfm/build-demo.sh`. Controller
+support ships with the player and needs no separate firmware.
+
 ## Monitor a Hercules over USB
 
 From the workspace root, start the monitor with the controller plugged in or
@@ -61,21 +66,24 @@ its deck’s performance-pad channel. The other pad modes have separate addresse
 
 ### Bind buttons and drive their lamps
 
-Build a fresh `mix_ultra::Buttons` from the player state on input and on
+Build a fresh `panel::Buttons` from the player state on input and on
 each feedback tick. Registration lights a button and accepts its presses.
 Use `indicate` to show a value on a button that still works when dark.
 The top four FX pads share one knob assignment per side. Use
 `Buttons::bind_fx_selectors` to register the bottom row independently.
 Use `Mapping::fx_selector_press` for those presses and `Mapping::feedback`
 for the complete frame. A held cue can release even after its binding
-disappears.
+disappears. Resolve the mapping from the advertised name when connecting.
+Leave unknown devices unbound. The `mix_ultra` re-exports, fixed-model
+methods, and default mapping reference remain available to Mix Ultra clients.
 
 ```rust
 use wavegraph_controller::{
-    Control, Deck, buttons::Rate,
-    mix_ultra::{ButtonLights, Buttons, FxPad, Input},
+    Control, Deck, Gesture, Mapping, buttons::Rate,
+    panel::{ButtonLights, Buttons, FxPad, Input},
 };
 
+let mapping = Mapping::from_ble_name(b"DJControl Mix Ultra").unwrap();
 let mut buttons = Buttons::default();
 let left = &mut buttons[Deck::A];
 left.play.register().blink(Rate::Slow);
@@ -83,16 +91,17 @@ left.cue.register();
 left.hot_cues[0].indicate(false);
 left.fx = Some(FxPad::One);
 
-assert_eq!(buttons.decode([0x91, 7, 127]),
-           Some(Input::Control(Control::PlayPause(Deck::A))));
-assert_eq!(buttons.decode([0x92, 7, 127]), None);
-assert_eq!(buttons.decode([0x96, 0x22, 127]),
-           Some(Input::FxPad(Deck::A, FxPad::Three)));
+assert_eq!(mapping.decode(&buttons, [0x91, 7, 127]),
+           Some(Gesture::Input(Input::Control(Control::PlayPause(Deck::A)))));
+assert_eq!(mapping.decode(&buttons, [0x92, 7, 127]), None);
+assert_eq!(mapping.decode(&buttons, [0x96, 0x22, 127]),
+           Some(Gesture::Input(Input::FxPad(Deck::A, FxPad::Three))));
 
 // Keep one sender for the connection. Here the link accepts four messages.
 let mut lights = ButtonLights::default();
 let ticks = 25; // 250 ms on the shared 100 Hz clock
-assert_eq!(lights.apply(&buttons, ticks, 4, |_message| true), 4);
+let frame = mapping.feedback(&buttons, ticks);
+assert_eq!(frame.apply(&mut lights, 4, |_message| true), 4);
 ```
 
 Return `false` from the callback if the MIDI output is full. Only accepted

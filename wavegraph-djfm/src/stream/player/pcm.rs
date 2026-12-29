@@ -151,7 +151,6 @@ impl Stream {
 
     // The intent is used only for body reads, never for seeking or
     // parsing. Leave the first packet and LOAD on the generic path.
-    #[cfg(feature = "usb-queue")]
     pub(super) fn demand(&self, file: &File, second: bool) -> Option<super::super::PcmDemand> {
         if self.skip != 0 {
             return None;

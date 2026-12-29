@@ -28,13 +28,12 @@ const READ_TICKS: u32 = fm1::time::Timers::CRYSTAL_HZ / 4_000;
 // Fast status polls should usually run to the time limit. Retain a
 // finite count as a backstop if the hardware clock stops advancing.
 const POLL_LIMIT: usize = 256;
-// Keep the executor's bound on fresh cache handoffs independent of
-// the size of the storage command being tested.
+// Cap fresh cache handoffs separately from the physical read size.
 const HANDOFF_LIMIT: usize = 4;
 
 /// Coalesce self-wakes from polled USB packets within one audio READ.
-/// The command and status wrappers poll in both builds. In IRQ mode
-/// only the data batches can sleep waiting for a hardware wake.
+/// Short and recovery reads can still need software polling. An armed
+/// transfer can sleep until the USB interrupt wakes the task.
 ///
 /// Coalesce those wakes only inside the audio transfer. On either limit
 /// we schedule the real task unconditionally, so even a stalled clock or
@@ -115,11 +114,8 @@ impl Reply {
 /// stale LOAD from crossing over to a replacement drive.
 #[derive(Default)]
 pub(super) struct Exchange {
-    #[cfg(feature = "usb-queue")]
     pub closing: Cell<bool>,
-    #[cfg(feature = "usb-queue")]
     pub pcm: Cell<Option<crate::stream::PcmDemand>>,
-    #[cfg(feature = "usb-queue")]
     pub pair_active: Cell<bool>,
     pub action: Cell<&'static str>,
     pub mounted: Cell<bool>,
@@ -145,19 +141,17 @@ impl Exchange {
         mut cycles: impl FnMut() -> u32,
     ) -> Poll<F::Output> {
         let start = cycles();
-        #[cfg(feature = "usb-queue")]
-        const MAX: usize = RUN;
-        #[cfg(not(feature = "usb-queue"))]
-        const MAX: usize = HANDOFF_LIMIT;
-        for turn in 0..=MAX {
+        for turn in 0..=RUN {
             self.audio_posted.set(false);
             let result = session.as_mut().poll(cx);
             if result.is_ready() || !self.audio_posted.get() {
                 return result;
             }
-            let limit = HANDOFF_LIMIT;
-            #[cfg(feature = "usb-queue")]
-            let limit = if self.pcm.get().is_some() { RUN } else { limit };
+            let limit = if self.pcm.get().is_some() {
+                RUN
+            } else {
+                HANDOFF_LIMIT
+            };
             if turn >= limit || cycles().wrapping_sub(start) >= READ_TICKS {
                 break;
             }
@@ -237,13 +231,8 @@ const BURST_LIMIT: u8 = 3;
 
 // Two files can cross cluster boundaries in different FAT sectors.
 // Keep both isolated lookups without evicting either audio run.
-const SLOTS: usize = if cfg!(feature = "usb-queue") {
-    2
-} else {
-    2 + 2 * RUN
-};
+const SLOTS: usize = 2;
 
-#[cfg(feature = "usb-queue")]
 pub(super) struct Ahead {
     pub block: u32,
     pub victim: usize,
@@ -254,7 +243,6 @@ pub(super) struct Ahead {
 /// with empty tags, including when reusing the same logical mount.
 pub(super) struct ReadBuffer {
     pub sectors: [Sector; SLOTS],
-    #[cfg(feature = "usb-queue")]
     pub pages: [fm1::usb_host::CachePage; 2],
     singles: [Option<u32>; 2],
     replace: usize,
@@ -264,27 +252,16 @@ pub(super) struct ReadBuffer {
 }
 
 impl ReadBuffer {
-    #[cfg(any(not(feature = "usb-queue"), test))]
+    #[cfg(test)]
     pub fn new() -> Self {
-        #[cfg(feature = "usb-queue")]
-        {
-            extern crate alloc;
-            use alloc::boxed::Box;
-            Self::from_pages(Box::leak(Box::new([[[0; BLOCK_SIZE]; RUN]; 2])))
-        }
-        #[cfg(not(feature = "usb-queue"))]
-        Self::empty()
+        extern crate alloc;
+        use alloc::boxed::Box;
+        Self::from_pages(Box::leak(Box::new([[[0; BLOCK_SIZE]; RUN]; 2])))
     }
 
-    #[cfg(feature = "usb-queue")]
     pub fn from_pages(pages: &'static mut [[Sector; RUN]; 2]) -> Self {
-        Self::empty(pages.each_mut().map(fm1::usb_host::CachePage::new))
-    }
-
-    fn empty(#[cfg(feature = "usb-queue")] pages: [fm1::usb_host::CachePage; 2]) -> Self {
         Self {
-            #[cfg(feature = "usb-queue")]
-            pages,
+            pages: pages.each_mut().map(fm1::usb_host::CachePage::new),
             sectors: [[0; BLOCK_SIZE]; SLOTS],
             singles: [None; 2],
             replace: 0,
@@ -295,20 +272,12 @@ impl ReadBuffer {
     }
 
     fn run(&mut self, i: usize) -> &mut [Sector] {
-        #[cfg(feature = "usb-queue")]
-        {
-            self.pages[i].storage().expect("completed cache loan")
-        }
-        #[cfg(not(feature = "usb-queue"))]
-        {
-            &mut self.sectors[Self::base(i)..][..RUN]
-        }
+        self.pages[i].storage().expect("completed cache loan")
     }
 
     fn sector(&mut self, slot: usize) -> &Sector {
-        #[cfg(feature = "usb-queue")]
-        if slot >= 2 {
-            let n = slot.wrapping_sub(2);
+        if slot >= SLOTS {
+            let n = slot.wrapping_sub(SLOTS);
             return &self.run(n / RUN)[n % RUN];
         }
         &self.sectors[slot]
@@ -346,7 +315,7 @@ impl ReadBuffer {
     }
 
     fn base(i: usize) -> usize {
-        if i == 0 { 2 } else { 2 + RUN }
+        if i == 0 { SLOTS } else { SLOTS + RUN }
     }
 }
 
@@ -398,7 +367,6 @@ impl Server {
 
     // Keep an exact hit on the previous successor eligible even if this
     // request has no packet hint. Only scheduling a new pair needs one.
-    #[cfg(feature = "usb-queue")]
     pub fn ahead(&self, exchange: &Exchange, buffer: &ReadBuffer) -> Option<Ahead> {
         let block = self.pending?;
         let blocks = self.blocks?;
@@ -431,14 +399,12 @@ impl Server {
         })
     }
 
-    #[cfg(feature = "usb-queue")]
     pub fn begin_pair(&mut self, buffer: &mut ReadBuffer, plan: &Ahead) {
         buffer.runs[plan.victim] = 0..0;
         buffer.promote = None;
         self.in_flight = Some(ReadKind::Burst);
     }
 
-    #[cfg(feature = "usb-queue")]
     pub fn publish_first(&mut self, exchange: &Exchange, block: u32, sector: &Sector) {
         // Keep Burst until both commands complete so a failed successor
         // counts once on reentry. The demand has already been satisfied.
@@ -447,7 +413,6 @@ impl Server {
         exchange.reply.publish(sector);
     }
 
-    #[cfg(feature = "usb-queue")]
     pub fn install(&mut self, buffer: &mut ReadBuffer, plan: &Ahead) {
         buffer.runs[plan.victim] = plan.block..plan.block.saturating_add(8);
         buffer.victim = plan.victim ^ 1;
@@ -463,10 +428,9 @@ impl Server {
         &self,
         buffer: &mut ReadBuffer,
         block: u32,
-        #[cfg(feature = "usb-queue")] exchange: &Exchange,
+        exchange: &Exchange,
     ) -> Option<usize> {
         let page = buffer.continuation(block);
-        #[cfg(feature = "usb-queue")]
         if page.is_none()
             && self.in_flight.is_none()
             && let Some(pcm) = exchange.pcm.get()
@@ -501,12 +465,7 @@ impl Server {
         let slot = if let Some(hit) = buffer.hit(block) {
             hit
         } else if batch
-            && let Some(i) = self.burst_page(
-                buffer,
-                block,
-                #[cfg(feature = "usb-queue")]
-                exchange,
-            )
+            && let Some(i) = self.burst_page(buffer, block, exchange)
             && let Some(blocks) = self.blocks
             && block < blocks
         {
@@ -802,9 +761,8 @@ mod tests {
         assert_eq!(polls.get(), 2);
         let result = exchange.poll_audio(session.as_mut(), &mut cx, || 0);
         assert!(result.is_pending());
-        assert_eq!(polls.get(), 3 + 4, "four fresh handoffs at either width");
+        assert_eq!(polls.get(), 3 + 4, "four fresh handoffs without a PCM hint");
         assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
-        #[cfg(feature = "usb-queue")]
         {
             exchange
                 .pcm
@@ -1359,7 +1317,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "usb-queue"))]
+#[cfg(test)]
 mod queue_tests {
     use super::*;
     use embassy_futures::block_on;
@@ -1470,5 +1428,5 @@ mod queue_tests {
     }
 }
 
-#[cfg(all(test, feature = "usb-queue"))]
+#[cfg(test)]
 mod pcm_tests;

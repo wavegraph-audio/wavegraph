@@ -1,5 +1,5 @@
 //! Compare pitch and attack timing at desktop DJ's tempo limits.
-//! Run `cargo run -p wavegraph-djfm --features key-lock --example compare-stretch`.
+//! Run `cargo run -p wavegraph-djfm --example compare-stretch`.
 //! A single tone and a pulse measure pitch and onset timing. Listening
 //! tests on music are still needed to assess mix quality.
 #![allow(

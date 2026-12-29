@@ -8,10 +8,37 @@ use mapping::Registry;
 use std::path::Path;
 use wavegraph_controller::{
     Control, Deck, EqBand, Gesture, Jog, Mapping,
-    mix_ultra::{Buttons, Input},
+    panel::{ButtonLights, Buttons, Input, PadMode},
 };
 
 const ULTRA: &str = include_str!("../mappings/hercules/djcontrol-mix-ultra.toml");
+
+#[test]
+fn the_mapping_selects_wire_addresses_for_the_same_panel() {
+    let ultra: &'static Mapping = Default::default();
+    assert_eq!(Mapping::from_ble_name(b"DJControl Mix Ultra"), Some(ultra));
+    assert_eq!(Mapping::from_ble_name(b"Unknown model"), None);
+    let ddj = Mapping::from_ble_name(b"DDJ-200").expect("DDJ");
+    let mut buttons = Buttons::default();
+    buttons[Deck::A].play.register();
+    let play = Input::Control(Control::PlayPause(Deck::A));
+    let press = [0x90, 0x0b, 127];
+    assert_eq!(ddj.decode(&buttons, press), Some(Gesture::Input(play)));
+    assert_eq!(buttons.decode(press), None);
+    assert_eq!(buttons.decode([0x91, 7, 127]), Some(play));
+    assert_eq!(
+        buttons.messages(0).as_slice(),
+        ultra.feedback(&buttons, 0).messages()
+    );
+
+    let mut lights = ButtonLights::default();
+    let frame = ddj.feedback(&buttons, 0);
+    assert!(frame.messages().contains(&press));
+    frame.apply(&mut lights, u32::MAX, |_| true);
+    let mode = PadMode::HotCue;
+    ddj.refresh_pads(&mut lights, Deck::A, mode);
+    assert_eq!(frame.apply(&mut lights, u32::MAX, |m| m[0] == 0x97), 8);
+}
 
 #[test]
 fn omitted_repair_interval_disables_only_background_writes() {

@@ -539,7 +539,7 @@ impl<P: Stored> Canvas<'_, P> {
         top: u16,
         track: &Visual,
         live: Stamp,
-        #[cfg(feature = "key-lock")] shift: Option<i8>,
+        shift: Option<i8>,
     ) {
         let rail = [0, 240 - RAIL][i];
         let center = rail + RAIL / 2;
@@ -561,7 +561,6 @@ impl<P: Stored> Canvas<'_, P> {
         // Catalog keys outrank decoder estimates. Both use the picker's
         // notation, and only a valid estimate gets the leading tilde.
         let source = track.source_key(live.key);
-        #[cfg(feature = "key-lock")]
         let source = match (source, shift) {
             (Some(key), Some(offset)) => Some(crate::controls::key_sync::transpose(key, offset)),
             _ => source,
@@ -573,7 +572,6 @@ impl<P: Stored> Canvas<'_, P> {
         key.push_str(crate::browser::key_label(source))
             .expect("at most three key cells");
         let row = pitch_y(top).midpoint(CLOCKS);
-        #[cfg(feature = "key-lock")]
         let (center, row) = if let Some(semitones) = shift {
             // Center a nine-pixel lock, a three-pixel gap, and the key
             // as a group. Even "~12A" uses just 12 + 4 x 7 = 40 pixels.
@@ -667,14 +665,7 @@ mod tests {
                 key: estimate,
                 ..Stamp::EMPTY
             };
-            Canvas(&mut image).usb_info(
-                deck,
-                top,
-                &track,
-                live,
-                #[cfg(feature = "key-lock")]
-                None,
-            );
+            Canvas(&mut image).usb_info(deck, top, &track, live, None);
             let x = [0, 240 - RAIL][deck];
             let mut target = Canvas(&mut reference);
             target.rect(x, row, RAIL, 13, BLACK);
@@ -687,7 +678,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "key-lock")]
     #[test]
     fn key_rail_transposes_the_tag_without_overwriting_the_recording() {
         let mut track = Visual {
@@ -714,7 +704,6 @@ mod tests {
         assert_eq!(track.source_key(live.key), MusicalKey::from_label("5A"));
     }
 
-    #[cfg(feature = "key-lock")]
     #[test]
     fn lock_badges_redraw_only_the_changed_rail_and_clear_on_fft_fault() {
         let mut controls = Controls::new();

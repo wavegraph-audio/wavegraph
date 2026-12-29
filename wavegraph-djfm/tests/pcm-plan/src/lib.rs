@@ -2,7 +2,7 @@
 //! pending requests, omitting payloads, wakeups, and transport resources.
 //! The FAT geometry checks assume a power-of-two cluster size from a
 //! parsed boot sector, or zero for an unknown layout.
-#![cfg(all(feature = "usb-queue", any(kani, test)))]
+#![cfg(any(kani, test))]
 
 use core::{cell::Cell, ops::Range};
 

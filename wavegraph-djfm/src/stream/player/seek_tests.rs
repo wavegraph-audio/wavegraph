@@ -338,7 +338,7 @@ fn held_reverse_uses_one_native_flac_packet_per_boundary_with_either_motor_state
             c.decks[0].jump(u64::from(target));
             prime(&mut player, &mut volume, &mut c, 0).await;
             c.decks[0].playing = playing;
-            let mut session = crate::session::Session::default();
+            let mut session = crate::session::Session::mix_ultra();
             let mut send = |c: &mut Controls, packet| {
                 session.receive(c, crate::Status::default(), packet, 10);
             };
@@ -511,7 +511,7 @@ fn mp3_platter_restores_the_reservoir_before_extending_history() {
         prime(&mut player, &mut volume, &mut c, 0).await;
         let revision = c.decks[0].cue;
         c.decks[0].playing = true;
-        let mut session = crate::session::Session::default();
+        let mut session = crate::session::Session::mix_ultra();
         session.receive(&mut c, crate::Status::default(), [9, 0x91, 8, 127], 10);
         session.receive(&mut c, crate::Status::default(), [11, 0xb1, 10, 127], 10);
         let mut out = Window::SILENT;
@@ -588,7 +588,7 @@ fn starved_mp3_restarts_before_the_next_flac_backspin_or_search() {
             c.decks[0].scrub = -1;
 
             // Withhold USB until A reaches its rear seam and B runs dry.
-            // Even 18,176 frames run dry within 160 blocks at unity.
+            // At unity, 160 DAC blocks exhaust even a full PCM ring.
             for _ in 0..160 {
                 for (i, pipe) in pipes.iter().enumerate() {
                     access(pipe, |q| q.pull(c.decks[i], &mut out));
@@ -876,8 +876,8 @@ fn seek_both_formats_reprime_only_the_requested_strip_and_pin_cues() {
         });
 
         // Play A and grab its platter with the Mix Ultra. With USB
-        // stalled, twenty 320-frame ticks outrun either history size.
-        let mut session = crate::session::Session::default();
+        // stalled, twenty 320-frame ticks outrun the retained history.
+        let mut session = crate::session::Session::mix_ultra();
         let mut send = |c: &mut Controls, packet| {
             session.receive(c, crate::Status::default(), packet, 10);
         };
