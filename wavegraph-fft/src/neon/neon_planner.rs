@@ -1,7 +1,4 @@
-use super::{
-    neon_bluesteins::NeonBluesteins, neon_butterflies::*, neon_raders::NeonRaders,
-    neon_radix4::NeonRadix4, neon_radixn::NeonRadixN,
-};
+use super::neon_butterflies::*;
 use crate::simd::planner::simd_planner;
 use core::arch::aarch64::{float32x4_t, float64x2_t};
 
@@ -25,7 +22,6 @@ simd_planner! {
     /// owns its data through an [`Arc`](alloc::sync::Arc), so it remains valid after you drop the planner.
     FftPlannerNeon, crate::cpu::neon(),
     vectors: float32x4_t, float64x2_t,
-    stages: NeonRadix4, NeonRadixN, NeonRaders, NeonBluesteins,
     butterflies: {
         1 => (NeonF32Butterfly1, NeonF64Butterfly1),
         2 => (NeonF32Butterfly2, NeonF64Butterfly2),

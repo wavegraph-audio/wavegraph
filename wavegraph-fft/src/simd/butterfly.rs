@@ -7,6 +7,45 @@
 //! constructor, before any operation that uses it. Wasm SIMD is validated by
 //! the engine at module load time and requires no unsafe dispatch.
 
+use super::simd_vector::SimdVector;
+use core::any::{TypeId, type_name};
+
+// Fixed plans can bypass the planner. Check the vector's instruction
+// set even in release builds, then verify the scalar slice type before
+// any kernel can reinterpret it as the vector's sample type.
+pub(crate) fn check_kernel<T: 'static, V: SimdVector>() {
+    V::detect();
+    assert!(
+        TypeId::of::<T>() == TypeId::of::<V::ScalarType>(),
+        "Wrong float type, must be {}",
+        type_name::<V::ScalarType>()
+    );
+}
+
+// A vector holds two complex samples. Put corresponding samples of
+// two adjacent blocks in the low and high halves of each new vector.
+// Each backend supplies its own half-vector shuffles at the call site.
+macro_rules! interleave_complex_f32 {
+    ($input:ident, $offset:literal, { $($idx:literal),* }) => {
+        [$(
+            extract_lo_lo_f32($input[$idx], $input[$idx + $offset]),
+            extract_hi_hi_f32($input[$idx], $input[$idx + $offset]),
+        )*]
+    };
+}
+
+// Invert the transpose. Adjacent vectors hold consecutive samples,
+// so gather their low halves for block one and high halves for block two.
+macro_rules! separate_interleaved_complex_f32 {
+    ($input:ident, { $($idx:literal),* }) => {
+        [
+            $(extract_lo_lo_f32($input[$idx], $input[$idx + 1]),)*
+            $(extract_hi_hi_f32($input[$idx], $input[$idx + 1]),)*
+        ]
+    };
+}
+pub(crate) use {interleave_complex_f32, separate_interleaved_complex_f32};
+
 // Each f32 lane pair can process two independent transforms. The last block
 // of an odd batch follows the same single-block path as an isolated input.
 // f64 and the SSE length-16 f32 kernel use just one block per call.

@@ -2,8 +2,8 @@
 //!
 //! SSE, Neon, FCMA, and WebAssembly choose the same stages for a given
 //! length. A recipe describes those stages before we know the direction.
-//! Each backend turns that recipe into its own kernels and caches the
-//! resulting transforms separately for forward and inverse use.
+//! The stages use the same algorithms with each backend's vector types.
+//! Each planner caches forward and inverse transforms separately.
 
 use alloc::{boxed::Box, sync::Arc};
 use num_integer::gcd;
@@ -247,11 +247,24 @@ impl Recipes {
 // the two sample precisions to concrete kernels. Each plan keeps the
 // instruction set witness for its vector type.
 macro_rules! simd_planner {
+    // Keep a separate test for each case on both the native and Wasm
+    // runners. Use the planner's CPU check even for manually enabled tests.
+    (@stages $available:expr; $($(#[$attr:meta])* $name:ident => $check:expr),+ $(,)?) => {
+        $(
+            #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+            #[cfg_attr(not(target_arch = "wasm32"), test)]
+            $(#[$attr])*
+            fn $name() {
+                if $available {
+                    $check;
+                }
+            }
+        )+
+    };
     (
         $(#[$doc:meta])*
         $name:ident, $available:expr,
         vectors: $v32:ty, $v64:ty,
-        stages: $radix4:ident, $radixn:ident, $rader:ident, $bluestein:ident,
         butterflies: { $($len:literal => ($f32:ident, $f64:ident)),+ $(,)? }
     ) => {
         use alloc::sync::Arc;
@@ -260,7 +273,11 @@ macro_rules! simd_planner {
             FftDirection, FftNum,
             algorithm::{Dft, GoodThomasAlgorithmSmall, MixedRadix, MixedRadixSmall},
             fft_cache::FftCache,
-            simd::planner::{Butterflies, Recipe, Recipes},
+            simd::{
+                planner::{Butterflies, Recipe, Recipes},
+                simd_bluesteins::SimdBluesteins, simd_raders::SimdRaders,
+                simd_radix4::SimdRadix4, simd_radixn::SimdRadixN,
+            },
         };
 
         const BUTTERFLIES: Butterflies = Butterflies::new(&[$($len),+]);
@@ -332,23 +349,23 @@ macro_rules! simd_planner {
                     },
                     Recipe::Radix4 { k, base } => {
                         let base = self.build(base, dir)?;
-                        if single { Arc::new($radix4::<$v32, T>::new(*k, base)) }
-                        else { Arc::new($radix4::<$v64, T>::new(*k, base)) }
+                        if single { Arc::new(SimdRadix4::<$v32, T>::new(*k, base)) }
+                        else { Arc::new(SimdRadix4::<$v64, T>::new(*k, base)) }
                     }
                     Recipe::RadixN { factors, base } => {
                         let base = self.build(base, dir)?;
-                        if single { Arc::new($radixn::<$v32, T>::new(factors, base)) }
-                        else { Arc::new($radixn::<$v64, T>::new(factors, base)) }
+                        if single { Arc::new(SimdRadixN::<$v32, T>::new(factors, base)) }
+                        else { Arc::new(SimdRadixN::<$v64, T>::new(factors, base)) }
                     }
                     Recipe::Rader(inner) => {
                         let inner = self.build(inner, dir)?;
-                        if single { Arc::new($rader::<$v32, T>::new(inner)?) }
-                        else { Arc::new($rader::<$v64, T>::new(inner)?) }
+                        if single { Arc::new(SimdRaders::<$v32, T>::new(inner)?) }
+                        else { Arc::new(SimdRaders::<$v64, T>::new(inner)?) }
                     }
                     Recipe::Bluestein { len, inner } => {
                         let inner = self.build(inner, dir)?;
-                        if single { Arc::new($bluestein::<$v32, T>::new(*len, inner)?) }
-                        else { Arc::new($bluestein::<$v64, T>::new(*len, inner)?) }
+                        if single { Arc::new(SimdBluesteins::<$v32, T>::new(*len, inner)?) }
+                        else { Arc::new(SimdBluesteins::<$v64, T>::new(*len, inner)?) }
                     }
                     Recipe::MixedRadix(a, b) => Arc::new(MixedRadix::new(self.build(a, dir)?, self.build(b, dir)?)?),
                     Recipe::MixedRadixSmall(a, b) => Arc::new(MixedRadixSmall::new(self.build(a, dir)?, self.build(b, dir)?)?),
@@ -357,6 +374,43 @@ macro_rules! simd_planner {
                 self.cache.insert(&fft);
                 Ok(fft)
             }
+        }
+
+        #[cfg(test)]
+        mod stage_tests {
+            use super::*;
+            use crate::simd::{
+                planner::tests::{new_bluesteins, new_raders, new_radix4, new_radixn},
+                simd_bluesteins::test_bodies as bluesteins, simd_raders::test_bodies as raders,
+                simd_radix4::test_bodies as radix4, simd_radixn::test_bodies as radixn,
+            };
+
+            // Each f32 vector holds two complex samples. Odd bases exercise
+            // the partial columns, while each f64 vector holds one sample.
+            const BASES: &[usize] = &[1, 2, 3, 4, 5, 6];
+            simd_planner!(@stages $available;
+                bluesteins_f32 => bluesteins::inner_lengths::<$v32>(&new_bluesteins::<$v32>),
+                bluesteins_f64 => bluesteins::inner_lengths::<$v64>(&new_bluesteins::<$v64>),
+                raders_f32 => raders::prime_lengths::<$v32>(&new_raders::<$v32>),
+                raders_f64 => raders::prime_lengths::<$v64>(&new_raders::<$v64>),
+                radix4_f32 => radix4::factor_pairs::<$v32>(BASES, &new_radix4::<$v32>),
+                radix4_f64 => radix4::factor_pairs::<$v64>(BASES, &new_radix4::<$v64>),
+                radix4_composite_base => radix4::composite_base::<$v32, $v64>(
+                    &new_radix4::<$v32>, &new_radix4::<$v64>,
+                ),
+                radixn_f32 => radixn::factor_pairs::<$v32>(BASES, &new_radixn::<$v32>),
+                radixn_f64 => radixn::factor_pairs::<$v64>(BASES, &new_radixn::<$v64>),
+                radixn_composite_base => radixn::composite_base::<$v32, $v64>(
+                    &new_radixn::<$v32>, &new_radixn::<$v64>,
+                ),
+                radixn_large_recipes => radixn::large_recipes::<$v32, $v64>(
+                    &new_radixn::<$v32>, &new_radixn::<$v64>,
+                ),
+                #[ignore]
+                radixn_six_layers => radixn::six_layers::<$v32, $v64>(
+                    &new_radixn::<$v32>, &new_radixn::<$v64>,
+                ),
+            );
         }
 
         #[cfg(test)]
@@ -414,6 +468,42 @@ pub(crate) use simd_planner;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::{
+        SharedFft,
+        simd::{
+            simd_bluesteins::SimdBluesteins, simd_raders::SimdRaders, simd_radix4::SimdRadix4,
+            simd_radixn::SimdRadixN, simd_vector::SimdVector,
+        },
+    };
+
+    // Build each stage directly, including decompositions that a particular
+    // planner would never choose. The scalar tests use the same test bodies.
+    pub(crate) fn new_bluesteins<V: SimdVector + 'static>(
+        len: usize,
+        inner: SharedFft<V::ScalarType>,
+    ) -> SharedFft<V::ScalarType> {
+        Arc::new(SimdBluesteins::<V, _>::new(len, inner).expect("valid test plan"))
+    }
+
+    pub(crate) fn new_raders<V: SimdVector + 'static>(
+        inner: SharedFft<V::ScalarType>,
+    ) -> SharedFft<V::ScalarType> {
+        Arc::new(SimdRaders::<V, _>::new(inner).expect("valid test plan"))
+    }
+
+    pub(crate) fn new_radix4<V: SimdVector + 'static>(
+        k: u32,
+        base: SharedFft<V::ScalarType>,
+    ) -> SharedFft<V::ScalarType> {
+        Arc::new(SimdRadix4::<V, _>::new(k, base))
+    }
+
+    pub(crate) fn new_radixn<V: SimdVector + 'static>(
+        factors: &[RadixFactor],
+        base: SharedFft<V::ScalarType>,
+    ) -> SharedFft<V::ScalarType> {
+        Arc::new(SimdRadixN::<V, _>::new(factors, base))
+    }
 
     pub(crate) fn check_recipes(butterflies: &'static Butterflies) {
         let mut recipes = Recipes::new(butterflies);

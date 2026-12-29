@@ -17,9 +17,10 @@ use crate::simd::parallel_fft::ParallelFft;
 use crate::simd::simd_array::SimdComplexArrayMut;
 use crate::simd::simd_vector::SimdVector;
 
-use crate::simd::butterfly::{butterfly, parallel};
+use crate::simd::butterfly::{
+    butterfly, check_kernel, interleave_complex_f32, parallel, separate_interleaved_complex_f32,
+};
 
-use super::fcma_common::{assert_f32, assert_f64};
 use super::fcma_utils::*;
 use crate::fcma::fcma_vector::{FcmaVector, FcmaVector32, FcmaVector64};
 
@@ -41,7 +42,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly1, 1, direction);
 impl<T: FftNum> FcmaF32Butterfly1<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -84,7 +85,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly1, 1, direction);
 impl<T: FftNum> FcmaF64Butterfly1<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -137,7 +138,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly2, 2, direction);
 impl<T: FftNum> FcmaF32Butterfly2<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -262,7 +263,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly2, 2, direction);
 impl<T: FftNum> FcmaF64Butterfly2<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -358,7 +359,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly3, 3, direction);
 impl<T: FftNum> FcmaF32Butterfly3<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 3, direction);
         let twiddle = lanes_f32([tw1.re, tw1.re, -tw1.im, -tw1.im]);
         let twiddle1re = lanes_f32([tw1.re; 4]);
@@ -512,7 +513,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly3, 3, direction);
 impl<T: FftNum> FcmaF64Butterfly3<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 3, direction);
         let twiddle1re = lanes_f64([tw1.re; 2]);
         let twiddle1im = lanes_f64([tw1.im; 2]);
@@ -629,7 +630,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly4, 4, direction);
 impl<T: FftNum> FcmaF32Butterfly4<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -798,7 +799,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly4, 4, direction);
 impl<T: FftNum> FcmaF64Butterfly4<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -929,7 +930,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly5, 5, direction);
 impl<T: FftNum> FcmaF32Butterfly5<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 5, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 5, direction);
         let twiddle12re = lanes_f32([tw1.re, tw1.re, tw2.re, tw2.re]);
@@ -1133,7 +1134,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly5, 5, direction);
 impl<T: FftNum> FcmaF64Butterfly5<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 5, direction);
         let tw2: Complex<f64> = twiddles::compute_twiddle(2, 5, direction);
         let twiddle1re = lanes_f64([tw1.re; 2]);
@@ -1254,7 +1255,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly6, 6, bf3.direction);
 impl<T: FftNum> FcmaF32Butterfly6<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let bf3 = FcmaF32Butterfly3::new(direction);
 
         Self {
@@ -1414,7 +1415,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly6, 6, bf3.direction);
 impl<T: FftNum> FcmaF64Butterfly6<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let bf3 = FcmaF64Butterfly3::new(direction);
 
         Self {
@@ -1485,7 +1486,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly8, 8, bf4.direction);
 impl<T: FftNum> FcmaF32Butterfly8<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let bf4 = FcmaF32Butterfly4::new(direction);
         let root2 = lanes_f32([
             1.0,
@@ -1610,7 +1611,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly8, 8, bf4.direction);
 impl<T: FftNum> FcmaF64Butterfly8<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let bf4 = FcmaF64Butterfly4::new(direction);
         Self {
             bf4,
@@ -1680,7 +1681,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly9, 9, bf3.direction);
 impl<T: FftNum> FcmaF32Butterfly9<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let bf3 = FcmaF32Butterfly3::new(direction);
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 9, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 9, direction);
@@ -1811,7 +1812,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly9, 9, bf3.direction);
 impl<T: FftNum> FcmaF64Butterfly9<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let bf3 = FcmaF64Butterfly3::new(direction);
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 9, direction);
         let tw2: Complex<f64> = twiddles::compute_twiddle(2, 9, direction);
@@ -1884,7 +1885,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly10, 10, bf5.direction);
 impl<T: FftNum> FcmaF32Butterfly10<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let bf5 = FcmaF32Butterfly5::new(direction);
         Self {
             _phantom: core::marker::PhantomData,
@@ -2001,7 +2002,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly10, 10, bf5.direction);
 impl<T: FftNum> FcmaF64Butterfly10<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let bf2 = FcmaF64Butterfly2::new(direction);
         let bf5 = FcmaF64Butterfly5::new(direction);
         Self {
@@ -2071,7 +2072,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly12, 12, bf4.direction);
 impl<T: FftNum> FcmaF32Butterfly12<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let bf3 = FcmaF32Butterfly3::new(direction);
         let bf4 = FcmaF32Butterfly4::new(direction);
         Self {
@@ -2208,7 +2209,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly12, 12, bf4.direction);
 impl<T: FftNum> FcmaF64Butterfly12<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let bf3 = FcmaF64Butterfly3::new(direction);
         let bf4 = FcmaF64Butterfly4::new(direction);
         Self {
@@ -2278,7 +2279,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly15, 15, bf3.direction);
 impl<T: FftNum> FcmaF32Butterfly15<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let bf3 = FcmaF32Butterfly3::new(direction);
         let bf5 = FcmaF32Butterfly5::new(direction);
         Self {
@@ -2416,7 +2417,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly15, 15, bf3.direction);
 impl<T: FftNum> FcmaF64Butterfly15<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let bf3 = FcmaF64Butterfly3::new(direction);
         let bf5 = FcmaF64Butterfly5::new(direction);
         Self {
@@ -2490,7 +2491,7 @@ pub struct FcmaF32Butterfly16<T> {
 butterfly!("neon,fcma", paired, FcmaF32Butterfly16, 16, bf4.direction);
 impl<T: FftNum> FcmaF32Butterfly16<T> {
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let tw0: Complex<f32> = Complex { re: 1.0, im: 0.0 };
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 16, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 16, direction);
@@ -2666,7 +2667,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly16, 16, bf4.direction);
 impl<T: FftNum> FcmaF64Butterfly16<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 16, direction);
         let tw3: Complex<f64> = twiddles::compute_twiddle(3, 16, direction);
         let tw9: Complex<f64> = twiddles::compute_twiddle(9, 16, direction);
@@ -2777,7 +2778,7 @@ butterfly!("neon,fcma", paired, FcmaF32Butterfly24, 24, bf4.direction);
 impl<T: FftNum> FcmaF32Butterfly24<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let tw0: Complex<f32> = Complex { re: 1.0, im: 0.0 };
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 24, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 24, direction);
@@ -2987,7 +2988,7 @@ butterfly!("neon,fcma", single, FcmaF64Butterfly24, 24, bf4.direction);
 impl<T: FftNum> FcmaF64Butterfly24<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 24, direction);
         let tw2: Complex<f64> = twiddles::compute_twiddle(2, 24, direction);
         let tw4: Complex<f64> = twiddles::compute_twiddle(4, 24, direction);
@@ -3128,7 +3129,7 @@ butterfly!(
 impl<T: FftNum> FcmaF32Butterfly32<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, FcmaVector32>();
         let tw0: Complex<f32> = Complex { re: 1.0, im: 0.0 };
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 32, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 32, direction);
@@ -3380,7 +3381,7 @@ butterfly!(
 impl<T: FftNum> FcmaF64Butterfly32<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, FcmaVector64>();
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 32, direction);
         let tw2: Complex<f64> = twiddles::compute_twiddle(2, 32, direction);
         let tw3: Complex<f64> = twiddles::compute_twiddle(3, 32, direction);

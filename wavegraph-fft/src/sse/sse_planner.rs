@@ -1,7 +1,4 @@
-use super::{
-    sse_bluesteins::SseBluesteins, sse_butterflies::*, sse_raders::SseRaders,
-    sse_radix4::SseRadix4, sse_radixn::SseRadixN,
-};
+use super::sse_butterflies::*;
 use crate::simd::planner::simd_planner;
 use core::arch::x86_64::{__m128, __m128d};
 
@@ -25,7 +22,6 @@ simd_planner! {
     /// owns its data through an [`Arc`](alloc::sync::Arc), so it remains valid after you drop the planner.
     FftPlannerSse, crate::cpu::sse41(),
     vectors: __m128, __m128d,
-    stages: SseRadix4, SseRadixN, SseRaders, SseBluesteins,
     butterflies: {
         1 => (SseF32Butterfly1, SseF64Butterfly1),
         2 => (SseF32Butterfly2, SseF64Butterfly2),
