@@ -2,10 +2,10 @@ use core::arch::x86_64::*;
 use num_complex::Complex;
 use num_traits::Zero;
 
+use crate::simd::prime::{Prime, PrimeVector};
 use crate::simd::simd_array::SimdComplexArray;
 use crate::simd::simd_vector::SimdVector;
 use crate::sse::sse_butterflies::*;
-use crate::sse::sse_prime_butterflies::*;
 use crate::sse::sse_utils::transpose_complex_2x2_f32;
 use crate::{FftDirection, twiddles};
 
@@ -82,29 +82,6 @@ macro_rules! write_complex_to_array {
     }
 }
 
-// Write the low half of these indexes of an array of simd vectors to the same indexes of an SseArray.
-// Takes a name of a vector to read from, one to write to, and a list of indexes.
-// This statement:
-// ```
-// let values = write_partial_lo_complex_to_array!(input, output, {0, 1, 2, 3});
-// ```
-// is equivalent to:
-// ```
-// let values = [
-//     output.store1_lo(input[0], 0),
-//     output.store1_lo(input[1], 1),
-//     output.store1_lo(input[2], 2),
-//     output.store1_lo(input[3], 3),
-// ];
-// ```
-macro_rules! write_partial_lo_complex_to_array {
-    ($input:ident, $output:ident, { $($idx:literal),* }) => {
-        $(
-            $output.store1_lo($input[$idx], $idx);
-        )*
-    }
-}
-
 // Write these indexes of an array of simd vectors to the same indexes, multiplied by a stride, of an SseArray.
 // Takes a name of a vector to read from, one to write to, an integer stride, and a list of indexes.
 // This statement:
@@ -128,6 +105,30 @@ macro_rules! write_complex_to_array_strided {
     }
 }
 
+impl PrimeVector for __m128 {
+    #[target_feature(enable = "sse4.1")]
+    unsafe fn with_features<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+        run(input, output)
+    }
+
+    #[inline(always)]
+    unsafe fn prepare_difference(difference: Self) -> Self {
+        unsafe { super::sse_utils::Rotate90F32::new(FftDirection::Inverse).rotate(difference) }
+    }
+}
+
+impl PrimeVector for __m128d {
+    #[target_feature(enable = "sse4.1")]
+    unsafe fn with_features<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+        run(input, output)
+    }
+
+    #[inline(always)]
+    unsafe fn prepare_difference(difference: Self) -> Self {
+        unsafe { super::sse_utils::Rotate90F64::new(FftDirection::Inverse).rotate(difference) }
+    }
+}
+
 impl SimdVector for __m128d {
     const COMPLEX_PER_VECTOR: usize = 1;
     const RADIXN_CROSS_LAYER_UNROLL: bool = true;
@@ -139,7 +140,7 @@ impl SimdVector for __m128d {
     type Butterfly4 = SseF64ParallelButterfly4;
     type Butterfly5 = SseF64ParallelButterfly5;
     type Butterfly6 = SseF64ParallelButterfly6;
-    type Butterfly7 = SseF64ParallelButterfly7;
+    type Butterfly7 = Prime<Self, 7, 3>;
 
     #[inline(always)]
     unsafe fn zero_vector() -> Self {
@@ -294,7 +295,7 @@ impl SimdVector for __m128 {
     type Butterfly4 = SseF32ParallelButterfly4;
     type Butterfly5 = SseF32ParallelButterfly5;
     type Butterfly6 = SseF32ParallelButterfly6;
-    type Butterfly7 = SseF32ParallelButterfly7;
+    type Butterfly7 = Prime<Self, 7, 3>;
 
     #[inline(always)]
     unsafe fn zero_vector() -> Self {
@@ -342,6 +343,11 @@ impl SimdVector for __m128 {
             let high = _mm_srli_si128::<8>(_mm_castps_si128(data));
             _mm_storeu_si64(ptr.cast(), high);
         }
+    }
+
+    #[inline(always)]
+    unsafe fn reverse_complex(data: Self) -> Self {
+        unsafe { super::sse_utils::reverse_complex_elements_f32(data) }
     }
 
     #[inline(always)]

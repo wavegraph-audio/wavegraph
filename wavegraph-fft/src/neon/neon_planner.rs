@@ -1,6 +1,6 @@
 use super::{
-    neon_bluesteins::NeonBluesteins, neon_butterflies::*, neon_prime_butterflies,
-    neon_raders::NeonRaders, neon_radix4::NeonRadix4, neon_radixn::NeonRadixN,
+    neon_bluesteins::NeonBluesteins, neon_butterflies::*, neon_raders::NeonRaders,
+    neon_radix4::NeonRadix4, neon_radixn::NeonRadixN,
 };
 use crate::simd::planner::simd_planner;
 use core::arch::aarch64::{float32x4_t, float64x2_t};
@@ -26,7 +26,6 @@ simd_planner! {
     FftPlannerNeon, crate::cpu::neon(),
     vectors: float32x4_t, float64x2_t,
     stages: NeonRadix4, NeonRadixN, NeonRaders, NeonBluesteins,
-    primes: neon_prime_butterflies,
     butterflies: {
         1 => (NeonF32Butterfly1, NeonF64Butterfly1),
         2 => (NeonF32Butterfly2, NeonF64Butterfly2),

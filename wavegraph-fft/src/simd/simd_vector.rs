@@ -25,11 +25,10 @@ pub enum MulSliceAlgorithm {
 
 /// The vector operations the shared SIMD algorithms need from a backend's vector type.
 ///
-/// Radix 2 and 4 are vector-generic in every backend, so they map straight onto the backend's
-/// vector trait. Radix 3, 5, 6 and 7 only exist as element-type-specific structs holding
-/// precomputed twiddles, so this trait pairs each vector type with its own set of them. For f64 a
-/// vector is one complex number and the plain `perform_fft_direct` is already a single column; for
-/// f32 a vector is two complex numbers and `perform_parallel_fft_direct` does two columns at once.
+/// Radices 2 and 4 map directly to the backend's vector trait. Radices 3, 5, and 6
+/// use precision-specific structs holding precomputed twiddles. The 128-bit
+/// backends share the prime kernel for radix 7. A vector holds one complex
+/// f64 sample or two complex f32 samples, one per independent FFT column.
 ///
 /// # Safety
 /// Every method requires the backend's instruction set. For contiguous loads
@@ -86,6 +85,11 @@ pub trait SimdVector: Copy + Send + Sync + Sized {
     // but rustc can't handle associated constants as array bounds yet
     unsafe fn transpose_complex_2x2(_data: [Self; 2]) -> [Self; 2] {
         unimplemented!("This vector can't execute a 2x2 transpose")
+    }
+
+    /// Exchange the two complex elements of a two-column vector.
+    unsafe fn reverse_complex(_data: Self) -> Self {
+        unimplemented!("This vector does not have two complex elements")
     }
 
     // math ops

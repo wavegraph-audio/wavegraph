@@ -8,7 +8,7 @@ use crate::simd::simd_vector::SimdVector;
 use crate::{FftDirection, twiddles};
 
 use super::neon_butterflies::*;
-use super::neon_prime_butterflies::*;
+use crate::simd::prime::{Prime, PrimeVector};
 
 // Read these indexes from an NeonArray and build an array of simd vectors.
 // Takes a name of a vector to read from, and a list of indexes to read.
@@ -83,29 +83,6 @@ macro_rules! write_complex_to_array {
     }
 }
 
-// Write the low half of these indexes of an array of simd vectors to the same indexes of an NeonArray.
-// Takes a name of a vector to read from, one to write to, and a list of indexes.
-// This statement:
-// ```
-// let values = write_partial_lo_complex_to_array!(input, output, {0, 1, 2, 3});
-// ```
-// is equivalent to:
-// ```
-// let values = [
-//     output.store1_lo(input[0], 0),
-//     output.store1_lo(input[1], 1),
-//     output.store1_lo(input[2], 2),
-//     output.store1_lo(input[3], 3),
-// ];
-// ```
-macro_rules! write_partial_lo_complex_to_array {
-    ($input:ident, $output:ident, { $($idx:literal),* }) => {
-        $(
-            $output.store1_lo($input[$idx], $idx);
-        )*
-    }
-}
-
 // Write these indexes of an array of simd vectors to the same indexes, multiplied by a stride, of an NeonArray.
 // Takes a name of a vector to read from, one to write to, an integer stride, and a list of indexes.
 // This statement:
@@ -129,6 +106,30 @@ macro_rules! write_complex_to_array_strided {
     }
 }
 
+impl PrimeVector for float32x4_t {
+    #[target_feature(enable = "neon")]
+    unsafe fn with_features<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+        run(input, output)
+    }
+
+    #[inline(always)]
+    unsafe fn prepare_difference(difference: Self) -> Self {
+        unsafe { super::neon_utils::Rotate90F32::new(FftDirection::Inverse).rotate(difference) }
+    }
+}
+
+impl PrimeVector for float64x2_t {
+    #[target_feature(enable = "neon")]
+    unsafe fn with_features<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+        run(input, output)
+    }
+
+    #[inline(always)]
+    unsafe fn prepare_difference(difference: Self) -> Self {
+        unsafe { super::neon_utils::Rotate90F64::new(FftDirection::Inverse).rotate(difference) }
+    }
+}
+
 impl SimdVector for float64x2_t {
     const COMPLEX_PER_VECTOR: usize = 1;
     const RADIXN_CROSS_LAYER_UNROLL: bool = true;
@@ -140,7 +141,7 @@ impl SimdVector for float64x2_t {
     type Butterfly4 = NeonF64ParallelButterfly4;
     type Butterfly5 = NeonF64ParallelButterfly5;
     type Butterfly6 = NeonF64ParallelButterfly6;
-    type Butterfly7 = NeonF64ParallelButterfly7;
+    type Butterfly7 = Prime<Self, 7, 3>;
 
     #[inline(always)]
     unsafe fn zero_vector() -> Self {
@@ -291,7 +292,7 @@ impl SimdVector for float32x4_t {
     type Butterfly4 = NeonF32ParallelButterfly4;
     type Butterfly5 = NeonF32ParallelButterfly5;
     type Butterfly6 = NeonF32ParallelButterfly6;
-    type Butterfly7 = NeonF32ParallelButterfly7;
+    type Butterfly7 = Prime<Self, 7, 3>;
 
     #[inline(always)]
     unsafe fn zero_vector() -> Self {
@@ -343,6 +344,11 @@ impl SimdVector for float32x4_t {
             let high = vget_high_f32(data);
             vst1_f32(ptr as *mut f32, high);
         }
+    }
+
+    #[inline(always)]
+    unsafe fn reverse_complex(data: Self) -> Self {
+        unsafe { super::neon_utils::reverse_complex_elements_f32(data) }
     }
 
     #[inline(always)]

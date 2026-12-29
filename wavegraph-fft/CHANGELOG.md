@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share the prime-length FFT butterflies across SSE, Neon, FCMA, and
+  WebAssembly SIMD. The kernels no longer require a source generator.
 - Add `PackedRealFft` for bidirectional, in-place real transforms.
   Bind a software plan to its scratch with `PackedRealPlan` or an
   AC791N plan to its engine with `ac791n::PackedRealEngine`.

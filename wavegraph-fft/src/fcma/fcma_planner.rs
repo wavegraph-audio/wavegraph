@@ -1,7 +1,7 @@
 use super::fcma_vector::{FcmaVector32, FcmaVector64};
 use super::{
-    fcma_bluesteins::FcmaBluesteins, fcma_butterflies::*, fcma_prime_butterflies,
-    fcma_raders::FcmaRaders, fcma_radix4::FcmaRadix4, fcma_radixn::FcmaRadixN,
+    fcma_bluesteins::FcmaBluesteins, fcma_butterflies::*, fcma_raders::FcmaRaders,
+    fcma_radix4::FcmaRadix4, fcma_radixn::FcmaRadixN,
 };
 use crate::simd::planner::simd_planner;
 
@@ -27,7 +27,6 @@ simd_planner! {
     FftPlannerFcma, crate::cpu::fcma(),
     vectors: FcmaVector32, FcmaVector64,
     stages: FcmaRadix4, FcmaRadixN, FcmaRaders, FcmaBluesteins,
-    primes: fcma_prime_butterflies,
     butterflies: {
         1 => (FcmaF32Butterfly1, FcmaF64Butterfly1),
         2 => (FcmaF32Butterfly2, FcmaF64Butterfly2),

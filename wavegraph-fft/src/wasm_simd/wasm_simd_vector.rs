@@ -5,10 +5,10 @@ use num_traits::Zero;
 
 use crate::{FftDirection, twiddles};
 
+use crate::simd::prime::{Prime, PrimeVector};
 use crate::simd::simd_array::SimdComplexArray;
 use crate::simd::simd_vector::{MulSliceAlgorithm, SimdVector};
 use crate::wasm_simd::wasm_simd_butterflies::*;
-use crate::wasm_simd::wasm_simd_prime_butterflies::*;
 use crate::wasm_simd::wasm_simd_utils::transpose_complex_2x2_f32;
 
 /// Read these indexes from an WasmSimdArray and build an array of simd vectors.
@@ -83,29 +83,6 @@ macro_rules! write_complex_to_array {
     }
 }
 
-/// Write the low half of these indexes of an array of simd vectors to the same indexes of an WasmSimdArray.
-/// Takes a name of a vector to read from, one to write to, and a list of indexes.
-/// This statement:
-///
-/// let values = write_partial_lo_complex_to_array!(input, output, {0, 1, 2, 3});
-///
-/// is equivalent to:
-///
-/// let values = [
-///     output.store1_lo(input[0], 0),
-///     output.store1_lo(input[1], 1),
-///     output.store1_lo(input[2], 2),
-///     output.store1_lo(input[3], 3),
-/// ];
-///
-macro_rules! write_partial_lo_complex_to_array {
-    ($input:ident, $output:ident, { $($idx:literal),* }) => {
-        $(
-            $output.store1_lo($input[$idx], $idx);
-        )*
-    }
-}
-
 /// Write these indexes of an array of simd vectors to the same indexes, multiplied by a stride, of an WasmSimdArray.
 /// Takes a name of a vector to read from, one to write to, an integer stride, and a list of indexes.
 /// This statement:
@@ -138,6 +115,30 @@ pub struct WasmVector32(pub v128);
 #[repr(transparent)]
 pub struct WasmVector64(pub v128);
 
+impl PrimeVector for WasmVector32 {
+    #[target_feature(enable = "simd128")]
+    unsafe fn with_features<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+        run(input, output)
+    }
+
+    #[inline(always)]
+    unsafe fn prepare_difference(difference: Self) -> Self {
+        super::wasm_simd_utils::Rotate90F32::new(FftDirection::Inverse).rotate(difference)
+    }
+}
+
+impl PrimeVector for WasmVector64 {
+    #[target_feature(enable = "simd128")]
+    unsafe fn with_features<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+        run(input, output)
+    }
+
+    #[inline(always)]
+    unsafe fn prepare_difference(difference: Self) -> Self {
+        super::wasm_simd_utils::Rotate90F64::new(FftDirection::Inverse).rotate(difference)
+    }
+}
+
 impl SimdVector for WasmVector64 {
     const COMPLEX_PER_VECTOR: usize = 1;
     const RADIXN_CROSS_LAYER_UNROLL: bool = true;
@@ -149,7 +150,7 @@ impl SimdVector for WasmVector64 {
     type Butterfly4 = WasmSimdF64ParallelButterfly4;
     type Butterfly5 = WasmSimdF64ParallelButterfly5;
     type Butterfly6 = WasmSimdF64ParallelButterfly6;
-    type Butterfly7 = WasmSimdF64ParallelButterfly7;
+    type Butterfly7 = Prime<Self, 7, 3>;
 
     #[inline(always)]
     unsafe fn zero_vector() -> Self {
@@ -304,7 +305,7 @@ impl SimdVector for WasmVector32 {
     type Butterfly4 = WasmSimdF32ParallelButterfly4;
     type Butterfly5 = WasmSimdF32ParallelButterfly5;
     type Butterfly6 = WasmSimdF32ParallelButterfly6;
-    type Butterfly7 = WasmSimdF32ParallelButterfly7;
+    type Butterfly7 = Prime<Self, 7, 3>;
 
     #[inline(always)]
     unsafe fn zero_vector() -> Self {
@@ -345,6 +346,11 @@ impl SimdVector for WasmVector32 {
         unsafe {
             v128_store64_lane::<1>(data.0, ptr as *mut u64);
         }
+    }
+
+    #[inline(always)]
+    unsafe fn reverse_complex(data: Self) -> Self {
+        super::wasm_simd_utils::reverse_complex_elements_f32(data)
     }
 
     #[inline(always)]
