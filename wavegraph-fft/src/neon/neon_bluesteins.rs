@@ -1,34 +1,14 @@
-//! The NEON side of `SimdBluesteins`.
-//!
-//! The algorithm itself lives in `src/simd/simd_bluesteins.rs`, shared by every SIMD backend, and
-//! the `SimdVector` impls it runs on are in `neon_vector.rs`. All that is left here is the wrapper
-//! type and tests.
-
-use alloc::sync::Arc;
-
-use crate::{
-    Fft, FftNum,
-    simd::{simd_bluesteins::SimdBluesteins, simd_vector::SimdVector},
-};
-
-pub struct NeonBluesteins<V: SimdVector, T: FftNum>(SimdBluesteins<V, T>);
-
-impl<V: SimdVector, T: FftNum> NeonBluesteins<V, T> {
-    pub fn new(
-        len: usize,
-        inner_fft: Arc<dyn Fft<T> + Send + Sync>,
-    ) -> Result<Self, crate::TransformError> {
-        SimdBluesteins::new(len, inner_fft).map(Self)
-    }
-}
-boilerplate_simd_fft!(NeonBluesteins, #[target_feature(enable = "neon")]);
+pub(crate) use crate::simd::simd_bluesteins::SimdBluesteins as NeonBluesteins;
 
 #[cfg(test)]
 mod unit_tests {
     use crate::simd::simd_bluesteins::test_bodies;
     use core::arch::aarch64::{float32x4_t, float64x2_t};
 
-    use super::*;
+    use super::NeonBluesteins;
+    use crate::Fft;
+    use crate::simd::simd_vector::SimdVector;
+    use alloc::sync::Arc;
 
     fn new_fn<V: SimdVector + 'static>(
         len: usize,
@@ -39,11 +19,17 @@ mod unit_tests {
 
     #[test]
     fn test_neon_bluesteins_f64() {
+        if !crate::cpu::neon() {
+            return;
+        }
         test_bodies::inner_lengths::<float64x2_t>(&new_fn::<float64x2_t>);
     }
 
     #[test]
     fn test_neon_bluesteins_f32() {
+        if !crate::cpu::neon() {
+            return;
+        }
         // f32 fits two complex per vector, so an odd length means the multiply loops end with a
         // partial load and store
         test_bodies::inner_lengths::<float32x4_t>(&new_fn::<float32x4_t>);

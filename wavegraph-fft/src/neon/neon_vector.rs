@@ -1,11 +1,9 @@
 use core::arch::aarch64::*;
 use num_complex::Complex;
-use num_traits::Zero;
 
-use crate::neon::neon_utils::transpose_complex_2x2_f32;
-use crate::simd::simd_array::SimdComplexArray;
+use crate::FftDirection;
+use crate::simd::native::native_ops;
 use crate::simd::simd_vector::SimdVector;
-use crate::{FftDirection, twiddles};
 
 use super::neon_butterflies::*;
 use crate::simd::prime::{Prime, PrimeVector};
@@ -106,27 +104,49 @@ macro_rules! write_complex_to_array_strided {
     }
 }
 
-impl PrimeVector for float32x4_t {
-    #[target_feature(enable = "neon")]
-    unsafe fn with_features<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
-        run(input, output)
-    }
+/// Only this module can construct the witness. Generic plans obtain
+/// one after checking the CPU. A specialized kernel can also obtain
+/// one directly because its caller already established the features.
+#[derive(Clone, Copy)]
+pub struct Isa(());
 
+impl Isa {
+    #[inline]
+    fn detect() -> Self {
+        assert!(crate::cpu::neon());
+        Self(())
+    }
+}
+
+#[inline(always)]
+#[target_feature(enable = "neon")]
+pub(super) fn ops() -> Isa {
+    Isa(())
+}
+
+impl crate::simd::simd_vector::InstructionSet for Isa {
     #[inline(always)]
-    unsafe fn prepare_difference(difference: Self) -> Self {
-        unsafe { super::neon_utils::Rotate90F32::new(FftDirection::Inverse).rotate(difference) }
+    fn with_features<I, O, R>(self, run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+        #[target_feature(enable = "neon")]
+        fn execute<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+            run(input, output)
+        }
+        // SAFETY: The witness guarantees the features on this CPU.
+        unsafe { execute(run, input, output) }
+    }
+}
+
+impl PrimeVector for float32x4_t {
+    native_ops! {
+        neon;
+        fn prepare_difference(difference: float32x4_t) -> float32x4_t { super::neon_utils::Rotate90F32::new(FftDirection::Inverse).rotate(difference) }
     }
 }
 
 impl PrimeVector for float64x2_t {
-    #[target_feature(enable = "neon")]
-    unsafe fn with_features<I, O, R>(run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
-        run(input, output)
-    }
-
-    #[inline(always)]
-    unsafe fn prepare_difference(difference: Self) -> Self {
-        unsafe { super::neon_utils::Rotate90F64::new(FftDirection::Inverse).rotate(difference) }
+    native_ops! {
+        neon;
+        fn prepare_difference(difference: float64x2_t) -> float64x2_t { super::neon_utils::Rotate90F64::new(FftDirection::Inverse).rotate(difference) }
     }
 }
 
@@ -143,112 +163,34 @@ impl SimdVector for float64x2_t {
     type Butterfly6 = NeonF64ParallelButterfly6;
     type Butterfly7 = Prime<Self, 7, 3>;
 
-    #[inline(always)]
-    unsafe fn zero_vector() -> Self {
-        unsafe { vdupq_n_f64(0.0) }
+    type Isa = Isa;
+    fn detect() -> Isa {
+        Isa::detect()
     }
-    #[inline(always)]
-    unsafe fn load_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        unsafe { vld1q_f64(ptr as *const f64) }
-    }
+    crate::simd::simd_vector::complex_lanes!(f64);
 
-    #[inline(always)]
-    unsafe fn load1_lo_complex(_ptr: *const Complex<Self::ScalarType>) -> Self {
-        unimplemented!("Impossible to do a partial load of complex f64's");
-    }
-
-    #[inline(always)]
-    unsafe fn load1_dup_complex(_ptr: *const Complex<Self::ScalarType>) -> Self {
-        unimplemented!("Unused: a dup load of one complex f64 is just load_complex");
-    }
-
-    #[inline(always)]
-    unsafe fn store_complex(ptr: *mut Complex<Self::ScalarType>, data: Self) {
-        unsafe {
-            vst1q_f64(ptr as *mut f64, data);
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn store1_lo_complex(_ptr: *mut Complex<Self::ScalarType>, _data: Self) {
-        unimplemented!("Impossible to do a partial store of complex f64's");
-    }
-
-    #[inline(always)]
-    unsafe fn store1_hi_complex(_ptr: *mut Complex<Self::ScalarType>, _data: Self) {
-        unimplemented!("Impossible to do a partial store of complex f64's");
-    }
-
-    #[inline(always)]
-    unsafe fn neg(a: Self) -> Self {
-        unsafe { vnegq_f64(a) }
-    }
-    #[inline(always)]
-    unsafe fn add(a: Self, b: Self) -> Self {
-        unsafe { vaddq_f64(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn sub(a: Self, b: Self) -> Self {
-        unsafe { vsubq_f64(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn mul(a: Self, b: Self) -> Self {
-        unsafe { vmulq_f64(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn fmadd(acc: Self, a: Self, b: Self) -> Self {
-        unsafe { vfmaq_f64(acc, a, b) }
-    }
-    #[inline(always)]
-    unsafe fn nmadd(acc: Self, a: Self, b: Self) -> Self {
-        unsafe { vfmaq_f64(acc, a, vnegq_f64(b)) }
-    }
-
-    #[inline(always)]
-    unsafe fn broadcast_scalar(value: Self::ScalarType) -> Self {
-        unsafe { vmovq_n_f64(value) }
-    }
-
-    #[inline(always)]
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "the column and row are bounded by the checked mixed-radix transform dimensions"
-    )]
-    unsafe fn make_mixedradix_twiddle_chunk(
-        x: usize,
-        y: usize,
-        len: usize,
-        direction: FftDirection,
-    ) -> Self {
-        unsafe {
-            let mut twiddle_chunk = [Complex::<f64>::zero(); Self::COMPLEX_PER_VECTOR];
-            for (i, twiddle) in twiddle_chunk.iter_mut().enumerate() {
-                *twiddle = twiddles::compute_twiddle(y * (x + i), len, direction);
-            }
-
-            twiddle_chunk.as_slice().load(0)
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn mul_complex(left: Self, right: Self) -> Self {
-        unsafe {
-            let neg = vld1q_u64([0x8000000000000000, 0].as_ptr());
+    native_ops! {
+        neon;
+        fn neg(a: float64x2_t) -> float64x2_t { vnegq_f64(a) }
+        fn add(a: float64x2_t, b: float64x2_t) -> float64x2_t { vaddq_f64(a, b) }
+        fn sub(a: float64x2_t, b: float64x2_t) -> float64x2_t { vsubq_f64(a, b) }
+        fn mul(a: float64x2_t, b: float64x2_t) -> float64x2_t { vmulq_f64(a, b) }
+        fn fmadd(acc: float64x2_t, a: float64x2_t, b: float64x2_t) -> float64x2_t { vfmaq_f64(acc, a, b) }
+        fn nmadd(acc: float64x2_t, a: float64x2_t, b: float64x2_t) -> float64x2_t { vfmaq_f64(acc, a, vnegq_f64(b)) }
+        fn broadcast_scalar(value: f64) -> float64x2_t { vmovq_n_f64(value) }
+        fn mul_complex(left: float64x2_t, right: float64x2_t) -> float64x2_t {
+            let neg = bytemuck::must_cast([1_u64 << 63, 0]);
             let swapped = vextq_f64(left, left, 1);
             let temp = vreinterpretq_f64_u64(veorq_u64(neg, vreinterpretq_u64_f64(swapped)));
             let sum = vmulq_laneq_f64::<0>(left, right);
             vfmaq_laneq_f64::<1>(sum, temp, right)
         }
-    }
-
-    #[inline(always)]
-    unsafe fn mul_complex_conjugated(left: Self, right: Self) -> Self {
-        unsafe {
+        fn mul_complex_conjugated(left: float64x2_t, right: float64x2_t) -> float64x2_t {
             // conj(left) * right is (ac + bd) + i(ad - bc), so the real part of right multiplies
             // the conjugated left and the imaginary part multiplies a plain lane swap of it. That
             // is the same shape as mul_complex, with the negation moved from the swapped vector to
             // the unswapped one.
-            let neg = vld1q_u64([0, 0x8000000000000000].as_ptr());
+            let neg = bytemuck::must_cast([0, 1_u64 << 63]);
             let conjugated = vreinterpretq_f64_u64(veorq_u64(neg, vreinterpretq_u64_f64(left)));
             let swapped = vextq_f64(left, left, 1);
             let sum = vmulq_laneq_f64::<0>(conjugated, right);
@@ -257,28 +199,28 @@ impl SimdVector for float64x2_t {
     }
 
     #[inline(always)]
-    unsafe fn make_butterfly2(direction: FftDirection) -> Self::Butterfly2 {
+    fn make_butterfly2(direction: FftDirection) -> Self::Butterfly2 {
         Self::Butterfly2::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly3(direction: FftDirection) -> Self::Butterfly3 {
+    fn make_butterfly3(direction: FftDirection) -> Self::Butterfly3 {
         Self::Butterfly3::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly4(direction: FftDirection) -> Self::Butterfly4 {
+    fn make_butterfly4(direction: FftDirection) -> Self::Butterfly4 {
         Self::Butterfly4::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly5(direction: FftDirection) -> Self::Butterfly5 {
+    fn make_butterfly5(direction: FftDirection) -> Self::Butterfly5 {
         Self::Butterfly5::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly6(direction: FftDirection) -> Self::Butterfly6 {
+    fn make_butterfly6(direction: FftDirection) -> Self::Butterfly6 {
         Self::Butterfly6::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly7(direction: FftDirection) -> Self::Butterfly7 {
-        unsafe { Self::Butterfly7::new(direction) }
+    fn make_butterfly7(direction: FftDirection) -> Self::Butterfly7 {
+        Self::Butterfly7::new(direction)
     }
 }
 
@@ -294,122 +236,22 @@ impl SimdVector for float32x4_t {
     type Butterfly6 = NeonF32ParallelButterfly6;
     type Butterfly7 = Prime<Self, 7, 3>;
 
-    #[inline(always)]
-    unsafe fn zero_vector() -> Self {
-        unsafe { vdupq_n_f32(0.0) }
+    type Isa = Isa;
+    fn detect() -> Isa {
+        Isa::detect()
     }
+    crate::simd::simd_vector::complex_lanes!(f32);
 
-    #[inline(always)]
-    unsafe fn load_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        unsafe { vld1q_f32(ptr as *const f32) }
-    }
-
-    #[inline(always)]
-    unsafe fn load1_lo_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        // SAFETY: One readable Complex32 supplies two f32 lanes. A u64
-        // lane load would require stronger alignment on older compilers.
-        unsafe {
-            let pair = vld1_f32(ptr.cast());
-            vcombine_f32(pair, vdup_n_f32(0.0))
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn load1_dup_complex(ptr: *const Complex<Self::ScalarType>) -> Self {
-        // SAFETY: Only one pair is readable. Duplicate it in registers.
-        unsafe {
-            let pair = vld1_f32(ptr.cast());
-            vcombine_f32(pair, pair)
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn store_complex(ptr: *mut Complex<Self::ScalarType>, data: Self) {
-        unsafe {
-            vst1q_f32(ptr as *mut f32, data);
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn store1_lo_complex(ptr: *mut Complex<Self::ScalarType>, data: Self) {
-        unsafe {
-            let low = vget_low_f32(data);
-            vst1_f32(ptr as *mut f32, low);
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn store1_hi_complex(ptr: *mut Complex<Self::ScalarType>, data: Self) {
-        unsafe {
-            let high = vget_high_f32(data);
-            vst1_f32(ptr as *mut f32, high);
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn reverse_complex(data: Self) -> Self {
-        unsafe { super::neon_utils::reverse_complex_elements_f32(data) }
-    }
-
-    #[inline(always)]
-    unsafe fn transpose_complex_2x2(data: [Self; 2]) -> [Self; 2] {
-        unsafe { transpose_complex_2x2_f32(data[0], data[1]) }
-    }
-
-    #[inline(always)]
-    unsafe fn neg(a: Self) -> Self {
-        unsafe { vnegq_f32(a) }
-    }
-    #[inline(always)]
-    unsafe fn add(a: Self, b: Self) -> Self {
-        unsafe { vaddq_f32(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn sub(a: Self, b: Self) -> Self {
-        unsafe { vsubq_f32(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn mul(a: Self, b: Self) -> Self {
-        unsafe { vmulq_f32(a, b) }
-    }
-    #[inline(always)]
-    unsafe fn fmadd(acc: Self, a: Self, b: Self) -> Self {
-        unsafe { vfmaq_f32(acc, a, b) }
-    }
-    #[inline(always)]
-    unsafe fn nmadd(acc: Self, a: Self, b: Self) -> Self {
-        unsafe { vfmaq_f32(acc, a, vnegq_f32(b)) }
-    }
-
-    #[inline(always)]
-    unsafe fn broadcast_scalar(value: Self::ScalarType) -> Self {
-        unsafe { vmovq_n_f32(value) }
-    }
-
-    #[inline(always)]
-    #[allow(
-        clippy::arithmetic_side_effects,
-        reason = "the column and row are bounded by the checked mixed-radix transform dimensions"
-    )]
-    unsafe fn make_mixedradix_twiddle_chunk(
-        x: usize,
-        y: usize,
-        len: usize,
-        direction: FftDirection,
-    ) -> Self {
-        unsafe {
-            let mut twiddle_chunk = [Complex::<f32>::zero(); Self::COMPLEX_PER_VECTOR];
-            for (i, twiddle) in twiddle_chunk.iter_mut().enumerate() {
-                *twiddle = twiddles::compute_twiddle(y * (x + i), len, direction);
-            }
-
-            twiddle_chunk.as_slice().load(0)
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn mul_complex(left: Self, right: Self) -> Self {
-        unsafe {
+    native_ops! {
+        neon;
+        fn neg(a: float32x4_t) -> float32x4_t { vnegq_f32(a) }
+        fn add(a: float32x4_t, b: float32x4_t) -> float32x4_t { vaddq_f32(a, b) }
+        fn sub(a: float32x4_t, b: float32x4_t) -> float32x4_t { vsubq_f32(a, b) }
+        fn mul(a: float32x4_t, b: float32x4_t) -> float32x4_t { vmulq_f32(a, b) }
+        fn fmadd(acc: float32x4_t, a: float32x4_t, b: float32x4_t) -> float32x4_t { vfmaq_f32(acc, a, b) }
+        fn nmadd(acc: float32x4_t, a: float32x4_t, b: float32x4_t) -> float32x4_t { vfmaq_f32(acc, a, vnegq_f32(b)) }
+        fn broadcast_scalar(value: f32) -> float32x4_t { vmovq_n_f32(value) }
+        fn mul_complex(left: float32x4_t, right: float32x4_t) -> float32x4_t {
             // ARMv8.2-A introduced vcmulq_f32 and vcmlaq_f32 for complex multiplication, these intrinsics are not yet available.
             let temp1 = vtrn1q_f32(right, right);
             let temp2 = vtrn2q_f32(right, vnegq_f32(right));
@@ -417,11 +259,7 @@ impl SimdVector for float32x4_t {
             let temp4 = vrev64q_f32(temp3);
             vfmaq_f32(temp4, temp1, left)
         }
-    }
-
-    #[inline(always)]
-    unsafe fn mul_complex_conjugated(left: Self, right: Self) -> Self {
-        unsafe {
+        fn mul_complex_conjugated(left: float32x4_t, right: float32x4_t) -> float32x4_t {
             // conj(left) * right is (ac + bd) + i(ad - bc). Both terms pair a duplicated component
             // of left with right, rather than a duplicated component of right with left as
             // mul_complex does, so the duplication moves to left and right gets the lane swap.
@@ -431,7 +269,7 @@ impl SimdVector for float32x4_t {
             // right with the components swapped and the new imaginary component negated: (d, -c)
             let swapped = vreinterpretq_f32_u32(veorq_u32(
                 vreinterpretq_u32_f32(vrev64q_f32(right)),
-                vreinterpretq_u32_f32(vld1q_f32([0.0, -0.0, 0.0, -0.0].as_ptr())),
+                bytemuck::must_cast([0.0_f32, -0.0, 0.0, -0.0]),
             ));
             let sum = vmulq_f32(dup_re, right);
             vfmaq_f32(sum, dup_im, swapped)
@@ -439,90 +277,37 @@ impl SimdVector for float32x4_t {
     }
 
     #[inline(always)]
-    unsafe fn make_butterfly2(direction: FftDirection) -> Self::Butterfly2 {
+    fn make_butterfly2(direction: FftDirection) -> Self::Butterfly2 {
         Self::Butterfly2::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly3(direction: FftDirection) -> Self::Butterfly3 {
+    fn make_butterfly3(direction: FftDirection) -> Self::Butterfly3 {
         Self::Butterfly3::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly4(direction: FftDirection) -> Self::Butterfly4 {
+    fn make_butterfly4(direction: FftDirection) -> Self::Butterfly4 {
         Self::Butterfly4::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly5(direction: FftDirection) -> Self::Butterfly5 {
+    fn make_butterfly5(direction: FftDirection) -> Self::Butterfly5 {
         Self::Butterfly5::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly6(direction: FftDirection) -> Self::Butterfly6 {
+    fn make_butterfly6(direction: FftDirection) -> Self::Butterfly6 {
         Self::Butterfly6::new(direction)
     }
     #[inline(always)]
-    unsafe fn make_butterfly7(direction: FftDirection) -> Self::Butterfly7 {
-        unsafe { Self::Butterfly7::new(direction) }
+    fn make_butterfly7(direction: FftDirection) -> Self::Butterfly7 {
+        Self::Butterfly7::new(direction)
     }
 }
 
 #[cfg(test)]
-mod unit_tests {
-    use super::*;
-    use crate::simd::simd_array::SimdComplexArrayMut;
-
-    use num_complex::Complex;
-
-    #[test]
-    fn test_load_f64() {
-        unsafe {
-            let val1: Complex<f64> = Complex::new(1.0, 2.0);
-            let val2: Complex<f64> = Complex::new(3.0, 4.0);
-            let val3: Complex<f64> = Complex::new(5.0, 6.0);
-            let val4: Complex<f64> = Complex::new(7.0, 8.0);
-            let values = vec![val1, val2, val3, val4];
-            let slice = values.as_slice();
-            let load1 = slice.load(0);
-            let load2 = slice.load(1);
-            let load3 = slice.load(2);
-            let load4 = slice.load(3);
-            assert_eq!(
-                val1,
-                core::mem::transmute::<float64x2_t, Complex<f64>>(load1)
-            );
-            assert_eq!(
-                val2,
-                core::mem::transmute::<float64x2_t, Complex<f64>>(load2)
-            );
-            assert_eq!(
-                val3,
-                core::mem::transmute::<float64x2_t, Complex<f64>>(load3)
-            );
-            assert_eq!(
-                val4,
-                core::mem::transmute::<float64x2_t, Complex<f64>>(load4)
-            );
-        }
-    }
-
-    #[test]
-    fn test_store_f64() {
-        let expected = [
-            Complex::new(1.0, 2.0),
-            Complex::new(3.0, 4.0),
-            Complex::new(5.0, 6.0),
-            Complex::new(7.0, 8.0),
-        ];
-        let mut values = [Complex::<f64>::default(); 4];
-        let mut slice = values.as_mut_slice();
-
-        // Build the two lanes independently of the complex load implementation.
-        for (index, &Complex { re, im }) in expected.iter().enumerate() {
-            // SAFETY: Each vector holds one complex sample, and the slices
-            // have equal lengths, so every store fits at its sample index.
-            unsafe {
-                let vector = vld1q_f64([re, im].as_ptr());
-                slice.store(vector, index);
-            }
-        }
-        assert_eq!(values, expected);
-    }
+#[test]
+fn complex_lanes() {
+    crate::simd::simd_array::check_lanes::<float32x4_t, float64x2_t>(
+        bytemuck::must_cast,
+        bytemuck::must_cast,
+        bytemuck::must_cast,
+    );
 }

@@ -20,7 +20,7 @@ impl<T> FftCache<T> {
             inverse_cache: PlanMap::new(),
         }
     }
-    #[cfg(all(target_arch = "x86_64", feature = "avx"))]
+    #[cfg(wavegraph_avx)]
     pub fn contains_fft(&self, len: usize, direction: FftDirection) -> bool {
         match direction {
             FftDirection::Forward => self.forward_cache.contains_key(&len),

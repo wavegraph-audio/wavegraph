@@ -55,12 +55,33 @@ for as many blocks as you need. The `process` calls above allocate scratch
 space as needed. For an audio callback, [prepare scratch buffers][scratch]
 before playback and reuse them with `process_with_scratch`.
 
+The minimum supported Rust version is 1.101. This lets the SIMD kernels
+combine `#[target_feature]` with `#[inline(always)]`.
+
 The default build uses `std` and enables AVX with FMA and SSE4.1 on
 x86-64, and Neon on AArch64. The planner checks the CPU at runtime and
 can fall back to scalar code. See the [feature guide][features] for
 optional AArch64 and WebAssembly instructions.
 The optional `fcma` backend requires Rust 1.102 and a compatible CPU.
 Earlier compilers skip it, including in `--all-features` builds.
+
+## SIMD safety
+
+The scalar algorithms and shared transform code forbid unsafe Rust.
+A native plan checks its instruction set at construction. The vector
+type determines which check is required and which function runs the
+batch. That lets the inner loops reuse the check for every sample.
+
+SIMD kernels load whole complex samples from checked slices and convert
+fixed-size arrays to registers by value with `bytemuck::must_cast`.
+The slice needs only the alignment of its samples. In particular, AVX2
+Rader can gather a `Complex<f32>` from an address four bytes past an
+eight-byte boundary. Builds without SIMD features omit this dependency.
+
+The remaining unsafe operations enter native target-feature functions
+or borrow generic slices with an identical representation. The latter
+require either an exact type match or an even number of real samples
+for the real and imaginary pairs in `Complex<T>`.
 
 ## Migrating a transform
 

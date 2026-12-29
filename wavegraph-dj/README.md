@@ -19,7 +19,7 @@ up individual hits. A deck's **Volume** control scales its scrolling trace
 around the centerline. The overview, cue flags, and playhead stay readable
 with the channel turned down or the crossfader on the opposite deck.
 
-With Rust 1.100 or later, install the app from crates.io and open a music folder.
+With Rust 1.101 or later, install the app from crates.io and open a music folder.
 
 ```sh
 cargo install --locked wavegraph-dj

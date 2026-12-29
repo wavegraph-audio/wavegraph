@@ -3,7 +3,7 @@ name = "wavegraph-djfm"
 description = "Two-deck DJ firmware for the M-VAVE FM-1 with a host mixer and display preview"
 version.workspace = true
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.101"
 license.workspace = true
 repository.workspace = true
 

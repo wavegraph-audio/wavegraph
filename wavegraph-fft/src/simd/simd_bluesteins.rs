@@ -13,7 +13,6 @@
 
 use alloc::{boxed::Box, sync::Arc};
 use core::any::TypeId;
-use core::marker::PhantomData;
 
 use num_complex::Complex;
 use num_traits::Zero;
@@ -25,8 +24,8 @@ use crate::simd::simd_vector::SimdVector;
 use crate::{Fft, FftDirection, twiddles};
 
 /// Bluestein's Algorithm, generic over SIMD instruction set.
-/// This is designed to be embedded into a feature-specific struct (such as `SseBluesteins` or
-/// `NeonBluesteins`), and not created directly.
+/// The vector type selects the arithmetic and the CPU features.
+/// Construction checks those features before the plan can be run.
 pub struct SimdBluesteins<V: SimdVector, T> {
     inner_fft: Arc<dyn Fft<T> + Send + Sync>,
 
@@ -43,8 +42,10 @@ pub struct SimdBluesteins<V: SimdVector, T> {
 
     scratch_len: usize,
 
-    _phantom: PhantomData<V>,
+    isa: V::Isa,
 }
+
+boilerplate_simd_fft!(SimdBluesteins);
 
 impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
     /// Creates a FFT instance which will process inputs/outputs of size `len`.
@@ -126,7 +127,7 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
 
             scratch_len: work,
 
-            _phantom: PhantomData,
+            isa: V::detect(),
         })
     }
 
@@ -134,15 +135,14 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
     #[inline(always)]
     fn prepare(&self, input: &[Complex<T>], inner_input: &mut [Complex<T>]) {
         let (twiddled, zeroes) = inner_input.split_at_mut(self.len);
-        unsafe {
-            mul_complex_slice::<V, _, false>(
-                DoubleBuf {
-                    input: workaround_transmute(input),
-                    output: workaround_transmute_mut(twiddled),
-                },
-                workaround_transmute(&self.twiddles),
-            );
-        }
+        mul_complex_slice::<V, _, false>(
+            self.isa,
+            DoubleBuf {
+                input: workaround_transmute(input),
+                output: workaround_transmute_mut(twiddled),
+            },
+            workaround_transmute(&self.twiddles),
+        );
         // The buffer only fills part of the inner FFT input, so zero fill the rest. This is half
         // the inner length or more, so it's left as a plain fill for the memset.
         zeroes.fill(Complex::zero());
@@ -152,15 +152,14 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
     /// applying the twiddles again.
     #[inline(always)]
     fn finalize(&self, inner_input: &[Complex<T>], output: &mut [Complex<T>]) {
-        unsafe {
-            mul_complex_slice::<V, _, true>(
-                DoubleBuf {
-                    input: workaround_transmute(&inner_input[..self.len]),
-                    output: workaround_transmute_mut(output),
-                },
-                workaround_transmute(&self.twiddles),
-            );
-        }
+        mul_complex_slice::<V, _, true>(
+            self.isa,
+            DoubleBuf {
+                input: workaround_transmute(&inner_input[..self.len]),
+                output: workaround_transmute_mut(output),
+            },
+            workaround_transmute(&self.twiddles),
+        );
     }
 
     /// The two inner FFTs, with the multiply by the precomputed data in between.
@@ -176,12 +175,11 @@ impl<V: SimdVector, T: FftNum> SimdBluesteins<V, T> {
 
         // Multiply by the precomputed data, and conjugate the result to set up for an inverse FFT.
         // The multiplier is stored pre-conjugated, so one conjugating multiply does both.
-        unsafe {
-            mul_complex_slice::<V, &mut [Complex<V::ScalarType>], true>(
-                workaround_transmute_mut(inner_input),
-                workaround_transmute(&self.inner_fft_multiplier),
-            );
-        }
+        mul_complex_slice::<V, &mut [Complex<V::ScalarType>], true>(
+            self.isa,
+            workaround_transmute_mut(inner_input),
+            workaround_transmute(&self.inner_fft_multiplier),
+        );
 
         // inverse FFT. we're computing a forward but we're massaging it into an inverse by
         // conjugating the inputs and outputs

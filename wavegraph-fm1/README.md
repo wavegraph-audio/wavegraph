@@ -2031,8 +2031,8 @@ before setting `RUSTC`.
 cargo install --locked --no-default-features --version '=0.3.0' fm1-cli
 ```
 
-Set `RUSTC` to `bin/rustc` from [pi32v2-rust 1.100.1-3] and
-`PI32V2_BIN` to the `bin` directory from [pi32v2-llvm 23.1.8-5].
+Set `RUSTC` to `bin/rustc` from [pi32v2-rust 1.101.0-1] and
+`PI32V2_BIN` to the `bin` directory from [pi32v2-llvm 23.1.8-6].
 Use the [FM-1 build tools] from the `fm1-cli` 0.3.0 release for the
 target specification and linker wrapper. Keep both files in the checkout.
 With `fm1-rust` and WaveGraph in sibling directories, run from the WaveGraph root
@@ -2241,8 +2241,8 @@ license) under both licenses above, without additional terms or conditions.
 [tb03]: https://static.roland.com/assets/media/pdf/TB-03_e02_W.pdf
 [fm1-graphics]: https://crates.io/crates/fm1-graphics
 [firmware workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-fm1.yml
-[pi32v2-rust 1.100.1-3]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-3
-[pi32v2-llvm 23.1.8-5]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
+[pi32v2-rust 1.101.0-1]: https://github.com/tidelands/pi32v2-rust/releases/tag/pi32v2-1.101.0-1
+[pi32v2-llvm 23.1.8-6]: https://github.com/tidelands/pi32v2-llvm/releases/tag/pi32v2-23.1.8-6
 [release workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/release-fm1.yml
 [WaveGraph browser emulator]: https://wavegraph.org/fm1/
 [hub]: https://thefirmwarehub.com/firmware/wavegraphfm1/

@@ -430,7 +430,6 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         output: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
     ) -> Result<(), crate::TransformError> {
-        // These asserts are for the unsafe blocks down below. we're relying on the optimizer to get rid of this assert
         assert_eq!(self.len(), input.len());
         assert_eq!(self.len(), output.len());
 
@@ -445,7 +444,7 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         self.width_size_fft.process_with_scratch(output, scratch)?;
 
         // transpose
-        unsafe { array_utils::transpose_small(self.width, self.height, output, scratch) };
+        array_utils::transpose_small(self.width, self.height, output, scratch);
 
         // run FFTs of size 'height'
         self.height_size_fft.process_with_scratch(scratch, output)?;
@@ -463,7 +462,6 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         output: &mut [Complex<T>],
         _scratch: &mut [Complex<T>],
     ) -> Result<(), crate::TransformError> {
-        // These asserts are for the unsafe blocks down below. we're relying on the optimizer to get rid of this assert
         assert_eq!(self.len(), input.len());
         assert_eq!(self.len(), output.len());
 
@@ -478,7 +476,7 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         self.width_size_fft.process_with_scratch(output, input)?;
 
         // transpose
-        unsafe { array_utils::transpose_small(self.width, self.height, output, input) };
+        array_utils::transpose_small(self.width, self.height, output, input);
 
         // run FFTs of size 'height'
         self.height_size_fft.process_with_scratch(input, output)?;
@@ -495,7 +493,6 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         buffer: &mut [Complex<T>],
         scratch: &mut [Complex<T>],
     ) -> Result<(), crate::TransformError> {
-        // These asserts are for the unsafe blocks down below. we're relying on the optimizer to get rid of this assert
         assert_eq!(self.len(), buffer.len());
         assert_eq!(self.len(), scratch.len());
 
@@ -510,7 +507,7 @@ impl<T: FftNum> GoodThomasAlgorithmSmall<T> {
         self.width_size_fft.process_with_scratch(scratch, buffer)?;
 
         // transpose
-        unsafe { array_utils::transpose_small(self.width, self.height, scratch, buffer) };
+        array_utils::transpose_small(self.width, self.height, scratch, buffer);
 
         // run FFTs of size 'height'
         self.height_size_fft
@@ -601,7 +598,7 @@ mod unit_tests {
         // Regression test for a memory safety issue: GoodThomasAlgorithmSmall
         // accepts safe user-provided Fft trait objects, so adversarial coprime
         // `len()` values must be rejected before a wrapped length can validate a
-        // tiny buffer and then reach unsafe transpose_small with the original huge
+        // tiny buffer and then reach transpose_small with the original huge
         // dimensions.
         let width_fft: Arc<dyn Fft<f32> + Send + Sync> = Arc::new(BigScratchAlgorithm {
             len: usize::MAX,

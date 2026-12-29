@@ -11,14 +11,27 @@ pub mod parallel_fft;
 pub mod simd_transpose;
 
 #[cfg(any(
-    all(target_arch = "x86_64", feature = "sse"),
+    wavegraph_sse,
+    all(target_arch = "aarch64", feature = "neon"),
+    wavegraph_fcma,
+    all(target_arch = "wasm32", feature = "wasm_simd"),
+))]
+pub(crate) mod butterfly;
+#[cfg(any(
+    wavegraph_sse,
+    all(target_arch = "aarch64", feature = "neon"),
+    wavegraph_fcma,
+))]
+pub(crate) mod native;
+#[cfg(any(
+    wavegraph_sse,
     all(target_arch = "aarch64", feature = "neon"),
     wavegraph_fcma,
     all(target_arch = "wasm32", feature = "wasm_simd"),
 ))]
 pub(crate) mod planner;
 #[cfg(any(
-    all(target_arch = "x86_64", feature = "sse"),
+    wavegraph_sse,
     all(target_arch = "aarch64", feature = "neon"),
     wavegraph_fcma,
     all(target_arch = "wasm32", feature = "wasm_simd"),

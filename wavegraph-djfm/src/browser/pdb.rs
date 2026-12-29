@@ -294,8 +294,7 @@ impl Names {
         self.keys
             .iter()
             .find(|(key, _)| *key == id)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_default()
+            .map_or_default(|(_, name)| name.clone())
     }
 
     async fn artist<D: BlockDevice>(
@@ -407,9 +406,7 @@ fn bounded<'a>(page: &Page, row: &'a [u8]) -> &'a [u8] {
 /// title, and audio file in the rekordbox Device Library row.
 fn track(row: &[u8], mut artist: Name, names: &Names) -> Option<Track> {
     let mut path = Path::new();
-    let mut title = text(row, 94 + 2 * 17, &mut path)
-        .map(|()| catalog::title(&path))
-        .unwrap_or_default();
+    let mut title = text(row, 94 + 2 * 17, &mut path).map_or_default(|()| catalog::title(&path));
     path.clear();
     let analysis = text(row, 94 + 2 * 14, &mut path).and_then(|()| super::analysis::path(&path));
     path.clear();

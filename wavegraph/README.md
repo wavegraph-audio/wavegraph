@@ -17,8 +17,9 @@ wavegraph                    # play 3389
 wavegraph my-patch.wg --tempo 128
 ```
 
-Device playback supports macOS 14.2+, 64-bit Linux and Windows. Building
-requires Rust 1.95+. On Debian or Ubuntu, install `libasound2-dev` and
+Device playback supports macOS 14.2+, 64-bit Linux and Windows. The default
+build requires Rust 1.95+. Enabling `media`, `aac`, `mp3`, or `vorbis`
+requires Rust 1.101+. On Debian or Ubuntu, install `libasound2-dev` and
 `pkg-config`. See the [player guide][player] for listing audio outputs, checking
 a patch and controlling a running rack with `wr` on Unix.
 

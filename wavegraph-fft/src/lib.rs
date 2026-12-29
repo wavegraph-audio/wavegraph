@@ -1,4 +1,5 @@
 #![cfg_attr(not(feature = "std"), no_std)]
+#![deny(unsafe_code)]
 
 //! Fast Fourier transforms for audio analysis and synthesis.
 //!
@@ -91,6 +92,8 @@
 //! scalar algorithms on the host, disable the defaults and enable `std`.
 //!
 //! - On x86-64, the planner tries AVX with FMA (`avx`), then SSE4.1 (`sse`).
+//!   Targets without baseline SSE, such as `x86_64-unknown-none`, use the
+//!   scalar planner even when both Cargo features are enabled.
 //! - On AArch64, it tries complex multiply-accumulate instructions (`fcma`)
 //!   before Neon (`neon`). Compilers older than Rust 1.102 skip FCMA even
 //!   when its Cargo feature is enabled. A direct request for that planner
@@ -121,10 +124,12 @@ mod common;
 #[cfg(feature = "ac791n")]
 pub mod ac791n;
 /// Individual FFT algorithms
+#[forbid(unsafe_code)]
 pub mod algorithm;
 mod array_utils;
 #[cfg(any(
-    all(target_arch = "x86_64", any(feature = "avx", feature = "sse")),
+    wavegraph_avx,
+    wavegraph_sse,
     all(target_arch = "aarch64", any(feature = "neon", wavegraph_fcma))
 ))]
 mod cpu;
@@ -166,6 +171,7 @@ pub use table::TwiddleTable;
 // the planner arithmetic that goes with them
 #[cfg(feature = "alloc")]
 #[macro_use]
+#[forbid(unsafe_code)]
 mod simd;
 
 pub use crate::fft::{Direction, Fft, FftDirection, FftNum, Length};
@@ -241,9 +247,13 @@ macro_rules! unavailable_planner {
     };
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "avx"))]
+#[cfg(wavegraph_avx)]
+#[allow(
+    unsafe_code,
+    reason = "dispatch to native functions after CPU detection"
+)]
 mod avx;
-#[cfg(all(feature = "alloc", not(all(target_arch = "x86_64", feature = "avx"))))]
+#[cfg(all(feature = "alloc", not(wavegraph_avx)))]
 unavailable_planner!(
     avx,
     avx_planner,
@@ -253,9 +263,13 @@ unavailable_planner!(
 #[cfg(feature = "alloc")]
 pub use self::avx::avx_planner::FftPlannerAvx;
 
-#[cfg(all(target_arch = "x86_64", feature = "sse"))]
+#[cfg(wavegraph_sse)]
+#[allow(
+    unsafe_code,
+    reason = "dispatch to native functions after CPU detection"
+)]
 mod sse;
-#[cfg(all(feature = "alloc", not(all(target_arch = "x86_64", feature = "sse"))))]
+#[cfg(all(feature = "alloc", not(wavegraph_sse)))]
 unavailable_planner!(
     sse,
     sse_planner,
@@ -266,6 +280,10 @@ unavailable_planner!(
 pub use self::sse::sse_planner::FftPlannerSse;
 
 #[cfg(all(target_arch = "aarch64", feature = "neon"))]
+#[allow(
+    unsafe_code,
+    reason = "dispatch to native functions after CPU detection"
+)]
 mod neon;
 #[cfg(all(feature = "alloc", not(all(target_arch = "aarch64", feature = "neon"))))]
 unavailable_planner!(
@@ -278,6 +296,10 @@ unavailable_planner!(
 pub use self::neon::neon_planner::FftPlannerNeon;
 
 #[cfg(wavegraph_fcma)]
+#[allow(
+    unsafe_code,
+    reason = "dispatch to native functions after CPU detection"
+)]
 mod fcma;
 #[cfg(all(feature = "alloc", not(wavegraph_fcma)))]
 unavailable_planner!(

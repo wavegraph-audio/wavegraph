@@ -1,27 +1,4 @@
-//! The WASM SIMD side of `SimdBluesteins`.
-//!
-//! The algorithm itself lives in `src/simd/simd_bluesteins.rs`, shared by every SIMD backend, and
-//! the `SimdVector` impls it runs on are in `wasm_simd_vector.rs`. All that is left here is the
-//! wrapper type and tests.
-
-use alloc::sync::Arc;
-
-use crate::{
-    Fft, FftNum,
-    simd::{simd_bluesteins::SimdBluesteins, simd_vector::SimdVector},
-};
-
-pub struct WasmSimdBluesteins<V: SimdVector, T: FftNum>(SimdBluesteins<V, T>);
-
-impl<V: SimdVector, T: FftNum> WasmSimdBluesteins<V, T> {
-    pub fn new(
-        len: usize,
-        inner_fft: Arc<dyn Fft<T> + Send + Sync>,
-    ) -> Result<Self, crate::TransformError> {
-        SimdBluesteins::new(len, inner_fft).map(Self)
-    }
-}
-boilerplate_simd_fft!(WasmSimdBluesteins, #[target_feature(enable = "simd128")]);
+pub(crate) use crate::simd::simd_bluesteins::SimdBluesteins as WasmSimdBluesteins;
 
 #[cfg(test)]
 mod unit_tests {
@@ -29,7 +6,10 @@ mod unit_tests {
     use crate::wasm_simd::wasm_simd_vector::{WasmVector32, WasmVector64};
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    use super::*;
+    use super::WasmSimdBluesteins;
+    use crate::Fft;
+    use crate::simd::simd_vector::SimdVector;
+    use alloc::sync::Arc;
 
     fn new_fn<V: SimdVector + 'static>(
         len: usize,

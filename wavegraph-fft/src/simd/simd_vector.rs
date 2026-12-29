@@ -1,9 +1,10 @@
 //! The vector operations shared by every SIMD backend.
 //!
-//! Each backend has its own vector trait (`NeonVector`, `SseVector`, `WasmVector`), and those
-//! don't share a supertrait. `SimdVector` is a separate, stripped down trait that each backend
-//! implements once per vector type, next to its own vector trait impls. Algorithms written against
-//! it, like `SimdRadixN`, then only exist once.
+//! Every hardware backend has a distinct zero-sized instruction set
+//! witness. A plan checks the CPU once, then passes the witness to its
+//! arithmetic operations. Scalar algorithms use the same interface with
+//! the unit type. Moving a sample between a slice and a register needs
+//! no additional CPU features.
 
 use num_complex::Complex;
 
@@ -23,19 +24,26 @@ pub enum MulSliceAlgorithm {
     Interleaved,
 }
 
+/// Select the code generated for an entire batch of transforms. Each
+/// native implementation can enter exactly the target features checked
+/// by its constructor. The scalar fallback needs no runtime dispatch.
+pub trait InstructionSet: Copy + Send + Sync {
+    fn with_features<I, O, R>(self, run: impl FnOnce(I, O) -> R, input: I, output: O) -> R;
+}
+
+impl InstructionSet for () {
+    #[inline(always)]
+    fn with_features<I, O, R>(self, run: impl FnOnce(I, O) -> R, input: I, output: O) -> R {
+        run(input, output)
+    }
+}
+
 /// The vector operations the shared SIMD algorithms need from a backend's vector type.
 ///
 /// Radices 2 and 4 map directly to the backend's vector trait. Radices 3, 5, and 6
 /// use precision-specific structs holding precomputed twiddles. The 128-bit
 /// backends share the prime kernel for radix 7. A vector holds one complex
 /// f64 sample or two complex f32 samples, one per independent FFT column.
-///
-/// # Safety
-/// Every method requires the backend's instruction set. For contiguous loads
-/// and stores, the caller supplies readable or writable complex elements
-/// with the alignment of the scalar type. Full operations access exactly
-/// `COMPLEX_PER_VECTOR` elements and single operations access exactly one.
-/// Implementations must not assume additional alignment or padding.
 #[allow(dead_code)]
 pub trait SimdVector: Copy + Send + Sync + Sized {
     const COMPLEX_PER_VECTOR: usize;
@@ -55,55 +63,48 @@ pub trait SimdVector: Copy + Send + Sync + Sized {
     type Butterfly6: ParallelFft<Self, 6>;
     type Butterfly7: ParallelFft<Self, 7>;
 
-    unsafe fn zero_vector() -> Self;
+    /// A value of this type establishes that this backend can run.
+    type Isa: InstructionSet;
+    fn detect() -> Self::Isa;
 
-    // loads of complex numbers
-    unsafe fn load_complex(ptr: *const Complex<Self::ScalarType>) -> Self;
+    /// The first element is always used. A one-column vector ignores
+    /// the second element and duplicates the first on unpacking.
+    fn from_pair(lo: Complex<Self::ScalarType>, hi: Complex<Self::ScalarType>) -> Self;
+    fn to_pair(self) -> [Complex<Self::ScalarType>; 2];
 
-    /// Load a single complex number into the low element, leaving the rest zeroed.
-    ///
-    /// Only a vector that holds more than one complex number can do this, so the f32 vectors
-    /// implement it while the single-complex f64 and scalar ones panic. Code generic over the
-    /// vector type must only reach it when `COMPLEX_PER_VECTOR > 1`.
-    unsafe fn load1_lo_complex(ptr: *const Complex<Self::ScalarType>) -> Self;
-    unsafe fn load1_dup_complex(ptr: *const Complex<Self::ScalarType>) -> Self;
-
-    // stores of complex numbers
-    unsafe fn store_complex(ptr: *mut Complex<Self::ScalarType>, data: Self);
-
-    /// Store the low element of a vector, writing a single complex number and leaving whatever
-    /// follows it alone. Panics on the single-complex vectors, for the same reason as
-    /// `load1_lo_complex`.
-    unsafe fn store1_lo_complex(ptr: *mut Complex<Self::ScalarType>, data: Self);
-
-    // Keep this around even though it's unused - research went into how to do it, keeping it ensures that research doesn't need to be repeated
-    #[allow(dead_code)]
-    unsafe fn store1_hi_complex(ptr: *mut Complex<Self::ScalarType>, data: Self);
-
-    // Takes a 2x2 square of complex numbers and transposes it. Only implemented for COMPLEX_PER_VECTOR == 2.
-    // Ideally we would instead have `transpose_complex_square(data: [Self; Self::COMPLEX_PER_VECTOR]) -> [Self; Self::COMPLEX_PER_VECTOR]`
-    // but rustc can't handle associated constants as array bounds yet
-    unsafe fn transpose_complex_2x2(_data: [Self; 2]) -> [Self; 2] {
-        unimplemented!("This vector can't execute a 2x2 transpose")
+    #[inline(always)]
+    fn zero_vector() -> Self {
+        use num_traits::Zero;
+        Self::from_pair(Complex::zero(), Complex::zero())
     }
 
-    /// Exchange the two complex elements of a two-column vector.
-    unsafe fn reverse_complex(_data: Self) -> Self {
-        unimplemented!("This vector does not have two complex elements")
+    /// Transpose two rows of two complex values. The compiler can
+    /// implement this permutation with two register shuffles.
+    #[inline(always)]
+    fn transpose_complex_2x2(data: [Self; 2]) -> [Self; 2] {
+        let [a, b] = data[0].to_pair();
+        let [c, d] = data[1].to_pair();
+        [Self::from_pair(a, c), Self::from_pair(b, d)]
+    }
+
+    #[inline(always)]
+    fn reverse_complex(data: Self) -> Self {
+        let [a, b] = data.to_pair();
+        Self::from_pair(b, a)
     }
 
     // math ops
-    unsafe fn neg(a: Self) -> Self;
-    unsafe fn add(a: Self, b: Self) -> Self;
-    unsafe fn sub(a: Self, b: Self) -> Self;
-    unsafe fn mul(a: Self, b: Self) -> Self;
-    unsafe fn fmadd(acc: Self, a: Self, b: Self) -> Self;
-    unsafe fn nmadd(acc: Self, a: Self, b: Self) -> Self;
+    fn neg(_: Self::Isa, a: Self) -> Self;
+    fn add(_: Self::Isa, a: Self, b: Self) -> Self;
+    fn sub(_: Self::Isa, a: Self, b: Self) -> Self;
+    fn mul(_: Self::Isa, a: Self, b: Self) -> Self;
+    fn fmadd(_: Self::Isa, acc: Self, a: Self, b: Self) -> Self;
+    fn nmadd(_: Self::Isa, acc: Self, a: Self, b: Self) -> Self;
 
-    unsafe fn broadcast_scalar(value: Self::ScalarType) -> Self;
+    fn broadcast_scalar(_: Self::Isa, value: Self::ScalarType) -> Self;
 
     /// Pairwise multiply the complex numbers in `left` with the complex numbers in `right`.
-    unsafe fn mul_complex(left: Self, right: Self) -> Self;
+    fn mul_complex(_: Self::Isa, left: Self, right: Self) -> Self;
 
     /// The same as `mul_complex`, except that `left` is conjugated first: the result is
     /// `left.conj() * right`.
@@ -112,21 +113,80 @@ pub trait SimdVector: Copy + Send + Sync + Sized {
     /// `a.conj() * b.conj()`, so storing the precomputed side pre-conjugated turns every one of
     /// those into this operation. Every backend reaches it in the same instruction count as
     /// `mul_complex`, or one more.
-    unsafe fn mul_complex_conjugated(left: Self, right: Self) -> Self;
+    fn mul_complex_conjugated(_: Self::Isa, left: Self, right: Self) -> Self;
 
     /// Generates a chunk of twiddle factors starting at (X,Y) and incrementing X
     /// `COMPLEX_PER_VECTOR` times.
-    unsafe fn make_mixedradix_twiddle_chunk(
+    #[inline(always)]
+    fn make_mixedradix_twiddle_chunk(
         x: usize,
         y: usize,
         len: usize,
         direction: FftDirection,
-    ) -> Self;
+    ) -> Self {
+        let twiddle = |column: usize| {
+            let index = y.checked_mul(column).expect("validated twiddle index");
+            crate::twiddles::compute_twiddle(index, len, direction)
+        };
+        let lo = twiddle(x);
+        let hi = if Self::COMPLEX_PER_VECTOR == 2 {
+            twiddle(x.checked_add(1).expect("validated second column"))
+        } else {
+            lo
+        };
+        Self::from_pair(lo, hi)
+    }
 
-    unsafe fn make_butterfly2(direction: FftDirection) -> Self::Butterfly2;
-    unsafe fn make_butterfly3(direction: FftDirection) -> Self::Butterfly3;
-    unsafe fn make_butterfly4(direction: FftDirection) -> Self::Butterfly4;
-    unsafe fn make_butterfly5(direction: FftDirection) -> Self::Butterfly5;
-    unsafe fn make_butterfly6(direction: FftDirection) -> Self::Butterfly6;
-    unsafe fn make_butterfly7(direction: FftDirection) -> Self::Butterfly7;
+    fn make_butterfly2(direction: FftDirection) -> Self::Butterfly2;
+    fn make_butterfly3(direction: FftDirection) -> Self::Butterfly3;
+    fn make_butterfly4(direction: FftDirection) -> Self::Butterfly4;
+    fn make_butterfly5(direction: FftDirection) -> Self::Butterfly5;
+    fn make_butterfly6(direction: FftDirection) -> Self::Butterfly6;
+    fn make_butterfly7(direction: FftDirection) -> Self::Butterfly7;
 }
+
+/// The native 128-bit types (and transparent wrappers) contain four f32
+/// or two f64 lanes. Convert by value so no sample needs SIMD alignment.
+/// Keep the conversions concrete so the compiler checks both sizes.
+#[cfg(any(
+    wavegraph_sse,
+    all(target_arch = "aarch64", feature = "neon"),
+    wavegraph_fcma,
+    all(target_arch = "wasm32", feature = "wasm_simd"),
+))]
+macro_rules! complex_lanes {
+    (f32, $wrap:expr, $unwrap:expr) => {
+        #[inline(always)]
+        fn from_pair(lo: Complex<f32>, hi: Complex<f32>) -> Self {
+            ($wrap)(bytemuck::must_cast([lo, hi]))
+        }
+        #[inline(always)]
+        fn to_pair(self) -> [Complex<f32>; 2] {
+            bytemuck::must_cast(($unwrap)(self))
+        }
+    };
+    (f64, $wrap:expr, $unwrap:expr) => {
+        #[inline(always)]
+        fn from_pair(lo: Complex<f64>, _: Complex<f64>) -> Self {
+            ($wrap)(bytemuck::must_cast(lo))
+        }
+        #[inline(always)]
+        fn to_pair(self) -> [Complex<f64>; 2] {
+            [bytemuck::must_cast(($unwrap)(self)); 2]
+        }
+    };
+    ($float:ident) => {
+        $crate::simd::simd_vector::complex_lanes!(
+            $float,
+            core::convert::identity,
+            core::convert::identity
+        );
+    };
+}
+#[cfg(any(
+    wavegraph_sse,
+    all(target_arch = "aarch64", feature = "neon"),
+    wavegraph_fcma,
+    all(target_arch = "wasm32", feature = "wasm_simd"),
+))]
+pub(crate) use complex_lanes;

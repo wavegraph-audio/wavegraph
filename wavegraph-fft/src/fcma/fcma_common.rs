@@ -1,14 +1,17 @@
 use core::any::TypeId;
 
-// Helper function to assert we have the right float type
+// A fixed-size plan can be built without going through the planner. Its
+// Fft methods rely on the constructor checking CPU support even in release
+// builds. The precision check identifies the slice type used by each kernel.
 pub fn assert_f32<T: 'static>() {
+    assert!(crate::cpu::fcma());
     let id_f32 = TypeId::of::<f32>();
     let id_t = TypeId::of::<T>();
     assert!(id_t == id_f32, "Wrong float type, must be f32");
 }
 
-// Helper function to assert we have the right float type
 pub fn assert_f64<T: 'static>() {
+    assert!(crate::cpu::fcma());
     let id_f64 = TypeId::of::<f64>();
     let id_t = TypeId::of::<T>();
     assert!(id_t == id_f64, "Wrong float type, must be f64");

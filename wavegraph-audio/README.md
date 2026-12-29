@@ -13,7 +13,8 @@ state across device changes. It only borrows the output block during a refill.
 For file playback, enable any of `mp3`, `wav`, `aiff`, `vorbis`, `flac`,
 `aac`, or `alac` and open the track with `wavegraph_audio::media::Load::open`.
 These features forward to [wavegraph-media](../wavegraph-media/) and require
-`std`. Device routing and file decoding can be selected independently.
+`std`. The `aac`, `mp3`, and `vorbis` features require Rust 1.101 or later.
+Device routing and file decoding can be selected independently.
 
 ## Desktop playback
 

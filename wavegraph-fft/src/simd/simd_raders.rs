@@ -9,7 +9,6 @@
 
 use alloc::{boxed::Box, sync::Arc};
 use core::any::TypeId;
-use core::marker::PhantomData;
 
 use num_complex::Complex;
 use num_integer::Integer;
@@ -109,8 +108,8 @@ fn scatter<T: FftNum, I: PermutationIndex>(
 }
 
 /// Rader's Algorithm, generic over SIMD instruction set.
-/// This is designed to be embedded into a feature-specific struct (such as `SseRaders` or
-/// `NeonRaders`), and not created directly.
+/// The vector type selects the arithmetic and the CPU features.
+/// Construction checks those features before the plan can be run.
 pub struct SimdRaders<V: SimdVector, T> {
     inner_fft: Arc<dyn Fft<T> + Send + Sync>,
 
@@ -132,8 +131,10 @@ pub struct SimdRaders<V: SimdVector, T> {
 
     direction: FftDirection,
 
-    _phantom: PhantomData<V>,
+    isa: V::Isa,
 }
+
+boilerplate_simd_fft!(SimdRaders);
 
 impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
     /// Creates a FFT instance which will process inputs/outputs of size `inner_fft.len() + 1`.
@@ -262,7 +263,7 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
             immut_scratch_len,
             direction,
 
-            _phantom: PhantomData,
+            isa: V::detect(),
         })
     }
 
@@ -296,26 +297,24 @@ impl<V: SimdVector, T: FftNum> SimdRaders<V, T> {
     /// both.
     #[inline(always)]
     fn multiply_inner_inplace(&self, buffer: &mut [Complex<T>]) {
-        unsafe {
-            mul_complex_slice::<V, &mut [Complex<V::ScalarType>], true>(
-                workaround_transmute_mut(buffer),
-                workaround_transmute(&self.inner_fft_data),
-            );
-        }
+        mul_complex_slice::<V, &mut [Complex<V::ScalarType>], true>(
+            self.isa,
+            workaround_transmute_mut(buffer),
+            workaround_transmute(&self.inner_fft_data),
+        );
     }
 
     /// `multiply_inner_inplace`, writing the result somewhere else.
     #[inline(always)]
     fn multiply_inner(&self, src: &[Complex<T>], dest: &mut [Complex<T>]) {
-        unsafe {
-            mul_complex_slice::<V, _, true>(
-                DoubleBuf {
-                    input: workaround_transmute(src),
-                    output: workaround_transmute_mut(dest),
-                },
-                workaround_transmute(&self.inner_fft_data),
-            );
-        }
+        mul_complex_slice::<V, _, true>(
+            self.isa,
+            DoubleBuf {
+                input: workaround_transmute(src),
+                output: workaround_transmute_mut(dest),
+            },
+            workaround_transmute(&self.inner_fft_data),
+        );
     }
 
     /// Everything after the input reordering, shared by the immutable and in-place paths: the two

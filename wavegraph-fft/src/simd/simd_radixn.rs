@@ -74,8 +74,7 @@ pub(super) fn plan_layers<V: SimdVector>(
             .ok_or(crate::TransformError::SizeOverflow)?;
         for x in (0..columns).step_by(lanes) {
             for r in 1..radix {
-                twiddles
-                    .push(unsafe { V::make_mixedradix_twiddle_chunk(x, r, layer_len, direction) });
+                twiddles.push(V::make_mixedradix_twiddle_chunk(x, r, layer_len, direction));
             }
         }
         columns = layer_len;
@@ -108,9 +107,10 @@ impl<V: SimdVector> InternalRadixFactor<V> {
 }
 
 /// FFT algorithm for lengths that factor into small radixes.
-/// This is generic over SIMD instruction set and is designed to be embedded into a
-/// feature-specific struct (such as SseRadixN or NeonRadixN), and not created directly.
+/// The vector type selects the arithmetic and the CPU features.
+/// Construction checks those features before the plan can be run.
 pub struct SimdRadixN<V: SimdVector, T> {
+    isa: V::Isa,
     twiddles: Box<[V]>,
 
     base_fft: Arc<dyn Fft<T> + Send + Sync>,
@@ -126,6 +126,8 @@ pub struct SimdRadixN<V: SimdVector, T> {
     outofplace_scratch_len: usize,
     immut_scratch_len: usize,
 }
+
+boilerplate_simd_fft!(SimdRadixN);
 
 impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
     /// Constructs a SimdRadixN which computes FFTs of length `factor_product * base_fft.len()`.
@@ -143,27 +145,13 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
 
         let mut butterflies = Vec::with_capacity(factors.len());
         for factor in factors {
-            butterflies.push(unsafe {
-                match factor {
-                    RadixFactor::Factor2 => {
-                        InternalRadixFactor::Factor2(V::make_butterfly2(direction))
-                    }
-                    RadixFactor::Factor3 => {
-                        InternalRadixFactor::Factor3(V::make_butterfly3(direction))
-                    }
-                    RadixFactor::Factor4 => {
-                        InternalRadixFactor::Factor4(V::make_butterfly4(direction))
-                    }
-                    RadixFactor::Factor5 => {
-                        InternalRadixFactor::Factor5(V::make_butterfly5(direction))
-                    }
-                    RadixFactor::Factor6 => {
-                        InternalRadixFactor::Factor6(V::make_butterfly6(direction))
-                    }
-                    RadixFactor::Factor7 => {
-                        InternalRadixFactor::Factor7(V::make_butterfly7(direction))
-                    }
-                }
+            butterflies.push(match factor {
+                RadixFactor::Factor2 => InternalRadixFactor::Factor2(V::make_butterfly2(direction)),
+                RadixFactor::Factor3 => InternalRadixFactor::Factor3(V::make_butterfly3(direction)),
+                RadixFactor::Factor4 => InternalRadixFactor::Factor4(V::make_butterfly4(direction)),
+                RadixFactor::Factor5 => InternalRadixFactor::Factor5(V::make_butterfly5(direction)),
+                RadixFactor::Factor6 => InternalRadixFactor::Factor6(V::make_butterfly6(direction)),
+                RadixFactor::Factor7 => InternalRadixFactor::Factor7(V::make_butterfly7(direction)),
             });
         }
 
@@ -198,7 +186,7 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
                 let reversed_columns: Box<[usize]> = (0..width)
                     .map(|x| reverse_remainders(x, &transpose_factors))
                     .collect();
-                // `table_transpose` indexes unchecked, and relies on this.
+                // Every reversed column must name an output row.
                 assert!(reversed_columns.iter().all(|&r| r < width));
 
                 TransposeAlgorithm::TableTranspose(*first_factor, reversed_columns)
@@ -224,6 +212,7 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
         };
 
         Self {
+            isa: V::detect(),
             twiddles,
 
             base_fft,
@@ -244,53 +233,41 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
     /// The flat transpose that reorders the input down to base-sized chunks.
     #[inline(always)]
     fn transpose(&self, input: &[Complex<T>], output: &mut [Complex<T>]) {
-        let input = unsafe { workaround_transmute(input) };
-        let output = unsafe { workaround_transmute_mut(output) };
+        let input = workaround_transmute(input);
+        let output = workaround_transmute_mut(output);
 
         match &self.transpose_algorithm {
             TransposeAlgorithm::Copy => {
                 output.copy_from_slice(input);
             }
             TransposeAlgorithm::UnrolledTranspose(unroll_factor) => match *unroll_factor {
-                RadixFactor::Factor2 => unsafe {
-                    unrolled_transpose::<V, 2>(self.base_len, input, output)
-                },
-                RadixFactor::Factor3 => unsafe {
-                    unrolled_transpose::<V, 3>(self.base_len, input, output)
-                },
-                RadixFactor::Factor4 => unsafe {
-                    unrolled_transpose::<V, 4>(self.base_len, input, output)
-                },
-                RadixFactor::Factor5 => unsafe {
-                    unrolled_transpose::<V, 5>(self.base_len, input, output)
-                },
-                RadixFactor::Factor6 => unsafe {
-                    unrolled_transpose::<V, 6>(self.base_len, input, output)
-                },
-                RadixFactor::Factor7 => unsafe {
-                    unrolled_transpose::<V, 7>(self.base_len, input, output)
-                },
+                RadixFactor::Factor2 => unrolled_transpose::<V, 2>(self.base_len, input, output),
+                RadixFactor::Factor3 => unrolled_transpose::<V, 3>(self.base_len, input, output),
+                RadixFactor::Factor4 => unrolled_transpose::<V, 4>(self.base_len, input, output),
+                RadixFactor::Factor5 => unrolled_transpose::<V, 5>(self.base_len, input, output),
+                RadixFactor::Factor6 => unrolled_transpose::<V, 6>(self.base_len, input, output),
+                RadixFactor::Factor7 => unrolled_transpose::<V, 7>(self.base_len, input, output),
             },
             TransposeAlgorithm::TableTranspose(unroll_factor, reversed_columns) => {
                 match *unroll_factor {
-                    RadixFactor::Factor2 => unsafe {
+                    RadixFactor::Factor2 => {
                         table_transpose::<V, 2>(self.base_len, reversed_columns, input, output)
-                    },
-                    RadixFactor::Factor3 => unsafe {
+                    }
+                    RadixFactor::Factor3 => {
                         table_transpose::<V, 3>(self.base_len, reversed_columns, input, output)
-                    },
-                    RadixFactor::Factor4 => unsafe {
+                    }
+                    RadixFactor::Factor4 => {
                         table_transpose::<V, 4>(self.base_len, reversed_columns, input, output)
-                    },
-                    RadixFactor::Factor5 => unsafe {
+                    }
+                    RadixFactor::Factor5 => {
                         table_transpose::<V, 5>(self.base_len, reversed_columns, input, output)
-                    },
-                    RadixFactor::Factor6 => unsafe {
+                    }
+                    RadixFactor::Factor6 => {
                         table_transpose::<V, 6>(self.base_len, reversed_columns, input, output)
-                    },
-                    RadixFactor::Factor7 => unsafe {
+                    }
+                    RadixFactor::Factor7 => {
                         table_transpose::<V, 7>(self.base_len, reversed_columns, input, output)
-                    },
+                    }
                 }
             }
         }
@@ -302,45 +279,66 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
         clippy::arithmetic_side_effects,
         reason = "Each layer repeats the checked lengths and twiddle counts from plan_layers."
     )]
-    unsafe fn cross_ffts(&self, output: &mut [Complex<T>]) {
-        unsafe {
-            let out: &mut [Complex<V::ScalarType>] = workaround_transmute_mut(output);
+    fn cross_ffts(&self, output: &mut [Complex<T>]) {
+        let out: &mut [Complex<V::ScalarType>] = workaround_transmute_mut(output);
 
-            let mut cross_fft_len = self.base_len;
-            let mut layer_twiddles: &[V] = &self.twiddles;
+        let mut cross_fft_len = self.base_len;
+        let mut layer_twiddles: &[V] = &self.twiddles;
 
-            for factor in self.butterflies.iter() {
-                let num_columns = cross_fft_len;
-                cross_fft_len *= factor.radix();
+        for factor in self.butterflies.iter() {
+            let num_columns = cross_fft_len;
+            cross_fft_len *= factor.radix();
 
-                // Dispatch once per layer rather than once per chunk, so each layer runs a single
-                // monomorphized loop over its chunks.
-                match factor {
-                    InternalRadixFactor::Factor2(butterfly) => {
-                        cross_layer_chunks::<V, 2>(out, layer_twiddles, num_columns, butterfly)
-                    }
-                    InternalRadixFactor::Factor3(butterfly) => {
-                        cross_layer_chunks::<V, 3>(out, layer_twiddles, num_columns, butterfly)
-                    }
-                    InternalRadixFactor::Factor4(butterfly) => {
-                        cross_layer_chunks::<V, 4>(out, layer_twiddles, num_columns, butterfly)
-                    }
-                    InternalRadixFactor::Factor5(butterfly) => {
-                        cross_layer_chunks::<V, 5>(out, layer_twiddles, num_columns, butterfly)
-                    }
-                    InternalRadixFactor::Factor6(butterfly) => {
-                        cross_layer_chunks::<V, 6>(out, layer_twiddles, num_columns, butterfly)
-                    }
-                    InternalRadixFactor::Factor7(butterfly) => {
-                        cross_layer_chunks::<V, 7>(out, layer_twiddles, num_columns, butterfly)
-                    }
-                }
-
-                // skip past all the twiddle factors used in this layer
-                let twiddle_offset =
-                    num_columns.div_ceil(V::COMPLEX_PER_VECTOR) * (factor.radix() - 1);
-                layer_twiddles = &layer_twiddles[twiddle_offset..];
+            // Dispatch once per layer rather than once per chunk, so each layer runs a single
+            // monomorphized loop over its chunks.
+            match factor {
+                InternalRadixFactor::Factor2(butterfly) => cross_layer_chunks::<V, 2>(
+                    self.isa,
+                    out,
+                    layer_twiddles,
+                    num_columns,
+                    butterfly,
+                ),
+                InternalRadixFactor::Factor3(butterfly) => cross_layer_chunks::<V, 3>(
+                    self.isa,
+                    out,
+                    layer_twiddles,
+                    num_columns,
+                    butterfly,
+                ),
+                InternalRadixFactor::Factor4(butterfly) => cross_layer_chunks::<V, 4>(
+                    self.isa,
+                    out,
+                    layer_twiddles,
+                    num_columns,
+                    butterfly,
+                ),
+                InternalRadixFactor::Factor5(butterfly) => cross_layer_chunks::<V, 5>(
+                    self.isa,
+                    out,
+                    layer_twiddles,
+                    num_columns,
+                    butterfly,
+                ),
+                InternalRadixFactor::Factor6(butterfly) => cross_layer_chunks::<V, 6>(
+                    self.isa,
+                    out,
+                    layer_twiddles,
+                    num_columns,
+                    butterfly,
+                ),
+                InternalRadixFactor::Factor7(butterfly) => cross_layer_chunks::<V, 7>(
+                    self.isa,
+                    out,
+                    layer_twiddles,
+                    num_columns,
+                    butterfly,
+                ),
             }
+
+            // skip past all the twiddle factors used in this layer
+            let twiddle_offset = num_columns.div_ceil(V::COMPLEX_PER_VECTOR) * (factor.radix() - 1);
+            layer_twiddles = &layer_twiddles[twiddle_offset..];
         }
     }
 
@@ -353,7 +351,7 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
     ) -> Result<(), crate::TransformError> {
         self.transpose(input, output);
         self.base_fft.process_with_scratch(output, scratch)?;
-        unsafe { self.cross_ffts(output) };
+        self.cross_ffts(output);
         Ok(())
     }
 
@@ -369,7 +367,7 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
         // when we weren't handed any of our own
         let base_scratch = if !scratch.is_empty() { scratch } else { input };
         self.base_fft.process_with_scratch(output, base_scratch)?;
-        unsafe { self.cross_ffts(output) };
+        self.cross_ffts(output);
         Ok(())
     }
 
@@ -386,7 +384,7 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
         // where the caller wants it without a final copy.
         self.base_fft
             .process_outofplace_with_scratch(transposed, buffer, inner_scratch)?;
-        unsafe { self.cross_ffts(buffer) };
+        self.cross_ffts(buffer);
         Ok(())
     }
     #[inline(always)]
@@ -416,32 +414,26 @@ impl<V: SimdVector, T: FftNum> SimdRadixN<V, T> {
 /// This is `chunks_exact_mut` without the divide it does to find the chunk count. At short lengths
 /// that one divide per layer is a measurable share of the whole FFT.
 ///
-/// # Safety
-///
-/// Use a layer from `plan_layers` and its matching butterfly. The data
-/// length must be a multiple of the positive layer length, and the CPU
-/// must support the instructions required by `V`.
 #[inline(always)]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "The layer length is a nonzero product checked when the plan was built."
 )]
-pub unsafe fn cross_layer_chunks<V: SimdVector, const RADIX: usize>(
+pub fn cross_layer_chunks<V: SimdVector, const RADIX: usize>(
+    isa: V::Isa,
     data: &mut [Complex<V::ScalarType>],
     twiddles: &[V],
     num_columns: usize,
     butterfly: &impl ParallelFft<V, RADIX>,
 ) {
-    unsafe {
-        let chunk_len = num_columns * RADIX;
-        let mut rest = data;
-        while rest.len() >= chunk_len {
-            let (chunk, tail) = rest.split_at_mut(chunk_len);
-            cross_layer::<V, RADIX>(chunk, twiddles, num_columns, butterfly);
-            rest = tail;
-        }
-        debug_assert!(rest.is_empty());
+    let chunk_len = num_columns * RADIX;
+    let mut rest = data;
+    while rest.len() >= chunk_len {
+        let (chunk, tail) = rest.split_at_mut(chunk_len);
+        cross_layer::<V, RADIX>(isa, chunk, twiddles, num_columns, butterfly);
+        rest = tail;
     }
+    debug_assert!(rest.is_empty());
 }
 
 // It would be ideal to declare gather_and_twiddle() as a lambda and use std::array::from_fn inside,
@@ -451,24 +443,66 @@ pub unsafe fn cross_layer_chunks<V: SimdVector, const RADIX: usize>(
     clippy::arithmetic_side_effects,
     reason = "Each row contributes one full vector and rows 1 through RADIX - 1 have matching table entries."
 )]
-unsafe fn gather_and_twiddle<V: SimdVector, const RADIX: usize>(
+fn gather_and_twiddle<V: SimdVector, const RADIX: usize>(
+    isa: V::Isa,
     data: &[Complex<V::ScalarType>],
     twiddles: &[V],
     num_columns: usize,
     idx: usize,
     tw_base: usize,
 ) -> [V; RADIX] {
-    unsafe {
-        let mut arr = [V::zero_vector(); RADIX];
+    let mut arr = [V::zero_vector(); RADIX];
 
-        // The row-0 twiddle is always 1, so it's neither stored nor applied.
-        arr[0] = data.load(idx);
+    // The row-0 twiddle is always 1, so it's neither stored nor applied.
+    arr[0] = data.load(idx);
 
-        for (r, slot) in arr.iter_mut().enumerate().skip(1) {
-            let v = data.load(idx + r * num_columns);
-            *slot = V::mul_complex(v, *twiddles.get_unchecked(tw_base + r - 1));
+    for (r, slot) in arr.iter_mut().enumerate().skip(1) {
+        let v = data.load(idx + r * num_columns);
+        *slot = V::mul_complex(isa, v, twiddles[tw_base + r - 1]);
+    }
+    arr
+}
+
+// Four rows are common to both radix plans. When every column fills a
+// register, split the matrix into equal rows of whole registers once.
+// This gives the inner loop a single bound for every load and store.
+// A row still has the alignment of a complex sample, including at an
+// offset of four bytes from an eight-byte boundary.
+#[inline(always)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "registers contain one or two complex samples"
+)]
+fn full_rows<V: SimdVector, const RADIX: usize, const LANES: usize>(
+    isa: V::Isa,
+    data: &mut [Complex<V::ScalarType>],
+    twiddles: &[V],
+    butterfly: &impl ParallelFft<V, RADIX>,
+) {
+    // A column needs three factors. The factor for row zero is one.
+    let (groups, tail) = data.as_chunks_mut::<LANES>();
+    let count = groups.len() / 4;
+    let (a, rest) = groups.split_at_mut(count);
+    let (b, rest) = rest.split_at_mut(count);
+    let (c, d) = rest.split_at_mut(count);
+    assert!(tail.is_empty() && d.len() == count);
+    let factors = &twiddles.as_chunks::<3>().0[..count];
+
+    // A single-sample register ignores the second argument. For a pair
+    // of samples these are the two independent columns of the transform.
+    for (i, &[w1, w2, w3]) in factors.iter().enumerate() {
+        let mut rows = [V::zero_vector(); RADIX];
+        rows[0] = V::from_pair(a[i][0], a[i][LANES - 1]);
+        rows[1] = V::mul_complex(isa, V::from_pair(b[i][0], b[i][LANES - 1]), w1);
+        rows[2] = V::mul_complex(isa, V::from_pair(c[i][0], c[i][LANES - 1]), w2);
+        rows[3] = V::mul_complex(isa, V::from_pair(d[i][0], d[i][LANES - 1]), w3);
+        let out = butterfly.parallel_fft(rows);
+        for (index, dest) in [&mut a[i], &mut b[i], &mut c[i], &mut d[i]]
+            .into_iter()
+            .enumerate()
+        {
+            dest.copy_from_slice(&out[index].to_pair()[..LANES]);
         }
-        arr
     }
 }
 
@@ -482,99 +516,108 @@ unsafe fn gather_and_twiddle<V: SimdVector, const RADIX: usize>(
     clippy::arithmetic_side_effects,
     reason = "The checked layer dimensions bound all row offsets and each partial vector has its own twiddle chunk."
 )]
-unsafe fn cross_layer<V: SimdVector, const RADIX: usize>(
+fn cross_layer<V: SimdVector, const RADIX: usize>(
+    isa: V::Isa,
     mut data: &mut [Complex<V::ScalarType>],
     twiddles: &[V],
     num_columns: usize,
     butterfly: &impl ParallelFft<V, RADIX>,
 ) {
-    unsafe {
-        let complex_per_vector = V::COMPLEX_PER_VECTOR;
-        // the whole vector columns, and then the column an inexact count leaves over
-        let num_vector_columns = num_columns / complex_per_vector;
-        let partial_columns = num_columns % complex_per_vector;
-        let tw_stride = RADIX - 1;
+    let complex_per_vector = V::COMPLEX_PER_VECTOR;
+    if RADIX == 4 {
+        if complex_per_vector == 1 {
+            return full_rows::<V, RADIX, 1>(isa, data, twiddles, butterfly);
+        }
+        if num_columns.is_multiple_of(2) {
+            return full_rows::<V, RADIX, 2>(isa, data, twiddles, butterfly);
+        }
+    }
+    // the whole vector columns, and then the column an inexact count leaves over
+    let num_vector_columns = num_columns / complex_per_vector;
+    let partial_columns = num_columns % complex_per_vector;
+    let tw_stride = RADIX - 1;
 
-        // A vector holds one or two complex numbers, so the leftover is at most a single column
-        debug_assert!(partial_columns <= 1);
-        debug_assert!(twiddles.len() >= num_columns.div_ceil(complex_per_vector) * tw_stride);
+    // A vector holds one or two complex numbers, so the leftover is at most a single column
+    debug_assert!(partial_columns <= 1);
+    debug_assert!(twiddles.len() >= num_columns.div_ceil(complex_per_vector) * tw_stride);
 
-        if V::RADIXN_CROSS_LAYER_UNROLL {
-            let (unroll_count, unroll_remainder) = (num_vector_columns / 2, num_vector_columns % 2);
-            for i in 0..unroll_count {
-                let vcol = i * 2;
-                let idx = vcol * complex_per_vector;
-
-                let a = gather_and_twiddle(data, twiddles, num_columns, idx, vcol * tw_stride);
-                let b = gather_and_twiddle(
-                    data,
-                    twiddles,
-                    num_columns,
-                    idx + complex_per_vector,
-                    (vcol + 1) * tw_stride,
-                );
-
-                let a = butterfly.parallel_fft(a);
-                let b = butterfly.parallel_fft(b);
-
-                for (r, (a_row, b_row)) in a.iter().zip(b.iter()).enumerate() {
-                    data.store(*a_row, idx + r * num_columns);
-                    data.store(*b_row, idx + complex_per_vector + r * num_columns);
-                }
-            }
-
-            // an odd vector column count leaves one behind
-            if unroll_remainder > 0 {
-                let vcol = unroll_count * 2;
-                let idx = vcol * complex_per_vector;
-                let a = butterfly.parallel_fft(gather_and_twiddle(
-                    data,
-                    twiddles,
-                    num_columns,
-                    idx,
-                    vcol * tw_stride,
-                ));
-                for (r, a_row) in a.iter().enumerate() {
-                    data.store(*a_row, idx + r * num_columns);
-                }
-            }
-        } else {
-            for i in 0..num_vector_columns {
-                let vcol = i;
-                let idx = vcol * complex_per_vector;
-
-                let a = gather_and_twiddle(data, twiddles, num_columns, idx, vcol * tw_stride);
-
-                let a = butterfly.parallel_fft(a);
-
-                for (r, a_row) in a.iter().enumerate() {
-                    data.store(*a_row, idx + r * num_columns);
-                }
-            }
-        };
-
-        // A column count that isn't a whole number of vectors leaves a single column, so it can't be
-        // loaded or stored as a vector: a full load of the last row would run past the end of the
-        // buffer, and a full store would overwrite the first column of the next row. Load and store
-        // only the low half instead. The butterfly is the same one, since it works down the columns
-        // and the halves of a vector never interact. Only f32 ever gets here, since a vector holds a
-        // single complex f64 and a count of those is always exact.
-        if partial_columns > 0 {
-            let vcol = num_vector_columns;
+    if V::RADIXN_CROSS_LAYER_UNROLL {
+        let (unroll_count, unroll_remainder) = (num_vector_columns / 2, num_vector_columns % 2);
+        for i in 0..unroll_count {
+            let vcol = i * 2;
             let idx = vcol * complex_per_vector;
-            let tw_base = vcol * tw_stride;
-            let rows: [V; RADIX] = core::array::from_fn(|r| {
-                let v: V = data.load1_lo(idx + r * num_columns);
-                if r == 0 {
-                    v
-                } else {
-                    V::mul_complex(v, *twiddles.get_unchecked(tw_base + r - 1))
-                }
-            });
-            let a = butterfly.parallel_fft(rows);
-            for (r, a_row) in a.iter().enumerate() {
-                data.store1_lo(*a_row, idx + r * num_columns);
+
+            let a = gather_and_twiddle(isa, data, twiddles, num_columns, idx, vcol * tw_stride);
+            let b = gather_and_twiddle(
+                isa,
+                data,
+                twiddles,
+                num_columns,
+                idx + complex_per_vector,
+                (vcol + 1) * tw_stride,
+            );
+
+            let a = butterfly.parallel_fft(a);
+            let b = butterfly.parallel_fft(b);
+
+            for (r, (a_row, b_row)) in a.iter().zip(b.iter()).enumerate() {
+                data.store(*a_row, idx + r * num_columns);
+                data.store(*b_row, idx + complex_per_vector + r * num_columns);
             }
+        }
+
+        // an odd vector column count leaves one behind
+        if unroll_remainder > 0 {
+            let vcol = unroll_count * 2;
+            let idx = vcol * complex_per_vector;
+            let a = butterfly.parallel_fft(gather_and_twiddle(
+                isa,
+                data,
+                twiddles,
+                num_columns,
+                idx,
+                vcol * tw_stride,
+            ));
+            for (r, a_row) in a.iter().enumerate() {
+                data.store(*a_row, idx + r * num_columns);
+            }
+        }
+    } else {
+        for i in 0..num_vector_columns {
+            let vcol = i;
+            let idx = vcol * complex_per_vector;
+
+            let a = gather_and_twiddle(isa, data, twiddles, num_columns, idx, vcol * tw_stride);
+
+            let a = butterfly.parallel_fft(a);
+
+            for (r, a_row) in a.iter().enumerate() {
+                data.store(*a_row, idx + r * num_columns);
+            }
+        }
+    };
+
+    // A column count that isn't a whole number of vectors leaves a single column, so it can't be
+    // loaded or stored as a vector: a full load of the last row would run past the end of the
+    // buffer, and a full store would overwrite the first column of the next row. Load and store
+    // only the low half instead. The butterfly is the same one, since it works down the columns
+    // and the halves of a vector never interact. Only f32 ever gets here, since a vector holds a
+    // single complex f64 and a count of those is always exact.
+    if partial_columns > 0 {
+        let vcol = num_vector_columns;
+        let idx = vcol * complex_per_vector;
+        let tw_base = vcol * tw_stride;
+        let rows: [V; RADIX] = core::array::from_fn(|r| {
+            let v: V = data.load1_lo(idx + r * num_columns);
+            if r == 0 {
+                v
+            } else {
+                V::mul_complex(isa, v, twiddles[tw_base + r - 1])
+            }
+        });
+        let a = butterfly.parallel_fft(rows);
+        for (r, a_row) in a.iter().enumerate() {
+            data.store1_lo(*a_row, idx + r * num_columns);
         }
     }
 }

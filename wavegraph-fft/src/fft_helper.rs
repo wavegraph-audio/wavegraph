@@ -104,10 +104,18 @@ pub(crate) fn fft_helper_immut<T>(
     required: usize,
     mut process: impl FnMut(&[T], &mut [T], &mut [T]) -> Result<(), TransformError>,
 ) -> Result<(), TransformError> {
-    run_blocks(input.len(), output, scratch, n, required, |dest, work| {
-        let source = input.split_off(..n).expect("matching input block");
-        process(source, dest, work)
-    })
+    run_blocks(
+        input.len(),
+        output,
+        scratch,
+        n,
+        required,
+        #[inline(always)]
+        |dest, work| {
+            let source = input.split_off(..n).expect("matching input block");
+            process(source, dest, work)
+        },
+    )
 }
 
 /// A writable input block can also serve as workspace for the kernel.
@@ -120,10 +128,18 @@ pub(crate) fn fft_helper_outofplace<T>(
     required: usize,
     mut process: impl FnMut(&mut [T], &mut [T], &mut [T]) -> Result<(), TransformError>,
 ) -> Result<(), TransformError> {
-    run_blocks(input.len(), output, scratch, n, required, |dest, work| {
-        let source = input.split_off_mut(..n).expect("matching input block");
-        process(source, dest, work)
-    })
+    run_blocks(
+        input.len(),
+        output,
+        scratch,
+        n,
+        required,
+        #[inline(always)]
+        |dest, work| {
+            let source = input.split_off_mut(..n).expect("matching input block");
+            process(source, dest, work)
+        },
+    )
 }
 
 /// Some SIMD butterflies compute two independent transforms in parallel.
@@ -131,7 +147,7 @@ pub(crate) fn fft_helper_outofplace<T>(
 #[cfg(any(
     test,
     kani,
-    all(target_arch = "x86_64", feature = "sse"),
+    wavegraph_sse,
     all(target_arch = "aarch64", any(feature = "neon", wavegraph_fcma)),
     all(target_arch = "wasm32", feature = "wasm_simd")
 ))]
@@ -164,7 +180,7 @@ pub(crate) fn fft_helper_inplace_unroll2x<T>(
 #[cfg(any(
     test,
     kani,
-    all(target_arch = "x86_64", feature = "sse"),
+    wavegraph_sse,
     all(target_arch = "aarch64", any(feature = "neon", wavegraph_fcma)),
     all(target_arch = "wasm32", feature = "wasm_simd")
 ))]

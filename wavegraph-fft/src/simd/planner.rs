@@ -244,8 +244,8 @@ impl Recipes {
 }
 
 // Each backend supplies just its instruction check and the mapping from
-// the two sample precisions to concrete kernels. Keep all unsafe calls
-// behind the checked constructor. No indirect calls are added to execution.
+// the two sample precisions to concrete kernels. Each plan keeps the
+// instruction set witness for its vector type.
 macro_rules! simd_planner {
     (
         $(#[$doc:meta])*
@@ -326,12 +326,9 @@ macro_rules! simd_planner {
                     Recipe::Empty => Arc::new(Dft::new(0, dir)?),
                     Recipe::Butterfly(n) => match *n {
                         $($len => if single { Arc::new($f32::new(dir)) } else { Arc::new($f64::new(dir)) },)+
-                        // SAFETY: new checked the backend and precision. Only
-                        // prime lengths remain after the handwritten cases.
-                        _ => unsafe {
-                            if single { crate::simd::prime::plan::<T, $v32>(*n, dir) }
-                            else { crate::simd::prime::plan::<T, $v64>(*n, dir) }
-                        },
+                        // Only prime lengths remain after the handwritten cases.
+                        _ if single => crate::simd::prime::plan::<T, $v32>(*n, dir),
+                        _ => crate::simd::prime::plan::<T, $v64>(*n, dir),
                     },
                     Recipe::Radix4 { k, base } => {
                         let base = self.build(base, dir)?;
@@ -371,6 +368,10 @@ macro_rules! simd_planner {
             fn prime_butterflies_match_dft() {
                 use crate::test_utils::check_fft_algorithm;
 
+                if !$available {
+                    assert!($name::<f64>::new().is_err());
+                    return;
+                }
                 let mut single = $name::<f32>::new().expect("backend available for kernel tests");
                 let mut double = $name::<f64>::new().expect("backend available for kernel tests");
                 for &len in crate::simd::prime::LENGTHS {
@@ -388,6 +389,10 @@ macro_rules! simd_planner {
             fn recipes_match_the_available_kernels() {
                 crate::simd::planner::tests::check_recipes(&BUTTERFLIES);
 
+                if !$available {
+                    assert!($name::<f64>::new().is_err());
+                    return;
+                }
                 let mut planner = $name::<f64>::new().expect("backend available for kernel tests");
                 for len in [$($len,)*] {
                     assert_eq!(planner.plan_fft_forward(len).expect("valid transform dimensions").len(), len);

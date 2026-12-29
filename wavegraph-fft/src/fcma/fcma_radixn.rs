@@ -1,25 +1,4 @@
-//! The FCMA side of `SimdRadixN`.
-//!
-//! The algorithm itself lives in `src/simd/simd_radixn.rs`, shared by every SIMD backend, and the
-//! `SimdVector` impls it runs on are in `fcma_vector.rs`.  All that is left here is the wrapper type
-//! and tests
-
-use alloc::sync::Arc;
-
-use crate::{
-    Fft, FftNum,
-    common::RadixFactor,
-    simd::{simd_radixn::SimdRadixN, simd_vector::SimdVector},
-};
-
-pub struct FcmaRadixN<V: SimdVector, T: FftNum>(SimdRadixN<V, T>);
-
-impl<V: SimdVector, T: FftNum> FcmaRadixN<V, T> {
-    pub fn new(factors: &[RadixFactor], base_fft: Arc<dyn Fft<T> + Send + Sync>) -> Self {
-        Self(SimdRadixN::new(factors, base_fft))
-    }
-}
-boilerplate_simd_fft!(FcmaRadixN, #[target_feature(enable = "neon,fcma")]);
+pub(crate) use crate::simd::simd_radixn::SimdRadixN as FcmaRadixN;
 
 #[cfg(test)]
 mod unit_tests {
@@ -28,7 +7,9 @@ mod unit_tests {
     use crate::common::RadixFactor;
     use crate::simd::simd_radixn::test_bodies;
 
-    use super::*;
+    use super::FcmaRadixN;
+    use crate::simd::simd_vector::SimdVector;
+    use alloc::sync::Arc;
 
     fn new_fn<V: SimdVector + 'static>(
         factors: &[RadixFactor],
@@ -39,12 +20,18 @@ mod unit_tests {
 
     #[test]
     fn test_fcma_radixn_f64() {
+        if !crate::cpu::fcma() {
+            return;
+        }
         // f64 fits one complex per vector, so every base length is legal
         test_bodies::factor_pairs::<FcmaVector64>(&[1, 2, 3, 4, 5, 6], &new_fn::<FcmaVector64>);
     }
 
     #[test]
     fn test_fcma_radixn_f32() {
+        if !crate::cpu::fcma() {
+            return;
+        }
         // f32 fits two complex per vector, so an odd base length means every layer ends with a
         // partial column
         test_bodies::factor_pairs::<FcmaVector32>(&[1, 2, 3, 4, 5, 6], &new_fn::<FcmaVector32>);
@@ -52,6 +39,9 @@ mod unit_tests {
 
     #[test]
     fn test_fcma_radixn_composite_base() {
+        if !crate::cpu::fcma() {
+            return;
+        }
         test_bodies::composite_base::<FcmaVector32, FcmaVector64>(
             &new_fn::<FcmaVector32>,
             &new_fn::<FcmaVector64>,
@@ -60,6 +50,9 @@ mod unit_tests {
 
     #[test]
     fn test_fcma_radixn_large_recipes() {
+        if !crate::cpu::fcma() {
+            return;
+        }
         test_bodies::large_recipes::<FcmaVector32, FcmaVector64>(
             &new_fn::<FcmaVector32>,
             &new_fn::<FcmaVector64>,

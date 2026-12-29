@@ -1,31 +1,14 @@
-//! The SSE side of `SimdRaders`.
-//!
-//! The algorithm itself lives in `src/simd/simd_raders.rs`, shared by every SIMD backend, and the
-//! `SimdVector` impls it runs on are in `sse_vector.rs`. All that is left here is the wrapper type
-//! and tests.
-
-use alloc::sync::Arc;
-
-use crate::{
-    Fft, FftNum,
-    simd::{simd_raders::SimdRaders, simd_vector::SimdVector},
-};
-
-pub struct SseRaders<V: SimdVector, T: FftNum>(SimdRaders<V, T>);
-
-impl<V: SimdVector, T: FftNum> SseRaders<V, T> {
-    pub fn new(inner_fft: Arc<dyn Fft<T> + Send + Sync>) -> Result<Self, crate::TransformError> {
-        SimdRaders::new(inner_fft).map(Self)
-    }
-}
-boilerplate_simd_fft!(SseRaders, #[target_feature(enable = "sse4.1")]);
+pub(crate) use crate::simd::simd_raders::SimdRaders as SseRaders;
 
 #[cfg(test)]
 mod unit_tests {
     use crate::simd::simd_raders::test_bodies;
     use core::arch::x86_64::{__m128, __m128d};
 
-    use super::*;
+    use super::SseRaders;
+    use crate::Fft;
+    use crate::simd::simd_vector::SimdVector;
+    use alloc::sync::Arc;
 
     fn new_fn<V: SimdVector + 'static>(
         inner_fft: Arc<dyn Fft<V::ScalarType> + Send + Sync>,
@@ -35,11 +18,17 @@ mod unit_tests {
 
     #[test]
     fn test_sse_raders_f64() {
+        if !crate::cpu::sse41() {
+            return;
+        }
         test_bodies::prime_lengths::<__m128d>(&new_fn::<__m128d>);
     }
 
     #[test]
     fn test_sse_raders_f32() {
+        if !crate::cpu::sse41() {
+            return;
+        }
         test_bodies::prime_lengths::<__m128>(&new_fn::<__m128>);
     }
 }

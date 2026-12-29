@@ -3,7 +3,7 @@ name = "wavegraph-fft"
 description = "Fast Fourier transforms with runtime SIMD selection for WaveGraph"
 version = "0.3.1"
 edition = "2024"
-rust-version.workspace = true
+rust-version = "1.101"
 license.workspace = true
 repository.workspace = true
 categories = ["algorithms", "multimedia::audio", "science", "no-std"]
@@ -18,14 +18,15 @@ dct = []
 mdct = ["dct"]
 alloc = ["dep:num-integer", "dep:strength_reduce", "dep:transpose"]
 std = ["alloc", "num-complex/std", "num-integer/std", "num-traits/std", "dep:primal-check"]
-avx = ["alloc"]
-sse = ["alloc"]
-neon = ["alloc"]
+avx = ["alloc", "dep:bytemuck", "num-complex/bytemuck"]
+sse = ["alloc", "dep:bytemuck", "num-complex/bytemuck"]
+neon = ["alloc", "bytemuck/aarch64_simd", "num-complex/bytemuck"]
 # AArch64 complex multiply-accumulate intrinsics require Rust 1.102 or later.
-fcma = ["alloc", "dep:autocfg"]
-wasm_simd = ["alloc"]
+fcma = ["alloc", "dep:autocfg", "bytemuck/aarch64_simd", "num-complex/bytemuck"]
+wasm_simd = ["alloc", "bytemuck/wasm_simd", "num-complex/bytemuck"]
 
 [dependencies]
+bytemuck = { workspace = true, optional = true, features = ["must_cast"] }
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }
 num-integer = { version = "0.1.40", optional = true, default-features = false }
 num-traits = { version = "0.2", default-features = false }

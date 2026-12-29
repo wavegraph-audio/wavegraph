@@ -60,7 +60,8 @@ gpu = ["wavegraph-ui/vello-gpu"]
 ```
 
 The portable controls and embedded backend support Rust 1.88. WG-338
-targets Rust 1.95 for Vello, and WaveGraph DJ targets Rust 1.100 for GPUI.
+uses Vello and targets Rust 1.95. WaveGraph DJ uses GPUI and requires
+Rust 1.101 for its audio decoders.
 
 ## Responsive instrument panels
 
