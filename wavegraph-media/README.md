@@ -17,7 +17,7 @@ through `cap-std`.
 ## Desktop file decoding
 
 Each format feature enables the `std` loader and the corresponding
-[WaveGraph container, tag, and packet readers](../codecs/).
+[WaveGraph container, tag, and packet readers](https://github.com/wavegraph-audio/wavegraph/tree/main/codecs).
 WAV and AIFF share the PCM decoder. Choose any combination. WaveGraph DJ
 enables all seven by default. The `aac`, `mp3`, and `vorbis` features use
 `wavegraph-fft` and require Rust 1.101 or later.
@@ -64,7 +64,7 @@ to supply an existing `cap_std::fs::Dir`.
 
 `TrackSource::local` accepts an explicit local file selection. For remote
 clients, the DSP host resolves a catalog ID to a `LibraryEntry` and opens
-that entry's source. The [player guide](../wavegraph/src/guide/player.md)
+that entry's source. The [player guide](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph/src/guide/player.md)
 shows the command-line workflow.
 
 ### MIDI files and master recording
@@ -203,6 +203,24 @@ Use `Pending` to yield while an SD request is outstanding or playback needs the
 bus. The frame budget bounds detector input. The driver and codec must also
 bound their own work per refill.
 
+## License
+
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+The [audio codecs](https://github.com/wavegraph-audio/wavegraph/tree/main/codecs#license) use the
+Mozilla Public License 2.0.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
+
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-media?logo=rust
 [crate]: https://crates.io/crates/wavegraph-media
 [docs-badge]: https://docs.rs/wavegraph-media/badge.svg
@@ -211,3 +229,5 @@ bound their own work per refill.
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-media.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-media/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-media/LICENSE-MIT

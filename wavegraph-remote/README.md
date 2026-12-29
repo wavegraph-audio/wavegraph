@@ -452,7 +452,7 @@ license) under both licenses above, without additional terms or conditions.
 [oscquery]: https://github.com/Vidvox/OSCQueryProposal
 [observe]: https://docs.rs/wavegraph-remote/latest/wavegraph_remote/discovery/fn.observe.html
 [watch]: https://docs.rs/wavegraph-remote/latest/wavegraph_remote/v2/struct.Watch.html
-[firmware]: https://github.com/wavegraph-audio/wavegraph/releases/latest
+[firmware]: https://github.com/wavegraph-audio/wavegraph/releases?q=%22wavegraph-fm1%2Fv0%22
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-remote?logo=rust
 [crate]: https://crates.io/crates/wavegraph-remote
 [docs-badge]: https://docs.rs/wavegraph-remote/badge.svg
@@ -470,7 +470,8 @@ license) under both licenses above, without additional terms or conditions.
 `wr metadata ID` displays normalized tags. Add `--artwork` to retrieve the
 embedded cover and report its format and size. `wr play-media ALIAS ID`
 plays the selected recording on that graph node. The [host player
-guide](../wavegraph/src/guide/player.md) shows how to export a directory.
+guide](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph/src/guide/player.md)
+shows how to export a directory.
 
 With a media-enabled desktop host, use `wr play-media kenton ID` for
 MIDI playback or `wr take kenton ID` to record one pass through the

@@ -1,5 +1,10 @@
 # wavegraph-aac
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Allocation-free, mono or stereo AAC-LC decoding with 1,024 samples per
 channel per access unit. Supply MPEG-4 AudioSpecificConfig or an empty
 slice and the sample rate and channel count from ADTS. Pass only the raw
@@ -102,7 +107,22 @@ The decoder expands the filter in place as it reads each coefficient.
 There is no runtime heap or standard library dependency. HE-AAC, program
 configuration elements, and 960-sample frames are unsupported.
 
-The decoder and synthetic test streams are adapted from WaveGraph's
-[Symphonia fork](https://github.com/wavegraph-audio/symphonia), including
-code by Kostya Shishkov originally written for NihAV. Distributed under
-the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/).
+## License
+
+The decoder derives from WaveGraph's fork of [Symphonia](https://github.com/pdeljanov/Symphonia),
+including code by Kostya Shishkov originally written for NihAV.
+See the [test fixtures][fixtures] for the commands used to generate the
+synthetic streams and reference samples.
+
+Distributed under the [Mozilla Public License 2.0][mpl].
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-aac?logo=rust
+[crate]: https://crates.io/crates/wavegraph-aac
+[docs-badge]: https://docs.rs/wavegraph-aac/badge.svg
+[docs]: https://docs.rs/wavegraph-aac/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-aac.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-aac.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
+[fixtures]: https://github.com/wavegraph-audio/wavegraph/blob/main/codecs/wavegraph-aac/tests/data/README.md
+[mpl]: https://github.com/wavegraph-audio/wavegraph/blob/main/codecs/wavegraph-aac/LICENSE

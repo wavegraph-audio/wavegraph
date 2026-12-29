@@ -1,5 +1,8 @@
 # wavegraph-lean
 
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 The [FM-1 rack](../wavegraph-fm1/assets/rack/graph.wg) has two ways to
 play a held note. Both run nine native processors, ending with the left
 and right master signals on buses 19 and 20. The
@@ -201,3 +204,13 @@ cat .lake/cases.txt .lake/edits.txt | lake env lean -DwarningAsError=true --run 
 
 These comparisons detect disagreement on the selected inputs. Proving
 that the Rust implementation follows the model on every input remains open.
+
+## License
+
+See the [repository license](../LICENSE) for WaveGraph's Apache-2.0
+and MIT licensing terms.
+
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-lean.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-lean.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5

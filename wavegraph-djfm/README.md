@@ -1,5 +1,9 @@
 # WaveGraph DJFM
 
+[![Controls guide][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Mix two tracks on an M-VAVE FM-1. The [USB player](#usb-file-browser)
 streams MP3, AAC, FLAC, WAV, and AIFF from a read-only FAT32 drive.
 Mix from the front panel or connect a Bluetooth LE MIDI controller.
@@ -1409,8 +1413,35 @@ TIMER4 counter and waits for the first block before starting the DAC.
 The lower-priority MIDI service polls once per completed panel sweep.
 It does all radio I/O outside shared locks.
 
+## License
+
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+The USB player uses [audio codecs](https://github.com/wavegraph-audio/wavegraph/tree/main/codecs#license)
+under the Mozilla Public License 2.0. The build script renders the demo's
+bass line with the [MIT-licensed 303](https://github.com/wavegraph-audio/wavegraph/tree/main/instruments/wavegraph-303#credits-and-license).
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
+
+[docs-badge]: https://img.shields.io/badge/docs-controls-blue
+[docs]: #controls
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-djfm.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-djfm.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
 [flasher]: https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md
 [midi]: https://github.com/jvitkauskas/m-flasher/blob/main/src/midi.rs
 [rule]: https://github.com/jvitkauskas/m-flasher/blob/main/linux/70-m-flasher.rules
 [emu]: https://github.com/joakimeriksson/fm1-emu
 [usb]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.7/fm1/src/usb_host.rs
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-djfm/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-djfm/LICENSE-MIT

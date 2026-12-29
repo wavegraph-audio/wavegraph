@@ -13,7 +13,7 @@ colors and scale. Enable an instrument's `ui` feature and import
 `Colorable` to read its panel, selection and scope colors through
 `InstrumentType::COLOR_SCHEME`. The `palette` module supplies the WG-338,
 FM-1 and VIBEFM faceplates, scope glass and rack control colors. See the
-[instrument design guide](DESIGN.md#carry-the-rack-from-one-display-to-another)
+[instrument design guide](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-ui/DESIGN.md#carry-the-rack-from-one-display-to-another)
 for conventions shared by the three apps.
 
 Implement `Painter` to receive filled rectangles, filled circles and line
@@ -227,11 +227,11 @@ a rectangle callback to `Mask::draw_scaled`. The callback receives ink coverage
 from 1 to 3, so an RGB565 framebuffer and a desktop renderer can each blend
 with their own background.
 
-The [packed assets and generator](assets/panel-type/) use Orbitron Bold from
+The [packed assets and generator](https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-ui/assets/panel-type)
+use Matt McInerney's Orbitron Bold from
 [theleagueof/orbitron at 13e6a52](https://github.com/theleagueof/orbitron/tree/13e6a5222aa6818d81c9acd27edd701a2d744152).
-The masks are distributed under the [SIL Open Font License](assets/panel-type/OFL.txt).
-The same notice is available as `lettering::FONT_LICENSE` for use in standalone
-applications.
+Standalone applications can use `lettering::FONT_LICENSE` to include
+the font license.
 
 ## Oscilloscope capture
 
@@ -261,6 +261,9 @@ The Rust code is licensed under either of
 
 at your option.
 
+The [Orbitron masks](#panel-lettering) are distributed under the
+[SIL Open Font License 1.1][ofl].
+
 ### Contribution
 
 Unless you explicitly state otherwise, you license any contribution you
@@ -277,3 +280,4 @@ license) under both licenses above, without additional terms or conditions.
 [chat-link]: https://discord.gg/bq8NYQWzm5
 [apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-ui/LICENSE-APACHE
 [mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-ui/LICENSE-MIT
+[ofl]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-ui/assets/panel-type/OFL.txt

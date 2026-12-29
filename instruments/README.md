@@ -3,8 +3,9 @@
 A WaveGraph instrument is a stateful patch object that generates audio. It
 implements [`wavegraph_core::Process<M, S>`](https://docs.rs/wavegraph-core/latest/wavegraph_core/trait.Process.html),
 where the patch chooses the message type `M` and sample type `S`. The instruments
-below all take control messages on inlet 0 and write mono audio to
-outlet 0. Each instance keeps its voice state between blocks.
+below take control messages on inlet 0. Most write a mono mix to outlet 0.
+The 808 and 909 also expose individual drum outputs, and the sampler can
+play in stereo. Each instance keeps its voice state between blocks.
 
 | Crate | What to look at |
 | --- | --- |
@@ -122,7 +123,7 @@ fn strike_sounds_on_its_frame() {
     let strike = Event {
         frame: 2,
         port: 0,
-        message: Strike(64),
+        message: Strike(16_384),
     };
     Click::default().process(&mut ProcessContext {
         frames: samples.len(),

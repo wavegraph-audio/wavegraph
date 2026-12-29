@@ -1,5 +1,10 @@
 # wavegraph-alac
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Allocation-free Apple Lossless decoding for one through eight channels.
 Pass the track's ALAC magic cookie to `AlacFrameDecoder::try_new` and one
 demultiplexed packet per `decode_into` call. Each caller-owned plane receives
@@ -30,6 +35,19 @@ fn decode_stereo(
 }
 ```
 
+## License
+
 The decoder, Apple audio configuration parser, and synthetic test stream
-are adapted from WaveGraph's [Symphonia fork](https://github.com/wavegraph-audio/symphonia)
-under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/).
+are adapted from WaveGraph's fork of [Symphonia](https://github.com/pdeljanov/Symphonia).
+
+Distributed under the [Mozilla Public License 2.0][mpl].
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-alac?logo=rust
+[crate]: https://crates.io/crates/wavegraph-alac
+[docs-badge]: https://docs.rs/wavegraph-alac/badge.svg
+[docs]: https://docs.rs/wavegraph-alac/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-alac.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-alac.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
+[mpl]: https://github.com/wavegraph-audio/wavegraph/blob/main/codecs/wavegraph-alac/LICENSE

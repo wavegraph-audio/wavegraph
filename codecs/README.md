@@ -44,10 +44,10 @@ and setup packets. Construct the decoder from those packets, then call
 `track.reader.configure(&decoder)?` before reading audio. The reader uses
 the decoder's block sizes to turn page granules into packet trims.
 
-[wavegraph-djfm](../wavegraph-djfm/) reads native MP3 and FLAC from USB
-and uses the two packet decoders directly. Its existing WAV and AIFF path
-reads PCM on the device. The remaining codecs and the desktop container
-readers are outside the firmware dependency graph.
+[WaveGraph DJFM](../wavegraph-djfm/) streams MP3, FLAC, and AAC-LC
+from USB. It reads AAC from ADTS streams and M4A files. The firmware
+reads PCM from WAV and AIFF itself. It does not need the desktop
+container readers.
 
 ## Choosing a transform
 
@@ -72,10 +72,12 @@ Existing calls to `decode_with_scratch` always use the scaled DCT.
 
 ## Updating the decoders
 
-These crates derive from the [WaveGraph Symphonia fork at 6eaec30](https://github.com/wavegraph-audio/symphonia/tree/6eaec306d9c763c32f5cf252bc722faeec997011).
-The corresponding upstream project is [Symphonia](https://github.com/pdeljanov/Symphonia).
-The container and metadata readers adapt its 0.6.1 audio formats.
-Keep the MPL-2.0 license and file notices when porting fixes.
+The decoders derive from WaveGraph's fork of [Symphonia](https://github.com/pdeljanov/Symphonia).
+The original port used commit
+`6eaec306d9c763c32f5cf252bc722faeec997011`. The
+[MP3 decoder](wavegraph-mp3/README.md#license) records its own starting
+point. The container and metadata readers adapt the audio formats from
+upstream Symphonia 0.6.1.
 
 | Original source | WaveGraph location |
 | --- | --- |
@@ -84,5 +86,13 @@ Keep the MPL-2.0 license and file notices when porting fixes.
 | `symphonia-codec-{pcm,aac,alac,vorbis}` | Corresponding decoder crate |
 
 Check both the packet tests and desktop container fixtures when moving
-a fix across the boundary. Publish `wavegraph-codec` first, followed by
-the six decoder crates, then `wavegraph-media`.
+a fix across the boundary. If a new `wavegraph-fft` version is
+required, publish it before `wavegraph-codec`. Then publish the six
+decoders followed by `wavegraph-media`.
+
+## License
+
+The six decoders and `wavegraph-codec` use the
+[Mozilla Public License 2.0](../wavegraph-codec/LICENSE).
+Keep the license and file notices when porting fixes. Each crate's
+README identifies its upstream sources and credits.

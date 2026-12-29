@@ -19,14 +19,15 @@ up individual hits. A deck's **Volume** control scales its scrolling trace
 around the centerline. The overview, cue flags, and playhead stay readable
 with the channel turned down or the crossfader on the opposite deck.
 
-With Rust 1.101 or later, install the app from crates.io and open a music folder.
+Install the app from crates.io and open a music folder.
 
 ```sh
 cargo install --locked wavegraph-dj
 wavegraph-dj ~/Music
 ```
 
-To run from a source checkout, use the repository root.
+To build from source, use Rust 1.101 or later and run this from the
+repository root.
 
 ```sh
 cargo run --locked -p wavegraph-dj -- ~/Music
@@ -72,7 +73,7 @@ directory handle through decoding. A music folder scan skips symlinks.
 The default build opens MP3, PCM WAV and AIFF, Ogg Vorbis, FLAC, AAC-LC,
 and Apple Lossless (ALAC). Both AAC and ALAC can use the same `.m4a` or
 `.mp4` extension. AAC-LC also opens as an ADTS stream (`.aac`). Each
-format has a [Cargo feature](../wavegraph-media/README.md). For example,
+format has a [Cargo feature](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-media/README.md). For example,
 this builds the player with just MP3 and FLAC.
 
 ```sh
@@ -360,6 +361,25 @@ use milliseconds in the source track at its original speed. Cue saves run
 independently of the waveform cache and audio output. If an edit cannot be
 saved, the deck displays the error and restores the previously saved pad.
 
+## License
+
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+The [audio codecs](https://github.com/wavegraph-audio/wavegraph/tree/main/codecs#license) use the
+Mozilla Public License 2.0. See [WaveGraph UI](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-ui/README.md#panel-lettering)
+for the panel font credits.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
+
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-dj?logo=rust
 [crate]: https://crates.io/crates/wavegraph-dj
 [docs-badge]: https://docs.rs/wavegraph-dj/badge.svg
@@ -368,3 +388,5 @@ saved, the deck displays the error and restores the previously saved pad.
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-dj.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/LICENSE-MIT

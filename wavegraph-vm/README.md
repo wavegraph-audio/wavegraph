@@ -179,7 +179,18 @@ of changing the route during a held note.
 
 ## License
 
-Licensed under either [Apache-2.0] or [MIT], at your option.
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
 
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-vm?logo=rust
 [crate]: https://crates.io/crates/wavegraph-vm
@@ -192,5 +203,5 @@ Licensed under either [Apache-2.0] or [MIT], at your option.
 [wavegraph-core]: https://docs.rs/wavegraph-core/latest/wavegraph_core/bytecode/
 [wavegraph-compiler]: https://docs.rs/wavegraph-compiler/
 [wavegraph-dsp]: https://docs.rs/wavegraph-dsp/latest/wavegraph_dsp/bytecode/
-[Apache-2.0]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vm/LICENSE-APACHE
-[MIT]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vm/LICENSE-MIT
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vm/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vm/LICENSE-MIT

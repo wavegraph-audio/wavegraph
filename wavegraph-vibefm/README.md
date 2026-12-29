@@ -1,5 +1,6 @@
 # WaveGraph VIBEFM
 
+[![Firmware release][firmware-badge]][firmware]
 [![Play guide][docs-badge]][docs]
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
@@ -484,6 +485,27 @@ The factory banks include arrangements of *Acid Trip* and *Devil Fish*
 by verytired. The ZIP includes the [notices](NOTICES), cymbal dedication,
 SDK license, and font licenses.
 
+## License
+
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+See [Implementation and credits](#implementation-and-credits) and the
+[distribution notices](NOTICES) for the samples, artwork, patterns,
+fonts, and SDK.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
+
+[firmware-badge]: https://img.shields.io/github/v/release/wavegraph-audio/wavegraph?filter=wavegraph-vibefm%2Fv*&label=firmware&sort=date
+[firmware]: https://github.com/wavegraph-audio/wavegraph/releases?q=%22wavegraph-vibefm%2Fv0%22
 [docs-badge]: https://img.shields.io/badge/docs-play-blue
 [docs]: #play
 [ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-vibefm.yml/badge.svg?branch=main&event=push
@@ -492,3 +514,5 @@ SDK license, and font licenses.
 [chat-link]: https://discord.gg/bq8NYQWzm5
 [playground]: https://play.thefirmwarehub.com/
 [plugin]: https://thefirmwarehub.com/convert/#plugdl
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vibefm/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vibefm/LICENSE-MIT

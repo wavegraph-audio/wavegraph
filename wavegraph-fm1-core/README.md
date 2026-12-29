@@ -32,9 +32,8 @@ checkout, including the firmware APIs.
 ## Move the hardware FFT to an audio worker
 
 Enable `wavegraph-fm1-core/fft` for the [AC791N adapter](src/fft.rs).
-This feature requires Rust 1.101 or later.
-The workspace pins a BSP revision with `fm1/fft`. An external app must
-use the same BSP for the board and runtime. Import `Fm1Engine` from
+This requires Rust 1.101 or later and enables `fm1/fft`. Use the same
+version of `fm1` for the board and runtime. Import `Fm1Engine` from
 `wavegraph_fm1_core::fft`. Wrap existing checked BSP commands in
 `Fm1Plan::new` before submitting them to the engine.
 

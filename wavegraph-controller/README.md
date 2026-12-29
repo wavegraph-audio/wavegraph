@@ -14,7 +14,7 @@ allocator. The optional `midir` feature opens native desktop MIDI ports.
 ## Add a DJFM controller
 
 DJFM discovers one TOML file per model under `mappings/<brand>/<model>.toml`.
-See the [mapping directory and authoring guide](mappings/README.md)
+See the [mapping directory and authoring guide](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-controller/mappings/README.md)
 for a minimal example, supported controls, and hardware test steps.
 The desktop MIDI monitor still looks for the Mix Ultra.
 
@@ -131,6 +131,21 @@ The FM-1 needs a BSP USB host driver to enumerate the controller and transfer
 these packets. Its existing USB-MIDI device driver exposes the FM-1 to a computer.
 See the [desktop app](https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dj) for the system MIDI adapter.
 
+## License
+
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
+
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-controller?logo=rust
 [crate]: https://crates.io/crates/wavegraph-controller
 [docs-badge]: https://docs.rs/wavegraph-controller/badge.svg
@@ -139,3 +154,5 @@ See the [desktop app](https://github.com/wavegraph-audio/wavegraph/tree/main/wav
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-controller.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-controller/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-controller/LICENSE-MIT

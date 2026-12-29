@@ -3,6 +3,7 @@
 [![crates.io][crate-badge]][crate]
 [![docs.rs][docs-badge]][docs]
 [![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
 
 Build an instrument out of reusable sound sources and voice allocation
 logic. The voices are `no_std` and require no allocator. The host picks the
@@ -129,12 +130,22 @@ choose [`VoiceMode::Spread`]. A width of 0 puts all four in tune, 50 matches
 
 ## License
 
-The Rust code is licensed under either the [Apache License, Version 2.0][apache]
-or the [MIT License][mit] at your option.
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
 
 The oscillator adapted from the [FM-1 waveform example][voice] carries the
 FM-1 Rust Developers' [MIT notice][mit]. Retain that notice with copies or
 substantial portions of the oscillator under either option.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
 
 [voice]: https://github.com/fm1-rust/fm1-rust/blob/a4a770c8743cee972cfbfb5478145e5198be4550/fm1-rticx/examples/rticx-waveform/voice.rs
 [apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-voices/LICENSE-APACHE
@@ -145,3 +156,5 @@ substantial portions of the oscillator under either option.
 [docs]: https://docs.rs/wavegraph-voices/
 [ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-voices.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-voices.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5

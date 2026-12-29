@@ -1,5 +1,10 @@
 # wavegraph-mp3
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Decode one MPEG Layer III frame at a time into native-rate, planar `f32` PCM.
 The decoder is `no_std`, forbids unsafe code, and needs no allocator.
 It uses `wavegraph-codec` for bitstream decoding and `bytemuck` to borrow
@@ -61,7 +66,7 @@ table.
 
 ## Cosine transforms
 
-[wavegraph-fft](https://docs.rs/wavegraph-fft/0.3.0/) supplies the six- and 18-point
+[wavegraph-fft](https://docs.rs/wavegraph-fft/) supplies the six- and 18-point
 DCT-IV kernels and the 32-point synthesis DCT-II. The decoder keeps
 the MPEG windows, overlap history, and polyphase synthesis filter.
 
@@ -92,9 +97,21 @@ The caller handles tags, framing, seeking, gapless trimming, and sample
 rate conversion. Free-format streams are unsupported. The decoder skips
 the optional CRC without verifying it and applies no de-emphasis.
 
-## Source and license
+## License
 
-The Layer III decoder and coefficient generator are adapted from the
-[WaveGraph fork of Symphonia](https://github.com/wavegraph-audio/symphonia/tree/2c4a45d2d4e48114c9d9a9df94961b3f9e9db04e/symphonia-bundle-mp3).
+The Layer III decoder and coefficient generator are adapted from
+`symphonia-bundle-mp3` in WaveGraph's fork of [Symphonia](https://github.com/pdeljanov/Symphonia)
+at commit `2c4a45d2d4e48114c9d9a9df94961b3f9e9db04e`.
 Copyright (c) 2019-2026 The Project Symphonia Developers.
-Distributed under the [Mozilla Public License 2.0](LICENSE).
+
+Distributed under the [Mozilla Public License 2.0][mpl].
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-mp3?logo=rust
+[crate]: https://crates.io/crates/wavegraph-mp3
+[docs-badge]: https://docs.rs/wavegraph-mp3/badge.svg
+[docs]: https://docs.rs/wavegraph-mp3/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-mp3.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-mp3.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
+[mpl]: https://github.com/wavegraph-audio/wavegraph/blob/main/codecs/wavegraph-mp3/LICENSE

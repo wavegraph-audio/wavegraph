@@ -206,12 +206,12 @@ license) under both licenses above, without additional terms or conditions.
 [factory]: https://llamamusic.com/mks50/Alpha_HS_APR_Patch_Sample_Printout.PDF
 [timing]: https://docs.rs/wavegraph-envelopes/latest/wavegraph_envelopes/linear/struct.Timing.html#catch-the-sweep-just-before-its-peak
 [pitch]: https://docs.rs/wavegraph-hoover/latest/wavegraph_hoover/struct.Patch.html#how-one-contour-plays-three-parts
-[dco]: https://docs.rs/wavegraph-hoover/latest/wavegraph_hoover/struct.Hoover.html#one-oscillator-three-waves
+[dco]: https://docs.rs/wavegraph-hoover/latest/wavegraph_hoover/struct.HooverVoices.html#one-oscillator-three-waves
 [env]: https://docs.rs/wavegraph-hoover/latest/wavegraph_hoover/struct.Patch.html#four-times-three-levels
-[filter]: https://docs.rs/wavegraph-hoover/latest/wavegraph_hoover/struct.Hoover.html#the-filter-and-amplifier
+[filter]: https://docs.rs/wavegraph-hoover/latest/wavegraph_hoover/struct.HooverVoices.html#the-filter-and-amplifier
 [schematic]: https://www.kiwitechnics.com/downloads/Kiwi-2/Roland%20MKS-50%20Service%20Manual.pdf#page=9
 [chorus]: https://docs.rs/wavegraph-fx/latest/wavegraph_fx/struct.Chorus.html#method.mks50
-[stereo]: https://docs.rs/wavegraph-hoover/latest/wavegraph_hoover/struct.Hoover.html#method.process_mid_side
+[stereo]: https://docs.rs/wavegraph-hoover/latest/wavegraph_hoover/struct.HooverVoices.html#method.process_mid_side
 [panel]: https://cdn.roland.com/assets/media/pdf/JUNO-1_OM.pdf#page=22
 [ace]: https://www.youtube.com/watch?v=-INotoOMGqs&t=924s
 [Boochow]: https://blog.boochow.com/article/hoover-for-nts1.html

@@ -377,22 +377,7 @@ deadlines while increasing visual latency, a tradeoff also exposed by mpv.
 Presentation feedback, where available, can measure the gap between GPU
 submission and display. [mpv swapchain depth](https://mpv.io/manual/master/#options-swapchain-depth) · [Vulkan presentation timing](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_present_timing.html)
 
-## License
-
-The application code is available under the [Apache License, Version 2.0](LICENSE-APACHE)
-or the [MIT License](LICENSE-MIT).
-
-The embedded Ubuntu Light typeface from `epaint_default_fonts` is distributed
-under the [Ubuntu Font Licence 1.0](Ubuntu-FONT-LICENSE.txt).
-
-The transport title uses outlines of Matt McInerney’s Orbitron Medium and Bold.
-The TB-303 and Bass Line lettering on both faceplates uses the FM-1's Orbitron Bold.
-[Font source and license](https://github.com/theleagueof/orbitron/tree/13e6a5222aa6818d81c9acd27edd701a2d744152)
-
-The desktop archives include both font notices in `Font-LICENSES.txt`. A standalone
-or Cargo-installed binary prints the same notices with `wg338 --font-licenses`.
-
-### Synchronize with an FM-1
+## Synchronize with an FM-1
 
 Connect an FM-1 running WaveGraph firmware with bank sync support by USB.
 Back up the FM-1 before installing new firmware. Installation restores
@@ -475,6 +460,31 @@ The desktop splash uses exports of the [project wordmark](../assets/wavegraph-wo
 After editing the SVG, run `assets/render.sh` from the repository root with
 Inkscape and ImageMagick. Ordinary builds use the packaged artwork.
 
+## License
+
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+The embedded Ubuntu Light typeface from `epaint_default_fonts` is distributed
+under the [Ubuntu Font Licence 1.0](https://github.com/wavegraph-audio/wavegraph/blob/main/wg338/Ubuntu-FONT-LICENSE.txt).
+
+The transport title uses outlines of Matt McInerney’s Orbitron Medium and Bold.
+The TB-303 and Bass Line lettering on both faceplates uses the FM-1's Orbitron Bold.
+[Font source and license](https://github.com/theleagueof/orbitron/tree/13e6a5222aa6818d81c9acd27edd701a2d744152)
+
+The desktop archives include both font notices in `Font-LICENSES.txt`. A standalone
+or Cargo-installed binary prints the same notices with `wg338 --font-licenses`.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
+
 [crate-badge]: https://img.shields.io/crates/v/wg338?logo=rust
 [crate]: https://crates.io/crates/wg338
 [docs-badge]: https://img.shields.io/badge/docs-controls-blue
@@ -483,3 +493,5 @@ Inkscape and ImageMagick. Ordinary builds use the packaged artwork.
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wg338.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wg338/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wg338/LICENSE-MIT

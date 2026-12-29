@@ -81,7 +81,7 @@ expose only their declared inlets and outlets. Hosts can use
 | `node NAME TYPE [KEY=VALUE ...]` | Declare a native object. The caller interprets its constructor options. |
 | `connect SOURCE.OUTLET DESTINATION.INLET` | Connect a named signal outlet to a named signal inlet. Each inlet takes one source. An outlet can feed several inlets. |
 | `gain NAME SOURCE.OUTLET LEVEL` | Scale a signal by LEVEL/128 (0–255). The result is `NAME.out`. |
-| `mix NAME A.OUTLET B.OUTLET` | Sum two signals with [internal headroom](../wavegraph-vm/README.md#headroom). The result is `NAME.out`. |
+| `mix NAME A.OUTLET B.OUTLET` | Sum two signals with [internal headroom](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vm/README.md#headroom). The result is `NAME.out`. |
 | `output left SOURCE.OUTLET`, `output right SOURCE.OUTLET` | Bind the two physical outputs. Both can use the same bus. |
 | `patch TYPE` … `end` | Define a reusable patch at file scope. Instantiate it with `node NAME TYPE`. |
 | `inlet NAME` | Receive a cable from the parent. Use `NAME.out` inside the patch. |
@@ -179,8 +179,8 @@ A schedule owns the resolved names and can outlive the module. Use
 points below parse a temporary module for callers with a single graph.
 
 Use `ir::rack` for a stereo rack or `ir::source` for a named patch. Both
-return a checked [schedule](src/ir.rs). Its three tables answer different
-questions.
+return a checked [schedule](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-compiler/src/ir.rs).
+Its three tables answer different questions.
 
 | Method | What determines the order? | What the backend sees |
 | --- | --- | --- |

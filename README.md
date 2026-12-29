@@ -1,10 +1,11 @@
 # WaveGraph
 
+[![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
 [<img src="assets/wavegraph-icon.svg" alt="WaveGraph" width="240" height="240">](assets/)
 
-WaveGraph runs Pure Data-like audio patches on the FM-1, macOS, 64-bit Linux and
+WaveGraph runs Pure Data-like audio patches on the FM-1, macOS, 64-bit Linux, and
 Windows. The engine interprets a compiled signal graph and processes frame-timed
 events using caller-owned buffers. Each instrument is a separate crate. The
 [instrument guide](instruments/README.md) shows how to implement one as a patch object.
@@ -16,7 +17,7 @@ The [FM-1 guide](wavegraph-fm1/README.md) covers controls and build instructions
 
 The [desktop host](wavegraph/) plays a text patch through the system's default
 output. Install it with `cargo install --locked wavegraph`, then run `wavegraph`
-to play the 3389 rack with two 303s, an 808 and a 909. On Unix, the
+to play the 3389 rack with two 303s, an 808, and a 909. On Unix, the
 [`wr` client](wavegraph-remote/) controls the rack from a second terminal.
 [wavegraph.rb](wavegraph-ruby/) embeds the engine or connects to a running
 host. Play notes, edit one synth's filter in Hz, and follow its automation
@@ -52,10 +53,13 @@ It can run a new instrument without a dependency on its crate.
 | [`wavegraph-controller`](wavegraph-controller/) | Allocation-free external controller protocols | [![crates.io][controller-version]][controller-crate] | [![docs.rs][controller-docs-badge]][controller-docs] |
 | [`wavegraph-core`](wavegraph-core/) | Patch objects, events, PCM samples, and bytecode instructions | [![crates.io][core-version]][core-crate] | [![docs.rs][core-docs-badge]][core-docs] |
 | [`wavegraph-delay`](wavegraph-delay/) | Delay lines, comb and allpass filters, plucked strings, and waveguides | [![crates.io][delay-version]][delay-crate] | [![docs.rs][delay-docs-badge]][delay-docs] |
+| [`wavegraph-dj`](wavegraph-dj/) | Two stereo decks, stacked waveforms, and a music library | [![crates.io][dj-version]][dj-crate] | [![docs.rs][dj-docs-badge]][dj-docs] |
+| [`wavegraph-dj-core`](wavegraph-dj-core/) | Shared deck focus, cue handling, and PCM decimation | [![crates.io][dj-core-version]][dj-core-crate] | [![docs.rs][dj-core-docs-badge]][dj-core-docs] |
+| [`wavegraph-djfm`](wavegraph-djfm/) | Two FM-1 decks with scrolling waveforms, filters, and Beat FX | Unreleased | [![controls][controls-badge]][djfm-docs] |
 | [`wavegraph-dsp`](wavegraph-dsp/) | Gain, mixing, buffer handoff, and the C API | [![crates.io][dsp-version]][dsp-crate] | [![docs.rs][dsp-docs-badge]][dsp-docs] |
 | [`wavegraph-envelopes`](wavegraph-envelopes/) | Sample-clocked ADSR and multistage envelopes, including Hoover’s MKS-50 contour | [![crates.io][envelopes-version]][envelopes-crate] | [![docs.rs][envelopes-docs-badge]][envelopes-docs] |
 | [`wavegraph-fft`](wavegraph-fft/) | Fast Fourier transforms with runtime SIMD selection | [![crates.io][fft-version]][fft-crate] | [![docs.rs][fft-docs-badge]][fft-docs] |
-| [`wavegraph-fm1`](wavegraph-fm1/) | Four-channel instrument and sequencer firmware for the FM-1 | [![Firmware release][fm1-version]][fm1-firmware] | [![controls][fm1-docs-badge]][fm1-docs] |
+| [`wavegraph-fm1`](wavegraph-fm1/) | Four-channel instrument and sequencer firmware for the FM-1 | [![Firmware release][fm1-version]][fm1-firmware] | [![controls][controls-badge]][fm1-docs] |
 | [`wavegraph-fm1-core`](wavegraph-fm1-core/) | Run your own DSP graph on CPU1 with RTICX and the FM-1 DAC on CPU0 | [![crates.io][fm1-core-version]][fm1-core-crate] | [![docs.rs][fm1-core-docs-badge]][fm1-core-docs] |
 | [`wavegraph-fx`](wavegraph-fx/) | Channel mixing and audio effects | [![crates.io][fx-version]][fx-crate] | [![docs.rs][fx-docs-badge]][fx-docs] |
 | [`wavegraph-instrument`](wavegraph-instrument/) | Instrument definitions, snapshots, and faceplates | [![crates.io][instrument-version]][instrument-crate] | [![docs.rs][instrument-docs-badge]][instrument-docs] |
@@ -64,21 +68,29 @@ It can run a new instrument without a dependency on its crate.
 | [`wavegraph-patterns`](wavegraph-patterns/) | Factory MIDI clips for embedded and desktop sequencers | [![crates.io][patterns-version]][patterns-crate] | [![docs.rs][patterns-docs-badge]][patterns-docs] |
 | [`wavegraph-rbox`](wavegraph-rbox/) | Read and write rekordbox track analysis files | [![crates.io][rbox-version]][rbox-crate] | [![docs.rs][rbox-docs-badge]][rbox-docs] |
 | [`wavegraph-remote`](wavegraph-remote/) | MIDI client and `wr` CLI for live graph discovery and control | [![crates.io][remote-version]][remote-crate] | [![docs.rs][remote-docs-badge]][remote-docs] |
+| [`wavegraph-ruby`](wavegraph-ruby/) | Ruby bindings for the patch host and remote client | [![RubyGems][ruby-version]][ruby-gem] | [Guide](wavegraph-ruby/README.md#install) |
 | [`wavegraph-sequencer`](wavegraph-sequencer/) | Allocation-free clip playback, transport, scenes, and takes | [![crates.io][sequencer-version]][sequencer-crate] | [![docs.rs][sequencer-docs-badge]][sequencer-docs] |
 | [`wavegraph-ui`](wavegraph-ui/) | Portable controls for instrument panels | [![crates.io][ui-version]][ui-crate] | [![docs.rs][ui-docs-badge]][ui-docs] |
-| [`wavegraph-vibefm`](wavegraph-vibefm/) | Four-channel acid rack, mixer, and step sequencer for VIBE FM | Prototype | [![play][vibefm-docs-badge]][vibefm-docs] |
+| [`wavegraph-vibefm`](wavegraph-vibefm/) | Four-channel acid rack, mixer, and step sequencer for VIBE FM | [![Firmware release][vibefm-version]][vibefm-firmware] | [![play][vibefm-docs-badge]][vibefm-docs] |
 | [`wavegraph-vm`](wavegraph-vm/) | Verify signal bytecode, bind native processors, and render blocks | [![crates.io][vm-version]][vm-crate] | [![docs.rs][vm-docs-badge]][vm-docs] |
-| [`wavegraph-vocoder`](wavegraph-vocoder/) | Stereo time stretching and pitch shifting with identity phase locking | Prototype | [Usage](wavegraph-vocoder/README.md) |
+| [`wavegraph-vocoder`](wavegraph-vocoder/) | Stereo time stretching and pitch shifting with identity phase locking | Unreleased | [Usage](wavegraph-vocoder/README.md#process-a-buffered-track) |
 | [`wavegraph-voices`](wavegraph-voices/) | Oscillators, filters, percussion, PCM playback, and voice allocation | [![crates.io][voices-version]][voices-crate] | [![docs.rs][voices-docs-badge]][voices-docs] |
-| [`wg338`](wg338/) | GPU-drawn four-instrument rack and step sequencer | [![crates.io][wg338-version]][wg338-crate] | [![controls][wg338-docs-badge]][wg338-docs] |
-| [`wavegraph-dj`](wavegraph-dj/) | Two stereo decks, stacked waveforms, and a music library | [![crates.io][dj-version]][dj-crate] | [![docs.rs][dj-docs-badge]][dj-docs] |
-| [`wavegraph-djfm`](wavegraph-djfm/) | Two FM-1 decks with scrolling waveforms, filters, and Beat FX | Prototype | [Controls](wavegraph-djfm/README.md#controls) |
+| [`wg338`](wg338/) | GPU-drawn four-instrument rack and step sequencer | [![crates.io][wg338-version]][wg338-crate] | [![controls][controls-badge]][wg338-docs] |
 
 ## Audio codecs
 
-[`wavegraph-codec`](wavegraph-codec/) supplies the shared packet primitives.
-The [codec guide](codecs/) covers MP3, FLAC, PCM for WAV and AIFF, AAC-LC,
-Apple Lossless, and Vorbis. Each decoder supports caller-owned storage.
+The [codec guide](codecs/) explains how to read containers, decode packets,
+and choose a transform backend. Each decoder supports caller-owned storage.
+
+| Crate | Description | Release | Documentation |
+| --- | --- | --- | --- |
+| [`wavegraph-codec`](wavegraph-codec/) | Shared packet types, bit readers, and container primitives | [![crates.io][codec-version]][codec-crate] | [![docs.rs][codec-docs-badge]][codec-docs] |
+| [`wavegraph-aac`](codecs/wavegraph-aac/) | AAC-LC audio frames | [![crates.io][aac-version]][aac-crate] | [![docs.rs][aac-docs-badge]][aac-docs] |
+| [`wavegraph-alac`](codecs/wavegraph-alac/) | Apple Lossless packets | [![crates.io][alac-version]][alac-crate] | [![docs.rs][alac-docs-badge]][alac-docs] |
+| [`wavegraph-flac`](codecs/wavegraph-flac/) | Native FLAC frames | [![crates.io][flac-version]][flac-crate] | [![docs.rs][flac-docs-badge]][flac-docs] |
+| [`wavegraph-mp3`](codecs/wavegraph-mp3/) | MPEG Layer III frames | [![crates.io][mp3-version]][mp3-crate] | [![docs.rs][mp3-docs-badge]][mp3-docs] |
+| [`wavegraph-pcm`](codecs/wavegraph-pcm/) | Integer, float, A-law, and mu-law PCM for WAV and AIFF | [![crates.io][pcm-version]][pcm-crate] | [![docs.rs][pcm-docs-badge]][pcm-docs] |
+| [`wavegraph-vorbis`](codecs/wavegraph-vorbis/) | Vorbis I audio packets | [![crates.io][vorbis-version]][vorbis-crate] | [![docs.rs][vorbis-docs-badge]][vorbis-docs] |
 
 ## Instruments
 
@@ -132,6 +144,9 @@ workflow that handles the crate's `<package>/v<version>` tag, then enable
 | --- | --- |
 | `wg338` | [release-wg338.yml](.github/workflows/release-wg338.yml) |
 | `wavegraph-dj` | [release-wavegraph-dj.yml](.github/workflows/release-wavegraph-dj.yml) |
+| `wavegraph-djfm` | [release-djfm.yml](.github/workflows/release-djfm.yml) |
+| `wavegraph-fm1` | [release-fm1.yml](.github/workflows/release-fm1.yml) |
+| `wavegraph-vibefm` | [release-vibefm.yml](.github/workflows/release-vibefm.yml) |
 | All other publishable crates | [publish.yml](.github/workflows/publish.yml) |
 
 Workspace CI checks tag coverage. To list published workspace crates that
@@ -149,17 +164,25 @@ curl -fsSg -A 'WaveGraph (https://github.com/wavegraph-audio/wavegraph)' \
 
 ## License
 
-Most WaveGraph crates offer a choice of the Apache License, Version 2.0 or the
-MIT License. [`wavegraph-303`](instruments/wavegraph-303/README.md#license) uses the MIT License.
-The [audio codec crates](codecs/) and their shared library use the
-[Mozilla Public License 2.0](wavegraph-codec/LICENSE).
-See each crate’s license section for its terms and credits, including those for
-bundled samples, wavetables and firmware assets.
+Most WaveGraph crates offer a choice of the [Apache License, Version 2.0](wavegraph-fm1/LICENSE-APACHE)
+or the [MIT License](wavegraph-fm1/LICENSE-MIT).
+
+- [`wavegraph-303`](instruments/wavegraph-303/README.md#credits-and-license) uses the MIT License.
+- The six [audio decoders](codecs/README.md#license) and [`wavegraph-codec`](wavegraph-codec/README.md#license) use the Mozilla Public License 2.0.
+- The [909 cymbals](instruments/wavegraph-909/samples/) and [wavetable banks](instruments/wavegraph-wavetable/banks/) use CC0 1.0.
+- The [Orbitron panel lettering](wavegraph-ui/README.md#panel-lettering) uses the SIL Open Font License 1.1.
+- The [factory pattern credits](wavegraph-patterns/midi/) identify the MIT-licensed arrangements.
+
+See the [FM-1](wavegraph-fm1/README.md#license), [DJFM](wavegraph-djfm/README.md#license),
+[VIBEFM](wavegraph-vibefm/README.md#license), and [WG-338](wg338/README.md#license)
+guides for their credits and distribution notices.
 
 [host-version]: https://img.shields.io/crates/v/wavegraph?logo=rust
 [host-crate]: https://crates.io/crates/wavegraph
 [host-docs-badge]: https://docs.rs/wavegraph/badge.svg
 [host-docs]: https://docs.rs/wavegraph/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/workspace.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/workspace.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
 [arp-version]: https://img.shields.io/crates/v/wavegraph-arp?logo=rust
@@ -186,6 +209,15 @@ bundled samples, wavetables and firmware assets.
 [delay-crate]: https://crates.io/crates/wavegraph-delay
 [delay-docs-badge]: https://docs.rs/wavegraph-delay/badge.svg
 [delay-docs]: https://docs.rs/wavegraph-delay/
+[dj-version]: https://img.shields.io/crates/v/wavegraph-dj?logo=rust
+[dj-crate]: https://crates.io/crates/wavegraph-dj
+[dj-docs-badge]: https://docs.rs/wavegraph-dj/badge.svg
+[dj-docs]: https://docs.rs/wavegraph-dj/
+[dj-core-version]: https://img.shields.io/crates/v/wavegraph-dj-core?logo=rust
+[dj-core-crate]: https://crates.io/crates/wavegraph-dj-core
+[dj-core-docs-badge]: https://docs.rs/wavegraph-dj-core/badge.svg
+[dj-core-docs]: https://docs.rs/wavegraph-dj-core/
+[djfm-docs]: wavegraph-djfm/README.md#controls
 [dsp-version]: https://img.shields.io/crates/v/wavegraph-dsp?logo=rust
 [dsp-crate]: https://crates.io/crates/wavegraph-dsp
 [dsp-docs-badge]: https://docs.rs/wavegraph-dsp/badge.svg
@@ -199,11 +231,11 @@ bundled samples, wavetables and firmware assets.
 [fft-docs-badge]: https://docs.rs/wavegraph-fft/badge.svg
 [fft-docs]: https://docs.rs/wavegraph-fft/
 [fm1-version]: https://img.shields.io/github/v/release/wavegraph-audio/wavegraph?filter=wavegraph-fm1%2Fv*&label=firmware&sort=date
-[fm1-firmware]: https://github.com/wavegraph-audio/wavegraph/releases/latest
+[fm1-firmware]: https://github.com/wavegraph-audio/wavegraph/releases?q=%22wavegraph-fm1%2Fv0%22
 [fm1-hub]: https://thefirmwarehub.com/firmware/wavegraphfm1/
 [fm1-demo]: https://www.youtube.com/watch?v=Igtve30bLk8
 [fm1-demo-thumbnail]: assets/fm1-demo-303.jpg
-[fm1-docs-badge]: https://img.shields.io/badge/docs-controls-blue
+[controls-badge]: https://img.shields.io/badge/docs-controls-blue
 [fm1-docs]: wavegraph-fm1/README.md#controls
 [fm1-core-version]: https://img.shields.io/crates/v/wavegraph-fm1-core?logo=rust
 [fm1-core-crate]: https://crates.io/crates/wavegraph-fm1-core
@@ -237,6 +269,8 @@ bundled samples, wavetables and firmware assets.
 [remote-crate]: https://crates.io/crates/wavegraph-remote
 [remote-docs-badge]: https://docs.rs/wavegraph-remote/badge.svg
 [remote-docs]: https://docs.rs/wavegraph-remote/
+[ruby-version]: https://img.shields.io/gem/v/wavegraph?logo=ruby
+[ruby-gem]: https://rubygems.org/gems/wavegraph
 [vm-version]: https://img.shields.io/crates/v/wavegraph-vm?logo=rust
 [vm-crate]: https://crates.io/crates/wavegraph-vm
 [vm-docs-badge]: https://docs.rs/wavegraph-vm/badge.svg
@@ -253,16 +287,41 @@ bundled samples, wavetables and firmware assets.
 [ui-crate]: https://crates.io/crates/wavegraph-ui
 [ui-docs-badge]: https://docs.rs/wavegraph-ui/badge.svg
 [ui-docs]: https://docs.rs/wavegraph-ui/
+[vibefm-version]: https://img.shields.io/github/v/release/wavegraph-audio/wavegraph?filter=wavegraph-vibefm%2Fv*&label=firmware&sort=date
+[vibefm-firmware]: https://github.com/wavegraph-audio/wavegraph/releases?q=%22wavegraph-vibefm%2Fv0%22
 [vibefm-docs-badge]: https://img.shields.io/badge/docs-play-blue
 [vibefm-docs]: wavegraph-vibefm/README.md#play
 [wg338-version]: https://img.shields.io/crates/v/wg338?logo=rust
 [wg338-crate]: https://crates.io/crates/wg338
-[wg338-docs-badge]: https://img.shields.io/badge/docs-controls-blue
 [wg338-docs]: wg338/README.md#controls
-[dj-version]: https://img.shields.io/crates/v/wavegraph-dj?logo=rust
-[dj-crate]: https://crates.io/crates/wavegraph-dj
-[dj-docs-badge]: https://docs.rs/wavegraph-dj/badge.svg
-[dj-docs]: https://docs.rs/wavegraph-dj/
+[codec-version]: https://img.shields.io/crates/v/wavegraph-codec?logo=rust
+[codec-crate]: https://crates.io/crates/wavegraph-codec
+[codec-docs-badge]: https://docs.rs/wavegraph-codec/badge.svg
+[codec-docs]: https://docs.rs/wavegraph-codec/
+[aac-version]: https://img.shields.io/crates/v/wavegraph-aac?logo=rust
+[aac-crate]: https://crates.io/crates/wavegraph-aac
+[aac-docs-badge]: https://docs.rs/wavegraph-aac/badge.svg
+[aac-docs]: https://docs.rs/wavegraph-aac/
+[alac-version]: https://img.shields.io/crates/v/wavegraph-alac?logo=rust
+[alac-crate]: https://crates.io/crates/wavegraph-alac
+[alac-docs-badge]: https://docs.rs/wavegraph-alac/badge.svg
+[alac-docs]: https://docs.rs/wavegraph-alac/
+[flac-version]: https://img.shields.io/crates/v/wavegraph-flac?logo=rust
+[flac-crate]: https://crates.io/crates/wavegraph-flac
+[flac-docs-badge]: https://docs.rs/wavegraph-flac/badge.svg
+[flac-docs]: https://docs.rs/wavegraph-flac/
+[mp3-version]: https://img.shields.io/crates/v/wavegraph-mp3?logo=rust
+[mp3-crate]: https://crates.io/crates/wavegraph-mp3
+[mp3-docs-badge]: https://docs.rs/wavegraph-mp3/badge.svg
+[mp3-docs]: https://docs.rs/wavegraph-mp3/
+[pcm-version]: https://img.shields.io/crates/v/wavegraph-pcm?logo=rust
+[pcm-crate]: https://crates.io/crates/wavegraph-pcm
+[pcm-docs-badge]: https://docs.rs/wavegraph-pcm/badge.svg
+[pcm-docs]: https://docs.rs/wavegraph-pcm/
+[vorbis-version]: https://img.shields.io/crates/v/wavegraph-vorbis?logo=rust
+[vorbis-crate]: https://crates.io/crates/wavegraph-vorbis
+[vorbis-docs-badge]: https://docs.rs/wavegraph-vorbis/badge.svg
+[vorbis-docs]: https://docs.rs/wavegraph-vorbis/
 [303-version]: https://img.shields.io/crates/v/wavegraph-303?logo=rust
 [303-crate]: https://crates.io/crates/wavegraph-303
 [303-docs-badge]: https://docs.rs/wavegraph-303/badge.svg
