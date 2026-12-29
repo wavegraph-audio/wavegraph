@@ -1,6 +1,6 @@
-//! Try the requested follower first. With both decks stopped, an out-of-range
-//! match can use the other direction. Neither needle moves, and temporary
-//! nudges and scratches never become part of the target.
+//! Try the requested follower first. With both decks stopped, try the other
+//! direction next, then split the pitch change equally between the decks.
+//! Neither needle moves. Temporary nudges and scratches stay out of the target.
 
 use super::{Controls, Settings, SyncUnavailable};
 
@@ -38,7 +38,7 @@ impl Settings {
     /// and motor tempo in hundred-thousandths of a BPM for Beat FX.
     #[cfg(feature = "browser")]
     pub(crate) fn fx_tempo(&self) -> (u32, i64) {
-        // A linked pair shares an unrounded target. Each rim bend still
+        // A linked pair shares a precise target. Each rim bend still
         // adds a fraction of that deck's original playback rate. Freeze
         // the original BPM too, so a revised estimate cannot move a link.
         let rate = i64::from(self.motor_rate());
@@ -146,23 +146,71 @@ impl Controls {
         }
     }
 
-    fn match_target(&self, follower: usize) -> Result<u32, SyncUnavailable> {
+    /// Choose a shared tempo in hundred-thousandths of a BPM and the two
+    /// display rates in thousandths of normal speed, in deck order.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Both BPMs are in 1..100000 after validation. Rate products fit u32 and the harmonic mean numerator is below 2e13."
+    )]
+    fn match_target(&self, follower: usize) -> Result<(u32, [i16; 2]), SyncUnavailable> {
         if !self.decks.iter().all(Settings::loaded) {
             return Err(SyncUnavailable::Tracks);
         }
-        let leader = follower ^ 1;
-        let source = self.recording(follower);
-        let rate = self.decks[leader].tempo_rate().unsigned_abs();
-        let target = self.recording(leader).saturating_mul(u32::from(rate));
-        if source == 0 || target == 0 {
+        let sources = [self.recording(0), self.recording(1)];
+        if sources.contains(&0) {
             return Err(SyncUnavailable::Analysis);
         }
-        // The shared FIR and key-lock window allow +/-8% plus a separate
-        // +/-4% momentary bend. Compare before rounding the follower rate.
-        if !(source.saturating_mul(920)..=source.saturating_mul(1080)).contains(&target) {
+
+        // Keep the leader's fader. For a recording at s hundredths of a
+        // BPM, one detent changes its tempo by s target units. Check the
+        // required change before rounding, leaving the bend range free.
+        let limit = u32::from(Settings::PITCH_LIMIT.unsigned_abs());
+        let follow = |i: usize| {
+            let leader = i ^ 1;
+            let rate = self.decks[leader].tempo_rate();
+            let target = sources[leader] * u32::from(rate.unsigned_abs());
+            let s = sources[i];
+            if target.abs_diff(1000 * s) > limit * s {
+                return None;
+            }
+            let mut rates = [rate; 2];
+            rates[i] = i16::try_from((target + s / 2) / s).ok()?;
+            Some((target, rates))
+        };
+        if let Some(pair) = follow(follower) {
+            return Ok(pair);
+        }
+        if self.decks.iter().any(|d| d.playing) {
             return Err(SyncUnavailable::Range);
         }
-        Ok(target)
+        if let Some(pair) = follow(follower ^ 1) {
+            return Ok(pair);
+        }
+
+        // For recordings a and b in hundredths of a BPM, changing the two
+        // rates by opposite amounts p gives a(1000+p) = b(1000-p).
+        // Thus |p| = 1000 |b-a| / (a+b). Compare before dividing so a
+        // change just beyond the last detent cannot round into range.
+        let [a, b] = sources;
+        let sum = a + b;
+        let change = 1000 * a.abs_diff(b);
+        if change > limit * sum {
+            return Err(SyncUnavailable::Range);
+        }
+
+        // Round the magnitude once so even a half-detent tie gives
+        // opposite readings. The slower deck gets the positive change.
+        let p = i16::try_from((change + sum / 2) / sum).map_err(|_| SyncUnavailable::Range)?;
+        let p = if a <= b { p } else { -p };
+
+        // Substitute the exact p into a(1000+p) to get 2000ab/(a+b),
+        // the harmonic mean in target units. Round only the shared clock.
+        let sum = u64::from(sum);
+        let target = (2000 * u64::from(a) * u64::from(b) + sum / 2) / sum;
+        Ok((
+            u32::try_from(target).map_err(|_| SyncUnavailable::Range)?,
+            [1000 + p, 1000 - p],
+        ))
     }
 
     #[allow(
@@ -174,33 +222,30 @@ impl Controls {
             self.unlink();
             return;
         }
-        // The limit is relative to each recording. Going from 120 to
-        // 130 BPM needs +8.33%, while 130 to 120 needs only -7.69%.
         // Choose the target before publishing a notice or touching a fader.
-        let target = match self.match_target(follower) {
-            Err(SyncUnavailable::Range) if self.decks.iter().all(|d| !d.playing) => {
-                self.match_target(follower ^ 1)
-            }
-            result => result,
-        };
+        let target = self.match_target(follower);
         #[cfg(feature = "browser")]
         {
             self.sync_notice = (self.sync_notice.0.wrapping_add(1), target.err());
         }
-        let Ok(target) = target else {
+        let Ok((target, rates)) = target else {
             return;
         };
-        // Derive both snapshots from the same unrounded tempo. Subsequent
+        #[cfg(not(feature = "browser"))]
+        let _ = target;
+
+        // Derive both snapshots from the same precise tempo. Subsequent
         // estimates can inform the next press without moving a live mix.
         let mut decks = self.decks;
         for (index, deck) in decks.iter_mut().enumerate() {
+            #[cfg(feature = "browser")]
             let source = self.recording(index);
-            let rate = i16::try_from(target.saturating_add(source / 2) / source)
-                .expect("within the pitch range");
+            let rate = rates[index];
             // An ordinary detent changes speed by 0.001. Rounding only
-            // to detents can drift by 30 ms per minute. Compute the exact
-            // Q16 step once at engagement. Its distance from the nearest
-            // detent is at most ceil(71303 / 2000) = 36 step units.
+            // to detents can drift by 30 ms per minute. Compute the Q16
+            // step once at engagement. Half a detent costs at most 36
+            // units. Rounding the shared clock adds at most another half
+            // detent even at the minimum source of 0.01 BPM.
             #[cfg(feature = "browser")]
             let fine = UNITY.map(|unity| {
                 let den = i64::from(source) * 1000;

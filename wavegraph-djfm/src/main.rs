@@ -3,6 +3,7 @@
 //! The panel displays the positions accepted by the DAC refill task.
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
+#![cfg_attr(target_os = "none", feature(cfg_eval))]
 
 #[cfg(all(target_os = "none", feature = "bench", feature = "browser"))]
 compile_error!("the bench reset command requires a dedicated USB0 build");

@@ -63,7 +63,7 @@ jobs:
       - run: cargo kani -p wavegraph-fm1-core --lib --features fft --harness plans_match_driver --output-format terse
 
   fft:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@4bac6a4bdbeb19a57817e7ebd6ac438fbe7c77df
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@13089efab3d1daa9f730ad9e0587cd8049d8c017
     with:
       args: |-
         --locked
@@ -72,6 +72,6 @@ jobs:
         --features=fft
 
   tone:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@4bac6a4bdbeb19a57817e7ebd6ac438fbe7c77df
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@13089efab3d1daa9f730ad9e0587cd8049d8c017
     with:
       script: wavegraph-fm1-core/build-tone.sh

@@ -1,0 +1,6 @@
+route = [
+    "USB0",
+    "<fm1::usb_host::controller::irq::Pump>::service",
+    "<fm1::usb_host::controller::irq::queue::Queue>::store_first",
+    "fm1::usb_host::controller::receive_bytes"
+]

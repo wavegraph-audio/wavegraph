@@ -505,6 +505,16 @@ fn intro_peaks(sequence: &[u8], peaks: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn main() -> io::Result<()> {
+    if env::var_os("CARGO_FEATURE_KEY_LOCK").is_some()
+        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("pi32v2")
+        && !env::var("CARGO_CFG_TARGET_FEATURE")
+            .is_ok_and(|features| features.split(',').any(|feature| feature == "copex"))
+    {
+        return Err(io::Error::other(
+            "DJFM key lock requires pi32v2 Rust 1.101.0-1 or later and an AC791N target with the copex feature",
+        ));
+    }
+
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=hercules.ld");
     println!("cargo:rustc-check-cfg=cfg(djfm_hub)");
@@ -513,6 +523,18 @@ fn main() -> io::Result<()> {
         && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none")
     {
         println!("cargo:rustc-link-arg=--defsym=__djfm_browser=1");
+        if env::var_os("CARGO_FEATURE_USB_READ8").is_some() {
+            println!("cargo:rustc-link-arg=--defsym=__djfm_read8=1");
+        }
+        if env::var_os("CARGO_FEATURE_USB_IRQ").is_some() {
+            println!("cargo:rustc-link-arg=--defsym=__djfm_usb_irq=1");
+        }
+        if env::var_os("CARGO_FEATURE_USB_COMMAND").is_some() {
+            println!("cargo:rustc-link-arg=--defsym=__djfm_command=1");
+        }
+        if env::var_os("CARGO_FEATURE_USB_QUEUE").is_some() {
+            println!("cargo:rustc-link-arg=--defsym=__djfm_queue=1");
+        }
         // A Cargo feature alone must never enable firmware installation.
         if env::var("WAVEGRAPH_DJFM_HUB").as_deref() == Ok("1") {
             println!("cargo:rustc-cfg=djfm_hub");

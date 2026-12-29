@@ -42,6 +42,10 @@ pub(super) struct Medium {
     next: usize,
     partition: u32,
     data_start: u32,
+    #[cfg(feature = "usb-queue")]
+    cluster: u8,
+    #[cfg(feature = "usb-queue")]
+    volume_end: u32,
     root: Option<u32>,
     confirmed: bool,
     changed: bool,
@@ -54,6 +58,31 @@ impl Medium {
     /// A zero boundary leaves the sequential heuristic unchanged.
     pub fn may_prefetch(&self, block: u32) -> bool {
         block >= self.data_start
+    }
+
+    // The two decks share one staged successor. Even on a contiguous
+    // file, the other deck can evict it at the next packet boundary.
+    // Queue a second run only when this packet will cross into it.
+    #[cfg(feature = "usb-queue")]
+    pub fn may_pair(&self, block: u32, pcm: Option<crate::stream::PcmDemand>) -> bool {
+        pcm.is_some_and(|packet| {
+            self.same_cluster(block, 16) && packet.needs_next(block, self.data_start)
+        })
+    }
+
+    #[cfg(feature = "usb-queue")]
+    pub fn same_cluster(&self, block: u32, count: u32) -> bool {
+        let n = u32::from(self.cluster);
+        self.identifiable()
+            && !self.changed
+            && self.data_start != 0
+            && block
+                .checked_add(count)
+                .is_some_and(|end| end <= self.volume_end)
+            && block
+                .checked_sub(self.data_start)
+                .and_then(|offset| offset.checked_rem(n))
+                .is_some_and(|k| count <= n.saturating_sub(k))
     }
 
     /// Observe only successfully returned sectors. A reread cannot replace
@@ -76,6 +105,12 @@ impl Medium {
                 self.data_start = data_offset(data)
                     .and_then(|offset| self.partition.checked_add(offset))
                     .unwrap_or(0);
+                #[cfg(feature = "usb-queue")]
+                {
+                    self.cluster = data[13];
+                    let total = u32::from_le_bytes([data[32], data[33], data[34], data[35]]);
+                    self.volume_end = self.partition.checked_add(total).unwrap_or(0);
+                }
                 self.root = root_offset(data).and_then(|offset| self.partition.checked_add(offset));
             } else if self.root == Some(block) {
                 self.confirmed = true;

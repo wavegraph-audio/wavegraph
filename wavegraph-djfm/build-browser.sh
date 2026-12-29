@@ -19,10 +19,7 @@ feature=key-lock
 if [ "${1:-}" = --linear ]; then
     feature=browser
     shift
-else
-    if [ "${1:-}" = --key-lock ]; then
-        shift
-    fi
-    export WAVEGRAPH_TARGET_RUSTFLAGS="$WAVEGRAPH_TARGET_RUSTFLAGS --cfg pi32v2_legacy_copex"
+elif [ "${1:-}" = --key-lock ]; then
+    shift
 fi
 exec "$(dirname "$0")/build-hercules.sh" --features "$feature" "$@"

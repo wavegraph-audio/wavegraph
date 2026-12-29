@@ -14,6 +14,8 @@ mod directory;
 mod drive;
 #[cfg(any(target_os = "none", test))]
 mod medium;
+#[cfg(all(feature = "usb-meter", any(target_os = "none", test)))]
+pub(crate) mod meter;
 mod pdb;
 #[cfg(any(target_os = "none", test))]
 mod reconnect;
@@ -22,6 +24,11 @@ mod role;
 mod snapshot;
 #[cfg(target_os = "none")]
 pub(crate) mod usb;
+
+/// Maximum sectors in one sequential read. Keep the FLAC warmup and
+/// the latency bins in sync with the physical cache.
+#[cfg(any(target_os = "none", test))]
+pub(crate) const READ_SECTORS: usize = if cfg!(feature = "usb-read8") { 8 } else { 4 };
 
 pub(crate) use catalog::Catalog;
 use directory::{List, Path, ROWS};
@@ -400,7 +407,7 @@ pub(crate) struct Visual {
     pub bpm: u32,
     pub key: Option<Key>,
     pub overview: heapless::Vec<u8, 400>,
-    /// A companion is being checked or contains a validated PWV3 cursor.
+    /// A companion is being checked or contains a validated detail cursor.
     /// Raw files and preview-only exports can show PCM immediately.
     pub expects_detail: bool,
 }

@@ -9,6 +9,8 @@
 #[cfg(djfm_hub)]
 mod install;
 
+// Evaluate conditional vectors before RTICX generates its task table.
+#[cfg_eval]
 #[fm1_rticx::app(dispatchers = [SOFT0])]
 mod app {
     #[cfg(djfm_hub)]
@@ -63,7 +65,13 @@ mod app {
         #[cfg(feature = "bench")]
         let bench = crate::bench::Bench::new(&board);
         #[cfg(feature = "browser")]
-        let stick = Some(board.take_usb().expect("one USB0 owner").into());
+        let stick = {
+            let port = board.take_usb().expect("one USB0 owner");
+            // Clear retained loader enables before RTICX installs IRQ 9.
+            #[cfg(feature = "usb-irq")]
+            let port = port.probe().into_port();
+            Some(port.into())
+        };
         // Probe before the DAC starts, with CPU1 held. No store borrow
         // survives the probe or spans the DSP launch.
         #[cfg(feature = "browser")]
@@ -167,9 +175,17 @@ mod app {
     }
     impl RticTask for Panel {
         fn exec(&mut self) {
+            #[cfg(feature = "usb-irq")]
+            let tick = fm1::time::ticks();
             self.timers.on_interrupt();
+            #[cfg(feature = "usb-irq")]
+            if tick != fm1::time::ticks() {
+                fm1::usb_host::on_usb0_tick();
+            }
             #[cfg(feature = "browser")]
-            crate::browser::clock::tick();
+            {
+                crate::browser::clock::tick();
+            }
             let Some(scan) = self.panel.scan(&self.leds) else {
                 return;
             };
@@ -246,7 +262,9 @@ mod app {
             loop {
                 if self.polls.recv().await.expect("panel owns wake sender") {
                     #[cfg(feature = "bench")]
-                    self.bench.detach();
+                    {
+                        self.bench.detach();
+                    }
                     return;
                 }
                 #[cfg(feature = "browser")]
@@ -341,9 +359,13 @@ mod app {
                         }
                         let controls = self.shared().input.lock(|(c, _)| {
                             #[cfg(feature = "led-lab")]
-                            session.tick(c, now);
+                            {
+                                session.tick(c, now);
+                            }
                             #[cfg(not(feature = "led-lab"))]
-                            session.surface.tick(c, now);
+                            {
+                                session.surface.tick(c, now);
+                            }
                             *c
                         });
                         session.feedback(&controls, status, now, |packet| {
@@ -466,7 +488,9 @@ mod app {
                 {
                     block.intro = intro;
                     #[cfg(feature = "key-lock")]
-                    block.analysis.next();
+                    {
+                        block.analysis.next();
+                    }
                     for (i, window) in block.usb.iter_mut().enumerate() {
                         crate::stream::pull(
                             i,
@@ -518,6 +542,16 @@ mod app {
         }
     }
 
+    #[cfg(feature = "usb-irq")]
+    #[task(binds=USB0,priority=2,init=generated)]
+    struct UsbIn;
+    #[cfg(feature = "usb-irq")]
+    impl RticTask for UsbIn {
+        fn exec(&mut self) {
+            fm1::usb_host::on_usb0_interrupt();
+        }
+    }
+
     #[task(binds=SPI1,priority=1,init=generated)]
     struct SpiDone;
     impl RticTask for SpiDone {
@@ -545,11 +579,13 @@ mod app {
             // The first completed window turns the panel on. Clear the
             // entire LCD before sending the first frame.
             #[cfg(feature = "browser")]
-            lcd.as_async(&mut self.delay)
-                .expect("SPI1")
-                .fill_rect(0, 0, 240, 240, 0)
-                .await
-                .expect("ST7789 clear");
+            {
+                lcd.as_async(&mut self.delay)
+                    .expect("SPI1")
+                    .fill_rect(0, 0, 240, 240, 0)
+                    .await
+                    .expect("ST7789 clear");
+            }
             static SURFACE: ConstStaticCell<Pixels> = ConstStaticCell::new(blank());
             let pixels = SURFACE.take();
             let mut screen = Screen::new();
@@ -573,7 +609,9 @@ mod app {
                 // to one snapshot even if USB mounted between radio polls.
                 let controls = self.shared().input.lock(|(controls, _)| {
                     #[cfg(feature = "browser")]
-                    controls.check_startup(status.ticks, status.link, status.splash.is_some());
+                    {
+                        controls.check_startup(status.ticks, status.link, status.splash.is_some());
+                    }
                     *controls
                 });
                 #[cfg(feature = "browser")]

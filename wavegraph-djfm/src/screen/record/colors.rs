@@ -144,6 +144,54 @@ fn measured_bins_reach_both_sides_of_the_playhead_in_every_layout() {
 }
 
 #[test]
+fn a_colorless_export_row_cannot_borrow_its_neighbors_cue_color() {
+    let mut trace = Trace::EMPTY;
+    trace.rate48 = true;
+    trace.detail.rgb = true;
+    let mut rows = [0; 128];
+    rows[0] = 31;
+    rows[1] = 0xff;
+    trace.detail.append(&rows, 128);
+    let mut cue = CuePreview::EMPTY;
+    for _ in 0..2 {
+        for (frame, offset, expected) in [(0, 0, 31), (640, 1, 0xff)] {
+            let peak = trace.display_peak(frame, offset);
+            assert_eq!(cue.column(&trace, frame, 640, peak), expected);
+        }
+    }
+}
+
+#[test]
+fn a_stopped_jog_keeps_the_same_color_beyond_the_pcm_lead() {
+    for rate48 in [false, true] {
+        let mut panel = Panel::paused();
+        let mut traces = [Trace::EMPTY; 2];
+        traces[0].rate48 = rate48;
+        let stride = traces[0].rate() / 75;
+        let mut export = [0; 128];
+        export[64] = (3 << 5) | 31;
+        traces[0].detail.rgb = true;
+        for chunk in [&[0; 128], &export, &[0; 128]] {
+            traces[0].detail.append(chunk, 384);
+        }
+
+        // A single treble peak at row 192 starts 1.6 seconds ahead.
+        // Even red PCM arriving during the jog cannot recolor it.
+        traces[0].position(72 * stride);
+        panel.draw(&traces, 0);
+        panel.check(84, 225, spectral(3));
+        traces[0].record(192 * stride, 0, 31);
+        traces[0].position(312 * stride);
+        panel.draw(&traces, 1);
+        panel.check(84, 101, spectral(3));
+        traces[0].position(72 * stride);
+        panel.draw(&traces, 2);
+        panel.check(84, 225, spectral(3));
+        assert_eq!(panel.draw(&traces, 3), None);
+    }
+}
+
+#[test]
 fn paused_first_bin_reveals_color_on_timeout_without_more_audio() {
     let mut panel = Panel::paused();
     let mut traces = [Trace::EMPTY; 2];
@@ -225,4 +273,53 @@ fn exported_cue_caches_the_hue_of_each_live_bin_under_the_row() {
             assert_eq!(peak, (hue << 5) | 11, "cue bin {i}");
         }
     }
+}
+
+#[test]
+fn two_starved_decks_refill_only_the_decoded_part_on_pause() {
+    let mut panel = Panel::paused();
+    let mut traces = [Trace::EMPTY; 2];
+    // A running deck has reached the end of available PCM, with PWV3
+    // still covering the lane. Let both rings run into the wrap.
+    for (i, trace) in traces.iter_mut().enumerate() {
+        trace.rate48 = i == 1;
+        trace.position(512 * (trace.rate() / 75));
+        for _ in 0..3 {
+            trace.detail.append(&[0xff; 256], 1024);
+        }
+        let bin = trace.head / 8;
+        for b in bin - 224..bin {
+            trace.record(b * LIVE_FRAMES, 0, 31);
+        }
+        panel.controls.decks[i].playing = true;
+    }
+    let fallback = rgb565(wavegraph_dj_core::WAVEFORM_FALLBACK);
+    panel.draw(&traces, 0);
+    for x in [84, 157] {
+        panel.check(x, 159, spectral(0));
+        panel.check(x, 167, fallback);
+        panel.check(x, 213, fallback);
+    }
+    for deck in &mut panel.controls.decks {
+        deck.playing = false;
+    }
+    panel.draw(&traces, 1);
+    for x in [84, 157] {
+        panel.check(x, 167, fallback);
+    }
+    // Eight 1152-frame packets fit in the standard forward reserve.
+    // The near future must repaint even though neither needle moves.
+    for (i, trace) in traces.iter_mut().enumerate() {
+        let at = trace.head * 64;
+        for frame in (at..at + 8 * 1152).step_by(64) {
+            trace.record(frame, 0, ([2, 3][i] << 5) | 31);
+        }
+    }
+    panel.draw(&traces, 2);
+    for (x, hue) in [(84, 2), (157, 3)] {
+        panel.check(x, 159, spectral(0));
+        panel.check(x, 167, spectral(hue));
+        panel.check(x, 213, fallback);
+    }
+    assert_eq!(panel.draw(&traces, 3), None);
 }

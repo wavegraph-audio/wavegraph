@@ -265,7 +265,7 @@ impl CuePreview {
     /// window may be empty for several frames after a long CUE jump.
     /// Only fill holes inside this track's saved interval.
     fn column(&mut self, trace: &Trace, frame: u32, span: u32, value: Option<u8>) -> u8 {
-        // A 588- or 640-frame PWV3 row covers one or two 512-frame bin
+        // A 588- or 640-frame export row covers one or two 512-frame bin
         // starts. Match Trace::peak by solving frame <= 512*i < frame+span
         // for i. Rounding both limits up avoids holes or a shifted attack
         // when a cue jump switches the display back to the live grid.
@@ -284,9 +284,13 @@ impl CuePreview {
         // For example, [0, 640) covers starts 0 and 512. They share an
         // export height, but copying hue 0 into bin 1 shifts the color.
         let current = frame / LIVE_FRAMES;
+        // PWV5 owns the color of the whole row. At frame 640, live
+        // bin 1 starts in the previous export row. Its saved color
+        // cannot fill a missing hue in this row, whose first bin is 2.
+        let lookup = if trace.detail.rgb { start } else { current };
         let shown = self
             .peaks
-            .get(current.wrapping_sub(self.first) as usize)
+            .get(lookup.wrapping_sub(self.first) as usize)
             .map_or(value, |&saved| Self::remember(saved, value));
         for i in start..end {
             let Some(saved) = self.peaks.get_mut(i.wrapping_sub(self.first) as usize) else {
@@ -295,7 +299,7 @@ impl CuePreview {
             *saved = if i == current {
                 shown
             } else {
-                Self::remember(*saved, trace.color_at(i, value))
+                Self::remember(*saved, trace.color_at(i.saturating_mul(LIVE_FRAMES), value))
             };
         }
         shown

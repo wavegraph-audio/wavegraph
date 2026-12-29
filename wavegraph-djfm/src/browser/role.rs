@@ -123,7 +123,9 @@ pub(super) fn begin(port: UsbPort) -> MidiDevice {
         product: "WaveGraph DJFM FM-1",
     };
     // SAFETY: The browser qualifies the FM-1 (0x6f01) before probing.
-    // CPU0 owns USB0 and the idle WL82 copy engine with their IRQs masked.
+    // CPU0 owns USB0 and the idle WL82 copy engine. Both peripheral
+    // interrupt sources are masked. The optional host vector is inert
+    // outside an active storage loan and the role handoff reset USB0.
     // USB0 stays within permanent guarded 2 KiB RX and 68-byte TX areas.
     // The copy engine alone accesses its private descriptor and staging.
     // Fresh DONE and SSYNC retire each 16/68-byte copy. On failure the

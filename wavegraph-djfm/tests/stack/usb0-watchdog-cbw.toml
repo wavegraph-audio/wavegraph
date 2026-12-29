@@ -1,0 +1,5 @@
+route = [
+  "TIMER5",
+  "<fm1::usb_host::controller::irq::Pump>::service",
+  "<fm1::usb_host::controller::irq::Pump>::retire_cbw"
+]

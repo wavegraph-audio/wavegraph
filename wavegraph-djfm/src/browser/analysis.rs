@@ -1,5 +1,5 @@
-//! Stream the two standard monochrome waveforms associated with a catalog
-//! row. Keep the PWAV overview and a FAT cursor at the PWV3 payload.
+//! Keep the PWAV overview and one FAT cursor at the scrolling waveform.
+//! Prefer PWV5 color detail and fall back to monochrome PWV3.
 //! See the rekordbox ANLZ format notes linked from wavegraph_media::anlz.
 use super::Visual;
 use core::cell::Cell;
@@ -8,14 +8,75 @@ use wavegraph_media::{ExportPath, anlz};
 
 pub(super) type Path = heapless::String<128>;
 
-/// The first slice of a PWV3 payload may start partway through a
+/// The first slice of a waveform payload may start partway through a
 /// sector. Keeping its starting cursor makes CUE independent of the
 /// preceding tags and of the length of the FAT chain.
 #[derive(Clone, Copy)]
 pub(crate) struct Detail {
     pub anchor: File,
-    pub skip: usize,
+    pub skip: u16,
+    /// Both formats have 150 columns per second.
     pub columns: u32,
+    /// Two-byte PWV5 entries when set, one-byte PWV3 entries otherwise.
+    pub rgb: bool,
+}
+
+impl Detail {
+    /// The parser lends a subslice of the latest refill. Check its extent
+    /// before using the relative address as a file offset.
+    fn at((anchor, base): (File, usize), bytes: &[u8], columns: u32, rgb: bool) -> Option<Self> {
+        let skip = bytes.as_ptr().addr().checked_sub(base)?;
+        (skip.checked_add(bytes.len())? <= 512).then_some(Self {
+            anchor,
+            skip: u16::try_from(skip).ok()?,
+            columns,
+            rgb,
+        })
+    }
+}
+
+// Event::Other includes the tag-specific header. Its first two words
+// can straddle a sector. Keep only those words until the first payload
+// byte arrives, then let the parser validate the rest of the file.
+enum ColorDetail {
+    Absent,
+    Header([u8; 8]),
+    Found(Detail),
+    Invalid,
+}
+
+impl ColorDetail {
+    fn visit(&mut self, sector: (File, usize), extra: u32, offset: u32, total: u32, data: &[u8]) {
+        // A second PWV5 tag makes the color timeline ambiguous. A valid
+        // monochrome timeline in the same file is still usable.
+        if offset == 0 {
+            *self = if matches!(self, Self::Absent) && extra == 12 {
+                Self::Header([0; 8])
+            } else {
+                Self::Invalid
+            };
+        }
+        let Self::Header(fields) = self else { return };
+        let start = usize::try_from(offset).expect("4 MiB file");
+        if let Some(rest) = fields.get_mut(start..) {
+            let n = rest.len().min(data.len());
+            rest[..n].copy_from_slice(&data[..n]);
+        }
+        // A refill can end exactly at the header boundary. Associate the
+        // cursor with the following sector in that case.
+        let skip = 12_usize.saturating_sub(start);
+        if data.len() <= skip {
+            return;
+        }
+        let [a, b, c, d, e, f, g, h] = *fields;
+        let width = u32::from_be_bytes([a, b, c, d]);
+        let columns = u32::from_be_bytes([e, f, g, h]);
+        *self = if width == 2 && columns.checked_mul(2) == Some(total.saturating_sub(12)) {
+            Detail::at(sector, &data[skip..], columns, true).map_or(Self::Invalid, Self::Found)
+        } else {
+            Self::Invalid
+        };
+    }
 }
 
 /// Follow the same export directory and naming rules as
@@ -59,6 +120,7 @@ async fn companion<D: BlockDevice>(
     // must not publish a partial trace or erase a good DAT overview.
     let mut overview = heapless::Vec::<u8, 400>::new();
     let mut detail: Option<Detail> = None;
+    let mut color = ColorDetail::Absent;
     let mut contiguous = true;
     let sector = Cell::new((file, 0_usize));
     let mut tempo = 0;
@@ -91,29 +153,24 @@ async fn companion<D: BlockDevice>(
                 }
             }
             anlz::Event::Preview(bytes) => fits &= overview.extend_from_slice(bytes).is_ok(),
+            anlz::Event::Other {
+                tag,
+                header_extra,
+                offset,
+                total,
+                data,
+            } if &tag == b"PWV5" => color.visit(sector.get(), header_extra, offset, total, data),
             anlz::Event::Detail(bytes) => {
-                // The streaming parser lends slices of the current
-                // refill. Check their extent before using the relative
-                // address as an offset. Multiple disjoint PWV3 tags
-                // must never cause the player to read a tag as audio.
-                let (anchor, base) = sector.get();
-                let skip = bytes.as_ptr().addr().wrapping_sub(base);
-                if skip.saturating_add(bytes.len()) > 512 {
+                // Never concatenate disjoint PWV3 tags. The intervening
+                // header bytes would masquerade as waveform data.
+                let Some(part) = Detail::at(sector.get(), bytes, 0, false) else {
                     contiguous = false;
                     return;
-                }
-                let run = detail.get_or_insert(Detail {
-                    anchor,
-                    skip,
-                    columns: 0,
-                });
-                let offset = |cursor: File, n: usize| {
-                    cursor
-                        .position()
-                        .saturating_add(u64::try_from(n).expect("sector offset"))
                 };
+                let run = detail.get_or_insert(part);
+                let offset = |cursor: File, n: u16| cursor.position().saturating_add(u64::from(n));
                 contiguous &= offset(run.anchor, run.skip).saturating_add(u64::from(run.columns))
-                    == offset(anchor, skip);
+                    == offset(part.anchor, part.skip);
                 run.columns = run
                     .columns
                     .saturating_add(u32::try_from(bytes.len()).expect("one sector"));
@@ -138,7 +195,11 @@ async fn companion<D: BlockDevice>(
     if visual.bpm == 0 {
         visual.bpm = tempo;
     }
-    Ok(if contiguous { detail } else { None })
+    Ok(match color {
+        ColorDetail::Found(rgb) => Some(rgb),
+        _ if contiguous => detail,
+        _ => None,
+    })
 }
 
 pub(crate) async fn read<D: BlockDevice>(
@@ -149,20 +210,113 @@ pub(crate) async fn read<D: BlockDevice>(
     service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
 ) -> Result<Option<Detail>, Error<D::Error>> {
     let detail = companion(volume, &path, recording, visual, service).await?;
-    if detail.is_none() {
-        // The validated suffix is three ASCII bytes in either spelling.
-        let stem = path.len().saturating_sub(3);
-        path.truncate(stem);
-        path.push_str("EXT").map_err(|_| Error::NameTooLong)?;
-        return companion(volume, &path, recording, visual, service).await;
+    if detail.is_some_and(|d| d.rgb) {
+        return Ok(detail);
     }
-    Ok(detail)
+    // A DAT with monochrome detail can still have a color EXT companion.
+    // Keep the DAT cursor until the extension has passed all checks.
+    let stem = path.len().saturating_sub(3);
+    path.truncate(stem);
+    path.push_str("EXT").map_err(|_| Error::NameTooLong)?;
+    let ext = companion(volume, &path, recording, visual, service).await?;
+    Ok(ext.filter(|d| d.rgb).or(detail).or(ext))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use sdmmc_async::testing::{FileSpec, RamCard, fat32_image};
+
+    const MONO: &[u8] = b"PWV3\0\0\0\x18\0\0\0\x1c\0\0\0\x01\0\0\0\x04\0\0\0\0\x07\x30\x1e\x0a";
+    const COLOR: &[u8] =
+        b"PWV5\0\0\0\x18\0\0\0\x1e\0\0\0\x02\0\0\0\x03\0\x96\x03\x05\xe0\x7c\x1c\x40\x03\x88";
+
+    fn file(header: u32, tags: &[&[u8]]) -> Vec<u8> {
+        let mut data = b"PMAI".to_vec();
+        data.extend(header.to_be_bytes());
+        data.resize(usize::try_from(header).expect("header"), 0);
+        for tag in tags {
+            data.extend_from_slice(tag);
+        }
+        let size = u32::try_from(data.len()).expect("file");
+        data[8..12].copy_from_slice(&size.to_be_bytes());
+        data
+    }
+
+    fn choose(dat: &[u8], ext: &[u8]) -> Detail {
+        let files = [
+            FileSpec {
+                short: "ANLZ0000DAT",
+                name: "",
+                long: false,
+                data: dat,
+            },
+            FileSpec {
+                short: "ANLZ0000EXT",
+                name: "",
+                long: false,
+                data: ext,
+            },
+        ];
+        embassy_futures::block_on(async {
+            let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                .await
+                .expect("FAT32");
+            read(
+                &mut volume,
+                "/ANLZ0000.DAT".try_into().expect("fixture"),
+                "A.wav",
+                &mut Visual::default(),
+                &mut async |_| Ok(()),
+            )
+            .await
+            .expect("read")
+            .expect("detail")
+        })
+    }
+
+    #[test]
+    fn color_detail_wins_even_when_its_header_or_first_word_crosses_sectors() {
+        let dat = file(12, &[MONO]);
+        for (prefix, sector, skip) in [
+            (487, 0, 511),  // only the high byte of column zero fits
+            (488, 512, 0),  // payload starts on the next sector
+            (494, 512, 6),  // split column count
+            (498, 512, 10), // split entry width
+        ] {
+            let detail = choose(&dat, &file(prefix, &[COLOR]));
+            assert!(detail.rgb);
+            assert_eq!(
+                (detail.anchor.position(), detail.skip, detail.columns),
+                (sector, skip, 3)
+            );
+        }
+        for tags in [[MONO, COLOR], [COLOR, MONO]] {
+            let detail = choose(&file(12, &[]), &file(12, &tags));
+            assert!(detail.rgb);
+            assert_eq!(detail.columns, 3);
+        }
+    }
+
+    #[test]
+    fn invalid_or_duplicate_color_detail_keeps_the_monochrome_cursor() {
+        let dat = file(12, &[MONO]);
+        for (index, value) in [(7, 23), (15, 1), (19, 4), (16, 128)] {
+            let mut bad = COLOR.to_vec();
+            bad[index] = value;
+            let detail = choose(&file(12, &[]), &file(12, &[MONO, &bad]));
+            assert!(!detail.rgb);
+            assert_eq!((detail.skip, detail.columns), (36, 4));
+        }
+        let duplicate = file(12, &[COLOR, COLOR]);
+        let mut truncated = file(12, &[COLOR]);
+        truncated.pop();
+        for ext in [duplicate, truncated] {
+            let detail = choose(&dat, &ext);
+            assert!(!detail.rgb);
+            assert_eq!((detail.skip, detail.columns), (36, 4));
+        }
+    }
 
     #[test]
     fn only_follow_primary_analysis_inside_the_export() {

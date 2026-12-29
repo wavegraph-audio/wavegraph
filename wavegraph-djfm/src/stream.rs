@@ -19,6 +19,8 @@ mod estimate;
 mod player;
 #[cfg(any(target_os = "none", test))]
 pub(crate) use player::Trial;
+#[cfg(all(test, feature = "usb-queue"))]
+pub(crate) use player::pcm_tests;
 #[cfg(target_os = "none")]
 pub(crate) use player::{Player, bounds, display_budget, pull, trace};
 
@@ -27,11 +29,60 @@ pub(crate) fn bounds(_: usize, _: bool) -> (Option<u32>, bool) {
     (Some(u32::MAX), false)
 }
 
-/// PWV3 has 150 columns/s. Pairing adjacent columns gives 75 bins/s.
-/// Three sectors hold two seconds on either side of the needle even
-/// just after a 256-bin refill overwrites the oldest sector.
+// PCM may shape read-ahead and choose a page. It cannot supply an LBA,
+// publish a byte, override a miss or affect the FAT cursor.
+#[cfg(all(feature = "usb-queue", any(target_os = "none", test)))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PcmDemand {
+    last: u8,
+    pub(crate) second: bool,
+}
+
+#[cfg(all(feature = "usb-queue", any(target_os = "none", test)))]
+impl PcmDemand {
+    pub(crate) fn new(position: u64, bytes: u64, second: bool) -> Option<Self> {
+        let last = position.checked_add(bytes.checked_sub(1)?)? / 512;
+        // A packet occupies at most 16 sectors including both partial
+        // edges. Larger packets use ordinary reads without a successor.
+        (last - position / 512 < 16).then(|| Self {
+            last: last.to_le_bytes()[0] & 15,
+            second,
+        })
+    }
+
+    // A queued pair already fits in one confirmed FAT32 cluster. Such
+    // clusters are a multiple of 16 sectors. Hence any requested file
+    // sector and its physical LBA minus data_start agree modulo 16,
+    // even across fragmented cluster chains. Within this <=16-sector
+    // request, the distance to the last sector is unique modulo 16.
+    pub(crate) fn needs_next(self, block: u32, data_start: u32) -> bool {
+        (u32::from(self.last)
+            .wrapping_sub(block)
+            .wrapping_add(data_start)
+            & 15)
+            >= 8
+    }
+}
+
+/// PWV3 and PWV5 both have 150 columns/s. Pairing adjacent columns gives
+/// 75 bins/s. Three monochrome or six color reads fit in the same ring.
 const DETAIL_BINS: u32 = 3 * 256;
 const HALF_WINDOW: u32 = 2 * 75;
+
+/// Decode a big-endian [rekordbox color detail] column. Keep the five
+/// height bits and quantize the three RGB channels to the DJ palette.
+/// These are display intensities, not calibrated crossover measurements.
+///
+/// [rekordbox color detail]: https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html
+#[cfg(any(target_os = "none", test, kani))]
+fn color_column(bytes: [u8; 2]) -> u8 {
+    let word = u32::from(u16::from_be_bytes(bytes));
+    // From most to least significant, the fields are R3 G3 B3 H5
+    // followed by two unused bits. Zero RGB has no hue to preserve.
+    let rgb = [word >> 13, (word >> 10) & 7, (word >> 7) & 7];
+    let height = (bytes[1] >> 2) & 31;
+    (wavegraph_dj_core::compact_hue(rgb) << 5) | height
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct DetailWindow {
@@ -39,6 +90,7 @@ pub(crate) struct DetailWindow {
     first: u32,
     pub end: u32,
     pub total: u32,
+    pub rgb: bool,
     rows: [u8; DETAIL_BINS as usize],
 }
 
@@ -48,6 +100,7 @@ impl DetailWindow {
         first: 0,
         end: 0,
         total: 0,
+        rgb: false,
         rows: [0; DETAIL_BINS as usize],
     };
 
@@ -65,10 +118,18 @@ impl DetailWindow {
             && self.end >= (self.head + HALF_WINDOW).min(self.total)
     }
 
+    /// Find the 512-byte payload block containing this row. Each row
+    /// pairs two columns of one byte (PWV3) or two bytes (PWV5).
+    #[cfg(any(target_os = "none", test, kani))]
+    fn block_start(row: u32, rgb: bool) -> u32 {
+        let rows = if rgb { 128 } else { 256 };
+        row / rows * rows
+    }
+
     #[cfg(any(target_os = "none", test))]
     pub(crate) fn append(&mut self, rows: &[u8], total: u32) {
-        // Each nonfinal read is exactly a third of the ring, so even the
-        // last partial read fits contiguously.
+        // Every read starts at a block boundary and both block sizes
+        // divide the ring. The final partial block fits as well.
         let start = usize::try_from(self.end % DETAIL_BINS).expect("row");
         self.rows[start..start + rows.len()].copy_from_slice(rows);
         self.end += u32::try_from(rows.len()).expect("one sector");
@@ -283,17 +344,24 @@ impl Trace {
         }
     }
 
-    /// Convert either time base to the one-byte preview format. Keep
-    /// export heights and borrow color only from matching decoded PCM.
+    /// Convert either time base to the one-byte preview format.
     pub fn display_peak(&self, frame: u32, offset: i32) -> Option<u8> {
-        Some(self.color_at(frame / LIVE_FRAMES, self.peak(offset)?))
+        Some(self.color_at(frame, self.peak(offset)?))
     }
 
-    /// The same PWV3 height can cover two different live columns. Look
-    /// up the spectrum at the absolute column being painted or saved.
-    pub fn color_at(&self, bin: u32, peak: u8) -> u8 {
+    /// Keep the same exported color on both sides of the needle, even
+    /// while a partial refill uses the PCM clock. A cue can cover two
+    /// live bin starts in one export row, so look up each by source time.
+    pub fn color_at(&self, frame: u32, peak: u8) -> u8 {
+        if self.detail.rgb
+            && let Some(color) = self.detail.peak(self.detail_row(frame))
+            && color >> 5 != 7
+        {
+            return color;
+        }
+        // PWV3 intensity and all-black PWV5 columns supply no hue.
         let hue = self
-            .decoded(bin)
+            .decoded(frame / LIVE_FRAMES)
             .filter(|&v| v & 31 != 0)
             .map_or(7, |v| v >> 5);
         (peak & 31) | (hue << 5)

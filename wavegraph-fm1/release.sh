@@ -19,10 +19,10 @@ install_tools pi32v2-rust pi32v2-1.101.0-1 eca2aaec782b4efa91ec91145af8bae164747
 install_tools pi32v2-llvm pi32v2-23.1.8-6 18573c12d80b9c94d69b5a977e6a1f971d8c79729eec958a7bf882fe6d35a983 "$tools/llvm"
 
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-# Use the fm1-cli 0.3.0 source revision for the target, linker wrapper,
-# and loader notices. Cargo.lock selects the firmware crates separately.
+# Match the target, linker wrapper, and loader notices to the CI revision.
+# Cargo.lock selects the firmware crates separately.
 git init -q "$tools/bsp"
-git -C "$tools/bsp" fetch -q --depth=1 https://github.com/fm1-rust/fm1-rust.git 0fd47d4b52fc321c1f24f2f5b61f05853111c3d0
+git -C "$tools/bsp" fetch -q --depth=1 https://github.com/fm1-rust/fm1-rust.git 13089efab3d1daa9f730ad9e0587cd8049d8c017
 git -C "$tools/bsp" checkout -q --detach FETCH_HEAD
 cargo install --locked --no-default-features --version '=0.3.0' --root "$tools/host" fm1-cli
 
