@@ -11,15 +11,15 @@ use crate::{
 use wavegraph_controller::{
     Control, Deck, Gesture, Jog, Mapping,
     buttons::Rate,
-    mix_ultra::{Buttons, FxPad, FxSelector, Input},
+    panel::{Buttons, FxPad, FxSelector, Input},
     usb_midi,
 };
 use wavegraph_dj_core::{Jump, Key, tempo};
 
 #[derive(Default)]
 pub(crate) struct Surface {
-    pub mapping: &'static Mapping,
-    #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+    pub mapping: Option<&'static Mapping>,
+    #[cfg(any(target_os = "none", test))]
     pub edited: Option<(usize, Key, Option<u64>)>,
     strips: [Strip; 2],
 }
@@ -212,10 +212,9 @@ impl Strip {
     }
 }
 
-/// A turn at 33 1/3 rpm takes 1.8 s. At 5x, one Hercules tick
-/// spans 9 / 248 s, inside the 40 ms of retained history at 48 kHz.
+/// A turn at 33 1/3 rpm takes 1.8 s. At 5x, each tick spans
+/// 9 seconds divided by the controller's ticks per turn.
 /// Round per packet. Only forward motion spends decoded read-ahead.
-#[cfg(feature = "browser")]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Signed seven-bit counts, at most 48 kHz."
@@ -253,6 +252,14 @@ pub(crate) fn crossfade(c: &mut Controls, position: u8) {
 }
 
 impl Surface {
+    #[cfg(test)]
+    pub(crate) fn mix_ultra() -> Self {
+        Self {
+            mapping: Some(crate::radio::Peer::mix_ultra().mapping),
+            ..Self::default()
+        }
+    }
+
     fn held_fx(&mut self, controls: &mut Controls, now: u32) {
         for strip in &mut self.strips {
             // The panel clock runs at 100 Hz. Forget the gesture once it
@@ -276,12 +283,12 @@ impl Surface {
         packet: [u8; 4],
         now: u32,
     ) -> bool {
-        let Some((0, message)) = usb_midi::decode(packet) else {
+        let (Some(mapping), Some((0, message))) = (self.mapping, usb_midi::decode(packet)) else {
             return false;
         };
         let buttons = self.buttons(controls, &status);
-        let Some(gesture) = self.mapping.decode(&buttons, message) else {
-            if let Some((deck, pad)) = self.mapping.fx_selector_press(&buttons, message) {
+        let Some(gesture) = mapping.decode(&buttons, message) else {
+            if let Some((deck, pad)) = mapping.fx_selector_press(&buttons, message) {
                 controls.select_beat(deck.index(), pad);
                 return true;
             }
@@ -289,7 +296,6 @@ impl Surface {
         };
         // Keep the mixer live during the greeting. Only a visible
         // library can consume the browser encoder or a Load press.
-        #[cfg(feature = "browser")]
         if controls.startup.waiting()
             && matches!(
                 gesture,
@@ -312,18 +318,14 @@ impl Surface {
                 controls.leave_fx(deck.index());
                 return true;
             }
-            #[cfg(feature = "browser")]
             Gesture::Select => {
                 controls.browser.select();
                 return true;
             }
-            #[cfg(feature = "browser")]
             Gesture::Back => {
                 controls.browser.back();
                 return true;
             }
-            #[cfg(not(feature = "browser"))]
-            Gesture::Select | Gesture::Back => return false,
             Gesture::Input(Input::Control(control)) => control,
             Gesture::Input(Input::Sync(deck)) => {
                 controls.toggle_sync(deck.index());
@@ -358,7 +360,7 @@ impl Surface {
                 }
                 let at = position(d, &status, i);
                 let cues = &mut controls.cues[i];
-                #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+                #[cfg(any(target_os = "none", test))]
                 let old = match control {
                     Control::Cue(_, true) if d.usb => Some((Key::Master, cues.master())),
                     Control::HotCue { slot, .. } if d.usb => Some((Key::Pad(slot), cues.hot(slot))),
@@ -401,7 +403,6 @@ impl Surface {
                         recall
                     }
                     Control::HotCueRelease { slot, .. } => cues.release(Key::Pad(slot)),
-                    #[cfg(feature = "browser")]
                     Control::Jog {
                         shifted: true,
                         gesture: Jog::Ring(n) | Jog::Top(n),
@@ -413,7 +414,7 @@ impl Surface {
                             return true;
                         }
                         let (last, rate48) = crate::stream::bounds(i, d.playing);
-                        let target = search(self.mapping, at, n, last, rate48);
+                        let target = search(mapping, at, n, last, rate48);
                         (target != at).then_some(Jump {
                             target,
                             playing: d.playing,
@@ -422,12 +423,12 @@ impl Surface {
                     Control::Jog {
                         gesture, shifted, ..
                     } => {
-                        strip.jog(d, self.mapping, shifted, gesture, now);
+                        strip.jog(d, mapping, shifted, gesture, now);
                         None
                     }
                     _ => unreachable!(),
                 };
-                #[cfg(all(feature = "browser", any(target_os = "none", test)))]
+                #[cfg(any(target_os = "none", test))]
                 if let Some((key, before)) = old {
                     let after = match key {
                         Key::Master => cues.master(),
@@ -471,9 +472,7 @@ impl Surface {
                     crossfade(controls, value);
                 }
             }
-            #[cfg(feature = "browser")]
             Control::Browse(ticks) => controls.browser.browse(ticks),
-            #[cfg(feature = "browser")]
             Control::Load(deck) => controls
                 .browser
                 .controller_load(deck, decks[deck.index()].playing),
@@ -591,7 +590,7 @@ mod tests {
     impl Rig {
         fn new() -> Self {
             Self {
-                surface: Surface::default(),
+                surface: Surface::mix_ultra(),
                 controls: Controls::new(),
                 status: Status::default(),
             }
@@ -606,7 +605,11 @@ mod tests {
 
         fn leds(&self) -> [[u8; 4]; Buttons::MAX_LAMPS] {
             let buttons = self.surface.buttons(&self.controls, &self.status);
-            let feedback = self.surface.mapping.feedback(&buttons, self.status.ticks);
+            let feedback = self
+                .surface
+                .mapping
+                .expect("test controller")
+                .feedback(&buttons, self.status.ticks);
             let messages: [[u8; 3]; Buttons::MAX_LAMPS] =
                 feedback.messages().try_into().expect("all Ultra lamps");
             messages.map(|m| usb_midi::encode(0, m).expect("valid Mix Ultra feedback"))
@@ -624,26 +627,17 @@ mod tests {
             [9, 0x90, 1, 127],  // NEURAL MIX, next to BROWSER.
             [9, 0x91, 12, 127], // Headphone cue, not LOAD.
             [0x19, 0x90, 0, 127],
-            #[cfg(not(feature = "browser"))]
-            [9, 0x90, 0, 127],
-            #[cfg(not(feature = "browser"))]
-            [9, 0x93, 0, 127],
-            #[cfg(not(feature = "browser"))]
-            [9, 0x92, 13, 127],
-            #[cfg(not(feature = "browser"))]
-            [11, 0xb0, 1, 1],
         ] {
             assert!(!r.surface.apply(&mut r.controls, r.status, packet, 0));
         }
         assert_eq!(r.controls, Controls::new());
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn ddj_pad_selection_cannot_open_the_ultra_browser() {
         for name in [b"DDJ-200".as_slice(), b"DDJ-FLX2"] {
             let mut r = Rig::new();
-            r.surface.mapping = Mapping::from_ble_name(name).expect("DDJ");
+            r.surface.mapping = Some(Mapping::from_ble_name(name).expect("DDJ"));
             // The FLX2 selects Hot Cue with SHIFT + BEAT SYNC and pad 1.
             // The second press has the same address as the Ultra browser.
             for packet in [[9, 0x90, 0x5c, 127], [9, 0x90, 0, 127]] {
@@ -653,7 +647,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn playing_deck_is_protected_at_load_press() {
         use crate::browser::Command;
@@ -671,7 +664,6 @@ mod tests {
         assert!(r.controls.decks[0].playing);
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn browser_press_selects_and_load_buttons_address_their_own_decks() {
         use crate::browser::Command;
@@ -875,7 +867,7 @@ mod tests {
     fn ddj_turns_preserve_fractional_motion_per_deck_across_reversals() {
         for name in [b"DDJ-200".as_slice(), b"DDJ-FLX2"] {
             let mut r = Rig::new();
-            r.surface.mapping = Mapping::from_ble_name(name).expect("DDJ");
+            r.surface.mapping = Some(Mapping::from_ble_name(name).expect("DDJ"));
             // A single top step is 7.75 quarter ticks. The two strips
             // carry independent rounding errors for opposite directions.
             for _ in 0..128 {
@@ -981,7 +973,6 @@ mod tests {
         assert_eq!(r.controls.decks[0].pitch, 11);
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn sync_lights_only_after_both_stopped_tracks_have_tempos() {
         let mut r = Rig::new();
@@ -1011,7 +1002,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn stopped_sync_can_reverse_the_match_without_swapping_decks() {
         for follower in [0, 1] {
@@ -1046,7 +1036,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn stopped_sync_splits_pitch_and_restores_both_manual_settings() {
         // The middle pair requires exactly 62.5 detents each way. The
@@ -1398,7 +1387,6 @@ mod tests {
         check(&r, [0, 3]);
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn usb_main_cue_only_stages_changes_to_the_marker() {
         use crate::stream::State;
@@ -1431,7 +1419,6 @@ mod tests {
         assert_eq!(r.surface.edited, None);
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn usb_cue_points_are_owned_by_the_loaded_track() {
         use crate::stream::State;
@@ -1479,7 +1466,6 @@ mod tests {
         assert_eq!(r.controls.cues[0].hot(1), None);
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn shifted_search_spans_nine_seconds_and_stops_at_playable_audio() {
         for (rate48, span) in [(false, 396_900), (true, 432_000)] {

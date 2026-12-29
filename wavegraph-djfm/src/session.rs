@@ -4,11 +4,11 @@
 
 use crate::{
     Status,
+    controller::Surface,
     controls::Controls,
-    hercules::Surface,
     radio::{LinkState, Peer, PeerName},
 };
-use wavegraph_controller::{LedWrites, mix_ultra::ButtonLights, usb_midi};
+use wavegraph_controller::{LedWrites, panel::ButtonLights, usb_midi};
 
 // A successful send only queues a command. DJFM gets no per-lamp
 // acknowledgement, so revisit every binding, including dark lamps.
@@ -116,7 +116,6 @@ pub(crate) struct Session {
     rx: u32,
     gaps: u32,
     tx: u32,
-    #[cfg(feature = "browser")]
     midi: [[u8; 3]; 3],
     last: Option<u32>,
     lights: ButtonLights,
@@ -124,26 +123,32 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn mix_ultra() -> Self {
+        let mut session = Self::default();
+        session.transition(LinkState::Ready(true), Peer::mix_ultra(), 0);
+        session
+    }
+
     /// Return true when the caller must release any momentary gestures.
-    pub fn transition(&mut self, link: LinkState, peer: Peer, now: u32) -> bool {
-        let was_ready = matches!(self.link, LinkState::Ready(_));
-        let ready = matches!(link, LinkState::Ready(_));
+    pub fn transition(&mut self, link: LinkState, peer: impl Into<Option<Peer>>, now: u32) -> bool {
         self.link = link;
         // Keep the advertised name through encryption changes. The LCD
         // times each dialog from its first visible frame, even after boot.
         self.ticks = now;
-        if ready && !was_ready {
-            self.invalidate();
-            self.surface.mapping = peer.mapping;
-            #[cfg(feature = "browser")]
-            {
-                self.midi = [[0; 3]; 3];
-            }
-            self.peer = Some(peer.name);
-        } else if !ready {
-            self.peer = None;
+        let peer = peer.into().filter(|_| matches!(link, LinkState::Ready(_)));
+        let name = peer.map(|p| p.name);
+        if self.peer == name {
+            return false;
         }
-        was_ready && !ready
+        let release = self.peer.is_some();
+        self.peer = name;
+        self.surface.mapping = peer.map(|p| p.mapping);
+        if peer.is_some() {
+            self.invalidate();
+            self.midi = [[0; 3]; 3];
+        }
+        release
     }
 
     fn invalidate(&mut self) {
@@ -168,7 +173,10 @@ impl Session {
 
     #[cfg(all(feature = "led-lab", any(target_os = "none", test)))]
     pub fn tick(&mut self, controls: &mut Controls, now: u32) {
-        controls.lab.connect(self.surface.mapping);
+        let Some(mapping) = self.surface.mapping else {
+            return;
+        };
+        controls.lab.connect(mapping);
         if controls.lab.open {
             if !self.isolated {
                 self.surface.release(controls);
@@ -199,6 +207,9 @@ impl Session {
     }
 
     pub fn receive(&mut self, controls: &mut Controls, status: Status, packet: [u8; 4], now: u32) {
+        let Some(mapping) = self.surface.mapping else {
+            return;
+        };
         self.rx = self.rx.saturating_add(1);
         #[cfg(feature = "led-lab")]
         if controls.lab.open {
@@ -208,19 +219,15 @@ impl Session {
         // Capture before mapping so HOME can reveal an unrecognized button.
         // Keep the last three presses or nonzero CCs, newest first. Ignore
         // releases so a click followed by LOAD 1 and LOAD 2 fits on screen.
-        #[cfg(feature = "browser")]
-        if let Some((0, message @ [0x90..=0x9f | 0xb0..=0xbf, _, 1..=127])) =
-            usb_midi::decode(packet)
-        {
+        let Some((0, message)) = usb_midi::decode(packet) else {
+            return;
+        };
+        if matches!(message, [0x90..=0x9f | 0xb0..=0xbf, _, 1..=127]) {
             self.midi.rotate_right(1);
             self.midi[0] = message;
         }
-        if let Some((0, message)) = usb_midi::decode(packet)
-            && let Some((deck, mode)) = self.surface.mapping.pad_mode_press(message)
-        {
-            self.surface
-                .mapping
-                .refresh_pads(&mut self.lights, deck, mode);
+        if let Some((deck, mode)) = mapping.pad_mode_press(message) {
+            mapping.refresh_pads(&mut self.lights, deck, mode);
         }
         self.surface.apply(controls, status, packet, now);
     }
@@ -232,10 +239,13 @@ impl Session {
         now: u32,
         mut send: impl FnMut([u8; 4]) -> bool,
     ) {
+        let Some(mapping) = self.surface.mapping else {
+            return;
+        };
         #[cfg(feature = "led-lab")]
         {
             if controls.lab.open {
-                if matches!(self.link, LinkState::Ready(_)) {
+                if controls.lab.connected_to(mapping) {
                     self.tx = self
                         .tx
                         .saturating_add(self.trial.poll(controls.lab, now, send));
@@ -246,7 +256,6 @@ impl Session {
                 self.invalidate();
             }
         }
-        let mapping = self.surface.mapping;
         let profile = mapping.pad_leds();
         // Burst preserves the existing four-event, 20 ms poll. A paced
         // profile admits a single event per configured 10 ms clock gap.
@@ -315,17 +324,41 @@ impl Session {
         status.rx = self.rx;
         status.tx = self.tx;
         status.gaps = self.gaps;
-        #[cfg(feature = "browser")]
-        {
-            status.midi = self.midi;
-        }
+        status.midi = self.midi;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wavegraph_controller::mix_ultra::Buttons;
+    use wavegraph_controller::panel::Buttons;
+
+    #[test]
+    fn unknown_and_disconnected_peers_cannot_send_controls_or_receive_lamps() {
+        let mut s = Session::default();
+        let mut c = Controls::new();
+        let status = Status::default();
+        let check = |s: &mut Session, c: &mut Controls| {
+            let before = *c;
+            s.receive(c, status, [9, 0x91, 7, 127], 0);
+            assert_eq!(*c, before);
+            let mut sent = false;
+            s.feedback(c, status, 0, |_| {
+                sent = true;
+                true
+            });
+            assert!(!sent);
+        };
+        check(&mut s, &mut c);
+        let unknown = Peer::from_report(b"Unknown MIDI controller");
+        assert!(!s.transition(LinkState::Ready(true), unknown, 1));
+        check(&mut s, &mut c);
+        let peer = Peer::mix_ultra();
+        assert!(!s.transition(LinkState::Ready(true), peer, 2));
+        assert_eq!(s.surface.mapping, Some(peer.mapping));
+        assert!(s.transition(LinkState::Scanning, peer, 3));
+        check(&mut s, &mut c);
+    }
 
     #[test]
     fn original_mix_paints_both_layers_and_ignores_ultra_only_buttons() {
@@ -460,7 +493,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn midi_history_includes_unmapped_presses_and_clears_on_reconnect() {
         let mut s = Session::default();
@@ -521,7 +553,7 @@ mod tests {
     #[test]
     fn silent_loss_of_either_fx_edge_heals_on_both_decks() {
         for channel in [0x96, 0x97] {
-            let mut s = Session::default();
+            let mut s = Session::mix_ultra();
             let mut c = Controls::new();
             let status = Status::default();
             let mut pads = [false; 4];
@@ -592,7 +624,7 @@ mod tests {
 
     // Playing both decks keeps the transport lamps steady for these tests.
     fn rolling(end: u32) -> (Session, Controls, [u8; 4]) {
-        let mut s = Session::default();
+        let mut s = Session::mix_ultra();
         let mut c = Controls::new();
         for deck in &mut c.decks {
             deck.playing = true;
@@ -709,7 +741,7 @@ mod tests {
         let (mut s, c, mut previous) = rolling(end);
         let status = Status::default();
         let buttons = s.surface.buttons(&c, &status);
-        let frame = s.surface.mapping.feedback(&buttons, 0);
+        let frame = s.surface.mapping.expect("connected").feedback(&buttons, 0);
         let expected = frame.messages();
         let mut seen = [false; Buttons::MAX_LAMPS];
         for elapsed in 1..=256 {
@@ -808,8 +840,9 @@ mod tests {
         assert_eq!(s.tx, refreshed);
         // Every accepted state is cached, including both dark lamps.
         assert_eq!(
-            s.lights
-                .apply(&s.surface.buttons(&c, &status), 27, 4, |_| true),
+            peer.mapping
+                .feedback(&s.surface.buttons(&c, &status), 27)
+                .apply(&mut s.lights, 4, |_| true),
             0
         );
         s.receive(&mut c, status, [9, 0x92, 7, 127], 28);
@@ -825,14 +858,19 @@ mod tests {
 
     #[test]
     fn entering_the_same_pad_bank_repaints_its_cached_lamps() {
-        let mut s = Session::default();
+        let mut s = Session::mix_ultra();
         let mut c = Controls::new();
         let status = Status::default();
         let repaint = |s: &mut Session, c: &Controls| {
             let mut lamps = heapless::Vec::<_, { Buttons::MAX_LAMPS }>::new();
             let buttons = s.surface.buttons(c, &status);
-            s.lights
-                .apply(&buttons, 0, u32::MAX, |message| lamps.push(message).is_ok());
+            s.surface
+                .mapping
+                .expect("connected")
+                .feedback(&buttons, 0)
+                .apply(&mut s.lights, u32::MAX, |message| {
+                    lamps.push(message).is_ok()
+                });
             lamps
         };
         assert_eq!(repaint(&mut s, &c).len(), Buttons::MAX_LAMPS);
@@ -852,7 +890,7 @@ mod tests {
 
     #[test]
     fn sync_lamps_follow_one_link_and_ignore_both_release_encodings() {
-        let mut s = Session::default();
+        let mut s = Session::mix_ultra();
         let mut c = Controls::new();
         let status = Status::default();
         // Complete the initial repaint, including the first CUE blink.
@@ -879,7 +917,7 @@ mod tests {
 
     #[test]
     fn dropped_release_recovers_controls_and_preserves_audio_metrics() {
-        let mut s = Session::default();
+        let mut s = Session::mix_ultra();
         let mut c = Controls::new();
         let mut status = Status {
             xruns: 7,
@@ -917,7 +955,7 @@ mod tests {
     #[test]
     fn controller_time_belongs_to_the_moving_deck() {
         let mut c = Controls::new();
-        let mut s = Session::default();
+        let mut s = Session::mix_ultra();
         for (packet, timestamp_ms) in [([11, 0xb1, 10, 1], 8187), ([11, 0xb2, 10, 1], 6)] {
             let event = fm1_bluetooth::Received {
                 packet,

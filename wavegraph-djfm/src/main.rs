@@ -5,34 +5,31 @@
 #![cfg_attr(target_os = "none", no_main)]
 #![cfg_attr(target_os = "none", feature(cfg_eval))]
 
-#[cfg(all(target_os = "none", feature = "bench", feature = "browser"))]
-compile_error!("the bench reset command requires a dedicated USB0 build");
-
-#[cfg(all(djfm_hub, not(feature = "key-lock")))]
-compile_error!("DJFM Firmware Hub packages require key lock");
-
 mod audio;
-#[cfg(all(feature = "bench", any(target_os = "none", test)))]
+#[cfg(all(
+    feature = "bench",
+    any(all(target_os = "none", not(feature = "browser")), test)
+))]
 mod bench;
 #[cfg(feature = "browser")]
 mod browser;
+#[cfg(feature = "browser")]
+mod controller;
 mod controls;
 #[cfg(target_os = "none")]
 mod firmware;
-#[cfg(feature = "hercules")]
-mod hercules;
 #[cfg(all(feature = "browser", any(test, target_os = "none")))]
 mod hot_cues;
-#[cfg(feature = "key-lock")]
+#[cfg(feature = "browser")]
 mod key_lock;
 #[cfg(feature = "led-lab")]
 mod led_lab;
 #[cfg(not(target_os = "none"))]
 mod preview;
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 mod radio;
 mod screen;
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 mod session;
 #[cfg(feature = "browser")]
 mod startup;
@@ -54,32 +51,32 @@ pub struct Status {
     misses: [u32; 2],
     render_us: u32,
     fps: u16,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     positions: [u64; 2],
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     revisions: [u8; 2],
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     link: radio::LinkState,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     peer: Option<radio::PeerName>,
     ticks: u32,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     rx: u32,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     gaps: u32,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     tx: u32,
     #[cfg(feature = "browser")]
     midi: [[u8; 3]; 3],
     #[cfg(feature = "browser")]
     packet_aes: radio::PacketAes,
-    #[cfg(feature = "key-lock")]
+    #[cfg(feature = "browser")]
     key_fault: bool,
     /// Which decks supplied processed audio on this DAC refill.
-    #[cfg(feature = "key-lock")]
+    #[cfg(feature = "browser")]
     locked: [bool; 2],
     /// Analysis, phase tracking, inverse, and overlap on the peak block.
-    #[cfg(feature = "key-lock")]
+    #[cfg(feature = "browser")]
     lock_us: [u16; 4],
     #[cfg(feature = "browser")]
     splash: Option<u16>,
@@ -136,20 +133,14 @@ impl Status {
         }
 
         if let Some(done) = accepted {
-            #[cfg(feature = "key-lock")]
-            {
-                self.locked = done.locked;
-            }
             self.rows = done.rows;
             self.intervals = done.intervals;
             self.levels = done.levels;
-            #[cfg(feature = "hercules")]
-            {
-                self.positions = done.positions;
-                self.revisions = done.revisions;
-            }
             #[cfg(feature = "browser")]
             {
+                self.locked = done.locked;
+                self.positions = done.positions;
+                self.revisions = done.revisions;
                 self.splash = done.splash;
                 self.elapsed = done.elapsed;
                 self.starvation = self.starvation.saturating_add(starved);

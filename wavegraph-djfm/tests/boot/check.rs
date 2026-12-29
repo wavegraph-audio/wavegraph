@@ -18,7 +18,7 @@ fn main() {
     };
     let mut machine = Machine::from_image(xip, fm1_soc::XIP_BASE + 0x120, &options);
 
-    // Match the browser reservations in hercules.ld at the top of SRAM.
+    // Read the player's stack reservations from this image's linked ELF.
     // A sampled SP below their floor is a definite failure. Sampling cannot
     // prove a bound for shorter calls or for every interrupt interleaving.
     let floor = env::args().nth(2).expect("linked CPU0 stack floor in hex");

@@ -18,7 +18,7 @@ fn ramp(queue: &mut Queue, count: usize) {
 
 #[test]
 fn timed_controller_packets_reach_usb_audio_independently_of_panel_focus() {
-    let mut session = crate::session::Session::default();
+    let mut session = crate::session::Session::mix_ultra();
     let mut c = Controls::new();
     for i in 0..2 {
         assert!(c.load_usb(i));
@@ -78,7 +78,7 @@ fn timed_controller_packets_reach_usb_audio_independently_of_panel_focus() {
 
 #[test]
 fn moving_b_tempo_preserves_both_playing_decks_and_fractional_positions() {
-    let mut session = crate::session::Session::default();
+    let mut session = crate::session::Session::mix_ultra();
     let mut c = Controls::new();
     let mut queues = [Queue::new(), Queue::new()];
     for (i, q) in queues.iter_mut().enumerate() {
@@ -134,12 +134,9 @@ fn moving_b_tempo_preserves_both_playing_decks_and_fractional_positions() {
                 for [sample, right] in pcm {
                     assert_eq!(sample, right);
                     let expected = position[i] >> 8;
-                    #[cfg(not(feature = "phase-fir"))]
-                    assert_eq!(sample.inner(), expected);
                     // The quantized tap row has unity DC gain, but its
                     // first moment can move this unit ramp by a few
                     // Q23 units. Check the cursor exactly below.
-                    #[cfg(feature = "phase-fir")]
                     assert!(sample.inner().abs_diff(expected) <= 4);
                     position[i] += step;
                 }
@@ -420,7 +417,6 @@ fn backward_audio_survives_starvation_without_bypassing_motor_preroll() {
     assert_eq!(out.phase, marker.1);
 }
 
-#[cfg(feature = "phase-fir")]
 #[test]
 fn fir_tracks_a_wrapped_ring_in_both_directions_without_reading_stale_guards() {
     use fm1_audio::resample::FractionalDelay;

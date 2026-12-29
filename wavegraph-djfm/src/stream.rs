@@ -6,7 +6,6 @@
     reason = "Bounded frame counts, Q16 phase, and byte offsets checked against the file."
 )]
 
-#[cfg(feature = "phase-fir")]
 use fm1_audio::resample::FractionalDelay;
 use wavegraph_core::sample::I24;
 use wavegraph_fm1_core::OUTPUT_FRAMES;
@@ -19,7 +18,7 @@ mod estimate;
 mod player;
 #[cfg(any(target_os = "none", test))]
 pub(crate) use player::Trial;
-#[cfg(all(test, feature = "usb-queue"))]
+#[cfg(test)]
 pub(crate) use player::pcm_tests;
 #[cfg(target_os = "none")]
 pub(crate) use player::{Player, bounds, display_budget, pull, trace};
@@ -31,14 +30,14 @@ pub(crate) fn bounds(_: usize, _: bool) -> (Option<u32>, bool) {
 
 // PCM may shape read-ahead and choose a page. It cannot supply an LBA,
 // publish a byte, override a miss or affect the FAT cursor.
-#[cfg(all(feature = "usb-queue", any(target_os = "none", test)))]
+#[cfg(any(target_os = "none", test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PcmDemand {
     last: u8,
     pub(crate) second: bool,
 }
 
-#[cfg(all(feature = "usb-queue", any(target_os = "none", test)))]
+#[cfg(any(target_os = "none", test))]
 impl PcmDemand {
     pub(crate) fn new(position: u64, bytes: u64, second: bool) -> Option<Self> {
         let last = position.checked_add(bytes.checked_sub(1)?)? / 512;
@@ -145,8 +144,8 @@ impl DetailWindow {
 }
 
 /// Combine eight 64-frame producer runs into one peak. At 48 kHz the
-/// oldest visible peak is 188 columns back. A full 18,176-frame PCM
-/// ring spans at most 37 columns, including a partial first column.
+/// oldest visible peak is 188 columns back. A full 11,520-frame PCM
+/// ring spans at most 24 columns, including a partial first column.
 pub(crate) const LIVE_FRAMES: u32 = 512;
 const LIVE_COLUMNS: usize = 256;
 
@@ -488,14 +487,10 @@ impl State {
     }
 }
 
-// In the FIR build each two-tap pair gets 31 extra samples on either
-// side. A missing guard must never add latency or read stale ring data.
-#[cfg(feature = "phase-fir")]
+// The FIR needs 31 extra samples on either side of each two-tap pair.
+// A missing guard must never add latency or read stale ring data.
 const GUARD: usize = FractionalDelay::CENTER;
-#[cfg(not(feature = "phase-fir"))]
-const GUARD: usize = 0;
 const WINDOW_SAMPLES: usize = 2 * OUTPUT_FRAMES + 2 + 2 * GUARD;
-#[cfg(feature = "phase-fir")]
 const _: () = assert!(2 * GUARD + 2 == FractionalDelay::TAPS);
 
 /// Both ends of a wheel velocity ramp are limited to two source frames
@@ -507,10 +502,8 @@ pub(crate) struct Window {
     // First field at offset zero, four bytes per frame. Even an odd
     // source index gives the paired MAC kernel a word-aligned window.
     pcm: [[i16; 2]; WINDOW_SAMPLES],
-    #[cfg(feature = "phase-fir")]
     bank: FractionalDelay,
     /// Half-open range of real samples copied from this deck's ring.
-    #[cfg(feature = "phase-fir")]
     valid: [usize; 2],
     phase: i32,
     step: i32,
@@ -526,9 +519,7 @@ pub(crate) struct Window {
 impl Window {
     pub const SILENT: Self = Self {
         pcm: [[0; 2]; WINDOW_SAMPLES],
-        #[cfg(feature = "phase-fir")]
         bank: FractionalDelay::Hz44100,
-        #[cfg(feature = "phase-fir")]
         valid: [0; 2],
         phase: 0,
         step: 0,
@@ -556,7 +547,6 @@ impl Window {
     #[inline]
     fn interpolate(&self, position: i32) -> [I24; 2] {
         let at = usize::try_from(position >> 16).expect("window index");
-        #[cfg(feature = "phase-fir")]
         if self.valid[0] <= at && at + FractionalDelay::TAPS <= self.valid[1] {
             let window = self.pcm[at..].first_chunk().expect("complete FIR window");
             let phase = u16::try_from(position & 0xffff).expect("fraction");
@@ -566,9 +556,9 @@ impl Window {
                 .map(I24::from_pcm_i32);
         }
 
-        // At a track edge, during starvation, or in the baseline build,
-        // keep the old two-tap result. Q15 times Q10 fits in i32 and
-        // dropping two fractional bits produces the DAC's Q23 sample.
+        // At a track edge or during starvation, fall back to the two
+        // central taps. Q15 times Q10 fits in i32 and dropping two
+        // fractional bits produces the DAC's Q23 sample.
         let f = (position >> 6) & 1023;
         core::array::from_fn(|ch| {
             let a = i32::from(self.pcm[GUARD + at][ch]);

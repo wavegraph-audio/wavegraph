@@ -1,31 +1,30 @@
 # WaveGraph DJFM
 
-Mix two records with the keys and encoders on an M-VAVE FM-1. The display,
-transport, effects, and stereo mix run on the board. The standalone and
-Hercules images loop two built-in records after 32 bars at 128 BPM in C
-minor. The [USB browser](#usb-file-browser) image starts with two empty
-decks and streams MP3, AAC, FLAC, WAV, and AIFF from a FAT32 drive. The Hercules
-and USB images support the DJControl Mix Ultra over Bluetooth LE MIDI.
-They also include [untested controller mappings](#untested-controller-mappings).
+Mix two tracks on an M-VAVE FM-1. The [USB player](#usb-file-browser)
+streams MP3, AAC, FLAC, WAV, and AIFF from a read-only FAT32 drive.
+Mix from the front panel or connect a Bluetooth LE MIDI controller.
+The [Hercules DJControl Mix Ultra](#hercules-djcontrol-mix-ultra) has
+been tested on hardware. Three [additional mappings](#untested-controller-mappings)
+are ready for testing.
 
-For a desktop preview, run `cargo install --locked wavegraph-djfm`, then
-`wavegraph-djfm`. It renders the stereo mix and screen images to
-`djfm-preview/`. To build firmware, use a source checkout and the
-[FM-1 build tools](#build-and-flash).
+For a desktop preview, run `cargo run --locked -p wavegraph-djfm` from the
+workspace root. It writes a stereo mix and screen images to `djfm-preview/`.
+For the USB player or the standalone demo, see
+[Build and flash](#build-and-flash).
 
-## First mix with the built-in records
+## First mix from USB
 
-1. Start with MASTER low. Both records are stopped. Press PLAY to start
-   **A, Silver Box**. Listen for the 303 slides over the 909 kick.
-2. Turn PRESETS right to focus **B, Night Shift**. Lower K3 and start B
-   on a downbeat. Bring K3 up to hear the swung organ chords and 808.
-3. Watch the red kick transients approach the white line from below.
-   If B hits early, hold D#5 briefly to drag it back. If it hits late,
-   push it with F#5. The two decks run independently.
-4. When A drops its kick in bars 13 through 16, let B carry the low end.
-   Turn PRESETS left, press FX, and sweep K1 clockwise to take the bass
-   out of A. Press SEL to punch in a one-beat echo. Return K1 to center
-   when A comes back. B has its own breakdown in bars 21 through 24.
+1. Start with MASTER low. Connect a [powered FAT32 drive](#usb-file-browser)
+   with two stereo tracks at 44.1 or 48 kHz. To mix without a controller,
+   press SEL when it pulses on the checklist.
+2. Press SEL in MIX to open the library. Turn SELECT to highlight a track
+   and press SEL to load it on A. Turn PRESETS right to select B, then
+   choose a second track and press SEL. Press HOME to return to MIX.
+3. Turn SELECT left to hear A. Turn PRESETS left and press PLAY. Bring
+   MASTER up slowly. Turn PRESETS right and start B on a downbeat.
+4. Press SEQ to [match tempos](#tempo-sync) once both BPMs are known.
+   Use D#5 to drag B back or F#5 to push it ahead. Turn SELECT toward
+   the center to hear both tracks, then right to finish the transition.
 
 ## Controls
 
@@ -68,8 +67,7 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
 - Press FX and turn SELECT to edit A, B, or Master. Changing the selection
   leaves the sound and transport focus alone. Each remembers its algorithm,
   interval, and depth. Press SEL to turn the selected effect on or off,
-  even with a controller attached. On the USB build SEL in MIX opens the
-  library.
+  even with a controller attached. In MIX, SEL opens the USB library.
 - Choose Echo, Spiral, Flanger, or Slicer with ALGORITHM. All three units
   start at one beat. K4 doubles the interval at each step from 1/8 up to
   4 beats. Flanger also offers 8 and 16 beats. A longer sweep changes
@@ -114,12 +112,12 @@ and keeps the new position. Opposite directions on a pair cancel.
 ## Tempo sync
 
 Choose the deck to change with PRESETS and press SEQ on the decks, or
-tap SYNC on that Hercules strip. With B selected, DJFM first tries to
+tap SYNC on the corresponding controller strip. With B selected, DJFM first tries to
 match B to A's current BPM including A's pitch setting. Neither playhead
 moves. Use the rim or black keys to line up beats by ear. Key lock
 remains independent.
 
-The two SYNC lamps and both rail captions on the USB decks show the link.
+The two SYNC lamps and both rail captions show the link.
 The FM-1 ignores tempo changes on K1 and K4 in MIX and on both controller
 faders. Gain, platter, and effect controls remain active. Press either
 SYNC button or SEQ again to restore both original tempo settings. Move
@@ -162,11 +160,11 @@ from the same controller before accepting the shorter name.
 
 ### Test on an FM-1
 
-Use the [build and flash instructions](#build-and-flash) with
-`./wavegraph-djfm/build-hercules.sh` for two built-in records.
-No USB drive is needed. Start with MASTER low. Disconnect other
-Bluetooth hosts, power the controller separately, and wait for the
-green MIDI light on the FM-1.
+Follow the [build and flash instructions](#build-and-flash) for the USB
+player. Start with MASTER low. Connect a powered FAT32 drive, disconnect
+other Bluetooth hosts, power the controller separately, and wait for
+the green MIDI light on the FM-1. Load one track on each deck using
+the panel, then return to MIX.
 
 1. Start B, then A. Move both tempo faders through center, check that
    plus speeds up, then return to center. Tap SYNC to link and again
@@ -187,21 +185,19 @@ For a connection failure, a photo of the HOME diagnostics helps.
 
 ## Hercules DJControl Mix Ultra
 
-DJFM selects the [Mix Ultra mapping](../wavegraph-controller/mappings/hercules/djcontrol-mix-ultra.toml)
-by its advertised Bluetooth name. See [controller mappings](../wavegraph-controller/mappings/README.md)
-for the file format and build-time checks.
-
-Use `./wavegraph-djfm/build-hercules.sh` for the controller firmware.
-All builds render audio on CPU1 and write the same package path.
-Save each image separately if comparing them.
+The USB player selects a [controller mapping](../wavegraph-controller/mappings/README.md)
+by advertised Bluetooth name. Each mapping supplies its own input
+addresses and lamp layout. An unknown name does not select a mapping.
+For this walkthrough use a [Mix Ultra](../wavegraph-controller/mappings/hercules/djcontrol-mix-ultra.toml)
+and a powered FAT32 drive with two tracks.
 
 1. Start with MASTER low. Disconnect the Mix Ultra from USB and other
    Bluetooth hosts. Boot the FM-1 and look for the blinking blue light.
-2. Turn on the controller. The FM-1 looks for the Mix Ultra name, tries
-   pairing, and discovers the MIDI service. The light turns steady green
+2. Turn on the controller. The FM-1 matches its name, tries pairing, and
+   discovers the MIDI service. The light turns steady green
    when MIDI is ready. Hold HOME to check encryption and pairing details.
    The BSP uses the CPU0 radio's hardware AES for pairing, key derivation,
-   and packet protection. The browser build shows **BLE HW** on an
+   and packet protection. HOME shows **BLE HW** on an
    encrypted link after the engine reports completed operations.
    **BLE AES FAULT** means the engine failed. Restart the FM-1.
    **BLE ENC** means encrypted with no confirmed hardware activity yet.
@@ -210,8 +206,9 @@ Save each image separately if comparing them.
    The blue light blinks again during reconnection.
    Name matching alone cannot verify the controller's identity. The
    FM-1 keeps its bond in RAM until reset.
-3. Move the crossfader and check the slider above B. Press PLAY on B
-   with A still selected on the FM-1. B should start and its PLAY lamp
+3. Load a track on each deck. Move the crossfader left and check the
+   slider above B. Press PLAY on B with A still selected on the FM-1.
+   B should start and its PLAY lamp
    should light. Check the focus bars on B, turn PRESETS to A, then
    start A from the panel and check the controller lamp.
 4. Hold HOME while mixing. RX counts incoming MIDI packets. TX counts
@@ -252,7 +249,7 @@ Verify live MIDI resumes and both decks reflect the current selections.
 
 ### Controller lamp test
 
-Build with `./wavegraph-djfm/build-browser.sh --features led-lab`.
+Build with `./wavegraph-djfm/build.sh --features led-lab`.
 Connect a mapped controller and press **SAVE** on the FM-1, even from
 the USB checklist. Use stopped decks. The test ignores controller input
 but does not stop playback. HOME or SAVE restores normal operation
@@ -282,6 +279,8 @@ to use **after** leaving. Changed pads first spends the quiet-poll budget
 on recently changed pads before resuming the sweep. Knob experiments
 do not rewrite the mapping or change live playback.
 
+### Mix Ultra controls
+
 | Mix Ultra control | DJFM action |
 | --- | --- |
 | PLAY | Start or pause that deck. Press during any cue preview to keep playing. |
@@ -291,7 +290,7 @@ do not rewrite the mapping or change live playback.
 | HOT CUE pads | Set an empty pad. Hold a saved pad to preview from pause, or tap it during playback to retrigger. SHIFT + pad clears it. |
 | Platter top | Touch to stop the motor, turn to scratch, and release to resume the previous transport state. |
 | Rim | Nudge up to +/-4% while playing. While paused or held, scrub at quarter speed. |
-| SHIFT + platter | Search a USB track at up to 9 seconds per turn. Forward motion stops at buffered audio. Built-in records use four times the normal top speed. |
+| SHIFT + platter | Search at up to 9 seconds per turn. Forward motion stops at buffered audio. |
 | Tempo | +/-8%. Move the fader to or across the current tempo to pick it up after connection or a panel edit. |
 | SYNC | Match this deck to the other BPM. Tap either SYNC to restore both tempos. |
 | Channel volume | Set gain from 0 to 100%. |
@@ -309,8 +308,8 @@ do not rewrite the mapping or change live playback.
 | Crossfader | Both decks at full channel gain in the center. Either stop isolates one deck. |
 
 The controller leaves SELECT, the piano keys, and the panel FX bank live.
-Only the browser build assigns BROWSE and LOAD. The main cue and any
-held preview belong to the loaded record. From pause, hold a saved pad
+Use BROWSE and LOAD to select tracks. The main cue and any held preview
+belong to the loaded record. From pause, hold a saved pad
 to play from its marker. Releasing it pauses back at that marker. To
 continue, press PLAY before letting go. With the deck already running,
 tap the same pad on successive downbeats to repeat a phrase by hand.
@@ -349,7 +348,9 @@ record. Loading a track alone never requests a flash write.
 
 An absent serial, unreadable store, or a cache full of unsaved or loaded
 records can leave edits in RAM only. Save before editing another full
-batch. Rebooting loses unsaved changes. The demo records use RAM only.
+batch. Rebooting loses unsaved changes.
+
+### Mix Ultra lamps and effects
 
 PLAY blinks at 1.25 Hz when paused or previewing. It stays solid while
 playing, including when your hand holds the platter still. CUE blinks at
@@ -389,10 +390,10 @@ Disconnecting the controller leaves the mix intact.
 Power off the controller while holding a platter. The FM-1 should release
 touch, bend, and momentary cue previews, keep the faders in place, and
 resume scanning. In MIX turn **SELECT** left toward A or right toward B. The
-FM-1 and Hercules share a crossfader. From center, eight detents reach
+FM-1 and controller share a crossfader. From center, eight detents reach
 either end. SELECT navigates in the library and chooses which Beat FX
 to edit in FX. To return both channels to unity, turn SELECT back to
-center or move the Hercules crossfader. Turn the controller back on
+center or move the controller crossfader. Turn the controller back on
 to check reconnection and lamp refresh. If pairing fails, hold HOME
 to record the error code and tap **ENV** to retry. For **BLE FAULT**,
 read the stage on HOME and restart the FM-1. Panel playback remains
@@ -400,20 +401,19 @@ available.
 
 ## USB file browser
 
-Run `./wavegraph-djfm/build-browser.sh` to try the browser with or without
-the Mix Ultra. Connect one FAT32 stick directly through an externally
-powered OTG adapter. The FM-1 needs external power on the USB bus. Use a
+Connect one FAT32 stick through an externally powered OTG adapter.
+The FM-1 needs external power on the USB bus. Use a
 512-byte sector drive with FAT32 at the start of the disk or in an MBR
-partition. Hubs, GPT, and exFAT are outside this experiment. The firmware checks
+partition. DJFM does not support hubs, GPT, or exFAT. The firmware checks
 for chip ID `0x6f01` and relies on the [BSP's USB host DMA requirements][usb].
 
 USB0 detects either a powered drive or a computer. A computer connects
 over USB MIDI in the background. **USB Drive** stays unchecked and
 the screen still says **Connect a powered FAT32 drive**. Only a mounted
-drive supplies a library. The ordinary browser answers identity queries
+drive supplies a library. The default build answers identity queries
 as `FM-1_128` and shows **Install request blocked** on START. Only the
 explicit Firmware Hub build accepts updates from a computer. The
-dedicated bench's remote commands are absent. The Hercules stays on BLE.
+dedicated bench's remote commands are absent. Controllers stay on BLE.
 Sleep keeps USB attached. Unplugging the computer returns the port to
 detection and restores the setup screen or empty decks.
 
@@ -424,28 +424,21 @@ bounded by the original recovery deadline. A failed attempt returns to
 detection with the same pending read and decks. A configured computer
 retires the drive session, so returning to a drive starts a fresh library.
 
-The USB player and Firmware Hub builds include key lock and `phase-fir`.
-Each deck keeps one Q16 playhead for both channels.
-CPU1 reconstructs each stereo frame with a 64-tap fractional-delay FIR
-at the queue rate. The filter reads 31 extra frames on either side of
-the central pair. At incomplete edges, both channels use linear
-interpolation at the same position.
-The cutoff is fixed per rate. Fast forward and reverse strokes can alias.
-
-For a diagnostic build with linear interpolation and no key lock, run
-`./wavegraph-djfm/build-browser.sh --linear`. It uses the same reader and mixer.
-Compare CPU1 PEAK, XR, and BUF on both builds with the same two tracks,
-including a sustained backspin and +8% pitch with a forward rim bend.
-
 ### Stereo key lock
 
-CPU1 runs a phase vocoder alongside the stereo FIR. Each new track
-starts locked at zero semitones. Older build commands that pass
-`--key-lock` still produce the standard USB player.
+Each deck keeps one Q16 playhead for both channels. CPU1 reconstructs
+each stereo frame with a 64-tap fractional-delay FIR at the queue rate.
+The filter reads 31 extra frames on either side of the central pair.
+At incomplete edges, both channels use linear interpolation at the same
+position. The cutoff is fixed per rate. Fast forward and reverse strokes
+can alias.
+
+CPU1 runs a phase vocoder alongside the stereo FIR. Each track loads
+with key lock on at zero semitones.
 
 1. In MIX, turn PRESETS to focus A or B. Check for a bright EDIT button
    and a padlock beside the Camelot key. The offset sits above the key.
-2. Move K1 for A, K4 for B, or the corresponding Hercules tempo fader.
+2. Move K1 for A, K4 for B, or the corresponding controller tempo fader.
    BPM and playback speed change together. At `+0` the deck aims to
    keep the original pitch. Turn ALGORITHM to transpose the focused
    locked deck by up to two semitones in either direction. The rail
@@ -463,7 +456,8 @@ stage times in microseconds in place of the MIDI line while lock is
 audible. F includes onset detection and both forward transforms, P tracks
 and rotates peaks, I covers both inverse transforms, and O covers the
 overlap and PCM conversion. FIR and mixing contribute to the total only.
-Unlock both decks to see the MIDI line again.
+These timings and the MIDI line give way to fresh USB reports.
+To see the MIDI line, pause both decks and let the last report expire.
 
 While a deck plays with lock enabled, the refill interrupt gives the
 current block up to 242 us from the start of service to arrive. A stale
@@ -491,15 +485,13 @@ This uses the software FFT and portable FIR. The mixer tests cover
 the board's lane scaling, resampling banks, and alternating deck schedule.
 
 ```sh
-cargo run --locked -p wavegraph-djfm --features key-lock --example compare-stretch
+cargo run --locked -p wavegraph-djfm --example compare-stretch
 ```
 
-Even with both locks off this build reserves 52 KiB from the two stereo
-queues for processing. Each ring holds 11,520 frames, with a 1,920-frame
-history target and up to 9,600 ahead (200 ms at 48 kHz and
-normal tempo). A long backspin can require an earlier USB read sooner.
-The linear comparison build retains 18,176 frames per deck, with
-6,144 frames of history and up to 12,032 ahead.
+Each stereo ring holds 11,520 frames, with a 1,920-frame history target
+and up to 9,600 ahead (200 ms at 48 kHz and normal tempo). A long
+backspin can require an earlier USB read. Toggling key lock leaves
+that allocation unchanged.
 
 ### Key Sync
 
@@ -590,25 +582,38 @@ contribute only complete windows. Format errors keep their usual notices.
 A pass cannot predict later bitrate peaks, retries, fragmentation,
 or the extra demand of a temporary pitch bend.
 
-The audio reader tracks two contiguous sector ranges. It first reads a
-single sector. If the next sector follows, it reads through the next
-four-sector boundary (eight with `usb-read8`), clipping at the device end.
-The second range lets the decks alternate without discarding each
-other's data. Two more slots keep isolated reads, so crossing a cluster
-boundary on one deck can leave the other deck's FAT entry in cache.
-The reader uses the FAT32 boot sector to find the start of the data
-area. Reads before that boundary stay in the two isolated slots. Even
-adjacent FAT lookups leave both audio ranges intact, and a FAT miss
-between consecutive audio sectors still allows read-ahead. Only an
-exact sector match can satisfy a request. This also applies to audio
-turns during directory and ANLZ scans.
+### Queued USB reads and recovery
 
-The cache belongs to the current USB connection. It holds ten sectors
-by default (5,120 bytes) or eighteen with `usb-read8` (9,216 bytes).
-Non-audio requests clear the tags. A disconnect drops the entire cache.
-After a failed or interrupted read, the server replays just the requested
-sector once the drive passes verification. Read-ahead can resume on the
-next sequential request. After three interrupted or failed multi-sector
+The player caches two runs of eight 512-byte sectors and two isolated
+sectors (9,216 bytes in all). Sequential audio reads stop at the next
+eight-sector boundary or the end of the device. DJFM also checks the
+FAT32 data area so adjacent FAT lookups leave both audio runs intact.
+Only an exact sector match can satisfy a request.
+
+Full 4 KiB reads use the USB0 interrupt to advance the command, receive
+64 packets, and collect status. This follows the design described in
+[substatica's FLUTTER](https://github.com/substatica/flutter-fm1/blob/27bcdef17658a3ef5937696aa4f95e86138a74bf/docs/DESIGN.md#L468-L511).
+Short reads and single-sector retries retain the ordinary read path.
+
+A WAV or AIFF packet can queue a second READ(10) when it needs bytes
+past the first 4 KiB. The first run must continue a cached range at
+an eight-sector boundary, and both runs must fit on the device and
+in one confirmed FAT32 data cluster. A cluster of eight sectors cannot
+qualify. A header, a seek without a known packet range, and compressed
+audio use ordinary reads. Queueing never advances a file cursor.
+FAT still requests each sector by address.
+
+The interrupt fills the replacement cache page for the first read and
+the BSP's 4 KiB staging buffer for the second. The other page stays
+intact. Service can publish the first requested sector while the second
+read runs. Further requests wait for both commands to finish. A matching
+request promotes the staged result. An intervening physical transfer
+can discard it.
+
+A non-audio request or disconnect clears the cache tags. After a failed
+or interrupted read, the server retries the pending sector alone once
+the drive passes verification. Read-ahead can resume on the next
+sequential request. After three interrupted or failed multi-sector
 reads on the same logical mount, the server uses single-sector commands
 and keeps both isolated cache slots. A quick reconnect keeps the count.
 A new mount starts at zero.
@@ -618,20 +623,17 @@ gets priority and the display waits at least 30 ms between paints.
 Below 100 ms it waits at least 60 ms. Controls and audio keep their
 normal cadence.
 
-During audio reads, Service coalesces self-wakes from the polled driver.
-It yields after 256 local polls or a soft budget of 250 microseconds,
-whichever comes first, and explicitly requests another turn. This also
-covers the command and status wrappers in IRQ mode. An armed IRQ batch
-ends local polling immediately. Non-audio reads use the normal task
-waker throughout. Panel and DAC interrupts and recovery deadlines remain
-in effect.
+For audio reads that need software polling, Service groups up to
+256 polls within a soft budget of 250 microseconds before yielding.
+Once an interrupt transfer is armed, Service polls again with its real
+waker before sleeping so a completion during the handoff cannot be lost.
+Non-audio reads use the normal task waker throughout.
 
-The port and FAT reader share one task. If the reader asks for the next
-audio sector after the port has already polled, the task can pass control
-back to the port immediately. It allows up to four extra polls
-(eight during a hinted PCM read), checks a 250 microsecond budget
-between polls, and yields when a physical read is still pending. The two
-cache ranges retain the same handoff budget at either width.
+The port and FAT reader share one task. If the reader asks for another
+cached sector after the port has already polled, the task can pass
+control back immediately. It allows four extra polls (eight for a known
+PCM packet), checks a 250 microsecond budget between polls, and yields
+when a physical read is still pending.
 
 The first reconnect starts detection immediately. The BSP requires 25 ms
 to settle and 100 ms of stable samples. Further storage attempts back off
@@ -651,10 +653,12 @@ fresh. If the connection stays down, **USB drive unavailable** appears,
 the decks clear, and background probes continue. No write or LOAD is
 replayed. HOME dismisses the alert and returns to the decks.
 
-The first panel load defaults to A. The two
-headers show the loaded records while you browse. LOAD checks the file
-by reading up to 12 bytes, then replaces the stopped deck immediately.
-You can mix any two of these stereo formats. ANLZ is optional.
+### Supported tracks
+
+The first panel load defaults to A. Both track titles stay visible
+while you browse. LOAD checks the file header and playback budget
+before replacing a stopped deck. You can mix any two supported stereo
+formats that fit the budget. ANLZ is optional.
 
 | File | Sample rate | Encoding |
 | --- | --- | --- |
@@ -664,9 +668,8 @@ You can mix any two of these stereo formats. ANLZ is optional.
 | WAV | 44.1 or 48 kHz | Packed 16-bit or 24-bit integer PCM, including extensible PCM |
 | AIFF | 44.1 or 48 kHz | 16-bit or 24-bit integer PCM, including AIFF-C `NONE`, `twos`, and `sowt` |
 
-All browser builds include [AAC playback](src/stream/player/aac.rs).
-CPU0 decodes MP3 with software DCTs and AAC with a software FFT for
-the inverse MDCT. CPU1 owns the hardware FFT for key lock. Each AAC
+CPU0 decodes MP3 with software DCTs and [AAC](src/stream/player/aac.rs)
+with a software FFT for the inverse MDCT. CPU1 owns the hardware FFT for key lock. Each AAC
 deck keeps its own overlap and noise history. Decoding borrows 5,120
 float slots in the unused tails of the shared PCM planes.
 
@@ -767,7 +770,9 @@ retiming feedback. Pause keeps the last repeat spacing while the
 tail decays. The meters and deck readouts sit on black. Adjusted BPM
 and pitch are mint on A and orange on B. The Camelot key and clocks
 stay white. With key lock off, the rail shows the original
-key and pitch follows tempo. There is no gapless trim in this image.
+key and pitch follows tempo. DJFM does not trim encoder padding.
+
+### Browsing and loading
 
 | Action | FM-1 | Mix Ultra |
 | --- | --- | --- |
@@ -781,16 +786,12 @@ key and pitch follows tempo. There is no gapless trim in this image.
 | Go up | SEL on `..` | Click BROWSE on `..` or SHIFT + BROWSE |
 | Return to the decks | HOME | Use HOME on the FM-1 |
 
-The test image opens with a short scratch over filtered noise. Start
-with MASTER low. The waveforms follow the same moving head as the startup
-sound. Loading a track interrupts the intro.
-
-A folder, missing file, or playing deck leaves the picker open. Hercules
-LOAD returns to the decks after assignment. A later decoder error appears
-on the selected deck. After a browser action fails, tap HOME
-to exit, release it, and hold HOME again. A retained USB error line replaces the bottom row
-of counters until reboot or the next failed action. Photograph the
-whole line. No log file is written to the drive.
+A folder, missing file, or playing deck leaves the picker open. The
+Mix Ultra's LOAD buttons return to the decks after assignment. A later
+decoder error appears on the selected deck. After a browser action fails,
+tap HOME to exit, release it, and hold HOME again. A retained USB error
+line replaces the bottom row of counters until reboot or the next failed
+action. Photograph the whole line. No log file is written to the drive.
 
 The first library page depends on the drive. A catalog starts on the first
 artist folder, or the first song if there are no artist credits. Click
@@ -892,7 +893,7 @@ the live crossover can assign different colors to the same sound.
 
 Monochrome PWV3 stores intensity in its upper bits. DJFM can only
 color these peaks after decoding the matching PCM. With the full
-scratch history retained, the standard USB build has room for 9,600
+scratch history retained, the player has room for 9,600
 frames ahead of the playhead, about 200 to 218 ms. Most of the two
 seconds below it can stay green even on pause.
 When equally tall peaks share a pixel, a measured hue wins over green
@@ -926,7 +927,7 @@ speed up audio seeking or replace missing samples.
 - **Live detail** uses the actual decoded PCM when there is no usable detail
   window, even when a PWAV overview exists. Files mode always uses this
   path. The decoder keeps 256 peaks, one per 512 source frames. With full
-  scratch history in the standard build, up to 9,600 frames remain for read-ahead
+  scratch history, up to 9,600 frames remain for read-ahead
   (218 ms at 44.1 kHz or 200 ms at 48 kHz at normal speed). After a backspin,
   the display keeps peaks ahead of the returning playhead until the ring
   reuses their slots. The lower edge can still go blank for audio that has
@@ -960,6 +961,8 @@ or retiring its logical mount clears them. All generated data stays in SRAM.
 DJFM never writes to the DJ drive. It saves USB main cues and hot cues
 in internal flash while both decks are stopped.
 
+### HOME diagnostics
+
 For a hardware check, start one MP3 on A and browse for a different MP3.
 Verify that LOAD 1 protects A and LOAD 2 returns to the decks with the
 new title on B. Start B, crossfade between them, then pause and
@@ -976,7 +979,7 @@ have arrived. **LAST USB** reports a saved fault, including one that
 has already cleared. The current deck labels follow the message when
 space permits.
 
-In the browser build A and B show milliseconds of decoded audio ahead
+A and B show milliseconds of decoded audio ahead
 of each playhead, or available history while holding reverse.
 IN and RUN each show A+B in milliseconds per second of
 source audio. Each deck gives an initial estimate after 3,456 frames,
@@ -1000,210 +1003,53 @@ describes the tracks on the decks. Multiply the sum by 1.08 to compare
 with the 900 ms/s budget. For example, 690+0 fits, as does 690+143.
 At 690+144 the second track would take the pair over budget.
 
-### Compare four and eight sectors per USB read
+The meter collects successful drive reads even with HOME closed. Hold
+HOME after a LOAD trial with Bluetooth connected or off. While the
+latest report is less than two seconds old, two rows replace LAST LOAD
+and the MIDI or key lock timings. Pairing and radio errors take priority.
+Each report ends on the first completed read at least one second after
+the previous report. The window includes FAT, waveform, and LOAD reads.
 
-These optional diagnostics use the ordinary USB browser with key lock.
-Build the control first and keep each image before building the other.
+| Field | Meaning |
+| --- | --- |
+| L | Last LOAD trial, A+B in ms/s before the pitch allowance |
+| T | Elapsed wall time in ms |
+| S | Number of 512-byte sectors read |
+| C | Successful drive calls. A queued pair counts as one call and 16 sectors. |
+| U | Single-sector calls |
+| D | Total read time in ms, including waits |
+| Q | Pairs issued |
+| H | Queued second reads promoted to the cache |
+| X | Maximum gap in microseconds between the first command's status and the next command in a pair |
+| Number between X and W | 8 normally, 1 after the mount has disabled bursts |
+| W | Data packets serviced by the watchdog |
 
-```sh
-./wavegraph-djfm/build-browser.sh --features usb-meter
-./wavegraph-djfm/build-browser.sh --features usb-read8
-```
+Compare D/T (fraction of time spent reading), D/S (ms per sector), both
+decks' reserves, BUF, and XR over the same passage. Skip LOAD and idle
+intervals. Compare H with Q across several reports because a hit can
+arrive in a later window. With two compressed tracks Q should stay zero.
+During steady WAV or AIFF playback, a low H/Q ratio means many second
+reads went unused. Check interrupt delivery if W climbs.
 
-The second feature includes the same meter. It doubles both read-ahead
-runs to eight sectors each. It still allows four fresh cache handoffs
-per task poll and the same 250 µs soft budget. The FLAC trial drains
-one configured run and keeps the timed sample at 8 KiB.
+Opening HOME updates the 240 x 56 header (240 x 38 with overviews hidden)
+and leaves the waveform lanes in place. During playback, jogs, and scrubs,
+routine header changes refresh at most four times a second. Link, radio
+status, fault, and LOAD changes bypass that limit. A pending change
+survives until the next refresh.
 
-The extra 4 KiB lives in the USB future on CPU0's user stack. Only
-the eight-sector diagnostic reserves 44 KiB there instead of 41 KiB.
-Check the linked image with the browser stack profiles, including the
-4 KiB radio startup margin, before testing a new revision. SRAM is
-tight. The supervisor, CPU1 and guard reservations stay in place.
+### USB hardware checks
 
-The meter accumulates completed reads with HOME closed. Opening HOME
-displays the latest fresh report. Changing HOME alone replaces only the
-240 × 56 header (240 × 38 without overviews), preserving the waveform lanes.
-During playback, jogs and scrubs, routine header changes refresh at most
-four times a second. Link, radio status, fault and LOAD changes bypass
-that limit. A pending change survives until the next refresh.
+Start with the BSP's [queue qualification procedure](https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.7/docs/usb-dma/usb66q.md)
+and `usb-queue-stress` on expendable media when qualifying new hardware
+or a USB driver change. Check every byte against a known pattern across
+sectors 4 and 8. Verify EP0 and EP1 DMA retirement, reset drainage,
+enumeration, control retries, unplug during each phase, reattachment,
+rescan, and switching to MIDI and back on the board.
 
-Hold HOME with BLE connected or off after a LOAD trial. Two rows
-replace LAST LOAD and the normal BLE or key lock timings while read
-reports are fresh. Pairing and fault messages still take priority.
-
-- **L** shows the last trial as A+B. **T** is elapsed wall ms, ending
-  on the first completion at least one second after the previous report.
-  **S** counts 512-byte sectors, **C** successful drive read calls and
-  **U** single-sector calls.
-- **D** gives total elapsed read ms from first poll through completion.
-  **G** is the part of D between outer polls. An armed packet can finish
-  during G. Polling, copying, interrupts and device waits can all be in
-  D minus G. **M** gives the longest call rounded up to ms.
-- **4=x/y/j** or **8=x/y/j** shows the configured width. For full-width
-  calls, x is mean µs when starting at the end of the preceding successful
-  call, y is mean µs when starting elsewhere, and j counts the latter.
-  Zero can mean no samples. The first read after reconnect has no
-  predecessor. **1=** means the mount disabled bursts after three
-  failed or cancelled bursts. The server reports that state directly.
-
-Counts include FAT, waveform and LOAD reads. A drive call can retry
-internally. Failed calls and cancelled sessions do not publish a sample.
-A call is charged to its completion interval. Skip idle or LOAD intervals.
-D/T is the fraction spent in drive reads. Compare D/S and S/C over
-several intervals of the same passage at the same speeds and settings.
-A jump can also mean a FAT lookup or a new extent of the same file.
-
-Compare both runs at matching playhead positions before and during
-starvation. Use changes in BUF, both leads and XR to judge the result.
-Lower D/S with longer M can still cost a deadline. If average latency
-for adjacent full eight-sector reads approaches twice the four-sector
-value, very little of the time is fixed per command. A much smaller
-ratio suggests the larger reads amortize meaningful fixed overhead.
-G alone cannot distinguish device delay from delayed packet service.
-
-### Play two PCM tracks with queued reads
-
-From the workspace root, build the opt-in USB player with key lock.
-
-```sh
-./wavegraph-djfm/build-browser.sh --features pcm-queue
-```
-
-At normal speed, stereo 16-bit PCM needs four bytes per frame. A
-44.1 kHz track alongside a 48 kHz track needs 368,400 bytes/s. Two
-48 kHz tracks need 384,000 bytes/s, before USB and filesystem overhead.
-
-The decks share one slot for a second 4 KiB read. Switching decks at
-a packet boundary can evict that data before the first deck uses it.
-Only WAV and AIFF packets that need bytes beyond the first run can
-queue a second READ(10). A header read, a seek without a known packet
-range, or a FLAC, MP3, or AAC frame keeps ordinary multi-sector reads
-without chaining. Both `pcm-queue` and `usb-queue` use this policy.
-FAT still supplies each requested sector. A packet hint never advances
-the cursor or changes sample conversion, resampling, or key lock.
-
-This mode includes eight-sector reads, whole-command USB0 interrupts,
-one queued successor, and HOME diagnostics. It uses the existing two
-cache pages. Follow the queue and stack checks below before adopting
-a new image. Omit the features for the standard browser.
-
-CI builds the `wavegraph-djfm-pcm` app-only artifact with
-`./wavegraph-djfm/build-browser.sh --features pcm-queue`.
-For the pi32v2 toolchain and package recipe, see the `pcm` job in
-[DJFM CI](../.github/workflows/wavegraph-djfm.yml). Check the linked
-ELF with `bash wavegraph-djfm/tests/pcm-stack.sh "$elf" reports` using
-GNU nm, jq, Rust, Stackgauge, and pi32v2 llvm-objdump. These
-measurements cover selected call paths. They do not bound every
-possible interrupt interleaving.
-
-### Compare polling with USB0 interrupts
-
-Use `fm1` 0.3.7 and `fm1-fat32` 0.3.1 or compatible later releases.
-Use the same qualified drive, read width and passage for each pair of
-builds. Keep the USB0 host's hardware
-qualification requirements in force. Build with the project's pi32v2
-toolchain, which supports evaluating conditional tasks before RTICX expands.
-
-```sh
-# Eight-sector polling control, then interrupt-driven bulk IN
-./wavegraph-djfm/build-browser.sh --features usb-read8
-./wavegraph-djfm/build-browser.sh --features usb-read8,usb-irq
-# Four-sector polling control, then interrupt-driven bulk IN
-./wavegraph-djfm/build-browser.sh --features usb-meter
-./wavegraph-djfm/build-browser.sh --features usb-irq
-```
-
-An armed snapshot can be stale. Service polls the same future again
-with its real waker before sleeping. The BSP checks completion and
-registers the waiter under one lock. If completion beats the snapshot,
-the next local poll or bounded self-wake picks it up.
-
-IRQ 9 runs at priority 2. TIMER5 calls the watchdog on the 100 Hz
-logical tick. Service and Draw stay at priority 1. EP0 and
-EP1 RX take turns using the same full 2 KiB DMA arena. The other host
-array grows to 4 KiB and stays CPU-only for this attachment. A 4 KiB read
-uses one READ(10) and one 64-packet batch, with no task handoff in the
-data phase. The IRQ copies each retired packet into CPU staging. Only
-Service copies the batch into the sector cache. At the same width, both
-builds reserve the same cache. IRQ builds move 2 KiB of the supervisor
-stack reservation to staging, leaving 42 KiB. Verify the final image's
-stack gap and startup margin for each feature combination. In addition to
-the six browser paths, use `tests/stack/usb0.toml` from USB0 and
-`tests/stack/usb0-watchdog.toml` from TIMER5 on the supervisor stack.
-
-### Compare data-only and whole-command interrupts
-
-Build the data-only control (D64) with `--features usb-read8,usb-irq`.
-For C66 use `./wavegraph-djfm/build-browser.sh --features usb-command`.
-This enables both features and lets USB0 advance the two wrapper
-transitions of full eight-sector reads, following
-[substatica’s FLUTTER](https://github.com/substatica/flutter-fm1/blob/27bcdef17658a3ef5937696aa4f95e86138a74bf/docs/DESIGN.md#L468-L511).
-Service submits the command, checks status, drains the 4 KiB stage and
-submits the next read. Shorter reads retain the normal path.
-I and W still count data packets. The USB66 bench also counts wrapper
-assists and measures pairs with the second request already prepared.
-
-C66 takes an additional 256 bytes from the CPU0 supervisor stack,
-leaving 42,752 bytes. Add the `usb0-cbw` and `usb0-csw` stack profiles
-and both `usb0-watchdog-*` counterparts. Repeat the player setup and
-catalog checks. The BSP supplies the standalone `usb66-stress`
-example and its qualification guide in `docs/usb-dma/usb66.md`.
-
-### Compare a queued successor with C66
-
-Build the experiment with `./wavegraph-djfm/build-browser.sh --features usb-queue`.
-Qualify `usb-queue-stress` first. The
-ownership argument and read-only procedure are in the
-[BSP queue notes](https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.7/docs/usb-dma/usb66q.md).
-
-For an eligible PCM packet, the first read must continue a cached AUDIO
-run at an eight-sector boundary. The two full eight-sector reads must
-fit within one confirmed FAT32 data cluster.
-Both ranges must fit on the device and volume. An eight-sector cluster
-cannot qualify. The queue predicts a physical read only. It never moves a
-file cursor or gives the decoder credit for a predicted sector.
-
-The two existing cache runs move out of the task frame into permanent
-storage. The queued build reserves 37,120 bytes for CPU0 startup
-and 41 KiB for its supervisor stack. The interrupt gets exclusive
-ownership of the evicted page for the first read and fills the BSP's
-usual 4 KiB stage for the second. The other run remains intact.
-Service can publish the first requested sector while the second read
-runs. Further requests, including hits, wait for the pair to retire.
-An intervening physical transfer can evict the staged result.
-Ordinary session exit withdraws interest and retains the owner
-through the original deadline. Errors or timeout still end the attachment.
-
-For this feature replace the session stack profile with
-`cpu0-queue-session.toml`, and add `usb0-chain`, `usb0-victim` and their
-`usb0-watchdog-*` counterparts to the C66 checks. Keep the startup
-reserve and inter-stack gap checks on the exact linked image.
-
-On queue builds HOME shows D (read wall time in ms), Q (issued pairs),
-H (promoted successors), X (maximum CSW-to-CBW gap in µs), the current
-read width and W (watchdog data packets). One pair counts as one call C
-and 16 sectors S. A hit may occur in a later window. Compare H and Q
-over a whole passage, together with BUF, XR, and reserve minima.
-Expect Q to stay at zero when both decks play compressed files. During
-steady PCM playback, a low H/Q ratio means many second reads went
-unused. Keep C66 as the control.
-
-Qualify on expendable media first. Compare every byte against a known
-pattern across sector 4 and sector 8. Check enumeration, control retries,
-unplug during each phase, reattachment, and switching to MIDI and back.
-Verify EP0/EP1 DMA retirement and reset drainage on the actual board.
-For the playback comparison, collect counters with HOME closed, then
-repeat with the same diagnostic redraw policy on both builds.
-
-In the second HOME row, the number after M's value is the read width.
-**I** counts data packets retired by USB0 and **W** counts data packets
-retired by the watchdog since the previous sample. Expect about eight
-packets per sector on clean reads. A high W fraction suggests checking
-interrupt delivery before interpreting throughput. G now includes useful
-interrupt work. Compare D/S, the longest call M, BUF growth, XR and the
-two reserves through the same section. Check data integrity, error recovery,
-unplug during a read, rescan and MIDI handoff before any live use.
+For each firmware candidate, play the same passage with HOME closed,
+then open HOME and repeat. Watch both leads, BUF, and XR during display
+updates. Repeat with the library open and with effects enabled. Check
+the [linked stack budgets](#player-stack-checks) for that exact build.
 
 ### Additional playback checks
 
@@ -1230,11 +1076,12 @@ starts quietly. On refusal, check LAST LOAD and verify that the previous
 track and cues still work. For accepted pairs compare LAST LOAD with IN
 at neutral tempo and check for dropouts at +8% on both decks.
 
-If accepted, play two different 48 kHz stereo AIFFs at neutral tempo for a minute.
-Compare the A and B leads, IN, RUN, BUF, and XR with one deck playing
-and with both. Use 16-bit files first, then 24-bit files. The two
-tracks together require 384,000 or 576,000 audio bytes per second,
-respectively. Repeat with the same material in WAV and swap decks.
+Play a 44.1 kHz stereo AIFF beside a 48 kHz AIFF at neutral tempo for a
+minute. Try a second pair with both tracks at 48 kHz. Compare the A and B
+leads, IN, RUN, BUF, and XR with one deck playing and with both. At 16 bits
+these mixes require 368,400 and 384,000 audio bytes per second respectively,
+before filesystem and USB overhead. Repeat with WAV, swap decks, and try
+24-bit copies. Two 24-bit 48 kHz tracks need 576,000 bytes per second.
 
 Set two distant pads on an MP3 and clear one while B plays. Stop
 both decks and let a four-beat master Echo fade. Wait for SAVE to
@@ -1266,33 +1113,52 @@ Leave it unplugged for over eight seconds and check for a single
 **USB drive unavailable** alert. Insert a different drive. Neither
 of the original tracks should resume.
 
-To check a controller mapping, highlight a track and press LOAD 1.
-Click BROWSE to reopen the picker, then press LOAD 2. Hold HOME without
+To check the Mix Ultra mapping, highlight a track and press LOAD 1.
+Click BROWSE to reopen the picker, then press LOAD 2. Leave both decks
+paused for two seconds after reading stops, then hold HOME without
 moving any faders. The MIDI line shows the last three Note On or nonzero
 CC messages, newest first. Expect `920D7F 90007F 910D7F` for full-velocity
 presses. Releases do not displace the button events.
+
+## First mix with the built-in records
+
+Run `./wavegraph-djfm/build-demo.sh` to build the standalone panel demo.
+It needs no drive or controller. Two records in C minor loop after 32 bars
+at 128 BPM. Use the USB player for Bluetooth MIDI and your own tracks.
+
+1. Start with MASTER low. Both records are stopped. Press PLAY to start
+   **A, Silver Box**. Listen for the 303 slides over the 909 kick.
+2. Turn PRESETS right to focus **B, Night Shift**. Lower K3 and start B
+   on a downbeat. Bring K3 up to hear the swung organ chords and 808.
+3. Watch the red kick transients approach the white line from below.
+   If B hits early, hold D#5 briefly to drag it back. If it hits late,
+   push it with F#5. The two decks run independently.
+4. When A drops its kick in bars 13 through 16, let B carry the low end.
+   Turn PRESETS left, press FX, and sweep K1 clockwise to take the bass
+   out of A. Press SEL to punch in a one-beat echo. Return K1 to center
+   when A comes back. B has its own breakdown in bars 21 through 24.
 
 ## Try it without a board
 
 Run these commands from the workspace root with the host Rust toolchain.
 
 ```sh
-cargo test --locked -p wavegraph-djfm --all-features
+cargo test --locked -p wavegraph-djfm
+cargo test --locked -p wavegraph-djfm --no-default-features
 cargo run --locked -p wavegraph-djfm -- target/djfm-preview --frames
 ffplay -f s16le -ar 44118 -ac 2 target/djfm-preview/mix.s16le
 ```
 
-The host plays a 16-bar score through the same panel routing, mixer, and
-240 x 240 painter. It writes a 30-second stereo take and five PPM stills
-by default. Add `--features hercules` before the standalone `--` to simulate
-a MIDI connection, crossfades, and a packet gap without a radio. This
-adds a sixth still showing the connection light. Use `--features browser`
-to see `empty.ppm`, `library.ppm`, `loaded.ppm`, `browser.ppm`, and `decks.ppm`
-from a FAT32 volume in memory. The extra stills show startup, MIDI history, and
-connection loss in `waiting.ppm`, `mounted.ppm`, `connected.ppm`,
-`midi.ppm`, and `lost.ppm`. With `--frames` it
-writes all 900 images at 30 fps. To make a
-video, run the following command with FFmpeg.
+The host plays a 16-bar score through the panel routing, mixer, and
+240 x 240 painter. It writes a 30-second stereo take and a selection
+of PPM stills. The default preview simulates a MIDI connection,
+crossfades, and a packet gap. It also shows startup, the library on
+an in-memory FAT32 volume, loaded decks, and connection loss. To
+preview the panel demo alone, add `--no-default-features` before the
+standalone `--`.
+
+With `--frames`, the preview writes all 900 images at 30 fps. Use FFmpeg
+to combine these with the audio.
 
 ```sh
 ffmpeg -framerate 30 -i target/djfm-preview/frame-%04d.ppm \
@@ -1309,7 +1175,7 @@ playhead, and how equal peaks share a pixel. To run those
 checks with Kani installed, use the following command.
 
 ```sh
-cargo kani -p wavegraph-djfm --bin wavegraph-djfm --features browser --harness color_checks --output-format terse
+cargo kani -p wavegraph-djfm --bin wavegraph-djfm --harness color_checks --output-format terse
 ```
 
 The PCM proof crate compiles the player's read planner against cache
@@ -1335,26 +1201,33 @@ DJFM uses `fm1-controls` 0.3.1 for the function buttons and `fm1` 0.3.7
 for USB0 and `AsyncDisplay::write_rect_rows`. The BSP also provides
 [`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.7/fm1/cpu1/fn.start_with_timers.html)
 for starting the audio worker after radio calibration.
-From the workspace root, run `./wavegraph-djfm/build-browser.sh` for
-the USB player or `./wavegraph-djfm/build.sh` for the standalone demo.
-With Cargo's default output directory, the application package is
-`target/pi32v2-none/firmware/wavegraph-djfm.fwsc`.
+From the workspace root, choose the package you need.
 
-Ordinary builds use `FM-1_128`. For the same player with key lock,
-the Felucca loader, and the installer, use a separate output directory.
+| Command | Package |
+| --- | --- |
+| `./wavegraph-djfm/build.sh` | USB player for M-Flasher |
+| `./wavegraph-djfm/build.sh --firmware-hub` | Same player with the Felucca loader and USB MIDI installer |
+| `./wavegraph-djfm/build-demo.sh` | Standalone panel demo with two built-in records |
+
+`./wavegraph-djfm/build-browser.sh` remains an alias for the USB player.
+Both player packages include queued USB reads, controller support, FIR
+resampling, and key lock. Each build writes
+`target/pi32v2-none/firmware/wavegraph-djfm.fwsc` by default. Use a
+separate output directory to keep several packages.
 
 ```sh
-CARGO_TARGET_DIR=target/hub ./wavegraph-djfm/build-browser.sh --firmware-hub
+CARGO_TARGET_DIR=target/hub ./wavegraph-djfm/build.sh --firmware-hub
 ```
 
-The package and MIDI identity append the numeric version to 128.
+The default player and demo use product ID `FM-1_128`.
+The Hub package and MIDI identity append the numeric version to 128.
 For example, 0.3.0-pre becomes `FM-1_12800300`. Set `FM1_FELUCCA_BSP`
 to a local Git repository containing the pinned loader to skip fetching.
 The [installation notes](INSTALL.md) describe the host's access.
 
 Before listing a release, test the exact package on hardware. Install
 from V15 and another custom firmware, query the identity after wake,
-swap a playing drive for the computer with the Hercules connected,
+swap a playing drive for the computer with a BLE controller connected,
 and install another firmware from DJFM. Check recovery on a test unit.
 
 Set the package version in `wavegraph-djfm/Cargo.toml` and update
@@ -1376,21 +1249,33 @@ M-Bootloader installed, hold REC while powering on, connect USB, choose
 Keep a known-good application handy. Use the same REC procedure if an
 experiment stops responding.
 
-### Browser stack checks
+### Player stack checks
 
-CI runs the boot test and Stackgauge against the same browser build.
-The emulator models the active-low D+ pull-down result on an empty port.
-The boot test requires repeated passive samples, an idle USB protocol
-engine, and LCD progress beyond the splash. The normal browser reserves
-41 KiB for CPU0 startup and 44 KiB for the supervisor (42 KiB with
-`usb-irq`). The optional
-eight-sector read diagnostic uses 44 KiB for startup as well. The second
-USB role uses 4 KiB previously reserved for the supervisor, preserving
-both PCM queues.
+[DJFM CI](../.github/workflows/wavegraph-djfm.yml) runs the boot test
+and Stackgauge on both the default and Hub players. The emulator models
+the active-low D+ pull-down on an empty port. The test requires repeated
+passive samples, an idle USB protocol engine, and LCD progress past
+the splash. A separate emulator test plays and pauses the demo records,
+checks stereo output, and verifies that only the playing deck scrolls.
+The Pages WebAssembly emulator also checks silence before PLAY and
+audio after it. These checks cover functionality, not real-time speed.
+
 The [profiles](tests/stack) cover CPU0 radio startup, decoder setup,
-catalog reads, and the CPU1 mixer handoff. See the `browser-stack` job
-summary for the budgets and the `wavegraph-djfm-stack` artifact for the
-individual call paths.
+catalog reads, the CPU1 mixer handoff, and the USB0 interrupt and TIMER5
+watchdog paths. The player reserves 37,120 bytes for CPU0 startup and
+41 KiB for the supervisor. Two 4 KiB cache pages occupy permanent
+storage outside the task frame. The linked image must retain at least
+1 KiB between stacks.
+
+See the `pcm-stack` job summary and the `wavegraph-djfm-browser-stack`
+and `wavegraph-djfm-hub-stack` artifacts. To repeat the checks from the
+workspace root, use GNU nm, jq, Rust, Stackgauge, and pi32v2 llvm-objdump
+with the exact player ELF.
+
+```sh
+OBJDUMP="$PI32V2_BIN/llvm-objdump" bash wavegraph-djfm/tests/pcm-stack.sh \
+    target/pi32v2-none/firmware/wavegraph-djfm reports
+```
 
 During radio startup, CPU0 holds the USB service future on its user
 stack. Initialize the listing in place. The catalog scan, trial decoder,
@@ -1410,10 +1295,11 @@ This margin does not bound every interrupt interleaving.
 
 ### Local emulation
 
-To test the linked application in [fm1-emu][emu], prepend the 288 bytes
-between the emulator's XIP base and the application's first instruction.
+For the panel demo in [fm1-emu][emu], prepend the 288 bytes between the
+emulator's XIP base and the application's first instruction.
 
 ```sh
+./wavegraph-djfm/build-demo.sh
 cd target/pi32v2-none/firmware
 mkdir -p work
 head -c 288 /dev/zero > djfm.xip.bin
@@ -1426,7 +1312,7 @@ FM1_LCD_TIMED=1 fm1-emu --bin djfm.xip.bin --entry 0x02000120 --ms 1750 \
 ## Dedicated Linux bench
 
 The regular build has no USB MIDI remote reset. For an isolated test unit,
-run `./wavegraph-djfm/build.sh --features bench` and keep that package under
+run `./wavegraph-djfm/build-demo.sh --features bench` and keep that package under
 a separate name. All builds write the same output path. Only the qualified
 0x6f01 chip profile enables the BSP's copied USB MIDI path. It relies on the
 same DMA assumptions as WaveGraph FM-1. Any sender on that port can start
@@ -1464,7 +1350,7 @@ REC and the power switch independently of the firmware.
 
 ## Where the sound comes from
 
-For the demo images [the build script](build.rs) synthesizes 36 beats
+For the demo, [the build script](build.rs) synthesizes 36 beats
 at 52,428.8 Hz. Each beat occupies 12,288 bytes after low-pass filtering,
 decimation by two, and signed square-root companding. A 128-entry score
 per deck selects the beats. This trades source fidelity for immediate
@@ -1479,17 +1365,17 @@ CPU0 alternates between decks using the in-tree [MP3](../codecs/wavegraph-mp3),
 decoders. They share a 28,674-byte
 packet buffer and two 4,608-sample, 32-bit planes. MP3 uses 1,152 samples
 per plane and borrows the next 2,304 words of the left plane for both
-channels' spectral coefficients. The browser firmware selects MP3's
+channels' spectral coefficients. The player selects MP3's
 `compact-pow43` table and FLAC's AC791N dot product for the 32-tap LPC
 kernel. The shorter predictors keep the coefficients in registers where
-possible. Each standard deck queues 11,520 stereo PCM16 frames, including for
+possible. Each deck queues 11,520 stereo PCM16 frames, including for
 24-bit FLAC input. Both queues together occupy 90 KiB of SRAM.
 The two reverb tanks use three bytes per signed Q23 sample, saving
 8,524 bytes.
 The queue refills in whole packets and can be partly full during normal
 playback. A full reconnect takes longer than the buffered audio lasts.
 The DAC task copies at most 320 stereo frames per strip into the next
-CPU1 block, or 258 with `--linear`. Key lock can copy an extra 1,664
+CPU1 block. Key lock can copy an extra 1,664
 stereo frames for one deck per block. It never waits on USB.
 Host previews retain the demo bank for regression tests.
 
@@ -1516,7 +1402,7 @@ DMA buffer. On large rectangles, the BSP transmits one half while DJFM
 fills the other. A busy display coalesces refresh requests. Only accepted
 audio blocks advance the displayed positions.
 
-All builds render on CPU1. The Hercules and browser builds need the BSP's
+All builds render on CPU1. The USB player uses the BSP's
 `cpu1::start_with_timers` API. CPU0 takes the board and calibrates the
 radio with CPU1 held. CPU0 then starts the worker using the running
 TIMER4 counter and waits for the first block before starting the DAC.

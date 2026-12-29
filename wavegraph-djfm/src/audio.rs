@@ -1,5 +1,5 @@
 //! Each stereo strip has independent left and right filter histories.
-//! Hercules adds three bands of EQ ahead of each filter. Both sides share
+//! The USB player adds three bands of EQ ahead of each filter. Both sides share
 //! a fader and send their center signal to one room per strip. Independent
 //! Beat FX follow both faders. Master mode reuses A's unit after summing
 //! the dry strips, retiring both strip returns.
@@ -20,7 +20,7 @@ use wavegraph_fm1_core::{AudioBlock, OUTPUT_FRAMES, OutputBlock, Render};
 use wavegraph_fx::{
     Delay, DjFilter, Flanger, FlangerControls, Message, REVERB_SAMPLES, Slicer, SlicerControls,
 };
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 use wavegraph_fx::{EqControls, ThreeBandEq};
 use wavegraph_lfo::PhaseControl;
 
@@ -51,7 +51,7 @@ pub(crate) struct Block {
     pub intro: crate::startup::Intro,
     #[cfg(feature = "browser")]
     pub usb: [crate::stream::Window; 2],
-    #[cfg(feature = "key-lock")]
+    #[cfg(feature = "browser")]
     pub(crate) analysis: crate::key_lock::Input,
     pcm: OutputBlock,
 }
@@ -60,7 +60,7 @@ impl Block {
     pub const fn new() -> Self {
         Self {
             settings: Controls::new().decks,
-            #[cfg(feature = "key-lock")]
+            #[cfg(feature = "browser")]
             analysis: crate::key_lock::Input::new(),
             fx: BeatRack::new(),
             #[cfg(feature = "browser")]
@@ -79,30 +79,30 @@ impl Block {
                 misses: [0; 2],
                 render_us: 0,
                 fps: 0,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "browser")]
                 positions: [0; 2],
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "browser")]
                 revisions: [0; 2],
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "browser")]
                 link: crate::radio::LinkState::Off,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "browser")]
                 peer: None,
                 ticks: 0,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "browser")]
                 rx: 0,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "browser")]
                 gaps: 0,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "browser")]
                 tx: 0,
                 #[cfg(feature = "browser")]
                 midi: [[0; 3]; 3],
                 #[cfg(feature = "browser")]
                 packet_aes: crate::radio::PacketAes::Unknown,
-                #[cfg(feature = "key-lock")]
+                #[cfg(feature = "browser")]
                 key_fault: false,
-                #[cfg(feature = "key-lock")]
+                #[cfg(feature = "browser")]
                 locked: [false; 2],
-                #[cfg(feature = "key-lock")]
+                #[cfg(feature = "browser")]
                 lock_us: [0; 4],
                 #[cfg(feature = "browser")]
                 splash: None,
@@ -189,7 +189,7 @@ fn delay_tap(speed: u64, requested: u8) -> (u8, u64) {
 }
 
 pub(crate) struct Storage {
-    #[cfg(feature = "key-lock")]
+    #[cfg(feature = "browser")]
     keys: crate::key_lock::Buffers,
     lines: [BeatLine; 2],
     rooms: [[RoomSample; REVERB_SAMPLES]; 2],
@@ -197,7 +197,7 @@ pub(crate) struct Storage {
 impl Storage {
     pub const fn new() -> Self {
         Self {
-            #[cfg(feature = "key-lock")]
+            #[cfg(feature = "browser")]
             keys: crate::key_lock::Buffers::new(),
             lines: [const { BeatLine::new() }; 2],
             rooms: [[EMPTY_ROOM; REVERB_SAMPLES]; 2],
@@ -207,13 +207,13 @@ impl Storage {
 
 struct Deck {
     position: u64,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     platter: Platter,
     last_step: i64,
     cue: u8,
     gain: i32,
     last: [I24; 2],
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     eq: [ThreeBandEq; 2],
     filter: [DjFilter<RATE>; 2],
     cutoff: i8,
@@ -258,7 +258,7 @@ struct BeatUnit {
 /// Wheel position arrives in quarter ticks. Keep the unplayed distance
 /// in Q32 beats and the associated time in DAC frames. A delayed packet
 /// can change our speed estimate but must never change the final cue.
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 pub(crate) struct Platter {
     read: i32,
     stamp: Option<u16>,
@@ -270,7 +270,7 @@ pub(crate) struct Platter {
     motor: i64,
 }
 
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 impl Platter {
     pub(crate) const fn new() -> Self {
         Self {
@@ -388,7 +388,7 @@ fn step(s: Settings) -> i64 {
     let speed = if s.scrub != 0 {
         1250 * i64::from(s.scrub)
     } else if s.playing {
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         if s.hold {
             return 0;
         }
@@ -473,13 +473,13 @@ impl Deck {
     fn new(room: &'static mut [RoomSample; REVERB_SAMPLES]) -> Self {
         Self {
             position: 0,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             platter: Platter::new(),
             last_step: 0,
             cue: 0,
             gain: 0,
             last: [I24::SILENCE; 2],
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             eq: [ThreeBandEq::new(RATE).expect("positive rate"); 2],
             filter: [DjFilter::default(); 2],
             cutoff: 0,
@@ -498,7 +498,7 @@ impl Deck {
         // unity. A first knob move therefore starts from the current
         // bass and treble content. The EQ ramps edits over 64 samples
         // and preserves the exact Q23 input when all gains settle at 0 dB.
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         for (side, eq) in self.eq.iter_mut().enumerate() {
             eq.set_controls(EqControls {
                 db: s.eq,
@@ -550,15 +550,11 @@ impl Deck {
         s: Settings,
         gap: u64,
         #[cfg(feature = "browser")] window: &crate::stream::Window,
-        #[cfg(feature = "key-lock")] key: (
-            &mut crate::key_lock::Processor,
-            &crate::key_lock::Input,
-        ),
+        #[cfg(feature = "browser")] key: (&mut crate::key_lock::Processor, &crate::key_lock::Input),
         samples: &mut Stereo,
     ) -> Option<Clock> {
         #[cfg(feature = "browser")]
         if cfg!(target_os = "none") || s.usb {
-            #[cfg(feature = "key-lock")]
             if self.cue != s.cue || s.usb_audio != crate::stream::State::Ready {
                 key.0.reset(index);
             }
@@ -592,10 +588,7 @@ impl Deck {
             let (motor, travel) = usb_motion(&s, window.active(), window.travel());
             self.platter.motor = motor;
             self.position = start.wrapping_add_signed(travel);
-            #[cfg(feature = "key-lock")]
             key.0.render(index, s, key.1, window, self.last, samples);
-            #[cfg(not(feature = "key-lock"))]
-            window.render(samples);
             return Some(self.finish(s, start, window.active(), samples));
         }
 
@@ -603,20 +596,20 @@ impl Deck {
         // skipped DAC frames. Extrapolating the last wheel velocity here
         // would spend the same finite displacement twice.
         if self.cue != s.cue {
-            #[cfg(not(feature = "hercules"))]
+            #[cfg(not(feature = "browser"))]
             {
                 self.position = 0;
             }
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             {
                 self.position = s.seek;
                 self.platter = Platter::new();
             }
             self.cue = s.cue;
         } else {
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             let previous = self.platter.motor;
-            #[cfg(not(feature = "hercules"))]
+            #[cfg(not(feature = "browser"))]
             let previous = self.last_step;
             self.position = self
                 .position
@@ -624,14 +617,14 @@ impl Deck {
         }
         let start = self.position;
         let motor = step(s);
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         let (previous, current) = {
             self.platter.motor = motor;
             let current = self.platter.motion(s);
             let prior = core::mem::replace(&mut self.platter.previous, current);
             (prior, current)
         };
-        #[cfg(not(feature = "hercules"))]
+        #[cfg(not(feature = "browser"))]
         let (previous, current) = (0_i64, 0_i64);
 
         // A block contains N = 128 frames. Linearly blend the previous
@@ -640,7 +633,7 @@ impl Deck {
         // never smooths the motor, which also drives the beat effects.
         let moving = motor != 0 || previous != 0 || current != 0;
         if moving {
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             if previous != 0 || current != 0 {
                 // At sample i the interpolated travel per frame is
                 // ((N - i)*previous + i*current) / N^2, for i = 1..N.
@@ -658,7 +651,7 @@ impl Deck {
             } else {
                 self.play_motor(index, motor, samples);
             }
-            #[cfg(not(feature = "hercules"))]
+            #[cfg(not(feature = "browser"))]
             self.play_motor(index, motor, samples);
         }
         Some(self.finish(s, start, moving, samples))
@@ -690,7 +683,7 @@ impl Deck {
         // it silences the source but leaves feedback already in the line.
         // Advance the ramp once per frame so the two gains stay equal.
         let target = level(s.gain);
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         let target = (target * i32::from(s.cross) + 64) >> 7;
         for frame in samples {
             self.gain += (target - self.gain).clamp(-2, 2);
@@ -700,9 +693,9 @@ impl Deck {
         Clock {
             start,
             delta,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             motor: self.platter.motor,
-            #[cfg(not(feature = "hercules"))]
+            #[cfg(not(feature = "browser"))]
             motor: delta,
         }
     }
@@ -851,10 +844,10 @@ impl BeatUnit {
 }
 
 pub(crate) struct Mixer {
-    #[cfg(feature = "key-lock")]
+    #[cfg(feature = "browser")]
     keys: crate::key_lock::Processor,
     decks: [Deck; 2],
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     flat_eq: ThreeBandEq,
     beat: [BeatUnit; 2],
     next: u64,
@@ -864,22 +857,20 @@ pub(crate) struct Mixer {
 impl Mixer {
     pub fn new(
         store: &'static mut Storage,
-        #[cfg(all(feature = "key-lock", target_os = "none"))] fft: Option<
-            crate::key_lock::fft::Fft,
-        >,
+        #[cfg(all(feature = "browser", target_os = "none"))] fft: Option<crate::key_lock::fft::Fft>,
     ) -> Self {
-        #[cfg(all(feature = "key-lock", not(target_os = "none")))]
+        #[cfg(all(feature = "browser", not(target_os = "none")))]
         let fft = crate::key_lock::fft::Fft::new();
         let beat = store.lines.each_mut().map(BeatLine::unit);
         let decks = store.rooms.each_mut().map(Deck::new);
         Self {
             // Cache a pristine EQ so a cue can discard both crossover
             // histories without computing new filter poles on CPU1.
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             flat_eq: decks[0].eq[0],
             decks,
             beat,
-            #[cfg(feature = "key-lock")]
+            #[cfg(feature = "browser")]
             keys: crate::key_lock::Processor::new(&mut store.keys, fft),
             next: 0,
             #[cfg(feature = "browser")]
@@ -963,7 +954,7 @@ impl Render for Mixer {
             // A cue invalidates just its own strip or the shared master.
             let jumped = d.cue != b.settings[i].cue;
             master_jumped |= jumped;
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             if jumped {
                 d.eq = [self.flat_eq; 2];
             }
@@ -973,7 +964,7 @@ impl Render for Mixer {
                 gap,
                 #[cfg(feature = "browser")]
                 &b.usb[i],
-                #[cfg(feature = "key-lock")]
+                #[cfg(feature = "browser")]
                 (&mut self.keys, &b.analysis),
                 &mut samples,
             ) {
@@ -1008,7 +999,7 @@ impl Render for Mixer {
             // bits count the 128 beats before the record loops.
             b.status.rows[i] = u16::try_from((d.position >> 27) & 4095).expect("12-bit row");
             b.status.levels[i] = d.peaks;
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             {
                 b.status.positions[i] = d.position & ((1 << 39) - 1);
                 b.status.revisions[i] = b.settings[i].cue;
@@ -1020,7 +1011,7 @@ impl Render for Mixer {
                 }
             }
         }
-        #[cfg(feature = "key-lock")]
+        #[cfg(feature = "browser")]
         {
             b.status.key_fault = self.keys.failed();
             b.status.locked = self.keys.active();
@@ -1202,7 +1193,7 @@ mod tests {
             let deck = &mut mixer.decks[side];
             let mut s = s;
             s.amount = -20;
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             {
                 s.eq = [6, -3, 9];
             }
@@ -1251,7 +1242,7 @@ mod tests {
         assert!(heard_tail);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn channel_eq_preserves_neutral_samples_and_finishes_each_edit_in_half_a_block() {
         let mut mixer = player();
@@ -1275,7 +1266,7 @@ mod tests {
         assert_eq!(samples[63..], dry[63..]);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn jumping_one_deck_discards_only_its_crossover_history() {
         let mut mixer = player();
@@ -1303,7 +1294,7 @@ mod tests {
         assert!(b.status.levels[1][1] > 0);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn reverb_keeps_the_controller_filter_in_front_of_the_room() {
         let mut mixer = player();
@@ -1747,7 +1738,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn held_platter_preserves_exact_wheel_travel_across_a_missed_half() {
         let mut m = player();
@@ -1772,7 +1763,7 @@ mod tests {
         assert!(b.status.positions[0] > 0);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn timestamped_drag_wraps_reverses_and_settles_exactly() {
         let mut m = player();
@@ -1798,7 +1789,7 @@ mod tests {
         assert_eq!(m.decks[0].platter.residue, 0);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn a_jump_discards_unspent_motion_and_panel_rec_returns_to_zero() {
         let mut m = player();
@@ -1819,14 +1810,14 @@ mod tests {
         assert_eq!(b.status.positions, [0, 0]);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn midi_crossfader_isolates_each_deck_without_stopping_the_other() {
         let (mut pair, mut a, mut b) = (player(), player(), player());
         let mut mixed = Block::new();
         let mut solo = [Block::new(), Block::new()];
         let mut controls = Controls::new();
-        let mut surface = crate::hercules::Surface::default();
+        let mut surface = crate::controller::Surface::mix_ultra();
         for (i, channel) in [0x91, 0x92].into_iter().enumerate() {
             assert!(surface.apply(&mut controls, mixed.status, [9, channel, 7, 127], 0));
             solo[i].settings[i].playing = true;

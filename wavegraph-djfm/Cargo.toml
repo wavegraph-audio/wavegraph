@@ -8,37 +8,24 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-# Keep both build spellings on the same packet-bounded queue policy.
-pcm-queue = ["usb-queue"]
-# Optional physical read timings on HOME. No USB or queue policy changes.
-usb-meter = ["browser"]
-# IRQ-driven bulk IN at either read width. Combine with usb-read8 for 4 KiB.
-usb-irq = ["usb-meter", "fm1/usb-host-irq"]
-# Only a WAV or AIFF packet spanning two runs can chain a second READ(10).
-usb-queue = ["usb-command", "fm1-fat32/usb-queue"]
-usb-command = ["usb-irq", "usb-read8", "fm1-fat32/usb-command"]
-# Compare the four-sector control with 4 KiB reads on the same drive.
-usb-read8 = ["usb-meter"]
+# The panel-only demo uses --no-default-features and two built-in records.
+default = ["browser"]
 # Optional pad diagnostics on the actual USB player.
 led-lab = ["browser"]
-# The USB player and Firmware Hub builds both select the stereo phase vocoder.
-key-lock = ["phase-fir", "wavegraph-fm1-core/fft", "dep:wavegraph-fft", "dep:pi32v2", "dep:wavegraph-vocoder"]
-# The vocoder uses FIR playback. Bare browser keeps linear playback for tests.
-phase-fir = ["browser", "fm1-audio/resample", "fm1-audio/dsp"]
 # Opt into the long-block experiment separately from normal browser builds.
 fft-dct = ["wavegraph-mp3?/fft-dct"]
 # Only for an isolated test unit. USB MIDI can interrupt the performance.
 bench = ["fm1/usb-midi-copy"]
-# USB0 probes for a powered drive or a computer. The Mix Ultra stays on the radio.
+# The full player always uses queued USB reads, BLE MIDI, FIR, and key lock.
 browser = [
-    "fm1/firmware-update", "fm1/usb-host", "fm1/usb-midi-copy",
-    "hercules", "dep:wavegraph-media", "dep:fm1-fat32", "dep:embassy-futures", "dep:embassy-sync",
+    "fm1/firmware-update", "fm1/usb-host-irq", "fm1/usb-midi-copy",
+    "fm1-fat32/usb-queue", "fm1-audio/resample", "fm1-audio/dsp",
+    "wavegraph-fm1-core/fft", "dep:wavegraph-fft", "dep:pi32v2", "dep:wavegraph-vocoder",
+    "dep:wavegraph-media", "dep:fm1-fat32", "dep:embassy-futures", "dep:embassy-sync",
     "dep:bytemuck", "dep:num-complex", "dep:wavegraph-aac", "dep:wavegraph-flac",
     "wavegraph-media/anlz", "dep:wavegraph-mp3",
     "dep:critical-section", "dep:embassy-time", "dep:embassy-time-driver",
     "dep:embassy-time-queue-utils", "dep:sdmmc-async",
-]
-hercules = [
     "dep:fm1-bluetooth",
     "dep:wavegraph-controller",
     "dep:wavegraph-dj-core",
@@ -95,7 +82,7 @@ wavegraph-voices.workspace = true
 workspace = true
 
 [dev-dependencies]
-# The standalone AAC benchmark owns its own engine even without key lock.
+# The standalone AAC benchmark owns its own FFT engine.
 wavegraph-fm1-core = { workspace = true, features = ["fft"] }
 wavegraph-codec.workspace = true
 wavegraph-fft = { workspace = true, features = ["ac791n"] }
@@ -108,7 +95,7 @@ wavegraph-sampler = { workspace = true, features = ["stereo"] }
 
 [[example]]
 name = "compare-stretch"
-required-features = ["key-lock"]
+required-features = ["browser"]
 
 [[example]]
 name = "codec-bench"

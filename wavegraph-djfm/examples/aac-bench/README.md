@@ -3,7 +3,7 @@
 Run the host model and build the standalone image from the workspace root.
 
     cargo test --locked -p wavegraph-aac
-    cargo test --locked -p wavegraph-djfm --features browser --example aac-bench
+    cargo test --locked -p wavegraph-djfm --example aac-bench
     CODEC_EXAMPLE=aac-bench wavegraph-djfm/build-codec-bench.sh
 
 The last command needs the DJFM firmware toolchain. The image is

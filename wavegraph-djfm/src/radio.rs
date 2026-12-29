@@ -25,7 +25,6 @@ pub(crate) enum LinkState {
 }
 
 /// AES activity reported by the BSP, including pairing and key setup.
-#[cfg(feature = "browser")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum PacketAes {
     #[default]
@@ -62,13 +61,18 @@ impl PeerName {
 
 // A scan response may advertise the name separately from the service.
 // Keep the chosen mapping with the peer. GATT checks the MIDI service.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct Peer {
     pub name: PeerName,
     pub mapping: &'static Mapping,
 }
 
 impl Peer {
+    #[cfg(test)]
+    pub(crate) fn mix_ultra() -> Self {
+        Self::from_report(b"DJControl Mix Ultra").expect("Mix Ultra mapping")
+    }
+
     pub(crate) fn from_report(name: &[u8]) -> Option<Self> {
         Some(Self {
             mapping: Mapping::from_ble_name(name)?,
@@ -183,7 +187,7 @@ impl Drop for Cpu0Central {
 pub(crate) struct Radio {
     central: Result<Cpu0Central, LinkState>,
     search: Search,
-    pub(crate) peer: Peer,
+    pub(crate) peer: Option<Peer>,
 }
 
 impl Radio {
@@ -200,7 +204,7 @@ impl Radio {
         Self {
             central,
             search: Search::default(),
-            peer: Peer::default(),
+            peer: None,
         }
     }
 
@@ -208,6 +212,7 @@ impl Radio {
     /// BSP masks the radio IRQs and stops the current scan or connection.
     /// Its port stays reserved until boot, so this choice lasts until reset.
     pub(crate) fn stop(&mut self) {
+        self.peer = None;
         if self.central.is_ok() {
             self.central = Err(LinkState::Off);
         }
@@ -229,6 +234,7 @@ impl Radio {
 
         match link {
             Link::Scanning => {
+                self.peer = None;
                 self.search.scan(now, central.failure(), retry);
                 // Drain during the pause and one-second backoff too. Use
                 // a fresh address on each attempt and cap work at one
@@ -239,7 +245,7 @@ impl Radio {
                     };
                     if let Some(peer) = self.search.candidate(report.peer, &report.name, now) {
                         if central.connect(report.peer) {
-                            self.peer = peer;
+                            self.peer = Some(peer);
                             self.search = Search::Attempt(now);
                             return LinkState::Connecting;
                         }
@@ -266,7 +272,6 @@ impl Radio {
     }
 
     /// Query only while viewing diagnostics, outside the panel lock.
-    #[cfg(feature = "browser")]
     pub(crate) fn packet_aes(&mut self) -> PacketAes {
         let Ok(central) = &mut self.central else {
             return PacketAes::Unknown;
@@ -418,7 +423,7 @@ mod tests {
         let mut radio = Radio {
             central: Err(LinkState::Failed(StartError::Calibration)),
             search: Search::default(),
-            peer: Peer::default(),
+            peer: None,
         };
         assert_eq!(
             radio.poll(100, true),

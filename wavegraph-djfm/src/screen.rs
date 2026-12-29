@@ -29,7 +29,7 @@ use wavegraph_ui::{
     palette::{self, rack},
 };
 
-#[cfg(feature = "hercules")]
+#[cfg(feature = "browser")]
 mod dialog;
 #[cfg(feature = "browser")]
 mod files;
@@ -170,7 +170,7 @@ impl<P: Stored> Canvas<'_, P> {
 #[derive(Debug)]
 pub(crate) struct Screen {
     previous: Option<(Controls, Status)>,
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     dialogs: dialog::Dialogs,
     #[cfg(feature = "browser")]
     page: Option<crate::browser::View>,
@@ -192,7 +192,7 @@ impl Screen {
     pub(crate) const fn new() -> Self {
         Self {
             previous: None,
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             dialogs: dialog::Dialogs::new(),
             #[cfg(feature = "browser")]
             page: None,
@@ -239,14 +239,8 @@ impl Screen {
             dirty[0] = Some(Area::new(0, 0, 240, 240));
             return dirty;
         }
-        #[cfg(feature = "hercules")]
-        if self.dialogs.update(
-            status,
-            #[cfg(feature = "browser")]
-            controls,
-            #[cfg(feature = "browser")]
-            self.next.as_ref(),
-        ) {
+        #[cfg(feature = "browser")]
+        if self.dialogs.update(status, controls, self.next.as_ref()) {
             self.previous = None;
         }
         let dirty = self.content(
@@ -256,7 +250,7 @@ impl Screen {
             #[cfg(feature = "browser")]
             crate::stream::trace,
         );
-        #[cfg(feature = "hercules")]
+        #[cfg(feature = "browser")]
         self.dialogs.paint(&mut canvas, &dirty);
         dirty
     }
@@ -329,20 +323,18 @@ impl Screen {
                 s.render_us,
                 s.xruns,
                 s.fps,
-                #[cfg(feature = "hercules")]
+                #[cfg(feature = "browser")]
                 (s.link, s.rx, s.tx, s.gaps),
                 #[cfg(feature = "browser")]
                 (
                     s.midi,
                     s.packet_aes,
-                    #[cfg(feature = "key-lock")]
                     (s.key_fault, s.locked, s.lock_us),
                     s.usb_fault,
                     s.starvation,
                     s.buffer_ms,
                     s.supply_ms,
                     s.trial_ms,
-                    #[cfg(feature = "usb-meter")]
                     (s.ticks / fm1::time::Timers::TICK_HZ),
                     s.sources,
                 ),
@@ -363,9 +355,8 @@ impl Screen {
                 let urgent = status.link != prior.link
                     || status.packet_aes != prior.packet_aes
                     || status.usb_fault != prior.usb_fault
-                    || status.trial_ms != prior.trial_ms;
-                #[cfg(feature = "key-lock")]
-                let urgent = urgent || status.key_fault != prior.key_fault;
+                    || status.trial_ms != prior.trial_ms
+                    || status.key_fault != prior.key_fault;
                 let due =
                     status.ticks.wrapping_sub(self.last_metrics) >= fm1::time::Timers::TICK_HZ / 4;
                 self.metrics_pending && (!playing || urgent || due)
@@ -481,23 +472,13 @@ impl Screen {
                     || focus_changed
                     || old.bpm_tenths != live.bpm_tenths
                     || (old.key != live.key && track.key.is_none());
-                #[cfg(feature = "key-lock")]
                 let offset = |deck: &Settings, fault: bool| {
                     (deck.key_lock && !fault).then_some(deck.semitones)
                 };
-                #[cfg(feature = "key-lock")]
                 let shift = offset(&d, status.key_fault);
-                #[cfg(feature = "key-lock")]
                 let rail = rail || shift != offset(&previous, prior.key_fault);
                 if rail {
-                    canvas.usb_info(
-                        i,
-                        top,
-                        track,
-                        live,
-                        #[cfg(feature = "key-lock")]
-                        shift,
-                    );
+                    canvas.usb_info(i, top, track, live, shift);
                 }
                 // A detent can change both BPM and percentage. Pausing
                 // alone does not require redrawing stationary clocks.
@@ -598,7 +579,7 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     use crate::radio::LinkState;
 
     #[test]
@@ -620,7 +601,7 @@ mod tests {
             controls.battery_low = (4..9).contains(&n);
             status.rows = [row, 4095 - row];
             status.levels = [[0, 255], [u8::try_from(n * 16).expect("level"), 53]];
-            #[cfg(feature = "hercules")]
+            #[cfg(feature = "browser")]
             match n {
                 1 => status.link = LinkState::Scanning,
                 2 => status.link = LinkState::Connecting,
@@ -669,7 +650,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn dialogs_cover_motion_and_restore_the_latest_deck_pixels_across_wrap() {
         let mut screen = Screen::new();
@@ -702,7 +683,7 @@ mod tests {
         assert_eq!(screen.draw(&mut frame, &controls, status), [None; 6]);
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn platter_and_panel_show_the_combined_motion() {
         let mut deck = Controls::new().decks[0];
@@ -717,7 +698,7 @@ mod tests {
         assert_eq!(panel::motion(deck), "FWD");
     }
 
-    #[cfg(feature = "hercules")]
+    #[cfg(feature = "browser")]
     #[test]
     fn midi_counters_only_repaint_on_home() {
         let mut screen = Screen::new();

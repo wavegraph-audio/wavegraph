@@ -5,6 +5,7 @@ on:
     paths: &wavegraph-djfm-paths
       - 'wavegraph-djfm/**'
       - 'wavegraph-fm1/assets/wordmark.2bpp'
+      - 'wavegraph-fm1/tests/boot-audio.sh'
       - 'wavegraph-dj-core/**'
       - 'instruments/wavegraph-303/**'
       - 'instruments/wavegraph-808/**'
@@ -64,35 +65,38 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: crate-ci/typos@v1
+        with:
+          files: wavegraph-djfm
       - name: Check the copies shipped in the DJFM crate
         run: |
           cmp wavegraph-fm1/assets/wordmark.2bpp wavegraph-djfm/assets/wordmark.2bpp
           cmp codecs/wavegraph-aac/tests/data/stereo.aac wavegraph-djfm/tests/data/stereo.aac
           cmp wavegraph-fft/tests/ac791n/model.rs wavegraph-djfm/examples/aac-bench/model.rs
-      - name: Host Clippy
-        run: cargo clippy --locked -p wavegraph-djfm --all-features --all-targets -- -D warnings
-      - name: Host tests
-        run: cargo test --locked -p wavegraph-djfm --all-features
-      - name: Test the USB player with key lock
-        run: cargo test --locked -p wavegraph-djfm --features key-lock
+      - name: Check the full USB player and two-deck PCM replay
+        run: |
+          cargo clippy --locked -p wavegraph-djfm --all-targets -- -D warnings
+          cargo test --locked -p wavegraph-djfm
+      - name: Check the standalone demo
+        run: |
+          cargo clippy --locked -p wavegraph-djfm --no-default-features --all-targets -- -D warnings
+          cargo test --locked -p wavegraph-djfm --no-default-features
+      - name: Check all host features together
+        run: |
+          cargo clippy --locked -p wavegraph-djfm --all-features --all-targets -- -D warnings
+          cargo test --locked -p wavegraph-djfm --all-features
       - name: Compare the portable vocoder and desktop WSOLA on a tone and an attack
-        run: cargo run --locked -p wavegraph-djfm --features key-lock --example compare-stretch
-      - name: Check FIR playback without key lock
-        run: cargo test --locked -p wavegraph-djfm --features phase-fir
-      - name: Check linear browser playback
-        run: cargo test --locked -p wavegraph-djfm --features browser
-      - name: Test the queued PCM player and its two-deck replay
-        run: cargo test --locked -p wavegraph-djfm --features pcm-queue,key-lock
+        run: cargo run --locked -p wavegraph-djfm --example compare-stretch
       - name: Check the codec benchmark streams and output samples
-        run: cargo test --locked -p wavegraph-djfm --features browser --example codec-bench
+        run: cargo test --locked -p wavegraph-djfm --example codec-bench
       - name: Compare AAC against the integer FFT model
-        run: cargo test --locked -p wavegraph-djfm --features browser --example aac-bench
+        run: cargo test --locked -p wavegraph-djfm --example aac-bench
       - name: Keep the default MP3 transform when another consumer enables FFT support
-        run: cargo test --locked -p wavegraph-djfm --features browser,wavegraph-mp3/fft-dct --example codec-bench
+        run: cargo test --locked -p wavegraph-djfm --features wavegraph-mp3/fft-dct --example codec-bench
       - name: Check the FFT-based DCT with both MP3 magnitude tables
         run: |
-          cargo test --locked -p wavegraph-djfm --features browser,fft-dct --example codec-bench
-          cargo test --locked -p wavegraph-djfm --features browser,fft-dct,wavegraph-mp3/compact-pow43 --example codec-bench
+          cargo test --locked -p wavegraph-djfm --features fft-dct --example codec-bench
+          cargo test --locked -p wavegraph-djfm --features fft-dct,wavegraph-mp3/compact-pow43 --example codec-bench
 
   waveform-colors:
     runs-on: ubuntu-latest
@@ -104,27 +108,13 @@ jobs:
       - run: cargo +stable install --locked --version 0.69.0 kani-verifier
       - run: cargo kani setup
       - name: Verify live ring membership, PWV3 fallback, PWV5 colors, and tied peaks
-        run: cargo kani -p wavegraph-djfm --bin wavegraph-djfm --features browser --harness color_checks --output-format terse
+        run: cargo kani -p wavegraph-djfm --bin wavegraph-djfm --harness color_checks --output-format terse
 
       - name: Check the PCM planner with concrete and symbolic byte and sector ranges
         working-directory: wavegraph-djfm/tests/pcm-plan
         run: |
           cargo test
           cargo kani --lib --output-format terse
-
-  firmware:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@13089efab3d1daa9f730ad9e0587cd8049d8c017
-    with:
-      script: wavegraph-djfm/build.sh
-      artifact-name: wavegraph-djfm
-      artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
-
-  hercules:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@13089efab3d1daa9f730ad9e0587cd8049d8c017
-    with:
-      script: wavegraph-djfm/build-hercules.sh
-      artifact-name: wavegraph-djfm-hercules
-      artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
 
   browser:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@13089efab3d1daa9f730ad9e0587cd8049d8c017
@@ -133,20 +123,28 @@ jobs:
       artifact-name: wavegraph-djfm-browser
       artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
 
-  # Keep this app-only image distinct from the default and Hub downloads.
-  pcm:
+  hub:
     uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@13089efab3d1daa9f730ad9e0587cd8049d8c017
     with:
       script: wavegraph-djfm/tests/build-for-ci.sh
-      args: |
-        --key-lock
-        --features
-        pcm-queue
-      artifact-name: wavegraph-djfm-pcm
+      args: --firmware-hub
+      artifact-name: wavegraph-djfm-hub
+      artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
+
+  demo:
+    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@13089efab3d1daa9f730ad9e0587cd8049d8c017
+    with:
+      script: wavegraph-djfm/tests/build-for-ci.sh
+      args: --demo
+      artifact-name: wavegraph-djfm-demo
       artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
 
   pcm-stack:
-    needs: pcm
+    needs: [browser, hub]
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [browser, hub]
     runs-on: ubuntu-24.04
     steps:
       # Keep Stackgauge outside the WaveGraph Cargo workspace.
@@ -156,7 +154,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: wavegraph-djfm-pcm
+          name: wavegraph-djfm-${{ matrix.image }}
           path: dist
       - uses: actions/checkout@v7
         with:
@@ -176,153 +174,40 @@ jobs:
           mkdir llvm
           tar -xf llvm.tar.xz --strip-components=1 -C llvm
           echo "OBJDUMP=$RUNNER_TEMP/llvm/bin/llvm-objdump" >> "$GITHUB_ENV"
-      - name: Check the exact PCM image, startup, USB0 and TIMER5
+      - name: Check player setup, catalog, radio startup, CPU1, USB0, and TIMER5
         working-directory: wavegraph
         env:
           STACKGAUGE: ../stackgauge/target/release/stackgauge
-        run: bash wavegraph-djfm/tests/pcm-stack.sh ../dist/wavegraph-djfm.elf ../dist/stack
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
-        with:
-          name: wavegraph-djfm-pcm-stack
-          path: dist/stack/*.json
-          if-no-files-found: ignore
-
-  linear:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@13089efab3d1daa9f730ad9e0587cd8049d8c017
-    with:
-      script: wavegraph-djfm/tests/build-for-ci.sh
-      args: --linear
-      artifact-name: wavegraph-djfm-linear
-      artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
-
-  hub:
-    uses: fm1-rust/fm1-rust/.github/workflows/pi32v2-build.yml@13089efab3d1daa9f730ad9e0587cd8049d8c017
-    with:
-      script: wavegraph-djfm/tests/build-for-ci.sh
-      args: --firmware-hub
-      artifact-name: wavegraph-djfm-hub
-      artifact-path: target/pi32v2-none/firmware/wavegraph-djfm.[bef]*
-
-  browser-stack:
-    needs: [browser, linear, hub]
-    strategy:
-      matrix:
-        image: [browser, linear, hub]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: wavegraph-djfm-${{ matrix.image }}
-          path: dist
-      - name: Resolve the Rust entry points in the linked firmware
-        id: symbols
         shell: bash
         run: |
-          nm --defined-only -j dist/wavegraph-djfm.elf |
-            jq -Rnr -f wavegraph-djfm/tests/stack/entries.jq >> "$GITHUB_OUTPUT"
-      - name: Measure the service poll through player setup
-        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
-        with:
-          elf: dist/wavegraph-djfm.elf
-          entry: ${{ steps.symbols.outputs.service }}
-          stack-bottom: __sstack_bottom
-          stack-top: __sstack_top
-          profile: wavegraph-djfm/tests/stack/cpu0-player.toml
-          check-route: 'true'
-          report: dist/cpu0-player.json
-      - name: Measure one MP3 decoder initializer
-        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
-        with:
-          elf: dist/wavegraph-djfm.elf
-          entry: ${{ steps.symbols.outputs.decoder }}
-          stack-bottom: __sstack_bottom
-          stack-top: __sstack_top
-          profile: wavegraph-djfm/tests/stack/cpu0-decoder.toml
-          check-route: 'true'
-          report: dist/cpu0-decoder.json
-      - name: Check the combined player setup frames and interrupt reserve
-        shell: bash
-        run: |
-          jq -esr --arg name 'player setup' -f wavegraph-djfm/tests/stack/supervisor.jq \
-            dist/cpu0-player.json dist/cpu0-decoder.json | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Measure the service poll through the USB session
-        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
-        with:
-          elf: dist/wavegraph-djfm.elf
-          entry: ${{ steps.symbols.outputs.service }}
-          stack-bottom: __sstack_bottom
-          stack-top: __sstack_top
-          profile: wavegraph-djfm/tests/stack/cpu0-session.toml
-          check-route: 'true'
-          report: dist/cpu0-session.json
-      - name: Measure one catalog walk through the source reader
-        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
-        with:
-          elf: dist/wavegraph-djfm.elf
-          entry: ${{ steps.symbols.outputs.catalog }}
-          stack-bottom: __sstack_bottom
-          stack-top: __sstack_top
-          profile: wavegraph-djfm/tests/stack/cpu0-catalog.toml
-          check-route: 'true'
-          report: dist/cpu0-catalog.json
-      - name: Check the combined catalog frames and interrupt reserve
-        shell: bash
-        run: |
-          jq -esr --arg name 'catalog' -f wavegraph-djfm/tests/stack/supervisor.jq \
-            dist/cpu0-session.json dist/cpu0-catalog.json | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Check the CPU0 user stack during radio calibration
-        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
-        with:
-          elf: dist/wavegraph-djfm.elf
-          entry: main
-          stack-bottom: __sstack_top
-          stack-top: __stack_top
-          profile: wavegraph-djfm/tests/stack/cpu0-radio.toml
-          check-route: 'true'
-          report: dist/cpu0-radio.json
-      - name: Reserve 4 KiB above the CPU0 radio startup route
-        run: |
-          jq -e '
-            .status == "within-route" and .stack_bottom == "__sstack_top" and
-            .stack_top == "__stack_top" and (.peak_bytes | type) == "number" and
-            (.budget_bytes | type) == "number" and .peak_bytes + 4096 <= .budget_bytes
-          ' dist/cpu0-radio.json
-      - name: Check the CPU1 user stack during mixer handoff
-        uses: brandon-arrendondo/stackgauge@ba6740c42b016d66c29caab2af03e8cbb744bbd7
-        with:
-          elf: dist/wavegraph-djfm.elf
-          entry: fm1_cpu1_probe_word
-          stack-bottom: __cpu1_ustack_bottom
-          stack-top: __cpu1_ustack_top
-          profile: wavegraph-djfm/tests/stack/cpu1-worker.toml
-          check-route: 'true'
-          report: dist/cpu1-worker.json
+          bash wavegraph-djfm/tests/pcm-stack.sh ../dist/wavegraph-djfm.elf ../dist/stack |
+            tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
           name: wavegraph-djfm-${{ matrix.image }}-stack
-          path: dist/cpu*.json
+          path: dist/stack/*.json
           if-no-files-found: ignore
 
-  browser-boot:
-    needs: [browser, linear, hub, pcm]
+  boot:
+    needs: [browser, hub, demo]
     strategy:
+      fail-fast: false
       matrix:
-        image: [browser, linear, hub, pcm]
+        image: [browser, hub, demo]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Read pinned emulator revisions
+        id: boot
+        run: bash wavegraph-fm1/tests/boot-audio.sh --revisions >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           repository: joakimeriksson/fm1-emu
-          ref: 736aded65c8e2e9d652cf595fca248734483a877
+          ref: ${{ steps.boot.outputs.bench }}
           path: fm1-emu
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -330,9 +215,29 @@ jobs:
           name: wavegraph-djfm-${{ matrix.image }}
           path: dist
       - uses: dtolnay/rust-toolchain@stable
-      - name: Boot the browser through USB host and decoder setup
+      - name: Boot the player through USB host and decoder setup
+        if: matrix.image != 'demo'
         run: |
           git -C fm1-emu apply "$PWD/wavegraph-djfm/tests/boot/chip-id.patch"
           cp wavegraph-djfm/tests/boot/check.rs fm1-emu/crates/fm1-soc/examples/djfm_boot.rs
           floor=$(nm --defined-only dist/wavegraph-djfm.elf | awk '$3 == "__fm1_cpu0_stack_floor" {print $1}')
           cargo run --locked --release --manifest-path fm1-emu/Cargo.toml -p fm1-soc --example djfm_boot -- dist/wavegraph-djfm.bin "$floor"
+      - name: Play and pause the bundled demo tracks
+        if: matrix.image == 'demo'
+        run: |
+          cp wavegraph-djfm/tests/boot/demo.rs fm1-emu/crates/fm1-soc/examples/djfm_demo.rs
+          cargo run --locked --release --manifest-path fm1-emu/Cargo.toml -p fm1-soc --example djfm_demo -- dist/wavegraph-djfm.bin
+      - name: Check out the Pages emulator
+        if: matrix.image == 'demo'
+        uses: actions/checkout@v7
+        with:
+          repository: wavegraph-audio/wavegraph
+          ref: ${{ steps.boot.outputs.vendor }}
+          path: pages
+          sparse-checkout: emulator/vendor
+          persist-credentials: false
+      - name: Check idle audio and PLAY in the WebAssembly emulator
+        if: matrix.image == 'demo'
+        env:
+          FM1_BOOT_CHECKOUTS: .
+        run: bash wavegraph-fm1/tests/boot-audio.sh dist/wavegraph-djfm.bin

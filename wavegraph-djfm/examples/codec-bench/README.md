@@ -77,8 +77,8 @@ before accepting new checksums.
 ## Host checks and fixtures
 
 ```sh
-cargo run --locked --release -p wavegraph-djfm --features browser --example codec-bench
-cargo test --locked -p wavegraph-djfm --features browser --example codec-bench
+cargo run --locked --release -p wavegraph-djfm --example codec-bench
+cargo test --locked -p wavegraph-djfm --example codec-bench
 ```
 
 The host prints nanoseconds per packet. Use the same host and build

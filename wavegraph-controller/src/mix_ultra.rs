@@ -12,23 +12,20 @@
 
 pub use crate::Jog;
 use crate::{
-    Control, Deck, Gesture,
+    Control, Deck, Gesture, Mapping,
     mapping::{Binding, ULTRA, ultra_led},
 };
 use core::fmt;
 
 mod panel;
-pub use panel::{ButtonLights, Buttons, DeckButtons, FxPad, FxSelector, Input};
+pub use crate::panel::{ButtonLights, Buttons, DeckButtons, FxPad, FxSelector, Input, PadMode};
 
-/// The hardware pad banks that affect the host's button layout.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PadMode {
-    /// Recall or store hot cues.
-    HotCue,
-    /// Operate effects.
-    Fx,
-    /// LOOP, NEURAL MIX, or any secondary bank selected with SHIFT.
-    Other,
+// Preserve the original default for clients that explicitly request it.
+// Controller discovery always returns the matched mapping or None.
+impl Default for &'static Mapping {
+    fn default() -> Self {
+        ULTRA
+    }
 }
 
 /// Decode a pad mode selection on either deck, including reselection.
