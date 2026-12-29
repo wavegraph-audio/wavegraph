@@ -120,8 +120,9 @@ immutable plans and one scratch area with `ForwardPlans::new`. Pass the
 resource by value or `&mut` to the decoder's `with_fft` method. AAC needs
 both 512 and 64 points, in natural order with no forward gain. To share a
 single resource between streams sequentially, use the per-call callback.
-The [codec guide](../wavegraph-codec/README.md) shows how to choose a
-backend. Enabling acceleration features keeps the default codec on software.
+The [codec guide](https://github.com/wavegraph-audio/wavegraph/tree/main/codecs#choosing-a-transform)
+shows how to choose a backend. Enabling acceleration features keeps the
+default codec on software.
 
 ## Embedded builds
 
@@ -231,10 +232,11 @@ with phases computed in `f64` in both directions. They cover all
 columns through 32 points, then each individual index bit and the
 last column through 2048 points.
 
-The [Lean model](tools/fft/README.md) proves that the same table
-strides give the unnormalized Fourier sum for every input at every
-power-of-two length, assuming exact roots and arithmetic. It models
-the butterfly stages independently of Rust's in-place updates.
+The [Lean model](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fft/tools/fft/README.md)
+proves that the same table strides give the unnormalized Fourier sum
+for every input at every power-of-two length, assuming exact roots and
+arithmetic. It models the butterfly stages independently of Rust's
+in-place updates.
 
 See [Checking kernel preconditions](#checking-kernel-preconditions)
 to run Kani. The index proofs assume valid plans and complete blocks.

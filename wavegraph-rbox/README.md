@@ -63,6 +63,21 @@ first transient. The payload also retains the signed minimum and maximum of
 each waveform bin. In `WG03`, each peak pair is followed by its bass,
 midrange, and treble amplitudes. A CRC-32 covers the header and bins.
 
+## License
+
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
+
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-rbox?logo=rust
 [crate]: https://crates.io/crates/wavegraph-rbox
 [docs-badge]: https://docs.rs/wavegraph-rbox/badge.svg
@@ -71,3 +86,5 @@ midrange, and treble amplitudes. A CRC-32 covers the header and bins.
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-rbox.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-rbox/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-rbox/LICENSE-MIT

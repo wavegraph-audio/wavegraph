@@ -191,8 +191,18 @@ an instance from storage or undo uses the saved ID.
 
 ## License
 
-Licensed under either the Apache License, Version 2.0, or the MIT License,
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
 at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
 
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-sequencer?logo=rust
 [crate]: https://crates.io/crates/wavegraph-sequencer
@@ -202,3 +212,5 @@ at your option.
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-sequencer.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-sequencer/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-sequencer/LICENSE-MIT

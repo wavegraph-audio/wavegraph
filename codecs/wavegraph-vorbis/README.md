@@ -1,5 +1,10 @@
 # wavegraph-vorbis
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Decode mono and stereo Vorbis I audio packets into caller-owned f32
 planes. Keep the identification and setup packets separate. The comment
 packet belongs to the metadata reader.
@@ -50,6 +55,19 @@ or `decode_with_scratch_and_fft` for the duration of one packet.
 With the stereo sizes above, two streams use 15 KiB each plus 30 KiB
 of shared scratch. Concurrent decoding requires separate scratch.
 
-Adapted from the WaveGraph Symphonia fork under the
-[Mozilla Public License 2.0](LICENSE).
+## License
+
+Adapted from WaveGraph's fork of [Symphonia](https://github.com/pdeljanov/Symphonia).
 Copyright (c) 2019-2026 The Project Symphonia Developers.
+
+Distributed under the [Mozilla Public License 2.0][mpl].
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-vorbis?logo=rust
+[crate]: https://crates.io/crates/wavegraph-vorbis
+[docs-badge]: https://docs.rs/wavegraph-vorbis/badge.svg
+[docs]: https://docs.rs/wavegraph-vorbis/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-vorbis.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-vorbis.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
+[mpl]: https://github.com/wavegraph-audio/wavegraph/blob/main/codecs/wavegraph-vorbis/LICENSE

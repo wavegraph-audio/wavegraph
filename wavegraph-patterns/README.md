@@ -37,7 +37,25 @@ identify the same factory image even if they select different playback banks.
 The default build selects zero playback banks. For example, enable `tr808` to read
 `Bank::Tr808.clip(0)`. Slot indices start at zero. To edit a factory clip,
 replace its `.mid` in the shared source directory and rebuild the application.
-[Factory MIDI and arrangement credits](midi/README.md)
+
+## License
+
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+The factory MIDI includes arrangements from verytired's AfterBirth
+AB-3389 under the [MIT License][afterbirth]. See the [factory MIDI
+credits][credits] for the source of each pattern.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
 
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-patterns?logo=rust
 [crate]: https://crates.io/crates/wavegraph-patterns
@@ -47,3 +65,7 @@ replace its `.mid` in the shared source directory and rebuild the application.
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-patterns.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
+[afterbirth]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-patterns/midi/NOTICE.txt
+[credits]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-patterns/midi/README.md
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-patterns/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-patterns/LICENSE-MIT

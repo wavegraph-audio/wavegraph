@@ -1,5 +1,8 @@
 # wavegraph-vocoder
 
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Change the tempo of a stereo recording and transpose it independently.
 This `no_std` crate works on stereo PCM16 without a heap. Each stream
 owns its phase history and overlap. Streams processed in sequence can
@@ -104,3 +107,25 @@ WaveGraph DJFM uses the short profile. It passes the exact Q16
 transport and sample-rate steps to `Rates::from_q16`, alternates
 decks every 128 DAC frames, and retains the FM-1's FFT, COPEX, and
 stereo FIR. The portable crate has no dependency on the board.
+
+## License
+
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
+
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-vocoder.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-vocoder.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
+[apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vocoder/LICENSE-APACHE
+[mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vocoder/LICENSE-MIT

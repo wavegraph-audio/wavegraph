@@ -1,8 +1,8 @@
 # wavegraph.rb
 
-[![RubyGems](https://img.shields.io/gem/v/wavegraph?logo=ruby)][gem]
-[![Build status](https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-ruby.yml/badge.svg?branch=main&event=push)][ci]
-[![Project Chat](https://img.shields.io/badge/discord-join_chat-blue.svg)][chat-link]
+[![RubyGems][gem-badge]][gem]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
 
 Play a [WaveGraph][wavegraph] rack inside Ruby or connect to a running
 desktop host. Send MIDI notes to a channel, set one synth's cutoff in Hz,
@@ -386,8 +386,11 @@ Unless you explicitly state otherwise, you license any contribution you
 intentionally submit for inclusion in this work (as defined in the Apache-2.0
 license) under both licenses above, without additional terms or conditions.
 
+[gem-badge]: https://img.shields.io/gem/v/wavegraph?logo=ruby
 [gem]: https://rubygems.org/gems/wavegraph
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-ruby.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-ruby.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/bq8NYQWzm5
 [wavegraph]: https://wavegraph.org/
 [versions]: https://rubygems.org/gems/wavegraph/versions

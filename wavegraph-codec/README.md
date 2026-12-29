@@ -1,5 +1,10 @@
 # wavegraph-codec
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Shared packet decoding primitives for WaveGraph. This crate runs without
 `std`, an allocator, or a codec registry. A host selects each decoder
 independently. No decoder depends on a host, file system, or audio device.
@@ -20,7 +25,7 @@ See the [codec guide](https://github.com/wavegraph-audio/wavegraph/tree/main/cod
 for the packet and PCM layout of each decoder.
 
 The `dsp::mdct` entry points re-export the unwindowed inverse from
-[`wavegraph-fft`](https://docs.rs/wavegraph-fft/0.3.0/). AAC and Vorbis choose the gain,
+[`wavegraph-fft`](https://docs.rs/wavegraph-fft/). AAC and Vorbis choose the gain,
 window transitions, and overlap. Both inverse entry points now return
 `Result`. A layout error leaves every buffer unchanged. After a backend
 failure the scratch may have changed, while output remains ready for
@@ -28,7 +33,21 @@ a retry. `dsp::ForwardFft` accepts an exclusive resource and
 `dsp::ForwardPlans` binds ordinary plans to caller-owned scratch.
 Bitstream-only users need no FFT.
 
-The MPEG tables and reference tests derive from the WaveGraph fork of Symphonia.
-The container readers adapt the audio subset of upstream Symphonia 0.6.1.
+## License
+
+The MPEG tables and reference tests derive from WaveGraph's fork of
+[Symphonia](https://github.com/pdeljanov/Symphonia). The container readers
+adapt the audio subset of upstream Symphonia 0.6.1.
 Copyright (c) 2019-2026 The Project Symphonia Developers.
-Distributed under the [Mozilla Public License 2.0](LICENSE).
+
+Distributed under the [Mozilla Public License 2.0][mpl].
+
+[crate-badge]: https://img.shields.io/crates/v/wavegraph-codec?logo=rust
+[crate]: https://crates.io/crates/wavegraph-codec
+[docs-badge]: https://docs.rs/wavegraph-codec/badge.svg
+[docs]: https://docs.rs/wavegraph-codec/
+[ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-codec.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-codec.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/bq8NYQWzm5
+[mpl]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-codec/LICENSE

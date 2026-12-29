@@ -59,7 +59,7 @@ assert_eq!(wet, [0.0, 0.0, -0.5, 0.0, -0.25, 0.75]);
 
 ## Pluck a string
 
-Use [`FixedKarplusStrong<N>`](FixedKarplusStrong) to keep the delay storage
+Use [`FixedKarplusStrong<N>`][fixed-string] to keep the delay storage
 inside a movable voice. With the usual two-point average, a low-frequency
 wave takes about N + 0.5 ticks to return. To play at 440 Hz, advance the
 string by 440 x (N + 0.5) ticks per second.
@@ -172,3 +172,4 @@ license) under both licenses above, without additional terms or conditions.
 [chat-link]: https://discord.gg/bq8NYQWzm5
 [apache]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-delay/LICENSE-APACHE
 [mit]: https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-delay/LICENSE-MIT
+[fixed-string]: https://docs.rs/wavegraph-delay/latest/wavegraph_delay/struct.FixedKarplusStrong.html

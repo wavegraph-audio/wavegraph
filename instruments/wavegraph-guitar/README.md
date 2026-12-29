@@ -156,7 +156,18 @@ the same automatic gesture the voice follows.
 
 ## License
 
-Licensed under either [Apache-2.0][apache] or [MIT][mit].
+The Rust code is licensed under either of
+
+- [Apache License, Version 2.0][apache]
+- [MIT License][mit]
+
+at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, you license any contribution you
+intentionally submit for inclusion in this work (as defined in the Apache-2.0
+license) under both licenses above, without additional terms or conditions.
 
 [crate-badge]: https://img.shields.io/crates/v/wavegraph-guitar?logo=rust
 [crate]: https://crates.io/crates/wavegraph-guitar

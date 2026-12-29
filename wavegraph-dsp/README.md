@@ -82,7 +82,8 @@ voice can start a note at an exact sample within a 256-frame block.
 
 Run `cargo run -p wavegraph-dsp --example live_edit` to check the exact
 PCM counts when an edit removes one of two playing clips. The
-[offline example](examples/live_edit.rs) uses ordinary `Program::bind`.
+[offline example](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-dsp/examples/live_edit.rs)
+uses ordinary `Program::bind`.
 It calls `try_reset` on the removed processor and recovers a queued stop
 with `route_events`. On reconnection the stopped clip waits for a trigger
 while the other clip has played every frame in sequence.
@@ -120,8 +121,8 @@ The [two-thread test][handoff] exercises this exchange.
 0.8 mixed with itself reaches 1.6. Adding -0.8 brings it back to 0.8.
 A tap on the sum returns 1.0 without affecting that cancellation.
 Standalone block kernels still return saturated samples. See the
-[VM arithmetic rules](../wavegraph-vm/README.md#headroom) for native
-ports, floating-point outputs, and fixed-point limits.
+[VM arithmetic rules](https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vm/README.md#headroom)
+for native ports, floating-point outputs, and fixed-point limits.
 
 For optimized block operations, implement `wavegraph_core::Dsp` and pass
 that backend to `render`. Instruments and board adapters can depend

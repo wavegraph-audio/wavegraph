@@ -2012,7 +2012,7 @@ all 160 factory sequencer clips and reset saved edits. See the
 The release also includes a raw `.bin` for emulators. To play it in the browser,
 open the [WaveGraph browser emulator].
 
-The [firmware workflow] provides development builds as Actions artifacts.
+The [firmware workflow][ci] provides development builds as Actions artifacts.
 The [CPU0 startup check](tests/cpu0-startup.toml) compares the frames
 from `main` through the prologue of `initialize_graph` with the user stack.
 Calls inside that function, including graph decoding, use additional space.
@@ -2240,7 +2240,6 @@ license) under both licenses above, without additional terms or conditions.
 [drift]: https://www.ableton.com/en/live-manual/11/live-instrument-reference/#oscillator-1
 [tb03]: https://static.roland.com/assets/media/pdf/TB-03_e02_W.pdf
 [fm1-graphics]: https://crates.io/crates/fm1-graphics
-[firmware workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-fm1.yml
 [pi32v2-rust 1.101.0-1]: https://github.com/tidelands/pi32v2-rust/releases/tag/pi32v2-1.101.0-1
 [pi32v2-llvm 23.1.8-6]: https://github.com/tidelands/pi32v2-llvm/releases/tag/pi32v2-23.1.8-6
 [release workflow]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/release-fm1.yml
@@ -2258,10 +2257,9 @@ license) under both licenses above, without additional terms or conditions.
 [devil-fish]: https://www.firstpr.com.au/rwi/dfish/Devil-Fish-Manual.pdf
 [od2]: https://articles.boss.info/boss-px-1-plugout-fx-dm-2-dc-2-and-od-2-model-passes/
 
-[stock-seq]: https://fuleo.github.io/fm1-guide/sequencer.html
 
 [firmware-badge]: https://img.shields.io/github/v/release/wavegraph-audio/wavegraph?filter=wavegraph-fm1%2Fv*&label=firmware&sort=date
-[firmware]: https://github.com/wavegraph-audio/wavegraph/releases/latest
+[firmware]: https://github.com/wavegraph-audio/wavegraph/releases?q=%22wavegraph-fm1%2Fv0%22
 [docs-badge]: https://img.shields.io/badge/docs-controls-blue
 [docs]: #controls
 [ci-badge]: https://github.com/wavegraph-audio/wavegraph/actions/workflows/wavegraph-fm1.yml/badge.svg?branch=main&event=push
