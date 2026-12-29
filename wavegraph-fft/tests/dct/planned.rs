@@ -127,6 +127,31 @@ fn related_transforms_share_cached_plans() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn direct_plans_share_only_equal_periods() {
+    // The same table can be viewed through different transform traits.
+    // Compare the data addresses while ignoring the distinct vtables.
+    fn shared<A: ?Sized, B: ?Sized>(a: &Arc<A>, b: &Arc<B>) -> bool {
+        core::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
+    }
+
+    let mut planner = DctPlanner::<f32>::new();
+    for n in [1, 44, 45] {
+        let minus = planner.plan_dct5(n).expect("period 2N - 1");
+        let plus = planner.plan_dst5(n).expect("period 2N + 1");
+        assert!(!shared(&minus, &plus));
+        assert!(shared(&minus, &planner.plan_dct6(n).expect("DCT-VI")));
+        assert!(shared(&minus, &planner.plan_dst8(n).expect("DST-VIII")));
+        assert!(shared(&plus, &planner.plan_dct8(n).expect("DCT-VIII")));
+        // Starting at 45 samples the DST-VI/VII pair uses an FFT instead.
+        assert_eq!(
+            shared(&plus, &planner.plan_dst6(n).expect("DST-VI")),
+            n < 45
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn shared_plans_reject_invalid_dimensions() {
     use wavegraph_fft::TransformError;
     fn shareable(_: &(impl Send + Sync)) {}

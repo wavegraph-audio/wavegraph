@@ -119,6 +119,7 @@ pub(crate) fn fft_helper_immut<T>(
 }
 
 /// A writable input block can also serve as workspace for the kernel.
+#[cfg(any(feature = "alloc", test, kani))]
 #[inline(always)]
 pub(crate) fn fft_helper_outofplace<T>(
     mut input: &mut [T],

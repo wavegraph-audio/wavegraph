@@ -1,15 +1,101 @@
-//! Exercise each SIMD planner directly, including SSE on hosts that prefer AVX.
+//! Exercise fixed kernels without a planner, and each SIMD planner directly.
 
-#![cfg(feature = "alloc")]
 #![forbid(unsafe_code)]
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test;
 use wavegraph_fft::{
-    Fft, FftDirection, FftNum, FftPlannerFcma, FftPlannerNeon, FftPlannerSse, FftPlannerWasmSimd,
-    algorithm::Dft, num_complex::Complex, num_traits::Float,
+    Fft, FftDirection, FftNum, algorithm::butterflies::*, num_complex::Complex, num_traits::Float,
+};
+#[cfg(feature = "alloc")]
+use wavegraph_fft::{
+    FftPlannerFcma, FftPlannerNeon, FftPlannerSse, FftPlannerWasmSimd, algorithm::Dft,
 };
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Two blocks of at most 31 samples, with bounded floating-point inputs."
+)]
+fn check_fixed<T: FftNum + Float>(plan: &dyn Fft<T>) {
+    let n = plan.len();
+    let direction = plan.fft_direction();
+    let sign = match direction {
+        FftDirection::Forward => -1.0,
+        FftDirection::Inverse => 1.0,
+    };
+    // Both components are exact in either precision. Different blocks
+    // reveal reads or writes that accidentally cross a block boundary.
+    let number = |i: usize| f64::from(u32::try_from(i).expect("two short blocks"));
+    let input: Vec<_> = (0..2 * n)
+        .map(|i| {
+            Complex::new(
+                T::from_f64(number(i % 13) / 8.0 - 0.75).expect("bounded sample"),
+                T::from_f64(number(i % 9) / 4.0 - 1.0).expect("bounded sample"),
+            )
+        })
+        .collect();
+    let mut separate = vec![Complex::new(T::zero(), T::zero()); input.len()];
+    plan.process_immutable_with_scratch(&input, &mut separate, &mut [])
+        .expect("two complete blocks");
+    let mut in_place = input.clone();
+    plan.process_with_scratch(&mut in_place, &mut [])
+        .expect("two complete blocks");
+    assert_eq!(in_place, separate);
+    let mut writable = input.clone();
+    let mut out = vec![Complex::new(T::zero(), T::zero()); input.len()];
+    plan.process_outofplace_with_scratch(&mut writable, &mut out, &mut [])
+        .expect("two complete blocks");
+    assert_eq!(out, separate);
+
+    // Evaluate the defining sum directly in f64, without pairing samples
+    // or using the library's root table. Reduce the phase to one turn.
+    let widen =
+        |x: &Complex<T>| Complex::new(x.re.to_f64().expect("float"), x.im.to_f64().expect("float"));
+    let angle = sign * core::f64::consts::TAU / number(n);
+    let tolerance = 32.0 * number(n) * T::epsilon().to_f64().expect("float");
+    for (i, value) in separate.iter().enumerate() {
+        let start = i / n * n;
+        let k = i % n;
+        let mut expected = Complex::new(0.0, 0.0);
+        for (j, x) in input[start..start + n].iter().enumerate() {
+            let (sin, cos) = (angle * number(k * j % n)).sin_cos();
+            expected += widen(x) * Complex::new(cos, sin);
+        }
+        let actual = widen(value);
+        assert!(
+            (actual - expected).norm() < tolerance,
+            "{direction:?}, n={n}, index={i}, got {actual:?}, expected {expected:?}"
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn fixed_primes_without_scratch() {
+    macro_rules! check {
+        ($($kernel:ident),+) => {
+            for direction in [FftDirection::Forward, FftDirection::Inverse] {
+                $(
+                    check_fixed(&$kernel::<f32>::new(direction));
+                    check_fixed(&$kernel::<f64>::new(direction));
+                )+
+            }
+        };
+    }
+    check!(
+        Butterfly5,
+        Butterfly7,
+        Butterfly11,
+        Butterfly13,
+        Butterfly17,
+        Butterfly19,
+        Butterfly23,
+        Butterfly29,
+        Butterfly31
+    );
+}
+
+#[cfg(feature = "alloc")]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "The test uses odd lengths from 7 to 343 and floating-point samples."
@@ -48,6 +134,7 @@ fn check_batches<T: FftNum + Float>(plan: &dyn Fft<T>, n: usize, direction: FftD
     }
 }
 
+#[cfg(feature = "alloc")]
 fn check_planners<T: FftNum + Float>() {
     macro_rules! check {
         ($planner:ident) => {
@@ -69,6 +156,7 @@ fn check_planners<T: FftNum + Float>() {
     check!(FftPlannerWasmSimd);
 }
 
+#[cfg(feature = "alloc")]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn prime_batches_and_radix_seven() {

@@ -28,12 +28,12 @@ use super::{
 };
 use crate::{
     Direction, Fft, FftDirection, FftNum, Length, SharedFft, TransformError,
+    algorithm::prime::{self, for_pairs},
     array_utils::{DoubleBuf, workaround_transmute, workaround_transmute_mut},
     fft_helper::{
         fft_helper_immut, fft_helper_immut_unroll2x, fft_helper_inplace,
         fft_helper_inplace_unroll2x,
     },
-    twiddles,
 };
 
 /// Backends rotate each difference by +i once. FCMA instead folds the
@@ -58,22 +58,6 @@ pub(crate) trait PrimeVector: SimdVector {
     }
 }
 
-// With ordinary loops LLVM still computes residues at runtime at N = 29
-// and 31. Give both dimensions constant indices. The largest supported
-// length, 31, has 15 pairs. Construction checks this bound.
-macro_rules! for_pairs {
-    ($first:literal, $half:ident, |$j:ident| $body:block) => {
-        for_pairs!(@expand $first, $half, $j, $body,
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-    };
-    (@expand $first:literal, $half:ident, $j:ident, $body:block, $($index:literal),+) => {
-        $(if $first <= $index && $index <= $half {
-            const $j: usize = $index;
-            $body
-        })+
-    };
-}
-
 /// Each vector lane transforms one column. H is explicit so that the
 /// half-turn tables can be fixed-size arrays on stable Rust.
 pub struct Prime<V: SimdVector, const N: usize, const H: usize> {
@@ -87,21 +71,12 @@ pub struct Prime<V: SimdVector, const N: usize, const H: usize> {
 impl<V: PrimeVector, const N: usize, const H: usize> Prime<V, N, H> {
     pub(crate) fn new(direction: FftDirection) -> Self {
         const {
-            assert!(H > 0 && H <= 15 && N == 2 * H + 1);
-            // Only primes guarantee a nonzero residue for every pair.
-            let mut divisor = 2;
-            while divisor * divisor <= N {
-                assert!(!N.is_multiple_of(divisor));
-                divisor += 1;
-            }
             assert!(V::COMPLEX_PER_VECTOR == 1 || V::COMPLEX_PER_VECTOR == 2);
         }
         // Index zero of each table represents one step around the circle.
         // The constant term has weight one and needs no table entry.
         let isa = V::detect();
-        let roots: [_; H] = core::array::from_fn(|j| {
-            twiddles::compute_twiddle::<V::ScalarType>(j + 1, N, direction)
-        });
+        let roots = prime::roots::<V::ScalarType, N, H>(direction);
         Self {
             direction,
             isa,
@@ -118,15 +93,10 @@ impl<V: PrimeVector, const N: usize, const H: usize> Prime<V, N, H> {
         let mut even = V::fmadd(self.isa, x0, self.cos[K - 1], pairs[0][0]);
         let mut odd = V::sine_mul(self.isa, self.sin[K - 1], pairs[0][1]);
         for_pairs!(2, H, |J| {
-            // The phase advances K*J steps modulo N. Neither factor is
-            // divisible by the prime N, so the residue is nonzero.
-            // Reflection into the first half preserves cosine and
-            // negates sine. Subtract one for the zero-based tables.
-            let r = K * J % N;
-            let index = r.min(N - r) - 1;
+            let (index, reflect) = prime::index::<N>(K, J);
             let [sum, diff] = pairs[J - 1];
             even = V::fmadd(self.isa, even, self.cos[index], sum);
-            odd = if r > H {
+            odd = if reflect {
                 V::sine_sub(self.isa, odd, self.sin[index], diff)
             } else {
                 V::sine_add(self.isa, odd, self.sin[index], diff)

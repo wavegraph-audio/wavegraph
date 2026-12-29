@@ -1,3 +1,4 @@
+pub(crate) mod prime;
 mod radix2;
 pub use radix2::{Radix2, Radix2Error};
 

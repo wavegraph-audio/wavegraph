@@ -2,15 +2,14 @@ use core::ops::Neg;
 
 use num_complex::Complex;
 
-use crate::algorithm::scalar_column_butterflies::{
-    ScalarParallelButterfly2, ScalarParallelButterfly3, ScalarParallelButterfly4,
-    ScalarParallelButterfly5, ScalarParallelButterfly6, ScalarParallelButterfly7,
+use crate::algorithm::butterflies::{
+    Butterfly2, Butterfly3, Butterfly4, Butterfly5, Butterfly6, Butterfly7,
 };
 use crate::simd::simd_vector::{MulSliceAlgorithm, SimdVector};
 use crate::{FftDirection, FftNum};
 
-// Adapter for SimdVector. If we pretend that a Complex<T> is a simd vector, we can plug Complex<T> into the simd-based algorithms and avoid having separate scalar and simd implementations
-// We obviously won't be directly using simd intrinsics, but the fact that the simd algorithms are optimized for simd should make the scalar code highly auto-simd-able anyways.
+// One complex value per vector lets scalar plans use the same stages as
+// SIMD plans. LLVM can still vectorize operations across columns.
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "A scalar lane implements vector arithmetic with floating-point complex numbers."
@@ -27,12 +26,12 @@ impl<T: FftNum> SimdVector for Complex<T> {
 
     type ScalarType = T;
 
-    type Butterfly2 = ScalarParallelButterfly2<T>;
-    type Butterfly3 = ScalarParallelButterfly3<T>;
-    type Butterfly4 = ScalarParallelButterfly4<T>;
-    type Butterfly5 = ScalarParallelButterfly5<T>;
-    type Butterfly6 = ScalarParallelButterfly6<T>;
-    type Butterfly7 = ScalarParallelButterfly7<T>;
+    type Butterfly2 = Butterfly2<T>;
+    type Butterfly3 = Butterfly3<T>;
+    type Butterfly4 = Butterfly4<T>;
+    type Butterfly5 = Butterfly5<T>;
+    type Butterfly6 = Butterfly6<T>;
+    type Butterfly7 = Butterfly7<T>;
 
     type Isa = ();
     fn detect() {}

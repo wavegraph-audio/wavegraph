@@ -16,9 +16,10 @@ use crate::array_utils::DoubleBuf;
 use crate::twiddles;
 use crate::{Direction, Fft, Length};
 
-use crate::simd::butterfly::{butterfly, parallel};
+use crate::simd::butterfly::{
+    butterfly, check_kernel, interleave_complex_f32, parallel, separate_interleaved_complex_f32,
+};
 
-use super::sse_common::{assert_f32, assert_f64};
 use super::sse_utils::*;
 
 #[inline(always)]
@@ -39,7 +40,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly1, 1, direction);
 impl<T: FftNum> SseF32Butterfly1<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -79,7 +80,7 @@ butterfly!("sse4.1", single, SseF64Butterfly1, 1, direction);
 impl<T: FftNum> SseF64Butterfly1<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -125,7 +126,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly2, 2, direction);
 impl<T: FftNum> SseF32Butterfly2<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -241,7 +242,7 @@ butterfly!("sse4.1", single, SseF64Butterfly2, 2, direction);
 impl<T: FftNum> SseF64Butterfly2<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -334,7 +335,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly3, 3, direction);
 impl<T: FftNum> SseF32Butterfly3<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 3, direction);
         let twiddle = lanes_f32([tw1.re, tw1.re, -tw1.im, -tw1.im]);
         let twiddle1re = lanes_f32([tw1.re; 4]);
@@ -489,7 +490,7 @@ butterfly!("sse4.1", single, SseF64Butterfly3, 3, direction);
 impl<T: FftNum> SseF64Butterfly3<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         let rotate = Rotate90F64::new(FftDirection::Inverse);
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 3, direction);
         let twiddle1re = lanes_f64([tw1.re; 2]);
@@ -602,7 +603,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly4, 4, direction);
 impl<T: FftNum> SseF32Butterfly4<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         Self {
             direction,
             _phantom: core::marker::PhantomData,
@@ -753,7 +754,7 @@ butterfly!("sse4.1", single, SseF64Butterfly4, 4, direction);
 impl<T: FftNum> SseF64Butterfly4<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
 
         Self {
             direction,
@@ -887,7 +888,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly5, 5, direction);
 impl<T: FftNum> SseF32Butterfly5<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let rotate = Rotate90F32::new(FftDirection::Inverse);
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 5, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 5, direction);
@@ -1117,7 +1118,7 @@ butterfly!("sse4.1", single, SseF64Butterfly5, 5, direction);
 impl<T: FftNum> SseF64Butterfly5<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         let rotate = Rotate90F64::new(FftDirection::Inverse);
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 5, direction);
         let tw2: Complex<f64> = twiddles::compute_twiddle(2, 5, direction);
@@ -1256,7 +1257,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly6, 6, direction);
 impl<T: FftNum> SseF32Butterfly6<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let bf3 = SseF32Butterfly3::new(direction);
 
         Self {
@@ -1414,7 +1415,7 @@ butterfly!("sse4.1", single, SseF64Butterfly6, 6, bf3.direction);
 impl<T: FftNum> SseF64Butterfly6<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         let bf3 = SseF64Butterfly3::new(direction);
 
         Self {
@@ -1484,7 +1485,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly8, 8, direction);
 impl<T: FftNum> SseF32Butterfly8<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let bf4 = SseF32Butterfly4::new(direction);
         let root2 = lanes_f32([
             1.0,
@@ -1616,7 +1617,7 @@ butterfly!("sse4.1", single, SseF64Butterfly8, 8, bf4.direction);
 impl<T: FftNum> SseF64Butterfly8<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         Self {
             bf4: SseF64Butterfly4::new(direction),
         }
@@ -1685,7 +1686,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly9, 9, direction);
 impl<T: FftNum> SseF32Butterfly9<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let bf3 = SseF32Butterfly3::new(direction);
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 9, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 9, direction);
@@ -1810,7 +1811,7 @@ butterfly!("sse4.1", single, SseF64Butterfly9, 9, bf3.direction);
 impl<T: FftNum> SseF64Butterfly9<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         let bf3 = SseF64Butterfly3::new(direction);
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 9, direction);
         let tw2: Complex<f64> = twiddles::compute_twiddle(2, 9, direction);
@@ -1880,7 +1881,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly10, 10, direction);
 impl<T: FftNum> SseF32Butterfly10<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let bf5 = SseF32Butterfly5::new(direction);
         Self {
             direction,
@@ -1996,7 +1997,7 @@ butterfly!("sse4.1", single, SseF64Butterfly10, 10, bf5.direction);
 impl<T: FftNum> SseF64Butterfly10<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         let bf2 = SseF64Butterfly2::new(direction);
         let bf5 = SseF64Butterfly5::new(direction);
         Self {
@@ -2064,7 +2065,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly12, 12, direction);
 impl<T: FftNum> SseF32Butterfly12<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let bf3 = SseF32Butterfly3::new(direction);
         let bf4 = SseF32Butterfly4::new(direction);
         Self {
@@ -2199,7 +2200,7 @@ butterfly!("sse4.1", single, SseF64Butterfly12, 12, bf3.direction);
 impl<T: FftNum> SseF64Butterfly12<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         let bf3 = SseF64Butterfly3::new(direction);
         let bf4 = SseF64Butterfly4::new(direction);
         Self {
@@ -2267,7 +2268,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly15, 15, direction);
 impl<T: FftNum> SseF32Butterfly15<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let bf3 = SseF32Butterfly3::new(direction);
         let bf5 = SseF32Butterfly5::new(direction);
         Self {
@@ -2400,7 +2401,7 @@ butterfly!("sse4.1", single, SseF64Butterfly15, 15, bf3.direction);
 impl<T: FftNum> SseF64Butterfly15<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         let bf3 = SseF64Butterfly3::new(direction);
         let bf5 = SseF64Butterfly5::new(direction);
         Self {
@@ -2471,7 +2472,7 @@ pub struct SseF32Butterfly16<T> {
 butterfly!("sse4.1", single, SseF32Butterfly16, 16, bf4.direction);
 impl<T: FftNum> SseF32Butterfly16<T> {
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let tw0: Complex<f32> = Complex { re: 1.0, im: 0.0 };
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 16, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 16, direction);
@@ -2649,7 +2650,7 @@ butterfly!("sse4.1", single, SseF64Butterfly16, 16, bf4.direction);
 impl<T: FftNum> SseF64Butterfly16<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 16, direction);
         let tw3: Complex<f64> = twiddles::compute_twiddle(3, 16, direction);
         let tw9: Complex<f64> = twiddles::compute_twiddle(9, 16, direction);
@@ -2760,7 +2761,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly24, 24, bf4.direction);
 impl<T: FftNum> SseF32Butterfly24<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let tw0: Complex<f32> = Complex { re: 1.0, im: 0.0 };
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 24, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 24, direction);
@@ -2970,7 +2971,7 @@ butterfly!("sse4.1", single, SseF64Butterfly24, 24, bf4.direction);
 impl<T: FftNum> SseF64Butterfly24<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 24, direction);
         let tw2: Complex<f64> = twiddles::compute_twiddle(2, 24, direction);
         let tw4: Complex<f64> = twiddles::compute_twiddle(4, 24, direction);
@@ -3105,7 +3106,7 @@ butterfly!("sse4.1", paired, SseF32Butterfly32, 32, bf8.bf4.direction);
 impl<T: FftNum> SseF32Butterfly32<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f32::<T>();
+        check_kernel::<T, __m128>();
         let tw0: Complex<f32> = Complex { re: 1.0, im: 0.0 };
         let tw1: Complex<f32> = twiddles::compute_twiddle(1, 32, direction);
         let tw2: Complex<f32> = twiddles::compute_twiddle(2, 32, direction);
@@ -3351,7 +3352,7 @@ butterfly!("sse4.1", single, SseF64Butterfly32, 32, bf8.bf4.direction);
 impl<T: FftNum> SseF64Butterfly32<T> {
     #[inline(always)]
     pub fn new(direction: FftDirection) -> Self {
-        assert_f64::<T>();
+        check_kernel::<T, __m128d>();
         let tw1: Complex<f64> = twiddles::compute_twiddle(1, 32, direction);
         let tw2: Complex<f64> = twiddles::compute_twiddle(2, 32, direction);
         let tw3: Complex<f64> = twiddles::compute_twiddle(3, 32, direction);

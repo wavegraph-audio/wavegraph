@@ -39,12 +39,11 @@ pub struct DctPlanner<T: DctNum> {
     dst1: PlanMap<usize, Arc<dyn Dst1<T> + Send + Sync>>,
     type23: PlanMap<usize, Arc<dyn TransformType2And3<T> + Send + Sync>>,
     type4: PlanMap<usize, Arc<dyn TransformType4<T> + Send + Sync>>,
-    dct5: PlanMap<usize, Arc<dyn Dct5<T> + Send + Sync>>,
-    dst5: PlanMap<usize, Arc<dyn Dst5<T> + Send + Sync>>,
-    dct67: PlanMap<usize, Arc<dyn Dct6And7<T> + Send + Sync>>,
+    // Direct transforms share the cosine table whenever their periods
+    // agree. Keep the concrete plan until a caller selects a basis.
+    minus_one: PlanMap<usize, Arc<Direct<T, -1>>>,
+    plus_one: PlanMap<usize, Arc<Direct<T, 1>>>,
     dst67: PlanMap<usize, Arc<dyn Dst6And7<T> + Send + Sync>>,
-    dct8: PlanMap<usize, Arc<dyn Dct8<T> + Send + Sync>>,
-    dst8: PlanMap<usize, Arc<dyn Dst8<T> + Send + Sync>>,
 }
 
 impl<T: DctNum> fmt::Debug for DctPlanner<T> {
@@ -64,15 +63,18 @@ impl<T: DctNum> Default for DctPlanner<T> {
 // Building a split-radix plan can add smaller plans to the same map.
 // End the lookup borrow before recursing, then publish the finished plan.
 macro_rules! cached {
-    ($planner:ident, $cache:ident, $len:ident, $kind:ident, $build:expr) => {{
+    ($planner:ident, $cache:ident, $len:ident) => {
+        cached!($planner, $cache, $len, Direct<T, _>, Arc::new(Direct::new($len)?))
+    };
+    ($planner:ident, $cache:ident, $len:ident, $kind:ty, $build:expr) => {{
         if $len == 0 {
             return Err(TransformError::InvalidLength);
         }
         super::storage::<T>($len)?;
         if let Some(existing) = $planner.$cache.get(&$len) {
-            return Ok(Arc::clone(existing));
+            return Ok(existing.clone());
         }
-        let plan: Arc<dyn $kind<T> + Send + Sync> = $build;
+        let plan: Arc<$kind> = $build;
         $planner.$cache.insert($len, Arc::clone(&plan));
         Ok(plan)
     }};
@@ -94,12 +96,9 @@ impl<T: DctNum> DctPlanner<T> {
             dst1: PlanMap::new(),
             type23: PlanMap::new(),
             type4: PlanMap::new(),
-            dct5: PlanMap::new(),
-            dst5: PlanMap::new(),
-            dct67: PlanMap::new(),
+            minus_one: PlanMap::new(),
+            plus_one: PlanMap::new(),
             dst67: PlanMap::new(),
-            dct8: PlanMap::new(),
-            dst8: PlanMap::new(),
         }
     }
 
@@ -119,7 +118,7 @@ impl<T: DctNum> DctPlanner<T> {
             self,
             dct1,
             len,
-            Dct1,
+            dyn Dct1<T> + Send + Sync,
             if len < 10 {
                 Arc::new(Direct::new(len)?)
             } else {
@@ -145,7 +144,7 @@ impl<T: DctNum> DctPlanner<T> {
             self,
             dst1,
             len,
-            Dst1,
+            dyn Dst1<T> + Send + Sync,
             if len < 25 {
                 Arc::new(Direct::new(len)?)
             } else {
@@ -171,7 +170,7 @@ impl<T: DctNum> DctPlanner<T> {
             self,
             type23,
             len,
-            TransformType2And3,
+            dyn TransformType2And3<T> + Send + Sync,
             match len {
                 2 => Arc::new(Type2And3Butterfly2::new()),
                 3 => Arc::new(Type2And3Butterfly3::new()),
@@ -239,7 +238,7 @@ impl<T: DctNum> DctPlanner<T> {
             self,
             type4,
             len,
-            TransformType4,
+            dyn TransformType4<T> + Send + Sync,
             match len {
                 1..=5 => Arc::new(Direct::new(len)?),
                 n if n.is_multiple_of(2) =>
@@ -270,7 +269,7 @@ impl<T: DctNum> DctPlanner<T> {
         &mut self,
         len: usize,
     ) -> Result<Arc<dyn Dct5<T> + Send + Sync>, TransformError> {
-        cached!(self, dct5, len, Dct5, Arc::new(Direct::new(len)?))
+        cached!(self, minus_one, len)
     }
 
     /// Plans DST-V on the odd period 2N + 1.
@@ -282,7 +281,7 @@ impl<T: DctNum> DctPlanner<T> {
         &mut self,
         len: usize,
     ) -> Result<Arc<dyn Dst5<T> + Send + Sync>, TransformError> {
-        cached!(self, dst5, len, Dst5, Arc::new(Direct::new(len)?))
+        cached!(self, plus_one, len)
     }
 
     /// Plans DCT-VI and DCT-VII on the odd period 2N - 1.
@@ -294,7 +293,7 @@ impl<T: DctNum> DctPlanner<T> {
         &mut self,
         len: usize,
     ) -> Result<Arc<dyn Dct6And7<T> + Send + Sync>, TransformError> {
-        cached!(self, dct67, len, Dct6And7, Arc::new(Direct::new(len)?))
+        cached!(self, minus_one, len)
     }
 
     /// Plans DCT-VII, the inverse partner of [`Self::plan_dct6`].
@@ -318,23 +317,18 @@ impl<T: DctNum> DctPlanner<T> {
         &mut self,
         len: usize,
     ) -> Result<Arc<dyn Dst6And7<T> + Send + Sync>, TransformError> {
-        cached!(
-            self,
-            dst67,
-            len,
-            Dst6And7,
-            if len < 45 {
-                Arc::new(Direct::new(len)?)
-            } else {
-                let period = len
-                    .checked_mul(2)
-                    .and_then(|n| n.checked_add(1))
-                    .ok_or(TransformError::SizeOverflow)?;
-                Arc::new(Dst6And7ConvertToFft::new(
-                    self.fft.plan_fft_forward(period)?,
-                )?)
-            }
-        )
+        if len < 45 {
+            return cached!(self, plus_one, len);
+        }
+        cached!(self, dst67, len, dyn Dst6And7<T> + Send + Sync, {
+            let period = len
+                .checked_mul(2)
+                .and_then(|n| n.checked_add(1))
+                .ok_or(TransformError::SizeOverflow)?;
+            Arc::new(Dst6And7ConvertToFft::new(
+                self.fft.plan_fft_forward(period)?,
+            )?)
+        })
     }
 
     /// Plans DST-VII, the inverse partner of [`Self::plan_dst6`].
@@ -358,7 +352,7 @@ impl<T: DctNum> DctPlanner<T> {
         &mut self,
         len: usize,
     ) -> Result<Arc<dyn Dct8<T> + Send + Sync>, TransformError> {
-        cached!(self, dct8, len, Dct8, Arc::new(Direct::new(len)?))
+        cached!(self, plus_one, len)
     }
 
     /// Plans DST-VIII with half offsets on the period 2N - 1.
@@ -370,7 +364,7 @@ impl<T: DctNum> DctPlanner<T> {
         &mut self,
         len: usize,
     ) -> Result<Arc<dyn Dst8<T> + Send + Sync>, TransformError> {
-        cached!(self, dst8, len, Dst8, Arc::new(Direct::new(len)?))
+        cached!(self, minus_one, len)
     }
 
     /// Plans a windowed transform of 2N real samples into N coefficients.

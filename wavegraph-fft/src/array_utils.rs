@@ -119,30 +119,24 @@ pub fn workaround_transmute_mut<T: 'static, U: 'static>(slice: &mut [T]) -> &mut
 
 /// Butterflies address their input and output by the same index, whether
 /// the transform runs in place or writes to a separate buffer.
-pub(crate) trait LoadStore<T: FftNum>: DerefMut {
+pub(crate) trait LoadStore<T: FftNum> {
     fn load(&self, idx: usize) -> Complex<T>;
 
-    fn store(&mut self, val: Complex<T>, idx: usize);
-}
+    fn output(&mut self) -> &mut [Complex<T>];
 
-impl<T: FftNum> LoadStore<T> for &mut [Complex<T>] {
-    #[inline(always)]
-    fn load(&self, idx: usize) -> Complex<T> {
-        self[idx]
-    }
     #[inline(always)]
     fn store(&mut self, val: Complex<T>, idx: usize) {
-        self[idx] = val;
+        self.output()[idx] = val;
     }
 }
-impl<T: FftNum, const N: usize> LoadStore<T> for &mut [Complex<T>; N] {
+impl<T: FftNum, B: AsRef<[Complex<T>]> + AsMut<[Complex<T>]> + ?Sized> LoadStore<T> for &mut B {
     #[inline(always)]
     fn load(&self, idx: usize) -> Complex<T> {
-        self[idx]
+        self.as_ref()[idx]
     }
     #[inline(always)]
-    fn store(&mut self, val: Complex<T>, idx: usize) {
-        self[idx] = val;
+    fn output(&mut self) -> &mut [Complex<T>] {
+        self.as_mut()
     }
 }
 
@@ -167,8 +161,8 @@ impl<'a, T: FftNum> LoadStore<T> for DoubleBuf<'a, T> {
         self.input[idx]
     }
     #[inline(always)]
-    fn store(&mut self, val: Complex<T>, idx: usize) {
-        self.output[idx] = val;
+    fn output(&mut self) -> &mut [Complex<T>] {
+        self.output
     }
 }
 
