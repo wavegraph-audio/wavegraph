@@ -10,39 +10,22 @@
 #![forbid(unsafe_code)]
 #![allow(
     clippy::arithmetic_side_effects,
-    reason = "Bounded 1024-frame transforms, Q16 steps, and local offsets. Absolute cursors are subtracted in i64."
+    reason = "Ring offsets are bounded by capacity and both crossfades use Q23 samples."
 )]
 
 pub(crate) mod fft;
-mod phase;
 use crate::{controls::Settings, stream::Window};
 use fft::Fft;
 use fm1_audio::resample::FractionalDelay;
-use phase::{Phases, Workspace};
 use wavegraph_core::sample::I24;
 use wavegraph_fm1_core::OUTPUT_FRAMES;
+use wavegraph_vocoder::{
+    HOP, INPUT_FRAMES as SPAN, PhaseVocoder, Rates, Stage, Stereo as Pair, Workspace,
+};
 
-const N: usize = 1024;
-const HOP: usize = 2 * OUTPUT_FRAMES;
-const _: () = assert!(HOP == N / 4);
-const HALF: usize = N / 2;
-const BINS: usize = HALF + 1;
-type Pair = [i16; 2];
 type Stereo = [[I24; 2]; OUTPUT_FRAMES];
-
-// T is the transport multiplier in [0.88,1.12] and P is musical pitch
-// in [2^(-2/12),2^(2/12)]. An edge in this window can need at most
-// N * max(|T/P - 1|, |P/T - 1|) < 283 frames of adjustment. Include
-// 32 earlier frames for the FIR and round the margin up to 320.
-const MARGIN: usize = 320;
-const PAD: usize = 32;
-const SPAN: usize = N + 2 * MARGIN;
-const _: () = assert!(PAD > FractionalDelay::CENTER);
-
-// At most ceil(256 * 48000 / 44117.6 * 2^(2/12)) = 313 source samples
-// in a hop. Keep the paired MAC kernel's full guard on both sides.
-const PCM: usize = 384;
-const _: () = assert!(PCM > 313 + 2 * PAD);
+const _: () = assert!(HOP == 2 * OUTPUT_FRAMES);
+const _: () = assert!(FractionalDelay::CENTER == 31 && FractionalDelay::TAPS == 64);
 
 /// The one analysis window is part of the existing audio handoff. No
 /// decoder or DMA storage is shared between processors during a job.
@@ -51,7 +34,7 @@ pub(crate) struct Input {
     owner: usize,
     valid: bool,
     frame: u32,
-    fraction: i32,
+    fraction: u16,
     rate48: bool,
 }
 
@@ -100,253 +83,101 @@ impl Input {
         fraction: i32,
         rate48: bool,
     ) {
+        use wavegraph_vocoder::MARGIN;
+
         // A speculative window may never block a DAC request. Only a
         // known track boundary can be padded with zeros on the right.
-        self.valid = eof || len >= N + MARGIN;
+        self.valid = eof || len >= SPAN - MARGIN;
         if !self.valid {
             return;
         }
         let back = history.min(MARGIN);
         let from = (head + ring.len() - back) % ring.len();
         let start = MARGIN - back;
-        let stop = MARGIN + len.min(N + MARGIN);
+        let stop = MARGIN + len.min(SPAN - MARGIN);
         let first = (stop - start).min(ring.len() - from);
         self.pcm[..start].fill([0; 2]);
         self.pcm[start..start + first].copy_from_slice(&ring[from..from + first]);
         self.pcm[start + first..stop].copy_from_slice(&ring[..stop - start - first]);
         self.pcm[stop..].fill([0; 2]);
         self.frame = frame;
-        self.fraction = fraction;
+        self.fraction = u16::try_from(fraction).expect("Q16 cursor fraction");
         self.rate48 = rate48;
     }
 }
 
-struct Deck {
-    phases: Phases,
-    scan: phase::Scan,
-    // The inverse produces a window at the source rate. Keep the
-    // unfinished contributions in float until the last overlap.
-    tail: [[f32; 2]; N],
-    frame: u32,
-    start: i32,
-    hops: [usize; 4],
-    warm: u8,
-    residue: i32,
-    phase: i32,
-    step: i32,
-    rate48: bool,
+pub(crate) struct Buffers {
+    decks: [PhaseVocoder; 2],
+    rate48: [bool; 2],
+    workspace: Workspace,
+    timings: [u16; 4],
 }
 
-impl Deck {
-    const fn new() -> Self {
+impl Buffers {
+    pub(crate) const fn new() -> Self {
         Self {
-            phases: Phases::new(),
-            scan: phase::Scan::EMPTY,
-            tail: [[0.; 2]; N],
-            frame: 0,
-            start: 0,
-            hops: [0; 4],
-            warm: 0,
-            residue: 0,
-            phase: 0,
-            step: 0,
-            rate48: false,
+            decks: [const { PhaseVocoder::new() }; 2],
+            rate48: [false; 2],
+            workspace: Workspace::new(),
+            timings: [0; 4],
         }
     }
 
-    fn reset(&mut self) {
-        // The next analysis overwrites every old bin and tail sample.
-        self.warm = 0;
-        self.scan = phase::Scan::EMPTY;
-        self.residue = 0;
-        self.hops = [0; 4];
-    }
-
-    fn analyze(
-        &mut self,
-        input: &Input,
-        settings: Settings,
-        work: &mut Workspace,
-        fft: &mut Fft,
-    ) -> bool {
-        let begin = fm1::time::cycles();
-        // The final FIR advances by P * source_rate / DAC_rate in Q16.
-        // P = 2^(semitones/12). Keep the low bits when the 256-frame
-        // boundary is between samples so semitones never drift in time.
-        let pitch = match settings.semitones {
-            -2 => 0.890_898_7_f32,
-            -1 => 0.943_874_3,
-            1 => 1.059_463_1,
-            2 => 1.122_462,
-            _ => 1.0,
+    fn analyze(&mut self, i: usize, input: &Input, settings: Settings, fft: &mut Fft) -> bool {
+        let mut start = fm1::time::cycles();
+        self.rate48[i] = input.rate48;
+        let rates = Rates::from_q16(
+            Settings::unity_step(input.rate48),
+            settings.source_step(input.rate48),
+            settings.semitones,
+        )
+        .expect("bounded fader, bend, sync correction, and semitones");
+        let window = wavegraph_vocoder::Input {
+            pcm: &input.pcm,
+            frame: input.frame,
+            fraction: input.fraction,
+            rates,
         };
-        self.rate48 = input.rate48;
-        let source = settings.source_step(self.rate48);
-        self.step = rounded(pitch * if self.rate48 { 71303.0 } else { 65510.0 });
-        let (mut offset, mut attack) = self.scan.align(input, source, self.step, self.residue);
-        let delta = i64::from(input.frame) - i64::from(self.frame) + i64::from(offset - self.start);
-        // A jump unrelated to normal forward progress cannot contribute
-        // a valid phase observation or a usable preceding overlap.
-        if self.warm != 0 && !(1..512).contains(&delta) {
-            self.reset();
-            (offset, attack) = self.scan.align(input, source, self.step, 0);
-        }
-        self.start = offset;
-        self.frame = input.frame;
-
-        let at = usize::try_from(320 + offset).expect("bounded window");
-        let src = &input.pcm[at..at + N];
-        if !work.forward(src, fft) {
-            return false;
-        }
-        let analyzed = fm1::time::cycles();
-        let last = self.hops[0];
-        let advance = if self.warm == 0 {
-            None
-        } else {
-            Some(i16::try_from(delta).expect("one hop"))
-        };
-        self.phases.lock(work, advance, last, attack);
-        let rotated = fm1::time::cycles();
-        if !work.inverse(fft) {
-            return false;
-        }
-        let inverted = fm1::time::cycles();
-        self.synthesize(work, last);
-        // The 24 MHz peripheral timer advances 24 ticks per microsecond.
-        // Measure only the active stereo hop, excluding both FIR passes
-        // and the mixer, which remain part of the full CPU1 peak.
-        let us = |a: u32, b: u32| u16::try_from(b.wrapping_sub(a).div_ceil(24)).unwrap_or(u16::MAX);
-        work.timings = [
-            us(begin, analyzed),
-            us(analyzed, rotated),
-            us(rotated, inverted),
-            us(inverted, fm1::time::cycles()),
-        ];
-        self.warm = (self.warm + 1).min(6);
-        true
-    }
-
-    fn synthesize(&mut self, work: &Workspace, last: usize) {
-        // At sample i the prior overlap lives at i + last. Reading
-        // strictly ahead of the write cursor lets one array hold both
-        // generations. A zero hop means the prior generation is stale.
-        for i in 0..N {
-            let earlier = if last != 0 && i + last < N {
-                self.tail[i + last]
-            } else {
-                [0.; 2]
-            };
-            let [l, r] = work.time(i);
-            // The unnormalized inverse contributes N, so divide by N
-            // along with the synthesis Hann before summing the windows.
-            let weight = Workspace::hann(i) * (1.0 / 1024.0);
-            self.tail[i] = [earlier[0] + l * weight, earlier[1] + r * weight];
-        }
-
-        // At 48 kHz or a nonzero transposition the hop changes, so
-        // the sum of squared Hann weights is no longer exactly 3/2.
-        // At least 227 samples separate adjacent windows. At most
-        // four earlier contributions can meet the current window.
-        let end = self.residue + self.step * 256;
-        let next = usize::try_from(end >> 16).expect("positive hop");
-        if self.warm >= 4 {
-            // The last center is strictly before the next hop plus
-            // the left pad. Include the FIR's 32 right taps as well.
-            // For quarter-window hops, summing four squared Hann
-            // windows cancels the cosines at the first two harmonics,
-            // leaving 4 * (1/4 + 1/8) = 3/2 in the complete overlap.
-            let quarter = self.hops == [HOP; 4];
-            for i in 0..next + 2 * PAD + 1 {
-                let gain = if quarter && i < HOP {
-                    2. / 3.
-                } else {
-                    let w = Workspace::hann(i);
-                    let mut sum = w * w;
-                    let mut j = i;
-                    for &hop in &self.hops {
-                        j += hop;
-                        if j >= N {
-                            break;
-                        }
-                        let w = Workspace::hann(j);
-                        sum += w * w;
-                    }
-                    1.0 / sum
+        // The 24 MHz timer advances 24 ticks per microsecond. Measure the
+        // stereo hop only. FIR and mixing still count toward CPU1's peak.
+        self.decks[i]
+            .process_with_math::<fft::Copex, _>(&mut self.workspace, fft, window, |stage| {
+                let end = fm1::time::cycles();
+                let index = match stage {
+                    Stage::Analysis => 0,
+                    Stage::Rotation => 1,
+                    Stage::Inverse => 2,
+                    Stage::Synthesis => 3,
                 };
-                // Each finished PCM16 pair occupies half a float pair.
-                // Write i only after reading i. This touches float indices
-                // 0..192, all strictly before the next hop's first read
-                // (floor(256 * 44100 / 44117.6 * 2^(-2/12)) = 227).
-                const _: () = assert!(PCM <= 2 * 227);
-                let [l, r] = self.tail[i];
-                let pair = [quantize(l * gain), quantize(r * gain)];
-                bytemuck::cast_slice_mut::<_, Pair>(&mut self.tail)[i] = pair;
-            }
-        }
-        // Keep 32 samples of history for the FIR. Its last right-hand
-        // taps use the partial sum before the next near-zero Hann onset.
-        self.phase = (32 << 16) + self.residue;
-        self.residue = end & 65535;
-        let [a, b, c, _] = self.hops;
-        self.hops = [next, a, b, c];
+                self.timings[index] =
+                    u16::try_from(end.wrapping_sub(start).div_ceil(24)).unwrap_or(u16::MAX);
+                start = end;
+            })
+            .is_ok()
     }
 
-    fn output(&mut self, out: &mut Stereo, blend: bool) {
-        let bank = if self.rate48 {
+    fn output(&mut self, i: usize, out: &mut Stereo, blend: bool) -> bool {
+        let bank = if self.rate48[i] {
             FractionalDelay::Hz48000
         } else {
             FractionalDelay::Hz44100
         };
-        let finished = &bytemuck::cast_slice::<_, Pair>(&self.tail)[..PCM];
-        for (i, sample) in out.iter_mut().enumerate() {
-            let at = usize::try_from(self.phase >> 16).expect("positive phase")
-                - FractionalDelay::CENTER;
-            let pcm = finished[at..].first_chunk().expect("output guards");
-            let phase = u16::try_from(self.phase & 65535).expect("fraction");
+        // Start fully wet on a steady deck. A newly primed deck keeps the
+        // dry attack, then fades into the vocoder over the first 64 frames.
+        let mut ramp = if blend { 0 } else { 64 };
+        self.decks[i].render_with(out, |sample, pcm, phase| {
             let wet = bank.interpolate_stereo(pcm, phase);
             for side in 0..2 {
-                // A short blend leaves the dry attack intact after
-                // loading, toggling, or lifting a finger from a scratch.
-                let value = if blend && i < 64 {
+                let value = if ramp < 64 {
                     let dry = sample[side].inner();
-                    dry + (((wet[side] - dry) * i32::try_from(i).expect("short ramp")) >> 6)
+                    dry + (((wet[side] - dry) * ramp) >> 6)
                 } else {
                     wet[side]
                 };
                 sample[side] = I24::from_pcm_i32(value);
             }
-            self.phase += self.step;
-        }
-    }
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Hann-normalized PCM16 saturates at either rail."
-)]
-fn quantize(x: f32) -> i16 {
-    x as i16
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Steps are below 81000 and window offsets below 2048."
-)]
-fn rounded(x: f32) -> i32 {
-    (x + 0.5_f32.copysign(x)) as i32
-}
-
-pub(crate) struct Buffers {
-    decks: [Deck; 2],
-    workspace: Workspace,
-}
-impl Buffers {
-    pub(crate) const fn new() -> Self {
-        Self {
-            decks: [const { Deck::new() }; 2],
-            workspace: Workspace::new(),
-        }
+            ramp += 1;
+        }) == OUTPUT_FRAMES
     }
 }
 
@@ -365,10 +196,10 @@ impl Processor {
         self.fft.is_none()
     }
     pub(crate) fn active(&self) -> [bool; 2] {
-        self.data.decks.each_ref().map(|deck| deck.warm >= 5)
+        self.data.decks.each_ref().map(PhaseVocoder::ready)
     }
     pub(crate) fn take_timings(&mut self) -> [u16; 4] {
-        core::mem::take(&mut self.data.workspace.timings)
+        core::mem::take(&mut self.data.timings)
     }
 
     pub(crate) fn render(
@@ -380,9 +211,8 @@ impl Processor {
         previous: [I24; 2],
         out: &mut Stereo,
     ) {
-        let deck = &mut self.data.decks[i];
         let selected = input.owner == i;
-        let was_wet = deck.warm >= 5;
+        let was_wet = self.data.decks[i].ready();
         // Wheel motion, reverse, pauses, and incomplete reads never
         // consume spectral history. A rim nudge still adjusts tempo.
         let forward =
@@ -392,23 +222,24 @@ impl Processor {
             && (!selected || input.valid)
             && let Some(fft) = &mut self.fft
         {
-            if selected && !deck.analyze(input, s, &mut self.data.workspace, fft) {
+            if selected && !self.data.analyze(i, input, s, fft) {
                 // A driver fault quarantines this engine. The dry path
                 // uses the exact same cursor and never waits for a retry.
                 self.fft = None;
-            } else if deck.warm >= 5 {
-                let blend = selected && deck.warm == 5;
+            } else if self.data.decks[i].ready() {
+                let blend = selected && self.data.decks[i].first_output();
                 if blend {
                     window.render_prefix(&mut out[..64]);
                 }
-                deck.output(out, blend);
-                return;
+                if self.data.output(i, out, blend) {
+                    return;
+                }
             } else {
                 window.render(out);
                 return;
             }
         }
-        deck.reset();
+        self.data.decks[i].reset();
         window.render(out);
         if was_wet && forward {
             // The two clocks can leave dry and processed music almost

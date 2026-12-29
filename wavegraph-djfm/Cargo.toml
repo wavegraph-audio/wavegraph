@@ -11,7 +11,7 @@ repository.workspace = true
 # Optional pad diagnostics on the actual USB player.
 led-lab = ["browser"]
 # The USB player and Firmware Hub builds both select the stereo phase vocoder.
-key-lock = ["phase-fir", "wavegraph-fm1-core/fft", "dep:wavegraph-fft", "dep:pi32v2"]
+key-lock = ["phase-fir", "wavegraph-fm1-core/fft", "dep:wavegraph-fft", "dep:pi32v2", "dep:wavegraph-vocoder"]
 # The vocoder uses FIR playback. Bare browser keeps linear playback for tests.
 phase-fir = ["browser", "fm1-audio/resample", "fm1-audio/dsp"]
 # Opt into the long-block experiment separately from normal browser builds.
@@ -56,6 +56,7 @@ wavegraph-fx.workspace = true
 wavegraph-lfo.workspace = true
 wavegraph-media = { workspace = true, optional = true }
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
+wavegraph-vocoder = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "none")'.dependencies]
 wavegraph-mp3 = { workspace = true, optional = true, features = ["compact-pow43"] }
@@ -90,6 +91,13 @@ wavegraph-fft = { workspace = true, features = ["ac791n"] }
 
 [target.'cfg(target_os = "none")'.dev-dependencies]
 fm1-graphics.workspace = true
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+wavegraph-sampler = { workspace = true, features = ["stereo"] }
+
+[[example]]
+name = "compare-stretch"
+required-features = ["key-lock"]
 
 [[example]]
 name = "codec-bench"

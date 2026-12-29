@@ -31,6 +31,7 @@ members = [
     "wavegraph-ui",
     "wavegraph-vibefm",
     "wavegraph-vm",
+    "wavegraph-vocoder",
     "wavegraph-voices",
     "wg338"
 ]
@@ -73,7 +74,7 @@ wavegraph-core = { version = "0.3.0", path = "wavegraph-core" }
 wavegraph-delay = { version = "0.3.0", path = "wavegraph-delay" }
 wavegraph-dsp = { version = "0.3.0", path = "wavegraph-dsp" }
 wavegraph-envelopes = { version = "0.3.0", path = "wavegraph-envelopes" }
-wavegraph-fft = { version = "0.3.0", path = "wavegraph-fft", default-features = false }
+wavegraph-fft = { version = "0.3.1", path = "wavegraph-fft", default-features = false }
 wavegraph-fm1-core = { version = "0.3.0", path = "wavegraph-fm1-core" }
 wavegraph-fx = { version = "0.3.0", path = "wavegraph-fx" }
 wavegraph-instrument = { version = "0.3.0", path = "wavegraph-instrument" }
@@ -83,6 +84,7 @@ wavegraph-remote = { version = "0.3.0", path = "wavegraph-remote", default-featu
 wavegraph-sequencer = { version = "0.3.0", path = "wavegraph-sequencer" }
 wavegraph-ui = { version = "0.3.0", path = "wavegraph-ui" }
 wavegraph-vm = { version = "0.3.0", path = "wavegraph-vm" }
+wavegraph-vocoder = { version = "0.3.0-pre", path = "wavegraph-vocoder" }
 wavegraph-voices = { version = "0.3.0", path = "wavegraph-voices" }
 wavegraph-303 = { version = "0.3.0", path = "instruments/wavegraph-303" }
 wavegraph-808 = { version = "0.3.0", path = "instruments/wavegraph-808" }

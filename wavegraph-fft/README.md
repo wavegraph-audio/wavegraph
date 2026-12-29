@@ -109,7 +109,7 @@ or pointer-width atomics. This profile exposes the fixed butterflies,
 `Radix2`, and `RealFft` for power-of-two lengths.
 
 ```toml
-wavegraph-fft = { version = "0.3.0", default-features = false }
+wavegraph-fft = { version = "0.3.1", default-features = false }
 ```
 
 Prepare the table once and share it between directions. A forward and
@@ -142,7 +142,7 @@ allocator. The SIMD features also enable `alloc`. Without `std`, compile
 for a target that guarantees the required instructions.
 
 ```toml
-wavegraph-fft = { version = "0.3.0", default-features = false, features = ["alloc"] }
+wavegraph-fft = { version = "0.3.1", default-features = false, features = ["alloc"] }
 ```
 
 ## Real FFTs and shared tables
@@ -182,6 +182,14 @@ Use `RealFft::new` to initialize a caller-owned table at runtime.
 With `alloc`, `FftPlanner::plan_fft_real` supports any positive even length.
 It selects the complex FFT backend, including SIMD where available.
 Reserve `plan.get_scratch_len()` complex values once for both directions.
+
+Use `PackedRealFft` when a caller needs both directions on one mutable
+resource. `PackedRealPlan::new(plan, scratch)` binds a software plan to
+its scratch. With the `ac791n` feature, `ac791n::PackedRealEngine::new(plan,
+&mut engine)` binds a device plan to an exclusive engine. Both adapters
+accept one packed block per call and preserve the layout and gain above.
+The original `RealFft` methods still accept separate scratch or an engine
+at each call.
 
 The real FFT adapts the paired-bin calculation from
 [resonant-fft 0.4.0][resonant]. The compile-time roots adapt the table

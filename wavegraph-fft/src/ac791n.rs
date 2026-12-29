@@ -17,7 +17,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::{Direction, FftDirection, ForwardFft, Length};
+use crate::{Direction, FftDirection, ForwardFft, Length, PackedRealFft};
 use core::fmt;
 use num_complex::Complex32;
 
@@ -484,6 +484,48 @@ impl<P: Copy> RealFft<P> {
         unpack(&words[..self.n], scale, &mut data[..m]);
         data[m] = Complex32::default();
         Ok(())
+    }
+}
+
+/// A bidirectional real plan bound to one exclusive execution resource.
+///
+/// Both directions reuse the engine's DMA buffer. For N real samples
+/// the spectrum needs N/2 + 1 complex bins, or N + 2 integer words.
+#[derive(Debug)]
+pub struct PackedRealEngine<'a, P, E> {
+    plan: RealFft<P>,
+    engine: &'a mut E,
+}
+
+impl<'a, P: Copy, E: Engine<P>> PackedRealEngine<'a, P, E> {
+    /// Check the engine's storage without starting a job.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the driver cannot lend its buffer or if the
+    /// full spectrum, including Nyquist, would exceed its capacity.
+    pub fn new(plan: RealFft<P>, engine: &'a mut E) -> Result<Self, Error<E::Error>> {
+        let words = engine.words().map_err(Error::Engine)?.len();
+        if !plan.fits_storage(words) {
+            return Err(Error::Storage);
+        }
+        Ok(Self { plan, engine })
+    }
+}
+
+impl<P: Copy, E: Engine<P>> PackedRealFft for PackedRealEngine<'_, P, E> {
+    type Error = Error<E::Error>;
+
+    fn bins_len(&self) -> usize {
+        self.plan.bins_len()
+    }
+
+    fn forward_packed(&mut self, bins: &mut [Complex32]) -> Result<(), Self::Error> {
+        self.plan.forward_packed(self.engine, bins)
+    }
+
+    fn inverse_packed(&mut self, bins: &mut [Complex32]) -> Result<(), Self::Error> {
+        self.plan.inverse_packed(self.engine, bins)
     }
 }
 

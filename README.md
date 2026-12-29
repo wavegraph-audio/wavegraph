@@ -68,6 +68,7 @@ It can run a new instrument without a dependency on its crate.
 | [`wavegraph-ui`](wavegraph-ui/) | Portable controls for instrument panels | [![crates.io][ui-version]][ui-crate] | [![docs.rs][ui-docs-badge]][ui-docs] |
 | [`wavegraph-vibefm`](wavegraph-vibefm/) | Four-channel acid rack, mixer, and step sequencer for VIBE FM | Prototype | [![play][vibefm-docs-badge]][vibefm-docs] |
 | [`wavegraph-vm`](wavegraph-vm/) | Verify signal bytecode, bind native processors, and render blocks | [![crates.io][vm-version]][vm-crate] | [![docs.rs][vm-docs-badge]][vm-docs] |
+| [`wavegraph-vocoder`](wavegraph-vocoder/) | Stereo time stretching and pitch shifting with identity phase locking | Prototype | [Usage](wavegraph-vocoder/README.md) |
 | [`wavegraph-voices`](wavegraph-voices/) | Oscillators, filters, percussion, PCM playback, and voice allocation | [![crates.io][voices-version]][voices-crate] | [![docs.rs][voices-docs-badge]][voices-docs] |
 | [`wg338`](wg338/) | GPU-drawn four-instrument rack and step sequencer | [![crates.io][wg338-version]][wg338-crate] | [![controls][wg338-docs-badge]][wg338-docs] |
 | [`wavegraph-dj`](wavegraph-dj/) | Two stereo decks, stacked waveforms, and a music library | [![crates.io][dj-version]][dj-crate] | [![docs.rs][dj-docs-badge]][dj-docs] |

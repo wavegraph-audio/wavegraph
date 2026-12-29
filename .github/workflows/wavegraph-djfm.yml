@@ -9,11 +9,13 @@ on:
       - 'instruments/wavegraph-303/**'
       - 'instruments/wavegraph-808/**'
       - 'instruments/wavegraph-909/**'
+      - 'instruments/wavegraph-sampler/**'
       - 'wavegraph-audio/**'
       - 'wavegraph-compiler/**'
       - 'wavegraph-controller/**'
       - 'wavegraph-core/**'
       - 'wavegraph-vm/**'
+      - 'wavegraph-vocoder/**'
       - 'wavegraph-delay/**'
       - 'wavegraph-dsp/**'
       - 'wavegraph-envelopes/**'
@@ -73,6 +75,8 @@ jobs:
         run: cargo test --locked -p wavegraph-djfm --all-features
       - name: Test the USB player with key lock
         run: cargo test --locked -p wavegraph-djfm --features key-lock
+      - name: Compare the portable vocoder and desktop WSOLA on a tone and an attack
+        run: cargo run --locked -p wavegraph-djfm --features key-lock --example compare-stretch
       - name: Check FIR playback without key lock
         run: cargo test --locked -p wavegraph-djfm --features phase-fir
       - name: Check linear browser playback

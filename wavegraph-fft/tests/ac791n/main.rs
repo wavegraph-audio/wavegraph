@@ -63,6 +63,44 @@ fn forward_engine_reuses_commands_for_codec_windows() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn packed_real_engine_shares_exact_capacity_in_both_directions() {
+    use wavegraph_fft::{PackedRealFft, ac791n::PackedRealEngine};
+
+    let plan = RealFft::new(20, Config::real).expect("real FFT");
+    let mut device = Mock::default();
+    device.words.truncate(21);
+    assert_eq!(
+        PackedRealEngine::new(plan, &mut device).err(),
+        Some(Error::Storage)
+    );
+    device.words.push(0);
+    let mut fft = PackedRealEngine::new(plan, &mut device).expect("exact capacity");
+    assert_eq!(fft.bins_len(), 11);
+
+    // A unit impulse at sample one rotates by -pi/2 in bin N/4.
+    // The mixed-radix inverse must restore a gain of 20 even though
+    // the raw engine divides by 16.
+    let mut bins = [Complex32::default(); 11];
+    bins[0].im = 1.0;
+    let original = bins;
+    assert_eq!(fft.forward_packed(&mut bins[..10]), Err(Error::Length));
+    assert_eq!(bins, original);
+    fft.forward_packed(&mut bins).expect("analysis");
+    assert_eq!(bins[5], Complex32::new(0.0, -1.0));
+    fft.inverse_packed(&mut bins).expect("synthesis");
+    assert!((bins[0].im - 20.0).abs() < 1e-5);
+    assert_eq!(bins[10], Complex32::default());
+    assert_eq!(device.calls, 2);
+
+    device.fail = true;
+    let mut fft = PackedRealEngine::new(plan, &mut device).expect("reborrow");
+    let before = bins;
+    assert_eq!(fft.forward_packed(&mut bins), Err(Error::Engine(())));
+    assert_eq!(bins, before);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn raw_mixed_radix_gains_are_removed_once() {
     let mut engine = Mock::default();
     for n in [15_u16, 32, 128, 160, 240] {

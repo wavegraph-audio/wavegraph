@@ -149,6 +149,7 @@ mod fft_helper;
 mod math_utils;
 #[cfg(feature = "mdct")]
 pub mod mdct;
+mod packed;
 #[cfg(feature = "alloc")]
 mod plan;
 #[cfg(kani)]
@@ -157,6 +158,7 @@ mod real;
 mod table;
 mod twiddles;
 
+pub use packed::{PackedRealFft, PackedRealPlan};
 pub use real::{RealFft, RealFftError};
 pub use table::TwiddleTable;
 

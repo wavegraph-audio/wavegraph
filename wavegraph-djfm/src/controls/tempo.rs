@@ -57,6 +57,16 @@ impl Settings {
         (source, i64::from(source).saturating_mul(rate))
     }
 
+    /// Nominal source frames per DAC frame in Q16, shared by the
+    /// transport, platter, and musical pitch clocks.
+    #[cfg(all(
+        feature = "browser",
+        any(target_os = "none", test, feature = "key-lock")
+    ))]
+    pub(crate) fn unity_step(rate48: bool) -> i32 {
+        UNITY[usize::from(rate48)]
+    }
+
     /// Both the transport and the vocoder need the same source advance.
     /// Apply the small residual after the ordinary pitch and rim bend so
     /// a nudge still changes the speed by the usual number of steps.
@@ -66,7 +76,7 @@ impl Settings {
     ))]
     pub(crate) fn source_step(&self, rate48: bool) -> i32 {
         let i = usize::from(rate48);
-        let step = rounded_step(UNITY[i], self.motor_rate());
+        let step = rounded_step(Self::unity_step(rate48), self.motor_rate());
         step.saturating_add(self.sync.map_or(0, |link| i32::from(link.fine[i])))
     }
 }

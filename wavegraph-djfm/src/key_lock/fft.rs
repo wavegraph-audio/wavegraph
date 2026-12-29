@@ -6,9 +6,10 @@
 //! general AC791N adapter's per-channel peak and absolute-sum scan.
 #![forbid(unsafe_code)]
 
-pub(super) use wavegraph_fft::num_complex::Complex32;
+use wavegraph_fft::{PackedRealFft, num_complex::Complex32};
 #[cfg(not(target_os = "none"))]
 use wavegraph_fft::{RealFft, TwiddleTable};
+use wavegraph_vocoder::{BINS, PhaseMath, WINDOW as N};
 #[cfg(target_os = "none")]
 use {
     core::num::NonZeroU32,
@@ -16,8 +17,6 @@ use {
     wavegraph_fft::ac791n::Engine,
     wavegraph_fm1_core::fft::{Fm1Engine, Fm1Plan},
 };
-
-use super::{BINS, N};
 
 // A periodic Hann sums to N/2. Even at the PCM16 negative rail the
 // absolute forward sum is at most 4 * 32768 * 512 = 2^26, plus the
@@ -39,17 +38,56 @@ fn quantize(x: f32) -> i32 {
         .cast_signed()
 }
 
-impl Fft {
-    pub(super) fn forward(&mut self, bins: &mut [Complex32; BINS]) -> bool {
+/// Accelerate phase rotations independently of the transform engine.
+pub(super) struct Copex;
+
+impl PhaseMath for Copex {
+    // The input to phase arithmetic is the quantized FFT. Products of
+    // quarter-integer lanes are zero or normal and fit the COPEX range.
+    #[inline]
+    fn atan2(y: f32, x: f32) -> f32 {
+        pi32v2::copex::atan2(y, x)
+    }
+
+    #[inline]
+    fn sin_cos_pi(phase: f32) -> (f32, f32) {
+        pi32v2::copex::sin_cos_pi(phase)
+    }
+
+    #[inline]
+    fn sqrt(power: f32) -> f32 {
+        pi32v2::copex::sqrt(power)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Error {
+    Length,
+    NonFinite,
+    Engine,
+}
+
+// This private adapter accepts Hann-windowed PCM16. The proven forward
+// bound above lets the deck skip a second scan of both channels.
+impl PackedRealFft for Fft {
+    type Error = Error;
+
+    fn bins_len(&self) -> usize {
+        BINS
+    }
+
+    fn forward_packed(&mut self, bins: &mut [Complex32]) -> Result<(), Error> {
+        let bins: &mut [Complex32; BINS] = bins.try_into().map_err(|_| Error::Length)?;
         if !self.transform::<false>(bins, FORWARD, 1. / FORWARD) {
-            return false;
+            return Err(Error::Engine);
         }
         bins[0].im = 0.;
         bins[N / 2].im = 0.;
-        true
+        Ok(())
     }
 
-    pub(super) fn inverse(&mut self, bins: &mut [Complex32; BINS]) -> bool {
+    fn inverse_packed(&mut self, bins: &mut [Complex32]) -> Result<(), Error> {
+        let bins: &mut [Complex32; BINS] = bins.try_into().map_err(|_| Error::Length)?;
         // Imaginary DC and Nyquist do not contribute to a real signal.
         // Clear them before both scaling and DMA. Positive binary32 bit
         // patterns sort in magnitude order, including non-finite values.
@@ -59,7 +97,7 @@ impl Fft {
             peak.max(z.re.abs().to_bits()).max(z.im.abs().to_bits())
         });
         if peak >= f32::INFINITY.to_bits() {
-            return false;
+            return Err(Error::NonFinite);
         }
 
         // If 2^e <= peak < 2^(e+1), choose S = 2^(21-e). Every scaled
@@ -71,10 +109,10 @@ impl Fft {
         let scale = f32::from_bits(exponent << 23);
         let restore = f32::from_bits((254 + N.ilog2() - exponent) << 23);
         if !self.transform::<true>(bins, scale, restore) {
-            return false;
+            return Err(Error::Engine);
         }
         bins[N / 2] = Complex32::default();
-        true
+        Ok(())
     }
 }
 
@@ -117,7 +155,10 @@ impl Fft {
             return false;
         };
         let input = if INVERSE { BINS } else { N / 2 };
-        for (pair, z) in words.as_chunks_mut::<2>().0.iter_mut().zip(&bins[..input]) {
+        for (pair, z) in words.as_chunks_mut::<2>().0[..input]
+            .iter_mut()
+            .zip(&bins[..input])
+        {
             *pair = [quantize(z.re * scale), quantize(z.im * scale)];
         }
 
@@ -130,7 +171,10 @@ impl Fft {
             return false;
         };
         let output = if INVERSE { N / 2 } else { BINS };
-        for (z, &[re, im]) in bins[..output].iter_mut().zip(words.as_chunks::<2>().0) {
+        for (z, &[re, im]) in bins[..output]
+            .iter_mut()
+            .zip(&words.as_chunks::<2>().0[..output])
+        {
             *z = Complex32::new(re as f32 * restore, im as f32 * restore);
         }
         true
@@ -210,26 +254,44 @@ fn forward_rail_keeps_headroom_and_inverse_checks_only_real_endpoints() {
     // sum. The forward engine's unscaled DC equals this signed sum.
     let mut sum = 0_i32;
     for (i, z) in bins[..N / 2].iter_mut().enumerate() {
-        let lane = |j| f32::from(i16::MIN) * super::phase::Workspace::hann(j);
+        let lane = |j: usize| {
+            let t = f32::from(u16::try_from(j).expect("window index")) / 1024.;
+            f32::from(i16::MIN) * (0.5 - 0.5 * (core::f32::consts::TAU * t).cos())
+        };
         z.re = lane(2 * i);
         z.im = lane(2 * i + 1);
         sum += quantize(z.re * FORWARD) + quantize(z.im * FORWARD);
     }
     assert!(sum > -(1 << 27));
-    assert!(fft.forward(&mut bins));
+    fft.forward_packed(&mut bins).expect("forward FFT");
     assert!((bins[0].re + 16_777_216.).abs() < 256.);
 
     // Neither imaginary endpoint enters the real inverse. A bad lane
     // in any interior bin, by contrast, must stop submission.
     bins[0].im = f32::NAN;
     bins[N / 2].im = f32::INFINITY;
-    assert!(fft.inverse(&mut bins));
+    fft.inverse_packed(&mut bins).expect("inverse FFT");
     assert!((bins[N / 4].re + 33_554_432.).abs() < 32_768.);
     assert_eq!(bins[N / 2], Complex32::default());
     bins[1].im = f32::NAN;
-    assert!(!fft.inverse(&mut bins));
+    assert_eq!(fft.inverse_packed(&mut bins), Err(Error::NonFinite));
     bins[1].im = f32::NEG_INFINITY;
-    assert!(!fft.inverse(&mut bins));
+    assert_eq!(fft.inverse_packed(&mut bins), Err(Error::NonFinite));
+}
+
+#[cfg(all(test, not(target_os = "none")))]
+#[test]
+fn wrong_lengths_leave_the_packed_input_untouched() {
+    let mut fft = Fft::new().expect("host real transform");
+    let original = [Complex32::new(-11., 12.); BINS + 1];
+    let mut data = original;
+    assert_eq!(fft.bins_len(), BINS);
+    for count in [0, BINS - 1, BINS + 1] {
+        assert_eq!(fft.forward_packed(&mut data[..count]), Err(Error::Length));
+        assert_eq!(data, original);
+        assert_eq!(fft.inverse_packed(&mut data[..count]), Err(Error::Length));
+        assert_eq!(data, original);
+    }
 }
 
 #[cfg(all(test, not(target_os = "none")))]
@@ -246,11 +308,11 @@ fn delayed_impulse_checks_phase_sign_and_round_trip_gain() {
     // phase and gain checks. One raw output count is 1/65536 here.
     const AMPLITUDE: f32 = 16384.;
     bins[0].im = AMPLITUDE;
-    assert!(fft.forward(&mut bins));
+    fft.forward_packed(&mut bins).expect("forward FFT");
     assert!(bins[N / 4].re.abs() < 0.0001);
     assert!((-1.0001..-0.9999).contains(&(bins[N / 4].im / AMPLITUDE)));
 
-    assert!(fft.inverse(&mut bins));
+    fft.inverse_packed(&mut bins).expect("inverse FFT");
     for z in &mut bins {
         *z /= AMPLITUDE;
     }

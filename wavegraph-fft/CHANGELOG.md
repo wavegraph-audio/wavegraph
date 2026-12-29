@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add `PackedRealFft` for bidirectional, in-place real transforms.
+  Bind a software plan to its scratch with `PackedRealPlan` or an
+  AC791N plan to its engine with `ac791n::PackedRealEngine`.
+
 ## 0.3.0 (2026-12-27)
 
 - **Breaking** — return typed errors from variable-size planning and
