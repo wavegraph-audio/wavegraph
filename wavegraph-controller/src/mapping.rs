@@ -134,10 +134,12 @@ pub(crate) enum Binding {
     Touch(Deck),
     ShiftTouch(Deck),
     HotCueMode(Deck),
+    LoopMode(Deck),
     FxMode(Deck),
     OtherModes(Deck),
     HotCues(Deck, u8),
     ClearCues(Deck, u8),
+    LoopPads(Deck, u8),
     FxPads(Deck, u8),
     FxSelectors(Deck, u8),
     Volume(Deck),
@@ -150,6 +152,18 @@ pub(crate) enum Binding {
     Top(Deck),
     ShiftRing(Deck),
     ShiftTop(Deck),
+}
+
+impl Binding {
+    // Identify the physical bank by the mode press that makes it visible.
+    fn pad_bank(self) -> Option<Self> {
+        match self {
+            Self::HotCues(d, _) | Self::ClearCues(d, _) => Some(Self::HotCueMode(d)),
+            Self::FxPads(d, _) | Self::FxSelectors(d, _) => Some(Self::FxMode(d)),
+            Self::LoopPads(d, _) => Some(Self::LoopMode(d)),
+            _ => None,
+        }
+    }
 }
 
 include!(concat!(env!("OUT_DIR"), "/mappings.rs"));
@@ -249,12 +263,16 @@ impl Mapping {
     }
 
     /// Decode a bank selection, including reselection after reconnecting.
+    /// This compatibility view reports LOOP as [`PadMode::Other`]. Use
+    /// [`Self::refresh_pad_press`] to repaint all supported banks.
     #[must_use]
     pub const fn pad_mode_press(&self, message: [u8; 3]) -> Option<(Deck, PadMode)> {
         match self.binding(message) {
             Some((Binding::HotCueMode(d), true)) => Some((d, PadMode::HotCue)),
             Some((Binding::FxMode(d), true)) => Some((d, PadMode::Fx)),
-            Some((Binding::OtherModes(d), true)) => Some((d, PadMode::Other)),
+            Some((Binding::LoopMode(d) | Binding::OtherModes(d), true)) => {
+                Some((d, PadMode::Other))
+            }
             _ => None,
         }
     }
@@ -268,7 +286,9 @@ impl Mapping {
         let control = match key {
             Select if down => return Some(Gesture::Select),
             Back if down => return Some(Gesture::Back),
-            HotCueMode(d) | OtherModes(d) if down => return Some(Gesture::LeaveFx(d)),
+            HotCueMode(d) | LoopMode(d) | OtherModes(d) if down => {
+                return Some(Gesture::LeaveFx(d));
+            }
             FxMode(d) if !down => return Some(Gesture::FxRelease(d)),
             FxMode(d) => Control::Fx(d),
             Sync(d) if down => return Some(Gesture::Input(Input::Sync(d))),
@@ -343,6 +363,18 @@ impl Mapping {
         Some((deck, FxSelector::ALL[usize::from(slot)]))
     }
 
+    /// Decode an optional loop bank press as a deck and zero-based pad.
+    /// Consult this when [`Self::decode`] returns `None`. Register the bank
+    /// for both input and feedback with [`Buttons::bind_loop_pads`].
+    #[must_use]
+    pub fn loop_pad_press(&self, buttons: &Buttons, message: [u8; 3]) -> Option<(Deck, u8)> {
+        let (Binding::LoopPads(deck, slot), true) = self.binding(message)? else {
+            return None;
+        };
+        buttons.loop_pads()?;
+        Some((deck, slot))
+    }
+
     /// Settings for the live BLE sender and the optional pad test.
     #[must_use]
     pub const fn pad_leds(&self) -> PadLeds {
@@ -377,15 +409,13 @@ impl Mapping {
         let mut frame = self.feedback(buttons, ticks);
         frame.method = self.leds.method;
         for (i, message) in frame.messages[..frame.len].iter_mut().enumerate() {
-            let (deck, mode) = match self.lamps[i].0 {
-                Binding::HotCues(d, _) | Binding::ClearCues(d, _) => (d, PadMode::HotCue),
-                Binding::FxPads(d, _) | Binding::FxSelectors(d, _) => (d, PadMode::Fx),
-                _ => continue,
+            let Some(bank) = self.lamps[i].0.pad_bank() else {
+                continue;
             };
             if lights.transition(i, *message) {
                 frame.changed_pads |= 1_u64 << i;
                 if self.leds.writes == LedWrites::AllPads {
-                    self.refresh_pads(lights, deck, mode);
+                    self.refresh_bank(lights, bank);
                 }
             }
             *message = self.leds.method.encode(*message);
@@ -393,19 +423,31 @@ impl Mapping {
         frame
     }
 
-    /// Repaint a pad bank that may have ignored writes while hidden.
+    /// Repaint the selected bank, including LOOP, even on reselection.
+    /// A controller may ignore writes while a bank is hidden.
+    pub fn refresh_pad_press(&self, lights: &mut ButtonLights, message: [u8; 3]) {
+        if let Some((
+            bank @ (Binding::HotCueMode(_) | Binding::FxMode(_) | Binding::LoopMode(_)),
+            true,
+        )) = self.binding(message)
+        {
+            self.refresh_bank(lights, bank);
+        }
+    }
+
+    /// Repaint a hot cue or FX bank that may have ignored writes while hidden.
     pub fn refresh_pads(&self, lights: &mut ButtonLights, deck: Deck, mode: PadMode) {
+        let bank = match mode {
+            PadMode::HotCue => Binding::HotCueMode(deck),
+            PadMode::Fx => Binding::FxMode(deck),
+            PadMode::Other => return,
+        };
+        self.refresh_bank(lights, bank);
+    }
+
+    fn refresh_bank(&self, lights: &mut ButtonLights, bank: Binding) {
         for (index, (key, _, _)) in self.lamps.iter().enumerate() {
-            let repaint = match key {
-                Binding::HotCues(d, _) | Binding::ClearCues(d, _) => {
-                    *d == deck && mode == PadMode::HotCue
-                }
-                Binding::FxPads(d, _) | Binding::FxSelectors(d, _) => {
-                    *d == deck && mode == PadMode::Fx
-                }
-                _ => false,
-            };
-            if repaint {
+            if key.pad_bank() == Some(bank) {
                 lights.forget(index);
             }
         }
@@ -426,14 +468,22 @@ impl Mapping {
                 }
                 Binding::FxPads(d, slot) => buttons[d].fx == Some(FxPad::ALL[usize::from(slot)]),
                 Binding::FxSelectors(d, slot) => {
-                    // The build appends the entire optional bank, so
-                    // omitting it preserves every earlier lamp index.
-                    let Some(selected) = buttons.fx_selectors() else {
+                    // Keep stable lamp indices if only loops are bound.
+                    if buttons.fx_selectors().is_none() && buttons.loop_pads().is_none() {
+                        len = i;
+                        break;
+                    }
+                    buttons[d].fx.is_some()
+                        && buttons.fx_selectors().is_some_and(|selected| {
+                            selected[d.index()] == Some(FxSelector::ALL[usize::from(slot)])
+                        })
+                }
+                Binding::LoopPads(d, slot) => {
+                    let Some(selected) = buttons.loop_pads() else {
                         len = i;
                         break;
                     };
-                    buttons[d].fx.is_some()
-                        && selected[d.index()] == Some(FxSelector::ALL[usize::from(slot)])
+                    selected[d.index()] == Some(slot)
                 }
                 _ => unreachable!("validated lamp"),
             };

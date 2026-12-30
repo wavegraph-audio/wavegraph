@@ -38,6 +38,72 @@ fn the_mapping_selects_wire_addresses_for_the_same_panel() {
     let mode = PadMode::HotCue;
     ddj.refresh_pads(&mut lights, Deck::A, mode);
     assert_eq!(frame.apply(&mut lights, u32::MAX, |m| m[0] == 0x97), 8);
+    buttons.bind_loop_pads([Some(0), Some(7)]);
+    assert_eq!(ddj.loop_pad_press(&buttons, [0x96, 0x10, 127]), None);
+    assert_eq!(ddj.feedback(&buttons, 0).messages(), frame.messages());
+}
+
+#[test]
+fn loop_pads_follow_each_decks_active_slot_and_require_registration() {
+    let map = Mapping::from_ble_name(b"DJControl Mix Ultra").expect("Mix Ultra");
+    let mut buttons = Buttons::default();
+    assert_eq!(map.loop_pad_press(&buttons, [0x96, 0x10, 127]), None);
+    assert_eq!(map.feedback(&buttons, 0).messages().len(), Buttons::LAMPS);
+    buttons.bind_loop_pads([Some(1), Some(7)]);
+    let mut lights = ButtonLights::default();
+    let frame = map.ble_feedback(&buttons, 0, &mut lights);
+    for (deck, status, mode, active) in [(Deck::A, 0x96, 0x91, 1), (Deck::B, 0x97, 0x92, 7)] {
+        assert_eq!(
+            map.decode(&buttons, [mode, 0x10, 127]),
+            Some(Gesture::LeaveFx(deck))
+        );
+        assert_eq!(
+            map.pad_mode_press([mode, 0x10, 127]),
+            Some((deck, PadMode::Other))
+        );
+        for slot in 0..8 {
+            let note = 0x10 | slot;
+            let press = [status, note, 127];
+            assert_eq!(map.decode(&buttons, press), None);
+            assert_eq!(map.loop_pad_press(&buttons, press), Some((deck, slot)));
+            assert!(frame.messages().contains(&[
+                status,
+                note,
+                if slot == active { 127 } else { 0 }
+            ]));
+            for ignored in [
+                [status, note, 0],
+                [status & 0xef, note, 64],
+                [status, 0x18 | slot, 127], // SHIFT + pad
+                [status, 0x50 | slot, 127], // BOUNCE LOOP
+            ] {
+                assert_eq!(map.loop_pad_press(&buttons, ignored), None);
+            }
+        }
+    }
+
+    frame.apply(&mut lights, u32::MAX, |_| true);
+    buttons.bind_loop_pads([None, Some(7)]);
+    assert_eq!(
+        map.loop_pad_press(&buttons, [0x96, 0x11, 1]),
+        Some((Deck::A, 1))
+    );
+    let off = map.ble_feedback(&buttons, 0, &mut lights);
+    assert_eq!(off.apply(&mut lights, u32::MAX, |_| false), 0);
+    assert_eq!(
+        off.apply(&mut lights, u32::MAX, |msg| msg == [0x96, 0x11, 0]),
+        1
+    );
+    assert_eq!(off.apply(&mut lights, u32::MAX, |_| true), 0);
+    lights.invalidate();
+    let mut lit = Vec::new();
+    off.apply(&mut lights, u32::MAX, |msg| {
+        if msg[2] != 0 {
+            lit.push(msg);
+        }
+        true
+    });
+    assert_eq!(lit, [[0x97, 0x17, 127]]);
 }
 
 #[test]
@@ -106,6 +172,18 @@ fn invalid_controls_fail_before_codegen() {
             "no software",
         ),
         (
+            "notes.loop_mode = { channels = [2, 3], note = 16, led = true }",
+            "no software",
+        ),
+        (
+            "notes.loop_pads = { channels = [7, 8], notes = [0,1,2,3,4,5,6,7,8] }",
+            "invalid note",
+        ),
+        (
+            "notes.loop_pads = { channels = [7, 8], notes = [16,16] }",
+            "both use",
+        ),
+        (
             "notes.fx_pads = { channels = [7, 8], notes = [0,1,2,3,4] }",
             "invalid note",
         ),
@@ -162,16 +240,17 @@ fn reject_lamp_overflow_and_numbered_alias_collisions() {
         "{source}\nclear_cues = {{ channels = [3, 4], notes = [0,1,2,3,4,5,6,7], led = true }}\n\
          play = {{ channels = [1, 2], note = 8, led = true }}\n\
          cue = {{ channels = [1, 2], note = 9, led = true }}\n\
-         sync = {{ channels = [1, 2], note = 10, led = true }}"
+         sync = {{ channels = [1, 2], note = 10, led = true }}\n\
+         loop_pads = {{ channels = [5, 6], notes = [0,1,2,3,4,5,6,7], led = true }}"
     );
     let path = Path::new("example/full.toml");
-    Registry::default().add(path, &full).expect("38 lamps");
+    Registry::default().add(path, &full).expect("54 lamps");
     let overflow = format!("{full}\nfx_pads = {{ channels = [1, 2], notes = [11], led = true }}");
     assert!(
         Registry::default()
             .add(path, &overflow)
-            .expect_err("40 lamps")
-            .contains("at most 38")
+            .expect_err("56 lamps")
+            .contains("at most 54")
     );
 }
 

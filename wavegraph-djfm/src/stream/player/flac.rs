@@ -66,6 +66,7 @@ pub(super) async fn start<D: BlockDevice>(
     packet: &mut Packet,
     pcm: &mut Planes,
     slot: &mut Option<Stream>,
+    index: &mut super::seek::Index,
 ) -> Result<Outcome, Error<D::Error>> {
     if volume.read_file(file, &mut packet[..38]).await? != 38
         || packet[0] & 0x7f != 0
@@ -116,6 +117,7 @@ pub(super) async fn start<D: BlockDevice>(
     let Ok(decoder) = FlacFrameDecoder::try_new(&info) else {
         return Ok(Outcome::Failed);
     };
+    index.origin(*file);
     let stream = slot.insert(Stream {
         decoder,
         block,
@@ -347,7 +349,15 @@ mod tests {
                 let mut pcm = [[0; BLOCK]; 2];
                 let mut stream = None;
                 assert!(matches!(
-                    start(&mut volume, &mut file, &mut packet, &mut pcm, &mut stream).await,
+                    start(
+                        &mut volume,
+                        &mut file,
+                        &mut packet,
+                        &mut pcm,
+                        &mut stream,
+                        &mut { super::super::seek::Index::EMPTY }
+                    )
+                    .await,
                     Ok(Outcome::Frame(4096))
                 ));
                 let mut stream = stream.expect("stream");
@@ -419,7 +429,15 @@ mod tests {
             let mut pcm = [[0; BLOCK]; 2];
             let mut stream = None;
             assert!(matches!(
-                start(&mut volume, &mut file, &mut packet, &mut pcm, &mut stream).await,
+                start(
+                    &mut volume,
+                    &mut file,
+                    &mut packet,
+                    &mut pcm,
+                    &mut stream,
+                    &mut { super::super::seek::Index::EMPTY }
+                )
+                .await,
                 Ok(Outcome::Frame(4096))
             ));
             assert_eq!([pcm[0][0], pcm[1][0]], [-8 << 16, -7 << 16]);

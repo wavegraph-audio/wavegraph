@@ -40,7 +40,7 @@ impl Queue {
 
     pub(super) fn feed(&mut self, pos: u32, x: usize, column: u8, chunk: &[[i16; 2]]) {
         let Some(mut fill) = self.backfill else {
-            self.trace.record(pos, x, column);
+            self.forward_peak(pos, x, column);
             self.append(chunk);
             return;
         };
@@ -70,7 +70,7 @@ impl Queue {
         if end >= far {
             let skip = usize::try_from(far - pos).expect("retained prefix");
             if skip < chunk.len() {
-                self.trace.record(far, x, column);
+                self.forward_peak(far, x, column);
                 self.append(&chunk[skip..]);
             }
             self.backfill = None;
@@ -113,8 +113,10 @@ impl Queue {
     /// The decoder owns the far end of the ring. Neither the platter
     /// nor a jump within retained audio can change its position.
     pub(super) fn producer(&self) -> u32 {
-        self.consumed
-            .saturating_add(u32::try_from(self.len).expect("ring length"))
+        let end = self
+            .consumed
+            .saturating_add(u32::try_from(self.len).expect("ring length"));
+        end.saturating_sub(self.repeat.spliced_frames())
     }
 
     /// Repartition the occupied arc at a known point in that arc,
@@ -138,6 +140,7 @@ impl Queue {
             return false;
         }
         self.advance_to(target);
+        self.loop_guard = 0;
         self.backspin = super::Backspin::IDLE;
         self.phase = 0;
         self.platter = Platter::new();
@@ -206,17 +209,29 @@ pub(super) struct Index([Option<Bookmark>; PACKETS]);
 
 impl Index {
     pub(super) const EMPTY: Self = Self([None; PACKETS]);
+
+    // A loop starting in the first block must retain STREAMINFO and
+    // its block-size reservation. Keep the first audio cursor in the
+    // existing codec slot, even after the rolling index fills.
+    pub(super) fn origin(&mut self, cursor: File) {
+        self.0[0] = Some(Bookmark {
+            cursor,
+            frame: 0,
+            skip: 0,
+            mp3_warmup: 0,
+        });
+    }
 }
 
 /// Pin the packet preceding each saved cue before the rolling cache
 /// evicts it. A second, coarser ring covers short backward searches.
 pub(super) struct Bookmarks {
-    entries: [Option<Bookmark>; NEAR + FAR + LONG + MARKS],
+    entries: [Option<Bookmark>; NEAR + FAR + LONG + MARKS + 1],
 }
 
 impl Bookmarks {
     pub(super) const EMPTY: Self = Self {
-        entries: [None; NEAR + FAR + LONG + MARKS],
+        entries: [None; NEAR + FAR + LONG + MARKS + 1],
     };
 
     fn before(&self, frame: u32) -> Option<Bookmark> {
@@ -308,7 +323,15 @@ impl Reader<'_> {
         // Pin only at bucket boundaries. The controls lock covers the
         // snapshot alone, never a search or a filesystem operation.
         let mut markers = [None; MARKS];
-        input(&mut |c| markers = c.cues[i].markers());
+        let mut head = None;
+        input(&mut |c| {
+            markers = c.cues[i].markers();
+            head = c.decks[i].beat_loop.map(|span| span.start);
+        });
+        if let Some(frame) = head {
+            self.bookmarks.entries[NEAR + FAR + LONG + MARKS] =
+                self.bookmarks.before(self.limit(frame, 0));
+        }
         for (slot, marker) in markers.into_iter().enumerate() {
             if let Some(frame) = marker.and_then(|m| u32::try_from(m).ok()) {
                 self.bookmarks.entries[NEAR + FAR + LONG + slot] =
@@ -331,7 +354,7 @@ impl Reader<'_> {
         // over the same packet refresh one slot, preserving both the
         // earlier boundaries and the separately pinned cue positions.
         if let Workspace::Flac(index) = self.codec {
-            index.0[near % PACKETS] = entry;
+            index.0[1 + near % (PACKETS - 1)] = entry;
         }
         self.bookmarks.entries[near % NEAR] = entry;
         if !coarse {
@@ -434,6 +457,11 @@ impl Reader<'_> {
         true
     }
 
+    pub(super) fn restart_loop(&mut self, end: u32, target: u32) -> u32 {
+        self.crossover = wavegraph_media::waveform::Crossover::ZERO;
+        self.restart(end, target, self.limit(target, 0), true)
+    }
+
     fn restart(&mut self, end: u32, target: u32, limit: u32, force: bool) -> u32 {
         // A WAV or AIFF payload starts at a known FAT cursor. A distant
         // rewind can skip directly from there without decoding the prefix.
@@ -464,7 +492,10 @@ impl Reader<'_> {
             // Each source frame occupies one queue frame. Recover
             // the total first because a saved cursor can be ahead of end.
             if let Some(raw) = &mut self.raw {
-                raw.remaining = end + raw.remaining - frame;
+                // Cancelling a queued loop and jumping can reposition
+                // twice before the next read applies the first skip.
+                // The logical end already includes that pending skip.
+                raw.remaining = end + (raw.remaining - raw.skip) - frame;
                 raw.skip = 0;
             } else if let Some(flac) = &mut self.flac {
                 let total = u64::from(end) + flac.remaining.unwrap_or_default();

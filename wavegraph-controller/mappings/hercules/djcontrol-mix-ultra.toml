@@ -26,12 +26,16 @@ rewind     = { channels = [5, 6], note = 0x06 }
 shift_touch = { channels = [5, 6], note = 0x08 }
 
 hot_cue_mode = { channels = [2, 3], note = 0x0f }
+loop_mode    = { channels = [2, 3], note = 0x10 }
 fx_mode      = { channels = [2, 3], note = 0x11 }
-other_modes  = { channels = [2, 3], notes = [0x10, 0x12, 0x13, 0x14, 0x15, 0x16] }
+other_modes  = { channels = [2, 3], notes = [0x12, 0x13, 0x14, 0x15, 0x16] }
 
 # Notes follow physical pad order, starting with the top left pad.
 hot_cues   = { channels = [7, 8], notes = [0, 1, 2, 3, 4, 5, 6, 7], led = true }
 clear_cues = { channels = [7, 8], notes = [8, 9, 10, 11, 12, 13, 14, 15] }
+# Normal LOOP only. SHIFT and BOUNCE LOOP use separate notes.
+# https://github.com/markoboskoauroville/djmantra_app/blob/61744091a6652799814989fa6b897ccfc5347e2d/testing/results/2026-10-08_mix-ultra.md
+loop_pads  = { channels = [7, 8], notes = [0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17], led = true }
 fx_pads    = { channels = [7, 8], notes = [0x20, 0x21, 0x22, 0x23], led = true }
 # The bottom row selects Echo, Flanger, Spiral, and Slicer independently.
 fx_selectors = { channels = [7, 8], notes = [0x24, 0x25, 0x26, 0x27], led = true }

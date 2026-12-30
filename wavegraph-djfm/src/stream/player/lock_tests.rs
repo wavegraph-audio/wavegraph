@@ -22,6 +22,49 @@ fn render(queues: &mut [Queue; 2], block: &mut Block, mixer: &mut Mixer, turn: u
 }
 
 #[test]
+fn both_key_locked_decks_stay_locked_across_resident_loops() {
+    let mut queues = [Queue::new(), Queue::new()];
+    let mut block = Block::new();
+    let mut mixer = Mixer::new(Box::leak(Box::new(Storage::new())));
+    for (i, q) in queues.iter_mut().enumerate() {
+        let deck = &mut block.settings[i];
+        deck.usb = true;
+        deck.usb_audio = State::Ready;
+        deck.playing = true;
+        deck.key_lock = true;
+        deck.pitch = [80, -80][i];
+        q.trace.rate48 = i == 1;
+        q.first = CAPACITY - 411;
+        for n in 0..5200_i16 {
+            q.append(&[[n, -n]]);
+        }
+        deck.toggle_loop(0, 0, q.trace.rate48);
+        assert_eq!(q.plan_loop(deck.beat_loop), None);
+    }
+    for turn in 0..96 {
+        render(&mut queues, &mut block, &mut mixer, turn);
+        if turn >= 10 {
+            assert_eq!(block.status.locked, [true; 2]);
+        }
+        for (i, q) in queues.iter().enumerate() {
+            let length = [2584_u32, 2813][i];
+            assert_eq!(q.producer(), 5200);
+            assert!(q.consumed < length);
+            if q.repeated != 0 {
+                let mut margin = [[0; 2]; wavegraph_vocoder::MARGIN];
+                q.copy_pcm(margin.len(), &mut margin);
+                for (offset, pair) in margin.iter().rev().enumerate() {
+                    let at = q.consumed + length - 1 - u32::try_from(offset).expect("margin");
+                    let n = i16::try_from(at % length).expect("short loop");
+                    assert_eq!(*pair, [n, -n]);
+                }
+            }
+        }
+    }
+    assert!(queues.iter().all(|q| q.repeated > 10_000));
+}
+
+#[test]
 #[allow(
     clippy::cast_possible_truncation,
     reason = "Synthetic sine fits in +/-6000 PCM16."

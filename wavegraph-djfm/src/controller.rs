@@ -159,6 +159,7 @@ impl Strip {
                 }
                 d.hold = held;
                 if held {
+                    d.beat_loop = None;
                     d.bend = 0;
                 }
                 return;
@@ -177,6 +178,7 @@ impl Strip {
             }
         };
         d.bend = 0;
+        d.beat_loop = None;
         let delta = i32::from(ticks).saturating_mul(scale);
         d.jog = d.jog.wrapping_add(self.displacement(mapping, delta));
     }
@@ -288,6 +290,15 @@ impl Surface {
         };
         let buttons = self.buttons(controls, &status);
         let Some(gesture) = mapping.decode(&buttons, message) else {
+            if let Some((deck, pad)) = mapping.loop_pad_press(&buttons, message) {
+                let i = deck.index();
+                if !controls.cues[i].previewing() {
+                    let d = &mut controls.decks[i];
+                    let at = position(d, &status, i);
+                    d.toggle_loop(pad, at, crate::stream::bounds(i, d.playing).1);
+                }
+                return true;
+            }
             if let Some((deck, pad)) = mapping.fx_selector_press(&buttons, message) {
                 controls.select_beat(deck.index(), pad);
                 return true;
@@ -527,6 +538,7 @@ impl Surface {
             Beat::Slicer => Some(FxSelector::Eight),
         });
         buttons.bind_fx_selectors(selectors);
+        buttons.bind_loop_pads(controls.decks.each_ref().map(Settings::loop_pad));
         let linked = controls.sync_active();
         for deck in [Deck::A, Deck::B] {
             let i = deck.index();
@@ -829,6 +841,48 @@ mod tests {
         r.send(down);
         assert_eq!(r.controls.decks[1].seek, marker);
         assert!(!r.controls.decks[1].playing);
+    }
+
+    #[test]
+    fn loop_bank_latches_on_the_playing_strip_and_returns_to_the_live_head() {
+        let mut r = Rig::new();
+        for i in 0..2 {
+            assert!(r.controls.load_usb(i));
+            r.controls.decks[i].usb_audio = crate::stream::State::Ready;
+            r.status.revisions[i] = r.controls.decks[i].cue;
+            r.controls.set_bpm(i, 12_000);
+        }
+        r.status.positions = [32_001, 13_579];
+        r.send([9, 0x91, 16, 127]);
+        r.send([9, 0x96, 0x13, 127]);
+        assert_eq!(r.controls.decks[0].loop_pad(), None);
+        for d in &mut r.controls.decks {
+            d.playing = true;
+        }
+        r.send([9, 0x96, 0x13, 127]);
+        r.send([9, 0x97, 0x17, 127]);
+        let span = r.controls.decks[0].beat_loop.expect("one beat on A");
+        assert_eq!((span.start, span.end.get()), (32_001, 54_051));
+        assert!(r.leds().contains(&[9, 0x96, 0x13, 127]));
+        assert!(r.leds().contains(&[9, 0x97, 0x17, 127]));
+        // Release, switching banks, and pitch changes do not shift a loop.
+        r.surface
+            .apply(&mut r.controls, r.status, [8, 0x86, 0x13, 64], 0);
+        r.send([9, 0x96, 0x21, 127]);
+        r.controls.decks[0].pitch = 80;
+        assert_eq!(r.controls.decks[0].beat_loop, Some(span));
+        r.status.positions[0] = 40_000;
+        r.send([9, 0x96, 0x10, 127]);
+        let shorter = r.controls.decks[0].beat_loop.expect("eighth beat");
+        assert_eq!((shorter.start, shorter.end.get()), (40_000, 42_756));
+        assert!(r.leds().contains(&[9, 0x96, 0x13, 0]));
+        r.send([9, 0x96, 0x10, 127]);
+        assert!(r.leds().contains(&[9, 0x96, 0x10, 0]));
+        assert_eq!(r.controls.decks[0].cue, r.status.revisions[0]);
+        assert!(r.controls.decks[0].playing);
+        assert_eq!(r.controls.decks[1].loop_pad(), Some(7));
+        r.controls.decks[1].jump(0);
+        assert_eq!(r.controls.decks[1].loop_pad(), None);
     }
 
     #[test]

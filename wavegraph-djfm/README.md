@@ -292,6 +292,7 @@ do not rewrite the mapping or change live playback.
 | SHIFT + CUE | Rewind and stop. Keep markers. |
 | SHIFT + PLAY | Retrigger the main cue, falling back to the start of the track. |
 | HOT CUE pads | Set an empty pad. Hold a saved pad to preview from pause, or tap it during playback to retrigger. SHIFT + pad clears it. |
+| LOOP pads | During playback, tap a pad to loop from the current position. Tap the lit pad again to continue, or tap a different pad to start a new loop. |
 | Platter top | Touch to stop the motor, turn to scratch, and release to resume the previous transport state. |
 | Rim | Nudge up to +/-4% while playing. While paused or held, scrub at quarter speed. |
 | SHIFT + platter | Search at up to 9 seconds per turn. Forward motion stops at buffered audio. |
@@ -317,6 +318,20 @@ belong to the loaded record. From pause, hold a saved pad
 to play from its marker. Releasing it pauses back at that marker. To
 continue, press PLAY before letting go. With the deck already running,
 tap the same pad on successive downbeats to repeat a phrase by hand.
+
+### Beat loops
+
+Press LOOP on either deck. From left to right the top row selects
+1/8, 1/4, 1/2, and 1 beat. The bottom row selects 2, 4, 8, and 16
+beats. The active pad stays lit and the remaining clock shows the
+length, for example `L 4`. Both decks can loop independently.
+
+Time the first tap to the beat. DJFM starts at the audible position
+and measures the length at the recording's BPM, using 128 BPM until
+an estimate is available. Pitch changes and SYNC change playback
+speed without moving the loop points. Pause, rim nudges, and changing
+pad banks keep the loop. Touching the platter top, scrubbing, or
+jumping to a cue exits it. SHIFT + LOOP is unmapped.
 
 ### Saving USB cues
 

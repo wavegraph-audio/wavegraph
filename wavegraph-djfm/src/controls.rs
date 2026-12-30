@@ -195,6 +195,16 @@ pub(crate) enum SyncUnavailable {
     Range,
 }
 
+/// The half-open interval is fixed in source frames when the pad lands.
+/// Pitch, SYNC, and later tempo estimates must not move either endpoint.
+#[cfg(feature = "browser")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct BeatLoop {
+    pub start: u32,
+    pub end: core::num::NonZeroU32,
+    pad: u8,
+}
+
 /// One deck's transport, platter, and insert.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
@@ -210,6 +220,8 @@ pub struct Settings {
     pub usb: bool,
     #[cfg(feature = "browser")]
     pub usb_audio: crate::stream::State,
+    #[cfg(feature = "browser")]
+    pub(crate) beat_loop: Option<BeatLoop>,
     /// Raw hundredths of BPM travel with this deck in the CPU1 job.
     /// Zero means the track has no reliable tempo yet.
     #[cfg(feature = "browser")]
@@ -328,6 +340,8 @@ impl Settings {
             #[cfg(feature = "browser")]
             usb_audio: crate::stream::State::Empty,
             #[cfg(feature = "browser")]
+            beat_loop: None,
+            #[cfg(feature = "browser")]
             recording_bpm: 0,
             cue: 0,
             #[cfg(feature = "browser")]
@@ -377,6 +391,50 @@ impl Settings {
         }
     }
 
+    #[cfg(feature = "browser")]
+    pub(crate) fn loop_pad(&self) -> Option<u8> {
+        self.beat_loop.map(|span| span.pad)
+    }
+
+    #[cfg(feature = "browser")]
+    pub(crate) fn toggle_loop(&mut self, pad: u8, at: u64, rate48: bool) {
+        if self.loop_pad() == Some(pad) {
+            self.beat_loop = None;
+            return;
+        }
+        if !self.usb
+            || !self.playing
+            || self.usb_audio != crate::stream::State::Ready
+            || self.hold
+            || self.scrub != 0
+            || pad >= 8
+        {
+            return;
+        }
+        let Ok(start) = u32::try_from(at) else { return };
+        // At B hundredths of a BPM, an eighth beat lasts 60 * 100 / (8 * B)
+        // seconds. Double it per pad and round just once, at the source rate.
+        let bpm = match self.fx_tempo().0 {
+            b @ 300..=99_999 => u64::from(b),
+            _ => 12_800,
+        };
+        let rate = if rate48 { 48_000_u64 } else { 44_100 };
+        let scaled = rate.saturating_mul(750) << pad;
+        let frames = scaled
+            .saturating_add(bpm >> 1)
+            .checked_div(bpm)
+            .expect("positive tempo");
+        let Ok(length) = u32::try_from(frames) else {
+            return;
+        };
+        if let Some(end) = start
+            .checked_add(length)
+            .and_then(core::num::NonZeroU32::new)
+        {
+            self.beat_loop = Some(BeatLoop { start, end, pad });
+        }
+    }
+
     pub(crate) fn jump(&mut self, position: u64) {
         self.cue = self.cue.wrapping_add(1);
         #[cfg(feature = "browser")]
@@ -386,6 +444,7 @@ impl Settings {
         #[cfg(feature = "browser")]
         {
             self.seek = position & ((1 << 39) - 1);
+            self.beat_loop = None;
             self.jog = 0;
             self.jog_ms = None;
         }
@@ -918,6 +977,10 @@ impl Controls {
                 continue;
             }
             deck.scrub = direction(WHITE[i]);
+            #[cfg(feature = "browser")]
+            if deck.scrub != 0 {
+                deck.beat_loop = None;
+            }
             deck.nudge = direction(BLACK[i]);
         }
 

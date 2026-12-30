@@ -8,6 +8,9 @@ use core::fmt::Write;
 use serde::Deserialize;
 use std::path::Path;
 
+// 30 original lamps, two rows of four FX selectors, and two banks of eight loops.
+const MAX_LAMPS: usize = 30 + 2 * 4 + 2 * 8;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -67,6 +70,7 @@ enum Note {
     Play,
     Cue,
     HotCues,
+    LoopPads,
     FxPads,
     FxSelectors,
     Sync,
@@ -77,6 +81,7 @@ enum Note {
     ShiftTouch,
     ClearCues,
     HotCueMode,
+    LoopMode,
     FxMode,
     OtherModes,
 }
@@ -259,16 +264,20 @@ impl Registry {
             }
         }
 
-        // Hot cue and FX slots follow the file's physical pad order.
+        // Pad slots follow the file's physical order within each bank.
         let fx_selector = file.notes.contains_key(&Note::FxMode);
         let mut lamps = BTreeMap::new();
         for (action, button) in file.notes {
             let bank = matches!(
                 action,
-                Note::HotCues | Note::ClearCues | Note::FxPads | Note::FxSelectors
+                Note::HotCues | Note::ClearCues | Note::LoopPads | Note::FxPads | Note::FxSelectors
             );
             let notes = match (action, button.note, button.notes) {
-                (Note::HotCues | Note::ClearCues, None, Some(v)) if (1..=8).contains(&v.len()) => v,
+                (Note::HotCues | Note::ClearCues | Note::LoopPads, None, Some(v))
+                    if (1..=8).contains(&v.len()) =>
+                {
+                    v
+                }
                 (Note::FxPads, None, Some(v)) if (1..=4).contains(&v.len()) => v,
                 (Note::FxSelectors, None, Some(v)) if (2..=4).contains(&v.len()) => v,
                 (Note::OtherModes, None, Some(v)) if !v.is_empty() => v,
@@ -283,6 +292,7 @@ impl Registry {
                         | Note::Sync
                         | Note::HotCues
                         | Note::ClearCues
+                        | Note::LoopPads
                         | Note::FxPads
                         | Note::FxSelectors
                 )
@@ -305,9 +315,10 @@ impl Registry {
                     };
                     let address = bind(&mut inputs, 0x90, channel, key, binding)?;
                     if button.led {
-                        // Append the optional selectors after both SYNC lamps.
+                        // Append each optional bank after both SYNC lamps.
                         // This keeps all original lamp indexes stable.
                         let group = match action {
+                            Note::LoopPads => 3,
                             Note::FxSelectors => 2,
                             Note::Sync => 1,
                             _ => 0,
@@ -330,16 +341,12 @@ impl Registry {
         if inputs.is_empty() {
             return Err("expected at least one MIDI input".into());
         }
-        if lamps.len() > 38 {
-            return Err("at most 38 writable lamps per controller".into());
+        if lamps.len() > MAX_LAMPS {
+            return Err(format!("at most {MAX_LAMPS} writable lamps per controller"));
         }
         if ultra {
-            // Fixed-size callers require the original 30 lights. A
-            // controller profile can omit the extra pair on each side.
-            let fixed = lamps
-                .keys()
-                .filter(|key| key.2 != Note::FxSelectors)
-                .count();
+            // Fixed-size callers require the original 30 lights through SYNC.
+            let fixed = lamps.keys().filter(|key| key.0 <= 1).count();
             let shifted = lamps.keys().any(|key| key.2 == Note::ClearCues);
             if fixed != 30 || !fx_selector || shifted {
                 return Err("Mix Ultra API needs all 30 lamps and the FX selector".into());
@@ -385,7 +392,8 @@ impl Registry {
             .ultra
             .ok_or("missing hercules/djcontrol-mix-ultra.toml")?;
         Ok(format!(
-            "const MAPPINGS: &[Mapping] = &[{}];
+            "pub(crate) const MAX_LAMPS: usize = {MAX_LAMPS};
+             const MAPPINGS: &[Mapping] = &[{}];
              pub(crate) const ULTRA: &Mapping = &MAPPINGS[{ultra}];
              const fn lookup(id: usize, address: [u8; 2]) -> Option<Binding> {{
                  match (id, address) {{ {} _ => None }}

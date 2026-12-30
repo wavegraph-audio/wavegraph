@@ -54,7 +54,7 @@ CCs and keeps Shift+High separate from the EQ. Crossfader 0 selects
 deck A and 127 selects deck B. Each deck has independent Play and Cue LEDs.
 The FX selector reports a press on deck note 0x11. Its lamp indicates
 the hardware pad mode. Use the FX pads for software feedback.
-Pass each `pad_mode_press` to `ButtonLights::refresh_pads` so the
+Pass incoming messages to `Mapping::refresh_pad_press` so the
 bank receives fresh lamp values when it becomes visible, even if the
 previous send succeeded while that bank was hidden. Use `fx_release`
 to finish a hold gesture with either MIDI release encoding.
@@ -63,6 +63,9 @@ the corresponding slot. Both layers report `Control::HotCueRelease` for the
 same slot, so an audition can end even if Shift changed while the pad was
 held. `mix_ultra::hot_cue_led` lights an occupied pad on
 its deck’s performance-pad channel. The other pad modes have separate addresses.
+In LOOP mode, the eight unshifted pads use notes 0x10 through 0x17 on
+channels 7 and 8. Pressing a pad selects a loop or toggles it off.
+The loop bank lights only the active pad. SHIFT and BOUNCE LOOP are separate.
 
 ### Bind buttons and drive their lamps
 
@@ -71,8 +74,11 @@ each feedback tick. Registration lights a button and accepts its presses.
 Use `indicate` to show a value on a button that still works when dark.
 The top four FX pads share one knob assignment per side. Use
 `Buttons::bind_fx_selectors` to register the bottom row independently.
-Use `Mapping::fx_selector_press` for those presses and `Mapping::feedback`
-for the complete frame. A held cue can release even after its binding
+Use `Buttons::bind_loop_pads` to register both loop banks, passing each
+deck's active zero-based pad or `None`. When `Mapping::decode` returns
+`None`, check `Mapping::fx_selector_press` and `Mapping::loop_pad_press`
+for these optional banks. Use `Mapping::feedback` for the complete frame.
+A held cue can release even after its binding
 disappears. Resolve the mapping from the advertised name when connecting.
 Leave unknown devices unbound. The `mix_ultra` re-exports, fixed-model
 methods, and default mapping reference remain available to Mix Ultra clients.
@@ -90,17 +96,21 @@ left.play.register().blink(Rate::Slow);
 left.cue.register();
 left.hot_cues[0].indicate(false);
 left.fx = Some(FxPad::One);
+buttons.bind_loop_pads([Some(4), None]);
 
 assert_eq!(mapping.decode(&buttons, [0x91, 7, 127]),
            Some(Gesture::Input(Input::Control(Control::PlayPause(Deck::A)))));
 assert_eq!(mapping.decode(&buttons, [0x92, 7, 127]), None);
 assert_eq!(mapping.decode(&buttons, [0x96, 0x22, 127]),
            Some(Gesture::Input(Input::FxPad(Deck::A, FxPad::Three))));
+assert_eq!(mapping.loop_pad_press(&buttons, [0x97, 0x11, 127]),
+           Some((Deck::B, 1)));
 
 // Keep one sender for the connection. Here the link accepts four messages.
 let mut lights = ButtonLights::default();
 let ticks = 25; // 250 ms on the shared 100 Hz clock
 let frame = mapping.feedback(&buttons, ticks);
+assert!(frame.messages().contains(&[0x96, 0x14, 127]));
 assert_eq!(frame.apply(&mut lights, 4, |_message| true), 4);
 ```
 

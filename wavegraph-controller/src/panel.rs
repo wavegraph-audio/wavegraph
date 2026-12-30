@@ -83,23 +83,27 @@ pub struct DeckButtons {
 /// The current bindings. Index by [`Deck`] to configure one strip.
 /// Build from the same player state on input and on each feedback tick.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Buttons([DeckButtons; 2], Option<[Option<FxSelector>; 2]>);
+pub struct Buttons {
+    decks: [DeckButtons; 2],
+    fx_selectors: Option<[Option<FxSelector>; 2]>,
+    loop_pads: Option<[Option<u8>; 2]>,
+}
 
 impl Index<Deck> for Buttons {
     type Output = DeckButtons;
 
     fn index(&self, deck: Deck) -> &Self::Output {
-        &self.0[deck.index()]
+        &self.decks[deck.index()]
     }
 }
 
 impl IndexMut<Deck> for Buttons {
     fn index_mut(&mut self, deck: Deck) -> &mut Self::Output {
-        &mut self.0[deck.index()]
+        &mut self.decks[deck.index()]
     }
 }
 
-// The fixed prefix ends with both SYNC lamps. Optional selectors come last.
+// The fixed prefix ends with both SYNC lamps. Optional banks follow.
 const TRANSPORT: usize = 2;
 const HOT_CUES: usize = 8;
 const STRIP: usize = TRANSPORT + HOT_CUES + FxPad::ALL.len();
@@ -108,18 +112,29 @@ impl Buttons {
     /// Size of the fixed layout returned by [`Self::messages`], including SYNC.
     pub const LAMPS: usize = 2 * STRIP + 2;
 
-    /// Maximum number of lamp addresses with both selector rows.
-    pub const MAX_LAMPS: usize = Self::LAMPS + 2 * FxSelector::ALL.len();
+    /// Maximum number of lamp addresses, including FX selectors and loops.
+    pub const MAX_LAMPS: usize = crate::mapping::MAX_LAMPS;
 
     /// Register the bottom-row selectors alongside each bound FX row.
     /// A deck with an unlisted algorithm uses `None` to darken both pads.
     /// Call on each snapshot for the lifetime of the connection.
     pub fn bind_fx_selectors(&mut self, selected: [Option<FxSelector>; 2]) {
-        self.1 = Some(selected);
+        self.fx_selectors = Some(selected);
     }
 
     pub(crate) fn fx_selectors(&self) -> Option<[Option<FxSelector>; 2]> {
-        self.1
+        self.fx_selectors
+    }
+
+    /// Register the two loop banks. Pass each deck's active zero-based pad
+    /// or `None` to keep the bank dark while accepting new presses.
+    /// Call on every snapshot for the lifetime of the connection.
+    pub fn bind_loop_pads(&mut self, selected: [Option<u8>; 2]) {
+        self.loop_pads = Some(selected);
+    }
+
+    pub(crate) fn loop_pads(&self) -> Option<[Option<u8>; 2]> {
+        self.loop_pads
     }
 
     pub(crate) fn accept(&self, input: Input) -> Option<Input> {

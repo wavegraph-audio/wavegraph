@@ -15,7 +15,7 @@ impl Buttons {
     }
 
     /// The original 30 Mix Ultra lamps at the given 100 Hz tick. Use
-    /// [`crate::Mapping::feedback`] to include optional FX selectors.
+    /// [`crate::Mapping::feedback`] to include optional FX selectors and loops.
     #[must_use]
     pub fn messages(&self, ticks: u32) -> [[u8; 3]; Self::LAMPS] {
         let frame = ULTRA.feedback(self, ticks);
@@ -148,7 +148,7 @@ mod tests {
         }
         let full = ULTRA.feedback(&buttons, 0);
         let messages = full.messages();
-        assert_eq!(messages.len(), Buttons::MAX_LAMPS);
+        assert_eq!(messages.len(), Buttons::LAMPS + 2 * FxSelector::ALL.len());
         assert_eq!(&messages[..Buttons::LAMPS], &buttons.messages(0));
         assert!(messages.contains(&[0x97, 0x21, 127]));
         assert!(messages.contains(&[0x97, 0x24, 0]));

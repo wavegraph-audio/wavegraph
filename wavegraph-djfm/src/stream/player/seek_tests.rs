@@ -637,6 +637,179 @@ fn starved_mp3_restarts_before_the_next_flac_backspin_or_search() {
 }
 
 #[test]
+fn flac_loops_from_the_first_packet_keep_live_peaks_and_the_mp3_partner() {
+    let a = stepped_flac();
+    let b = mp3();
+    let files = [("STEP    FLA", &a), ("VBR     MP3", &b)].map(|(short, data)| FileSpec {
+        short,
+        name: "",
+        long: false,
+        data,
+    });
+    embassy_futures::block_on(async {
+        let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+            .await
+            .expect("mount");
+        let [mut a, mut b] = [decoder(), decoder()];
+        let pipes = [const { Mutex::new(RefCell::new(Queue::new())) }; 2];
+        let [mut first, mut second] = [const { Estimate::EMPTY }; 2];
+        let mut player = Player {
+            readers: [
+                Reader::new(&mut a, &pipes[0], &mut first),
+                Reader::new(&mut b, &pipes[1], &mut second),
+            ],
+            pcm: &mut [[0; BLOCK]; 2],
+            packet: &mut [0; LIMIT + 2],
+            next: 0,
+        };
+        let mut out = Window::SILENT;
+        // A half beat leaves less than a FLAC packet free when the
+        // reader first rewinds. Eight beats exceed the live peak ring.
+        for (pad, length, turns) in [(2, 11_025, 350), (6, 176_400, 1560)] {
+            player.clear();
+            let mut c = Controls::new();
+            for (i, name) in ["STEP.FLA", "VBR.MP3"].into_iter().enumerate() {
+                assert!(c.load_usb(i));
+                let file = volume.open_file(name).await.expect("track");
+                player.install(i, file, c.decks[i].cue, [false; 2]);
+                prime(&mut player, &mut volume, &mut c, i).await;
+                c.set_bpm(i, 12_000);
+                c.decks[i].playing = true;
+            }
+            c.decks[0].toggle_loop(pad, 0, false);
+            if pad == 6 {
+                c.decks[1].toggle_loop(4, 0, false);
+            }
+            let mut clock = 0_u64;
+            for _ in 0..turns {
+                player
+                    .pump(&mut volume, &mut |f| f(&mut c))
+                    .await
+                    .expect("read");
+                clock += 65_510 * 128;
+                let frame = u32::try_from(clock >> 16).expect("test duration");
+                for (i, pipe) in pipes.iter().enumerate() {
+                    access(pipe, |q| {
+                        if i == 0 {
+                            let level = i16::try_from(q.consumed / 4096 + 1).expect("packet");
+                            assert_eq!(q.pcm[q.first], [level, -level]);
+                            assert!(q.trace.decoded(q.consumed / LIVE_FRAMES).is_some());
+                        }
+                        q.pull(c.decks[i], &mut out);
+                        assert!(out.active() && !out.starved, "deck {i} at {frame}");
+                        let expected = match i {
+                            0 => frame % length,
+                            _ if pad == 6 => frame % 44_100,
+                            _ => frame,
+                        };
+                        assert_eq!(out.frame, expected);
+                        assert_eq!(q.consumed + q.repeated, frame);
+                    });
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn loops_reuse_short_audio_and_stream_long_audio_without_losing_stereo_or_phase() {
+    embassy_futures::block_on(async {
+        for (hz, pad) in [(44_100_u32, 0), (48_000, 3)] {
+            let mut data = ramp();
+            data[24..28].copy_from_slice(&hz.to_le_bytes());
+            data[28..32].copy_from_slice(&(4 * hz).to_le_bytes());
+            let files = [FileSpec {
+                short: "RAMP    WAV",
+                name: "",
+                long: false,
+                data: &data,
+            }];
+            let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                .await
+                .expect("mount");
+            let mut a = decoder();
+            let mut b = decoder();
+            let pipes = [const { Mutex::new(RefCell::new(Queue::new())) }; 2];
+            let [mut first, mut second] = [const { Estimate::EMPTY }; 2];
+            let mut player = Player {
+                readers: [
+                    Reader::new(&mut a, &pipes[0], &mut first),
+                    Reader::new(&mut b, &pipes[1], &mut second),
+                ],
+                pcm: &mut [[0; BLOCK]; 2],
+                packet: &mut [0; LIMIT + 2],
+                next: 0,
+            };
+            let mut c = Controls::new();
+            assert!(c.load_usb(0));
+            let file = volume.open_file("RAMP.WAV").await.expect("open");
+            player.install(0, file, c.decks[0].cue, [false; 2]);
+            prime(&mut player, &mut volume, &mut c, 0).await;
+            c.set_bpm(0, 12_000);
+            let start = 4093_u32;
+            c.decks[0].jump(u64::from(start));
+            prime(&mut player, &mut volume, &mut c, 0).await;
+            c.decks[0].playing = true;
+            c.decks[0].pitch = 70;
+            c.decks[0].toggle_loop(pad, u64::from(start), hz == 48_000);
+            let length = if pad == 0 { 2756 } else { 24_000 };
+            let mut target = start;
+            let mut fraction = 0;
+            let mut laps = 0;
+            let mut window = Window::SILENT;
+            let step = c.decks[0].source_step(hz == 48_000);
+            // Exit a long loop after the next lap has already been
+            // queued. No sample of that discarded head may be audible.
+            let mut exited = false;
+            for _ in 0..700 {
+                if laps >= 2 && !exited && target + 4000 >= start + length {
+                    access(&pipes[0], |q| {
+                        assert_eq!(q.repeat.cached(), pad == 0);
+                        assert_eq!(q.repeat.spliced_frames() != 0, pad != 0);
+                    });
+                    c.decks[0].toggle_loop(pad, u64::from(target), hz == 48_000);
+                    exited = true;
+                }
+                player
+                    .pump(&mut volume, &mut |f| f(&mut c))
+                    .await
+                    .expect("pump");
+                access(&pipes[0], |q| {
+                    q.pull(c.decks[0], &mut window);
+                    assert!(window.active() && !window.starved);
+                    assert_eq!(window.phase, fraction);
+                    for n in 0..128_u32 {
+                        let mut frame = target + n;
+                        if !exited && frame >= start + length {
+                            frame -= length;
+                        }
+                        let sample = i16::try_from(frame).expect("positive ramp");
+                        assert_eq!(
+                            window.pcm[GUARD + usize::try_from(n).expect("one block")],
+                            [sample, -sample],
+                            "at {target} + {n}"
+                        );
+                    }
+                    fraction += step * 128;
+                    target += u32::try_from(fraction >> 16).expect("forward");
+                    fraction &= 65535;
+                    if !exited && target >= start + length {
+                        target -= length;
+                        laps += 1;
+                    }
+                    assert_eq!(window.frame, target);
+                    assert!(q.len + q.history <= CAPACITY);
+                });
+                if exited && target > start + length + 2000 {
+                    break;
+                }
+            }
+            assert!(exited && target > start + length + 2000);
+        }
+    });
+}
+
+#[test]
 fn pcm_seeks_preserve_antiphase_at_both_supported_rates() {
     use crate::audio::{Block, Mixer, Storage};
     use wavegraph_fm1_core::{AudioBlock, Render};
