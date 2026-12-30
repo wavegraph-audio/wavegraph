@@ -1804,6 +1804,9 @@ impl Player<'_> {
                     reader.detail = None;
                     reader.detail_file = None;
                     access(reader.pipe, |q| q.trace.detail.total = 0);
+                    // The catalog still advertises this export, but we
+                    // won't be fetching another sector for it.
+                    input(&mut |controls| controls.load_indicator[i] = false);
                 }
             }
         }

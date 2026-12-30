@@ -292,6 +292,7 @@ impl Surface {
         let Some(gesture) = mapping.decode(&buttons, message) else {
             if let Some((deck, pad)) = mapping.loop_pad_press(&buttons, message) {
                 let i = deck.index();
+                controls.load_indicator[i] = false;
                 if !controls.cues[i].previewing() {
                     let d = &mut controls.decks[i];
                     let at = position(d, &status, i);
@@ -300,6 +301,7 @@ impl Surface {
                 return true;
             }
             if let Some((deck, pad)) = mapping.fx_selector_press(&buttons, message) {
+                controls.load_indicator[deck.index()] = false;
                 controls.select_beat(deck.index(), pad);
                 return true;
             }
@@ -324,6 +326,7 @@ impl Surface {
                 return true;
             }
             Gesture::LeaveFx(deck) => {
+                controls.load_indicator[deck.index()] = false;
                 self.strips[deck.index()].beat_travel = 0;
                 self.strips[deck.index()].fx_down = None;
                 controls.leave_fx(deck.index());
@@ -344,6 +347,7 @@ impl Surface {
             }
             Gesture::Input(Input::FxPad(deck, pad)) => {
                 let i = deck.index();
+                controls.load_indicator[i] = false;
                 if pad != FxPad::Four || controls.fx_knobs()[i] != Some(FxKnob::Interval) {
                     self.strips[i].beat_travel = 0;
                 }
@@ -361,6 +365,19 @@ impl Surface {
             | Control::HotCueRelease { deck, .. }
             | Control::Jog { deck, .. } => {
                 let i = deck.index();
+                // A release can belong to the previous track. A touch
+                // counts even when the paused needle never moves.
+                if !matches!(
+                    control,
+                    Control::Cue(_, false)
+                        | Control::HotCueRelease { .. }
+                        | Control::Jog {
+                            gesture: Jog::Touch(false) | Jog::Ring(0) | Jog::Top(0),
+                            ..
+                        }
+                ) {
+                    controls.load_indicator[i] = false;
+                }
                 let d = &mut decks[i];
                 // The button layout already gated transport presses.
                 // A wheel release still has to lift a hand after eject.
@@ -455,21 +472,28 @@ impl Surface {
                 }
             }
             Control::Fx(deck) => {
+                controls.load_indicator[deck.index()] = false;
                 controls.enter_fx(deck.index());
                 self.strips[deck.index()].fx_down = Some(now);
             }
             Control::Tempo(deck, value) => {
+                controls.load_indicator[deck.index()] = false;
                 let synced = controls.sync_active();
                 self.strips[deck.index()].tempo(&mut controls.decks[deck.index()], value, synced)
             }
             Control::Eq(deck, band, value) => {
+                controls.load_indicator[deck.index()] = false;
                 decks[deck.index()].eq[band.index()] =
                     scale(value, 127, 24).cast_signed().saturating_sub(12);
             }
             Control::Filter(deck, value) => {
+                controls.load_indicator[deck.index()] = false;
                 self.strips[deck.index()].turn_filter(controls, deck.index(), value);
             }
-            Control::Volume(deck, value) => decks[deck.index()].gain = scale(value, 127, 100),
+            Control::Volume(deck, value) => {
+                controls.load_indicator[deck.index()] = false;
+                decks[deck.index()].gain = scale(value, 127, 100);
+            }
             Control::Crossfader(value) => {
                 // Only a moving controller fader takes focus from PRESETS.
                 // MIDI 61..=66 all round to the center pixel on the USB
@@ -626,6 +650,25 @@ mod tests {
                 feedback.messages().try_into().expect("all Ultra lamps");
             messages.map(|m| usb_midi::encode(0, m).expect("valid Mix Ultra feedback"))
         }
+    }
+
+    #[test]
+    fn even_a_stationary_platter_touch_dismisses_only_its_own_load_indicator() {
+        let mut r = Rig::new();
+        for i in 0..2 {
+            assert!(r.controls.load_usb(i));
+            r.controls.decks[i].usb_audio = crate::stream::State::Ready;
+        }
+        r.send([11, 0xb0, 0, 127]); // crossfader to B
+        r.send([9, 0x91, 8, 0]); // release from the previous track
+        assert_eq!(r.controls.load_indicator, [true, true]);
+        r.send([9, 0x91, 8, 127]);
+        r.send([9, 0x91, 8, 0]);
+        assert_eq!(r.controls.load_indicator, [false, true]);
+        assert!(!r.controls.decks[0].hold);
+        assert!(r.controls.load_usb(0));
+        r.send([11, 0xb2, 0, 64]); // B volume
+        assert_eq!(r.controls.load_indicator, [true, false]);
     }
 
     #[test]

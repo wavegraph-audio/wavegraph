@@ -212,6 +212,10 @@ impl Controls {
         reason = "match_target requires both sources in 1..100000. The largest numerator is below 71303 * 108000000 + 50000000."
     )]
     pub(crate) fn toggle_sync(&mut self, follower: usize) {
+        #[cfg(feature = "browser")]
+        {
+            self.load_indicator[follower] = false;
+        }
         if self.sync_active() {
             self.unlink();
             return;

@@ -51,6 +51,9 @@ impl Controls {
 
     pub(super) fn edit_key(&mut self, buttons: &FunctionButtons, turn: i8) {
         let i = self.focus;
+        if buttons[Id::Edit].pressed() || buttons[Id::Lfo].pressed() || turn != 0 {
+            self.load_indicator[i] = false;
+        }
         if buttons[Id::Edit].pressed() {
             self.decks[i].key_lock = !self.decks[i].key_lock;
         }
