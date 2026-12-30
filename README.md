@@ -80,19 +80,21 @@ The site includes the signed bundle for v0.1.7, the last image built in
 Set the repository's Pages publishing source to **GitHub Actions** to enable
 artifact deployments.
 
-DJFM uses the standalone image with its two built-in tracks. The USB
-build starts with empty decks and needs a drive. The web player has no
-USB or Bluetooth input. The raw image in `emulator/djfm/` comes from the
-`wavegraph-djfm-demo` artifact of [run 52604105537](https://github.com/wavegraph-audio/wavegraph/actions/runs/52604105537)
-at `6b77c5d9f28aba76a84e94beacb068d3d8fe7960`. Its SHA-256 is
-`ea10e411966c51b361d4f2d46f4e90ccb4012d094182f2652bef6627cdf5cd43`.
+DJFM ships two builds. The [v0.3.0 release](https://github.com/wavegraph-audio/wavegraph/releases/tag/wavegraph-djfm/v0.3.0)
+provides the USB player as a `.fwsc` for hardware. The browser uses
+the standalone demo with two built-in tracks and no USB or Bluetooth
+input. Its raw image in `emulator/djfm/` comes from the
+`wavegraph-djfm-demo` artifact of [release run 52679090710](https://github.com/wavegraph-audio/wavegraph/actions/runs/52679090710)
+at `19a40d92720aac0956f14ab8c4019bb9e51c42e5`. Its SHA-256 is
+`817e0a49d41b03698929d0b31a008a54cdd730e1d70c2b7759c6e8f450cb3289`.
 
-To refresh DJFM, use the `wavegraph-djfm-demo` artifact from the `demo`
-job of `wavegraph-djfm.yml` or run `./wavegraph-djfm/build-demo.sh`
-in the source checkout. Replace the pinned
-image with `target/pi32v2-none/firmware/wavegraph-djfm.bin` named for the
-new commit. Update `emulator/djfm/current.json`, the run, and the digest
-together. This lets the site keep working after the CI artifact expires.
+For each DJFM release, update the hardware links in `djfm/index.html`.
+Use the app-specific release tag because this repository ships several
+apps. From the same run, extract `wavegraph-djfm.bin` from the
+`wavegraph-djfm-demo` artifact, or run `./wavegraph-djfm/build-demo.sh`
+at the tag. Replace the previous image with the new versioned file,
+update `emulator/djfm/current.json`, and record the run and digest here.
+The site keeps working after the CI artifact expires.
 
 For a local preview, serve the checkout at the HTTP root. DJFM is ready to
 play. For the groovebox, run `.github/scripts/fetch-firmware.sh` from the

@@ -77,7 +77,8 @@
           <p>Press <kbd>SEL</kbd> on the decks. Turn <kbd>SELECT</kbd> to browse. Turn <kbd>PRESETS</kbd> left for A, then press <kbd>SEL</kbd> on a file. Stay in the list, choose another file, turn PRESETS right for B, and press SEL. Tap <kbd>HOME</kbd>.</p>
         </div>
       </div>
-      <p class="note">Wait for <strong>READING</strong> to clear. If you see artists instead of folders, scroll to <strong>Files</strong> at the top. SEL enters a folder, and <strong>..</strong> goes back up. Stop a deck before replacing its track.</p>
+      <p class="note">If you see artists instead of folders, scroll to <strong>Files</strong> at the top. SEL enters a folder, and <strong>..</strong> goes back up. Stop a deck before replacing its track.</p>
+      <p>Once <strong>READING</strong> clears, you can press PLAY. A spinner in the top corner means the waveform is still loading. Playback takes priority.</p>
       <aside class="note" id="demo">
         <img src="standalone.png" alt="Both demo tracks are playing at 128 BPM. The triangle beside Night Shift and the solid B badge show B has focus." width="240" height="240">
         <p><strong>Playing the built-in tracks?</strong> Open the <a href="/djfm/demo/" target="_blank" rel="noopener">emulator</a> and skip to <a href="#mix">lesson 2</a>. Left and right select A and B. Space works like PLAY. Start Silver Box on A. Eight bars in, start Night Shift on B with K3 low. Bring K3 up over four bars. Watch the kicks meet at the white line as B takes over.</p>
@@ -224,12 +225,13 @@
         </div>
       </figure>
       <p>While playing, tap that pad every four beats. On the fourth bar, skip the tap. Listen for the next line to arrive. Each press jumps immediately, so your timing sets the groove.</p>
+      <p>The main CUE is separate. Press it while paused at a new position to mark a start. During playback it takes you back there and pauses.</p>
       <h3>Keep the markers</h3>
       <p>For USB tracks, stop both decks, release the keys and platters, and close the library. After the effects fade, DJFM saves automatically after about three quiet seconds. Press the pulsing <kbd>SAVE</kbd> to save sooner. Wait for the steady light to go dark before powering off. If it blinks, press SAVE to retry.</p>
       <p class="note">DJFM stores the main cue and eight hot cues for up to 32 recent recordings in internal flash. Leave filenames and paths alone so the cues match next time. Cues for the built-in tracks stay in memory only.</p>
       <aside class="tips" aria-label="Playing tips">
         <p data-tip="panel"><b>FM-1</b> Without a controller, try the same rhythm with a file that begins on the kick. Press REC to rewind, wait for the seek to finish, and start on the next one. Leave space between restarts.</p>
-        <p data-tip="ultra"><b>Mix Ultra</b> The main CUE is separate. Press it while paused at a new position to mark a start. During playback it takes you back there and pauses.</p>
+        <p data-tip="ultra"><b>Mix Ultra</b> Press LOOP. On beat one, tap the second pad from the left in the bottom row. Look for <strong>L 4</strong> in the remaining time. Tap the lit pad again to let the next bar through.</p>
       </aside>
       <footer>
         <a href="#top">Back to top ↑</a>
@@ -276,8 +278,9 @@
         </tbody>
       </table>
       <p class="note"><strong>Hard to hear a deck?</strong> Return to MIX. On USB, turn SELECT to center the crossfader. Check K2 and K3, then MASTER. A moving waveform can still be silent at zero gain.</p>
-      <p class="note"><strong>Lost the overview?</strong> Tap GLO. For a USB error, exit the picker with HOME, release, then hold HOME for diagnostics. LAST USB can describe a fault that has already cleared. If the drive never appears, check OTG power and use a 512-byte sector FAT32 drive, either unpartitioned or MBR, with no hub.</p>
-      <p class="sources"><a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-djfm">DJFM manual</a> · <a href="/dj/">Desktop DJ</a> · <a href="/fm1/tutorial/">Learn WaveGraph!</a></p>
+      <p class="note"><strong>Lost the overview?</strong> Tap ENV to show or hide both overview strips. GLO opens the master limiter. Turn K1 up a click and press SEL to compare with the dry mix. Return K1 to 0 dB to clear the boost. Tap GLO to close.</p>
+      <p>For a USB error, exit the picker with HOME, release, then hold HOME for diagnostics. LAST USB can describe an earlier fault. If the drive never appears, check OTG power and use a 512-byte sector FAT32 drive, either unpartitioned or MBR, with no hub.</p>
+      <p class="sources"><a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm">DJFM v0.3.0 manual</a> · <a href="/dj/">Desktop DJ</a> · <a href="/fm1/tutorial/">Learn WaveGraph!</a></p>
       <footer>
         <a href="#top">Back to top ↑</a>
         <a class="next" href="/djfm/">Back to DJFM →</a>

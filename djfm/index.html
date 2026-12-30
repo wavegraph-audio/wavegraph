@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#080f0d">
-  <meta name="description" content="Mix two tracks in your browser with WaveGraph DJFM. On the M-VAVE FM-1, play from USB and add a Hercules DJControl Mix Ultra.">
+  <meta name="description" content="Download WaveGraph DJFM for the M-VAVE FM-1 and mix two tracks from USB. Try the two-deck demo in your browser or learn your first transition.">
   <title>WaveGraph DJFM · Two decks on the M-VAVE FM-1</title>
   <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
   <link rel="stylesheet" href="/site.css">
@@ -34,11 +34,20 @@
         <p>Turn your FM-1 into two decks and a mixer. Ride the gains with the middle knobs, nudge the beat with a black key, and let an echo carry the mix into the next track.</p>
         <div class="actions">
           <a class="primary" href="/djfm/demo/">Play DJFM in your browser <span aria-hidden="true">→</span></a>
+          <a href="#setup">Get DJFM v0.3.0 <span aria-hidden="true">↓</span></a>
           <a href="/djfm/tutorial/">Learn DJFM! <span aria-hidden="true">→</span></a>
-          <a href="#setup">Set up your FM-1 ↓</a>
         </div>
       </div>
       <div class="art"><img src="decks.svg" width="360" height="360" alt="DJFM USB mixer. A triangle beside Acid Groove and a solid A badge mark the focused deck. Both decks read 122 BPM. The kicks meet at the green line below the stereo meters."></div>
+    </section>
+    <section class="demo" id="video" aria-labelledby="video-title">
+      <header>
+        <h2 id="video-title">Watch DJFM on the FM-1</h2>
+        <a href="https://www.youtube.com/watch?v=QjNdy8WtNwI">Watch on YouTube <span aria-hidden="true">↗</span></a>
+      </header>
+      <iframe title="WaveGraph DJFM demo on the M-VAVE FM-1" src="https://www.youtube-nocookie.com/embed/QjNdy8WtNwI"
+        loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
+        allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
     </section>
     <section class="story" aria-labelledby="demo">
       <div>
@@ -80,35 +89,43 @@
     </section>
     <section class="story" aria-labelledby="setup">
       <div>
-        <span class="tag">Before you play</span>
-        <h2 id="setup">Set up your FM-1.</h2>
-        <p>DJFM replaces the running instrument. Back up your projects before switching from <a href="/fm1/">WaveGraph FM-1</a> or another firmware.</p>
-        <p><a href="https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-djfm/INSTALL.md">Installation notes ↗</a> · <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-djfm#build-and-flash">Build and flash ↗</a></p>
+        <span class="tag">USB player / Firmware</span>
+        <h2 id="setup">Install DJFM on your FM-1.</h2>
+        <p>Use the USB-enabled black M-VAVE FM-1 (chip ID <code>0x6f01</code>). <strong>Back up your FM-1 first.</strong> DJFM replaces the current firmware and can’t read projects from <a href="/fm1/">WaveGraph FM-1</a> or other instruments.</p>
+        <p>Disconnect the OTG adapter, start the FM-1 in M-Bootloader, and connect it directly to a trusted computer. Choose <strong>Firmware</strong> in <a href="https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md">M-Flasher</a> and select the downloaded <code>.fwsc</code> file. Leave power and USB connected until the update finishes, then restart.</p>
+        <p>This release includes the Firmware Hub updater. While DJFM is running, MIDI software on the connected computer can start an update.</p>
       </div>
       <div>
-        <h3>USB player</h3>
-        <p>For your own music, use the USB-enabled black FM-1 (chip ID <code>0x6f01</code>) with one FAT32 stick connected directly through an externally powered OTG adapter. The drive stays read-only. A controller is optional.</p>
-        <p>With the <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1#build-and-flash">FM-1 toolchain</a> installed, run this from the repository root.</p>
-        <pre><code>./wavegraph-djfm/build.sh</code></pre>
-        <h3>Built-in tracks</h3>
-        <p>The <a href="/djfm/demo/">browser demo</a> runs the standalone firmware. It comes with two tracks and uses the FM-1 panel. For a drive or Bluetooth controller, choose the USB player. To build the standalone demo for your FM-1, run the following command.</p>
-        <pre><code>./wavegraph-djfm/build-demo.sh</code></pre>
-        <p><a href="tutorial/#demo">Mix the demo tracks →</a></p>
+        <div class="actions">
+          <a class="primary" href="https://github.com/wavegraph-audio/wavegraph/releases/download/wavegraph-djfm/v0.3.0/wavegraph-djfm-0.3.0.fwsc">Download DJFM v0.3.0 (.fwsc) <span aria-hidden="true">↓</span></a>
+          <a href="https://github.com/wavegraph-audio/wavegraph/blob/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm/INSTALL.md">Installation notes ↗</a>
+          <a href="https://github.com/wavegraph-audio/wavegraph/releases/tag/wavegraph-djfm/v0.3.0">Release notes and files ↗</a>
+          <a href="https://github.com/wavegraph-audio/wavegraph/releases/download/wavegraph-djfm/v0.3.0/SHA256SUMS">SHA-256 checksums ↓</a>
+        </div>
+        <p>The USB player starts with empty decks. <a href="tutorial/#load">Load your own tracks</a> or <a href="/djfm/demo/">mix the two built-in tracks in your browser</a> without flashing anything.</p>
+        <details>
+          <summary>Build from source</summary>
+          <p>Install the <a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm#build-and-flash">FM-1 toolchain</a>. From the repository root, build the USB player with the updater.</p>
+          <pre><code>./wavegraph-djfm/build.sh --firmware-hub</code></pre>
+          <p>Omit <code>--firmware-hub</code> for a player without the updater. To build the standalone demo with Silver Box and Night Shift, run the demo script.</p>
+          <pre><code>./wavegraph-djfm/build-demo.sh</code></pre>
+        </details>
       </div>
     </section>
     <section class="story" aria-labelledby="usb">
       <div>
         <span class="tag">USB / Library</span>
         <h2 id="usb">Bring your own tracks.</h2>
-        <p>Try a pair of stereo FLAC files or <a href="/wg338/#export">eight bars from WG-338</a>. Plain folders work. DJFM can estimate BPM and key as you play.</p>
+        <p>Try a pair of stereo FLAC files or <a href="/wg338/#export">eight bars from WG-338</a>. Connect one FAT32 stick directly through an externally powered OTG adapter. DJFM reads the drive without writing to it. A controller is optional.</p>
+        <p>Plain folders work. DJFM can estimate BPM and key as you play.</p>
       </div>
       <div>
-        <p>With an exported catalog, browse by artist or scroll to <strong>Files</strong> to go straight to the folders. For a OneLibrary-only drive, use Files or <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-djfm#startup-and-library">prepare a catalog snapshot</a> on your computer.</p>
+        <p>With an exported catalog, browse by artist or scroll to <strong>Files</strong> to go straight to the folders. For a OneLibrary-only drive, use Files or <a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm#startup-and-library">prepare a catalog snapshot</a> on your computer.</p>
         <details>
           <summary>Which files can I load?</summary>
           <p>Use stereo files at <strong>44.1 or 48 kHz</strong>. DJFM plays MP3, AAC-LC, native FLAC, and 16- or 24-bit integer PCM in WAV or AIFF. For a 96 kHz master, put a 48 kHz copy on the stick.</p>
           <p>AAC-LC can be ADTS or a compatible M4A or MP4 file. FLAC frames are limited to 4,608 samples per channel and 28 KiB. Apple Lossless needs the <a href="/dj/">desktop app</a>.</p>
-          <p><a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-djfm#startup-and-library">Encoding limits and load errors ↗</a></p>
+          <p><a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm#supported-tracks">Encoding limits and load errors ↗</a></p>
         </details>
       </div>
     </section>
@@ -120,8 +137,8 @@
       </div>
       <div>
         <p><a href="tutorial/?tips=ultra#load">Pair and load a track</a>, then <a href="tutorial/?tips=ultra#cues">turn one bar into a live edit</a> with a hot cue. Watch for its colored triangle on the right of the waveform. The white triangle on the left marks the main cue.</p>
-        <p>Mappings for the original DJControl Mix, DDJ-200, and DDJ-FLX2 still need hardware testing. <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-djfm#untested-controller-mappings">Controller test notes ↗</a></p>
-        <p><a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-djfm">Read the DJFM manual ↗</a></p>
+        <p>Mappings for the original DJControl Mix, DDJ-200, and DDJ-FLX2 still need hardware testing. <a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm#untested-controller-mappings">Controller test notes ↗</a></p>
+        <p><a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm">Read the DJFM v0.3.0 manual ↗</a></p>
       </div>
     </section>
   </main>
