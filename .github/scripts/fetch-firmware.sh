@@ -2,16 +2,9 @@
 set -euo pipefail
 
 repo=${GITHUB_REPOSITORY:-wavegraph-audio/wavegraph}
-tag=$(gh api --paginate "repos/$repo/releases?per_page=100" \
-  --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name
-    | select(test("^wavegraph-fm1/v[0-9]+\\.[0-9]+\\.[0-9]+(\\+[A-Za-z0-9.-]+)?$"))' |
-  LC_ALL=C sort -V | tail -n 1)
-if [[ -z "$tag" ]]; then
-  echo "No stable wavegraph-fm1 release found in $repo" >&2
-  exit 1
-fi
-
-version=${tag#wavegraph-fm1/v}
+tag=$(jq -er '.fm1.tag' releases.json)
+source_commit=$(jq -er '.fm1.commit' releases.json)
+version=$(jq -er '.fm1.version' releases.json)
 image="wavegraph-fm1-$version.bin"
 dir=emulator/firmware
 mkdir -p "$dir"
@@ -19,7 +12,6 @@ stage=$(mktemp -d "$dir/.download.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 
 gh release download "$tag" --repo "$repo" --pattern "$image" --dir "$stage"
-source_commit=$(gh api "repos/$repo/commits/$tag" --jq '.sha')
 provenance=(--repo "$repo")
 if [[ "$tag" == wavegraph-fm1/v0.1.7 ]]; then
   # The last image built before the repository transfer has the original source identity.
@@ -36,8 +28,8 @@ gh attestation verify "$stage/$image" "${provenance[@]}" \
   --signer-workflow zvenson/fm1-build/.github/workflows/build.yml \
   --signer-digest "$signer_digest"
 
-jq -n --arg label "Firmware v$version" --arg image "$image" \
-  --arg url "https://github.com/$repo/releases/tag/$tag" \
-  '{label: $label, image: $image, url: $url}' > "$stage/current.json"
+jq -e --arg image "$image" '.fm1 |
+  {label: ("Firmware v" + .version), image: $image, url: (.release // error("missing release URL"))}' \
+  releases.json > "$stage/current.json"
 mv "$stage/$image" "$dir/$image"
 mv "$stage/current.json" "$dir/current.json"

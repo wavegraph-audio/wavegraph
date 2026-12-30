@@ -21,6 +21,15 @@ jobs:
           ref: gh-pages
           path: site
           persist-credentials: false
+      - name: Render static links from published app releases
+        working-directory: site
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --test .github/scripts/releases.test.mjs
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -s 'add' | node .github/scripts/build-pages.mjs
       - name: Check out the 303 tour from the instrument crate
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
         with:
@@ -43,7 +52,7 @@ jobs:
           # Keep bookmarks to the original tour, rustdoc sections, and recordings working.
           mkdir -p "$GITHUB_WORKSPACE/site/learn"
           cp -R "$destination" "$GITHUB_WORKSPACE/site/learn/"
-      - name: Fetch the latest stable emulator firmware
+      - name: Fetch and verify the FM-1 image selected for the site
         working-directory: site
         env:
           GH_TOKEN: ${{ github.token }}

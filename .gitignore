@@ -1,2 +1,3 @@
 target/
 /emulator/firmware/
+/releases.json

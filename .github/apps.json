@@ -1,0 +1,7 @@
+{
+  "fm1":    { "package": "wavegraph-fm1",    "kind": "groovebox" },
+  "djfm":   { "package": "wavegraph-djfm",   "kind": "player" },
+  "dj":     { "package": "wavegraph-dj",     "kind": "desktop" },
+  "wg338":  { "package": "wg338",            "kind": "desktop" },
+  "vibefm": { "package": "wavegraph-vibefm", "kind": "plugin" }
+}

@@ -33,7 +33,8 @@
         <h1>WaveGraph <em>DJ</em></h1>
         <p>Put the same track on both decks. Give one copy a little room sound, take out the bass, and play the two versions against each other.</p>
         <div class="actions">
-          <a class="primary" href="#run">Run WaveGraph DJ ↓</a>
+          <a class="primary" href="{{ dj.release }}">Download WaveGraph DJ v{{ dj.version }} ↗</a>
+          <a href="#run">First launch ↓</a>
           <a href="#double">Try an instant double ↓</a>
         </div>
       </div>
@@ -46,7 +47,7 @@
         <p>A track with a clean kick and a few bars of vocals works well. Or <a href="/wg338/#export">make your own drum tool</a>. A mouse and your computer's audio output are enough.</p>
       </div>
       <div>
-        <p>For the controls below, use Rust 1.100 or newer and run this from the <a href="https://github.com/wavegraph-audio/wavegraph">WaveGraph source tree</a>. On Linux, check the <a href="https://github.com/wavegraph-audio/wavegraph/blob/main/.github/workflows/wavegraph-dj.yml">build dependencies</a> first.</p>
+        <p>To build from source, run this from the <a href="https://github.com/wavegraph-audio/wavegraph">WaveGraph source tree</a>. On Linux, check the <a href="https://github.com/wavegraph-audio/wavegraph/blob/main/.github/workflows/wavegraph-dj.yml">build dependencies</a> first.</p>
         <pre><code>cargo run --release --locked -p wavegraph-dj</code></pre>
         <p>Click <strong>Open folder</strong> to scan your music or drag a file straight onto a deck. The default build plays FLAC, PCM WAV and AIFF, MP3, Ogg Vorbis, AAC-LC, and ALAC.</p>
       </div>
@@ -89,9 +90,9 @@
       </div>
       <div>
         <p>In a regular folder, DJ saves analysis and hot cues beside the audio in <code>.wg-anlz</code> and <code>.wg-cues</code> files.</p>
-        <p><strong>Using a rekordbox export?</strong> Opening the volume root can write hot cue edits back to the export. Use a copy for practice. <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dj#saved-analysis">How DJ stores edits ↗</a></p>
+        <p><strong>Using a rekordbox export?</strong> Opening the volume root can write hot cue edits back to the export. Use a copy for practice. <a href="{{ dj.manual }}#saved-analysis">How DJ stores edits ↗</a></p>
         <p>Connect a Hercules DJControl Mix Ultra with a <strong>USB data cable</strong>. Sound comes from the computer. The <a href="/djfm/">DJFM firmware</a> uses Bluetooth for the controller and leaves USB free for music.</p>
-        <p><a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-dj">Full desktop manual ↗</a></p>
+        <p><a href="{{ dj.manual }}">Full desktop manual ↗</a></p>
       </div>
     </section>
   </main>

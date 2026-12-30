@@ -33,8 +33,8 @@
         <h1>WG-338</h1>
         <p>Two silver 303s answer each other over an 808 and a 909. Play the whole rack from one window, record the moves you like, and take a version to the decks.</p>
         <div class="actions">
-          <a class="primary" href="https://github.com/wavegraph-audio/wavegraph/releases?q=WG-338">Download WG-338 ↗</a>
-          <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wg338#run">Setup and controls ↗</a>
+          <a class="primary" href="{{ wg338.release }}">Download WG-338 v{{ wg338.version }} ↗</a>
+          <a href="{{ wg338.manual }}#run">Setup and controls ↗</a>
         </div>
       </div>
       <div class="art"><img src="rack.svg" width="540" height="264" alt="Rack diagram with two bass lines above two drum machines. Each instrument has a separate pattern bank."></div>
@@ -72,7 +72,7 @@
     <section class="story" aria-labelledby="install">
       <div><span class="tag">macOS / Windows / Linux</span><h2 id="install">Run the rack.</h2></div>
       <div>
-        <p>Pick the archive for your platform on the <a href="https://github.com/wavegraph-audio/wavegraph/releases?q=WG-338">releases page</a>. For the current source, run this from the <a href="https://github.com/wavegraph-audio/wavegraph">repository</a> root.</p>
+        <p>Pick the archive for your platform on the <a href="{{ wg338.release }}">releases page</a>. For the current source, run this from the <a href="https://github.com/wavegraph-audio/wavegraph">repository</a> root.</p>
         <pre><code>cargo run --release --locked -p wg338</code></pre>
         <p>Want to start in your browser? <a href="/fm1/demo/">Play the FM-1 groovebox</a> or <a href="/303/">listen inside the 303</a>.</p>
       </div>

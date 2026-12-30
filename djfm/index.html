@@ -34,7 +34,7 @@
         <p>Turn your FM-1 into two decks and a mixer. Ride the gains with the middle knobs, nudge the beat with a black key, and let an echo carry the mix into the next track.</p>
         <div class="actions">
           <a class="primary" href="/djfm/demo/">Play DJFM in your browser <span aria-hidden="true">→</span></a>
-          <a href="#setup">Get DJFM v0.3.0 <span aria-hidden="true">↓</span></a>
+          <a href="#setup">Get DJFM v{{ djfm.version }} <span aria-hidden="true">↓</span></a>
           <a href="/djfm/tutorial/">Learn DJFM! <span aria-hidden="true">→</span></a>
         </div>
       </div>
@@ -92,7 +92,7 @@
         <span class="tag">USB player / Firmware</span>
         <h2 id="setup-title">Install DJFM on your FM-1.</h2>
         <div class="actions">
-          <a class="primary" href="https://github.com/wavegraph-audio/wavegraph/releases/download/wavegraph-djfm/v0.3.0/wavegraph-djfm-0.3.0.fwsc">Download DJFM v0.3.0 (.fwsc) <span aria-hidden="true">↓</span></a>
+          <a class="primary" href="{{ djfm.firmware }}">Download DJFM v{{ djfm.version }} (.fwsc) <span aria-hidden="true">↓</span></a>
         </div>
         <p>Use the USB-enabled black M-VAVE FM-1 (chip ID <code>0x6f01</code>). <strong>Back up your FM-1 first.</strong> DJFM replaces the current firmware and can’t read projects from <a href="/fm1/">WaveGraph FM-1</a> or other instruments.</p>
         <p>Disconnect the OTG adapter, start the FM-1 in M-Bootloader, and connect it directly to a trusted computer. Choose <strong>Firmware</strong> in <a href="https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md">M-Flasher</a> and select the downloaded <code>.fwsc</code> file. Leave power and USB connected until the update finishes, then restart.</p>
@@ -100,14 +100,14 @@
       </div>
       <div>
         <div class="actions">
-          <a href="https://github.com/wavegraph-audio/wavegraph/blob/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm/INSTALL.md">Installation notes ↗</a>
-          <a href="https://github.com/wavegraph-audio/wavegraph/releases/tag/wavegraph-djfm/v0.3.0">Release notes and files ↗</a>
-          <a href="https://github.com/wavegraph-audio/wavegraph/releases/download/wavegraph-djfm/v0.3.0/SHA256SUMS">SHA-256 checksums ↓</a>
+          <a href="{{ djfm.install }}">Installation notes ↗</a>
+          <a href="{{ djfm.release }}">Release notes and files ↗</a>
+          <a href="{{ djfm.checksums }}">SHA-256 checksums ↓</a>
         </div>
         <p>The USB player starts with empty decks. <a href="tutorial/#load">Load your own tracks</a> or <a href="/djfm/demo/">mix the two built-in tracks in your browser</a> without flashing anything.</p>
         <details>
           <summary>Build from source</summary>
-          <p>Install the <a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm#build-and-flash">FM-1 toolchain</a>. From the repository root, build the USB player with the updater.</p>
+          <p>Install the <a href="{{ djfm.manual }}#build-and-flash">FM-1 toolchain</a>. From the repository root, build the USB player with the updater.</p>
           <pre><code>./wavegraph-djfm/build.sh --firmware-hub</code></pre>
           <p>Omit <code>--firmware-hub</code> for a player without the updater. To build the standalone demo with Silver Box and Night Shift, run the demo script.</p>
           <pre><code>./wavegraph-djfm/build-demo.sh</code></pre>
@@ -122,12 +122,12 @@
         <p>Plain folders work. DJFM can estimate BPM and key as you play.</p>
       </div>
       <div>
-        <p>With an exported catalog, browse by artist or scroll to <strong>Files</strong> to go straight to the folders. For a OneLibrary-only drive, use Files or <a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm#startup-and-library">prepare a catalog snapshot</a> on your computer.</p>
+        <p>With an exported catalog, browse by artist or scroll to <strong>Files</strong> to go straight to the folders. For a OneLibrary-only drive, use Files or <a href="{{ djfm.manual }}#startup-and-library">prepare a catalog snapshot</a> on your computer.</p>
         <details>
           <summary>Which files can I load?</summary>
           <p>Use stereo files at <strong>44.1 or 48 kHz</strong>. DJFM plays MP3, AAC-LC, native FLAC, and 16- or 24-bit integer PCM in WAV or AIFF. For a 96 kHz master, put a 48 kHz copy on the stick.</p>
           <p>AAC-LC can be ADTS or a compatible M4A or MP4 file. FLAC frames are limited to 4,608 samples per channel and 28 KiB. Apple Lossless needs the <a href="/dj/">desktop app</a>.</p>
-          <p><a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm#supported-tracks">Encoding limits and load errors ↗</a></p>
+          <p><a href="{{ djfm.manual }}#supported-tracks">Encoding limits and load errors ↗</a></p>
         </details>
       </div>
     </section>
@@ -139,8 +139,8 @@
       </div>
       <div>
         <p><a href="tutorial/?tips=ultra#load">Pair and load a track</a>, then <a href="tutorial/?tips=ultra#cues">turn one bar into a live edit</a> with a hot cue. Watch for its colored triangle on the right of the waveform. The white triangle on the left marks the main cue.</p>
-        <p>Mappings for the original DJControl Mix, DDJ-200, and DDJ-FLX2 still need hardware testing. <a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm#untested-controller-mappings">Controller test notes ↗</a></p>
-        <p><a href="https://github.com/wavegraph-audio/wavegraph/tree/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm">Read the DJFM v0.3.0 manual ↗</a></p>
+        <p>Mappings for the original DJControl Mix, DDJ-200, and DDJ-FLX2 still need hardware testing. <a href="{{ djfm.manual }}#untested-controller-mappings">Controller test notes ↗</a></p>
+        <p><a href="{{ djfm.manual }}">Read the DJFM v{{ djfm.version }} manual ↗</a></p>
       </div>
     </section>
   </main>

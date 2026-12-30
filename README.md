@@ -12,10 +12,57 @@ The desktop apps live at [WG-338](https://wavegraph.org/wg338/) and
 [WaveGraph DJ](https://wavegraph.org/dj/). The product pages share
 `site.css` and `music.css`. Only the demos load the emulator.
 
+## Release links
+
+The [Pages workflow](.github/workflows/pages.yml) runs on pushes to
+`gh-pages` and when an app's release workflow requests a rebuild after
+verification. Set the Pages publishing source to **GitHub Actions**.
+For a manual refresh, run **Deploy wavegraph.org** on `gh-pages`.
+
+Each build reads GitHub Releases and publishes one
+[/releases.json](https://wavegraph.org/releases.json) for FM-1, DJFM,
+WaveGraph DJ, WG-338, and VIBEFM. Each entry uses the highest stable
+version of that package with uploaded downloads and checksums. Drafts,
+prereleases, and incomplete releases are skipped. The build fails if
+any app has no matching release. To hold one app at a specific version,
+add a `"pin": "0.3.0"` field to its entry in [apps.json](.github/apps.json).
+Remove the field to follow stable releases again.
+
+Use a field in page text or a quoted HTML attribute.
+
+```html
+<a href="{{ djfm.firmware }}">Download DJFM v{{ djfm.version }} (.fwsc)</a>
+<a href="{{ djfm.manual }}#supported-tracks">Supported tracks</a>
+```
+
+The build substitutes the values before deployment. Unknown fields stop
+the build. The finished pages need no JavaScript or GitHub API calls to
+show their links. Manual and installation links use the tag's commit.
+The desktop pages link to the release with all platform downloads.
+
+### Preview a build
+
+Run the tests from the site root with Node.js 22 or newer. Render a
+disposable copy because the build replaces the placeholders in place.
+The example uses Bash, jq, and an authenticated GitHub CLI.
+
+```bash
+node --test .github/scripts/releases.test.mjs
+preview=$(mktemp -d)
+git archive HEAD | tar -x -C "$preview"
+cd "$preview"
+set -o pipefail
+gh api --paginate 'repos/wavegraph-audio/wavegraph/releases?per_page=100' |
+  jq -s 'add' | node .github/scripts/build-pages.mjs
+```
+
+Serve that directory at the HTTP root. DJFM is ready to play.
+For the groovebox, also run `.github/scripts/fetch-firmware.sh` there.
+
 ## Field guides
 
 [Learn DJFM!](https://wavegraph.org/djfm/tutorial/) covers the USB
-player and the two demo tracks. Serve the checkout at the
+player and the two demo tracks. Serve the preview at the
 HTTP root. The guide uses the fonts, print layout, and lesson styles in
 `fm1/tutorial/guide.css`. It works without a firmware image. Try these
 checks before publishing.
@@ -39,7 +86,7 @@ on the USB player.
 
 [Learn WaveGraph!](https://wavegraph.org/fm1/tutorial/) walks through a
 909 beat, a 303 bassline, and a two-scene take. The static files under
-`fm1/tutorial/` work without the emulator firmware. Serve this checkout
+`fm1/tutorial/` work without the emulator firmware. Serve the preview
 over HTTP and open `/fm1/tutorial/` to try the practice bar, or print the
 page for the six lessons on paper. Link to a lesson with the comparison
 notes selected, for example `/fm1/tutorial/?from=shrub#drums` or
@@ -68,38 +115,27 @@ start Silver Box, press **Right** to focus Night Shift, and press
 page load. Playing the panel also enables sound if the browser initially
 blocks it.
 
-The [Pages workflow](.github/workflows/pages.yml) publishes on pushes to
-`gh-pages` and after the [firmware release workflow](https://github.com/wavegraph-audio/wavegraph/blob/main/.github/workflows/release-fm1.yml)
-verifies a release. It downloads the highest stable FM-1 release from GitHub,
+The Pages workflow downloads the FM-1 image selected in `releases.json`,
 verifies the raw image's attestation, and packages the image and its manifest
 with the site. The emulator fetches both from wavegraph.org on startup.
 The downloader pins the `fm1-build` v1 tag object for v0.1.1 through v0.1.8
 and v0.2.0. New releases require the v2 tag object.
 The site includes the signed bundle for v0.1.7, the last image built in
 `fm1-rust/wavegraph`. Later releases use the new repository's attestations.
-Set the repository's Pages publishing source to **GitHub Actions** to enable
-artifact deployments.
 
-DJFM ships two builds. The [v0.3.0 release](https://github.com/wavegraph-audio/wavegraph/releases/tag/wavegraph-djfm/v0.3.0)
-provides the USB player as a `.fwsc` for hardware. The browser uses
-the standalone demo with two built-in tracks and no USB or Bluetooth
-input. Its raw image in `emulator/djfm/` comes from the
+DJFM ships two builds. The hardware links follow the released USB player
+(`.fwsc`). The browser uses the standalone v0.3.0 demo with two built-in
+tracks and no USB or Bluetooth input. Its raw image in `emulator/djfm/`
+comes from the
 `wavegraph-djfm-demo` artifact of [release run 52679090710](https://github.com/wavegraph-audio/wavegraph/actions/runs/52679090710)
 at `19a40d92720aac0956f14ab8c4019bb9e51c42e5`. Its SHA-256 is
 `817e0a49d41b03698929d0b31a008a54cdd730e1d70c2b7759c6e8f450cb3289`.
 
-For each DJFM release, update the hardware links in `djfm/index.html`.
-Use the app-specific release tag because this repository ships several
-apps. From the same run, extract `wavegraph-djfm.bin` from the
+To refresh the standalone demo, extract `wavegraph-djfm.bin` from the
 `wavegraph-djfm-demo` artifact, or run `./wavegraph-djfm/build-demo.sh`
 at the tag. Replace the previous image with the new versioned file,
 update `emulator/djfm/current.json`, and record the run and digest here.
 The site keeps working after the CI artifact expires.
-
-For a local preview, serve the checkout at the HTTP root. DJFM is ready to
-play. For the groovebox, run `.github/scripts/fetch-firmware.sh` from the
-repository root with an authenticated GitHub CLI, Bash, jq, and GNU sort.
-Open `/fm1/demo/` and `/djfm/demo/`.
 
 The web core and panel come from [fm1-emu 736aded](https://github.com/joakimeriksson/fm1-emu/tree/736aded65c8e2e9d652cf595fca248734483a877).
 The worker places the application at XIP offset `0x120` and boots it at
