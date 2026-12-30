@@ -156,6 +156,21 @@ impl Sequencer {
         }
     }
 
+    pub(crate) fn turn_length(&mut self, edits: &Edits, part: Part, house_m7: bool, delta: i8) {
+        if delta != 0
+            && self.page == Some(SeqPage::Pattern)
+            && edits.adjust_loop(
+                part,
+                self.channel,
+                self.slot(self.channel, part),
+                house_m7,
+                delta,
+            )
+        {
+            self.edit_revision = self.edit_revision.wrapping_add(1);
+        }
+    }
+
     pub(super) fn record(&mut self) {
         self.entry = edit::Entry::INITIAL;
         if self.page == Some(SeqPage::Record) {
@@ -294,8 +309,8 @@ impl Sequencer {
     ) -> Option<Address> {
         let selected = self.slot(self.channel, part);
         let (slot, bar, step, house_m7) = match self.page? {
-            SeqPage::Record => playing.map_or((selected, 0, 0, house_m7), |(pos, bank)| {
-                (bank.slot, bank.bar, pos.step % 16, bank.house_m7)
+            SeqPage::Record => playing.map_or((selected, 0, 0, house_m7), |(_, bank)| {
+                (bank.slot, bank.bar, bank.step, bank.house_m7)
             }),
             SeqPage::Step => (
                 selected,
@@ -429,6 +444,8 @@ impl StepClock {
 pub(crate) struct BankPosition {
     pub(crate) slot: Slot,
     pub(crate) bar: u8,
+    /// Local sixteenth within this bar. Only the master clock drives FX.
+    pub(crate) step: u8,
     pub(crate) house_m7: bool,
 }
 
@@ -454,6 +471,7 @@ impl Lane {
         position: BankPosition {
             slot: Slot::FIRST,
             bar: 0,
+            step: 0,
             house_m7: false,
         },
         cursor: Cursor::new(Step::EMPTY),
@@ -472,6 +490,7 @@ impl Lane {
             position: BankPosition {
                 slot,
                 bar: 0,
+                step: 0,
                 house_m7,
             },
             ..Self::EMPTY
@@ -1088,13 +1107,24 @@ impl PatternPlayer {
                         lane.position
                             .slot
                             .factory_clip(part, channel, lane.position.house_m7);
-                    let wrap = lane.cursor.tick() == clip.length();
+                    let end = lane.cursor.tick() == clip.length();
+                    let wrap = end
+                        || (tick.is_multiple_of(usize::from(clip::STEP_TICKS))
+                            && self.edits.loop_due(
+                                part,
+                                channel,
+                                lane.position,
+                                lane.cursor.tick(),
+                            ));
                     let house_m7 = tracks[i].uses_house_patterns();
                     let switch = downbeat
                         && (lane.position.slot != requested[i]
                             || lane.position.house_m7 != house_m7);
                     if wrap || switch || lane.waiting {
-                        if wrap {
+                        // The factory boundary may carry final releases. An
+                        // earlier boundary can have attacks for the omitted
+                        // step, so retire the held notes without reading it.
+                        if end {
                             lane.read(&clip, enabled[i], &mut route)?;
                         }
                         if enabled[i] && !lane.waiting {
@@ -1104,10 +1134,12 @@ impl PatternPlayer {
                                 lane.restore(&mut route)?;
                             }
                         }
-                        let slot = if switch {
-                            requested[i]
+                        // A short loop can wrap between bar lines. Keep the
+                        // sounding slot and bank together until launch.
+                        let (slot, house_m7) = if switch {
+                            (requested[i], house_m7)
                         } else {
-                            lane.position.slot
+                            (lane.position.slot, lane.position.house_m7)
                         };
                         // Controllers latch across repeats of the same MIDI clip.
                         let controls = if wrap && !switch {
@@ -1128,6 +1160,8 @@ impl PatternPlayer {
                     }
                     lane.position.bar =
                         u8::try_from(lane.cursor.tick() / BAR).map_err(|_| Error::Capacity)?;
+                    lane.position.step = u8::try_from(lane.cursor.tick() % BAR / clip::STEP_TICKS)
+                        .map_err(|_| Error::Capacity)?;
                     let source = PatternSource {
                         clip: &clip,
                         edits: Some((
@@ -1370,6 +1404,145 @@ mod tests {
     }
 
     #[test]
+    fn loop_end_is_local_to_the_clip_and_keeps_the_whole_grid_editable() {
+        let edits = Edits::new();
+        let mut seq = Sequencer::INITIAL;
+        let part = Part::Sampler;
+        let channel = Channel::Three;
+        seq.channel = channel;
+        let steps = || edits.loop_steps(part, channel, Slot::FIRST, false);
+        assert_eq!(steps(), 64);
+        seq.toggle_page();
+        seq.turn_length(&edits, part, false, i8::MIN);
+        assert_eq!(steps(), 1);
+        assert_eq!(seq.save, save::SaveStatus::Clean);
+        assert!(!edits.has_changes());
+        let revision = seq.edit_revision;
+        seq.turn_length(&edits, part, false, -1);
+        assert_eq!(seq.edit_revision, revision);
+        assert_eq!(edits.loop_steps(part, channel, Slot::FIRST, true), 64);
+        assert_eq!(edits.loop_steps(part, Channel::Two, Slot::FIRST, false), 64);
+        assert!(edits.loop_steps(part, channel, Slot::at(1), false) >= 16);
+
+        seq.step_edit();
+        seq.turn_bar(part, false, -1);
+        seq.turn_cursor(-1);
+        let at = seq.edit_address(part, false, None).expect("final step");
+        assert_eq!((at.bar, at.step), (3, 15));
+        let note = Note {
+            number: 61,
+            velocity: 93,
+        };
+        assert!(edits.write(at, note, false));
+        seq.step_edit();
+        seq.turn_length(&edits, part, false, i8::MAX);
+        assert_eq!(steps(), 64);
+        assert_eq!(edits.step(at).notes().next(), Some(note));
+    }
+
+    #[test]
+    fn local_wrap_releases_before_retrigger_and_record_uses_the_local_step() {
+        let channel = Channel::Three;
+        let part = Part::Sampler;
+        let edits = Box::leak(Box::new(Edits::new()));
+        let mut seq = Sequencer::INITIAL;
+        seq.channel = channel;
+        seq.toggle_page();
+        seq.turn_length(edits, part, false, 19 - 64);
+        let mut tracks = Track::rack(Navigation::INITIAL.rack.assignments);
+        tracks[channel.index()] = Track::factory(channel, Assignment::new(part));
+        // 3200 Hz at 150 BPM gives 320 frames per sixteenth. The sampler's
+        // four-bar break still has an open gate at our 19-step boundary.
+        let mut player = PatternPlayer::new((3200, 1));
+        player.edits = edits;
+        let render = |player: &mut PatternPlayer, frames| {
+            let mut notes = Vec::new();
+            player
+                .render(
+                    frames,
+                    Transport {
+                        bpm: 150,
+                        ..playing()
+                    },
+                    &tracks,
+                    [false, false, true, false],
+                    |_, _| Ok(()),
+                    |ch, event| {
+                        assert_eq!(ch, channel);
+                        match event.message {
+                            MidiMessage::On(n) => notes.push((event.frame, n.number, true)),
+                            MidiMessage::Off(n) => notes.push((event.frame, n, false)),
+                            _ => (),
+                        }
+                    },
+                )
+                .expect("host sink");
+            notes
+        };
+        assert_eq!(render(&mut player, 19 * 320), [(0, 60, true)]);
+        let last = player.banks()[channel.index()];
+        assert_eq!((last.bar, last.step), (1, 2));
+        assert_eq!(render(&mut player, 321), [(0, 60, false), (0, 60, true)]);
+        let pos = player.position().expect("playing");
+        let bank = player.banks()[channel.index()];
+        assert_eq!((pos.step, bank.bar, bank.step), (20, 0, 1));
+        seq.record();
+        let at = seq
+            .edit_address(part, false, Some((pos, bank)))
+            .expect("REC");
+        assert_eq!((at.bar, at.step), (0, 1));
+
+        // Shorten behind the head partway through a sixteenth. Finish that
+        // step, then wrap within this block without resetting global time.
+        seq.record();
+        seq.turn_length(edits, part, false, -18);
+        assert_eq!(
+            render(&mut player, 320),
+            [(319, 60, false), (319, 60, true)]
+        );
+        assert_eq!(player.position().expect("playing").step, 21);
+        assert_eq!(player.banks()[channel.index()].step, 0);
+    }
+
+    #[test]
+    fn a_short_loop_excludes_the_factory_attack_on_its_end_tick() {
+        let mut seq = Sequencer::INITIAL;
+        let edits = Box::leak(Box::new(Edits::new()));
+        let tracks = Track::rack(Navigation::INITIAL.rack.assignments);
+        let clip = Slot::FIRST.clip(Part::Bass, Channel::One);
+        // Acid Groove plays A2 on step seven. Stopping after six steps
+        // must play only the opening note at the wrap, even on MIDI out.
+        assert!(clip.events.iter().any(|e| e.tick() == 6 * clip::STEP_TICKS
+            && matches!(e.message(), MidiMessage::On(n) if n.number == 45)));
+        seq.toggle_page();
+        seq.turn_length(edits, Part::Bass, false, i8::MIN);
+        seq.turn_length(edits, Part::Bass, false, 5);
+        let mut player = PatternPlayer::new((3200, 1));
+        player.edits = edits;
+        let mut hits = Vec::new();
+        player
+            .render(
+                6 * 320 + 1,
+                Transport {
+                    bpm: 150,
+                    ..playing()
+                },
+                &tracks,
+                [true, false, false, false],
+                |_, _| Ok(()),
+                |_, event| {
+                    if let MidiMessage::On(n) = event.message
+                        && event.frame.is_multiple_of(6 * 320)
+                    {
+                        hits.push(n.number);
+                    }
+                },
+            )
+            .expect("host sink");
+        assert_eq!(hits, [38, 38]);
+    }
+
+    #[test]
     fn sampler_pattern_one_retriggers_the_break_on_each_four_bar_downbeat() {
         use wavegraph_sampler::PitchedMessage;
 
@@ -1483,6 +1656,49 @@ mod tests {
     }
 
     #[test]
+    fn a_local_wrap_does_not_launch_a_queued_house_bank_early() {
+        let channel = Channel::Three;
+        let i = channel.index();
+        let part = Part::Sampler;
+        let mut tracks = Track::rack(Navigation::INITIAL.rack.assignments);
+        tracks[i] = Track::factory(channel, Assignment::new(part));
+        let edits = Box::leak(Box::new(Edits::new()));
+        assert!(edits.adjust_loop(part, channel, Slot::FIRST, false, 3 - 64));
+        let mut player = PatternPlayer::new((3200, 1));
+        player.edits = edits;
+        let transport = Transport {
+            bpm: 150,
+            ..playing()
+        };
+        let mut render = |frames, sample, slot| {
+            tracks[i].voice.waveform = sample;
+            player.requested[i] = slot;
+            player
+                .render(
+                    frames,
+                    transport,
+                    &tracks,
+                    [false, false, true, false],
+                    |_, _| Ok(()),
+                    |_, _| (),
+                )
+                .expect("unbounded host sink");
+            player.banks()[i]
+        };
+        // Sixteenths last 320 frames. Five short loops finish before
+        // the next master bar, which begins on frame 5120.
+        render(1, 0, Slot::FIRST);
+        let next = Slot::at(1);
+        let before = render(5119, crate::assets::HOUSE_M7, next);
+        assert_eq!(
+            (before.slot, before.house_m7, before.step),
+            (Slot::FIRST, false, 0)
+        );
+        let after = render(1, crate::assets::HOUSE_M7, next);
+        assert_eq!((after.slot, after.house_m7, after.step), (next, true, 0));
+    }
+
+    #[test]
     fn selecting_the_stab_releases_the_break_and_starts_on_d_at_the_next_bar() {
         let channel = Channel::Three;
         let mut tracks = Track::rack(Navigation::INITIAL.rack.assignments);
@@ -1558,6 +1774,7 @@ mod tests {
                 house_m7: false,
                 slot: Slot::FIRST,
                 bar: 1,
+                step: 3,
             },
         );
         let address = |slot, bar, step| Address {

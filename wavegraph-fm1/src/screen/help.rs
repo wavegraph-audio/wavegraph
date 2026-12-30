@@ -21,7 +21,7 @@ const PREFIXES: &[&str] = &[
     "PRESETS   Choose channel",
     "Hold EDIT to assign an instrument",
     "EDIT      Return to instrument",
-    "FX        Open Beat FX",
+    "FX Close      OCT+ / EDIT  Beat FX",
     "SELECT    Choose ",
     "SELECT    ",
     "PRESETS   ",
@@ -251,24 +251,24 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
             ],
         ),
         View::Fx if labels.insert_slot.is_some() => (
-            "CHANNEL FX / INSERT",
+            "INSERT FX / SLOT",
             rows![
                 "SELECT    Choose insert slot",
                 "PRESETS   Choose channel",
                 "ALGO      Assign effect to slot",
                 "K1-4      Effect parameters",
                 "SEL       Bypass selected insert",
-                "FX        Open Beat FX",
+                "FX Close      OCT+ / EDIT  Beat FX",
                 "HOME      Return to sends",
             ],
         ),
         View::Fx => (
-            "CHANNEL FX",
+            "INSERT FX / SENDS",
             rows![
                 "PRESETS   Choose channel",
                 "SELECT    Choose insert slot",
                 "K2 / K3   Reverb / echo sends",
-                "FX        Open Beat FX",
+                "FX Close      OCT+ / EDIT  Beat FX",
                 "GLO       Open master FX",
             ],
         ),
@@ -308,7 +308,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
                     "K1 Beats  K2 Cutoff  K3 Res  K4 Env",
                     "ALGO: Decay       SEL: On/off",
                     "SELECT: Effect    PRESETS: Channel",
-                    "FX: Channel FX    GLO: Master FX",
+                    "FX Close  OCT- Insert FX  GLO Master",
                 ]
             } else {
                 rows![
@@ -317,7 +317,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
                     "K1        Shared beat division",
                     "K2-4      Edit shown parameters",
                     "SEL       Apply, bypass or gate send",
-                    "FX        Open Channel FX",
+                    "FX Close      OCT- / EDIT  Insert FX",
                     "GLO  Master FX        HOME  Back",
                 ]
             };
@@ -450,7 +450,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
                     "SELECT or black 1-6   Drum",
                     "White 1-16  Tap hit, hold + K3 vel",
                     "K3 Rotate   SEL + SELECT left Undo",
-                    "K1 Cursor   K2 Bar   K4 STEP/PADS",
+                    "K1 Step  K2/OCT Bar   K4 STEP/PADS",
                     "SEL + key Erase / restore source",
                     "SEL + EDIT Undo step since save",
                     "REC Live pads   SAVE Store bank",
@@ -460,7 +460,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
                 "303 PHRASE",
                 rows![
                     "Keys      Write riff at new root",
-                    "K1 / K2   Step / bar",
+                    "K1 Step   K2 / OCT- / OCT+ Bar",
                     "K3        Rotate the next copy",
                     "SELECT    Left for single steps",
                     "SEL + SELECT left  Undo phrase bar",
@@ -471,7 +471,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
             Some(SeqPage::Step) if labels.focus == Part::Bass => (
                 "303 STEP EDIT",
                 rows![
-                    "K1 / K2   Step / bar",
+                    "K1 Step   K2 / OCT- / OCT+ Bar",
                     "K3        Advance per key (0 stays)",
                     "K4        Phrase length in steps",
                     "SELECT    Right to copy from cursor",
@@ -483,7 +483,7 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
             Some(SeqPage::Step) => (
                 "STEP EDIT",
                 rows![
-                    "K1 / K2   Step / bar",
+                    "K1 Step   K2 / OCT- / OCT+ Bar",
                     "K3        Advance per key (0 stays)",
                     "Keys      Write at cursor",
                     "SEL + key Erase edited pitch / rest",
@@ -537,13 +537,13 @@ fn card(labels: &Labels) -> (&'static str, &'static [u8]) {
             Some(SeqPage::Pattern) | None => (
                 "PATTERN BANK",
                 rows![
-                    "PRESETS   Choose channel",
+                    "PRESETS Channel   K2/OCT Bar stopped",
+                    "K4 Loop length in steps (live only)",
                     "White 1-16 Pattern   SEL Mute",
                     "Black 1 New bar   2 Duplicate bar",
                     "Black 3 Back / Undo when stopped",
                     "EDIT      Steps / hold to generate",
-                    "SAVE      Store bank when stopped",
-                    "REC       Notes   SELECT Tempo",
+                    "SAVE Bank   REC Notes   SELECT Tempo",
                 ],
             ),
         },

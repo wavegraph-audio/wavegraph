@@ -247,7 +247,12 @@ impl Roll {
             };
         }
         let cell = self.cells[row][step];
-        let on = enabled && cell.gate != 0;
+        let on = cell.gate != 0;
+        if on && !enabled {
+            // A hit outside the loop can still be edited. Keep its lens
+            // distinct from an empty step, including on a muted track.
+            return theme.muted;
+        }
         let lens = if eight {
             match (on, head, cell.accent) {
                 (false, _, _) => palette::drums::OFF_808,
@@ -619,8 +624,10 @@ impl Grid {
         let clip = slot.factory_clip(part, seq.channel, house_m7);
         let bar = follow.map_or(seq.bar % clip.bars, |_| bank.bar % clip.bars);
         let head = position
-            .filter(|_| bank.slot == slot && bank.bar == bar)
-            .map(|p| p.step % 16);
+            .filter(|_| bank.slot == slot && bank.house_m7 == house_m7 && bank.bar == bar)
+            .map(|_| bank.step);
+        let length = EDITS.loop_steps(part, seq.channel, slot, house_m7);
+        let active_steps = length.saturating_sub(bar * 16);
         let enabled = seq.enabled[seq.channel.index()];
         let key = (
             seq.channel,
@@ -634,6 +641,12 @@ impl Grid {
         let changed = self.previous != Some(key);
         let mut lcd = lcd.as_async(clock)?;
         if seq.page == Some(SeqPage::Pattern) {
+            // K4 belongs to the requested slot. Until launch the roll still
+            // shows the sounding slot, with its own loop boundary.
+            let selected_house = part.uses_house_patterns(labels.voice.waveform, labels.mode);
+            let requested = EDITS.loop_steps(part, seq.channel, next, selected_house);
+            text.text(0, 2, b"L", theme.muted);
+            text.number(1, 2, 2, u32::from(requested), theme.accent);
             self.buttons(
                 &mut lcd,
                 strip,
@@ -713,10 +726,8 @@ impl Grid {
                     },
                     theme.ink,
                 );
-            } else if part.is_kit() {
-                text.text(0, 14, b"EDIT>STEP 1NEW 2DUP ", theme.ink);
             } else {
-                text.text(0, 14, b"BLACK 1 NEW 2 DUP   ", theme.ink);
+                text.text(0, 14, b"K4 LEN   1NEW 2DUP  ", theme.ink);
             }
             if seq.save == SaveStatus::Changed {
                 text.text(19, 14, b"*", theme.ink);
@@ -809,7 +820,7 @@ impl Grid {
                                 x,
                                 y,
                                 head == Some(step),
-                                enabled,
+                                enabled && step < active_steps,
                             )
                         }
                         .to_be_bytes();

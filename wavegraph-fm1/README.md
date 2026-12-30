@@ -137,11 +137,11 @@ player can tell what will change before turning a knob.
 
 | Control | What a new page should do |
 | --- | --- |
-| **PRESETS** | Move keyboard and edit focus between channels. Keep the current page when the destination supports it. In channel FX, keep the selected slot. On a 303, show the destination’s sound before the player selects a dial. A focus change alone keeps each channel’s sound, mix and running pattern. |
+| **PRESETS** | Move keyboard and edit focus between channels. Keep the current page when the destination supports it. In Insert FX, keep the selected slot. On a 303, show the destination’s sound before the player selects a dial. A focus change alone keeps each channel’s sound, mix and running pattern. |
 | **SELECT** | Move within the page, for example to another 303 dial, insert slot, parameter bank or Beat FX. Show which item owns the knobs. On an instrument with a fixed set of controls, label its local performance role, such as transpose. |
 | **ALGORITHM** | Change the selected item. With no finer selection on an instrument, this can recall a sound, choose a waveform or load a clip. On a selected 303 dial it changes that value. On a selected insert it changes that slot’s effect. Label the role with the musical noun the player needs. |
 | **Knobs 1–4** | Give direct access to the values on screen. In the mixer overview they always map to channel levels 1–4. On a selected strip, name the strip and its parameters. |
-| **FX** | Open Beat FX from an instrument. Another tap changes banks. Name both banks on screen and show which one the next tap opens. SELECT stays within the current bank. Browsing pages should leave the audio alone. |
+| **FX** | Tap to open Beat FX from an instrument. Tap again to close either bank. The lit OCT button switches banks. SELECT stays within the current bank. Browsing pages leaves the audio alone. |
 | **HOME, EDIT and GLO** | A HOME tap backs out and a HOME hold shows the current page’s guide. Keep assignment behind the explicit EDIT hold. GLO taps open the mixer from an instrument, while a held GLO gives temporary access to levels and mutes. Releasing a used hold consumes the tap. |
 
 Show the new channel on the first PRESETS click. The stock FM-1 patch picker
@@ -149,13 +149,13 @@ inspired WaveGraph’s instrument-scope overlay. Dim the faceplate, center the f
 channel rows and mark the focused row in mint with an arrow. The
 list and large pale-on-charcoal channel number clear together 750 ms after the
 last detent. SEQ and the other editors flash the number in the upper left on
-that same timer. Beat FX and Channel FX keep the number in their tabs.
+that same timer. Beat FX and Insert FX keep the number in their tabs.
 The GLO mixer overview shows focus with a mint rule beside the channel number. Keep shared
 artwork in place while the destination’s controls and waveform change.
 
 For example, turn **PRESETS** to channel 2. With its 303 faceplate open,
 **ALGORITHM** recalls Pump Panel. Turn **SELECT** to Cutoff and the same
-**ALGORITHM** knob now adjusts Cutoff. On the channel FX page, select slot 2
+**ALGORITHM** knob now adjusts Cutoff. On the Insert FX page, select slot 2
 and turn ALGORITHM to choose its effect. Turning PRESETS takes that editor to
 another channel. To replace the 303 itself, hold EDIT, turn PRESETS to an
 instrument, and release EDIT.
@@ -195,13 +195,14 @@ to the same control. Put mix-wide edits on a visibly global page.
 | SELECT in 303 STEP | Choose the start with KNOB 1 and the length with KNOB 4. Turn SELECT right to copy. Play a key per paste, turn KNOB 3 to rotate, and turn SELECT left to finish. Hold SEL and turn SELECT left to restore the bar. |
 | SEL held in the step editor | Tap a key to erase one pitch from an edited chord, rest a melody, or clear a drum. Tap an erased kit step or pad again to restore that voice's original hits. Press EDIT to undo the cursor step's unsaved changes. |
 | PRESETS in SEQ | Browse channels 1–4 while staying in the sequence view. |
-| KNOB 2 in the pattern bank | Browse the bars of the selected clip while stopped. While playing, the view follows the audio playhead. |
+| OCT- / OCT+ in the pattern bank or STEP | Move one bar toward a lit arrow. The bank follows playback while running. STEP stays on the bar you choose. KNOB 2 still wraps around. |
+| KNOB 4 in the pattern bank | Set the live loop length in sixteenth notes. The L readout shows the number of steps. |
 | SEL in the pattern bank | Mute/unmute the displayed pattern. The other patterns and master clock continue. |
 | Black keys in the pattern bank | 1 starts a new bar, 2 duplicates the visible bar, and 3 returns to the original. With playback stopped, 3 undoes the latest unsaved variation. |
 | SELECT in the pattern bank | Turn right through Tempo (KNOB 3, 30–300 BPM), JAM and TAKE. Turn left to go back. |
 | PRESETS encoder | Each detent focuses a channel immediately. Look for the large number in the upper left or the mint rule in the GLO mixer overview. New notes go to that channel. Held keys keep theirs. |
 | Piano keys in ordinary play | At the default octave, FM Marimba plays F5 to G7, the TB-303 plays F2 to G4, and the other chromatic sounds play F3 to G5. The first six white keys trigger drums on either kit. Each pressed key lights up. |
-| OCT− / OCT+ | Lower or raise the piano roll by one octave, up to three either way. The setting follows you across presets and pages. Held keys keep their pitch. Both labels stay visible. The shifted side blinks faster with each octave. |
+| OCT- / OCT+ in ordinary play | Shift the keyboard by up to three octaves each way. Both labels stay visible. The shifted side blinks faster with each octave. Paging preserves this setting and held notes keep their pitch. |
 | ALGORITHM encoder | Change the monosynth or polysynth waveform, load a 303 sound preset with channel inserts and Beat FX settings, load the next FM, Guitar, Hoover, or Wavetable program, or choose a sampler clip. While a 303 dial or waveform switch is selected, ALGORITHM adjusts that control. |
 | SELECT encoder on the scope | Transpose the monosynth, polysynth, FM, Guitar, Hoover, Super Saw, Wavetable, or sampler by ±12 semitones, or cycle through the eight 303 knobs, Muffler, and the waveform switch. |
 | Knobs 1–4 on the monosynth or polysynth scope | K1 sets the low-pass cutoff from 10 Hz to 20 kHz at six detents per octave. K2 sets filter envelope depth (0–100%). K3 varies oscillator shape (0–100%). On SQUARE, K4 sets the [pulse-width modulation rate](#monosynth-and-polysynth) from OFF to 32 Hz. |
@@ -227,17 +228,17 @@ to the same control. Put mix-wide edits on a visibly global page.
 | Knobs 1–3 in channel edit | Set the fader, reverb send and delay send on the highlighted channel. |
 | PRESETS in GLO overview or channel edit | Move keyboard and mixer focus to another strip. Hold EDIT to assign an instrument to the focused strip. |
 | HOME in channel edit | Return to the mixer overview. Press HOME again to return to the instrument. |
-| FX on an instrument | Tap to open Beat FX on the focused channel. On a scope this happens on release. Tap FX again for Channel FX. HOME stays lit as FX switches banks. Tap HOME on either bank's main page to return to the instrument. |
-| Channel FX | Edit the channel’s two insert slots and sends. Turn SELECT to pick a slot and ALGORITHM to choose its effect. PRESETS switches channel and keeps the slot selected. For 3-BAND EQ, knobs 1–3 adjust low, mid and high by ±12 dB. Press SEL to bypass the selected effect. HOME returns to the sends, where knobs 2 and 3 set reverb and delay. |
+| FX on an instrument | Tap to open Beat FX on the focused channel. On a scope this happens on release. OCT- opens Insert FX and OCT+ returns to Beat FX. Tap FX to return to the instrument from either bank, even with an insert selected. |
+| Insert FX | Edit the channel’s two insert slots and sends. Turn SELECT to pick a slot and ALGORITHM to choose its effect. PRESETS switches channel and keeps the slot selected. For 3-BAND EQ, knobs 1–3 adjust low, mid and high by ±12 dB. Press SEL to bypass the selected effect. HOME returns to the sends, where knobs 2 and 3 set reverb and delay. |
 | Knobs 1–4 with CHORUS selected | Set rate, depth, wet-path tone and wet/dry mix. Both taps fold into the mono strip. |
 | Beat FX | Turn SELECT for Echo, Flanger, Slicer, or PCF. On Echo, turn ALGORITHM right for Spiral and left for Echo. PRESETS chooses the channel. Knob 1 sets the shared beat division. |
-| EDIT within the FX banks | Also switches banks. From the master rack it opens Beat FX. |
+| EDIT within the FX banks | Switch between Beat FX and Insert FX. From the master rack, open Beat FX. |
 | Knobs 1–4 with FLANGER selected in a channel insert slot | Set LFO rate, sweep depth, feedback and wet/dry mix. Full feedback sends 75% of the delayed signal back into the line. At 50% mix the dry signal and moving delay tap have equal weight. |
 | GLO then FX, or FX then GLO | Open the global rack. SELECT highlights a device. HOME clears the highlight, then returns to the page that opened the rack. |
 | FX or GLO in the global rack | FX returns to the mixer, keeping the selected strip if you entered from channel edit. GLO returns to the FX bank that opened the rack, or Beat FX if you entered from the mixer. |
 | SEL in a global device or 303 insert | Toggle that device. SEL is bright when enabled and dim when bypassed. |
 | ALGORITHM on the master FX overview | Turn left for half output (−6 dB) or right for full output (0 dB). If a device is selected, tap HOME first. |
-| Both OCTAVE buttons | Press together to return the piano roll to its default octave. Hold both for two seconds to enter USB download mode. |
+| Both OCTAVE buttons | In pitch mode, press together to restore the default octave. Hold both for two seconds on any page to enter USB download mode. |
 
 For **HOOVER**, turn PRESETS to the destination channel on the instrument screen. Hold EDIT, turn PRESETS to **HOOVER**, and release EDIT to play. Use the four knobs for cutoff, pitch sweep, PWM depth and chorus rate. Press ENV to see the shared pitch/filter/amp contour. Turn SELECT or press SEL to cycle through times T1–T4, levels L1–L3 plus resonance, DCO pulse/saw/sub waveforms plus sub level, and filter/PWM/noise settings. Dominator opens with a low wind-up and sweeps about five semitones above the played note. Hold the key to hear it settle onto pitch, or lift early to catch the rev on its way up. On the scope, ALGORITHM recalls Dominator, Fast Hoover, What The and Twin Peak in that order. To replay a Hoover chord or phrase at another pitch, [sample it into the clipboard](#sample-a-chord-into-the-clipboard).
 
@@ -486,7 +487,7 @@ chord, [sample it into the clipboard](#sample-a-chord-into-the-clipboard).
 ## Channel modulation
 
 The instrument's faceplate colors carry through to its modulation and pattern
-editors. Channel FX uses the shared charcoal rack, with ochre controls for
+editors. Insert FX uses the shared charcoal rack, with ochre controls for
 slot 1, coral controls for slot 2 and a scope at the post-insert, pre-fader tap.
 Turn SELECT to highlight an insert, then ALGORITHM to browse its effect types.
 Turn PRESETS to compare the same slot on another channel. Tap HOME to return to the sends.
@@ -585,7 +586,8 @@ Press A3, E4, A4, and C#5 one at a time, keeping each key down.
 Lift the upper three in any order to leave just the low A ringing.
 
 Guitar starts with 80/128 reverb send and zero Echo send on each channel.
-Press **FX** to adjust reverb with Knob 2 or add repeats with Knob 3.
+Tap **FX**, then **OCT-** for Insert FX. If a slot is selected, tap **HOME**
+to reach the sends. Adjust reverb with Knob 2 or add repeats with Knob 3.
 On the scope and ENV page, **DELAY** sets the wait before the pitch bend.
 
 | Page | ALGORITHM | Knobs 1 through 4 |
@@ -1029,9 +1031,24 @@ Each channel starts its new clip at step one on the next bar line. The other
 channels continue wherever they are in their phrases. This adapts ReBirth’s
 independent pattern selectors to WaveGraph’s multi-bar loops. Each strip
 remembers its selection for each instrument until power-off. **SEL** mutes the pattern on the
-displayed channel. **KNOB 2** browses its bars while stopped. Turn **SELECT**
+displayed channel. **OCT-** and **OCT+** step through its bars while stopped.
+Each lit button points to another 16 steps. Both go dark on a one-bar pattern
+or when the bank follows playback. **KNOB 2** wraps from either end. In
+**STEP**, you can page even while the pattern plays. Turn **SELECT**
 clockwise and use **KNOB 3** to set the master tempo. [ReBirth operation manual,
 pp. 19–21][rebirth] · [TB-03 owner's manual][tb03-manual]
+
+**Try a loop that shifts against the beat.** On the low 303, turn **KNOB 4**
+in the pattern bank until the display reads **L15**. The bass now repeats
+one sixteenth earlier on each pass against a 16-step drum loop. Turn right
+to bring the rest of the phrase back. Dimmed steps outside the loop stay
+editable. Shortening the loop behind the playhead restarts it on the next
+sixteenth. The other channels and Beat FX keep their time.
+
+The length belongs to the selected pattern on this channel, including
+when you queue the next pattern. It ranges from one step to the full
+factory length, up to 64 steps. **SAVE** stores note edits. Loop lengths
+are live settings and reset at power-off.
 
 | Key | Pattern | Bars | Factory rack |
 | --- | --- | ---: | --- |
@@ -1557,7 +1574,7 @@ run from zero to unity. MASTER sets the listening volume independently.
 
 ### Momentary mixer
 
-Hold **GLO** on the instrument scope, ENV, LFO, ARP, channel FX, voice-mode or
+Hold **GLO** on the instrument scope, ENV, LFO, ARP, Insert FX, voice-mode, or
 sampler editor. **GLO / LIVE MIX** appears after **350 ms**. Turning a numbered
 knob or pressing one of the first four white keys while holding GLO activates
 the mixer immediately, so a fader move or mute lands on the beat.
@@ -1614,8 +1631,10 @@ A 1:1 ratio leaves the limiter available on its own.
 ### Beat FX
 
 Press **FX** on an instrument to open **Beat FX**. Echo is selected on first use.
-Tap **FX** again for **Channel FX**, and again to get back to the Beat FX you
-were using. Each bank remembers its selection. **PRESETS** chooses the channel
+Press **OCT-** for **Insert FX** on the left and **OCT+** for **Beat FX**
+on the right. Only the available direction lights up. **EDIT** also switches
+banks. Tap **FX** to close either bank in one step, even with an insert
+selected. Each bank remembers its selection. **PRESETS** chooses the channel
 on both pages. The mint tab identifies the active bank. Its channel number
 appears at the upper left. **Knob 1 always sets BEATS.**
 The large fraction at the top center is shared by every Beat FX and every
@@ -1641,7 +1660,7 @@ one peak per column. The other effects show a short audio waveform. Echo has
 its own fixed display gain so you can watch quiet repeats decay. Changing
 pages only moves the observation point.
 
-![The same TB-303 on the Beat FX and Channel FX tabs. Each screen names the other bank beside the FX tap hint.](assets/fx-banks.png)
+![The same TB-303 on the Beat FX and Insert FX tabs.](assets/fx-banks.png)
 
 ![TR-808 Echo and TR-909 Slicer with separate indicators for programmed steps and the playhead](assets/beat-fx-drums.png)
 
@@ -1688,6 +1707,9 @@ pattern fits inside one quarter note. Each channel keeps its own pattern,
 depth and bypass, so all four can run together. Slicing takes place after
 the channel inserts, Beat Flanger and PCF, before the fader and sends.
 
+These two Slicer examples show the old FX shortcut. On the current
+firmware, press **OCT-** for Insert FX and **FX** to exit.
+
 | Punching in extra steps on a TB-303 | Holding an organ note through alternating steps |
 | --- | --- |
 | ![Playing 303 with Slicer enabled. White-key edits change the gates while the bottom trace follows the audio.](assets/slicer-live.gif) | ![The organ sounds through the eight lit steps. The scope below shows eight bursts separated by silence.](assets/slicer-cycle.png) |
@@ -1719,8 +1741,8 @@ Each strip starts bypassed and retains its own rhythm, mode and tone settings.
 
 Press PLAY with pattern 01 on both 303s. In bar four, listen for the upper
 303 sliding from B to E and then answering on G. The slide hardens and the G
-returns to the softer curve. To watch it, select channel 2, tap FX twice from the instrument for Channel FX,
-and turn SELECT to slot 1. Its Shape dial follows the phrase.
+returns to the softer curve. To watch it, select channel 2, tap FX, then
+OCT- for Insert FX, and turn SELECT to slot 1. Its Shape dial follows the phrase.
 
 Both factory 303 channels have their own **SAT** in slot 1, followed by
 **SIDECHAIN** in slot 2. Knobs 1–4 on the saturator set
@@ -1731,8 +1753,8 @@ your setting for one beat. The lower 303 stays on its own setting throughout.
 
 ### Hear the kick duck the bass
 
-Select a factory 303 channel, tap FX twice for Channel FX and turn SELECT to slot 2,
-**SIDECHAIN**. Press PLAY. Knob 1 starts
+Select a factory 303 channel. Tap FX, then OCT- for Insert FX. Turn SELECT
+to slot 2, **SIDECHAIN**. Press PLAY. Knob 1 starts
 on **909 KICK**, the isolated kick before its fader. Keep it selected and
 turn knob 2 from 0% to 100%. At 0% the insert keeps its makeup gain, so you
 can compare depths at the same level between kicks. Listen to the bottom of
@@ -1748,13 +1770,13 @@ the ducking subside. **909 KIT** includes hats and claps in the detector.
 accents. Only the 303 is processed. The factory setting is 75% depth at
 180 Hz, with a 2 ms attack and 90 ms recovery for full-depth moves.
 
-The Channel FX scope shows the selected strip after its inserts and Beat FX,
+The Insert FX scope shows the selected strip after its inserts and Beat FX,
 just before its fader and sends. It keeps the same vertical gain while you adjust
 depth, bypass the compressor or switch to the send controls. To flange the
 compressed bass, replace slot 1's saturator with **FLANGER** and keep slot 2's
 sidechain. Each slot keeps its own delay line.
 
-![Channel FX on the TB-303 with its saturator and sidechain compressor, alongside the TR-808’s empty insert slots. Both scopes show their own strip.](assets/channel-fx.png)
+![Insert FX on the TB-303 with its saturator and sidechain compressor, alongside the TR-808’s empty insert slots. Both scopes show their own strip.](assets/channel-fx.png)
 
 Each assigned 303 keeps its own key, depth, crossover and bypass. Named external sources sum all matching
 channels before their faders. With two 909s assigned, a kick from either kit
@@ -1773,7 +1795,7 @@ continue while the guide is visible.
 **PRESETS** normally chooses the channel. In the explicit EDIT instrument
 picker it chooses an instrument for the fixed channel. **ALGORITHM** chooses
 a sound, waveform or sample on the instrument scope, or the effect type
-for a selected insert on channel FX. The 303’s selected control takes over ALGORITHM until HOME
+for a selected slot in Insert FX. The 303’s selected control takes over ALGORITHM until HOME
 clears the selection.
 
 ## Building your own FM-1 app

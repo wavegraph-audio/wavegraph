@@ -14,11 +14,68 @@ use crate::{
     bass::{Control, Knob, PresetSelection, presets::PRESETS},
     fx::{BeatEffect, Device, FilterPick, INSERT_SLOTS, InsertKind},
     instrument::Part,
+    keys::Piano,
     sequencer::{SeqPage, Sequencer, pattern::Slot, save::SaveStatus},
     visualizer::{Scene, Tuning},
 };
 
 pub(super) const CHANNELS: usize = 4;
+
+/// The BSP keeps OCT separate from the function buttons so the recovery
+/// chord remains available, even on a page with two dark arrows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Octaves {
+    Pitch,
+    Pages { previous: bool, next: bool },
+}
+
+impl Octaves {
+    #[cfg_attr(target_os = "none", inline(never))]
+    fn bind(nav: &Navigation, seq: &Sequencer, quick_mix: bool, house: bool) -> Self {
+        if quick_mix {
+            return Self::Pitch;
+        }
+        let (page, count) = match nav.view {
+            View::Fx => (0, 2),
+            View::BeatFx(_) => (1, 2),
+            View::Sequencer if matches!(seq.page, Some(SeqPage::Pattern | SeqPage::Step)) => {
+                // The running bank follows the sounding clip. STEP always
+                // owns its edit bar, even when a different clip is playing.
+                if seq.save == SaveStatus::Saving
+                    || (seq.page == Some(SeqPage::Pattern) && seq.transport.playing())
+                {
+                    return Self::Pages {
+                        previous: false,
+                        next: false,
+                    };
+                }
+                let part = nav.part();
+                let bars = seq
+                    .slot(seq.channel, part)
+                    .factory_clip(part, seq.channel, house)
+                    .bars;
+                (seq.bar.checked_rem(bars).unwrap_or(0), bars)
+            }
+            _ => return Self::Pitch,
+        };
+        Self::Pages {
+            previous: page > 0,
+            next: page.saturating_add(1) < count,
+        }
+    }
+
+    fn lights(self, tick: u32, octave: i8) -> (bool, bool) {
+        match self {
+            Self::Pages { previous, next } => (previous, next),
+            Self::Pitch => {
+                // Equal halves of 64, 32, or 16 ticks at 100 Hz.
+                let half_period = 128_u32 >> octave.unsigned_abs().min(3);
+                let lit = tick & half_period == 0;
+                (octave >= 0 || lit, octave <= 0 || lit)
+            }
+        }
+    }
+}
 
 /// The binding owns input and visibility. Navigation, transport, and the
 /// mixer already own the musical state, so none of these buttons toggles
@@ -26,6 +83,7 @@ pub(super) const CHANNELS: usize = 4;
 pub(super) struct Buttons {
     pub(super) actions: FunctionButtons,
     lights: ButtonLights,
+    octaves: Octaves,
     fx: TapHold<Channel>,
 }
 
@@ -65,6 +123,7 @@ impl Buttons {
         actions.register(Id::Seq);
         Self {
             actions,
+            octaves: Octaves::Pitch,
             fx: TapHold::new(60),
             // At least three requests per four sweeps. The touch scanner
             // can reserve two of these slots for keys in PLAY's column.
@@ -140,7 +199,9 @@ impl Buttons {
         quick_mix: bool,
         sel_setting: Option<bool>,
         recording: Recording,
+        house: bool,
     ) {
+        self.octaves = Octaves::bind(nav, seq, quick_mix, house);
         let layer = nav.layer(quick_mix);
         let actions = &mut self.actions;
         let master = matches!(nav.view, View::MasterFx(_));
@@ -232,13 +293,9 @@ impl Buttons {
         );
         self.lights.apply(&self.actions, leds, time);
 
-        // Both OCT labels are recovery controls at every pitch. Mark the
-        // shifted side with equal halves of 64, 32, or 16 ticks at 100 Hz.
-        // A power-of-two half-period selects the clock bit that flips there.
-        let half_period = 128_u32 >> octave.unsigned_abs().min(3);
-        let lit = tick & half_period == 0;
-        leds.set(Button::OctaveDown, octave >= 0 || lit);
-        leds.set(Button::OctaveUp, octave <= 0 || lit);
+        let (down, up) = self.octaves.lights(tick, octave);
+        leds.set(Button::OctaveDown, down);
+        leds.set(Button::OctaveUp, up);
         let play = self.actions.play();
         Lamps {
             leds: *leds,
@@ -892,6 +949,43 @@ pub(super) struct Navigation {
 }
 
 impl Navigation {
+    /// Resolve the current page on the press edge. A held OCT key cannot
+    /// fire again when the visible layer, channel, or pattern changes.
+    #[cfg_attr(target_os = "none", inline(never))]
+    pub(super) fn octave_keys<const N: usize>(
+        &mut self,
+        scan: &fm1_controls::Scan,
+        seq: &mut Sequencer,
+        piano: &mut Piano<N>,
+        quick_mix: bool,
+        house: bool,
+    ) {
+        let down = scan.pressed(Button::OctaveDown);
+        let up = scan.pressed(Button::OctaveUp);
+        if !down && !up {
+            return;
+        }
+        let binding = Octaves::bind(self, seq, quick_mix, house);
+        if scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp) {
+            if binding == Octaves::Pitch {
+                piano.octave = 0;
+            }
+            return;
+        }
+        let delta = if down { -1 } else { 1 };
+        match binding {
+            Octaves::Pitch => piano.shift_octave(delta),
+            Octaves::Pages { previous, next } if (down && previous) || (up && next) => {
+                if self.view.is_fx_bank() {
+                    self.view = self.other_fx_bank();
+                } else {
+                    seq.turn_bar(self.part(), house, delta);
+                }
+            }
+            Octaves::Pages { .. } => {}
+        }
+    }
+
     pub(super) const INITIAL: Self = Self {
         visual: None,
         tuning: Tuning::INITIAL,
@@ -1045,10 +1139,8 @@ impl Navigation {
                 }
                 return;
             }
-            PageButton::Fx | PageButton::Edit if matches!(self.view, View::BeatFx(_)) => View::Fx,
-            PageButton::Fx | PageButton::Edit if self.view == View::Fx => {
-                View::BeatFx(self.beat_effect)
-            }
+            PageButton::Fx if self.view.is_fx_bank() => self.close_fx_bank(),
+            PageButton::Edit if self.view.is_fx_bank() => self.other_fx_bank(),
             PageButton::Edit if matches!(self.view, View::MasterFx(_)) => {
                 self.bank_parent = self.view;
                 View::BeatFx(self.beat_effect)
@@ -1095,14 +1187,29 @@ impl Navigation {
         self.view = next;
     }
 
-    /// HOME clears a visible selection before leaving its page. Both FX banks
-    /// share a return page, even when FX cycles between them several times.
+    /// OCT and EDIT change panes without resetting either selection.
+    fn other_fx_bank(&mut self) -> View {
+        self.picker_feedback = None;
+        if self.view == View::Fx {
+            View::BeatFx(self.beat_effect)
+        } else {
+            View::Fx
+        }
+    }
+
+    /// FX leaves either pane in one tap, including from an insert editor.
+    fn close_fx_bank(&mut self) -> View {
+        self.picker_feedback = None;
+        core::mem::replace(&mut self.bank_parent, View::Scope)
+    }
+
+    /// HOME clears a visible selection before leaving its page.
     fn back(&mut self) -> View {
         self.picker_feedback = None;
         match self.view {
             View::Scope | View::Envelope if self.bass_slot.take().is_some() => self.view,
             View::Fx if self.insert_slot.take().is_some() => View::Fx,
-            View::Fx | View::BeatFx(_) => core::mem::replace(&mut self.bank_parent, View::Scope),
+            View::Fx | View::BeatFx(_) => self.close_fx_bank(),
             View::MasterFx(Some(_)) => View::MasterFx(None),
             View::MasterFx(None) => match self.master_parent {
                 View::BeatFx(_) => View::BeatFx(self.beat_effect),
@@ -1303,7 +1410,14 @@ mod tests {
             assert_eq!(buttons.page_press(&nav, 49), None);
             nav.press(buttons.page_press(&nav, 50).expect("600 ms hold"));
             assert_eq!(nav.visual(), Some(scene));
-            buttons.bind(&nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+            buttons.bind(
+                &nav,
+                &Sequencer::INITIAL,
+                false,
+                None,
+                Recording::Idle,
+                false,
+            );
             let mut leds = Leds::default();
             buttons.render(&mut leds, 125, None, 0);
             assert!(!leds.is_on(Button::Fx));
@@ -1464,7 +1578,14 @@ mod tests {
                 assert_eq!(buttons.page_press(&nav, tick), None);
                 buttons.actions.update(&Scan::from_switches(&down, &[]));
                 nav.press(buttons.page_press(&nav, tick + 59).expect("short tap"));
-                buttons.bind(&nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+                buttons.bind(
+                    &nav,
+                    &Sequencer::INITIAL,
+                    false,
+                    None,
+                    Recording::Idle,
+                    false,
+                );
                 if tick == 0 {
                     assert_eq!(nav, selected);
                     assert_eq!(buttons.actions[Id::Fx].animation(), Some(Animation::Steady));
@@ -1517,7 +1638,14 @@ mod tests {
                     quick_mix::display(nav, mixing).visual().is_some(),
                     layer.patterns()
                 );
-                buttons.bind(&nav, &Sequencer::INITIAL, mixing, None, Recording::Idle);
+                buttons.bind(
+                    &nav,
+                    &Sequencer::INITIAL,
+                    mixing,
+                    None,
+                    Recording::Idle,
+                    false,
+                );
                 assert_eq!(
                     buttons.actions[Id::Fx].animation(),
                     Some(if mixing {
@@ -1609,7 +1737,14 @@ mod tests {
 
     fn page_buttons(nav: &Navigation) -> Buttons {
         let mut buttons = Buttons::new();
-        buttons.bind(nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+        buttons.bind(
+            nav,
+            &Sequencer::INITIAL,
+            false,
+            None,
+            Recording::Idle,
+            false,
+        );
         buttons
     }
 
@@ -1625,7 +1760,7 @@ mod tests {
         // Neither the default enabled pattern nor a modifier-only action
         // should blink at any point in the full slow blink cycle.
         for setting in [Some(true), None] {
-            buttons.bind(&nav, &seq, false, setting, Recording::Idle);
+            buttons.bind(&nav, &seq, false, setting, Recording::Idle, false);
             for tick in 0..128 {
                 image.advance(Some(buttons.render(&mut leds, tick, None, 0)), &mut dim);
                 assert!(image.leds.is_on(Button::Sel));
@@ -1635,21 +1770,21 @@ mod tests {
         // Solo takes precedence over a disabled pattern on the same strip.
         nav.solo = Some(nav.focus);
         nav.instrument_swap = Some(nav.part());
-        buttons.bind(&nav, &seq, false, Some(false), Recording::Idle);
+        buttons.bind(&nav, &seq, false, Some(false), Recording::Idle, false);
         for tick in 0..128 {
             image.advance(Some(buttons.render(&mut leds, tick, None, 0)), &mut dim);
             assert_eq!(image.leds.is_on(Button::Sel), tick % 64 < 32);
             assert_eq!(image.leds.is_on(Button::Edit), tick % 64 < 32);
         }
         nav.focus = Channel::Two;
-        buttons.bind(&nav, &seq, false, Some(true), Recording::Idle);
+        buttons.bind(&nav, &seq, false, Some(true), Recording::Idle, false);
         assert_eq!(
             buttons.actions[Id::Sel].animation(),
             Some(Animation::Steady)
         );
         nav.focus = Channel::One;
         nav.solo = None;
-        buttons.bind(&nav, &seq, false, Some(false), Recording::Idle);
+        buttons.bind(&nav, &seq, false, Some(false), Recording::Idle, false);
         assert_eq!(buttons.actions[Id::Sel].animation(), Some(Animation::Dim));
     }
 
@@ -1664,6 +1799,7 @@ mod tests {
             false,
             Some(false),
             Recording::Idle,
+            false,
         );
         let mut leds = Leds::default();
         let mut image = buttons.render(&mut leds, 0, None, 0);
@@ -1686,6 +1822,117 @@ mod tests {
                 assert!(buttons.actions[Id::Sel].pressed());
             }
         }
+    }
+
+    #[test]
+    fn octave_arrows_follow_fx_tabs_and_never_change_pitch() {
+        use fm1_controls::Scan;
+        let mut nav = Navigation::INITIAL;
+        let mut seq = Sequencer::INITIAL;
+        let mut piano = Piano::<1>::new();
+        piano.octave = -2;
+        nav.press(PageButton::Fx);
+        nav.turn(1, 0);
+        let beat = nav.view;
+        let mut buttons = page_buttons(&nav);
+        let mut leds = Leds::default();
+        for (button, expected) in [
+            (Button::OctaveUp, beat),
+            (Button::OctaveDown, View::Fx),
+            (Button::OctaveDown, View::Fx),
+            (Button::OctaveUp, beat),
+        ] {
+            let hit = [button.into()];
+            for scan in [
+                Scan::from_switches(&[], &hit),
+                Scan::from_switches(&hit, &hit),
+            ] {
+                nav.octave_keys(&scan, &mut seq, &mut piano, false, false);
+                assert_eq!(nav.view, expected);
+                assert_eq!(piano.octave, -2);
+                buttons.bind(&nav, &seq, false, None, Recording::Idle, false);
+                for tick in [0, 32] {
+                    buttons.render(&mut leds, tick, None, piano.octave);
+                    assert_eq!(leds.is_on(Button::OctaveDown), expected == beat);
+                    assert_eq!(leds.is_on(Button::OctaveUp), expected == View::Fx);
+                }
+            }
+            if nav.view == View::Fx {
+                nav.turn(1, 0);
+            }
+        }
+        nav.press(PageButton::Home);
+        assert!(nav.at_instrument_home());
+    }
+
+    #[test]
+    fn octave_keys_follow_the_edit_bar_and_stop_at_both_ends() {
+        use fm1_controls::Scan;
+        let mut nav = Navigation::INITIAL;
+        nav.press(PageButton::Seq);
+        let mut seq = Sequencer::INITIAL;
+        seq.toggle_page();
+        let mut piano = Piano::<1>::new();
+        piano.octave = 2;
+        let mut buttons = Buttons::new();
+        let mut check = |seq: &mut Sequencer, button: Button, bar, down, up| {
+            let hit = [button.into()];
+            for scan in [
+                Scan::from_switches(&[], &hit),
+                Scan::from_switches(&hit, &hit),
+            ] {
+                nav.octave_keys(&scan, seq, &mut piano, false, false);
+                assert_eq!(seq.bar, bar);
+                assert_eq!(piano.octave, 2);
+                buttons.bind(&nav, seq, false, None, Recording::Idle, false);
+                let mut leds = Leds::default();
+                buttons.render(&mut leds, 32, None, piano.octave);
+                assert_eq!(leds.is_on(Button::OctaveDown), down);
+                assert_eq!(leds.is_on(Button::OctaveUp), up);
+            }
+        };
+        check(&mut seq, Button::OctaveDown, 0, false, true);
+        check(&mut seq, Button::OctaveUp, 1, true, true);
+        seq.transport.toggle();
+        check(&mut seq, Button::OctaveUp, 1, false, false);
+        seq.step_edit();
+        check(&mut seq, Button::OctaveUp, 2, true, true);
+        check(&mut seq, Button::OctaveUp, 3, true, false);
+        check(&mut seq, Button::OctaveUp, 3, true, false);
+        check(&mut seq, Button::OctaveDown, 2, true, true);
+        seq.save = SaveStatus::Saving;
+        check(&mut seq, Button::OctaveDown, 2, false, false);
+        seq.save = SaveStatus::Clean;
+        seq.choose(Part::Bass, Slot::at(2));
+        check(&mut seq, Button::OctaveUp, 0, false, false);
+        check(&mut seq, Button::OctaveDown, 0, false, false);
+    }
+
+    #[test]
+    fn quick_mixer_borrows_pitch_and_the_chord_never_turns_a_page() {
+        use fm1_controls::Scan;
+        let mut nav = Navigation::INITIAL;
+        let mut seq = Sequencer::INITIAL;
+        let mut piano = Piano::<1>::new();
+        nav.press(PageButton::Fx);
+        let beat = nav.view;
+        let down = Button::OctaveDown.into();
+        let up = Button::OctaveUp.into();
+        nav.octave_keys(
+            &Scan::from_switches(&[], &[down]),
+            &mut seq,
+            &mut piano,
+            true,
+            false,
+        );
+        assert_eq!(piano.octave, -1);
+        let chord = Scan::from_switches(&[], &[down, up]);
+        nav.octave_keys(&chord, &mut seq, &mut piano, false, false);
+        assert_eq!(nav.view, beat);
+        assert_eq!(piano.octave, -1);
+        nav.press(PageButton::Home);
+        nav.octave_keys(&chord, &mut seq, &mut piano, false, false);
+        assert_eq!(piano.octave, 0);
     }
 
     #[test]
@@ -1716,7 +1963,7 @@ mod tests {
             assert!(leds.is_on(b), "{b:?}");
         }
 
-        for view in [View::BeatFx(BeatEffect::Echo), View::Fx] {
+        for view in [View::BeatFx(BeatEffect::Echo), View::Scope] {
             let fx = Button::Fx.into();
             buttons
                 .actions
@@ -1734,25 +1981,71 @@ mod tests {
                     .expect("FX remains bound throughout the blink"),
             );
             assert_eq!(nav.view, view);
-            buttons.bind(&nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+            buttons.bind(
+                &nav,
+                &Sequencer::INITIAL,
+                false,
+                None,
+                Recording::Idle,
+                false,
+            );
             buttons.render(&mut leds, 125, None, 0);
-            assert!(!leds.is_on(Button::Fx));
+            assert_eq!(leds.is_on(Button::Fx), view == View::Scope);
             assert!(leds.is_on(Button::Home));
             assert!(leds.is_on(Button::Glo));
         }
-        nav.press(PageButton::Home);
         assert!(nav.at_instrument_home());
-        buttons.bind(&nav, &Sequencer::INITIAL, false, None, Recording::Idle);
-        buttons.render(&mut leds, 125, None, 0);
-        assert!(leds.is_on(Button::Fx));
-        assert!(leds.is_on(Button::Home));
+    }
+
+    #[test]
+    fn one_fx_press_leaves_either_pane_and_its_release_stays_on_the_scope() {
+        use fm1_controls::Scan;
+        let fx = [Button::Fx.into()];
+        for insert in [None, Some(0), Some(1)] {
+            let mut nav = Navigation::INITIAL;
+            nav.press(PageButton::Fx);
+            nav.turn(2, 1);
+            let beat = nav.view;
+            if let Some(detents) = insert {
+                nav.press(PageButton::Edit);
+                nav.turn(detents, 0);
+            }
+            let slot = nav.insert_slot();
+            let mut buttons = page_buttons(&nav);
+            buttons.actions.update(&Scan::from_switches(&[], &fx));
+            nav.press(buttons.page_press(&nav, 0).expect("immediate FX close"));
+            assert!(nav.at_instrument_home());
+            assert_eq!(nav.focus, Channel::Two);
+            buttons.bind(
+                &nav,
+                &Sequencer::INITIAL,
+                false,
+                None,
+                Recording::Idle,
+                false,
+            );
+
+            // The scope binds a long press to the visualizer. Closing FX
+            // must consume the original press, even across that deadline.
+            buttons.actions.update(&Scan::from_switches(&fx, &fx));
+            assert_eq!(buttons.page_press(&nav, 60), None);
+            buttons.actions.update(&Scan::from_switches(&fx, &[]));
+            assert_eq!(buttons.page_press(&nav, 61), None);
+            buttons.actions.update(&Scan::from_switches(&[], &fx));
+            assert_eq!(buttons.page_press(&nav, 62), None);
+            buttons.actions.update(&Scan::from_switches(&fx, &[]));
+            nav.press(buttons.page_press(&nav, 63).expect("fresh FX tap"));
+            assert_eq!(nav.view, beat);
+            nav.press(PageButton::Edit);
+            assert_eq!((nav.view, nav.insert_slot()), (View::Fx, slot));
+        }
     }
 
     #[test]
     fn home_lamp_survives_deselecting_a_device_and_an_insert() {
         let mut nav = Navigation::INITIAL;
         nav.press(PageButton::Fx);
-        nav.press(PageButton::Fx);
+        nav.press(PageButton::Edit);
         nav.turn(1, 0);
         nav.press(PageButton::Glo);
         nav.turn(-1, 0);
@@ -1807,7 +2100,14 @@ mod tests {
             (PageButton::Glo, Some(Id::Glo), true),
         ] {
             nav.press(page);
-            buttons.bind(&nav, &Sequencer::INITIAL, false, None, Recording::Idle);
+            buttons.bind(
+                &nav,
+                &Sequencer::INITIAL,
+                false,
+                None,
+                Recording::Idle,
+                false,
+            );
             buttons
                 .actions
                 .update(&Scan::from_switches(previous, &held));
@@ -1849,7 +2149,7 @@ mod tests {
             let mut green = 0;
             for _ in 0..4 {
                 buttons.actions.update(&Scan::default());
-                buttons.bind(&nav, &seq, false, None, Recording::Idle);
+                buttons.bind(&nav, &seq, false, None, Recording::Idle, false);
                 let mut image = buttons.render(&mut leds, 0, Some(phase), 0);
                 image.advance(None, &mut DimPwm::default());
                 assert_eq!(image.leds.play(), PlayLedState::Green);
@@ -1871,7 +2171,7 @@ mod tests {
 
         for _ in 0..2 {
             seq.save = SaveStatus::Saving;
-            buttons.bind(&nav, &seq, false, None, Recording::Idle);
+            buttons.bind(&nav, &seq, false, None, Recording::Idle, false);
             buttons
                 .actions
                 .update(&Scan::from_switches(&[], &[Button::Play.into()]));
@@ -1882,7 +2182,7 @@ mod tests {
             assert!(!buttons.actions[Id::Play].pressed());
             seq.transport.toggle();
             seq.save = SaveStatus::Clean;
-            buttons.bind(&nav, &seq, false, None, Recording::Idle);
+            buttons.bind(&nav, &seq, false, None, Recording::Idle, false);
             buttons.render(&mut leds, 0, None, 0);
             assert_eq!(
                 leds.play(),
@@ -2213,7 +2513,7 @@ mod tests {
             nav.press(PageButton::Fx);
             assert_eq!(nav.instrument_swap, None);
             assert_eq!(nav.view, View::BeatFx(BeatEffect::Echo));
-            nav.press(PageButton::Fx);
+            nav.press(PageButton::Edit);
             nav.turn(1, 0);
             assert!(nav.insert_slot().is_some());
             nav.press(PageButton::Edit);
@@ -2372,7 +2672,7 @@ mod tests {
 
         nav.turn(1, 0);
         nav.press(PageButton::Fx);
-        nav.press(PageButton::Fx);
+        nav.press(PageButton::Edit);
         nav.turn(1, 0);
         assert_eq!((nav.view, nav.bass_knob()), (View::Fx, None));
         nav.press(PageButton::Home); // Deselect the insert first.
@@ -2491,7 +2791,7 @@ mod tests {
     }
 
     #[test]
-    fn fx_cycles_banks_without_moving_channels_or_losing_either_cursor() {
+    fn edit_switches_fx_banks_without_moving_channels_or_losing_either_cursor() {
         for initial in [
             View::Scope,
             View::Envelope,
@@ -2507,11 +2807,11 @@ mod tests {
             nav.press(PageButton::Fx);
             assert_eq!(nav.view, View::BeatFx(BeatEffect::Echo));
             nav.turn(2, 0);
-            nav.press(PageButton::Fx);
+            nav.press(PageButton::Edit);
             assert_eq!((nav.view, nav.insert_slot()), (View::Fx, None));
             nav.turn(-1, 0);
             assert_eq!(nav.insert_slot(), Some(1));
-            nav.press(PageButton::Fx);
+            nav.press(PageButton::Edit);
             assert_eq!(nav.view, View::BeatFx(BeatEffect::Slicer));
             for channel in [Channel::Two, Channel::Three, Channel::Four, Channel::One] {
                 nav.turn(0, 1);
@@ -2519,7 +2819,7 @@ mod tests {
                     (nav.view, nav.focus),
                     (View::BeatFx(BeatEffect::Slicer), channel)
                 );
-                nav.press(PageButton::Fx);
+                nav.press(PageButton::Edit);
                 assert_eq!((nav.focus, nav.insert_slot()), (channel, Some(1)));
                 nav.press(PageButton::Edit);
                 assert_eq!(nav.view, View::BeatFx(BeatEffect::Slicer));
@@ -2529,7 +2829,7 @@ mod tests {
             assert_eq!(nav.view, View::Scope);
             nav.press(PageButton::Fx);
             assert_eq!(nav.view, View::BeatFx(BeatEffect::Slicer));
-            nav.press(PageButton::Fx);
+            nav.press(PageButton::Edit);
             nav.press(PageButton::Home);
             assert_eq!((nav.view, nav.insert_slot()), (View::Fx, None));
             nav.press(PageButton::Home);
@@ -2548,8 +2848,11 @@ mod tests {
         assert_eq!(nav.view, device);
         nav.press(PageButton::Edit);
         nav.turn(1, 0); // Slicer.
-        nav.press(PageButton::Fx);
+        nav.press(PageButton::Edit);
         nav.turn(1, 0);
+        let mut closed = nav;
+        closed.press(PageButton::Fx);
+        assert_eq!(closed.view, device);
         nav.press(PageButton::Home);
         assert_eq!((nav.view, nav.insert_slot()), (View::Fx, None));
         nav.press(PageButton::Home);
@@ -2596,7 +2899,7 @@ mod tests {
         let mut nav = Navigation::INITIAL;
         let initial = nav.insert_kinds;
         nav.press(PageButton::Fx);
-        nav.press(PageButton::Fx);
+        nav.press(PageButton::Edit);
         nav.turn_algorithm(1); // Sends overview.
         nav.poll_pickers(0, false, true);
         assert_eq!(nav.insert_kinds, initial);

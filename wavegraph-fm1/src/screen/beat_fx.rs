@@ -193,7 +193,7 @@ impl Panel {
                     };
                     band.label(&bpm, Point::new(8, line), Alignment::Left, theme.ink);
                     band.label(
-                        "TAP FX: CHANNEL FX",
+                        "OCT- FOR INSERT FX",
                         Point::new(232, line),
                         Alignment::Right,
                         theme.ink,
