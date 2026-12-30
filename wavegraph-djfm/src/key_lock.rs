@@ -74,8 +74,7 @@ impl Input {
     )]
     pub(crate) fn capture(
         &mut self,
-        ring: &[Pair],
-        head: usize,
+        copy: impl FnOnce(usize, &mut [Pair]),
         history: usize,
         len: usize,
         eof: bool,
@@ -92,13 +91,10 @@ impl Input {
             return;
         }
         let back = history.min(MARGIN);
-        let from = (head + ring.len() - back) % ring.len();
         let start = MARGIN - back;
         let stop = MARGIN + len.min(SPAN - MARGIN);
-        let first = (stop - start).min(ring.len() - from);
         self.pcm[..start].fill([0; 2]);
-        self.pcm[start..start + first].copy_from_slice(&ring[from..from + first]);
-        self.pcm[start + first..stop].copy_from_slice(&ring[..stop - start - first]);
+        copy(back, &mut self.pcm[start..stop]);
         self.pcm[stop..].fill([0; 2]);
         self.frame = frame;
         self.fraction = u16::try_from(fraction).expect("Q16 cursor fraction");

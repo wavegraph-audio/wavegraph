@@ -20,6 +20,7 @@ mod flac;
 mod jog_tests;
 #[cfg(test)]
 mod lock_tests;
+mod loops;
 mod pcm;
 #[cfg(test)]
 pub(crate) mod pcm_tests;
@@ -172,6 +173,10 @@ struct Queue {
     history: usize,
     backspin: Backspin,
     backfill: Option<Backfill>,
+    repeat: loops::Repeat,
+    repeated: u32,
+    loop_guard: u16,
+    loop_peaks: [u8; loops::PEAKS],
     phase: i32,
     platter: Platter,
     wheel: i32,
@@ -192,6 +197,10 @@ impl Queue {
             history: 0,
             backspin: Backspin::IDLE,
             backfill: None,
+            repeat: loops::Repeat::Off,
+            repeated: 0,
+            loop_guard: 0,
+            loop_peaks: [0; loops::PEAKS],
             phase: 0,
             platter: Platter::new(),
             wheel: 0,
@@ -238,6 +247,9 @@ impl Queue {
         self.history = 0;
         self.backspin = Backspin::IDLE;
         self.backfill = None;
+        self.repeat = loops::Repeat::Off;
+        self.repeated = 0;
+        self.loop_guard = 0;
         self.phase = 0;
         self.platter = Platter::new();
         self.wheel = 0;
@@ -313,6 +325,10 @@ impl Queue {
     // reversal during the read can convert history to playable audio.
     // The retained arc can then only shrink before the packet lands.
     fn reserve(&mut self, frames: usize) -> bool {
+        if self.repeat.cached() {
+            // Keep the complete loop and any linear exit already in the ring.
+            return self.free() >= frames;
+        }
         if self.backfill.is_none() && self.free() < frames {
             let needed = frames - self.free();
             if self.history.saturating_sub(HISTORY) < needed {
@@ -376,12 +392,11 @@ impl Queue {
     ) {
         if input.wants(index, deck) {
             input.capture(
-                &self.pcm,
-                self.first,
-                self.history,
-                self.len,
+                |back, dst| self.copy_pcm(back, dst),
+                self.guard_history(),
+                self.available(),
                 self.eof,
-                self.consumed,
+                self.consumed.wrapping_add(self.repeated),
                 self.phase,
                 self.trace.rate48,
             );
@@ -442,9 +457,10 @@ impl Queue {
         // missed window do we require a fresh lead, so slow reads cannot
         // restart playback in brief bursts. Preserve the fractional phase
         // and both clocks. At EOF no further refill is possible.
+        let available = self.available();
         if !self.eof
             && right > self.phase
-            && (self.len < ahead || (self.refilling && self.len < PREROLL))
+            && (available < ahead || (self.refilling && available < PREROLL))
         {
             // A backspin can leave extra history in a ring that was
             // already awaiting forward preroll. Retire it before we
@@ -465,15 +481,11 @@ impl Queue {
         // Extend the copy by up to GUARD frames on each side, using
         // only the occupied arc of this ring. A guard is never a reason
         // to wait for a read or change the position of the playhead.
-        let first = (self.first + CAPACITY - back) % CAPACITY;
-        let extra = (self.history - back).min(GUARD);
-        let src = (first + CAPACITY - extra) % CAPACITY;
-        let count = extra + back + (ahead + GUARD).min(self.len);
+        let extra = (self.guard_history() - back).min(GUARD);
+        let count = extra + back + (ahead + GUARD).min(available);
         let begin = GUARD - extra;
         let stop = begin + count;
-        let n = count.min(CAPACITY - src);
-        out.pcm[begin..begin + n].copy_from_slice(&self.pcm[src..src + n]);
-        out.pcm[begin + n..stop].copy_from_slice(&self.pcm[..count - n]);
+        self.copy_pcm(back + extra, &mut out.pcm[begin..stop]);
 
         // Only the two central taps participate at an incomplete edge.
         // Preserve the old zero extension for their missing right tail.
@@ -494,13 +506,12 @@ impl Queue {
         // Measure from the oldest trajectory tap, excluding guards. A backward
         // stroke can exchange history for queued frames but never move
         // the producer's absolute offset (consumed + len).
-        let end = (end + base).clamp(0, i32::try_from(back + self.len).expect("ring") << 16);
+        let end = (end + base).clamp(0, i32::try_from(back + available).expect("ring") << 16);
         if scratch || wheel_back {
             out.travel = Some((end - out.phase, self.trace.rate48));
         }
         let used = usize::try_from(end >> 16).expect("one block");
         self.phase = end & 65535;
-        self.first = (first + used) % CAPACITY;
         // A complete file has no next packet to reserve space for.
         // Keep the tail for instant cue recall.
         let limit = if (deck.scrub < 0 || wheel_back) && end <= out.phase {
@@ -521,11 +532,7 @@ impl Queue {
         } else {
             HISTORY
         };
-        self.history = (self.history - back + used).min(limit);
-        self.len = self.len + back - used;
-        self.position(self.consumed.saturating_add_signed(
-            i32::try_from(used).expect("one block") - i32::try_from(back).expect("one block"),
-        ));
+        self.advance_block(back, used, limit);
         out.frame = self.consumed;
         out.seconds = self.consumed / rate;
     }
@@ -536,9 +543,10 @@ impl Queue {
     // on release unless the decoder has confirmed the true end of file.
     fn search_last(&self, playing: bool) -> Option<u32> {
         let keep = if playing && !self.eof { PREROLL } else { 1 };
+        let tail = self.linear_end();
         let end = match self.trace.frames {
-            0 => self.producer(),
-            frames => self.producer().min(frames),
+            0 => tail,
+            frames => tail.min(frames),
         };
         let last = end.checked_sub(u32::try_from(keep).expect("preroll"))?;
         (last >= self.consumed).then_some(last)
@@ -863,10 +871,13 @@ async fn read_frame<D: BlockDevice>(
         return aac::mp4(volume, file, packet, pcm, codec).await;
     }
     if first && &packet[..4] == b"fLaC" {
-        if matches!(codec, Workspace::Mp3(_)) {
+        if !matches!(codec, Workspace::Flac(_)) {
             *codec = Workspace::Flac(seek::Index::EMPTY);
         }
-        return flac::start(volume, file, packet, pcm, stream).await;
+        let Workspace::Flac(index) = codec else {
+            unreachable!()
+        };
+        return flac::start(volume, file, packet, pcm, stream, index).await;
     }
     if first && matches!(&packet[..4], b"RIFF" | b"FORM") {
         return pcm::start(volume, file, packet, pcm, raw).await;
@@ -1031,7 +1042,7 @@ fn queued_ms(pipe: &Pipe, tempo: i16) -> (u32, bool) {
         if tempo < 0 {
             (q.history, q.trace.rate48, q.oldest() == 0)
         } else {
-            (q.len, q.trace.rate48, q.eof)
+            (q.len, q.trace.rate48, q.eof || q.repeat.cached())
         }
     });
     // At rate R and tempo T per mille, L queued frames last
@@ -1484,10 +1495,12 @@ impl Player<'_> {
             let mut target = 0;
             let mut seeking = false;
             let mut backward = false;
+            let mut looping = None;
             let wheel = access(reader.pipe, |q| q.backspin);
             input(&mut |controls| {
                 let d = &controls.decks[i];
                 backward = travel_rate(d, wheel) < 0;
+                looping = d.beat_loop;
                 cue = d.cue;
                 target = u32::try_from(d.seek).unwrap_or_default();
                 seeking = d.usb_audio == State::Seeking;
@@ -1497,6 +1510,26 @@ impl Player<'_> {
             // at the same target must leave Seeking once it is buffered.
             let changed =
                 reader.revision != cue || reader.target != target || (seeking && reader.primed);
+            if let Some(span) = looping
+                && access(reader.pipe, |q| {
+                    q.consumed >= span.end.get()
+                        || (q.trace.frames != 0 && q.trace.frames < span.end.get())
+                })
+            {
+                // A late press or the real end of the file can leave
+                // less than the requested interval. Never latch a pad
+                // that cannot repeat, or cancel a newer press.
+                input(&mut |controls| {
+                    let d = &mut controls.decks[i];
+                    if d.beat_loop == looping {
+                        d.beat_loop = None;
+                    }
+                });
+                looping = None;
+            }
+            if !reader.prepare_loop(looping) {
+                continue;
+            }
             if changed && reader.jump(cue, target) {
                 // A buffered recall needs neither USB nor decoder work.
                 // Never publish the result over a more recent request.
@@ -1660,7 +1693,7 @@ impl Player<'_> {
                         // Short reverse fills and discarded seek prefixes
                         // cannot train a stable tempo or key. Keep the last
                         // good estimates until playback can resume.
-                        if !backward && !seeking {
+                        if !backward && !seeking && looping.is_none() {
                             reader.estimate.push(samples, rate48, reader.detect);
                         }
                         hue(&mut reader.crossover, samples, rate48)
@@ -1745,6 +1778,7 @@ impl Player<'_> {
                         d.usb_audio = state;
                         if rejected {
                             let stopped = d.playing;
+                            d.beat_loop = None;
                             d.playing = false;
                             controls.set_bpm(i, 0);
                             if stopped {

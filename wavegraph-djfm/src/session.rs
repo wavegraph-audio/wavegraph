@@ -226,9 +226,7 @@ impl Session {
             self.midi.rotate_right(1);
             self.midi[0] = message;
         }
-        if let Some((deck, mode)) = mapping.pad_mode_press(message) {
-            mapping.refresh_pads(&mut self.lights, deck, mode);
-        }
+        mapping.refresh_pad_press(&mut self.lights, message);
         self.surface.apply(controls, status, packet, now);
     }
 
@@ -561,7 +559,7 @@ mod tests {
                 // Start on pad 1. Select 3 and then 1 through the same
                 // MIDI input as the controller, allowing a sweep after each.
                 let press = match now {
-                    22 => Some(0x22),
+                    30 => Some(0x22),
                     316 => Some(0x20),
                     _ => None,
                 };
@@ -574,15 +572,15 @@ mod tests {
                 s.feedback(&c, status, now, |[_, ch, note, value]| {
                     if ch == channel
                         && (0x20..=0x23).contains(&note)
-                        && !matches!((now, value), (22, 127) | (316, 0))
+                        && !matches!((now, value), (30, 127) | (316, 0))
                     {
                         pads[usize::from(note & 3)] = value != 0;
                     }
                     true
                 });
                 match now {
-                    21 | 616 => assert_eq!(pads, [true, false, false, false]),
-                    22 => assert_eq!(pads, [false; 4]),
+                    29 | 616 => assert_eq!(pads, [true, false, false, false]),
+                    30 => assert_eq!(pads, [false; 4]),
                     315 => assert_eq!(pads, [false, false, true, false]),
                     316 => assert_eq!(pads, [true, false, true, false]),
                     _ => {}
@@ -622,6 +620,10 @@ mod tests {
         }
     }
 
+    fn lamp_count() -> u32 {
+        u32::try_from(Buttons::MAX_LAMPS).expect("lamp count")
+    }
+
     // Playing both decks keeps the transport lamps steady for these tests.
     fn rolling(end: u32) -> (Session, Controls, [u8; 4]) {
         let mut s = Session::mix_ultra();
@@ -630,14 +632,16 @@ mod tests {
             deck.playing = true;
         }
         let mut last = [0; 4];
-        for offset in (0..=18).step_by(2) {
-            let now = end.wrapping_sub(18).wrapping_add(offset);
+        // Four messages per poll, two ticks apart. Finish exactly at end.
+        let span = lamp_count().div_ceil(4).saturating_sub(1).saturating_mul(2);
+        for offset in (0..=span).step_by(2) {
+            let now = end.wrapping_sub(span).wrapping_add(offset);
             s.feedback(&c, Status::default(), now, |packet| {
                 last = packet;
                 true
             });
         }
-        assert_eq!(s.tx, 38);
+        assert_eq!(s.tx, lamp_count());
         (s, c, last)
     }
 
@@ -782,12 +786,12 @@ mod tests {
             refused = Some(packet);
             false
         });
-        assert_eq!(s.tx, 38);
+        assert_eq!(s.tx, lamp_count());
         s.feedback(&c, status, 20, |packet| {
             assert_eq!(Some(packet), refused);
             true
         });
-        assert_eq!(s.tx, 39);
+        assert_eq!(s.tx, lamp_count() + 1);
 
         // An overdue refresh cannot borrow the poll of a rejected
         // change, even if the sender would accept a second attempt.
@@ -798,7 +802,7 @@ mod tests {
             false
         });
         assert_eq!(&attempts[..], &[[9, 0x96, 0x20, 0]]);
-        assert_eq!(s.tx, 39);
+        assert_eq!(s.tx, lamp_count() + 1);
 
         // Move the crossfader (master CC 0) fully left while changing
         // the selected pad. Only the latest selection belongs in the retry.
@@ -811,7 +815,7 @@ mod tests {
             &attempts[..],
             &[[9, 0x96, 0x20, 0], [9, 0x97, 0x23, 0], [9, 0x96, 0x23, 127]]
         );
-        assert_eq!(s.tx, 42);
+        assert_eq!(s.tx, lamp_count() + 4);
     }
 
     #[test]
@@ -829,30 +833,30 @@ mod tests {
             assert_eq!(s.tx, 2 * (now + 1));
         }
         // Pause polling until both CUE lamps go dark. Send the changes
-        // along with the rest of the initial FX and SYNC repaint.
+        // along with the rest of the initial pad and SYNC repaint.
         let mut burst = heapless::Vec::<_, 4>::new();
         s.feedback(&c, status, 21, |packet| burst.push(packet).is_ok());
         assert_eq!(&burst[..2], &[[9, 0x91, 6, 0], [9, 0x92, 6, 0]]);
-        s.feedback(&c, status, 23, |_| true);
-        s.feedback(&c, status, 25, |_| true);
-        s.feedback(&c, status, 27, |_| true);
-        let refreshed = u32::try_from(Buttons::MAX_LAMPS).expect("lamp count") + 2;
+        for now in (23..=35).step_by(2) {
+            s.feedback(&c, status, now, |_| true);
+        }
+        let refreshed = lamp_count() + 2;
         assert_eq!(s.tx, refreshed);
         // Every accepted state is cached, including both dark lamps.
         assert_eq!(
             peer.mapping
-                .feedback(&s.surface.buttons(&c, &status), 27)
+                .feedback(&s.surface.buttons(&c, &status), 35)
                 .apply(&mut s.lights, 4, |_| true),
             0
         );
-        s.receive(&mut c, status, [9, 0x92, 7, 127], 28);
-        s.feedback(&c, status, 29, |_| true);
+        s.receive(&mut c, status, [9, 0x92, 7, 127], 36);
+        s.feedback(&c, status, 37, |_| true);
         s.publish(&mut status);
         // PLAY was already lit. This poll sends one idle repair.
         assert_eq!((status.rx, status.tx), (1, refreshed + 1));
-        assert!(s.transition(LinkState::Scanning, peer, 29));
-        assert!(!s.transition(LinkState::Ready(false), peer, 30));
-        s.feedback(&c, status, 30, |_| true);
+        assert!(s.transition(LinkState::Scanning, peer, 37));
+        assert!(!s.transition(LinkState::Ready(false), peer, 38));
+        s.feedback(&c, status, 38, |_| true);
         assert_eq!(s.tx, refreshed + 5);
     }
 
@@ -861,6 +865,11 @@ mod tests {
         let mut s = Session::mix_ultra();
         let mut c = Controls::new();
         let status = Status::default();
+        assert!(c.load_usb(1));
+        c.set_bpm(1, 12_000);
+        c.decks[1].usb_audio = crate::stream::State::Ready;
+        c.decks[1].playing = true;
+        s.receive(&mut c, status, [9, 0x97, 0x17, 127], 0);
         let repaint = |s: &mut Session, c: &Controls| {
             let mut lamps = heapless::Vec::<_, { Buttons::MAX_LAMPS }>::new();
             let buttons = s.surface.buttons(c, &status);
@@ -875,17 +884,35 @@ mod tests {
         };
         assert_eq!(repaint(&mut s, &c).len(), Buttons::MAX_LAMPS);
         assert!(repaint(&mut s, &c).is_empty());
-        for (note, base, count) in [(0x11, 0x20, 8), (0x0f, 0, 8), (0x11, 0x20, 8)] {
+        for (note, base) in [
+            (0x11, 0x20),
+            (0x10, 0x10),
+            (0x10, 0x10),
+            (0x0f, 0),
+            (0x11, 0x20),
+        ] {
             s.receive(&mut c, status, [9, 0x92, note, 127], 0);
             let lamps = repaint(&mut s, &c);
-            assert_eq!(lamps.len(), usize::from(count));
-            for slot in 0..count {
+            assert_eq!(lamps.len(), 8);
+            if note == 0x10 {
+                assert!(lamps.contains(&[0x97, 0x17, 127]));
+                assert_eq!(lamps.iter().filter(|p| p[2] != 0).count(), 1);
+            }
+            for slot in 0..8 {
                 assert!(
                     lamps.iter().any(|p| p[..2] == [0x97, base + slot]),
                     "{lamps:?}"
                 );
             }
         }
+        // The hardware owns mode lamps. A shifted selector must not
+        // perturb a cached normal bank, but an RX gap invalidates all.
+        s.receive(&mut c, status, [9, 0x92, 0x14, 127], 0);
+        assert!(repaint(&mut s, &c).is_empty());
+        s.gap(&mut c);
+        let restored = repaint(&mut s, &c);
+        assert_eq!(restored.len(), Buttons::MAX_LAMPS);
+        assert!(restored.contains(&[0x97, 0x17, 127]));
     }
 
     #[test]
@@ -894,14 +921,19 @@ mod tests {
         let mut c = Controls::new();
         let status = Status::default();
         // Complete the initial repaint, including the first CUE blink.
-        for now in (0..=20).step_by(2) {
+        for now in (0..=28).step_by(2) {
             s.feedback(&c, status, now, |_| true);
         }
-        s.receive(&mut c, status, [9, 0x92, 5, 127], 21);
-        s.receive(&mut c, status, [9, 0x92, 5, 0], 21);
-        s.receive(&mut c, status, [8, 0x82, 5, 64], 21);
+        s.receive(&mut c, status, [9, 0x92, 5, 127], 29);
+        s.receive(&mut c, status, [9, 0x92, 5, 0], 29);
+        s.receive(&mut c, status, [8, 0x82, 5, 64], 29);
         let mut lamps = heapless::Vec::<_, 4>::new();
-        s.feedback(&c, status, 22, |packet| lamps.push(packet).is_ok());
+        // An idle repair can leave either channel last. Require an
+        // explicit status change, then check both exact lamp messages.
+        let previous = s.refresh.status;
+        s.feedback(&c, status, 30, |packet| lamps.push(packet).is_ok());
+        assert_ne!(lamps[0][1], previous);
+        lamps.sort_unstable();
         assert_eq!(&lamps[..], &[[9, 0x91, 5, 127], [9, 0x92, 5, 127]]);
 
         // A panel press must also update both lamps.
@@ -911,7 +943,10 @@ mod tests {
             |_| 0,
         );
         lamps.clear();
-        s.feedback(&c, status, 24, |packet| lamps.push(packet).is_ok());
+        let previous = s.refresh.status;
+        s.feedback(&c, status, 32, |packet| lamps.push(packet).is_ok());
+        assert_ne!(lamps[0][1], previous);
+        lamps.sort_unstable();
         assert_eq!(&lamps[..], &[[9, 0x91, 5, 0], [9, 0x92, 5, 0]]);
     }
 

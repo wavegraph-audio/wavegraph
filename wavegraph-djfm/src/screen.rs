@@ -484,12 +484,16 @@ impl Screen {
                 // alone does not require redrawing stationary clocks.
                 let pitch = (rail || d.pitch != previous.pitch)
                     .then(|| canvas.pitch(i, record::pitch_y(top), d.pitch));
+                let loop_pad = d.loop_pad();
                 let clocks = (rail
                     || destination
                     || state_changed
-                    || old.remaining != live.remaining
+                    || loop_pad != previous.loop_pad()
+                    || (loop_pad.is_none() && old.remaining != live.remaining)
                     || (!seeking && prior.elapsed[i] != status.elapsed[i]))
-                    .then(|| canvas.usb_transport(i, d.usb_audio, elapsed, live.remaining));
+                    .then(|| {
+                        canvas.usb_transport(i, d.usb_audio, elapsed, live.remaining, loop_pad)
+                    });
                 // Frame only the focused rail. The top and bottom gutters
                 // stay visible in diagnostics without narrowing the digits.
                 if controls.focus == i {

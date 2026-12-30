@@ -476,6 +476,7 @@ impl<P: Stored> Canvas<'_, P> {
         state: State,
         seconds: u32,
         remaining: Option<u32>,
+        loop_pad: Option<u8>,
     ) -> Area {
         let x = [0, 240 - RAIL][i];
         let center = x + RAIL / 2;
@@ -490,7 +491,11 @@ impl<P: Stored> Canvas<'_, P> {
             self.small(center, CLOCKS + 20, "SEEK", MUTED);
         } else if state == State::Ready {
             self.usb_clock(center, CLOCKS, "", seconds);
-            if let Some(left) = remaining {
+            if let Some(pad) = loop_pad {
+                let mut label = heapless::String::<5>::new();
+                let _ = write!(label, "L {}", crate::division_label(pad));
+                self.bold(center, CLOCKS + 20, &label, DECK[i]);
+            } else if let Some(left) = remaining {
                 self.usb_clock(center, CLOCKS + 20, "-", left);
             }
         }
@@ -702,6 +707,48 @@ mod tests {
         }
         track.key = None;
         assert_eq!(track.source_key(live.key), MusicalKey::from_label("5A"));
+    }
+
+    #[test]
+    fn loop_pads_replace_and_restore_only_their_decks_remaining_time() {
+        let mut controls = Controls::new();
+        let mut page = crate::browser::View::default();
+        for (i, slot) in page.loaded.iter_mut().enumerate() {
+            assert!(controls.load_usb(i));
+            controls.decks[i].usb_audio = State::Ready;
+            controls.decks[i].playing = true;
+            *slot = Some(Visual::default());
+        }
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut trace = Trace::EMPTY;
+        trace.frames = 44_100 * 120;
+        let status = Status::default();
+        let mut image = blank();
+        screen.content(&mut Canvas(&mut image), &controls, status, |_| trace);
+        let original = image;
+
+        // The clocks stay still throughout, so only a pad change can
+        // invalidate the field. A second press exits the loop.
+        for (i, x) in [0, 240 - RAIL].into_iter().enumerate() {
+            for (pad, text) in [(0, "L 1/8"), (7, "L 16"), (7, "-2:00")] {
+                controls.decks[i].toggle_loop(pad, 0, false);
+                let dirty = screen.content(&mut Canvas(&mut image), &controls, status, |_| trace);
+                assert_eq!(dirty[2 + i], Some(Area::new(x, CLOCKS, RAIL, 240 - CLOCKS)));
+                assert!(dirty[3 - i].is_none());
+                assert!(dirty[0].is_none());
+                let mut expected = original;
+                let mut target = Canvas(&mut expected);
+                target.rect(x, CLOCKS + 20, RAIL, 13, BLACK);
+                let color = if text.starts_with('L') {
+                    DECK[i]
+                } else {
+                    WHITE
+                };
+                target.bold(x + RAIL / 2, CLOCKS + 20, text, color);
+                assert!(image == expected, "deck {i}, {text}");
+            }
+        }
     }
 
     #[test]

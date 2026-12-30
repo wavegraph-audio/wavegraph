@@ -6,7 +6,7 @@ keeps its USB port free for a music drive.
 
 | Controller | Hardware status | What to try |
 | --- | --- | --- |
-| [Hercules DJControl Mix Ultra](hercules/djcontrol-mix-ultra.toml) | Tested | Browser, Load, jog wheels, mixer, eight hot cues, and FX pads |
+| [Hercules DJControl Mix Ultra](hercules/djcontrol-mix-ultra.toml) | Tested except LOOP | Browser, Load, jog wheels, mixer, eight hot cues, FX pads, and LOOP pads |
 | [Hercules DJControl Mix](hercules/djcontrol-mix.toml) | Untested | Four hot cues per deck, both layers of pad lamps, and the Filter/Bass switch |
 | [Pioneer DJ DDJ-200](pioneer-dj/ddj-200.toml) | Untested | Eight hot cues per deck, three-band EQ, filter, and SHIFT + platter search |
 | [AlphaTheta DDJ-FLX2](alphatheta/ddj-flx2.toml) | Untested | On each deck, press SHIFT + BEAT SYNC, then pad 1 for Hot Cue mode |
@@ -54,8 +54,8 @@ and hex (`0x07`) both work.
 | --- | --- | --- |
 | `[master]` | `crossfader`, `browse` | `channel`, `cc` |
 | `[master]` | `select`, `back` | `channel`, `note` |
-| `[notes]` | `play`, `cue`, `sync`, `load`, `touch`, `stutter`, `rewind`, `shift_touch`, `hot_cue_mode`, `fx_mode` | `channels`, `note` |
-| `[notes]` | `hot_cues`, `clear_cues`, `fx_pads`, `fx_selectors`, `other_modes` | `channels`, `notes` |
+| `[notes]` | `play`, `cue`, `sync`, `load`, `touch`, `stutter`, `rewind`, `shift_touch`, `hot_cue_mode`, `loop_mode`, `fx_mode` | `channels`, `note` |
+| `[notes]` | `hot_cues`, `clear_cues`, `loop_pads`, `fx_pads`, `fx_selectors`, `other_modes` | `channels`, `notes` |
 | `[cc]` | `volume`, `filter`, `low`, `mid`, `high`, `tempo`, `ring`, `top`, `shift_ring`, `shift_top` | `channels`, `cc`, optional `aliases` |
 
 - Bind SHIFT + Play to `stutter` and SHIFT + Cue to `rewind`. Give
@@ -63,16 +63,20 @@ and hex (`0x07`) both work.
   order. Use up to four `fx_pads` for the knob and two to four optional
   `fx_selectors` for independent effect selection. A Note Off or a
   zero-velocity Note On releases a held cue even if SHIFT changed.
+- Give `loop_pads` one to eight notes in physical order. Bind the bank
+  selector to `loop_mode` so the host repaints the active loop when the
+  bank becomes visible. Leave the mode lamp under hardware control.
 - Map just the coarse CC of a 14-bit fader. One number applies to both
   decks. A pair gives separate numbers, as in
   `filter = { channels = [7, 7], cc = [0x17, 0x18] }`. Use `aliases`
   for extra CCs with the same meaning on each deck, such as the DDJ
   rim bend with Vinyl off.
 - Enable `led = true` for a writable `play`, `cue`, `sync`, `hot_cues`,
-  `clear_cues`, `fx_pads`, or `fx_selectors` binding. The lamp follows that input address.
+  `clear_cues`, `loop_pads`, `fx_pads`, or `fx_selectors` binding. The lamp
+  follows that input address.
   Set it on both cue banks if the shifted pads need separate writes.
   Use `led_on = 126` inside a binding to override its velocity in the
-  mapped recipe. Other recipes override just the pads. The limit is 38
+  mapped recipe. Other recipes override just the pads. The limit is 54
   writable addresses across both decks.
 
 ## Set controller options
