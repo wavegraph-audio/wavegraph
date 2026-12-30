@@ -32,7 +32,7 @@ impl Sequencer {
     }
 
     // Every slot has a factory clip. Start at 16, leaving the live and queued
-    // choices, user edits, and scene references intact.
+    // choices, user edits, loop settings, and scene references intact.
     fn destination(&self, edits: &Edits, source: Address) -> Option<Address> {
         let song = &self.jam.song;
         let channel = source.channel;
@@ -46,6 +46,7 @@ impl Sequencer {
             if slot == source.slot
                 || slot == self.slot(channel, part)
                 || slot.factory_clip(part, channel, at.house_m7).bars != 1
+                || edits.loop_steps(part, channel, slot, at.house_m7) != 16
                 || edits.has_bar(at)
                 || song
                     .scenes
@@ -82,6 +83,11 @@ impl Sequencer {
                     for step in 0..16 {
                         edits.restore(Address { step, ..at });
                     }
+                    // Allocation only takes a full-length slot. Undo also
+                    // releases a later loop trim so NEW can reuse that slot.
+                    edits
+                        .loop_end(part, at.channel, at.slot, house_m7)
+                        .store(0, Ordering::Relaxed);
                     self.variation = None;
                     self.finish_edit(edits, saved, true);
                 }
@@ -93,6 +99,7 @@ impl Sequencer {
         let bank = sounding.unwrap_or(BankPosition {
             slot: self.slot(self.channel, part),
             bar: self.bar,
+            step: 0,
             house_m7,
         });
         let source = Address {
@@ -229,6 +236,7 @@ mod tests {
         let sounding = BankPosition {
             slot: original.slot,
             bar: original.bar,
+            step: original.step,
             house_m7: false,
         };
         seq.choose(part, Slot::at(15));
@@ -263,7 +271,9 @@ mod tests {
             Some(snare)
         );
         assert!(edits.write(copy, snare, true));
+        seq.turn_length(&edits, part, false, -3);
         action(&mut seq, BankAction::Return);
+        assert_eq!(edits.loop_steps(part, copy.channel, slot, false), 13);
         assert_eq!(seq.slot(seq.channel, part), original.slot);
         assert!(edits.has_bar(copy));
         seq.transport.toggle();
@@ -273,6 +283,7 @@ mod tests {
         assert!(edits.has_bar(copy));
         seq.channel = original.channel;
         action(&mut seq, BankAction::Return);
+        assert_eq!(edits.loop_steps(part, copy.channel, slot, false), 16);
         assert!(!edits.has_bar(copy));
         assert_eq!(seq.slot(seq.channel, part), original.slot);
         assert_eq!(edits.step(original).notes().next(), Some(snare));
@@ -298,6 +309,27 @@ mod tests {
             assert_eq!(seq.save, SaveStatus::Clean);
             assert!(!edits.has_changes());
         }
+    }
+
+    #[test]
+    fn leave_shortened_patterns_alone_when_allocating_a_variation() {
+        let mut seq = bank();
+        let edits = Edits::new();
+        let part = Part::Tr909;
+        let source = Address {
+            part,
+            channel: seq.channel,
+            house_m7: false,
+            slot: Slot::FIRST,
+            bar: 0,
+            step: 0,
+        };
+        let first = seq.destination(&edits, source).expect("free bar");
+        seq.choose(part, first.slot);
+        seq.turn_length(&edits, part, false, -3);
+        seq.choose(part, source.slot);
+        assert_ne!(seq.destination(&edits, source), Some(first));
+        assert_eq!(edits.loop_steps(part, seq.channel, first.slot, false), 13);
     }
 
     #[test]

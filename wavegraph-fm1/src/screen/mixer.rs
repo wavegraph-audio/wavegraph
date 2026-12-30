@@ -475,7 +475,7 @@ impl<'a> Band<'a> {
     pub(super) fn fx_tabs(&mut self, channel: Channel, view: View, theme: &PanelColors) {
         super::badge::draw(self, channel, Point::zero());
         let beat = matches!(view, View::BeatFx(_));
-        for (left, name, active) in [(28, "BEAT FX", beat), (118, "CHANNEL FX", !beat)] {
+        for (left, name, active) in [(28, "INSERT FX", !beat), (118, "BEAT FX", beat)] {
             let colors = theme.row(active);
             self.rect(Point::new(left, 1), Size::new(88, 14), colors.fill);
             self.label(

@@ -137,7 +137,7 @@ fn later_insert_picker_choice_wins_after_a_skipped_preset_snapshot() {
     let mut track = Track::factory(Channel::One, nav.rack.assignments[0]);
     nav.turn_algorithm(5); // Acid Pluck selects saturation + phaser; this snapshot is dropped.
     nav.press(PageButton::Fx);
-    nav.press(PageButton::Fx);
+    nav.press(PageButton::Edit);
     nav.turn(2, 0); // Select its second insert.
     nav.turn_algorithm(1); // Advance Phaser -> Flanger.
     assert_eq!(nav.insert_kinds[0][1], InsertKind::Flanger);

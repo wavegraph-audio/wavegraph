@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows the channel number. EDIT assigns K1–K4 to motion, trails,
   size, and color. Hold GLO to mix with white keys 1–4 as mute buttons
   and 5–16 available to play.
+- Tap FX to open Beat FX. Use the lit OCT button or EDIT to switch between
+  Insert FX and Beat FX. Tap FX to close either bank, even with an insert
+  selected.
+- In the stopped pattern bank and in STEP, use the lit OCT buttons to
+  page through bars without changing pitch.
+- Turn K4 in the pattern bank to loop the first 1 to 64 steps, up to the
+  original length of the pattern. Restore the full loop to hear the rest.
+  Lengths last until power-off. SAVE keeps edits across the full pattern.
 - On Beat FX Echo, turn ALGORITHM right for Spiral and left for Echo.
   Change the beat division to bend Spiral's pitch while a repeat rings.
   Both modes share the send steps, input gate, and delay memory.
@@ -47,8 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outline marks the channel. Release EDIT to keep the selection.
 - Tap SEL on the instrument screen to mute its pattern and keep the keys
   live. Hold SEL to solo as before. Use HOME + SEL for the scope source.
-- Keep HOME lit when switching between Beat FX and Channel FX. Clear a
-  selected insert before going back to the instrument.
+- Keep HOME lit when switching between Beat FX and Insert FX. With an
+  insert selected, HOME returns to sends before leaving the bank.
 - Fold the standalone organ into Wavetable. Assigning Wavetable now plays
   House Organ in minor sevenths two octaves down. ALGORITHM also selects
   Analog Organ, Resonant Saw, and Vocal Formants. Both organs preserve

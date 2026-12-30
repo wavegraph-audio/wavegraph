@@ -122,7 +122,7 @@ impl Rack {
                         theme.muted,
                     );
                     band.label(
-                        "TAP FX: BEAT FX",
+                        "OCT+ FOR BEAT FX",
                         Point::new(235, 115),
                         Alignment::Right,
                         theme.ink,

@@ -5,11 +5,11 @@ mod phrase;
 mod variation;
 use super::{
     generate::{Packed, Preview},
-    pattern::{BAR, Clip, Slot},
+    pattern::{BAR, Clip, SLOTS, Slot},
 };
 use crate::{
     instrument::{GuitarMode, Part},
-    panel::Channel,
+    panel::{CHANNELS, Channel},
 };
 use core::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 pub(crate) use phrase::Entry;
@@ -66,6 +66,10 @@ pub(crate) struct Address {
 
 impl Address {
     pub(super) fn bank_part(self) -> u8 {
+        Self::bank_id(self.part, self.house_m7)
+    }
+
+    fn bank_id(part: Part, house_m7: bool) -> u8 {
         // Build the inverse at compile time. The sequencer looks this up
         // at every step, including on a strip whose program just changed.
         const IDS: [[u8; 2]; Part::ALL.len()] = {
@@ -86,7 +90,7 @@ impl Address {
             }
             ids
         };
-        IDS[self.part as usize][usize::from(self.house_m7)]
+        IDS[part as usize][usize::from(house_m7)]
     }
 
     pub(super) fn bar_id(self) -> u16 {
@@ -383,6 +387,9 @@ impl Recorder {
 /// A step is latched at its onset. The audio worker never waits on the panel.
 pub(crate) struct Edits {
     saved: Option<&'static super::bank::SavedSteps>,
+    // A loop end is a performance control. Keep one byte per clip outside
+    // the edit pool so moving it never overwrites steps or consumes a bar.
+    loops: [[[AtomicU8; SLOTS]; BANKS.len()]; CHANNELS],
     bars: [Bar; BARS],
     phrase: phrase::Phrase,
     // The 303 and drum editors are mutually exclusive. One checkpoint
@@ -426,11 +433,77 @@ impl Edits {
     pub(crate) const fn new() -> Self {
         Self {
             saved: None,
+            loops: [const { [const { [const { AtomicU8::new(0) }; SLOTS] }; BANKS.len()] };
+                CHANNELS],
             preview: Preview::new(),
             bars: [const { Bar::new() }; BARS],
             phrase: phrase::Phrase::new(),
             before: Bar::new(),
         }
+    }
+
+    fn loop_end(&self, part: Part, channel: Channel, slot: Slot, house_m7: bool) -> &AtomicU8 {
+        &self.loops[channel.index()][usize::from(Address::bank_id(part, house_m7))]
+            [usize::from(slot.index())]
+    }
+
+    /// The factory span stays editable, including any steps after the loop.
+    pub(crate) fn loop_steps(
+        &self,
+        part: Part,
+        channel: Channel,
+        slot: Slot,
+        house_m7: bool,
+    ) -> u8 {
+        let steps = self
+            .loop_end(part, channel, slot, house_m7)
+            .load(Ordering::Relaxed);
+        if steps == 0 {
+            slot.factory_clip(part, channel, house_m7)
+                .bars
+                .saturating_mul(16)
+        } else {
+            steps
+        }
+    }
+
+    /// Read once per sixteenth. A shorter limit selected behind the playhead
+    /// takes effect at the very next step. Zero leaves the factory wrap alone.
+    pub(super) fn loop_due(
+        &self,
+        part: Part,
+        channel: Channel,
+        bank: super::BankPosition,
+        tick: u16,
+    ) -> bool {
+        let steps = self
+            .loop_end(part, channel, bank.slot, bank.house_m7)
+            .load(Ordering::Relaxed);
+        steps != 0 && tick / TICKS_PER_STEP >= u16::from(steps)
+    }
+
+    pub(super) fn adjust_loop(
+        &self,
+        part: Part,
+        channel: Channel,
+        slot: Slot,
+        house_m7: bool,
+        delta: i8,
+    ) -> bool {
+        let cell = self.loop_end(part, channel, slot, house_m7);
+        // The panel is the only writer and the byte is the complete setting.
+        let full = slot
+            .factory_clip(part, channel, house_m7)
+            .bars
+            .saturating_mul(16);
+        let old = cell.load(Ordering::Relaxed);
+        let current = if old == 0 { full } else { old };
+        let next = current.saturating_add_signed(delta).clamp(1, full);
+        if next == current {
+            return false;
+        }
+        cell.store(if next == full { 0 } else { next }, Ordering::Relaxed);
+        true
     }
 
     fn find(&self, id: u16) -> Option<&Bar> {

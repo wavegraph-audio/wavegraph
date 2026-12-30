@@ -692,6 +692,7 @@ mod app {
             false,
             initial.sel_setting(),
             Recording::Idle,
+            initial.tracks[initial.nav.focus.index()].uses_house_patterns(),
         );
         let image = buttons.render(&mut leds, 0, None, 0);
         (
@@ -1015,6 +1016,7 @@ mod app {
             let previous_view = self.nav.view;
             let previous_channel = self.nav.focus;
             let previous_insert_slot = self.nav.insert_slot();
+            let previous_bar = self.seq.bar;
             let mut presets = scan.encoder_delta(Encoder::Presets);
             let down = self.buttons.actions[Id::Edit].is_down();
             let edit = if page.is_none()
@@ -1042,6 +1044,16 @@ mod app {
                 && !(home && self.seq.back())
             {
                 self.nav.press(button);
+            } else if !home && !self.buttons.actions[Id::Rec].pressed() {
+                // Resolve OCT before routing this sweep's encoders. An effect
+                // type and a Beat FX mode must never share one ALGORITHM turn.
+                self.nav.octave_keys(
+                    &scan,
+                    &mut self.seq,
+                    self.piano,
+                    quick_mix,
+                    self.settings.tracks[previous_channel.index()].uses_house_patterns(),
+                );
             }
             let select = scan.encoder_delta(Encoder::Select);
             if !home && !quick_mix && (select != 0 || presets != 0) {
@@ -1096,13 +1108,14 @@ mod app {
             {
                 self.cancel_roll();
             }
+            let house = self.settings.tracks[self.nav.focus.index()].uses_house_patterns();
             if self.nav.view == View::Sequencer {
                 self.edit_sequence(
                     &scan,
                     rec,
                     channel_changed,
                     edit.filter(|_| !other_page_button),
-                    self.settings.tracks[self.nav.focus.index()].uses_house_patterns(),
+                    house,
                     self.seq.can_save(song),
                 );
             }
@@ -1111,19 +1124,13 @@ mod app {
             if self.octave_chord.update_level(both, now) {
                 peer::download();
             }
-            if both {
-                self.piano.octave = 0;
-            } else if scan.pressed(Button::OctaveDown) {
-                self.piano.shift_octave(-1);
-            } else if scan.pressed(Button::OctaveUp) {
-                self.piano.shift_octave(1);
-            }
             let channel = self.nav.focus;
             let assignment = self.nav.rack.assignments[channel.index()];
             let rows = self.seq.drum_row(assignment.part).is_some();
             if let Some((slot, _, _)) = &self.drum_taps
                 && (!rows
                     || channel_changed
+                    || self.seq.bar != previous_bar
                     || *slot != self.seq.slot(channel, assignment.part)
                     || scan.encoder_delta(Encoder::Knob2) != 0
                     || quick_mix
@@ -1264,6 +1271,7 @@ mod app {
                 quick_mix,
                 self.settings.sel_setting(),
                 recording,
+                self.settings.tracks[self.nav.focus.index()].uses_house_patterns(),
             );
             let image = self.buttons.render(
                 &mut self.leds,
@@ -1487,6 +1495,17 @@ mod app {
             let third = scan.encoder_delta(Encoder::Knob3);
             if self.seq.page != Some(SeqPage::Step) {
                 self.seq.turn(select, third);
+                if self.seq.page == Some(SeqPage::Pattern)
+                    && self.seq.channel == self.nav.focus
+                    && self.seq.save != SaveStatus::Saving
+                {
+                    self.seq.turn_length(
+                        &EDITS,
+                        self.nav.part(),
+                        self.settings.tracks[self.nav.focus.index()].uses_house_patterns(),
+                        scan.encoder_delta(Encoder::Knob4),
+                    );
+                }
             } else if self.nav.part().is_kit() {
                 if select < 0 && self.buttons.actions[Id::Sel].is_down() && !self.seq.drum_pads {
                     if self.seq.save != SaveStatus::Saving && self.seq.channel == self.nav.focus {

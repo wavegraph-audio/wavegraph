@@ -66,7 +66,7 @@ mod tests {
     fn tap_fires_once_and_a_hold_restores_the_editor_and_its_cursor() {
         let mut nav = Navigation::INITIAL;
         nav.press(PageButton::Fx);
-        nav.press(PageButton::Fx);
+        nav.press(PageButton::Edit);
         nav.turn(1, 0);
         let editor = nav;
         let mut mix = button();
