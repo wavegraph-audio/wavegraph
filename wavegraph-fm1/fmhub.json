@@ -1,0 +1,12 @@
+{
+  "displayname": "WaveGraph FM-1",
+  "what": "Start with two 303 bass lines, an 808, and a 909. Record notes, program slides and accents, and mix four channels with their own effects. Swap in a sampler, a wavetable synth, or a Hoover while the beat keeps playing.",
+  "author": "DJ Cryptologist",
+  "kinds": ["groove"],
+  "play": "https://wavegraph.org/fm1/demo/",
+  "cheat": "https://wavegraph.org/fm1/tutorial/",
+  "video": "https://www.youtube.com/watch?v=Igtve30bLk8",
+  "image": "wavegraph-fm1/assets/tb-303.png",
+  "color": "#8CE0BB",
+  "sounds": "licensed: Freesound, Producer Space, Phazite Sounds, WaveGraph factory samples, Fugue State Audio cymbals, and WaveEdit Online banks (CC0). AfterBirth MIDI patterns by verytired (MIT). Original WaveGraph boot cue and patterns (MIT or Apache-2.0)."
+}
