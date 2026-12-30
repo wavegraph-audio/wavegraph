@@ -50,6 +50,7 @@ colors! {
     HOT = rgb565(rack::HOT),
     PEAK = rgb565(rack::PEAK),
     DELAY = rgb565(rack::DELAY),
+    DYNAMICS = rgb565(rack::DYNAMICS),
     AMBER = Rgb565::new(31, 40, 0),
     RED = Rgb565::new(31, 14, 7),
     SKIRT = rgb565(SILVER.skirt),

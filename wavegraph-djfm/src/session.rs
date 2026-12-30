@@ -971,7 +971,7 @@ mod tests {
         assert_eq!(c.retry, 0);
         c.pairing_failed = true;
         c.apply(
-            |button| button == fm1_controls::Button::Env,
+            |button| button == fm1_controls::Button::Arp,
             |_| false,
             |_| 0,
         );

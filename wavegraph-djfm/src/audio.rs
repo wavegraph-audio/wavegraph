@@ -24,6 +24,9 @@ use wavegraph_fx::{
 use wavegraph_fx::{EqControls, ThreeBandEq};
 use wavegraph_lfo::PhaseControl;
 
+mod master;
+use master::MasterDrive;
+
 const RATE: u32 = 44118;
 type Mono = [I24; OUTPUT_FRAMES];
 type Stereo = [[I24; 2]; OUTPUT_FRAMES];
@@ -46,6 +49,7 @@ const EMPTY_ROOM: RoomSample = 0;
 pub(crate) struct Block {
     pub settings: [Settings; 2],
     pub fx: BeatRack,
+    pub drive_db: u8,
     pub status: Status,
     #[cfg(feature = "browser")]
     pub intro: crate::startup::Intro,
@@ -63,6 +67,7 @@ impl Block {
             #[cfg(feature = "browser")]
             analysis: crate::key_lock::Input::new(),
             fx: BeatRack::new(),
+            drive_db: 0,
             #[cfg(feature = "browser")]
             intro: if cfg!(target_os = "none") {
                 crate::startup::Intro::Pending
@@ -75,6 +80,7 @@ impl Block {
                 rows: [0; 2],
                 intervals: [None; 3],
                 levels: [[0; 2]; 2],
+                reduction_db: 0,
                 xruns: 0,
                 misses: [0; 2],
                 render_us: 0,
@@ -850,26 +856,33 @@ pub(crate) struct Mixer {
     #[cfg(feature = "browser")]
     flat_eq: ThreeBandEq,
     beat: [BeatUnit; 2],
+    drive: MasterDrive,
     next: u64,
     #[cfg(feature = "browser")]
     next_scratch: Option<u16>,
 }
 impl Mixer {
+    #[inline(never)]
     pub fn new(
         store: &'static mut Storage,
         #[cfg(all(feature = "browser", target_os = "none"))] fft: Option<crate::key_lock::fft::Fft>,
     ) -> Self {
         #[cfg(all(feature = "browser", not(target_os = "none")))]
         let fft = crate::key_lock::fft::Fft::new();
-        let beat = store.lines.each_mut().map(BeatLine::unit);
-        let decks = store.rooms.each_mut().map(Deck::new);
+        // Construct each pair explicitly. Mapping over the borrowed
+        // arrays leaves extra temporaries on CPU0's startup stack.
+        let [a, b] = &mut store.rooms;
+        let [first, second] = &mut store.lines;
+        #[cfg(feature = "browser")]
+        let flat_eq = ThreeBandEq::new(RATE).expect("positive rate");
         Self {
             // Cache a pristine EQ so a cue can discard both crossover
             // histories without computing new filter poles on CPU1.
             #[cfg(feature = "browser")]
-            flat_eq: decks[0].eq[0],
-            decks,
-            beat,
+            flat_eq,
+            decks: [Deck::new(a), Deck::new(b)],
+            beat: [first.unit(), second.unit()],
+            drive: MasterDrive::new(),
             #[cfg(feature = "browser")]
             keys: crate::key_lock::Processor::new(&mut store.keys, fft),
             next: 0,
@@ -885,6 +898,7 @@ impl Render for Mixer {
         let gap = first_frame.wrapping_sub(self.next);
         self.next = first_frame.wrapping_add(OUTPUT_FRAMES as u64);
         b.pcm.fill([0; 2]);
+        b.status.reduction_db = 0;
         #[cfg(feature = "browser")]
         {
             use crate::startup::Intro;
@@ -1028,6 +1042,9 @@ impl Render for Mixer {
                 *sum = frame.map(I24::inner);
             }
         }
+        // This final insert follows either routing, including effect tails.
+        // The physical MASTER pot still controls the DAC after this block.
+        b.status.reduction_db = self.drive.process(&mut b.pcm, b.drive_db);
         b.status.intervals = if master {
             [None, None, self.beat[0].interval]
         } else {
@@ -1133,6 +1150,44 @@ mod tests {
 
     fn player() -> Mixer {
         Mixer::new(Box::leak(Box::new(Storage::new())))
+    }
+
+    #[test]
+    fn limiter_follows_both_effect_routes_and_publishes_only_accepted_reduction() {
+        let (mut dry, mut driven) = (player(), player());
+        let (mut a, mut b) = (Block::new(), Block::new());
+        let mut reference = MasterDrive::new();
+        let mut status = Status::default();
+        for deck in &mut a.settings {
+            deck.playing = true;
+            deck.gain = 100;
+        }
+        b.settings = a.settings;
+        let mut louder = [false; 2];
+        for half in 0..96 {
+            let master = half >= 48;
+            let route = if master { Route::Master } else { Route::B };
+            a.fx.enable(route, true);
+            *a.fx.unit_mut(route) = full(Beat::Echo, route);
+            b.fx = a.fx;
+            b.drive_db = if half < 94 { 12 } else { 0 };
+            dry.render(half * N, &mut a);
+            driven.render(half * N, &mut b);
+            louder[usize::from(master)] |= b.pcm != a.pcm;
+            assert_eq!(a.status.levels, b.status.levels);
+            assert_eq!(a.status.rows, b.status.rows);
+            assert_eq!(a.status.reduction_db, 0);
+            if half == 95 {
+                assert_eq!(a.pcm, b.pcm);
+            }
+            let expected = reference.process(&mut a.pcm, b.drive_db);
+            assert_eq!(a.pcm, b.pcm);
+            assert_eq!(b.status.reduction_db, expected);
+            status.refill(false, Some(&b.status), 0);
+            status.refill(false, None, 0);
+            assert_eq!(status.reduction_db, expected);
+        }
+        assert_eq!(louder, [true; 2]);
     }
 
     #[cfg(not(feature = "browser"))]

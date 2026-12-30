@@ -18,6 +18,7 @@ mod dj_filter;
 mod ducker;
 mod eq;
 mod insert;
+mod limiter;
 mod master;
 mod mixer;
 pub use beat::{BeatClock, BeatDivision, BeatFx, StepPattern};
@@ -31,6 +32,7 @@ pub use insert::{
     ModulationControls as PhaserControls, PatternFilter, PatternFilterControls, Phaser, Saturator,
     SaturatorControls, Scatter, Slicer, SlicerControls,
 };
+pub use limiter::Limiter;
 pub use master::{Dynamics, MasterBus, MasterControls};
 pub use mixer::{ChannelMixer, MixerMessage};
 

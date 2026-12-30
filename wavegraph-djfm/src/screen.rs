@@ -1,7 +1,7 @@
 //! Keep the FM-1's display in step with the most recently played DAC block.
 //!
-//! The USB waveforms share a centered playhead. GLO and FX change the
-//! height of the lanes while keeping two seconds on each side visible.
+//! The USB waveforms share a centered playhead. The ENV overviews and
+//! FX or GLO strip resize the lanes but keep two seconds on each side.
 //! CPU0 retains one image and sends only rectangles whose pixels changed.
 //! USB uses one palette byte per pixel and expands it on the way to SPI.
 #![allow(
@@ -284,8 +284,11 @@ impl Screen {
                 self.page = Some(page);
             }
         }
+        // FX and GLO share a height. Switching between them replaces
+        // only the controls above the stereo meters, even on a paused deck.
+        let expanded = controls.bank != Bank::Mix;
         let layout = self.previous.is_none()
-            || old.bank != controls.bank
+            || (old.bank != Bank::Mix) != expanded
             || old.overview != controls.overview;
         // HOME replaces just the titles and overviews. Rebuilding the lanes
         // here would also discard held peaks while a USB window is missing.
@@ -293,26 +296,35 @@ impl Screen {
         self.previous = Some((*controls, status));
 
         // Each title occupies 18 rows and one separator. The overview
-        // expands that separator to ten rows. The FX strip costs 20 more.
+        // expands that separator to ten rows. Either editor costs 20 more.
         let mix = if controls.overview { 56 } else { 38 };
-        let fx = controls.bank != Bank::Mix;
-        let top = mix + if fx { 50 } else { 30 };
+        let top = mix + if expanded { 50 } else { 30 };
         if layout {
             canvas.0.fill(BLACK.into());
             canvas.rect(119, top, 2, 240 - top, PLATE);
         }
 
         // Keep meter and waveform history intact across effect changes.
-        dirty[1] = canvas.strip(
-            mix,
-            controls,
-            (!layout).then_some(&old),
-            [
-                prior.intervals[usize::from(old.editor.index())],
-                status.intervals[usize::from(controls.editor.index())],
-            ],
-        );
-        if layout || (!fx && dirty[1].is_some()) || prior.levels != status.levels {
+        let previous_strip = (!layout && old.bank == controls.bank).then_some(&old);
+        dirty[1] = if controls.bank == Bank::Master {
+            canvas.master_strip(
+                mix,
+                controls,
+                previous_strip,
+                [prior.reduction_db, status.reduction_db],
+            )
+        } else {
+            canvas.strip(
+                mix,
+                controls,
+                previous_strip,
+                [
+                    prior.intervals[usize::from(old.editor.index())],
+                    status.intervals[usize::from(controls.editor.index())],
+                ],
+            )
+        };
+        if layout || (!expanded && dirty[1].is_some()) || prior.levels != status.levels {
             canvas
                 .meters(mix, controls, status.levels)
                 .include(&mut dirty[1]);
@@ -544,7 +556,7 @@ impl Screen {
             #[cfg(feature = "browser")]
             if cfg!(target_os = "none") || d.usb {
                 if layout {
-                    let hint = if fx { "HOME > SEL" } else { "SEL LOAD" };
+                    let hint = if expanded { "HOME > SEL" } else { "SEL LOAD" };
                     canvas.small([83, 156][i], 168, hint, DECK[i]);
                 }
                 continue;
@@ -905,7 +917,7 @@ mod tests {
         let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
         Screen::new().draw(&mut frame, &controls, status);
         let reference = frame;
-        for bank in [Bank::Mix, Bank::Fx] {
+        for bank in [Bank::Mix, Bank::Fx, Bank::Master] {
             for overview in [false, true] {
                 controls.bank = bank;
                 controls.overview = overview;

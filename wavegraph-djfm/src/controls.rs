@@ -1,8 +1,8 @@
 //! Two permanent deck strips share one transport and one effect editor.
 //!
 //! PRESETS focuses transport. SELECT crossfades in MIX, browses in the
-//! library, and selects the unit to edit in FX. K1 and K2 address
-//! separate insert amounts without changing the controller's target.
+//! library, and selects the unit to edit in FX. GLO gives K1 to the
+//! final limiter without changing any deck or controller target.
 
 #[cfg(feature = "browser")]
 pub(crate) mod key_sync;
@@ -185,7 +185,11 @@ impl BeatRack {
 pub enum Bank {
     Mix,
     Fx,
+    Master,
 }
+
+/// One detent per dB, starting at unity. Zero bypasses the limiter.
+pub(crate) const MAX_DRIVE_DB: u8 = 12;
 
 /// The reason a SYNC press could not link the decks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -526,6 +530,8 @@ pub struct Controls {
     transport: wavegraph_dj_core::DeckFocus,
     pub overview: bool,
     pub bank: Bank,
+    drive_db: u8,
+    bypassed: bool,
     pub fx: BeatRack,
     pub(crate) editor: Route,
     #[cfg(feature = "browser")]
@@ -540,7 +546,7 @@ pub struct Controls {
     pub crossfader: u8,
     #[cfg(feature = "browser")]
     pub retry: u8,
-    /// Only a paused pairing attempt can consume ENV.
+    /// A paused pairing attempt can claim ARP outside the library.
     #[cfg(feature = "browser")]
     pub pairing_failed: bool,
 }
@@ -577,6 +583,8 @@ impl Controls {
             transport: wavegraph_dj_core::DeckFocus::new(),
             overview: true,
             bank: Bank::Mix,
+            drive_db: 0,
+            bypassed: false,
             fx: BeatRack::new(),
             editor: Route::A,
             #[cfg(feature = "browser")]
@@ -594,11 +602,21 @@ impl Controls {
         }
     }
 
+    pub(crate) fn programmed_drive(&self) -> u8 {
+        self.drive_db
+    }
+
+    /// Only the audible drive crosses to CPU1. SEL can recall the setting
+    /// after a dry comparison, even if the performer closed the panel.
+    pub(crate) fn master_drive(&self) -> u8 {
+        if self.bypassed { 0 } else { self.drive_db }
+    }
+
     pub(crate) fn edited_fx(&self) -> BeatFx {
         self.fx.unit(self.editor)
     }
 
-    /// Master only processes Beat FX. Keep the focused strip's two
+    /// Master has no strip of its own. Keep the focused strip's two
     /// inserts accessible while editing the effect on the master bus.
     pub(crate) fn insert_deck(&self) -> usize {
         match self.editor {
@@ -675,8 +693,8 @@ impl Controls {
             return buttons;
         }
         #[cfg(feature = "browser")]
-        if self.pairing_failed {
-            buttons.register(Id::Env);
+        if self.pairing_failed && !self.browser.open {
+            buttons.register(Id::Arp);
         }
         #[cfg(feature = "browser")]
         if self.startup.waiting() {
@@ -691,36 +709,51 @@ impl Controls {
             return buttons;
         }
 
-        // GLO is a true toggle. SEL changes roles with the page, so
-        // opening a folder must never change the Beat FX latch.
-        buttons.register_toggle(Id::Glo).steady();
-        buttons.set_on(Id::Glo, self.overview);
-        buttons.register(Id::Sel);
-        let fx = buttons.register(Id::Fx);
-        if self.bank != Bank::Mix {
-            fx.blink(Rate::Slow);
-        }
+        buttons.register_toggle(Id::Env).steady();
+        buttons.set_on(Id::Env, self.overview);
         #[cfg(feature = "browser")]
-        {
-            if self.browser.open {
+        let browsing = self.browser.open;
+        #[cfg(not(feature = "browser"))]
+        let browsing = false;
+        for (id, bank) in [(Id::Fx, Bank::Fx), (Id::Glo, Bank::Master)] {
+            let lamp = buttons.register(id);
+            if !browsing && self.bank == bank {
+                lamp.blink(Rate::Slow);
+            }
+        }
+        match self.bank {
+            #[cfg(feature = "browser")]
+            _ if browsing => {
                 buttons.register(Id::Arp);
-            } else if self.bank == Bank::Mix
-                && self
+                buttons.register(Id::Sel);
+            }
+            Bank::Master => {
+                // SEL toggles bypass. Its engaged state is dim. At zero
+                // drive there is no audible comparison to offer.
+                if self.drive_db != 0 {
+                    buttons.register_toggle(Id::Sel).dim();
+                    buttons.set_on(Id::Sel, self.bypassed);
+                }
+            }
+            #[cfg(feature = "browser")]
+            Bank::Mix => {
+                let lamp = buttons.register(Id::Sel);
+                // Match the invitation until either deck has a track.
+                if self
                     .decks
                     .iter()
                     .all(|d| d.usb && d.usb_audio == crate::stream::State::Empty)
-            {
-                // Match the invitation on the setup screen. Stop pulsing
-                // as soon as either deck receives an assignment.
-                buttons.register(Id::Sel).pulse(Rate::Slow);
+                {
+                    lamp.pulse(Rate::Slow);
+                }
             }
-        }
-        #[cfg(feature = "browser")]
-        let effect = !self.browser.open && self.bank != Bank::Mix;
-        #[cfg(not(feature = "browser"))]
-        let effect = true;
-        if effect && !self.edited_fx().enabled {
-            buttons.register(Id::Sel).dim();
+            // The demo also offers Beat FX bypass in MIX.
+            _ => {
+                let lamp = buttons.register(Id::Sel);
+                if !self.edited_fx().enabled {
+                    lamp.dim();
+                }
+            }
         }
         self.focused_buttons(&mut buttons, focus);
         buttons
@@ -879,8 +912,10 @@ impl Controls {
             }
             return;
         }
+        // Decide before HOME or GLO can dismiss the picker. A rescan
+        // must never double as a controller retry in the same sweep.
         #[cfg(feature = "browser")]
-        if buttons[Id::Env].pressed() {
+        if !self.browser.open && buttons[Id::Arp].pressed() {
             self.retry = self.retry.wrapping_add(1);
             self.pairing_failed = false;
         }
@@ -899,24 +934,30 @@ impl Controls {
             // Consume the bypass press. Only a fresh SEL opens the library.
             return;
         }
+        self.overview = buttons[Id::Env].is_on();
         self.focus = focus;
         let fx = buttons[Id::Fx].pressed();
-        if fx {
+        let glo = buttons[Id::Glo].pressed();
+        if fx || glo {
             #[cfg(feature = "browser")]
             {
                 self.modes.implicit = false;
+                if glo && self.browser.open {
+                    // A controller can open the library over GLO. The
+                    // first press reveals the panel even in that case.
+                    self.browser.home();
+                    self.bank = Bank::Mix;
+                }
             }
-            self.bank = match self.bank {
-                Bank::Mix => Bank::Fx,
-                Bank::Fx => Bank::Mix,
-            };
+            let page = if glo { Bank::Master } else { Bank::Fx };
+            self.bank = if self.bank == page { Bank::Mix } else { page };
         }
         let selection = turn(Encoder::Select);
         #[cfg(feature = "browser")]
         let browsing = self.browser.panel(
             &buttons,
             selection,
-            self.bank == Bank::Mix,
+            self.bank == Bank::Mix && !glo,
             self.focus,
             self.decks[self.focus].playing,
         );
@@ -929,10 +970,10 @@ impl Controls {
         if !browsing {
             if self.bank == Bank::Mix {
                 #[cfg(feature = "browser")]
-                if !fx && buttons[Id::Edit].available() {
+                if !fx && !glo && buttons[Id::Edit].available() {
                     self.edit_key(&buttons, turn(Encoder::Algorithm));
                 }
-            } else {
+            } else if self.bank == Bank::Fx {
                 self.editor = self.editor.turn(selection);
                 self.fx
                     .unit_mut(self.editor)
@@ -960,8 +1001,12 @@ impl Controls {
         if buttons.play().pressed() || buttons.rec().pressed() {
             self.follow_transport();
         }
-        if !browsing && buttons[Id::Sel].pressed() {
-            self.fx.enable(self.editor, !self.edited_fx().enabled);
+        if !browsing && !glo && buttons[Id::Sel].pressed() {
+            if self.bank == Bank::Master {
+                self.bypassed = buttons[Id::Sel].is_on();
+            } else {
+                self.fx.enable(self.editor, !self.edited_fx().enabled);
+            }
         }
 
         // Recompute both platters from levels every sweep. Opposite keys
@@ -1003,10 +1048,16 @@ impl Controls {
                 crate::controller::crossfade(self, turn_bounded(from, ticks, 8, 0..=127));
             }
         }
-        self.overview = buttons[Id::Glo].is_on();
-
         let [k1, k2, k3, k4] = Encoder::KNOBS.map(turn);
         match self.bank {
+            Bank::Master => {
+                if !browsing {
+                    self.drive_db = turn_bounded(self.drive_db, k1, 1, 0..=MAX_DRIVE_DB);
+                    if self.drive_db == 0 {
+                        self.bypassed = false;
+                    }
+                }
+            }
             Bank::Mix => {
                 // Do not let a turn from the unlink sweep replace the
                 // restored tempo. Both channel gains stay live.
@@ -1022,7 +1073,6 @@ impl Controls {
                 unit.division = turn_bounded(unit.division, k4, 1, 0..=unit.max_division());
             }
         }
-        #[cfg(feature = "browser")]
         if buttons[Id::Home].pressed() {
             self.bank = Bank::Mix;
             #[cfg(feature = "browser")]
@@ -1138,15 +1188,121 @@ mod tests {
     #[test]
     fn overview_toggles_once_per_press_and_stays_available() {
         let mut c = Controls::new();
-        let glo = [Button::Glo.into()];
-        c.scan(&Scan::from_switches(&[], &glo));
-        c.scan(&Scan::from_switches(&glo, &glo));
+        let env = [Button::Env.into()];
+        c.scan(&Scan::from_switches(&[], &env));
+        c.scan(&Scan::from_switches(&env, &env));
         assert!(!c.overview);
-        assert!(c.buttons()[Id::Glo].available());
-        c.scan(&Scan::from_switches(&glo, &[]));
-        c.scan(&Scan::from_switches(&[], &glo));
+        assert!(c.buttons()[Id::Env].available());
+        c.scan(&Scan::from_switches(&env, &[]));
+        c.scan(&Scan::from_switches(&[], &env));
         assert!(c.overview);
-        assert!(c.buttons()[Id::Glo].is_on());
+        assert!(c.buttons()[Id::Env].is_on());
+    }
+
+    #[test]
+    fn master_drive_is_opt_in_and_survives_page_changes_and_comparisons() {
+        use fm1_controls::buttons::Animation;
+        let mut c = Controls::new();
+        let mut lights = ButtonLights::default();
+        c.fx.enable(Route::Master, true);
+        let original = c;
+        assert_eq!(c.master_drive(), 0);
+        sweep(&mut c, &[Button::Glo], &[], &[]);
+        assert_eq!(c.bank, Bank::Master);
+        assert!(c.overview);
+        assert_eq!(c.master_drive(), 0);
+        assert!(!c.buttons()[Id::Sel].available());
+        assert!(!c.leds(&mut lights, 0).is_on(Button::Sel));
+        assert_eq!(
+            c.buttons()[Id::Glo].animation(),
+            Some(Animation::Blink(Rate::Slow))
+        );
+        assert_eq!(c.buttons()[Id::Fx].animation(), Some(Animation::Steady));
+
+        // K1 alone drives the bus. The other edits cannot leak into the
+        // decks, effects, or crossfader even when received in one sweep.
+        sweep(
+            &mut c,
+            &[Button::Env],
+            &[],
+            &[
+                (Knob1, 6),
+                (Knob2, -1),
+                (Knob3, 1),
+                (Knob4, 10),
+                (Select, 1),
+                (Algorithm, -1),
+            ],
+        );
+        assert_eq!(c.master_drive(), 6);
+        assert!(!c.overview);
+        assert!(c.leds(&mut lights, 0).is_on(Button::Sel));
+        sweep(&mut c, &[Button::Sel], &[], &[]);
+        assert_eq!(c.buttons()[Id::Sel].animation(), Some(Animation::Dim));
+        let lit = (0..12).filter(|_| c.leds(&mut lights, 0).is_on(Button::Sel));
+        assert_eq!(lit.count(), 2);
+        assert_eq!((c.programmed_drive(), c.master_drive()), (6, 0));
+        sweep(&mut c, &[Button::Fx], &[], &[]);
+        assert_eq!(c.bank, Bank::Fx);
+        sweep(&mut c, &[Button::Glo], &[], &[]);
+        assert_eq!(c.master_drive(), 0);
+        sweep(&mut c, &[Button::Sel], &[], &[]);
+        assert_eq!(c.master_drive(), 6);
+        sweep(&mut c, &[], &[], &[(Knob1, i8::MAX)]);
+        assert_eq!(c.master_drive(), 12);
+        let dark = (0..256).find(|&t| !c.leds(&mut lights, t).is_on(Button::Glo));
+        assert!(dark.is_some());
+        sweep(&mut c, &[Button::Glo], &[], &[]);
+        assert_eq!(c.bank, Bank::Mix);
+        assert_eq!(c.master_drive(), 12);
+        sweep(&mut c, &[Button::Glo], &[], &[(Knob1, i8::MIN)]);
+        assert_eq!(c.master_drive(), 0);
+        sweep(&mut c, &[Button::Home], &[], &[]);
+        assert_eq!(c.bank, Bank::Mix);
+        assert_eq!(c.decks, original.decks);
+        assert_eq!(c.fx, original.fx);
+        assert_eq!(c.editor, original.editor);
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn controller_browser_cannot_edit_or_hide_the_limiter_on_a_glo_press() {
+        let mut c = Controls::new();
+        sweep(&mut c, &[Button::Glo], &[], &[(Knob1, 6)]);
+        sweep(&mut c, &[Button::Sel], &[], &[]);
+        assert!(c.buttons()[Id::Sel].is_on());
+        c.browser.browse(1);
+        assert!(!c.buttons()[Id::Sel].is_on());
+        sweep(&mut c, &[], &[], &[(Knob1, 5)]);
+        sweep(&mut c, &[Button::Glo, Button::Sel], &[], &[]);
+        assert!(!c.browser.open);
+        assert_eq!(c.browser.pop(), None);
+        assert_eq!(c.bank, Bank::Master);
+        assert_eq!((c.programmed_drive(), c.master_drive()), (6, 0));
+        sweep(&mut c, &[Button::Sel], &[], &[]);
+        assert_eq!(c.master_drive(), 6);
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn arp_rescans_inside_the_picker_and_retries_pairing_only_outside() {
+        let mut c = Controls::new();
+        c.pairing_failed = true;
+        sweep(&mut c, &[Button::Env, Button::Sel], &[], &[]);
+        assert!(c.browser.open && !c.overview);
+        sweep(&mut c, &[Button::Arp], &[], &[]);
+        assert_eq!(c.browser.pop(), Some(crate::browser::Command::Rescan));
+        sweep(&mut c, &[Button::Home, Button::Arp], &[], &[]);
+        assert_eq!(c.retry, 0);
+        assert!(c.buttons()[Id::Arp].available());
+        assert!(c.leds(&mut ButtonLights::default(), 0).is_on(Button::Arp));
+        sweep(&mut c, &[Button::Arp], &[], &[]);
+        assert_eq!(c.retry, 1);
+        assert!(!c.buttons()[Id::Arp].available());
+        assert!(!c.overview);
+        sweep(&mut c, &[Button::Env, Button::Arp], &[], &[]);
+        assert!(c.overview);
+        assert_eq!(c.retry, 1);
     }
 
     #[cfg(feature = "browser")]
@@ -1547,11 +1703,11 @@ mod tests {
         assert!(c.buttons()[Id::Sel].available());
 
         let live = c.decks;
-        sweep(&mut c, &[Button::Fx, Button::Glo, Button::Home], &[], &[]);
+        sweep(&mut c, &[Button::Fx, Button::Env, Button::Home], &[], &[]);
         assert_eq!(c.bank, Bank::Mix);
         assert!(c.diagnostics);
-        assert!(c.buttons()[Id::Glo].available());
-        assert!(!c.buttons()[Id::Glo].is_on());
+        assert!(c.buttons()[Id::Env].available());
+        assert!(!c.buttons()[Id::Env].is_on());
         c.scan(&Scan::default());
         assert!(!c.diagnostics);
         assert_eq!(c.decks, live);

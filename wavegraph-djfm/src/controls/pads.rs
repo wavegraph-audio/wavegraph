@@ -41,7 +41,7 @@ impl Controls {
         if self.browser.open {
             self.browser.home();
         }
-        if self.bank == Bank::Mix {
+        if self.bank != Bank::Fx {
             self.bank = Bank::Fx;
             self.modes.implicit = true;
         }
@@ -107,7 +107,9 @@ impl Controls {
     }
 
     pub(crate) fn dismiss_fx(&mut self) {
-        self.bank = Bank::Mix;
+        if self.bank == Bank::Fx {
+            self.bank = Bank::Mix;
+        }
         self.modes.implicit = false;
     }
 

@@ -219,7 +219,7 @@ impl Radio {
     }
 
     /// Poll outside RTICX locks. Starting or cancelling an attempt can wait
-    /// for a 40 ms radio window. Only a fresh ENV press should set retry.
+    /// for a 40 ms radio window. Only a fresh ARP press should set retry.
     pub(crate) fn poll(&mut self, now: u32, retry: bool) -> LinkState {
         let central = match &mut self.central {
             Ok(endpoint) => endpoint.get(),
