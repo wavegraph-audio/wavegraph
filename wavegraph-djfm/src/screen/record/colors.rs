@@ -103,6 +103,8 @@ fn measured_bins_reach_both_sides_of_the_playhead_in_every_layout() {
                     (Bank::Mix, true, 86),
                     (Bank::Mix, false, 68),
                     (Bank::Fx, false, 88),
+                    (Bank::Master, false, 88),
+                    (Bank::Master, true, 106),
                     (Bank::Fx, true, 106),
                 ] {
                     panel.controls.overview = overview;

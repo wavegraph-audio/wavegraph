@@ -50,8 +50,12 @@ two-input send-only node.
   choose the detector. `SidechainDepth` controls the gain reduction and
   `SidechainHz` sets the low-shelf corner. The low band ducks more deeply
   than the highs. Disabling the insert crossfades to unity dry audio.
-- `MasterBus` runs three-band EQ, a feed-forward compressor and a separate
-  sample-peak limiter. Its mono graph port accepts Q23. For a wide mixer,
+- `Limiter` catches sample peaks without lookahead. Pass a mono sample
+  or a stereo pair in floating-point Q23 units before clipping the mix.
+  A peak on either side reduces both channels by the same amount. Gain
+  recovers with an 80 ms time constant. DJFM drives this stage directly.
+- `MasterBus` runs three-band EQ, a feed-forward compressor, makeup gain,
+  and the same `Limiter`. Its mono graph port accepts Q23. For a wide mixer,
   pass a signed sum in Q23 units to `process_sample` before it saturates.
   `ChannelMixer::with_dry_headroom(3)` accommodates four boosted tracks.
   Restore those three bits when summing the dry bus with the wet returns.

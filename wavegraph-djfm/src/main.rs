@@ -46,6 +46,8 @@ pub struct Status {
     /// Audible delay division for A, B, and Master on the accepted block.
     intervals: [Option<u8>; 3],
     levels: [[u8; 2]; 2],
+    /// Peak gain reduction on the stereo master, in whole dB.
+    reduction_db: u8,
     xruns: u32,
     /// Last two output blocks with a dropout on the LCD's 100 Hz clock.
     misses: [u32; 2],
@@ -136,6 +138,7 @@ impl Status {
             self.rows = done.rows;
             self.intervals = done.intervals;
             self.levels = done.levels;
+            self.reduction_db = done.reduction_db;
             #[cfg(feature = "browser")]
             {
                 self.locked = done.locked;

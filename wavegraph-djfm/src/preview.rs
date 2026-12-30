@@ -30,7 +30,7 @@ const STILLS: [usize; 5] = [120, 195, 285, 442, 550];
 /// Sample the performance at eight panel sweeps per quarter note. Pair
 /// each simulated switch snapshot with the detents from that same sweep.
 fn perform(controls: &mut Controls, tick: usize) {
-    use Button::{Fx, Glo, Play, Rec, Sel};
+    use Button::{Env, Fx, Play, Rec, Sel};
     use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Presets, Select};
 
     let beat = tick / 8;
@@ -38,10 +38,10 @@ fn perform(controls: &mut Controls, tick: usize) {
     let buttons: &[Button] = match (beat, sub) {
         (0 | 8 | 55, 0) => &[Play],
         (7, 0) => &[Rec],
-        (12, 0) => &[Glo],
+        (12, 0) => &[Env],
         (16, 0) => &[Fx, Sel],
         (24 | 25 | 34 | 46, 0) => &[Sel],
-        (28, 0) => &[Sel, Glo],
+        (28, 0) => &[Sel, Env],
         (48, 0) => &[Fx],
         _ => &[],
     };
@@ -89,7 +89,7 @@ fn perform(controls: &mut Controls, tick: usize) {
             _ => 0,
         },
     );
-    debug_assert!(controls.leds(&mut Default::default(), 0).is_on(Glo));
+    debug_assert!(controls.leds(&mut Default::default(), 0).is_on(Env));
 }
 
 fn image(file: File, pixels: &[Rgb565]) -> io::Result<()> {
@@ -372,6 +372,7 @@ pub(crate) fn run() -> io::Result<()> {
         }
         block.settings = controls.decks;
         block.fx = controls.fx;
+        block.drive_db = controls.master_drive();
         mixer.render(first as u64, &mut block);
         let mut pcm = [[0; 2]; OUTPUT_FRAMES];
         block.write(&mut pcm);

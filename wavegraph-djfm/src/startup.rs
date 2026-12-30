@@ -172,7 +172,7 @@ mod tests {
             for tick in 0..256 {
                 let leds = c.leds(&mut lights, tick);
                 assert!(!leds.is_on(Button::Seq));
-                for button in [Button::Glo, Button::Fx] {
+                for button in [Button::Env, Button::Glo, Button::Fx] {
                     assert!(leds.is_on(button), "{button:?} dark at tick {tick}");
                 }
             }
@@ -261,7 +261,7 @@ mod tests {
             Some(Animation::Pulse(Rate::Slow))
         );
         assert!(c.buttons()[Id::Sel].available());
-        assert!(!c.buttons()[Id::Env].available());
+        assert!(c.buttons()[Id::Env].is_on());
         assert!(!c.browser.open);
         assert_eq!(c.browser.pop(), None);
 
@@ -342,15 +342,17 @@ mod tests {
     fn home_still_returns_to_decks_and_keeps_the_radio_active() {
         let mut c = Controls::boot();
         assert!(!c.buttons()[Id::Env].available());
+        assert!(!c.buttons()[Id::Arp].available());
         press(&mut c, Button::Env);
         assert_eq!(c.retry, 0);
         c.pairing_failed = true;
-        assert!(c.buttons()[Id::Env].available());
-        press(&mut c, Button::Env);
+        assert!(c.buttons()[Id::Arp].available());
+        press(&mut c, Button::Arp);
         assert_eq!(c.retry, 1);
-        assert!(!c.buttons()[Id::Env].available());
+        assert!(!c.buttons()[Id::Arp].available());
         press(&mut c, Button::Home);
         assert_eq!(c.startup, Startup::Running);
+        assert!(c.buttons()[Id::Env].is_on());
         assert!(!c.browser.open);
     }
 

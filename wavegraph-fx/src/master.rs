@@ -1,6 +1,7 @@
 //! Three-band EQ, feed-forward compression and sample-peak limiting on the dry/wet sum.
 
 use crate::eq::{Bands, GainRamp, band_gain};
+use crate::limiter::{FULL, Limiter};
 use wavegraph_core::sample::I24;
 use wavegraph_core::{Port, Process, ProcessContext};
 
@@ -36,7 +37,6 @@ pub enum MasterControls {
     Dynamics(Option<Dynamics>),
 }
 
-const FULL: f32 = 8_388_608.0;
 const WINDOW: u8 = if cfg!(feature = "short-detector-probe") {
     4
 } else {
@@ -47,11 +47,11 @@ fn gain(db: i8) -> f32 {
     libm::powf(10.0, f32::from(db) / 20.0)
 }
 
-/// Mono master insert. EQ, compression, makeup and limiting all operate
+/// Master insert. EQ, compression, makeup, and limiting all operate
 /// before the final Q23 conversion. Use [`Self::process_sample`] to pass a
 /// wide bus sum directly without first clipping it to a signal port.
-/// The compressor observes consecutive 16-sample peaks (four in the detector probe). The independent
-/// zero-lookahead limiter acts on every sample, including the first transient.
+/// The compressor observes consecutive 16-sample peaks (four in the
+/// detector probe). The independent [`Limiter`] acts on every sample.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MasterBus {
     bands: Bands,
@@ -60,16 +60,14 @@ pub struct MasterBus {
     dynamics: bool,
     inv_threshold: f32,
     curve: [f32; 2],
-    ceiling: f32,
+    limiter: Limiter,
     attack: f32,
     release: f32,
-    limit_release: f32,
     peak: f32,
     pending: u8,
     target: f32,
     comp_gain: f32,
     comp_rate: f32,
-    limit_gain: f32,
 }
 
 #[allow(
@@ -84,9 +82,7 @@ impl MasterBus {
         reason = "Audio clock fits the precision of the filters"
     )]
     pub fn new(rate_hz: u32) -> Option<Self> {
-        if rate_hz == 0 {
-            return None;
-        }
+        let limiter = Limiter::new(rate_hz)?;
         let rate = rate_hz as f32;
         let ms = |t: f32| -libm::expm1f(-1000.0 / (t * rate));
         Some(Self {
@@ -96,16 +92,14 @@ impl MasterBus {
             dynamics: false,
             inv_threshold: 1.0 / FULL,
             curve: [1.0; 2],
-            ceiling: FULL,
+            limiter,
             attack: ms(15.0),
             release: ms(150.0),
-            limit_release: ms(80.0),
             peak: 0.0,
             pending: WINDOW,
             target: 1.0,
             comp_gain: 1.0,
             comp_rate: 0.0, // Both gains start at unity until the first detector window.
-            limit_gain: 1.0,
         })
     }
 
@@ -123,7 +117,7 @@ impl MasterBus {
                 let slope = 2.0 / f32::from(d.ratio_x2.clamp(2, 16)) - 1.0;
                 self.curve = [libm::powf(1.5, slope), crate::octave_ratio(slope)];
                 gains[3] = gain(d.makeup_db.min(12).cast_signed());
-                self.ceiling = FULL * gain(d.ceiling_db.clamp(-12, 0));
+                self.limiter.set_ceiling_db(d.ceiling_db);
             }
             MasterControls::Dynamics(None) => {
                 self.dynamics = false;
@@ -133,7 +127,7 @@ impl MasterBus {
                 self.target = 1.0;
                 self.comp_gain = 1.0;
                 self.comp_rate = self.release;
-                self.limit_gain = 1.0;
+                self.limiter.reset();
             }
         }
         self.gains.set(gains);
@@ -186,24 +180,13 @@ impl MasterBus {
         }
         self.comp_gain += self.comp_rate * (self.target - self.comp_gain);
         let boosted = x * self.comp_gain * self.gains.current[3];
-        let out = if self.limit_gain == 1.0 {
-            boosted
-        } else {
-            self.limit_gain += self.limit_release * (1.0 - self.limit_gain);
-            boosted * self.limit_gain
-        };
-        if out.abs() > self.ceiling {
-            self.limit_gain = self.ceiling / boosted.abs();
-            self.ceiling.copysign(out)
-        } else {
-            out
-        }
+        self.limiter.process_sample(boosted)
     }
 
     /// Current compressor and limiter gain, excluding makeup. Unity means no gain reduction.
     #[must_use]
     pub fn dynamics_gain(&self) -> f32 {
-        self.comp_gain * self.limit_gain
+        self.comp_gain * self.limiter.gain()
     }
 
     /// Add stereo returns to a wide, centered Q23 bus. The EQ filters mid and
@@ -228,10 +211,12 @@ impl MasterBus {
         let side = self.side_bands.tick((left - right) * 0.5, &self.gains);
         let mut stereo = [sum + side, sum - side];
         if self.dynamics {
+            // One of sum +/- side adds the two magnitudes, so their sum
+            // is the stereo peak. Drive both detectors once with that
+            // peak, then use their shared gains on each channel.
             let _ = self.compress(sum.abs() + side.abs());
             for sample in &mut stereo {
-                *sample = (*sample * self.comp_gain * makeup * self.limit_gain)
-                    .clamp(-self.ceiling, self.ceiling);
+                *sample = self.limiter.apply_gain(*sample * self.comp_gain * makeup);
             }
         }
         stereo.map(I24::from_pcm_f32)

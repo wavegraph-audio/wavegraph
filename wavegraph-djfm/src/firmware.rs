@@ -414,13 +414,13 @@ mod app {
             let mut intro = crate::startup::Intro::Pending;
             #[cfg(feature = "browser")]
             let mut watch = false;
-            let (settings, fx, master) = self.shared().input.lock(|(c, m)| {
+            let (settings, fx, drive_db, master) = self.shared().input.lock(|(c, m)| {
                 #[cfg(feature = "browser")]
                 {
                     intro = c.intro;
                     watch = c.watch_cues();
                 }
-                (c.decks, c.fx, *m)
+                (c.decks, c.fx, c.master_drive(), *m)
             });
             // On a hop with cold flash, CPU1 can finish just after the
             // IRQ. The released DAC half is still writable. As in the
@@ -475,6 +475,7 @@ mod app {
             self.driver.request(|block, host| {
                 block.settings = settings;
                 block.fx = fx;
+                block.drive_db = drive_db;
                 #[cfg(feature = "browser")]
                 {
                     block.intro = intro;

@@ -1,8 +1,9 @@
 //! Fixed-size panels share one pair of clocks and one set of meter readings.
 //! In FX, the first pair of knobs edits the strip's two inserts. The
-//! second pair edits the selected deck or master. Both stereo meters
-//! stay visible in the bottom six rows.
+//! second pair edits the selected deck or master. GLO replaces those
+//! controls with the final limiter. Both editors keep the stereo meters.
 use super::*;
+use crate::controls::MAX_DRIVE_DB;
 #[cfg(feature = "browser")]
 use crate::radio::LinkState;
 
@@ -278,7 +279,7 @@ pub(super) fn link_label(link: LinkState) -> (heapless::String<40>, Ink) {
         LinkState::Ready(false) => ("BLE MIDI UNENCRYPTED", APRICOT),
         LinkState::PairFailed(code) => {
             return (
-                text(format_args!("BLE PAIR FAILED {code:02X}  ENV TO RETRY")),
+                text(format_args!("BLE PAIR FAILED {code:02X}  ARP TO RETRY")),
                 warning,
             );
         }
@@ -521,7 +522,7 @@ impl<P: Stored> Canvas<'_, P> {
     }
 
     /// The same unboxed letter and focus triangle identify the deck in
-    /// all three views and the picker's destination hint.
+    /// every view and the picker's destination hint.
     pub(super) fn deck_label(&mut self, i: usize, x: u16, y: u16, focus: usize) {
         self.small(x + 3, y, ["A", "B"][i], DECK[i]);
         if focus == i {
@@ -707,6 +708,75 @@ impl<P: Stored> Canvas<'_, P> {
         Area::new(0, top, 240, 14)
     }
 
+    /// Keep the stored drive visible for A/B comparisons. Only the meter
+    /// follows the audio worker, so a transient never repaints the dial.
+    pub(super) fn master_strip(
+        &mut self,
+        y: u16,
+        ctl: &Controls,
+        old: Option<&Controls>,
+        [prior, reduction]: [u8; 2],
+    ) -> Option<Area> {
+        let mut dirty = None;
+        if old.is_none() {
+            self.rect(0, y, 240, 43, BLACK);
+            self.rect(0, y, 240, 13, INK);
+            self.rect(1, y + 1, 40, 11, DYNAMICS);
+            self.small(21, y + 2, "MASTER", INK);
+            self.bold(72, y, "LIMITER", WHITE);
+            self.small(56, y + 16, "K1 DRIVE", MUTED);
+            self.small(143, y + 17, "GAIN REDUCTION", MUTED);
+            dirty = Some(Area::new(0, y, 240, 43));
+        }
+
+        let state = |c: &Controls| (c.programmed_drive() != 0, c.master_drive() != 0);
+        if old.is_none_or(|p| state(p) != state(ctl)) {
+            let (label, hint, fill, ink) = match state(ctl) {
+                (false, _) => ("DRY", "TURN K1", EDGE, WHITE),
+                (_, false) => ("BYPASS", "SEL ENABLE", EDGE, WHITE),
+                _ => ("ON", "SEL BYPASS", DYNAMICS, INK),
+            };
+            self.rect(104, y + 1, 44, 11, fill);
+            self.small(126, y + 2, label, ink);
+            self.rect(170, y + 1, 70, 11, INK);
+            self.small(205, y + 2, hint, WHITE);
+            Area::new(104, y + 1, 136, 11).include(&mut dirty);
+        }
+        let drive = ctl.programmed_drive();
+        if old.is_none_or(|p| p.programmed_drive() != drive) {
+            self.rect(0, y + 14, 32, 28, BLACK);
+            self.rect(32, y + 27, 48, 13, BLACK);
+            let max = u16::from(MAX_DRIVE_DB);
+            let percent = (100 * u16::from(drive) + max / 2) / max;
+            self.dial(
+                16,
+                y + 27,
+                u8::try_from(percent).expect("drive percentage"),
+                DYNAMICS,
+            );
+            let sign = if drive == 0 { "" } else { "+" };
+            self.bold(56, y + 27, &text(format_args!("{sign}{drive} dB")), WHITE);
+            Area::new(0, y + 14, 80, 28).include(&mut dirty);
+        }
+        if old.is_none() || prior != reduction {
+            self.rect(192, y + 15, 46, 13, BLACK);
+            let sign = if reduction == 0 { "" } else { "-" };
+            self.bold(
+                215,
+                y + 15,
+                &text(format_args!("{sign}{reduction} dB")),
+                DYNAMICS,
+            );
+            // One segment per dB, growing leftward from unity at the right.
+            for db in 0..MAX_DRIVE_DB {
+                let ink = if db < reduction { DYNAMICS } else { EDGE };
+                self.rect(224 - 11 * u16::from(db), y + 30, 10, 8, ink);
+            }
+            Area::new(103, y + 15, 135, 23).include(&mut dirty);
+        }
+        dirty
+    }
+
     /// Two 56-pixel inserts and two 64-pixel Beat FX controls follow K1-K4.
     /// The route, algorithm, and bypass state sit above depth and interval.
     pub(super) fn strip(
@@ -749,8 +819,8 @@ impl<P: Stored> Canvas<'_, P> {
         };
         let mut dirty = None;
         if old.is_none() {
-            self.rect(0, y, 240, 50, BLACK);
-            dirty = Some(Area::new(0, y, 240, 50));
+            self.rect(0, y, 240, 43, BLACK);
+            dirty = Some(Area::new(0, y, 240, 43));
         }
         let i = ctl.insert_deck();
         for (x, channel) in [(0, Channel::Filter), (56, Channel::Reverb)] {
@@ -886,8 +956,7 @@ impl<P: Stored> Canvas<'_, P> {
     }
 
     pub(super) fn meters(&mut self, y: u16, ctl: &Controls, levels: [[u8; 2]; 2]) -> Area {
-        let fx = ctl.bank != Bank::Mix;
-        let (first, inset, pitch, h) = if fx {
+        let (first, inset, pitch, h) = if ctl.bank != Bank::Mix {
             (y + 44, 0, 6, 2)
         } else {
             // A 17-pixel badge and a four-pixel gap leave room for
@@ -1101,6 +1170,61 @@ mod tests {
         Canvas(&mut frame).strip(56, &ctl, Some(&old), [None; 2]);
         assert_eq!(frame[70 * WIDTH + 115], Rgb565::BLACK);
         assert_eq!(frame[58 * WIDTH + 155], Rgb565::from(INK));
+    }
+
+    #[test]
+    fn master_drive_and_reduction_leave_held_waveforms_and_deck_meters_alone() {
+        use fm1_controls::{Button, Encoder};
+
+        let mut ctl = Controls::new();
+        let mut status = Status {
+            rows: [37, 1290],
+            levels: [[255, 160], [110, 72]],
+            ..Status::default()
+        };
+        let mut screen = Screen::new();
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        let mut fresh = frame;
+        ctl.bank = Bank::Fx;
+        screen.draw(&mut frame, &ctl, status);
+        let mut lcd = frame;
+        let editor = Area::new(0, 56, 240, 43);
+        let meter = Area::new(103, 71, 135, 23);
+        let header = Area::new(104, 57, 136, 11);
+        for (press, drive, reduction, area) in [
+            (Some(Button::Glo), 0, 0, editor),
+            (None, 6, 0, Area::new(0, 57, 240, 41)),
+            (None, 6, 0, Area::new(0, 70, 80, 28)),
+            (None, 0, 12, meter),
+            (None, 0, 4, meter),
+            (Some(Button::Sel), 0, 4, header),
+            (None, 0, 0, meter),
+            (Some(Button::Sel), 0, 0, header),
+            (Some(Button::Fx), 0, 0, editor),
+        ] {
+            ctl.apply(
+                |button| Some(button) == press,
+                |_| false,
+                |encoder| if encoder == Encoder::Knob1 { drive } else { 0 },
+            );
+            status.reduction_db = reduction;
+            let dirty = screen.draw(&mut frame, &ctl, status);
+            assert_eq!(dirty, [None, Some(area), None, None, None, None]);
+            for row in area.y..area.y + area.h {
+                let x = usize::from(row) * WIDTH + usize::from(area.x);
+                let span = x..x + usize::from(area.w);
+                lcd[span.clone()].copy_from_slice(&frame[span]);
+            }
+            Screen::new().draw(&mut fresh, &ctl, status);
+            assert!(lcd == fresh, "stale pixels after {area:?}");
+            if ctl.bank == Bank::Master {
+                for db in 0..MAX_DRIVE_DB {
+                    let ink = if db < reduction { DYNAMICS } else { EDGE };
+                    assert_eq!(lcd[86 * WIDTH + 224 - 11 * usize::from(db)], ink);
+                }
+            }
+            assert_eq!(screen.draw(&mut frame, &ctl, status), [None; 6]);
+        }
     }
 
     #[test]

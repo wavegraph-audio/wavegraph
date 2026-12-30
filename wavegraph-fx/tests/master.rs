@@ -1,13 +1,81 @@
 //! Measure the master transfer curve, each EQ band and the limiter's recovery.
 use wavegraph_core::sample::I24;
 use wavegraph_core::{Event, Process, ProcessContext};
-use wavegraph_fx::{Dynamics, MasterBus, MasterControls};
+use wavegraph_fx::{Dynamics, Limiter, MasterBus, MasterControls};
 
 const RATE: u32 = 48_000;
 const RAIL: i32 = 1 << 23;
 
 fn master() -> MasterBus {
     MasterBus::new(RATE).expect("audio clock")
+}
+
+#[test]
+fn limiter_catches_either_polarity_and_resets_without_losing_the_ceiling() {
+    assert!(Limiter::new(0).is_none());
+    let mut limiter = Limiter::new(RATE).expect("audio clock");
+    let full = 8_388_608.0;
+    assert_eq!(limiter.process_sample(-2.0 * full), -full);
+    assert_eq!(limiter.gain(), 0.5);
+    limiter.set_ceiling_db(-100);
+    assert_eq!(limiter.gain(), 0.5);
+    let peak = limiter.process_sample(full);
+    assert!((f64::from(peak) - f64::from(RAIL) * 10_f64.powf(-12.0 / 20.0)).abs() < 1.0);
+    limiter.reset();
+    assert_eq!(limiter.gain(), 1.0);
+    assert_eq!(limiter.process_sample(-full), -peak);
+    limiter.set_ceiling_db(1);
+    assert_eq!(limiter.process_sample(8.0 * full), full);
+}
+
+#[test]
+fn stereo_links_either_side_and_releases_once_per_frame() {
+    for rate in [8_000_u32, 44_100, 48_000, 96_000] {
+        let mut mono = Limiter::new(rate).expect("audio clock");
+        let mut stereo = mono;
+        for frame in [[-33_554_432.0, 8_388_608.0], [8_388_608.0, 33_554_432.0]] {
+            let output = stereo.process_stereo(frame);
+            assert_eq!(output, frame.map(|x| x * 0.25));
+            let _ = mono.process_sample(33_554_432.0);
+            let frames = u64::from(rate) * 80 / 1000;
+            for _ in 0..frames {
+                let probe = mono.process_sample(2.0);
+                assert_eq!(stereo.process_stereo([2.0, -1.0]), [probe, -0.5 * probe]);
+                assert_eq!(stereo.gain(), mono.gain());
+            }
+            // After one time constant 1/e of the initial 0.75 gap remains.
+            assert!((f64::from(mono.gain()) - (1.0 - 0.75 / core::f64::consts::E)).abs() < 0.00001);
+        }
+    }
+}
+
+#[test]
+fn unity_compressor_and_standalone_limiter_share_the_stereo_envelope() {
+    let mut bus = master();
+    let mut limiter = Limiter::new(RATE).expect("audio clock");
+    for db in [0, -3, -12, -1, 0] {
+        limiter.set_ceiling_db(db);
+        bus.edit(MasterControls::Dynamics(Some(Dynamics {
+            threshold_db: 0,
+            ratio_x2: 2,
+            makeup_db: 0,
+            ceiling_db: db,
+        })));
+        for [left, right] in [[3 * RAIL, -RAIL], [0, 0], [RAIL / 4, -4 * RAIL], [64, -32]] {
+            // Multiples of 32 keep the mid/side conversion exact here.
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "Each test input fits exactly in f32."
+            )]
+            let frame = [left, right].map(|x| x as f32);
+            let output = limiter.process_stereo(frame);
+            assert_eq!(
+                bus.process_stereo(0, left, right),
+                output.map(I24::from_pcm_f32)
+            );
+            assert_eq!(bus.dynamics_gain(), limiter.gain());
+        }
+    }
 }
 
 #[test]

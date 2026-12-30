@@ -33,9 +33,10 @@ For the USB player or the standalone demo, see
 ## Controls
 
 An illuminated function button is available on the current page.
-GLO stays available on the decks and in the library. On the USB decks,
+ENV and GLO stay available on the decks and in the library. On the USB decks,
 SEQ glows dimly once a track is assigned and brightly while linked.
-FX blinks while its panel is open. EDIT controls key lock in MIX.
+FX and GLO blink while their respective panels are open.
+EDIT controls key lock in MIX.
 LFO lights when Key Sync is available and blinks when engaged.
 When SEL controls Beat FX, it glows dimly in bypass and brightly when engaged.
 PLAY/STOP shows amber when stopped and green when playing. PLAY/STOP
@@ -45,11 +46,12 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
 | --- | --- | --- | --- | --- |
 | MIX | Pitch A | Gain A | Gain B | Pitch B |
 | FX | Filter | Reverb | Beat depth | Beat interval |
+| GLO | Limiter drive | | | |
 
 - Turn PRESETS toward A (left) or B (right). PLAY stops or resumes the
   focused deck. REC stops it and returns to the first downbeat.
   In DJFM, colored bars above and below the deck information show focus.
-  MIX, FX, and the library show a plain A or B beside each title.
+  MIX, FX, GLO, and the library show a plain A or B beside each title.
   A solid right-pointing triangle marks the focused deck even when
   both tracks are paused.
   Boxed A and B badges appear only beside the MIX meters. The focused
@@ -63,11 +65,19 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
   also leave focus alone.
 - Pitch spans +/-8% in 0.1% steps. Gain spans 0 to 100%, starting at 70%.
   MASTER controls the final output.
-- GLO hides or restores both horizontal overviews. The USB browser keeps
+- ENV hides or restores both horizontal overviews. The USB browser keeps
   the playhead centered. The built-in records use a fixed white playhead
   at row 118. The detail lanes keep their recorded amplitudes even
   at zero gain. The meters show each strip after gain and before MASTER.
   Elapsed is record time. Remaining accounts for pitch.
+- Press GLO to open the master limiter. Every boot starts **DRY** at
+  0 dB. Turn K1 clockwise for more level, one dB per click up to +12 dB.
+  The gain reduction meter shows how much boost the limiter takes back
+  on peaks. SEL switches between the boosted mix and a dry comparison
+  without losing the setting. It lights brightly when active, dims in
+  bypass, and goes dark at 0 dB. Turn K1 back to zero to clear the boost.
+  GLO or HOME closes the panel and leaves the sound alone. The limiter
+  works with either deck or master Beat FX selected.
 - Press FX and turn SELECT to edit A, B, or Master. Changing the selection
   leaves the sound and transport focus alone. Each remembers its algorithm,
   interval, and depth. Press SEL to turn the selected effect on or off,
@@ -414,9 +424,10 @@ either end. SELECT navigates in the library and chooses which Beat FX
 to edit in FX. To return both channels to unity, turn SELECT back to
 center or move the controller crossfader. Turn the controller back on
 to check reconnection and lamp refresh. If pairing fails, hold HOME
-to record the error code and tap **ENV** to retry. For **BLE FAULT**,
-read the stage on HOME and restart the FM-1. Panel playback remains
-available.
+to record the error code. Outside the library, tap **ARP** (Automatic
+Re-Pair) to retry a failed pairing. In the library ARP rescans the drive.
+For **BLE FAULT**, read the stage on HOME and restart the FM-1. Panel
+playback remains available.
 
 ## USB file browser
 
@@ -1102,6 +1113,15 @@ these mixes require 368,400 and 384,000 audio bytes per second respectively,
 before filesystem and USB overhead. Repeat with WAV, swap decks, and try
 24-bit copies. Two 24-bit 48 kHz tracks need 576,000 bytes per second.
 
+With both decks playing, turn MASTER down before testing GLO. Listen
+for a change on opening the panel at 0 dB. There should be none.
+Raise K1 to +6 dB and compare with SEL. Try +12 dB with a master Echo
+tail and watch gain reduction, CPU1 PEAK, XR, and BUF. Check that the
+waveforms keep moving. Close the panel and reopen it to check recall.
+In the dark, watch a full GLO blink cycle and check SEL at full and
+dim brightness. Record the setting and any flicker. Check that ENV
+toggles the overviews independently and that restarting restores DRY.
+
 Set two distant pads on an MP3 and clear one while B plays. Stop
 both decks and let a four-beat master Echo fade. Wait for SAVE to
 finish without pressing it, restart, and reload the track. Check that
@@ -1324,7 +1344,7 @@ mkdir -p work
 head -c 288 /dev/zero > djfm.xip.bin
 cat wavegraph-djfm.bin >> djfm.xip.bin
 FM1_LCD_TIMED=1 fm1-emu --bin djfm.xip.bin --entry 0x02000120 --ms 1750 \
-    --keys '90:pot:830,200-260:PLAY,310:PRESETS:+1,450-505:PLAY,575-625:GLO,690-735:FX,755-810:SEL,825:K4:-7,910:K3:+3,980:SELECT:-1,1040-1090:SEL,1100:K1:+6,1180:ALGO:-1,1210:K2:+1,1290:K4:+1,1400-1680:HOME' \
+    --keys '90:pot:830,200-260:PLAY,310:PRESETS:+1,450-505:PLAY,575-625:ENV,690-735:FX,755-810:SEL,825:K4:-7,910:K3:+3,980:SELECT:-1,1040-1090:SEL,1100:K1:+6,1180:ALGO:-1,1210:K2:+1,1290:K4:+1,1400-1680:HOME' \
     --wav test.wav --snap 430,550,670,960,1200,1380,1620,1730
 ```
 
@@ -1413,6 +1433,15 @@ and right. A single gain ramp controls both channels. Reverb, Echo,
 Spiral, and Flanger process the center signal and preserve the difference
 between channels. Slicer gates both sides together. Only the built-in
 mono demos use fixed panning.
+
+The [master drive](src/audio/master.rs) feeds the same stereo-linked
+`wavegraph_fx::Limiter` as WaveGraph FM-1. It follows the final effects
+and precedes the physical MASTER control. It leaves the deck meters
+alone. A single gain follows the louder channel to preserve stereo
+balance. It catches sample peaks at 0 dBFS without lookahead or added
+latency, then releases with an 80 ms time constant. It does not measure
+intersample peaks. Drive and bypass changes ramp over one audio block.
+At steady 0 dB the original samples pass through unchanged.
 
 [CPU0](src/firmware.rs) scans the panel, submits completed audio, and
 sends one SPI window per changed rectangle. The USB image retains 57,600
