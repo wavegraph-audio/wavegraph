@@ -87,17 +87,19 @@
         <p>Bring B up and filter the lows out of A. Catch the last word on A with <a href="tutorial/#echo">a half-beat Echo</a>, then cut A's gain. The repeats carry the voice over the new drums.</p>
       </div>
     </section>
-    <section class="story" aria-labelledby="setup">
+    <section class="story" id="setup" aria-labelledby="setup-title">
       <div>
         <span class="tag">USB player / Firmware</span>
-        <h2 id="setup">Install DJFM on your FM-1.</h2>
+        <h2 id="setup-title">Install DJFM on your FM-1.</h2>
+        <div class="actions">
+          <a class="primary" href="https://github.com/wavegraph-audio/wavegraph/releases/download/wavegraph-djfm/v0.3.0/wavegraph-djfm-0.3.0.fwsc">Download DJFM v0.3.0 (.fwsc) <span aria-hidden="true">↓</span></a>
+        </div>
         <p>Use the USB-enabled black M-VAVE FM-1 (chip ID <code>0x6f01</code>). <strong>Back up your FM-1 first.</strong> DJFM replaces the current firmware and can’t read projects from <a href="/fm1/">WaveGraph FM-1</a> or other instruments.</p>
         <p>Disconnect the OTG adapter, start the FM-1 in M-Bootloader, and connect it directly to a trusted computer. Choose <strong>Firmware</strong> in <a href="https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md">M-Flasher</a> and select the downloaded <code>.fwsc</code> file. Leave power and USB connected until the update finishes, then restart.</p>
         <p>This release includes the Firmware Hub updater. While DJFM is running, MIDI software on the connected computer can start an update.</p>
       </div>
       <div>
         <div class="actions">
-          <a class="primary" href="https://github.com/wavegraph-audio/wavegraph/releases/download/wavegraph-djfm/v0.3.0/wavegraph-djfm-0.3.0.fwsc">Download DJFM v0.3.0 (.fwsc) <span aria-hidden="true">↓</span></a>
           <a href="https://github.com/wavegraph-audio/wavegraph/blob/19a40d92720aac0956f14ab8c4019bb9e51c42e5/wavegraph-djfm/INSTALL.md">Installation notes ↗</a>
           <a href="https://github.com/wavegraph-audio/wavegraph/releases/tag/wavegraph-djfm/v0.3.0">Release notes and files ↗</a>
           <a href="https://github.com/wavegraph-audio/wavegraph/releases/download/wavegraph-djfm/v0.3.0/SHA256SUMS">SHA-256 checksums ↓</a>

@@ -107,6 +107,7 @@
 .music .actions a { min-height: 46px; font-size: .94rem; gap: 14px; }
 .music .actions .primary { background: var(--accent); border-color: var(--accent); color: #071910; }
 .music .actions .primary:hover { background: white; }
+.story h2 + .actions { margin-top: 16px; }
 .story p:first-child, .story h3:first-child { margin-top: 0; }
 .music p a, .music li a, .music summary { text-decoration: underline; text-underline-offset: .21em; color: var(--accent); }
 .music p a:hover, .music li a:hover { color: white; }

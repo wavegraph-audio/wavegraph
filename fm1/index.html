@@ -92,18 +92,22 @@
         loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
         allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
     </section>
-    <section class="story" aria-labelledby="setup">
+    <section class="story" id="setup" aria-labelledby="setup-title">
       <div>
         <span class="tag">On the hardware</span>
-        <h2 id="setup">Install WaveGraph FM-1.</h2>
+        <h2 id="setup-title">Install WaveGraph FM-1.</h2>
+        <div class="actions">
+          <a class="primary" href="https://thefirmwarehub.com/firmware/wavegraphfm1/">Install via The Firmware Hub <span aria-hidden="true">↗</span></a>
+        </div>
         <p>Back up your FM-1 before flashing. Installation resets the writable sequencer bank. If you already run WaveGraph, <a href="https://github.com/wavegraph-audio/wavegraph/blob/main/wg338/README.md#synchronize-with-an-fm-1">save your bank with WG-338</a> first.</p>
         <p>Ready to mix your own tracks from USB? <a href="/djfm/">WaveGraph DJFM</a> is separate firmware for the same instrument.</p>
       </div>
-      <div class="actions">
-        <a class="primary" href="https://thefirmwarehub.com/firmware/wavegraphfm1/">Install via The Firmware Hub ↗</a>
-        <a href="https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/INSTALL.md">Installation notes ↗</a>
-        <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1">FM-1 manual ↗</a>
-        <a href="https://github.com/wavegraph-audio/wavegraph/releases">Firmware releases ↗</a>
+      <div>
+        <div class="actions">
+          <a href="https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/INSTALL.md">Installation notes ↗</a>
+          <a href="https://github.com/wavegraph-audio/wavegraph/tree/main/wavegraph-fm1">FM-1 manual ↗</a>
+          <a href="https://github.com/wavegraph-audio/wavegraph/releases">Firmware releases ↗</a>
+        </div>
       </div>
     </section>
   </main>
