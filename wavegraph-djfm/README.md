@@ -1266,7 +1266,7 @@ CARGO_TARGET_DIR=target/hub ./wavegraph-djfm/build.sh --firmware-hub
 
 The default player and demo use product ID `FM-1_128`.
 The Hub package and MIDI identity append the numeric version to 128.
-For example, 0.3.0-pre becomes `FM-1_12800300`. Set `FM1_FELUCCA_BSP`
+Both `0.3.0-rc.0` and `0.3.0` become `FM-1_12800300`. Set `FM1_FELUCCA_BSP`
 to a local Git repository containing the pinned loader to skip fetching.
 The [installation notes](INSTALL.md) describe the host's access.
 
@@ -1275,18 +1275,24 @@ from V15 and another custom firmware, query the identity after wake,
 swap a playing drive for the computer with a BLE controller connected,
 and install another firmware from DJFM. Check recovery on a test unit.
 
-Set the package version in `wavegraph-djfm/Cargo.toml` and update
-`Cargo.lock` in the release commit. Run `release-djfm.yml` manually with
-`registry_check` to test the packaged app against crates.io without
-publishing. For the first release, run
-`cargo publish --locked -p wavegraph-djfm` from a clean checkout of the
-tested commit. Once the crate is indexed, configure Trusted Publishing
-for `wavegraph-audio/wavegraph`, workflow `release-djfm.yml`, and environment
-`publish`. Tag that same commit as `wavegraph-djfm/v<package version>`.
+To set up Trusted Publishing for the first time, publish the release
+candidate to crates.io without pushing a DJFM tag. A tag also starts
+the firmware release, and the Hub ignores the prerelease suffix.
 
-The workflow checks the published crate's commit and directory before
-skipping an existing version. On subsequent tags it publishes the crate
-before starting the firmware release.
+1. Wait for `wavegraph-fx` 0.3.1 to appear on crates.io. Run
+   `release-djfm.yml` manually with `registry_check` enabled to test the
+   packaged app against published dependencies.
+2. From a clean checkout of the tested `0.3.0-rc.0` commit, run
+   `cargo publish --locked -p wavegraph-djfm`.
+3. In the crate's settings, add a GitHub trusted publisher for
+   `wavegraph-audio/wavegraph`, workflow `release-djfm.yml`, and environment
+   `publish`. Enable **Trusted Publishing Only**.
+
+For each stable release, set the version in `wavegraph-djfm/Cargo.toml`
+and update `Cargo.lock`. Tag the tested commit as
+`wavegraph-djfm/v<package version>`. The workflow publishes the crate
+before starting the firmware release. If that version already exists,
+the workflow verifies its source commit and directory before proceeding.
 
 Back up the unit before replacing the installed application. With
 M-Bootloader installed, hold REC while powering on, connect USB, choose

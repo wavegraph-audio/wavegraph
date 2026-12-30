@@ -76,7 +76,7 @@ wavegraph-dsp = { version = "0.3.0", path = "wavegraph-dsp" }
 wavegraph-envelopes = { version = "0.3.0", path = "wavegraph-envelopes" }
 wavegraph-fft = { version = "0.3.1", path = "wavegraph-fft", default-features = false }
 wavegraph-fm1-core = { version = "0.3.0", path = "wavegraph-fm1-core" }
-wavegraph-fx = { version = "0.3.0", path = "wavegraph-fx" }
+wavegraph-fx = { version = "0.3.1", path = "wavegraph-fx" }
 wavegraph-instrument = { version = "0.3.0", path = "wavegraph-instrument" }
 wavegraph-patterns = { version = "0.3.0", path = "wavegraph-patterns", default-features = false }
 wavegraph-rbox = { version = "0.3.0", path = "wavegraph-rbox", default-features = false }

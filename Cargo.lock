@@ -8149,7 +8149,7 @@ version = "0.3.0"
 
 [[package]]
 name = "wavegraph-djfm"
-version = "0.3.0-pre"
+version = "0.3.0-rc.0"
 dependencies = [
  "bytemuck",
  "critical-section",
@@ -8306,7 +8306,7 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-fx"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libm",
  "wavegraph-core",
