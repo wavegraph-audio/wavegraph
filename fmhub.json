@@ -1,10 +1,15 @@
 {
-  "what": "Make four-channel acid tracks with 303 bass synths, 808 and 909 drum machines, and many more instruments. Program patterns, record notes and mix each channel through its own effects.",
+  "displayname": "WaveGraph DJFM",
+  "what": "Mix two stereo tracks from a powered FAT32 USB drive. Scratch, sync tempo and key, and chop vocals with Slicer. Use the FM-1 controls or connect a Bluetooth MIDI DJ controller for jog wheels, hot cues, and beat loops. Plays MP3, AAC, FLAC, WAV, and AIFF.",
   "author": "DJ Cryptologist",
-  "kinds": ["groove"],
-  "play": "https://wavegraph.org/fm1/",
-  "cheat": "https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-fm1/README.md",
-  "image": "wavegraph-fm1/assets/tb-303.png",
-  "sounds": "licensed: Freesound, Producer Space, WaveGraph factory samples, Fugue State Audio cymbals and WaveEdit Online banks (CC0). AfterBirth MIDI patterns by verytired (MIT). Original WaveGraph boot cue and patterns (MIT or Apache-2.0).",
-  "verify": "hub-aae9d3fe"
+  "kinds": [
+    "other"
+  ],
+  "play": "https://wavegraph.org/djfm/demo/",
+  "cheat": "https://wavegraph.org/djfm/tutorial/",
+  "video": "https://www.youtube.com/watch?v=QjNdy8WtNwI",
+  "image": "wavegraph-djfm/assets/mixer.png",
+  "color": "#6EDECB",
+  "sounds": "own: WaveGraph synthesizes the startup scratch, the two browser demo tracks, and the codec test signals. The USB firmware plays music supplied by the user.",
+  "verify": "hub-62f72812"
 }
