@@ -7,6 +7,8 @@
 #[cfg(feature = "browser")]
 pub(crate) mod key_sync;
 #[cfg(feature = "browser")]
+mod octaves;
+#[cfg(feature = "browser")]
 mod pads;
 mod tempo;
 
@@ -14,7 +16,7 @@ mod tempo;
 use fm1_controls::Switch;
 use fm1_controls::{
     Button, Encoder, Leds, PianoKey, PlayColor, Scan,
-    buttons::{ButtonGroup, ButtonLights, FunctionButtonId as Id, FunctionButtons, Rate},
+    buttons::{ButtonGroup, ButtonLights, DimPwm, FunctionButtonId as Id, FunctionButtons, Rate},
     turn_bounded,
 };
 
@@ -316,6 +318,15 @@ impl Settings {
         true
     }
 
+    /// Scrubbing and nudging need audio at the current position.
+    fn platter_ready(&self) -> bool {
+        #[cfg(feature = "browser")]
+        if self.usb {
+            return self.usb_audio == crate::stream::State::Ready;
+        }
+        true
+    }
+
     /// PRESETS can move focus in the same sweep as PLAY. Refresh the
     /// transport bindings against the destination before reading the edge.
     fn transport(&self, buttons: &mut FunctionButtons) {
@@ -496,6 +507,13 @@ const BLACK: [[PianoKey; 2]; 2] = [
     [PianoKey::BLACK[9], PianoKey::BLACK[10]],
 ];
 
+/// Keep both PWM clocks with the scanner, outside the mixer snapshots.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PanelLights {
+    buttons: ButtonLights,
+    dim: DimPwm,
+}
+
 /// State updated once per completed, debounced panel sweep.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Controls {
@@ -518,6 +536,8 @@ pub struct Controls {
     pub(crate) load_indicator: [bool; 2],
     #[cfg(feature = "browser")]
     key_synced: [bool; 2],
+    #[cfg(feature = "browser")]
+    octave: Option<octaves::Press>,
     /// Sequence number and result of the latest SYNC request. Repeated
     /// presses can refresh the same notice without a clock in the controls.
     #[cfg(feature = "browser")]
@@ -576,6 +596,8 @@ impl Controls {
             load_indicator: [false; 2],
             #[cfg(feature = "browser")]
             key_synced: [false; 2],
+            #[cfg(feature = "browser")]
+            octave: None,
             #[cfg(feature = "browser")]
             sync_notice: (0, None),
             #[cfg(feature = "browser")]
@@ -672,19 +694,20 @@ impl Controls {
         true
     }
 
-    /// USB and MIDI can change the page between sweeps. Derive it from
-    /// live state for input, then again after dispatch for the next sweep.
-    /// Keep PWM history in the scanner, outside the mixer's snapshots.
+    #[cfg(test)]
     pub(crate) fn buttons(&self) -> FunctionButtons {
-        self.buttons_for(self.focus)
+        self.panel(self.focus).0
     }
 
-    fn buttons_for(&self, focus: usize) -> FunctionButtons {
+    /// USB and MIDI can change the page between sweeps. Bind the function
+    /// buttons and both platters from live state for input, then again after
+    /// dispatch for the lights. Modal pages leave both platters unbound.
+    fn panel(&self, focus: usize) -> (FunctionButtons, bool) {
         let mut buttons = FunctionButtons::new();
         #[cfg(all(feature = "browser", any(target_os = "none", test)))]
         if self.cue_save.busy() {
             buttons.register(Id::Save).steady();
-            return buttons;
+            return (buttons, false);
         } else if self.can_save() {
             let lamp = buttons.register(Id::Save);
             if self.cue_save == crate::hot_cues::Save::Failed {
@@ -696,7 +719,7 @@ impl Controls {
         buttons.register(Id::Home);
         #[cfg(feature = "led-lab")]
         if self.lab.register(&mut buttons) {
-            return buttons;
+            return (buttons, false);
         }
         #[cfg(feature = "browser")]
         if self.pairing_failed && !self.browser.open {
@@ -712,7 +735,7 @@ impl Controls {
             if self.startup.offers_sel() {
                 buttons.register(Id::Sel).pulse(Rate::Slow);
             }
-            return buttons;
+            return (buttons, false);
         }
 
         buttons.register_toggle(Id::Env).steady();
@@ -762,7 +785,7 @@ impl Controls {
             }
         }
         self.focused_buttons(&mut buttons, focus);
-        buttons
+        (buttons, true)
     }
 
     /// Bind the destination deck before sampling a simultaneous PRESETS
@@ -783,7 +806,7 @@ impl Controls {
         }
         #[cfg(feature = "browser")]
         if self.bank == Bank::Mix {
-            if self.key_fault || !deck.usb || !deck.loaded() {
+            if !self.can_edit_key(focus) {
                 buttons.unregister(Id::Edit);
             } else if deck.key_lock {
                 buttons.register(Id::Edit).steady();
@@ -800,6 +823,25 @@ impl Controls {
     pub fn scan(&mut self, scan: &Scan) {
         self.battery_low = scan.battery_low() == Some(true);
         self.route(scan, |encoder| scan.encoder_delta(encoder));
+    }
+
+    /// Recovery owns the chord on every page. Keep signaling a hold until
+    /// release so a full service queue can retry without also resetting key.
+    #[cfg(any(target_os = "none", test))]
+    pub(crate) fn scan_panel(
+        &mut self,
+        scan: &Scan,
+        recovery: &mut fm1_controls::TapHold,
+        now: u32,
+    ) -> bool {
+        let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
+        let reset = recovery.update_level(both, now);
+        self.scan(scan);
+        #[cfg(feature = "browser")]
+        if reset {
+            self.octave = None;
+        }
+        reset
     }
 
     #[cfg(feature = "browser")]
@@ -827,6 +869,9 @@ impl Controls {
             self.focus = index;
         }
         self.set_bpm(index, 0);
+        if self.octave.is_some_and(|press| press.deck.index() == index) {
+            self.octave = None;
+        }
         self.decks[index].set_usb(true);
         self.load_indicator[index] = true;
         #[cfg(feature = "browser")]
@@ -844,6 +889,7 @@ impl Controls {
     #[cfg(feature = "browser")]
     pub(crate) fn clear_usb(&mut self) {
         self.unlink();
+        self.octave = None;
         self.load_indicator = [false; 2];
         self.supplied = [false; 2];
         #[cfg(feature = "browser")]
@@ -895,8 +941,11 @@ impl Controls {
             0 => self.focus,
             direction => usize::from(direction > 0),
         };
-        let mut buttons = self.buttons_for(focus);
+        let (mut buttons, platters) = self.panel(focus);
         buttons.update(scan);
+        // A modal page that consumes this sweep also cancels a pending tap.
+        #[cfg(feature = "browser")]
+        let octave = self.octave.take();
         #[cfg(all(feature = "browser", any(target_os = "none", test)))]
         {
             use crate::hot_cues::Save;
@@ -976,9 +1025,11 @@ impl Controls {
             self.toggle_sync(self.focus);
         }
         if !browsing {
+            #[cfg(feature = "browser")]
+            let transposed = self.update_octaves(scan, octave, platters);
             if self.bank == Bank::Mix {
                 #[cfg(feature = "browser")]
-                if !fx && !glo && buttons[Id::Edit].available() {
+                if !transposed && !fx && !glo && buttons[Id::Edit].available() {
                     self.edit_key(&buttons, turn(Encoder::Algorithm));
                 }
             } else if self.bank == Bank::Fx {
@@ -1033,8 +1084,8 @@ impl Controls {
             if scrub != 0 || nudge != 0 {
                 self.load_indicator[i] = false;
             }
-            #[cfg(feature = "browser")]
-            if deck.usb && deck.usb_audio != crate::stream::State::Ready {
+            // REC can have started a seek earlier in this same sweep.
+            if !platters || !deck.platter_ready() {
                 deck.scrub = 0;
                 deck.nudge = 0;
                 continue;
@@ -1120,18 +1171,29 @@ impl Controls {
     }
 
     /// One PWM sample per complete sweep, independent of LCD traffic.
-    pub fn leds(&self, lights: &mut ButtonLights, tick: u32) -> Leds {
+    pub fn leds(&self, lights: &mut PanelLights, tick: u32) -> Leds {
         let mut leds = Leds::default();
         #[cfg(feature = "browser")]
         let tick = self.startup.lamp_tick(tick);
-        lights.apply(&self.buttons(), &mut leds, tick);
-        // The two-second recovery chord is available on every page.
-        leds.set(Button::OctaveDown, true);
-        leds.set(Button::OctaveUp, true);
+        let (buttons, platters) = self.panel(self.focus);
+        lights.buttons.apply(&buttons, &mut leds, tick);
+        let dim = lights.dim.sample();
+        // OCT is outside FunctionButtons. Both labels stay readable for
+        // recovery even on pages without a deck to transpose.
+        #[cfg(feature = "browser")]
+        let shift = self.octave_offset(platters).unwrap_or(0);
+        #[cfg(not(feature = "browser"))]
+        let shift = 0;
+        leds.set(Button::OctaveDown, dim || shift < 0);
+        leds.set(Button::OctaveUp, dim || shift > 0);
         for (i, deck) in self.decks.iter().enumerate() {
-            for ([left, right], direction) in [(WHITE[i], deck.scrub), (BLACK[i], deck.nudge)] {
-                leds.set(left, direction < 0);
-                leds.set(right, direction > 0);
+            if platters && deck.platter_ready() {
+                let [back, forward] = WHITE[i];
+                leds.set(back, dim || deck.scrub < 0);
+                leds.set(forward, dim || deck.scrub > 0);
+                let [drag, push] = BLACK[i];
+                leds.set(drag, deck.nudge < 0);
+                leds.set(push, deck.nudge > 0);
             }
         }
         leds
@@ -1263,7 +1325,7 @@ mod tests {
     fn master_drive_is_opt_in_and_survives_page_changes_and_comparisons() {
         use fm1_controls::buttons::Animation;
         let mut c = Controls::new();
-        let mut lights = ButtonLights::default();
+        let mut lights = PanelLights::default();
         c.fx.enable(Route::Master, true);
         let original = c;
         assert_eq!(c.master_drive(), 0);
@@ -1355,7 +1417,7 @@ mod tests {
         sweep(&mut c, &[Button::Home, Button::Arp], &[], &[]);
         assert_eq!(c.retry, 0);
         assert!(c.buttons()[Id::Arp].available());
-        assert!(c.leds(&mut ButtonLights::default(), 0).is_on(Button::Arp));
+        assert!(c.leds(&mut PanelLights::default(), 0).is_on(Button::Arp));
         sweep(&mut c, &[Button::Arp], &[], &[]);
         assert_eq!(c.retry, 1);
         assert!(!c.buttons()[Id::Arp].available());
@@ -1525,7 +1587,7 @@ mod tests {
         use fm1_controls::buttons::Animation;
         use wavegraph_media::key::Key;
         let mut c = Controls::new();
-        let mut lights = ButtonLights::default();
+        let mut lights = PanelLights::default();
         assert!(!c.buttons()[Id::Lfo].available());
         for i in 0..2 {
             assert!(c.load_usb(i));
@@ -1618,7 +1680,7 @@ mod tests {
     #[test]
     fn key_lock_follows_focus_and_leaves_both_tempo_knobs_live() {
         use crate::stream::State;
-        use fm1_controls::buttons::{Animation, DimPwm};
+        use fm1_controls::buttons::Animation;
         let mut c = Controls::boot();
         assert!(!c.buttons()[Id::Edit].available());
         sweep(&mut c, &[Button::Home], &[], &[]);
@@ -1642,7 +1704,7 @@ mod tests {
             c.decks.map(|d| (d.key_lock, d.semitones)),
             [(false, 0), (true, -2)]
         );
-        let mut lights = ButtonLights::default();
+        let mut lights = PanelLights::default();
         assert!(c.leds(&mut lights, 0).is_on(Button::Edit));
         // Holding a toggle across a scan never retriggers it.
         let held = [Button::Edit.into()];
@@ -1658,7 +1720,7 @@ mod tests {
         sweep(&mut c, &[Button::Edit], &[], &[]);
         assert_eq!(c.buttons()[Id::Edit].animation(), Some(Animation::Dim));
         let mut dim = DimPwm::default();
-        let mut lights = ButtonLights::default();
+        let mut lights = PanelLights::default();
         for _ in 0..12 {
             assert_eq!(c.leds(&mut lights, 0).is_on(Button::Edit), dim.sample());
         }
@@ -1706,11 +1768,115 @@ mod tests {
     }
 
     #[test]
+    fn recovery_retries_while_held_and_never_applies_a_musical_tap() {
+        use Button::{OctaveDown, OctaveUp};
+        let mut c = Controls::new();
+        #[cfg(feature = "browser")]
+        {
+            assert!(c.load_usb(0));
+            c.decks[0].usb_audio = crate::stream::State::Ready;
+            c.decks[0].semitones = 2;
+        }
+        let original = c.decks;
+        let delay = 2 * fm1::time::Timers::CRYSTAL_HZ;
+        let mut recovery = fm1_controls::TapHold::new(delay);
+        let both = [OctaveDown.into(), OctaveUp.into()];
+        let single = &both[..1];
+        // Cross the TIMER4 wrap with a full service queue. Recovery must
+        // still be available on the next sweep when the queue drains.
+        let start = u32::MAX - 100;
+        let mut poll = |before: &[Switch], after: &[Switch], elapsed| {
+            let scan = Scan::from_switches(before, after);
+            c.scan_panel(&scan, &mut recovery, start.wrapping_add(elapsed))
+        };
+        assert!(!poll(&[], &both, 0));
+        assert!(!poll(&both, &both, delay - 1));
+        assert!(poll(&both, &both, delay));
+        assert!(poll(&both, &both, delay + 1));
+        assert!(!poll(&both, single, delay + 2));
+        assert!(!poll(single, &[], delay + 3));
+        assert_eq!(c.decks, original);
+    }
+
+    #[test]
+    fn scrub_keys_share_one_dim_clock_and_brighten_in_the_active_direction() {
+        let mut c = Controls::new();
+        let mut lights = PanelLights::default();
+        let mut dim = DimPwm::default();
+        for (notes, bright) in [
+            (&[][..], [false; 4]),
+            (&[53, 79], [true, false, false, true]),
+            (&[53, 55, 77, 79], [false; 4]),
+            (&[55, 77], [false, true, true, false]),
+            (&[], [false; 4]),
+        ] {
+            sweep(&mut c, &[], notes, &[]);
+            for _ in 0..12 {
+                let leds = c.leds(&mut lights, 0);
+                let idle = dim.sample();
+                let actual = [0, 1, 14, 15].map(|i| leds.is_on(PianoKey::WHITE[i]));
+                assert_eq!(actual, bright.map(|active| active || idle));
+                assert!(PianoKey::WHITE[2..14].iter().all(|&key| !leds.is_on(key)));
+                assert!(PianoKey::BLACK.iter().all(|&key| !leds.is_on(key)));
+            }
+        }
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn panel_only_scrub_lights_follow_readiness_on_each_deck() {
+        use crate::{radio::LinkState, stream::State};
+
+        let mut c = Controls::boot();
+        let mut lights = PanelLights::default();
+        let mut duty = |c: &Controls| {
+            let mut lit = [0_u8; 4];
+            for _ in 0..6 {
+                let leds = c.leds(&mut lights, 0);
+                for (i, key) in WHITE.into_iter().flatten().enumerate() {
+                    lit[i] = lit[i].saturating_add(u8::from(leds.is_on(key)));
+                }
+            }
+            lit
+        };
+        assert_eq!(duty(&c), [0; 4]);
+        c.startup.mount(true);
+        c.check_startup(0, LinkState::Scanning, false);
+        sweep(&mut c, &[Button::Sel], &[], &[]);
+        assert_eq!(duty(&c), [0; 4]);
+        assert!(c.load_usb(0));
+        sweep(&mut c, &[], &[53, 79], &[]);
+        assert_eq!(duty(&c), [0; 4]);
+        assert_eq!((c.decks[0].scrub, c.decks[1].scrub), (0, 0));
+
+        c.decks[0].usb_audio = State::Ready;
+        sweep(&mut c, &[Button::Sel], &[], &[(Presets, 1)]);
+        assert!(c.browser.open && c.focus == 1);
+        assert_eq!(duty(&c), [1, 1, 0, 0]);
+        assert!(c.load_usb(1));
+        c.decks[1].usb_audio = State::Ready;
+        sweep(&mut c, &[Button::Home], &[53, 79], &[]);
+        assert_eq!(duty(&c), [6, 1, 1, 6]);
+        assert_eq!((c.decks[0].scrub, c.decks[1].scrub), (-1, 1));
+
+        // REC changes readiness before the keys are sampled in this sweep.
+        sweep(&mut c, &[Button::Rec], &[79], &[]);
+        assert_eq!(c.decks[1].usb_audio, State::Seeking);
+        assert_eq!(c.decks[1].scrub, 0);
+        assert_eq!(duty(&c), [1, 1, 0, 0]);
+        c.decks[0].usb_audio = State::Failed;
+        c.decks[1].usb_audio = State::Ready;
+        assert_eq!(duty(&c), [0, 0, 1, 1]);
+        c.cue_save = crate::hot_cues::Save::Requested;
+        assert_eq!(duty(&c), [0; 4]);
+    }
+
+    #[test]
     fn both_platters_are_live_independent_of_focus_and_transport() {
         let mut c = Controls::new();
         sweep(&mut c, &[Button::Play], &[53, 78], &[]);
         assert_eq!((c.decks[0].scrub, c.decks[1].nudge), (-1, 1));
-        let mut lights = ButtonLights::default();
+        let mut lights = PanelLights::default();
         let leds = c.leds(&mut lights, 0);
         assert!(leds.is_on(PianoKey::WHITE[0]));
         assert!(leds.is_on(PianoKey::BLACK[10]));

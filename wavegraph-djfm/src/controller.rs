@@ -508,9 +508,7 @@ impl Surface {
                 }
             }
             Control::Browse(ticks) => controls.browser.browse(ticks),
-            Control::Load(deck) => controls
-                .browser
-                .controller_load(deck, decks[deck.index()].playing),
+            Control::Load(deck) => controls.browser.pick(deck, decks[deck.index()].playing),
             _ => return false,
         }
         true
@@ -712,10 +710,7 @@ mod tests {
         r.send([9, 0x91, 13, 127]);
         r.send([9, 0x92, 13, 127]);
         assert_eq!(r.controls.browser.pop(), Some(Command::Playing(Deck::A)));
-        assert_eq!(
-            r.controls.browser.pop(),
-            Some(Command::choose(Deck::B, Some(1)))
-        );
+        assert_eq!(r.controls.browser.pop(), Some(Command::choose(Deck::B, 1)));
         assert!(r.controls.decks[0].playing);
     }
 
@@ -735,8 +730,8 @@ mod tests {
         for (status, key, expected) in [
             (0x90, 0, Command::Select),
             (0x93, 0, Command::Back),
-            (0x91, 13, Command::choose(Deck::A, Some(1))),
-            (0x92, 13, Command::choose(Deck::B, Some(1))),
+            (0x91, 13, Command::choose(Deck::A, 1)),
+            (0x92, 13, Command::choose(Deck::B, 1)),
         ] {
             r.send([9, status, key, 127]);
             for release in [[9, status, key, 0], [8, status & 0xef, key, 64]] {
