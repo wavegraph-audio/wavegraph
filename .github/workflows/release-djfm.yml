@@ -96,3 +96,9 @@ jobs:
             --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" \
             --signer-workflow zvenson/fm1-build/.github/workflows/build.yml \
             --signer-digest 6caadfebef82a25185b370e3fbc8680e6e2d658d
+
+  pages:
+    needs: verify-release
+    permissions:
+      actions: write
+    uses: ./.github/workflows/pages.yml
