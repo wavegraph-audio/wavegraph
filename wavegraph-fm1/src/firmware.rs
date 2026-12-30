@@ -344,7 +344,7 @@ pub struct Frame {
 #[fm1_rticx::app(dispatchers = [SOFT0, SOFT1, SOFT2])]
 mod app {
     use super::render::{RenderBlock, Renderer, ScopeClock};
-    use wavegraph_fm1_core::{Driver, OutputHealth, Refilled, peer};
+    use wavegraph_fm1_core::{Driver, OutputHealth, Refilled, lamps::DimPwm, peer};
     wavegraph_fm1_core::dsp_worker!(static DSP: Renderer);
     use super::{Frame, Labels, Motion, Performance, Settings, Timing};
     use crate::{
@@ -383,7 +383,7 @@ mod app {
     use fm1_audio::{FRAME_RATE, OUTPUT_FRAMES, Output, Refill, Stats};
     use fm1_controls::{
         Button, Encoder, Leds, PianoKey, PianoTouch, Scan, TapHold, TouchControls,
-        buttons::{ButtonGroup, DimPwm, FunctionButtonId as Id, Recording},
+        buttons::{ButtonGroup, FunctionButtonId as Id, Recording},
     };
     use fm1_rticx::{
         bsp::{

@@ -30,11 +30,13 @@ pub(crate) mod usb;
 #[cfg(any(target_os = "none", test))]
 pub(crate) const READ_SECTORS: usize = 8;
 
+use crate::controls::Layer;
 pub(crate) use catalog::Catalog;
 use directory::{List, Path, ROWS};
 #[cfg(test)]
-use fm1_controls::Button;
+use fm1_controls::Scan;
 use fm1_controls::buttons::{FunctionButtonId as Id, FunctionButtons};
+use fm1_controls::{Button, layers};
 use fm1_fat32::{BlockDevice, Error, File, Volume};
 use heapless::String;
 use wavegraph_controller::Deck;
@@ -65,6 +67,8 @@ impl Load {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Command {
     Turn(i8),
+    // Keep explicit page jumps separate from continuous encoder turns.
+    Page(i8),
     Select,
     Choose(Load),
     Playing(Deck),
@@ -117,6 +121,8 @@ pub(crate) struct Input {
     pub open: bool,
     closing: bool,
     visit: u8,
+    page_key: Option<Button>,
+    pages: [bool; 2],
     pub home: u8,
     queue: [Option<Command>; 8],
 }
@@ -127,6 +133,8 @@ impl Input {
             open: false,
             closing: false,
             visit: 0,
+            page_key: None,
+            pages: [false; 2],
             home: 0,
             queue: [None; 8],
         }
@@ -148,14 +156,22 @@ impl Input {
     pub fn take(&mut self, discard: bool) -> (bool, Option<Command>) {
         if discard {
             self.queue.fill(None);
+            self.page_key = None;
+            self.pages = [false; 2];
         }
         (self.open, self.pop())
     }
 
     fn push(&mut self, action: Command) {
+        // A pending page tap belongs to the list under the finger. A
+        // folder change, load, or rescan on either surface takes priority.
+        if !matches!(action, Command::Turn(_) | Command::Page(_)) {
+            self.page_key = None;
+        }
         // A rescan invalidates all previous positions. On overflow reject
         // the whole burst so a Load can never follow a silently lost turn.
         if action == Command::Rescan {
+            self.pages = [false; 2];
             self.queue.fill(None);
         } else if self.queue[0] == Some(Command::Overflow) {
             return;
@@ -177,6 +193,8 @@ impl Input {
     }
 
     fn toggle(&mut self) {
+        self.page_key = None;
+        self.pages = [false; 2];
         self.open = !self.open;
         if self.open {
             self.visit = self.visit.wrapping_add(1);
@@ -238,11 +256,44 @@ impl Input {
         }
     }
 
-    /// Claim SELECT, SEL, and HOME for the entire transition sweep. All
+    /// Both lamps and taps follow the visible window after LCD scrolling.
+    pub(crate) fn pages(&self) -> [bool; 2] {
+        if self.open { self.pages } else { [false; 2] }
+    }
+
+    /// Ignore a redraw that finished after HOME and a new visit.
+    pub(crate) fn show_pages(&mut self, shown: &Self, pages: [bool; 2]) {
+        if self.open && shown.open && self.visit == shown.visit {
+            self.pages = pages;
+        }
+    }
+
+    // The router cancels a press when the direction becomes unavailable.
+    // A folder change or rescan between sweeps also retires page_key.
+    fn page(&mut self, keys: layers::Input<'_, Layer>) {
+        use Button::{OctaveDown as Down, OctaveUp as Up};
+        let pending = self.page_key.take();
+        self.page_key = [Down, Up]
+            .into_iter()
+            .find(|&key| keys.pressed(key) || (pending == Some(key) && keys.is_down(key)));
+        if let Some(key) = pending
+            && keys.released(key)
+        {
+            let rows = i8::try_from(ROWS).expect("one screen fits in a turn");
+            self.push(Command::Page(if key == Down {
+                rows.saturating_neg()
+            } else {
+                rows
+            }));
+        }
+    }
+
+    /// Claim SELECT, SEL, OCT, and HOME for the entire transition sweep. All
     /// transport, platter, gain, and FX knob edges continue to the mixer.
     pub fn panel(
         &mut self,
         buttons: &FunctionButtons,
+        keys: layers::Input<'_, Layer>,
         delta: i8,
         mix: bool,
         focus: usize,
@@ -271,6 +322,8 @@ impl Input {
             self.browse(delta);
             if buttons[Id::Sel].pressed() {
                 self.pick([Deck::A, Deck::B][focus], playing);
+            } else {
+                self.page(keys);
             }
         }
         true
@@ -333,7 +386,7 @@ pub(crate) struct Item {
 /// A snapshot contains no handles into a mount. It can outlive one redraw.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct View {
-    /// Distinguish navigations even when two folder labels truncate alike.
+    /// Start a fresh window on a folder change or an explicit page jump.
     pub location: u32,
     /// The FAT volume label, empty for an unnamed or unreadable drive.
     pub volume: String<11>,
@@ -353,6 +406,14 @@ pub(crate) struct View {
 }
 
 impl View {
+    pub(crate) fn pages(&self) -> [bool; 2] {
+        if self.offline.is_some() || self.usb_error || self.items.is_empty() {
+            [false; 2]
+        } else {
+            [self.offset != 0, self.more]
+        }
+    }
+
     fn push(&mut self, name: &str, icon: Icon, suffix: &str) {
         let mut line: Line = name.chars().take(NAME_CELLS).map(cell).collect();
         line.push_str(suffix).expect("reserved metadata cells");
@@ -550,15 +611,21 @@ impl<'a> Browser<'a> {
         } else {
             command
         };
-        if matches!(command, Command::Back)
+        // Page taps replace the six rows as a unit. Only an encoder
+        // turn should let View::follow slide the window by one row.
+        if matches!(command, Command::Back | Command::Page(_))
             || (matches!(command, Command::Select | Command::Choose(_)) && folder())
         {
             self.location = self.location.wrapping_add(1);
         }
         match command {
-            Command::Turn(_) | Command::Back | Command::Select | Command::Choose(_)
+            Command::Turn(_)
+            | Command::Page(_)
+            | Command::Back
+            | Command::Select
+            | Command::Choose(_)
                 if self.catalog.active
-                    && (matches!(command, Command::Turn(_) | Command::Back)
+                    && (matches!(command, Command::Turn(_) | Command::Page(_) | Command::Back)
                         || self.catalog.folder()) =>
             {
                 match self.catalog.navigate(volume, command, &mut refill).await {
@@ -571,7 +638,7 @@ impl<'a> Browser<'a> {
                     Ok(()) => {}
                 }
             }
-            Command::Turn(n) => self.list.turn(volume, n, &mut refill).await?,
+            Command::Turn(n) | Command::Page(n) => self.list.turn(volume, n, &mut refill).await?,
             Command::Back if self.list.path.is_empty() && self.catalog.available => {
                 self.catalog.active = true;
             }
@@ -817,6 +884,65 @@ mod tests {
         assert!(dwell.ready(2400));
         dwell.spent(false);
         assert!(!dwell.ready(2600));
+    }
+
+    #[test]
+    fn page_taps_clamp_at_both_ends_of_a_short_last_screen() {
+        let mut router = crate::controls::PanelRouter::new();
+        use Button::{OctaveDown as Down, OctaveUp as Up};
+        let files = [
+            "A       WAV",
+            "B       WAV",
+            "C       WAV",
+            "D       WAV",
+            "E       WAV",
+            "F       WAV",
+            "G       WAV",
+            "H       WAV",
+        ]
+        .map(|short| FileSpec {
+            short,
+            name: "",
+            long: false,
+            data: b"audio",
+        });
+        embassy_futures::block_on(async {
+            let mut volume = Volume::mount(RamCard::new(fat32_image(false, &files)))
+                .await
+                .expect("mount");
+            let mut catalog = Catalog::new();
+            let mut browser = Browser::mount(&mut volume, &mut catalog)
+                .await
+                .expect("files");
+            let mut c = Controls::new();
+            c.browser.select();
+            for (key, offset, row, moved) in [
+                (Down, 0, 0, false),
+                (Up, 6, 0, true),
+                (Up, 6, 0, false),
+                (Down, 0, 0, true),
+                (Down, 0, 0, false),
+            ] {
+                let before = browser.view();
+                let shown = c.browser;
+                c.browser.show_pages(&shown, before.pages());
+                let keys = [key.into()];
+                c.scan(&mut router, &Scan::from_switches(&[], &keys));
+                c.scan(&mut router, &Scan::from_switches(&keys, &[]));
+                if moved {
+                    let cmd = c.browser.pop().expect("one page");
+                    assert!(matches!(cmd, Command::Page(_)));
+                    browser
+                        .act(&mut volume, cmd, |_| false)
+                        .await
+                        .expect("page");
+                }
+                let view = browser.view();
+                assert_eq!(view.location != before.location, moved);
+                assert_eq!((view.offset, view.selected), (offset, row));
+                assert_eq!(c.browser.pop(), None);
+            }
+        });
     }
 
     #[test]

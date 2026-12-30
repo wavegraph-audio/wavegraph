@@ -82,6 +82,11 @@ impl View {
 }
 
 impl Screen {
+    /// Use the final LCD rows, which may straddle two USB snapshots.
+    pub(crate) fn pages(&self) -> [bool; 2] {
+        self.page.as_ref().map_or([false; 2], View::pages)
+    }
+
     pub(crate) fn set_page(&mut self, next: View) {
         self.next = Some(next);
     }
@@ -608,6 +613,7 @@ mod tests {
             let mut next = page(offset, selected);
             next.follow(&current);
             assert_eq!(next.offset, first);
+            assert_eq!(next.pages(), [true, true]);
             assert_eq!(
                 next.items[next.selected].title.as_str(),
                 (offset + selected).to_string().as_str()

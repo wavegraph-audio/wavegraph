@@ -127,8 +127,9 @@ mod tests {
     use crate::{Status, controller::Surface, controls::PanelLights};
     use fm1_controls::{
         Button, Encoder, Scan,
-        buttons::{Animation, DimPwm, FunctionButtonId as Id, Rate},
+        buttons::{Animation, FunctionButtonId as Id, Rate},
     };
+    use wavegraph_fm1_core::lamps::DimPwm;
 
     fn press(c: &mut Controls, button: Button) {
         c.apply(
@@ -228,7 +229,7 @@ mod tests {
         );
         assert_eq!(duty(&c, &mut lights, 2), 128);
         c.check_startup(130, LinkState::Connecting, false);
-        assert_eq!(duty(&c, &mut lights, 130), 5);
+        assert_eq!(duty(&c, &mut lights, 130), 8);
         assert_eq!(duty(&c, &mut lights, 258), 128);
 
         c.check_startup(300, LinkState::Ready(true), false);
@@ -241,20 +242,21 @@ mod tests {
 
     #[test]
     fn a_held_sel_neither_skips_pairing_on_mount_nor_loads_the_first_row() {
+        let mut router = crate::controls::PanelRouter::new();
         let mut c = Controls::boot();
         let sel = [Button::Sel.into()];
-        c.scan(&Scan::from_switches(&[], &sel));
+        c.scan(&mut router, &Scan::from_switches(&[], &sel));
         c.startup.mount(true);
         c.check_startup(1, LinkState::Scanning, false);
-        c.scan(&Scan::from_switches(&sel, &sel));
+        c.scan(&mut router, &Scan::from_switches(&sel, &sel));
         assert!(!c.browser.open);
-        c.scan(&Scan::from_switches(&sel, &[]));
+        c.scan(&mut router, &Scan::from_switches(&sel, &[]));
 
         // Even the dark part of a pulse is an active binding.
         let mut lights = PanelLights::default();
         assert!(!c.leds(&mut lights, 129).is_on(Button::Sel));
-        c.scan(&Scan::from_switches(&[], &sel));
-        c.scan(&Scan::from_switches(&sel, &sel));
+        c.scan(&mut router, &Scan::from_switches(&[], &sel));
+        c.scan(&mut router, &Scan::from_switches(&sel, &sel));
         assert_eq!(c.startup, Startup::Standalone);
         assert_eq!(
             c.buttons()[Id::Sel].animation(),
@@ -267,9 +269,9 @@ mod tests {
 
         // Only a new edge on the decks may open the picker. Holding that
         // second press must not activate the first row.
-        c.scan(&Scan::from_switches(&sel, &[]));
-        c.scan(&Scan::from_switches(&[], &sel));
-        c.scan(&Scan::from_switches(&sel, &sel));
+        c.scan(&mut router, &Scan::from_switches(&sel, &[]));
+        c.scan(&mut router, &Scan::from_switches(&[], &sel));
+        c.scan(&mut router, &Scan::from_switches(&sel, &sel));
         assert!(c.browser.open);
         assert_eq!(c.browser.pop(), None);
     }
@@ -358,10 +360,10 @@ mod tests {
 
     #[test]
     fn repeated_radio_polls_preserve_the_full_sel_fade_across_clock_wrap() {
+        let mut router = crate::controls::PanelRouter::new();
         let mut c = Controls::boot();
         c.startup.mount(true);
         let mut lights = PanelLights::default();
-        let mut octaves = DimPwm::default();
         let mut lit = [0_u16; 8];
         // Eleven 100 us columns form a sweep. Poll and render on that
         // cadence, crossing tick zero during the first half of the fade.
@@ -369,12 +371,11 @@ mod tests {
         for us in (0..2_560_000_u32).step_by(1_100) {
             let now = (u32::MAX - 63).wrapping_add(us / 10_000);
             c.check_startup(now, LinkState::Scanning, false);
-            c.scan(&Scan::default());
+            c.scan(&mut router, &Scan::default());
             let leds = c.leds(&mut lights, now);
             assert!(leds.is_on(Button::Home));
-            let dim = octaves.sample();
-            assert_eq!(leds.is_on(Button::OctaveDown), dim);
-            assert_eq!(leds.is_on(Button::OctaveUp), dim);
+            assert!(!leds.is_on(Button::OctaveDown));
+            assert!(!leds.is_on(Button::OctaveUp));
             assert!(!leds.is_on(Button::Fx));
             let count = &mut lit[usize::try_from(us / 320_000).expect("eight intervals")];
             *count = count.saturating_add(u16::from(leds.is_on(Button::Sel)));

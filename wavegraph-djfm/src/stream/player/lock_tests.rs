@@ -70,6 +70,7 @@ fn both_key_locked_decks_stay_locked_across_resident_loops() {
     reason = "Synthetic sine fits in +/-6000 PCM16."
 )]
 fn locked_decks_follow_separate_pitch_and_transport_clocks_and_bypass_on_reverse() {
+    let mut router = crate::controls::PanelRouter::new();
     use fm1_controls::{Button, Encoder, Scan};
 
     let mut queues = [Queue::new(), Queue::new()];
@@ -99,8 +100,8 @@ fn locked_decks_follow_separate_pitch_and_transport_clocks_and_bypass_on_reverse
     assert_eq!(panel.focus, 1);
     for button in [Button::Edit, Button::OctaveUp, Button::OctaveUp] {
         let key = [button.into()];
-        panel.scan(&Scan::from_switches(&[], &key));
-        panel.scan(&Scan::from_switches(&key, &[]));
+        panel.scan(&mut router, &Scan::from_switches(&[], &key));
+        panel.scan(&mut router, &Scan::from_switches(&key, &[]));
     }
     panel.apply(
         |_| false,

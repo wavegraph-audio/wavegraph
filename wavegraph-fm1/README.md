@@ -2073,12 +2073,11 @@ between the assets and the bank.
 The panel uses `fm1-controls` 0.3.1 for binding, color, and animation.
 Host tests use `Scan::from_switches` from `fm1` 0.3.3. WaveGraph
 chooses the actions for the page and feeds the quarter-note phase from
-the audio clock into the BSP. PLAY requests at least three lit sweeps
-in four. When an update is late, the scanner holds the transport color
-so a dark PWM slot cannot stretch across several sweeps. Dim SEL uses
-the BSP's fixed dim duty, independent of PLAY's pulse floor. The scanner
-advances `DimPwm` every 1.1 ms while dimmed, even when the UI repeats
-an image. That keeps the spacing between dim pulses even.
+the audio clock into the BSP. PLAY's minimum duty is 100/128. When an
+update is late, the scanner holds the transport color so a dark PWM
+slot cannot stretch across several sweeps. Dim SEL requests light
+once every five sweeps, just like DJFM. The scanner advances the dim
+clock every 1.1 ms while dimmed, even when the UI repeats an image.
 
 TIMER5 switches one column every 100 us at priority 6. The display
 multiplexes eleven columns. The shift register holds the current

@@ -50,13 +50,21 @@ Consult [wavegraph-ui/DESIGN.md](wavegraph-ui/DESIGN.md) when making UI
 design decisions in this workspace. It describes how to measure an
 instrument, allocate rack space, and keep drawing and input aligned.
 
-### Light every available FM-1 button
+### Light the controls for the current FM-1 page
 
-**If a player can press a labeled button here, they must be able to
-read it in the dark.** Apply this rule in WaveGraph FM-1 and DJFM,
-including ways out of pages, modifiers, chords, and long presses.
-OCT- and OCT+ follow the same rule. Piano keys have separate musical
-feedback.
+**Light a label when it helps the player use the current page.**
+Include ways out, modifiers, chords, and long presses that belong to
+the app. A system shortcut such as holding OCT- and OCT+ to enter
+M-Bootloader never justifies lighting a label on its own. Keep the
+shortcut working with the lamps off.
+
+In DJFM, reserve the OCT lamps for paging in the file picker. Light
+OCT- only when there are rows above the visible list and OCT+ only
+when there are rows below it. Leave both dark everywhere else, even
+when the focused deck accepts a transposition shortcut. WaveGraph
+FM-1 uses OCT for its keyboard register, FX banks, and sequencer
+bars. For paging, light only the directions that can move. Piano keys
+have separate musical feedback.
 
 The [fm1-controls button API](https://docs.rs/fm1-controls/latest/fm1_controls/buttons/)
 couples input to light. WaveGraph decides which actions belong on the
@@ -83,10 +91,11 @@ Call `update` once per complete sweep. Read edges and chords from
 the binding even during a blink's dark interval. Keep one `ButtonLights`
 across page changes and call `apply` once per sweep. Pass the audio
 clock's position via `LightTime::synced` for musical pulses. Let the
-BSP handle PWM and both PLAY/STOP colors. If the column interrupt can
-repeat an image, advance the BSP's `DimPwm` at each physical sweep
-boundary. Keep binding, gesture handling, and animation rendering out
-of the column interrupt.
+BSP handle pulse PWM and both PLAY/STOP colors. Use the shared
+`wavegraph_fm1_core::lamps` settings for pulse floors and dim duty.
+If the column interrupt can repeat an image, advance the dim clock
+at each physical sweep boundary. Keep binding, gesture handling, and
+animation rendering out of the column interrupt.
 
 Test input and lamp output together at boot and after changes to the
 page, focus, connected devices, or held modifiers. Include a chord in
@@ -95,7 +104,8 @@ dark on unbind. Verify the duty limits over a complete PWM cycle in
 CI. On hardware, watch a full fade in the dark. The label should stay
 readable at the bottom and the change in brightness should be clear.
 Record the selected setting and any visible flicker with the test
-results. Keep the calibrated default in the BSP so both apps inherit it.
+results. Keep board defaults in the BSP and share any WaveGraph
+adjustments across both apps.
 
 ### Bind external buttons and lamps together
 

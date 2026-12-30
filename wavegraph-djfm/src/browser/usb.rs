@@ -705,7 +705,7 @@ async fn session(
         });
         let moved = matches!(
             next,
-            Some(Command::Turn(_) | Command::Back | Command::Overflow)
+            Some(Command::Turn(_) | Command::Page(_) | Command::Back | Command::Overflow)
         );
         if current != dwell.visit || moved {
             browser.list.cancel_child();
@@ -721,7 +721,7 @@ async fn session(
             Some(action) => {
                 let operation = match action {
                     Command::Select | Command::Back if browser.catalog.active => "LIB/FILES",
-                    Command::Turn(_) => "LIST",
+                    Command::Turn(_) | Command::Page(_) => "LIST",
                     Command::Choose(_) => "LOAD",
                     _ => "FOLDER",
                 };

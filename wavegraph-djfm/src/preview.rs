@@ -8,7 +8,7 @@
 
 use crate::{
     audio::{Block, Mixer, Storage},
-    controls::Controls,
+    controls::{Controls, PanelRouter},
     screen::Screen,
 };
 use fm1_controls::{Button, Encoder, PianoKey, Scan, Switch};
@@ -29,7 +29,7 @@ const STILLS: [usize; 5] = [120, 195, 285, 442, 550];
 
 /// Sample the performance at eight panel sweeps per quarter note. Pair
 /// each simulated switch snapshot with the detents from that same sweep.
-fn perform(controls: &mut Controls, tick: usize) {
+fn perform(controls: &mut Controls, router: &mut PanelRouter, tick: usize) {
     use Button::{Env, Fx, Play, Rec, Sel};
     use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Presets};
 
@@ -54,12 +54,15 @@ fn perform(controls: &mut Controls, tick: usize) {
         _ => None,
     };
     if sub == 4 && matches!(beat, 5 | 6) {
-        controls.scan(&Scan::default());
+        controls.scan(router, &Scan::default());
         return;
     }
-    controls.apply(
-        |b| buttons.contains(&b),
-        |switch| key.is_some_and(|k| switch == Switch::Piano(k)),
+    let mut now: Vec<_> = buttons.iter().copied().map(Switch::Button).collect();
+    now.extend(key.map(Switch::Piano));
+    let before = if sub == 0 { &[][..] } else { now.as_slice() };
+    controls.route(
+        router,
+        &Scan::from_switches(before, &now),
         |encoder| match (encoder, beat, sub) {
             // Lower B for the scratch, launch on bar three, and blend.
             (Presets, 4 | 25 | 35 | 56, 0) => 1,
@@ -272,6 +275,8 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
         session.receive(&mut controls, status, [9, 0x90, 0, 127], 400);
         session.publish(&mut status);
         screen.draw(&mut pixels, &controls, status);
+        let shown = controls.browser;
+        controls.browser.show_pages(&shown, screen.pages());
         image(File::create(directory.join("library.ppm"))?, &pixels)?;
         for (packet, still) in [
             // Overtone, Phase Garden, Relay, Twelve Inch. Relay has
@@ -308,6 +313,8 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
                 .map_err(io::Error::other)?;
             screen.set_page(browser.view());
             screen.draw(&mut pixels, &controls, status);
+            let shown = controls.browser;
+            controls.browser.show_pages(&shown, screen.pages());
             if let Some(name) = still {
                 image(File::create(directory.join(name))?, &pixels)?;
             }
@@ -357,6 +364,7 @@ pub(crate) fn run() -> io::Result<()> {
     let mut mixer = Mixer::new(Box::leak(Box::new(Storage::new())));
     let mut block = Block::new();
     let mut controls = Controls::new();
+    let mut router = PanelRouter::new();
     #[cfg(feature = "browser")]
     let mut session = crate::session::Session::default();
     let mut screen = Screen::new();
@@ -368,7 +376,7 @@ pub(crate) fn run() -> io::Result<()> {
         // 128 beats/minute at eight ticks/beat gives 1024 ticks/minute.
         // Each tick and each video frame spans more than one DAC block.
         if first * 1024 >= tick * RATE * 60 {
-            perform(&mut controls, tick);
+            perform(&mut controls, &mut router, tick);
             #[cfg(feature = "browser")]
             controller(&mut session, &mut controls, &mut block.status, tick, first);
             tick += 1;
@@ -408,10 +416,11 @@ mod tests {
     #[test]
     fn controller_fade_keeps_b_playing_through_the_outro() {
         let mut controls = Controls::new();
+        let mut router = PanelRouter::new();
         let mut session = crate::session::Session::default();
         let mut status = crate::Status::default();
         for tick in 0..512 {
-            perform(&mut controls, tick);
+            perform(&mut controls, &mut router, tick);
             controller(
                 &mut session,
                 &mut controls,
@@ -429,8 +438,9 @@ mod tests {
     #[test]
     fn performance_edits_one_strip_while_the_other_is_live() {
         let mut controls = Controls::new();
+        let mut router = PanelRouter::new();
         for tick in 0..512 {
-            perform(&mut controls, tick);
+            perform(&mut controls, &mut router, tick);
             if tick % 8 != 0 {
                 continue;
             }

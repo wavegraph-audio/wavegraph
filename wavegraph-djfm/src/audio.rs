@@ -1552,7 +1552,7 @@ mod tests {
                 (0b0011, [I24::SILENCE; 2]),
                 (0b1111, signal),
             ] {
-                fx.pattern = Some(wavegraph_fx::StepPattern::from_bits(bits));
+                fx.pattern = wavegraph_fx::StepPattern::from_bits(bits);
                 assert!(unit.select(fx, false));
                 let mut samples = [signal; OUTPUT_FRAMES];
                 unit.process(clock, &mut samples);
