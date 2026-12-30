@@ -655,7 +655,26 @@ async fn session(
         // Move changes into the index before another LOAD can replace
         // either path. No path scan or index lookup on ordinary packets.
         let mut refreshed = false;
-        for (i, slot) in browser.loaded.iter().enumerate() {
+        for (i, slot) in browser.loaded.iter_mut().enumerate() {
+            // ANLZ can finish before or after the first audio packet.
+            // Apply once, on the same mount and assignment, without
+            // holding a flash borrow or input lock across a USB read.
+            if let Some(track) = slot
+                && track.pending_cues.is_some()
+                && let Some((rate, length)) = player.cue_clock(i)
+                && let Some(points) = track.pending_cues.take()
+            {
+                use crate::hot_cues::Change;
+                let (imported, change) = archive.borrow_mut().import(i, points, rate, length);
+                input(&mut |c| {
+                    imported.apply(&mut c.cues[i]);
+                    match change {
+                        Change::Staged => c.cue_save = c.cue_save.edited(),
+                        Change::Volatile => c.volatile_cues = true,
+                        Change::Unchanged => {}
+                    }
+                });
+            }
             if let Some((bpm, key)) = player.take_estimate(i)
                 && let Some(track) = slot
             {
@@ -744,6 +763,7 @@ async fn session(
                         },
                     )
                     .await?;
+                let mut import = false;
                 if let Some((i, revision)) = assigned
                     && let Some(track) = &browser.loaded[i]
                 {
@@ -751,10 +771,11 @@ async fn session(
                     let (bpm, key) = cache.lookup(track.cache_id, Some(track.file.size()));
                     // Assignment and restore run in one poll. No MIDI
                     // callback can edit the new deck between these steps.
-                    let cues =
+                    let (cues, missing) =
                         archive
                             .borrow_mut()
                             .attach(i, label.serial.get(), track.fingerprint);
+                    import = missing;
                     let source = track.visual.source_key(key);
                     input(&mut |controls| {
                         controls.cues[i] = cues;
@@ -777,7 +798,7 @@ async fn session(
                 // Yield the drive to the decoders between ANLZ sectors.
                 exchange.action.set("ANLZ");
                 let result = browser
-                    .analyze(&mut volume, &mut async |vol| {
+                    .analyze(&mut volume, import, &mut async |vol| {
                         exchange
                             .audio(player.pump_with_demand(vol, input, Some(&exchange.pcm)))
                             .await

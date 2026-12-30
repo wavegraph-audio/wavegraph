@@ -1349,6 +1349,15 @@ impl Player<'_> {
         })
     }
 
+    /// ANLZ times count milliseconds. Wait for the first decoded packet
+    /// before treating the queue's default 44.1 kHz as an actual rate.
+    /// A zero length means the decoder does not yet know the track end.
+    pub(crate) fn cue_clock(&self, index: usize) -> Option<(u32, u32)> {
+        access(self.readers[index].pipe, |q| {
+            (!matches!(q.decoder, Decoder::Idle)).then(|| (q.trace.rate(), q.trace.frames))
+        })
+    }
+
     pub fn attach(&mut self, index: usize, detail: Detail) {
         let reader = &mut self.readers[index];
         if reader.start.is_some() {
@@ -2079,10 +2088,12 @@ mod tests {
                 "/ANLZ0000.DAT".try_into().expect("path"),
                 "a.flac",
                 &mut Visual::default(),
+                None,
                 &mut async |_| Ok(()),
             )
             .await
             .expect("read")
+            .0
             .expect("detail");
             assert!(detail.rgb);
             let mut codec = decoder();
@@ -2158,10 +2169,12 @@ mod tests {
                 "/ANLZ0000.DAT".try_into().expect("path"),
                 "a.wav",
                 &mut Visual::default(),
+                None,
                 &mut async |_| Ok(()),
             )
             .await
             .expect("read")
+            .0
             .expect("detail");
             assert_eq!(
                 (detail.anchor.position(), detail.skip, detail.columns),
@@ -3146,6 +3159,7 @@ mod tests {
                 assert!(controls.load_usb(0));
                 let file = volume.open_file(name).await.expect("clock");
                 player.install(0, file, controls.decks[0].cue, [false; 2]);
+                assert_eq!(player.cue_clock(0), None, "no inherited sample rate");
                 for _ in 0..8 {
                     player
                         .pump(&mut volume, &mut |f| f(&mut controls))
@@ -3153,6 +3167,11 @@ mod tests {
                         .expect("decode");
                 }
                 assert_eq!(controls.decks[0].usb_audio, State::Ready);
+                let rate = if rate48 { 48_000 } else { 44_100 };
+                assert_eq!(
+                    player.cue_clock(0),
+                    Some((rate, u32::try_from(frames).expect("clip")))
+                );
                 access(&pipes[0], |q| {
                     let tag = if name.ends_with(".FLA") {
                         b"F-"

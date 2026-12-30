@@ -1,12 +1,40 @@
-//! Keep the PWAV overview and one FAT cursor at the scrolling waveform.
+//! Read hot cues, the PWAV overview, and one FAT cursor at the scrolling waveform.
 //! Prefer PWV5 color detail and fall back to monochrome PWV3.
 //! See the rekordbox ANLZ format notes linked from wavegraph_media::anlz.
 use super::Visual;
 use core::cell::Cell;
 use fm1_fat32::{BlockDevice, Error, File, Volume};
 use wavegraph_media::{ExportPath, anlz};
+use wavegraph_rbox::cues::{HotCueList, HotCues, hot_cues};
 
 pub(super) type Path = heapless::String<128>;
+
+// During analysis the catalog's trial decoder is idle. Borrow its space
+// for cue tags only. A full DAT or EXT can occupy several MiB.
+pub(crate) type CueBytes = heapless::Vec<u8, 7168>;
+
+/// The streaming reader lends the bytes after each 12-byte tag header.
+/// Reassemble just the cue sections in a minimal PMAI container so rbox
+/// owns record lengths, slot numbering, loop starts, and duplicate checks.
+fn cue_chunk(
+    bytes: &mut CueBytes,
+    tag: [u8; 4],
+    extra: u32,
+    offset: u32,
+    total: u32,
+    data: &[u8],
+) -> Option<()> {
+    if offset == 0 {
+        bytes.extend_from_slice(&tag).ok()?;
+        bytes
+            .extend_from_slice(&extra.checked_add(12)?.to_be_bytes())
+            .ok()?;
+        bytes
+            .extend_from_slice(&total.checked_add(12)?.to_be_bytes())
+            .ok()?;
+    }
+    bytes.extend_from_slice(data).ok()
+}
 
 /// The first slice of a waveform payload may start partway through a
 /// sector. Keeping its starting cursor makes CUE independent of the
@@ -108,12 +136,13 @@ async fn companion<D: BlockDevice>(
     path: &str,
     recording: &str,
     visual: &mut Visual,
+    mut tags: Option<&mut CueBytes>,
     service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
-) -> Result<Option<Detail>, Error<D::Error>> {
+) -> Result<(Option<Detail>, Option<HotCueList>), Error<D::Error>> {
     let mut file = match volume.open_file(path).await {
         Ok(file) if file.size() <= 4 * 1024 * 1024 => file,
         Err(Error::Device(error)) => return Err(Error::Device(error)),
-        _ => return Ok(None),
+        _ => return Ok((None, None)),
     };
 
     // Decode into scratch space first. An invalid tag late in the file
@@ -128,6 +157,12 @@ async fn companion<D: BlockDevice>(
     let mut expected = recording.trim_start_matches('/').encode_utf16();
     let mut first = true;
     let mut valid = true;
+    if let Some(tags) = tags.as_deref_mut() {
+        tags.clear();
+        tags.extend_from_slice(b"PMAI\0\0\0\x0c\0\0\0\0")
+            .expect("PMAI header");
+    }
+    let mut cues_fit = tags.is_some();
     let mut buffer = [0; 512];
     let result = anlz::read(
         &mut buffer,
@@ -160,6 +195,17 @@ async fn companion<D: BlockDevice>(
                 total,
                 data,
             } if &tag == b"PWV5" => color.visit(sector.get(), header_extra, offset, total, data),
+            anlz::Event::Other {
+                tag,
+                header_extra,
+                offset,
+                total,
+                data,
+            } if cues_fit && matches!(&tag, b"PCOB" | b"PCO2") => {
+                if let Some(tags) = tags.as_deref_mut() {
+                    cues_fit = cue_chunk(tags, tag, header_extra, offset, total, data).is_some();
+                }
+            }
             anlz::Event::Detail(bytes) => {
                 // Never concatenate disjoint PWV3 tags. The intervening
                 // header bytes would masquerade as waveform data.
@@ -187,7 +233,7 @@ async fn companion<D: BlockDevice>(
     match result {
         Err(anlz::Error::Read(Error::Device(error))) => return Err(Error::Device(error)),
         Ok(()) if valid => {}
-        _ => return Ok(None),
+        _ => return Ok((None, None)),
     }
     if fits && !overview.is_empty() && visual.overview.is_empty() {
         visual.overview = overview;
@@ -195,11 +241,24 @@ async fn companion<D: BlockDevice>(
     if visual.bpm == 0 {
         visual.bpm = tempo;
     }
-    Ok(match color {
+    // Publish only after all tags and the recording path passed validation.
+    // A damaged or oversized cue list must not cost the deck its waveform.
+    let cues = if let Some(tags) = tags
+        && cues_fit
+        && tags.len() > 12
+    {
+        let len = u32::try_from(tags.len()).expect("bounded cue buffer");
+        tags[8..12].copy_from_slice(&len.to_be_bytes());
+        hot_cues(tags).ok().flatten()
+    } else {
+        None
+    };
+    let detail = match color {
         ColorDetail::Found(rgb) => Some(rgb),
         _ if contiguous => detail,
         _ => None,
-    })
+    };
+    Ok((detail, cues))
 }
 
 pub(crate) async fn read<D: BlockDevice>(
@@ -207,19 +266,39 @@ pub(crate) async fn read<D: BlockDevice>(
     mut path: Path,
     recording: &str,
     visual: &mut Visual,
+    mut tags: Option<&mut CueBytes>,
     service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
-) -> Result<Option<Detail>, Error<D::Error>> {
-    let detail = companion(volume, &path, recording, visual, service).await?;
-    if detail.is_some_and(|d| d.rgb) {
-        return Ok(detail);
+) -> Result<(Option<Detail>, Option<HotCues>), Error<D::Error>> {
+    let (detail, basic) = companion(
+        volume,
+        &path,
+        recording,
+        visual,
+        tags.as_deref_mut(),
+        service,
+    )
+    .await?;
+    if tags.is_none() && detail.is_some_and(|d| d.rgb) {
+        return Ok((detail, None));
     }
-    // A DAT with monochrome detail can still have a color EXT companion.
-    // Keep the DAT cursor until the extension has passed all checks.
+    // An EXT can supply pads D-H even when the DAT already has color.
+    // Keep the first color cursor and select cues independently of it.
     let stem = path.len().saturating_sub(3);
     path.truncate(stem);
     path.push_str("EXT").map_err(|_| Error::NameTooLong)?;
-    let ext = companion(volume, &path, recording, visual, service).await?;
-    Ok(ext.filter(|d| d.rgb).or(detail).or(ext))
+    let (ext, extended) = companion(volume, &path, recording, visual, tags, service).await?;
+    let pixels = detail
+        .filter(|d| d.rgb)
+        .or(ext.filter(|d| d.rgb))
+        .or(detail)
+        .or(ext);
+    // As on desktop, only PCO2 makes the EXT authoritative. Even an
+    // explicitly empty extended list clears the legacy defaults.
+    let cues = match extended {
+        Some(HotCueList::Extended(points)) => Some(points),
+        _ => basic.map(HotCueList::points),
+    };
+    Ok((pixels, cues))
 }
 
 #[cfg(test)]
@@ -243,7 +322,7 @@ mod tests {
         data
     }
 
-    fn choose(dat: &[u8], ext: &[u8]) -> Detail {
+    fn analyze(dat: &[u8], ext: &[u8]) -> (Option<Detail>, Option<HotCues>) {
         let files = [
             FileSpec {
                 short: "ANLZ0000DAT",
@@ -267,12 +346,103 @@ mod tests {
                 "/ANLZ0000.DAT".try_into().expect("fixture"),
                 "A.wav",
                 &mut Visual::default(),
+                Some(&mut CueBytes::new()),
                 &mut async |_| Ok(()),
             )
             .await
             .expect("read")
-            .expect("detail")
         })
+    }
+
+    fn choose(dat: &[u8], ext: &[u8]) -> Detail {
+        analyze(dat, ext).0.expect("detail")
+    }
+
+    // PCP2 entries include variable-length comments. Vary the length
+    // to exercise the join between two USB sectors.
+    fn list(extended: bool, records: &[(u32, u8, u32)], length: u32) -> Vec<u8> {
+        let (tag, header, count, entry, kind, time) = if extended {
+            (b"PCO2", 20_u32, 16..18, b"PCP2", 16, 20..24)
+        } else {
+            (b"PCOB", 24_u32, 18..20, b"PCPT", 28, 32..36)
+        };
+        let mut bytes = tag.to_vec();
+        bytes.extend(header.to_be_bytes());
+        bytes.resize(usize::try_from(header).expect("header"), 0);
+        bytes[15] = 1;
+        bytes[count].copy_from_slice(&u16::try_from(records.len()).expect("count").to_be_bytes());
+        for &(slot, point, ms) in records {
+            let mut record = vec![0; usize::try_from(length).expect("test length")];
+            record[..4].copy_from_slice(entry);
+            record[7] = u8::try_from(kind).expect("entry header");
+            record[8..12].copy_from_slice(&length.to_be_bytes());
+            record[12..16].copy_from_slice(&slot.to_be_bytes());
+            record[kind] = point;
+            record[time.clone()].copy_from_slice(&ms.to_be_bytes());
+            bytes.extend(record);
+        }
+        let size = u32::try_from(bytes.len()).expect("tag");
+        bytes[8..12].copy_from_slice(&size.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn extended_hot_loops_and_sparse_points_override_dat_even_with_color_detail() {
+        let dat = file(12, &[COLOR, &list(false, &[(2, 1, 19)], 56)]);
+        let extended = list(true, &[(8, 2, 1500), (1, 1, 0)], 600);
+        let mut memory = list(true, &[(3, 1, 200)], 88);
+        memory[15] = 0;
+        for prefix in [465, 491, 499, 500, 511] {
+            let ext = file(prefix, &[&extended, &memory]);
+            let (detail, points) = analyze(&dat, &ext);
+            assert!(detail.expect("DAT color").rgb);
+            assert_eq!(
+                points.expect("extended"),
+                [Some(0), None, None, None, None, None, None, Some(1500)]
+            );
+        }
+        assert_eq!(
+            analyze(&dat, &file(12, &[&list(true, &[], 88)])).1,
+            Some([None; 8])
+        );
+        assert_eq!(
+            analyze(&dat, &file(12, &[&memory])).1.expect("DAT")[1],
+            Some(19)
+        );
+    }
+
+    #[test]
+    fn a_cue_bank_does_not_require_a_waveform_or_a_dat() {
+        let blank = file(12, &[]);
+        let legacy = file(12, &[&list(false, &[(2, 1, 700)], 56)]);
+        let ext = file(12, &[&list(true, &[(4, 1, 800)], 88)]);
+        let (detail, points) = analyze(&blank, &ext);
+        assert!(detail.is_none());
+        assert_eq!(points.expect("EXT")[3], Some(800));
+        assert_eq!(analyze(&legacy, &blank).1.expect("DAT")[1], Some(700));
+        assert_eq!(analyze(&blank, &legacy).1, None);
+    }
+
+    #[test]
+    fn corrupt_or_misdirected_ext_cannot_erase_valid_dat_cues() {
+        let dat = file(12, &[MONO, &list(false, &[(3, 1, 2300)], 56)]);
+        let valid = list(true, &[(1, 1, 1000)], 88);
+        let wrong_path = b"PPTH\0\0\0\x10\0\0\0\x1e\0\0\0\x0e\0/\0B\0.\0w\0a\0v\0\0";
+        for ext in [
+            file(12, &[&valid, wrong_path]),
+            file(12, &[&valid, &valid]),
+            file(12, &[&list(true, &[(1, 1, 0), (1, 1, 1)], 88)]),
+            file(12, &[&list(true, &[(1, 1, 0)], 7200)]),
+            file(12, &[&valid, b"bad"]),
+        ] {
+            let (waveform, points) = analyze(&dat, &ext);
+            assert!(waveform.is_some());
+            assert_eq!(points.expect("DAT")[2], Some(2300));
+        }
+        let ext = file(12, &[COLOR, &valid, &valid]);
+        let (detail, points) = analyze(&file(12, &[]), &ext);
+        assert!(detail.expect("valid waveform").rgb);
+        assert_eq!(points, None);
     }
 
     #[test]
@@ -358,9 +528,14 @@ mod tests {
                     .expect("FAT32");
                 let mut visual = Visual::default();
                 let path = "/ANLZ0000.DAT".try_into().expect("fixture");
-                let detail = read(&mut volume, path, "A.wav", &mut visual, &mut async |_| {
-                    Ok(())
-                })
+                let (detail, _) = read(
+                    &mut volume,
+                    path,
+                    "A.wav",
+                    &mut visual,
+                    Some(&mut CueBytes::new()),
+                    &mut async |_| Ok(()),
+                )
                 .await
                 .expect("read");
                 assert_eq!(visual.overview.as_slice(), &[1, 34, 31, 16]);

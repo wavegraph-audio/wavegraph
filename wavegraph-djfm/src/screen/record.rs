@@ -1401,8 +1401,13 @@ mod tests {
                 traces[i]
             });
             assert!(lcd == fresh, "stale SPI rectangle in step {step}");
-            let top = if controls.overview { 86_usize } else { 68 }
-                + if controls.bank == Bank::Mix { 0 } else { 20 };
+            let top = match controls.bank {
+                Bank::Fx => 106_usize,
+                Bank::Mix if controls.overview => 86,
+                Bank::Mix => 68,
+                Bank::Master if controls.overview => 106,
+                Bank::Master => 88,
+            };
             let head = top.midpoint(240) * WIDTH;
             if step == 0 {
                 assert_eq!(lcd[head + 3 * WIDTH + 84], FALLBACK);

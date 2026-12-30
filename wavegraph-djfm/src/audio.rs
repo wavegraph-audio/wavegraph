@@ -1,5 +1,5 @@
 //! Each stereo strip has independent left and right filter histories.
-//! The USB player adds three bands of EQ ahead of each filter. Both sides share
+//! Both players apply three bands of EQ ahead of each filter. Both sides share
 //! a fader and send their center signal to one room per strip. Independent
 //! Beat FX follow both faders. Master mode reuses A's unit after summing
 //! the dry strips, retiring both strip returns.
@@ -20,7 +20,6 @@ use wavegraph_fm1_core::{AudioBlock, OUTPUT_FRAMES, OutputBlock, Render};
 use wavegraph_fx::{
     Delay, DjFilter, Flanger, FlangerControls, Message, REVERB_SAMPLES, Slicer, SlicerControls,
 };
-#[cfg(feature = "browser")]
 use wavegraph_fx::{EqControls, ThreeBandEq};
 use wavegraph_lfo::PhaseControl;
 
@@ -79,6 +78,7 @@ impl Block {
                 lab: crate::led_lab::Report::IDLE,
                 rows: [0; 2],
                 intervals: [None; 3],
+                fx_steps: [None; 3],
                 levels: [[0; 2]; 2],
                 reduction_db: 0,
                 xruns: 0,
@@ -219,7 +219,6 @@ struct Deck {
     cue: u8,
     gain: i32,
     last: [I24; 2],
-    #[cfg(feature = "browser")]
     eq: [ThreeBandEq; 2],
     filter: [DjFilter<RATE>; 2],
     cutoff: i8,
@@ -238,6 +237,15 @@ struct Clock {
 }
 
 impl Clock {
+    /// Use the phase of the first sample in the accepted block. Pausing
+    /// removes the cursor so even the step directly under it can be edited.
+    fn key(self, division: u8) -> Option<u8> {
+        if self.delta == 0 {
+            return None;
+        }
+        Some(BeatFx::step_at(self.phase(division).phase?, division))
+    }
+
     /// A period is 2^division / 8 beats. Divide Q32 beat position and
     /// signed travel by that period to get turns and turns per frame.
     fn phase(self, division: u8) -> PhaseControl {
@@ -348,7 +356,10 @@ impl Platter {
 /// travel moves the modulation phase, while scratching and buffering
 /// leave the last delay tap in place. The result is (Q32 beats per DAC
 /// frame, signed Q32 beats advanced by this block).
+// Run the clock conversion once per block from flash to leave the
+// SRAM-resident worker room for the per-sample strip processing.
 #[cfg(feature = "browser")]
+#[inline(never)]
 fn usb_motion(s: &Settings, active: bool, stroke: Option<(i32, bool)>) -> (i64, i64) {
     if !active {
         return (0, 0);
@@ -485,7 +496,6 @@ impl Deck {
             cue: 0,
             gain: 0,
             last: [I24::SILENCE; 2],
-            #[cfg(feature = "browser")]
             eq: [ThreeBandEq::new(RATE).expect("positive rate"); 2],
             filter: [DjFilter::default(); 2],
             cutoff: 0,
@@ -504,7 +514,6 @@ impl Deck {
         // unity. A first knob move therefore starts from the current
         // bass and treble content. The EQ ramps edits over 64 samples
         // and preserves the exact Q23 input when all gains settle at 0 dB.
-        #[cfg(feature = "browser")]
         for (side, eq) in self.eq.iter_mut().enumerate() {
             eq.set_controls(EqControls {
                 db: s.eq,
@@ -829,6 +838,7 @@ impl BeatUnit {
                 });
             }
             Beat::Slicer => {
+                self.gate.set_pattern(fx.gate_pattern());
                 self.gate.set_controls(SlicerControls {
                     enabled: depth != 0,
                     depth: level(depth).unsigned_abs() as u8,
@@ -853,7 +863,6 @@ pub(crate) struct Mixer {
     #[cfg(feature = "browser")]
     keys: crate::key_lock::Processor,
     decks: [Deck; 2],
-    #[cfg(feature = "browser")]
     flat_eq: ThreeBandEq,
     beat: [BeatUnit; 2],
     drive: MasterDrive,
@@ -873,12 +882,10 @@ impl Mixer {
         // arrays leaves extra temporaries on CPU0's startup stack.
         let [a, b] = &mut store.rooms;
         let [first, second] = &mut store.lines;
-        #[cfg(feature = "browser")]
         let flat_eq = ThreeBandEq::new(RATE).expect("positive rate");
         Self {
             // Cache a pristine EQ so a cue can discard both crossover
             // histories without computing new filter poles on CPU1.
-            #[cfg(feature = "browser")]
             flat_eq,
             decks: [Deck::new(a), Deck::new(b)],
             beat: [first.unit(), second.unit()],
@@ -890,6 +897,47 @@ impl Mixer {
             next_scratch: Some(0),
         }
     }
+    // Keep the one-shot scratch and its startup checks out of the
+    // SRAM-resident worker loop once either deck takes over.
+    #[cfg(feature = "browser")]
+    #[inline(never)]
+    fn intro(&mut self, b: &mut Block, gap: u64) -> bool {
+        use crate::startup::Intro;
+
+        // The DAC is primed before the LCD task can even run. Return
+        // silent blocks advertising frame zero until its first flush.
+        // Once audible, count skipped DAC blocks too, so the picture
+        // and scratch follow the same head. HOME or a deck takes over
+        // permanently, including during a slow first USB enumeration.
+        if let Some(next) = self.next_scratch.take()
+            && b.intro != Intro::Skip
+            && b.settings.iter().all(|d| {
+                d.usb_audio == crate::stream::State::Empty
+                    && !d.playing
+                    && !d.hold
+                    && d.jog == 0
+                    && d.scrub == 0
+                    && d.cue == 0
+            })
+        {
+            let key = if next == 0 {
+                0
+            } else {
+                next.saturating_add(u16::try_from(gap / OUTPUT_FRAMES as u64).unwrap_or(u16::MAX))
+            };
+            if key < 350 {
+                if b.intro == Intro::Visible {
+                    tracks::scratch(key, &mut b.pcm);
+                    self.next_scratch = Some(key + 1);
+                } else {
+                    self.next_scratch = Some(0);
+                }
+                b.status.splash = Some(key);
+                return true;
+            }
+        }
+        false
+    }
 }
 impl Render for Mixer {
     type Block = Block;
@@ -899,46 +947,15 @@ impl Render for Mixer {
         self.next = first_frame.wrapping_add(OUTPUT_FRAMES as u64);
         b.pcm.fill([0; 2]);
         b.status.reduction_db = 0;
+        b.status.fx_steps = [None; 3];
         #[cfg(feature = "browser")]
         {
-            use crate::startup::Intro;
             b.status.splash = None;
             b.status.starvation = 0;
 
-            // The DAC is primed before the LCD task can even run. Return
-            // silent blocks advertising frame zero until its first flush.
-            // Once audible, count skipped DAC blocks too, so the picture
-            // and scratch follow the same head. HOME or a deck takes over
-            // permanently, including during a slow first USB enumeration.
-            if let Some(next) = self.next_scratch.take()
-                && b.intro != Intro::Skip
-                && b.settings.iter().all(|d| {
-                    d.usb_audio == crate::stream::State::Empty
-                        && !d.playing
-                        && !d.hold
-                        && d.jog == 0
-                        && d.scrub == 0
-                        && d.cue == 0
-                })
-            {
-                let key = if next == 0 {
-                    0
-                } else {
-                    next.saturating_add(
-                        u16::try_from(gap / OUTPUT_FRAMES as u64).unwrap_or(u16::MAX),
-                    )
-                };
-                if key < 350 {
-                    if b.intro == Intro::Visible {
-                        tracks::scratch(key, &mut b.pcm);
-                        self.next_scratch = Some(key + 1);
-                    } else {
-                        self.next_scratch = Some(0);
-                    }
-                    b.status.splash = Some(key);
-                    b.status.render_us = fm1::time::cycles().wrapping_sub(before).div_ceil(24);
-                    return;
-                }
+            if self.next_scratch.is_some() && self.intro(b, gap) {
+                b.status.render_us = fm1::time::cycles().wrapping_sub(before).div_ceil(24);
+                return;
             }
         }
         // The master borrows A's processor. A route change clears it via
@@ -968,7 +985,6 @@ impl Render for Mixer {
             // A cue invalidates just its own strip or the shared master.
             let jumped = d.cue != b.settings[i].cue;
             master_jumped |= jumped;
-            #[cfg(feature = "browser")]
             if jumped {
                 d.eq = [self.flat_eq; 2];
             }
@@ -990,9 +1006,14 @@ impl Render for Mixer {
                 {
                     master_clock = clock;
                 }
-                if !master && self.beat[i].select(b.fx.unit(Route::DECKS[i]), jumped) {
+                let fx = b.fx.unit(Route::DECKS[i]);
+                if !master && self.beat[i].select(fx, jumped) {
                     self.beat[i].process(clock, &mut samples);
                 }
+                // Preview bypassed effects at their requested interval.
+                // Master borrows A's delay so its fitted tap cannot clock A.
+                let fitted = if master { None } else { self.beat[i].interval };
+                b.status.fx_steps[i] = clock.key(fitted.unwrap_or(fx.division));
                 // The built-in records are mono. Only the standalone
                 // demos place A slightly left and B slightly right. For
                 // a half-scale direct sample d the far side is 7*d/8.
@@ -1050,6 +1071,8 @@ impl Render for Mixer {
         } else {
             [self.beat[0].interval, self.beat[1].interval, None]
         };
+        let division = b.status.intervals[2].unwrap_or(b.fx.unit(Route::Master).division);
+        b.status.fx_steps[2] = master_clock.key(division);
         b.status.render_us = fm1::time::cycles().wrapping_sub(before).div_ceil(24);
     }
 }
@@ -1297,7 +1320,6 @@ mod tests {
         assert!(heard_tail);
     }
 
-    #[cfg(feature = "browser")]
     #[test]
     fn channel_eq_preserves_neutral_samples_and_finishes_each_edit_in_half_a_block() {
         let mut mixer = player();
@@ -1383,6 +1405,7 @@ mod tests {
             enabled: true,
             depth: 100,
             division: 0,
+            ..BeatFx::new()
         }
     }
 
@@ -1508,6 +1531,35 @@ mod tests {
         assert!(samples[0][0].inner() > 0);
         assert!(samples.iter().all(|[l, r]| l.inner() == -r.inner()));
         assert_eq!(samples[64..], [[I24::SILENCE; 2]; 64]);
+    }
+
+    #[test]
+    fn editing_a_running_gate_changes_both_channels_at_the_displayed_key() {
+        let mut mixer = player();
+        let unit = &mut mixer.beat[0];
+        let mut fx = full(Beat::Slicer, Route::A);
+        fx.division = 3;
+        let signal = [1 << 20, -(1 << 20)].map(I24::new_unchecked);
+        for delta in [1, -1] {
+            let clock = Clock {
+                start: (1 << 31) + (1 << 29),
+                delta,
+                motor: 0,
+            };
+            assert_eq!(clock.key(fx.division), Some(2));
+            for (bits, expected) in [
+                (0b0100, signal),
+                (0b0011, [I24::SILENCE; 2]),
+                (0b1111, signal),
+            ] {
+                fx.pattern = Some(wavegraph_fx::StepPattern::from_bits(bits));
+                assert!(unit.select(fx, false));
+                let mut samples = [signal; OUTPUT_FRAMES];
+                unit.process(clock, &mut samples);
+                assert_eq!(samples[64..], [expected; 64]);
+            }
+        }
+        assert_eq!(Clock::default().key(3), None);
     }
 
     #[test]
@@ -1642,9 +1694,17 @@ mod tests {
             mixer.render(half * N, &mut b);
         }
         assert!(b.pcm.iter().any(|frame| *frame != [0; 2]));
+        let mut panel = Status::default();
+        assert_eq!(b.status.fx_steps[2], Some(0));
+        panel.refill(false, Some(&b.status), 0);
         b.settings[0].playing = false;
         mixer.render(4 * N, &mut b);
         assert_eq!(b.pcm[64..], [[0; 2]; 64]);
+        assert_eq!(b.status.fx_steps[2], Some(1));
+        panel.refill(true, None, 0);
+        assert_eq!(panel.fx_steps[2], Some(0));
+        panel.refill(false, Some(&b.status), 0);
+        assert_eq!(panel.fx_steps[2], Some(1));
     }
 
     #[cfg(feature = "browser")]

@@ -34,9 +34,13 @@ For the USB player or the standalone demo, see
 ## Controls
 
 An illuminated function button is available on the current page.
-ENV and GLO stay available on the decks and in the library. On the USB decks,
+FX borrows the overview space for EQ and turns ENV off while open.
+GLO opens the limiter. On the USB decks,
 SEQ glows dimly once a track is assigned and brightly while linked.
-FX and GLO blink while their respective panels are open.
+FX stays solid when all Beat FX are off. It blinks when Beat FX is on
+for A, B, or Master, even with the panel closed or the library open.
+Filter and reverb work independently of the FX lamp.
+GLO blinks while the limiter panel is open.
 EDIT controls key lock in MIX.
 LFO lights when Key Sync is available and blinks when engaged.
 When SEL controls Beat FX, it glows dimly in bypass and brightly when engaged.
@@ -48,7 +52,8 @@ the focused deck's active key shift.
 | Bank | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
 | MIX | Pitch A | Gain A | Gain B | Pitch B |
-| FX | Filter | Reverb | Beat depth | Beat interval |
+| FX, upper row | Filter | Reverb | Beat depth | Beat interval |
+| FX, EQ row | Low | Mid | High | |
 | GLO | Limiter drive | | | |
 
 - Turn PRESETS toward A (left) or B (right). PLAY stops or resumes the
@@ -68,7 +73,8 @@ the focused deck's active key shift.
   also leave focus alone.
 - Pitch spans +/-8% in 0.1% steps. Gain spans 0 to 100%, starting at 70%.
   MASTER controls the final output.
-- ENV hides or restores both horizontal overviews. The USB browser keeps
+- ENV hides or restores both horizontal overviews. Closing FX restores
+  your previous ENV setting. The USB browser keeps
   the playhead centered. The built-in records use a fixed white playhead
   at row 118. The detail lanes keep their recorded amplitudes even
   at zero gain. The meters show each strip after gain and before MASTER.
@@ -81,12 +87,19 @@ the focused deck's active key shift.
   bypass, and goes dark at 0 dB. Turn K1 back to zero to clear the boost.
   GLO or HOME closes the panel and leaves the sound alone. The limiter
   works with either deck or master Beat FX selected.
-- Press FX and turn SELECT to edit A, B, or Master. Changing the selection
-  leaves the sound and transport focus alone. Each remembers its algorithm,
-  interval, and depth. Press SEL to turn the selected effect on or off,
-  even with a controller attached. In MIX, SEL opens the USB library.
+- Press FX and turn PRESETS to choose A, B, or Master. A and B also
+  select that deck for transport and EQ. Master keeps the focused deck.
+  Each destination remembers its algorithm, interval, depth, and Slicer
+  pattern. Changing destinations leaves the running effects alone.
+- Turn SELECT right for EQ or left for the upper FX row. The lower row
+  shows the focused deck and its low, mid, and high gains, including
+  controller changes. K1 through K3 adjust them by 1 dB per click over
+  +/-12 dB. K4 is idle on this row. There is no separate master EQ.
+- On either row, press SEL to turn the selected Beat FX on or off.
+  If A has Echo on and you select B with its effect off, FX keeps blinking
+  and SEL dims. In the USB player, SEL opens the library from MIX.
 - Choose Echo, Spiral, Flanger, or Slicer with ALGORITHM. All three units
-  start at one beat. K4 doubles the interval at each step from 1/8 up to
+  start at one beat. On the upper row K4 doubles the interval from 1/8 to
   4 beats. Flanger also offers 8 and 16 beats. A longer sweep changes
   the modulation speed without increasing the audio buffer.
   Echo and Spiral can play a 4-beat delay down to 90 BPM. At slower
@@ -104,12 +117,11 @@ the focused deck's active key shift.
   stalls, or is held. Turning Master off leaves both deck effects off.
   Enabling either deck effect bypasses Master. Switching between Master
   and deck effects discards the previous tails.
-- K1 sweeps from low-pass through dry at center to high-pass. K2 sets
-  reverb from dry at the left. Both amounts stay live on each deck.
-  SELECT chooses the strip for K1 and K2. When editing Master, PRESETS
-  chooses the strip for these two knobs. The deck letter above each
-  insert shows its destination. K3 and K4 always follow SELECT.
-  Press FM-1 FX to show or hide the panel without changing the sound.
+- On the upper row, K1 sweeps from low-pass through dry at center to
+  high-pass. K2 sets reverb from dry at the left. Both inserts stay live
+  on each deck. The letters above K1 and K2 show their destination.
+  While editing Master, these inserts follow the focused deck. Press
+  FX to show or hide the panel without changing the sound.
 - Hold HOME to see completed LCD updates in the last roughly one-second
   window, XR (DMA releases with a gap, miss, or late write), and the peak
   mixer time since boot. A 128-frame block allows about 2,901 us.
@@ -120,12 +132,41 @@ the focused deck's active key shift.
 - Hold both OCT buttons for two seconds on any page to return to
   M-Bootloader. The hold consumes the tap.
 
+### Play and edit the Beat FX pattern
+
+In FX, a bright white key follows the selected effect's clock even in
+bypass. Echo and Spiral show the fitted interval when **FIT** appears.
+The light follows a backspin in reverse and disappears when the deck
+stops. For Echo, Spiral, and Flanger the outer keys still scrub.
+
+Choose Slicer with ALGORITHM. The white keys now edit the pattern on
+either row. An open step glows dimly and a rest stays dark. The current
+step lights at full brightness. Tap a key to flip that step. Holding it
+doesn't repeat the edit. Black keys still nudge.
+
+| Interval in beats | Active white keys, starting at the left |
+| --- | --- |
+| 1/8, 1/4, or 1/2 | 2 |
+| 1 | 4 |
+| 2 | 8 |
+| 4 | 16 |
+
+Try K4 at four beats with K3 at 100% to hear the rests clearly. The
+initial rhythm passes the first half of each cycle. The first edit
+repeats that starting rhythm across all 16 steps, then flips the tapped
+steps. Shortening the loop plays only the first keys. Turn K4 back up
+to restore the hidden steps. A, B, and Master each keep their pattern
+in RAM across algorithm changes and bypass until power-off.
+
+### Platter controls
+
 | Platter | Scrub back / forward | Drag / push |
 | --- | --- | --- |
 | A | F3 / G3 | F#3 / G#3 |
 | B | F5 / G5 | D#5 / F#5 |
 
-The outer two white keys on each side glow dimly when that deck is ready.
+Outside the Slicer editor, the outer two white keys on each side glow
+dimly when that deck is ready.
 Hold one to scrub at 1.25x, even when stopped. The active direction lights
 at full brightness. The outer two black keys stay dark until used.
 Hold one to bend a playing deck by four percentage points.
@@ -352,6 +393,26 @@ speed without moving the loop points. Pause, rim nudges, and changing
 pad banks keep the loop. Touching the platter top, scrubbing, or
 jumping to a cue exits it. SHIFT + LOOP is unmapped.
 
+### Loading rekordbox hot cues
+
+DJFM checks the local flash archive first. If the recording has no saved
+hot cue bank, DJFM follows the analysis path from the OneLibrary snapshot
+(`tracks.json`) or Device Library (`export.pdb`). It maps hot cues A
+through H to the matching pads and uses the start point of each hot loop.
+Memory cues stay separate. A saved main CUE alone still allows an import.
+**Files** can recall a cached bank but has no analysis path to import one.
+
+The extended list in the EXT file takes precedence over the DAT list,
+even when it is empty. DJFM skips a damaged list or one that exceeds
+the 7 KiB scratch space for cue tags in that file. A usable DAT still
+works if the EXT is missing or invalid.
+
+The first usable import schedules the same quiet save as a manual edit.
+After that the entire bank is local. You can set or clear any pad, even
+the last one. Re-exporting the same recording will leave that bank alone
+while it remains cached. An empty or unusable import does not take a
+cache entry. DJFM never writes to the USB drive.
+
 ### Saving USB cues
 
 Setting or moving the main cue and setting or clearing a hot cue update
@@ -381,8 +442,9 @@ to each marker wins at the next load. The main cue and all eight pads
 can coexist, including a main cue set at the start of the track.
 
 Existing hot cues load without a main cue. The first save after an
-edit upgrades the archive. Earlier firmware cannot read the larger
-record. Loading a track alone never requests a flash write.
+edit or import upgrades a legacy archive. Earlier firmware that only
+supports hot cues cannot read the larger record. Recalling a saved
+bank leaves flash untouched.
 
 An absent serial, unreadable store, or a cache full of unsaved or loaded
 records can leave edits in RAM only. Save before editing another full
@@ -429,8 +491,8 @@ Power off the controller while holding a platter. The FM-1 should release
 touch, bend, and momentary cue previews, keep the faders in place, and
 resume scanning. In MIX turn **SELECT** left toward A or right toward B. The
 FM-1 and controller share a crossfader. From center, eight detents reach
-either end. SELECT navigates in the library and chooses which Beat FX
-to edit in FX. To return both channels to unity, turn SELECT back to
+either end. SELECT navigates in the library and switches rows in FX.
+To return both channels to unity, turn SELECT in MIX back to
 center or move the controller crossfader. Turn the controller back on
 to check reconnection and lamp refresh. If pairing fails, hold HOME
 to record the error code. Outside the library, tap **ARP** (Automatic
@@ -1361,7 +1423,8 @@ This margin does not bound every interrupt interleaving.
 ### Local emulation
 
 For the panel demo in [fm1-emu][emu], prepend the 288 bytes between the
-emulator's XIP base and the application's first instruction.
+emulator's XIP base and the application's first instruction. The
+emulator calls the FM-1's SEL button `SCL` (matrix key 3).
 
 ```sh
 ./wavegraph-djfm/build-demo.sh
@@ -1370,7 +1433,7 @@ mkdir -p work
 head -c 288 /dev/zero > djfm.xip.bin
 cat wavegraph-djfm.bin >> djfm.xip.bin
 FM1_LCD_TIMED=1 fm1-emu --bin djfm.xip.bin --entry 0x02000120 --ms 1750 \
-    --keys '90:pot:830,200-260:PLAY,310:PRESETS:+1,450-505:PLAY,575-625:ENV,690-735:FX,755-810:SEL,825:K4:-7,910:K3:+3,980:SELECT:-1,1040-1090:SEL,1100:K1:+6,1180:ALGO:-1,1210:K2:+1,1290:K4:+1,1400-1680:HOME' \
+    --keys '90:pot:830,200-260:PLAY,310:PRESETS:+1,450-505:PLAY,575-625:ENV,690-735:FX,755-810:SCL,825:K4:-7,910:K3:+3,980:PRESETS:-1,1040-1090:SCL,1100:K1:+6,1180:ALGO:-1,1210:K2:+1,1290:K4:+1,1400-1680:HOME' \
     --wav test.wav --snap 430,550,670,960,1200,1380,1620,1730
 ```
 

@@ -10,6 +10,7 @@ use crate::radio::LinkState;
 // Leave three clear pixels on each side of the focus triangle. The
 // 30 six-pixel USB title cells start at x=18 and end before the divider.
 const TITLE_EDGE: u16 = 198;
+pub(super) const EQ_HEIGHT: u16 = 18;
 
 fn text(args: core::fmt::Arguments<'_>) -> heapless::String<40> {
     let mut out = heapless::String::new();
@@ -877,7 +878,66 @@ impl<P: Stored> Canvas<'_, P> {
                 }
             }
         }
+        self.equalizer(y + 43, ctl, old, &mut dirty);
         dirty
+    }
+
+    /// Match the three band centers to K1-K3. The fourth cell identifies
+    /// the focused deck and the row currently addressed by the encoders.
+    fn equalizer(
+        &mut self,
+        y: u16,
+        ctl: &Controls,
+        old: Option<&Controls>,
+        dirty: &mut Option<Area>,
+    ) {
+        use wavegraph_ui::{Painter, Point};
+        let focus = ctl.focus;
+        let accent = DECK[focus];
+        let redraw = old.is_none_or(|p| p.focus != focus || p.eq_row != ctl.eq_row);
+        for (i, (x, w, name)) in [(0, 56, "LOW"), (56, 56, "MID"), (112, 64, "HIGH")]
+            .into_iter()
+            .enumerate()
+        {
+            let db = ctl.decks[focus].eq[i];
+            if !redraw && old.is_some_and(|p| p.decks[focus].eq[i] == db) {
+                continue;
+            }
+            self.rect(x, y, w, EQ_HEIGHT, if ctl.eq_row { accent } else { PLATE });
+            self.rect(x + w - 1, y, 1, EQ_HEIGHT, BLACK);
+            let mut face = Embedded::new(self);
+            let center = Point::new(i32::from(x) + 9, i32::from(y) + 8);
+            let _ = face.fill_circle(Point::new(center.x - 8, center.y - 8), 17, SKIRT);
+            let _ = face.fill_circle(Point::new(center.x - 7, center.y - 7), 15, CAP);
+            let tip = dial_pointer((db + 12).unsigned_abs(), 24);
+            let _ = face.stroke_line(
+                center,
+                Point::new(center.x + tip.x, center.y + tip.y),
+                2,
+                POINTER,
+            );
+            let cx = x + (w + 18) / 2;
+            self.small(cx, y, name, if ctl.eq_row { INK } else { accent });
+            let sign = if db > 0 { "+" } else { "" };
+            self.small(
+                cx,
+                y + 8,
+                &text(format_args!("{sign}{db} dB")),
+                if ctl.eq_row { INK } else { WHITE },
+            );
+            Area::new(x, y, w, EQ_HEIGHT).include(dirty);
+        }
+        if redraw {
+            self.rect(176, y, 64, EQ_HEIGHT, PLATE);
+            let label = ["EQ A", "EQ B"][focus];
+            for (x, w, label, selected) in
+                [(178, 23, "FX", !ctl.eq_row), (203, 35, label, ctl.eq_row)]
+            {
+                self.rect(x, y + 2, w, 14, if selected { accent } else { EDGE });
+                self.small(x + w / 2, y + 4, label, if selected { INK } else { WHITE });
+            }
+            Area::new(176, y, 64, EQ_HEIGHT).include(dirty);
+        }
     }
 
     fn insert(
@@ -957,7 +1017,8 @@ impl<P: Stored> Canvas<'_, P> {
 
     pub(super) fn meters(&mut self, y: u16, ctl: &Controls, levels: [[u8; 2]; 2]) -> Area {
         let (first, inset, pitch, h) = if ctl.bank != Bank::Mix {
-            (y + 44, 0, 6, 2)
+            let extra = if ctl.bank == Bank::Fx { EQ_HEIGHT } else { 0 };
+            (y + 44 + extra, 0, 6, 2)
         } else {
             // A 17-pixel badge and a four-pixel gap leave room for
             // all 20 segments on a three-pixel pitch before the knobs.
@@ -1069,6 +1130,46 @@ mod tests {
         let (line, color) = source_line(text(format_args!("RX0 TX0 GAPS0")), &status);
         assert_eq!(line.as_str(), "LAST USB AUDIO DISCONNECTED A:F+ B:M-");
         assert_eq!(color, APRICOT);
+    }
+
+    #[test]
+    fn eq_updates_only_changed_bands_and_switches_rows_without_stale_pixels() {
+        let mut ctl = Controls::new();
+        ctl.bank = Bank::Fx;
+        let mut screen = Screen::new();
+        let mut frame = [Rgb565::BLACK; WIDTH * WIDTH];
+        let mut fresh = frame;
+        let status = Status::default();
+        screen.draw(&mut frame, &ctl, status);
+        let mut lcd = frame;
+        for (step, x, w) in [
+            (0, 0, 240),
+            (1, 0, 56),
+            (2, 56, 56),
+            (3, 112, 64),
+            (4, 0, 240),
+        ] {
+            match step {
+                0 => ctl.eq_row = true,
+                1 => ctl.decks[0].eq[0] = -12,
+                2 => ctl.decks[0].eq[1] = 12,
+                3 => ctl.decks[0].eq[2] = -8,
+                _ => ctl.eq_row = false,
+            }
+            let area = Area::new(x, 81, w, 18);
+            assert_eq!(
+                screen.draw(&mut frame, &ctl, status),
+                [None, Some(area), None, None, None, None]
+            );
+            for y in 81..99 {
+                let left = y * WIDTH + usize::from(x);
+                let span = left..left + usize::from(w);
+                lcd[span.clone()].copy_from_slice(&frame[span]);
+            }
+            Screen::new().draw(&mut fresh, &ctl, status);
+            assert!(lcd == fresh, "stale EQ row after {step}");
+            assert_eq!(screen.draw(&mut frame, &ctl, status), [None; 6]);
+        }
     }
 
     #[test]
@@ -1209,11 +1310,18 @@ mod tests {
             );
             status.reduction_db = reduction;
             let dirty = screen.draw(&mut frame, &ctl, status);
-            assert_eq!(dirty, [None, Some(area), None, None, None, None]);
-            for row in area.y..area.y + area.h {
-                let x = usize::from(row) * WIDTH + usize::from(area.x);
-                let span = x..x + usize::from(area.w);
-                lcd[span.clone()].copy_from_slice(&frame[span]);
+            let (strip, titles) = match press {
+                Some(Button::Glo) => (area, Some(Area::new(0, 0, 240, 56))),
+                Some(Button::Fx) => (Area::new(0, 38, 240, 61), Some(Area::new(0, 0, 240, 38))),
+                _ => (area, None),
+            };
+            assert_eq!(dirty, [None, Some(strip), None, None, titles, None]);
+            for change in dirty.into_iter().flatten() {
+                for row in change.y..change.y + change.h {
+                    let x = usize::from(row) * WIDTH + usize::from(change.x);
+                    let span = x..x + usize::from(change.w);
+                    lcd[span.clone()].copy_from_slice(&frame[span]);
+                }
             }
             Screen::new().draw(&mut fresh, &ctl, status);
             assert!(lcd == fresh, "stale pixels after {area:?}");
@@ -1278,13 +1386,13 @@ mod tests {
             }
             let areas = screen.draw(&mut frame, &ctl, status);
             if let Some(area) = match step {
-                1 | 7 => Some(Area::new(112, 56, 128, 13)),
-                2 => Some(Area::new(0, 56, 56, 43)),
-                3 => Some(Area::new(56, 56, 56, 43)),
-                4 => Some(Area::new(112, 56, 128, 43)),
-                5 => Some(Area::new(176, 69, 64, 30)),
-                6 => Some(Area::new(112, 69, 64, 30)),
-                8 => Some(Area::new(0, 56, 240, 49)),
+                1 | 7 => Some(Area::new(112, 38, 128, 13)),
+                2 => Some(Area::new(0, 38, 56, 43)),
+                3 => Some(Area::new(56, 38, 56, 43)),
+                4 => Some(Area::new(112, 38, 128, 43)),
+                5 => Some(Area::new(176, 51, 64, 30)),
+                6 => Some(Area::new(112, 51, 64, 30)),
+                8 => Some(Area::new(0, 38, 240, 67)),
                 _ => None,
             } {
                 assert_eq!(areas, [None, Some(area), None, None, None, None]);
@@ -1302,9 +1410,9 @@ mod tests {
                     Route::B => APRICOT,
                     Route::Master => DELAY,
                 };
-                assert_eq!(lcd[58 * WIDTH + 114], route);
+                assert_eq!(lcd[40 * WIDTH + 114], route);
                 assert_eq!(
-                    lcd[58 * WIDTH + 214],
+                    lcd[40 * WIDTH + 214],
                     if ctl.edited_fx().enabled { LIVE } else { EDGE }
                 );
             }

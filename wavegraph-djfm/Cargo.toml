@@ -23,7 +23,7 @@ browser = [
     "wavegraph-fm1-core/fft", "dep:wavegraph-fft", "dep:pi32v2", "dep:wavegraph-vocoder",
     "dep:wavegraph-media", "dep:fm1-fat32", "dep:embassy-futures", "dep:embassy-sync",
     "dep:bytemuck", "dep:num-complex", "dep:wavegraph-aac", "dep:wavegraph-flac",
-    "wavegraph-media/anlz", "dep:wavegraph-mp3",
+    "wavegraph-media/anlz", "dep:wavegraph-rbox", "dep:wavegraph-mp3",
     "dep:critical-section", "dep:embassy-time", "dep:embassy-time-driver",
     "dep:embassy-time-queue-utils", "dep:sdmmc-async",
     "dep:fm1-bluetooth",
@@ -53,6 +53,7 @@ wavegraph-fm1-core.workspace = true
 wavegraph-fx.workspace = true
 wavegraph-lfo.workspace = true
 wavegraph-media = { workspace = true, optional = true }
+wavegraph-rbox = { workspace = true, optional = true }
 wavegraph-ui = { workspace = true, features = ["embedded-graphics"] }
 wavegraph-vocoder = { workspace = true, optional = true }
 

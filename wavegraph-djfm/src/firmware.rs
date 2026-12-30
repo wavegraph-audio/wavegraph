@@ -163,7 +163,7 @@ mod app {
         Draw::spawn(()).expect("one LCD");
     }
 
-    #[task(binds=TIMER5,priority=3,shared=[input])]
+    #[task(binds=TIMER5,priority=3,shared=[input,status])]
     struct Panel {
         wake: Sender<'static, bool, 1>,
         timers: Timer5,
@@ -189,6 +189,7 @@ mod app {
                 return;
             };
             let now = cycles();
+            self.lights.steps = self.shared().status.lock(|s| s.fx_steps);
             let mut input = self.shared().input;
             let (leds, reset) = input.lock(|(controls, master)| {
                 let reset = controls.scan_panel(&scan, &mut self.recovery, now);

@@ -484,7 +484,7 @@ mod tests {
         controls.bank = Bank::Fx;
         screen.draw(&mut frame, &controls, status);
         assert_eq!(frame[..18 * WIDTH], mix[..18 * WIDTH]);
-        assert_eq!(frame[28 * WIDTH..46 * WIDTH], mix[28 * WIDTH..46 * WIDTH]);
+        assert_eq!(frame[19 * WIDTH..37 * WIDTH], mix[28 * WIDTH..46 * WIDTH]);
 
         // The picker omits the overview between the two title rows.
         controls.browser.select();

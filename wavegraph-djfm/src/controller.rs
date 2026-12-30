@@ -651,6 +651,39 @@ mod tests {
     }
 
     #[test]
+    fn eq_follows_focus_while_controller_fx_and_knobs_stay_on_their_strips() {
+        let mut r = Rig::new();
+        r.send([9, 0x97, 0x22, 127]);
+        assert_eq!(
+            (r.controls.bank, r.controls.editor, r.controls.focus),
+            (Bank::Fx, Route::B, 0)
+        );
+        assert!(!r.controls.show_overview());
+        let targets = r.controls.fx_knobs();
+        r.send([11, 0xb1, 2, 0]);
+        r.controls.apply(
+            |_| false,
+            |_| false,
+            |e| i8::from(matches!(e, Encoder::Select | Encoder::Knob1)),
+        );
+        assert!(r.controls.eq_row);
+        assert_eq!(r.controls.decks[0].eq, [-11, 0, 0]);
+        r.send([11, 0xb0, 0, 127]);
+        r.send([11, 0xb2, 3, 127]);
+        r.controls
+            .apply(|_| false, |_| false, |e| -i8::from(e == Encoder::Knob2));
+        assert_eq!(r.controls.decks[1].eq, [0, 11, 0]);
+        assert_eq!(r.controls.decks[0].eq, [-11, 0, 0]);
+        assert_eq!(r.controls.fx_knobs(), targets);
+        r.send([9, 0x92, 0x0f, 127]);
+        assert_eq!(r.controls.bank, Bank::Mix);
+        assert!(r.controls.show_overview());
+        r.send([9, 0x97, 0x22, 127]);
+        assert_eq!(r.controls.bank, Bank::Fx);
+        assert!(!r.controls.eq_row);
+    }
+
+    #[test]
     fn even_a_stationary_platter_touch_dismisses_only_its_own_load_indicator() {
         let mut r = Rig::new();
         for i in 0..2 {
@@ -753,7 +786,7 @@ mod tests {
             |e| {
                 i8::from(matches!(
                     e,
-                    Encoder::Select | Encoder::Algorithm | Encoder::Knob1
+                    Encoder::Presets | Encoder::Algorithm | Encoder::Knob1
                 ))
             },
         );
@@ -1238,11 +1271,17 @@ mod tests {
     #[test]
     fn manually_opened_fx_outlives_banks_and_dismissing_preserves_audio() {
         let mut r = Rig::new();
+        let mut lights = crate::controls::PanelLights::default();
+        // Sample the dark half of the FM-1 blink as the controller
+        // changes the sound independently of the visible panel.
+        let mut lit = |r: &Rig| r.controls.leds(&mut lights, 64).is_on(Button::Fx);
         r.controls.apply(|b| b == Button::Fx, |_| false, |_| 0);
+        assert!(lit(&r));
         r.send([9, 0x91, 0x11, 127]);
         r.send([8, 0x81, 0x11, 0]);
         r.surface.tick(&mut r.controls, 60);
         assert!(r.controls.edited_fx().enabled);
+        assert!(!lit(&r));
         r.controls.apply(|b| b == Button::Sel, |_| false, |_| 0);
         assert!(!r.controls.edited_fx().enabled);
         r.controls.apply(|b| b == Button::Sel, |_| false, |_| 0);
@@ -1250,6 +1289,7 @@ mod tests {
         r.send([9, 0x91, 0x0f, 127]);
         assert_eq!(r.controls.bank, Bank::Fx);
         assert!(!r.controls.edited_fx().enabled);
+        assert!(lit(&r));
 
         r.send([9, 0x92, 0x11, 127]);
         let live = r.controls.fx;
@@ -1265,6 +1305,7 @@ mod tests {
         r.controls.detach_fx();
         assert_eq!(r.controls.fx_knobs(), [None; 2]);
         assert_eq!(r.controls.fx, live);
+        assert!(!lit(&r));
     }
 
     #[test]
@@ -1278,7 +1319,7 @@ mod tests {
             |_| false,
             |_| false,
             |e| match e {
-                Encoder::Select => -1,
+                Encoder::Presets => -1,
                 Encoder::Algorithm | Encoder::Knob4 => 2,
                 _ => 0,
             },
@@ -1296,7 +1337,7 @@ mod tests {
             |b| b == Button::Sel,
             |_| false,
             |e| {
-                if e == Encoder::Select { 2 } else { 0 }
+                if e == Encoder::Presets { 2 } else { 0 }
             },
         );
         assert!(r.controls.fx.master());
@@ -1509,6 +1550,29 @@ mod tests {
         assert_eq!(r.controls.decks[0].seek, 123_456);
         assert!(!r.controls.decks[0].playing);
         assert_eq!(r.surface.edited, None);
+    }
+
+    #[test]
+    fn exported_pad_lights_previews_and_clears_like_a_local_usb_cue() {
+        let mut r = Rig::new();
+        assert!(r.controls.load_usb(1));
+        r.controls.decks[1].usb_audio = crate::stream::State::Ready;
+        r.status.revisions[1] = r.controls.decks[1].cue;
+        let mut expected = r.leds();
+        let mut points = [None; 8];
+        points[7] = Some(1500);
+        crate::hot_cues::Imported::from_ms(points, 48_000, 96_000).apply(&mut r.controls.cues[1]);
+        expected[STRIP_LAMPS + 9] = [9, 0x97, 7, 127];
+        assert_eq!(r.leds(), expected);
+        r.send([9, 0x97, 7, 127]);
+        assert!(r.controls.decks[1].playing);
+        assert_eq!(r.controls.decks[1].seek, 72_000);
+        r.send([9, 0x97, 7, 0]);
+        assert!(!r.controls.decks[1].playing);
+        assert_eq!(r.surface.edited, None);
+        r.send([9, 0x97, 15, 127]);
+        assert_eq!(r.surface.edited, Some((1, Key::Pad(7), None)));
+        assert_eq!(r.leds()[STRIP_LAMPS + 9], [9, 0x97, 7, 0]);
     }
 
     #[test]

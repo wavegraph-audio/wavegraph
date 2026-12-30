@@ -447,6 +447,9 @@ struct MountedTrack {
     file: File,
     visual: Visual,
     detail: Option<analysis::Detail>,
+    // The decoder may be waiting for its first packet when ANLZ finishes.
+    // A replacement drops the pending positions along with the old file.
+    pending_cues: Option<wavegraph_rbox::cues::HotCues>,
 }
 
 pub(crate) struct Browser<'a> {
@@ -685,6 +688,7 @@ impl<'a> Browser<'a> {
                     ..Visual::default()
                 },
                 detail: None,
+                pending_cues: None,
             });
             // The USB owner runs analyze before the next command. Preserve
             // the exact path for PPTH validation only until that read.
@@ -693,6 +697,7 @@ impl<'a> Browser<'a> {
                     deck: load.deck.index(),
                     recording: source.path.clone(),
                     companion: Some(path.clone()),
+                    tags: analysis::CueBytes::new(),
                 };
             }
         }
@@ -704,12 +709,14 @@ impl<'a> Browser<'a> {
     pub async fn analyze<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
+        import: bool,
         service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<bool, Error<D::Error>> {
         let catalog::Scratch::Analysis {
             deck,
             recording,
             companion,
+            tags,
         } = &mut self.catalog.scratch
         else {
             return Ok(false);
@@ -717,7 +724,17 @@ impl<'a> Browser<'a> {
         let (Some(path), Some(track)) = (companion.take(), &mut self.loaded[*deck]) else {
             return Ok(false);
         };
-        track.detail = analysis::read(volume, path, recording, &mut track.visual, service).await?;
+        let (detail, points) = analysis::read(
+            volume,
+            path,
+            recording,
+            &mut track.visual,
+            import.then_some(tags),
+            service,
+        )
+        .await?;
+        track.detail = detail;
+        track.pending_cues = points;
         // The player takes the cursor before the next LCD snapshot.
         track.visual.expects_detail = track.detail.is_some();
         Ok(true)
@@ -1014,9 +1031,11 @@ mod tests {
     fn load_checks_the_companion_path_once_for_the_assigned_deck() {
         // Both recordings point to the same DAT. PPTH names only A.WAV,
         // regardless of which deck receives it or what title is displayed.
-        let dat = b"PMAI\0\0\0\x0c\0\0\0\x46\
+        let dat = b"PMAI\0\0\0\x0c\0\0\0\x72\
                     PPTH\0\0\0\x10\0\0\0\x1e\0\0\0\x0e\0/\0A\0.\0W\0A\0V\0\0\
-                    PWV3\0\0\0\x18\0\0\0\x1c\0\0\0\x01\0\0\0\x04\0\0\0\0\x07\x30\x1e\x0a";
+                    PWV3\0\0\0\x18\0\0\0\x1c\0\0\0\x01\0\0\0\x04\0\0\0\0\x07\x30\x1e\x0a\
+                    PCO2\0\0\0\x14\0\0\0\x2c\0\0\0\x01\0\x01\0\0\
+                    PCP2\0\0\0\x10\0\0\0\x18\0\0\0\x08\x01\0\0\0\0\0\x03\xe8";
         let files = [
             ("A       WAV", b"RIFF".as_slice()),
             ("B       WAV", b"RIFF".as_slice()),
@@ -1034,7 +1053,11 @@ mod tests {
                 .expect("FAT32");
             let mut catalog = Catalog::new();
             let mut browser = Browser::new(volume.open_root(), &mut catalog);
-            for (deck, path, valid) in [(Deck::B, "/A.WAV", true), (Deck::A, "/B.WAV", false)] {
+            for (deck, path, valid, import) in [
+                (Deck::B, "/A.WAV", true, true),
+                (Deck::B, "/A.WAV", true, false),
+                (Deck::A, "/B.WAV", false, true),
+            ] {
                 let source = Source {
                     path: path.try_into().expect("recording"),
                     title: label("Shared title"),
@@ -1060,9 +1083,10 @@ mod tests {
                     .expect("load");
                 let track = browser.loaded[deck.index()].as_ref().expect("assigned");
                 assert!(track.visual.expects_detail);
+                assert_eq!(track.pending_cues, None);
                 for expected in [true, false] {
                     let changed = browser
-                        .analyze(&mut volume, &mut async |_| Ok(()))
+                        .analyze(&mut volume, import, &mut async |_| Ok(()))
                         .await
                         .expect("analysis");
                     assert_eq!(changed, expected);
@@ -1070,6 +1094,11 @@ mod tests {
                 let track = browser.loaded[deck.index()].as_ref().expect("assigned");
                 assert_eq!(track.detail.is_some(), valid);
                 assert_eq!(track.visual.expects_detail, valid);
+                assert_eq!(track.pending_cues.is_some(), valid && import);
+                assert_eq!(
+                    track.pending_cues.and_then(|pads| pads[7]),
+                    (valid && import).then_some(1000)
+                );
             }
         });
     }
