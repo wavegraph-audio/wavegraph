@@ -1,0 +1,11 @@
+{
+  "displayname": "WaveGraph VIBEFM",
+  "what": "Build a four-channel rack in VIBE FM. Pair a 303 bass line and 909 drums with six-voice SuperSaw chords and guitar. Record up to 16 patterns per channel, switch patterns on the bar, and send notes over MIDI or CV/gate.",
+  "author": "DJ Cryptologist",
+  "kinds": ["groove"],
+  "play": "https://play.thefirmwarehub.com/?fw=wavegraph-vibefm-vibe",
+  "cheat": "https://github.com/wavegraph-audio/wavegraph/blob/main/wavegraph-vibefm/README.md#play",
+  "image": "wavegraph-vibefm/assets/supersaw.png",
+  "color": "#FF50B9",
+  "sounds": "licensed: 909 hi-hats and ride by Kevin B. of Fugue State Audio (CC0). AfterBirth arrangements of Acid Trip and Devil Fish by verytired (MIT). Original WaveGraph startup cue and patterns (MIT or Apache-2.0)."
+}
