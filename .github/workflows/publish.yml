@@ -49,6 +49,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTUP_TOOLCHAIN: stable
+
 jobs:
   verify:
     if: github.event.created
@@ -59,6 +62,10 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
         with:
           persist-credentials: false
+
+      - &install-rust
+        name: Install current stable Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
 
       - name: Identify the tagged workspace package
         id: tag
@@ -101,6 +108,8 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
         with:
           persist-credentials: false
+
+      - *install-rust
 
       - name: Check for a previous crates.io publish
         id: registry
