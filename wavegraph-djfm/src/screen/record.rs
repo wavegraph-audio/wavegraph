@@ -36,6 +36,7 @@ enum Reveal {
 pub(super) struct Stamp {
     pub generation: u32,
     reveal: Reveal,
+    pub spinner: Option<u8>,
     pub window: crate::stream::PeakWindow,
     pub cursor: Option<u8>,
     pub bpm_tenths: u32,
@@ -50,6 +51,7 @@ impl Stamp {
     pub const EMPTY: Self = Self {
         generation: 0,
         reveal: Reveal::New,
+        spinner: None,
         window: crate::stream::PeakWindow::EMPTY,
         cursor: Some(0),
         bpm_tenths: 0,
@@ -67,6 +69,7 @@ impl Stamp {
         Self {
             generation: trace.generation,
             reveal: Reveal::New,
+            spinner: None,
             window: trace.window(),
             // A byte offset from a decoder scanning a VBR file says
             // nothing about the requested position. Wait for a time base.
@@ -91,6 +94,30 @@ impl Stamp {
                     .saturating_mul(if trace.rate48 { 640 } else { 588 })
             },
         }
+    }
+
+    /// Sample the real window before the reveal policy masks any peaks.
+    /// The live preview can appear while an export is still in flight.
+    /// Once the first window arrives, later refills never restart the dots.
+    pub(super) fn spinner(
+        &self,
+        trace: &Trace,
+        track: &Visual,
+        deck: &Settings,
+        now: u32,
+    ) -> Option<u8> {
+        let initial = self.generation != trace.generation
+            || matches!(self.reveal, Reveal::New)
+            || self.spinner.is_some();
+        let pending = deck.usb_audio == State::Loading
+            || (initial
+                && deck.usb_audio == State::Ready
+                && track.expects_detail
+                && !trace.detail.ready());
+        (pending && !deck.playing && deck.seek == 0 && trace.head == 0).then(|| {
+            let step = now / (fm1::time::Timers::TICK_HZ / 10);
+            u8::try_from(step % 8).expect("eight spinner positions")
+        })
     }
 
     /// Keep the decoder's queue untouched. Snapshot the overview, timing,
@@ -317,6 +344,30 @@ impl CuePreview {
 }
 
 impl<P: Stored> Canvas<'_, P> {
+    /// Before the first gesture the upper half is empty preroll. Keep
+    /// both the head and its fading trail inside the outer 13x13 corner.
+    pub(super) fn spinner(&mut self, i: usize, top: u16, phase: Option<u8>) -> Area {
+        let area = Area::new([RAIL + 4, 240 - RAIL - 4 - 13][i], top + 4, 13, 13);
+        self.rect(area.x, area.y, area.w, area.h, BLACK);
+        if let Some(head) = phase {
+            let dots = [
+                (5, 0),
+                (9, 1),
+                (10, 5),
+                (9, 9),
+                (5, 10),
+                (1, 9),
+                (0, 5),
+                (1, 1),
+            ];
+            for (age, ink) in [DECK[i], MUTED, EDGE, PLATE].into_iter().enumerate() {
+                let (x, y) = dots[(usize::from(head) + dots.len() - age) % dots.len()];
+                self.rect(area.x + x, area.y + y, 3, 3, ink);
+            }
+        }
+        area
+    }
+
     pub(super) fn usb_overview(
         &mut self,
         y: u16,
@@ -1093,6 +1144,65 @@ mod tests {
     }
 
     #[test]
+    fn spinner_updates_only_the_corner_and_stays_gone_after_a_gesture() {
+        let mut controls = Controls::new();
+        let mut page = crate::browser::View::default();
+        for (i, slot) in page.loaded.iter_mut().enumerate() {
+            assert!(controls.load_usb(i));
+            *slot = Some(Visual {
+                expects_detail: true,
+                ..Default::default()
+            });
+        }
+        let mut screen = Screen::new();
+        screen.set_page(page);
+        let mut pixels = blank();
+        let mut paint = |c: &Controls, ticks, pixels: &mut Pixels| {
+            screen.content(
+                &mut Canvas(pixels),
+                c,
+                Status {
+                    ticks,
+                    ..Status::default()
+                },
+                |_| Trace::EMPTY,
+            )
+        };
+        let corners = [Area::new(52, 90, 13, 13), Area::new(175, 90, 13, 13)];
+        paint(&controls, 0, &mut pixels);
+        for (i, area) in corners.iter().enumerate() {
+            assert_eq!(pixels[90 * WIDTH + usize::from(area.x) + 5], DECK[i]);
+        }
+        assert_eq!(paint(&controls, 9, &mut pixels), [None; 6]);
+        let changed = paint(&controls, 10, &mut pixels);
+        assert_eq!(
+            changed,
+            [None, None, Some(corners[0]), Some(corners[1]), None, None]
+        );
+        assert_eq!(pixels[91 * WIDTH + 61], DECK[0]);
+        assert_eq!(pixels[91 * WIDTH + 184], DECK[1]);
+
+        controls.apply(
+            |_| false,
+            |_| false,
+            |e| i8::from(e == fm1_controls::Encoder::Knob1),
+        );
+        paint(&controls, 11, &mut pixels);
+        for deck in &mut controls.decks {
+            deck.usb_audio = State::Ready;
+        }
+        paint(&controls, 12, &mut pixels);
+        paint(&controls, 80, &mut pixels);
+        let (rows, _) = pixels.as_chunks::<WIDTH>();
+        assert!(
+            rows[90..103]
+                .iter()
+                .all(|row| row[52..65].iter().all(|&p| p == BLACK))
+        );
+        assert_eq!(rows[90][180], DECK[1], "late export after live preview");
+    }
+
+    #[test]
     fn only_the_pending_export_lane_waits_for_its_first_window() {
         let mut controls = Controls::new();
         let mut page = crate::browser::View::default();
@@ -1117,6 +1227,8 @@ mod tests {
             traces[i]
         });
         assert_eq!(frame[22 * WIDTH + 10], FALLBACK, "preview is immediate");
+        assert_eq!(frame[90 * WIDTH + 57], DECK[0]);
+        assert_eq!(frame[90 * WIDTH + 180], BLACK, "raw file ready");
         assert_eq!(screen.live[0].remaining, Some(1));
         assert_eq!(frame[row(8) + 83], AXIS);
         assert_eq!(frame[row(8) + 84], Rgb565::BLACK, "no PCM flash");
@@ -1129,6 +1241,7 @@ mod tests {
             traces[i]
         });
         assert_eq!(updates[0], Some(Area::new(RAIL, 86, 72, 154)));
+        assert_eq!(frame[90 * WIDTH + 57], BLACK);
         assert_eq!(frame[row(2) + 84], FALLBACK);
         assert_eq!(frame[row(8) + 84], Rgb565::BLACK);
     }
@@ -1173,12 +1286,18 @@ mod tests {
             late.detail.append(&[0; 256], 256);
             let exported = shown.next(&mut late, &track, &deck, 26);
             assert!(late.detail.ready());
+            assert_eq!(
+                wait.spinner(&late, &track, &deck, 26),
+                None,
+                "silence is data"
+            );
             assert_eq!(exported.window, late.window());
             assert_eq!(late.column(1), 0);
             assert_eq!(exported.remaining, Some(4), "ANLZ supplies time");
 
             let mut behind = trace;
             let resumed = exported.next(&mut behind, &track, &deck, 27);
+            assert_eq!(exported.spinner(&behind, &track, &deck, 27), None);
             assert_eq!(resumed.window, trace.window());
             assert_eq!(behind.column(1), 255);
 

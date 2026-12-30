@@ -512,6 +512,10 @@ pub struct Controls {
     supplied: [bool; 2],
     #[cfg(feature = "browser")]
     pub(crate) keys: [Option<wavegraph_media::key::Key>; 2],
+    /// A gesture can begin and end between LCD frames. Only assigning
+    /// another track can rearm the indicator after the first gesture.
+    #[cfg(feature = "browser")]
+    pub(crate) load_indicator: [bool; 2],
     #[cfg(feature = "browser")]
     key_synced: [bool; 2],
     /// Sequence number and result of the latest SYNC request. Repeated
@@ -568,6 +572,8 @@ impl Controls {
             supplied: [false; 2],
             #[cfg(feature = "browser")]
             keys: [None; 2],
+            #[cfg(feature = "browser")]
+            load_indicator: [false; 2],
             #[cfg(feature = "browser")]
             key_synced: [false; 2],
             #[cfg(feature = "browser")]
@@ -822,6 +828,7 @@ impl Controls {
         }
         self.set_bpm(index, 0);
         self.decks[index].set_usb(true);
+        self.load_indicator[index] = true;
         #[cfg(feature = "browser")]
         {
             self.keys[index] = None;
@@ -837,6 +844,7 @@ impl Controls {
     #[cfg(feature = "browser")]
     pub(crate) fn clear_usb(&mut self) {
         self.unlink();
+        self.load_indicator = [false; 2];
         self.supplied = [false; 2];
         #[cfg(feature = "browser")]
         {
@@ -975,9 +983,12 @@ impl Controls {
                 }
             } else if self.bank == Bank::Fx {
                 self.editor = self.editor.turn(selection);
-                self.fx
-                    .unit_mut(self.editor)
-                    .algorithm(turn(Encoder::Algorithm));
+                let algorithm = turn(Encoder::Algorithm);
+                #[cfg(feature = "browser")]
+                if algorithm != 0 || buttons[Id::Sel].pressed() {
+                    self.dismiss_fx_indicator();
+                }
+                self.fx.unit_mut(self.editor).algorithm(algorithm);
             }
         }
 
@@ -999,6 +1010,7 @@ impl Controls {
         }
         #[cfg(feature = "browser")]
         if buttons.play().pressed() || buttons.rec().pressed() {
+            self.load_indicator[self.focus] = false;
             self.follow_transport();
         }
         if !browsing && !glo && buttons[Id::Sel].pressed() {
@@ -1015,18 +1027,24 @@ impl Controls {
             i8::from(scan.is_down(right)).saturating_sub(i8::from(scan.is_down(left)))
         };
         for (i, deck) in self.decks.iter_mut().enumerate() {
+            let scrub = direction(WHITE[i]);
+            let nudge = direction(BLACK[i]);
+            #[cfg(feature = "browser")]
+            if scrub != 0 || nudge != 0 {
+                self.load_indicator[i] = false;
+            }
             #[cfg(feature = "browser")]
             if deck.usb && deck.usb_audio != crate::stream::State::Ready {
                 deck.scrub = 0;
                 deck.nudge = 0;
                 continue;
             }
-            deck.scrub = direction(WHITE[i]);
+            deck.scrub = scrub;
             #[cfg(feature = "browser")]
             if deck.scrub != 0 {
                 deck.beat_loop = None;
             }
-            deck.nudge = direction(BLACK[i]);
+            deck.nudge = nudge;
         }
 
         let home = buttons[Id::Home].is_down();
@@ -1062,11 +1080,23 @@ impl Controls {
                 // Do not let a turn from the unlink sweep replace the
                 // restored tempo. Both channel gains stay live.
                 let frozen = was_synced || self.sync_active();
+                #[cfg(feature = "browser")]
+                {
+                    self.load_indicator[0] &= k1 == 0 && k2 == 0;
+                    self.load_indicator[1] &= k3 == 0 && k4 == 0;
+                }
                 self.decks[0].mix(if frozen { 0 } else { k1 }, k2);
                 self.decks[1].mix(if frozen { 0 } else { k4 }, k3);
             }
             Bank::Fx => {
                 let i = self.insert_deck();
+                #[cfg(feature = "browser")]
+                {
+                    self.load_indicator[i] &= k1 == 0 && k2 == 0;
+                    if k3 != 0 || k4 != 0 {
+                        self.dismiss_fx_indicator();
+                    }
+                }
                 self.decks[i].inserts(k1, k2);
                 let unit = self.fx.unit_mut(self.editor);
                 unit.depth = turn_bounded(unit.depth, k3, 5, 0..=100);
@@ -1079,6 +1109,13 @@ impl Controls {
             {
                 self.modes.implicit = false;
             }
+        }
+    }
+
+    #[cfg(feature = "browser")]
+    fn dismiss_fx_indicator(&mut self) {
+        if self.editor != Route::Master {
+            self.load_indicator[self.insert_deck()] = false;
         }
     }
 
@@ -1122,6 +1159,29 @@ mod tests {
                     .map_or(0, |(_, n)| *n)
             },
         );
+    }
+
+    #[cfg(feature = "browser")]
+    #[test]
+    fn load_indicators_follow_the_decks_addressed_by_the_panel() {
+        let mut c = Controls::new();
+        for i in 0..2 {
+            assert!(c.load_usb(i));
+            c.decks[i].usb_audio = crate::stream::State::Ready;
+        }
+        sweep(&mut c, &[Button::Glo], &[], &[(Presets, 1), (Knob1, 2)]);
+        assert_eq!(c.load_indicator, [true, true], "focus and master");
+        sweep(&mut c, &[Button::Home], &[], &[]);
+        sweep(&mut c, &[Button::Play], &[], &[]);
+        sweep(&mut c, &[Button::Play], &[], &[]);
+        assert_eq!(c.load_indicator, [true, false]);
+        assert!(c.load_usb(1));
+        c.decks[1].usb_audio = crate::stream::State::Ready;
+        sweep(&mut c, &[], &[], &[(Algorithm, 1), (Knob2, -1)]);
+        assert_eq!(c.load_indicator, [false, false], "B key and A gain");
+        assert!(c.load_usb(0));
+        sweep(&mut c, &[], &[WHITE[0][0].midi_note()], &[]);
+        assert_eq!(c.load_indicator, [false, false], "scrub while loading");
     }
 
     #[cfg(feature = "browser")]

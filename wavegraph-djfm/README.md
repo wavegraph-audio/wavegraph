@@ -929,6 +929,12 @@ seconds below it can stay green even on pause.
 When equally tall peaks share a pixel, a measured hue wins over green
 fallback. New measurements repaint the lane even if the deck is stopped.
 
+While a track loads, a small spinner appears in the upper left of A's
+waveform or the upper right of B's. It stops when the first waveform
+window is ready or the export is unavailable. Using that deck hides
+the spinner immediately, even if analysis continues. Only a new load
+can bring it back.
+
 When a catalog track may have exported detail, the centerline and
 playhead appear first. The lane waits for the export, a confirmed miss,
 or up to half a second after **READY**. PLAY takes priority immediately.

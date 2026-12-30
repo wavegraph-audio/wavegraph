@@ -449,7 +449,13 @@ impl Screen {
                 let sync_changed = controls.sync_active() != old.sync_active();
                 let focus_changed = controls.focus != old.focus;
                 let old = self.live[i];
-                let live = old.next(&mut trace, track, &d, status.ticks);
+                let spinner = if controls.load_indicator[i] {
+                    old.spinner(&trace, track, &d, status.ticks)
+                } else {
+                    None
+                };
+                let mut live = old.next(&mut trace, track, &d, status.ticks);
+                live.spinner = spinner;
                 let redraw = layout
                     || destination
                     || d.cue != previous.cue
@@ -531,6 +537,7 @@ impl Screen {
                         .tempo_caption(i, top, live.estimated, controls.sync_active())
                         .include(&mut dirty[2 + i]);
                 }
+                let mut painted = false;
                 if draw_lane {
                     let preview = &mut self.previews[i];
                     if old.generation != live.generation || !d.loaded() {
@@ -542,6 +549,7 @@ impl Screen {
                         preview.painted = false;
                     }
                     if canvas.live_lane(i, top, &trace, live.end_frame, cues, preview) {
+                        painted = true;
                         preview.painted |= seeking;
                         dirty[0] = Some(if dirty[0].is_some() {
                             Area::new(RAIL, top, 144, 240 - top)
@@ -549,6 +557,15 @@ impl Screen {
                             Area::new([RAIL, 120][i], top, 72, 240 - top)
                         });
                     }
+                }
+                // A fresh lane already erased the old dots and may now
+                // have peaks there. Otherwise update only this corner.
+                if painted {
+                    if spinner.is_some() {
+                        canvas.spinner(i, top, spinner);
+                    }
+                } else if spinner != old.spinner {
+                    canvas.spinner(i, top, spinner).include(&mut dirty[2 + i]);
                 }
                 self.live[i] = live;
                 continue;
