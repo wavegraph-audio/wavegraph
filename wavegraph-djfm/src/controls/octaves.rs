@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn untagged_track_steps_in_fx_while_editing_the_other_strip() {
+    fn untagged_track_steps_in_fx_on_the_routing_sweep() {
         let mut c = decks();
         tap(&mut c, Button::Fx);
         assert_eq!(c.editor, Route::A);
@@ -170,7 +170,8 @@ mod tests {
         c.apply(|_| false, |_| false, |e| i8::from(e == Encoder::Algorithm));
         assert_eq!(c.edited_fx().beat, Beat::Spiral);
         assert_eq!(c.decks.map(|d| d.semitones), [0, 1]);
-        assert_eq!(c.load_indicator, [false; 2]);
+        assert_eq!(c.editor, Route::B);
+        assert_eq!(c.load_indicator, [true, false]);
         assert_eq!(duty(&c), [1, 6]);
         for _ in 0..3 {
             tap(&mut c, Up);

@@ -43,6 +43,7 @@ impl Controls {
         }
         if self.bank != Bank::Fx {
             self.bank = Bank::Fx;
+            self.eq_row = false;
             self.modes.implicit = true;
         }
     }

@@ -8185,6 +8185,7 @@ dependencies = [
  "wavegraph-lfo",
  "wavegraph-media",
  "wavegraph-mp3",
+ "wavegraph-rbox",
  "wavegraph-sampler",
  "wavegraph-ui",
  "wavegraph-vocoder",

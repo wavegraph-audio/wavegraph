@@ -284,21 +284,27 @@ impl Screen {
                 self.page = Some(page);
             }
         }
-        // FX and GLO share a height. Switching between them replaces
-        // only the controls above the stereo meters, even on a paused deck.
+        // FX borrows the two nine-pixel overviews for its EQ row.
+        // Keep held lane pixels when the titles change height but the
+        // waveform boundary stays put, e.g. moving from GLO to FX.
+        let geometry = |c: &Controls| {
+            let mix = if c.show_overview() { 56 } else { 38 };
+            let strip = match c.bank {
+                Bank::Mix => 30,
+                Bank::Master => 50,
+                Bank::Fx => 50 + panel::EQ_HEIGHT,
+            };
+            (mix, mix + strip)
+        };
+        let (mix, top) = geometry(controls);
+        let (old_mix, old_top) = geometry(&old);
         let expanded = controls.bank != Bank::Mix;
-        let layout = self.previous.is_none()
-            || (old.bank != Bank::Mix) != expanded
-            || old.overview != controls.overview;
+        let layout = self.previous.is_none() || old_top != top;
         // HOME replaces just the titles and overviews. Rebuilding the lanes
         // here would also discard held peaks while a USB window is missing.
-        let header = layout || old.diagnostics != controls.diagnostics;
+        let header = layout || old_mix != mix || old.diagnostics != controls.diagnostics;
         self.previous = Some((*controls, status));
 
-        // Each title occupies 18 rows and one separator. The overview
-        // expands that separator to ten rows. Either editor costs 20 more.
-        let mix = if controls.overview { 56 } else { 38 };
-        let top = mix + if expanded { 50 } else { 30 };
         if layout {
             canvas.0.fill(BLACK.into());
             canvas.rect(119, top, 2, 240 - top, PLATE);
@@ -408,7 +414,7 @@ impl Screen {
                     (controls, &status),
                     (!header).then_some((&old, &prior)),
                 );
-                if usb.is_none() && controls.overview {
+                if usb.is_none() && controls.show_overview() {
                     let (start, end) = (wave::cursor(before), wave::cursor(row));
                     if header || start != end {
                         let cursor = canvas.overview(i, y + 18, start, end, header);
@@ -466,7 +472,7 @@ impl Screen {
                     || changed_cues
                     || old.window != live.window
                     || old.end_frame != live.end_frame;
-                if controls.overview
+                if controls.show_overview()
                     && !controls.diagnostics
                     && (header
                         || redraw

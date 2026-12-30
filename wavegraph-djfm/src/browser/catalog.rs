@@ -206,8 +206,13 @@ pub(super) enum Scratch {
         deck: usize,
         recording: Path,
         companion: Option<super::analysis::Path>,
+        tags: super::analysis::CueBytes,
     },
 }
+
+// The cue collector must fit in the existing catalog allocation.
+#[cfg(any(target_os = "none", test))]
+const _: () = assert!(size_of::<Scratch>() <= size_of::<crate::stream::Trial>() + 8);
 
 impl Scratch {
     fn scan(&mut self) -> &mut Scan {

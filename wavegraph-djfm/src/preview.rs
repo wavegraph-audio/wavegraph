@@ -31,7 +31,7 @@ const STILLS: [usize; 5] = [120, 195, 285, 442, 550];
 /// each simulated switch snapshot with the detents from that same sweep.
 fn perform(controls: &mut Controls, tick: usize) {
     use Button::{Env, Fx, Play, Rec, Sel};
-    use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Presets, Select};
+    use Encoder::{Algorithm, Knob1, Knob2, Knob3, Knob4, Presets};
 
     let beat = tick / 8;
     let sub = tick % 8;
@@ -62,10 +62,10 @@ fn perform(controls: &mut Controls, tick: usize) {
         |switch| key.is_some_and(|k| switch == Switch::Piano(k)),
         |encoder| match (encoder, beat, sub) {
             // Lower B for the scratch, launch on bar three, and blend.
-            (Presets, 4 | 56, 0) | (Select, 25 | 35, 0) => 1,
+            (Presets, 4 | 25 | 35 | 56, 0) => 1,
             // Target A on the PLAY sweep itself. The controller is
             // still fading toward B and will return focus to it.
-            (Presets, 55, 0) | (Select, 16 | 34 | 46, 0) => -1,
+            (Presets, 16 | 34 | 46 | 55, 0) => -1,
             (Knob3, 4, 0) => -23,
             (Knob3, 8..12, 0 | 2 | 4 | 6) => 1,
             (Knob2, 8..12, 0 | 4) => -1,
@@ -89,7 +89,10 @@ fn perform(controls: &mut Controls, tick: usize) {
             _ => 0,
         },
     );
-    debug_assert!(controls.leds(&mut Default::default(), 0).is_on(Env));
+    debug_assert_eq!(
+        controls.leds(&mut Default::default(), 0).is_on(Env),
+        controls.bank != crate::controls::Bank::Fx
+    );
 }
 
 fn image(file: File, pixels: &[Rgb565]) -> io::Result<()> {
@@ -299,7 +302,7 @@ fn browser_frames(directory: &std::path::Path) -> io::Result<()> {
                     .map_err(io::Error::other)?;
             }
             browser
-                .analyze(&mut volume, &mut async |_| Ok(()))
+                .analyze(&mut volume, true, &mut async |_| Ok(()))
                 .await
                 .map_err(fm1_fat32::ReadError)
                 .map_err(io::Error::other)?;

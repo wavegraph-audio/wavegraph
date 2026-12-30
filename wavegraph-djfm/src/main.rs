@@ -45,6 +45,8 @@ pub struct Status {
     rows: [u16; 2],
     /// Audible delay division for A, B, and Master on the accepted block.
     intervals: [Option<u8>; 3],
+    /// White key under the playhead for A, B, and Master on this block.
+    fx_steps: [Option<u8>; 3],
     levels: [[u8; 2]; 2],
     /// Peak gain reduction on the stereo master, in whole dB.
     reduction_db: u8,
@@ -137,6 +139,7 @@ impl Status {
         if let Some(done) = accepted {
             self.rows = done.rows;
             self.intervals = done.intervals;
+            self.fx_steps = done.fx_steps;
             self.levels = done.levels;
             self.reduction_db = done.reduction_db;
             #[cfg(feature = "browser")]
