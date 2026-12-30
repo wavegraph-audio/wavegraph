@@ -8149,7 +8149,7 @@ version = "0.3.0"
 
 [[package]]
 name = "wavegraph-djfm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
  "critical-section",

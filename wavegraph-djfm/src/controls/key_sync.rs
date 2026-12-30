@@ -1,5 +1,5 @@
 //! One press matches the focused deck to the other deck's current key.
-//! Keep the result fixed until the player resets it or turns ALGORITHM.
+//! Keep the result fixed until the player resets it or transposes manually.
 //! Neither late analysis nor a change of reference can retune a live mix.
 
 use super::{Controls, FunctionButtons, Id};
@@ -32,9 +32,23 @@ fn closest(source: Key, current: i8, reference: Key) -> Option<i8> {
 }
 
 impl Controls {
+    pub(super) fn can_edit_key(&self, i: usize) -> bool {
+        let deck = &self.decks[i];
+        !self.key_fault && deck.usb && deck.loaded()
+    }
+
+    /// Both controls take over the sounding shift, including a match
+    /// chosen by LFO. A bypassed shift is only a memory for EDIT.
+    pub(super) fn manual_key(&mut self, offset: i8) {
+        let i = self.focus;
+        self.key_synced[i] = false;
+        self.load_indicator[i] = false;
+        self.decks[i].semitones = offset.clamp(-2, 2);
+    }
+
     pub(super) fn key_match(&self, i: usize) -> Option<i8> {
         let deck = &self.decks[i];
-        if self.key_fault || !deck.usb || !deck.loaded() || !deck.key_lock {
+        if !self.can_edit_key(i) || !deck.key_lock {
             return None;
         }
         // A second tap must still work if the reference has gone away.
@@ -66,9 +80,7 @@ impl Controls {
                 self.decks[i].semitones = shift;
             }
         } else if turn != 0 {
-            self.key_synced[i] = false;
-            let deck = &mut self.decks[i];
-            deck.semitones = deck.semitones.saturating_add(turn).clamp(-2, 2);
+            self.manual_key(self.decks[i].semitones.saturating_add(turn));
         }
     }
 }

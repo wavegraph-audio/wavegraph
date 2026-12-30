@@ -753,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn controller_load_returns_only_the_originating_picker_to_the_decks() {
+    fn sel_and_load_return_only_the_originating_picker_to_the_decks() {
         async fn execute(
             browser: &mut Browser<'_>,
             volume: &mut Volume<RamCard>,
@@ -780,8 +780,22 @@ mod tests {
             let load_a = [9, 0x91, 13, 127];
             let load_b = [9, 0x92, 13, 127];
 
+            // A slow panel load may finish after HOME and a fresh SEL.
+            // It still assigns A but must leave the new picker alone.
+            let sel = |c: &mut Controls| c.apply(|b| b == Button::Sel, |_| false, |_| 0);
+            sel(&mut c);
+            sel(&mut c);
+            c.apply(|b| b == Button::Home, |_| false, |_| 0);
+            sel(&mut c);
+            execute(&mut browser, &mut volume, &mut c).await;
+            assert!(c.browser.open && c.decks[0].usb);
+            sel(&mut c);
+            execute(&mut browser, &mut volume, &mut c).await;
+            assert!(!c.browser.open);
+
             // Loading an empty deck while stopped selects that deck.
             // A press on the decks only opens the picker.
+            let mut c = Controls::new();
             for (i, button) in [load_a, load_b].into_iter().enumerate() {
                 send(&mut c, button);
                 assert!(c.browser.open);
@@ -814,13 +828,13 @@ mod tests {
             // A missing file and a folder both keep navigation live.
             send(&mut c, [11, 0xb0, 1, 1]);
             execute(&mut browser, &mut volume, &mut c).await;
-            send(&mut c, load_b);
+            sel(&mut c);
             execute(&mut browser, &mut volume, &mut c).await;
             assert_eq!(browser.view().notice, Some("Track missing - check export"));
             assert!(c.browser.open);
             send(&mut c, [11, 0xb0, 1, 126]);
             execute(&mut browser, &mut volume, &mut c).await;
-            send(&mut c, load_b);
+            sel(&mut c);
             execute(&mut browser, &mut volume, &mut c).await;
             assert_eq!(browser.view().folder, "Files");
             assert!(c.browser.open);
@@ -939,7 +953,7 @@ mod tests {
                     .await
                     .expect("browser command");
                 browser
-                    .act(&mut volume, Command::choose(Deck::B, None), |_| true)
+                    .act(&mut volume, Command::choose(Deck::B, 0), |_| true)
                     .await
                     .expect("browser command");
                 assert_eq!(browser.view().notice, Some(note));

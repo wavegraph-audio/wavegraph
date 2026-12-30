@@ -70,21 +70,20 @@ fn both_key_locked_decks_stay_locked_across_resident_loops() {
     reason = "Synthetic sine fits in +/-6000 PCM16."
 )]
 fn locked_decks_follow_separate_pitch_and_transport_clocks_and_bypass_on_reverse() {
+    use fm1_controls::{Button, Encoder, Scan};
+
     let mut queues = [Queue::new(), Queue::new()];
     let mut block = Block::new();
     let mut mixer = Mixer::new(Box::leak(Box::new(Storage::new())));
+    let mut panel = crate::controls::Controls::new();
 
     // Cross the ring boundary during the measurement. The same 128-frame
     // jobs carry both the ordinary FIR path and the alternating FFT inputs.
     for (i, q) in queues.iter_mut().enumerate() {
-        let deck = &mut block.settings[i];
-        deck.usb = true;
+        assert!(panel.load_usb(i));
+        let deck = &mut panel.decks[i];
         deck.usb_audio = State::Ready;
-        deck.playing = true;
         deck.gain = 100;
-        deck.pitch = [80, -80][i];
-        deck.key_lock = true;
-        deck.semitones = [0, 2][i];
         q.trace.rate48 = i == 1;
         q.first = CAPACITY - 4096;
         let radians = TAU * [440.0, 660.0][i] / [44_100.0, 48_000.0][i];
@@ -93,6 +92,28 @@ fn locked_decks_follow_separate_pitch_and_transport_clocks_and_bypass_on_reverse
             frame[i] = (6000.0 * (radians * f64::from(n)).sin()).round() as i16;
             q.append(&[frame]);
         }
+    }
+
+    // Unlock B first. OCT+ should engage lock for the first step and
+    // keep it on for the second. Then move both pitch faders.
+    assert_eq!(panel.focus, 1);
+    for button in [Button::Edit, Button::OctaveUp, Button::OctaveUp] {
+        let key = [button.into()];
+        panel.scan(&Scan::from_switches(&[], &key));
+        panel.scan(&Scan::from_switches(&key, &[]));
+    }
+    panel.apply(
+        |_| false,
+        |_| false,
+        |encoder| match encoder {
+            Encoder::Knob1 => 80,
+            Encoder::Knob4 => -80,
+            _ => 0,
+        },
+    );
+    block.settings = panel.decks;
+    for deck in &mut block.settings {
+        deck.playing = true;
     }
 
     // One octave doubles frequency. Only B moves up two of its twelve

@@ -22,8 +22,9 @@ For the USB player or the standalone demo, see
    with two stereo tracks at 44.1 or 48 kHz. To mix without a controller,
    press SEL when it pulses on the checklist.
 2. Press SEL in MIX to open the library. Turn SELECT to highlight a track
-   and press SEL to load it on A. Turn PRESETS right to select B, then
-   choose a second track and press SEL. Press HOME to return to MIX.
+   and press SEL to load it on A and return to MIX. Turn PRESETS right
+   to select B, press SEL to reopen the library, choose a second track,
+   and press SEL to load it.
 3. Turn SELECT left to hear A. Turn PRESETS left and press PLAY. Bring
    MASTER up slowly. Turn PRESETS right and start B on a downbeat.
 4. Press SEQ to [match tempos](#tempo-sync) once both BPMs are known.
@@ -40,7 +41,9 @@ EDIT controls key lock in MIX.
 LFO lights when Key Sync is available and blinks when engaged.
 When SEL controls Beat FX, it glows dimly in bypass and brightly when engaged.
 PLAY/STOP shows amber when stopped and green when playing. PLAY/STOP
-and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
+and REC stay dark on an empty deck. Both OCT labels glow dimly for
+recovery. In MIX and FX, the brighter label shows the direction of
+the focused deck's active key shift.
 
 | Bank | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
@@ -111,16 +114,22 @@ and REC stay dark on an empty deck. Both OCT labels stay lit for recovery.
   window, XR (DMA releases with a gap, miss, or late write), and the peak
   mixer time since boot. A 128-frame block allows about 2,901 us.
   An idle display skips unchanged frames. Release HOME to return.
-- Hold both OCT buttons for two seconds to return to M-Bootloader.
+- On a loaded USB deck in MIX or FX, tap OCT- or OCT+ to move the
+  focused track down or up one semitone. Tap both to reset the offset.
+  The edit takes effect on release.
+- Hold both OCT buttons for two seconds on any page to return to
+  M-Bootloader. The hold consumes the tap.
 
 | Platter | Scrub back / forward | Drag / push |
 | --- | --- | --- |
 | A | F3 / G3 | F#3 / G#3 |
 | B | F5 / G5 | D#5 / F#5 |
 
-The outer two white keys on each side move at 1.25x in either direction,
-even when stopped. The outer two black keys bend a playing deck by four
-percentage points while held. Releasing a key restores the prior speed
+The outer two white keys on each side glow dimly when that deck is ready.
+Hold one to scrub at 1.25x, even when stopped. The active direction lights
+at full brightness. The outer two black keys stay dark until used.
+Hold one to bend a playing deck by four percentage points.
+Releasing a key restores the prior speed
 and keeps the new position. Opposite directions on a pair cancel.
 
 ## Tempo sync
@@ -470,12 +479,16 @@ with key lock on at zero semitones.
    and a padlock beside the Camelot key. The offset sits above the key.
 2. Move K1 for A, K4 for B, or the corresponding controller tempo fader.
    BPM and playback speed change together. At `+0` the deck aims to
-   keep the original pitch. Turn ALGORITHM to transpose the focused
-   locked deck by up to two semitones in either direction. The rail
-   shows the transposed Camelot key. The library keeps the original.
+   keep the original pitch. Tap OCT- or OCT+ to transpose by one
+   semitone at the current BPM, up to two semitones either way.
+   Further tempo changes preserve the new key. The rail shows the
+   transposed Camelot key. The library keeps the original.
 3. Tap EDIT to hear ordinary varispeed at the same playhead.
-   Re-enabling lock recalls the offset. ARP still rescans the open
-   library, and ALGORITHM still selects Beat FX in the effects bank.
+   Tapping EDIT again recalls the offset. An OCT step while unlocked
+   turns lock on and starts from the recorded key, independent of the
+   fader position. Tapping both OCT buttons clears the offset without
+   changing lock. In MIX, ALGORITHM still transposes a locked deck.
+   In FX it selects Beat FX while OCT follows PRESETS.
 4. Hold HOME while both decks play. `KLAB` means the last delivered
    block used both vocoders. `KLA-`, `KL-B`, and `KL--` identify one
    or neither. Verify CPU1 stays below 2,901 us and XR and BUF stay
@@ -529,7 +542,8 @@ In MIX, turn PRESETS to focus the deck you want to change. With both
 tracks locked and their keys known, **LFO** lights when a compatible
 shift fits the two-semitone range. Tap it to match the other deck's
 current key. LFO blinks on the matched deck. Tap again to return to
-`+0`. Turning ALGORITHM takes over the offset manually.
+`+0`. An OCT step takes over from the matched offset and cancels Key
+Sync, just like turning ALGORITHM. Both leave tempo sync alone.
 
 DJFM chooses the smallest pitch change from the current offset. It
 accepts the same Camelot number on either ring or an immediate neighbor
@@ -812,12 +826,12 @@ key and pitch follows tempo. DJFM does not trim encoder padding.
 | Choose the destination deck | Turn PRESETS, including in the picker | Use the numbered LOAD button |
 | Move the highlight | Turn SELECT | Turn BROWSE |
 | Enter a folder | SEL | Click BROWSE or press either LOAD |
-| Load the highlighted file | SEL for the focused deck, stay in the picker | (1) for A or (2) for B, return to the decks |
+| Load the highlighted file | SEL for the focused deck | (1) for A or (2) for B |
 | Go up | SEL on `..` | Click BROWSE on `..` or SHIFT + BROWSE |
 | Return to the decks | HOME | Use HOME on the FM-1 |
 
-A folder, missing file, or playing deck leaves the picker open. The
-Mix Ultra's LOAD buttons return to the decks after assignment. A later
+SEL and LOAD return to the decks when the track is assigned. Opening a
+folder or refusing a load leaves the picker open. A later
 decoder error appears on the selected deck. After a browser action fails,
 tap HOME to exit, release it, and hold HOME again. A retained USB error
 line replaces the bottom row of counters until reboot or the next failed

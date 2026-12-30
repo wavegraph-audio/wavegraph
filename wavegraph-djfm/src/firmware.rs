@@ -18,7 +18,7 @@ mod app {
     use crate::{
         Status,
         audio::{Block, Mixer, Storage},
-        controls::Controls,
+        controls::{Controls, PanelLights},
         screen::{Pixels, Screen, blank},
     };
     use fm1::{
@@ -28,7 +28,7 @@ mod app {
         time::{Timers, cycles},
     };
     use fm1_audio::{MasterLevel, Output, Refill};
-    use fm1_controls::{Button, Leds, TapHold, buttons::ButtonLights};
+    use fm1_controls::{Leds, TapHold};
     use fm1_rticx::{
         rticx::asynchronous::{
             channel::{Receiver, Sender},
@@ -122,7 +122,7 @@ mod app {
                     timers,
                     panel: panel.into(),
                     leds: Leds::default(),
-                    lights: ButtonLights::default(),
+                    lights: PanelLights::default(),
                     recovery: TapHold::new(2 * Timers::CRYSTAL_HZ),
                 },
                 service: Service {
@@ -169,7 +169,7 @@ mod app {
         timers: Timer5,
         panel: Cpu0<panel::Controls>,
         leds: Leds,
-        lights: ButtonLights,
+        lights: PanelLights,
         recovery: TapHold,
     }
     impl RticTask for Panel {
@@ -188,19 +188,19 @@ mod app {
             let Some(scan) = self.panel.scan(&self.leds) else {
                 return;
             };
-            let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
-            let reset = self.recovery.update_level(both, cycles());
-            if reset || cfg!(any(feature = "bench", feature = "browser")) {
-                let _ = self.wake.try_send(reset);
-            }
+            let now = cycles();
             let mut input = self.shared().input;
-            self.leds = input.lock(|(controls, master)| {
-                controls.scan(&scan);
+            let (leds, reset) = input.lock(|(controls, master)| {
+                let reset = controls.scan_panel(&scan, &mut self.recovery, now);
                 if let Some(level) = scan.master() {
                     *master = level;
                 }
-                controls.leds(&mut self.lights, fm1::time::ticks())
+                (controls.leds(&mut self.lights, fm1::time::ticks()), reset)
             });
+            self.leds = leds;
+            if reset || cfg!(any(feature = "bench", feature = "browser")) {
+                let _ = self.wake.try_send(reset);
+            }
         }
     }
 

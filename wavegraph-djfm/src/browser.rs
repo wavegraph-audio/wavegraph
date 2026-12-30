@@ -40,12 +40,11 @@ use heapless::String;
 use wavegraph_controller::Deck;
 use wavegraph_media::key::{Key, KeyType};
 
-/// A controller LOAD belongs to the picker visit in which it was pressed.
-/// A panel SEL has no automatic return to the decks.
+/// Both SEL and controller LOAD belong to the picker visit that queued them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Load {
     deck: Deck,
-    visit: Option<u8>,
+    visit: u8,
 }
 
 impl Load {
@@ -56,7 +55,7 @@ impl Load {
         if !controls.load_usb(self.deck.index()) {
             return false;
         }
-        if self.visit == Some(controls.browser.visit) {
+        if self.visit == controls.browser.visit {
             controls.browser.open = false;
         }
         true
@@ -75,7 +74,7 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    pub fn choose(deck: Deck, visit: Option<u8>) -> Self {
+    pub fn choose(deck: Deck, visit: u8) -> Self {
         Self::Choose(Load { deck, visit })
     }
 }
@@ -201,21 +200,17 @@ impl Input {
         }
     }
 
-    /// Record protection when the performer presses LOAD, even if the
+    /// Record protection when the performer presses SEL or LOAD, even if the
     /// transport is stopped before the USB task handles this gesture.
-    fn pick(&mut self, deck: Deck, playing: bool, visit: Option<u8>) {
+    pub fn pick(&mut self, deck: Deck, playing: bool) {
         // The first press reveals the list. Never load an unseen row.
         if !self.open {
             self.toggle();
         } else if playing {
             self.push(Command::Playing(deck));
         } else {
-            self.push(Command::choose(deck, visit));
+            self.push(Command::choose(deck, self.visit));
         }
-    }
-
-    pub fn controller_load(&mut self, deck: Deck, playing: bool) {
-        self.pick(deck, playing, Some(self.visit));
     }
 
     /// The encoder opens folders. LOAD chooses the destination for a file.
@@ -275,7 +270,7 @@ impl Input {
         } else {
             self.browse(delta);
             if buttons[Id::Sel].pressed() {
-                self.pick([Deck::A, Deck::B][focus], playing, None);
+                self.pick([Deck::A, Deck::B][focus], playing);
             }
         }
         true
@@ -832,9 +827,9 @@ mod tests {
         assert!(controls.decks[1].playing);
         for cmd in [
             Command::Turn(3),
-            Command::choose(Deck::A, None),
+            Command::choose(Deck::A, 1),
             Command::Turn(-1),
-            Command::choose(Deck::B, Some(1)),
+            Command::choose(Deck::B, 1),
         ] {
             assert_eq!(controls.browser.pop(), Some(cmd));
         }
@@ -856,10 +851,14 @@ mod tests {
         assert_eq!(c.browser.pop(), None);
         assert!(!c.edited_fx().enabled);
         c.apply(|b| b == Button::Sel, |_| false, |_| 0);
-        assert_eq!(c.browser.pop(), Some(Command::choose(Deck::B, None)));
+        let Some(Command::Choose(load)) = c.browser.pop() else {
+            unreachable!("SEL should queue a load");
+        };
+        assert!(c.browser.open, "wait for the file probe");
         assert_eq!(c.browser.pop(), None);
-        c.apply(|b| b == Button::Home, |_| false, |_| 0);
+        assert!(load.apply(&mut c));
         assert!(!c.browser.open);
+        assert!(!c.decks[0].usb && c.decks[1].usb);
         assert_eq!(c.focus, 1);
     }
 
@@ -889,7 +888,7 @@ mod tests {
         assert_eq!(c.focus, 0);
         assert_eq!(c.crossfader, crossfader);
         assert_eq!(c.browser.pop(), Some(Command::Turn(2)));
-        assert_eq!(c.browser.pop(), Some(Command::choose(Deck::B, None)));
+        assert_eq!(c.browser.pop(), Some(Command::choose(Deck::B, 1)));
         assert_eq!(c.browser.pop(), Some(Command::Playing(Deck::A)));
         assert_eq!(c.browser.pop(), None);
     }
@@ -956,10 +955,10 @@ mod tests {
     #[test]
     fn swaps_discard_old_input_and_overflow_never_loads_the_wrong_row() {
         let mut input = Input::new();
-        input.controller_load(Deck::B, false);
+        input.pick(Deck::B, false);
         assert_eq!(input.take(false), (true, None));
         input.browse(1);
-        input.controller_load(Deck::A, false);
+        input.pick(Deck::A, false);
         assert_eq!(input.take(true), (true, None));
         input.browse(1);
         input.browse(2);
@@ -968,7 +967,7 @@ mod tests {
             input.browse(1);
             input.browse(-1);
         }
-        input.controller_load(Deck::A, false);
+        input.pick(Deck::A, false);
         assert_eq!(input.pop(), Some(Command::Overflow));
         assert_eq!(input.pop(), None);
         input.browse(12);
@@ -1046,7 +1045,7 @@ mod tests {
                 browser
                     .load(
                         &mut volume,
-                        Load { deck, visit: None },
+                        Load { deck, visit: 0 },
                         &source,
                         &mut (),
                         |_, _| true,
@@ -1106,11 +1105,11 @@ mod tests {
                 .await
                 .expect("mount");
             for cmd in [
-                Command::choose(Deck::A, None),
+                Command::choose(Deck::A, 0),
                 Command::Turn(1),
-                Command::choose(Deck::B, None),
+                Command::choose(Deck::B, 0),
                 Command::Turn(1),
-                Command::choose(Deck::A, None),
+                Command::choose(Deck::A, 0),
             ] {
                 browser.act(&mut volume, cmd, |_| true).await.expect("read");
             }
@@ -1121,7 +1120,7 @@ mod tests {
                 .await
                 .expect("return to WAV");
             browser
-                .act(&mut volume, Command::choose(Deck::A, None), |_| false)
+                .act(&mut volume, Command::choose(Deck::A, 0), |_| false)
                 .await
                 .expect("PLAY won during file I/O");
             assert_eq!(browser.view().notice, Some("A PLAYING"));
@@ -1131,12 +1130,12 @@ mod tests {
                 .await
                 .expect("return to FLAC");
             // Refuse the FLAC before the same assignment callback that
-            // clears cues and closes the picker for a controller LOAD.
+            // clears cues and closes the picker for SEL or LOAD.
             let mut assigned = false;
             browser
                 .act_with(
                     &mut volume,
-                    Command::choose(Deck::A, Some(0)),
+                    Command::choose(Deck::A, 0),
                     &mut assigned,
                     |called, _| {
                         *called = true;

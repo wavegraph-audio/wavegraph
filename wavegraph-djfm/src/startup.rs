@@ -124,10 +124,10 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Status, controller::Surface};
+    use crate::{Status, controller::Surface, controls::PanelLights};
     use fm1_controls::{
         Button, Encoder, Scan,
-        buttons::{Animation, ButtonLights, DimPwm, FunctionButtonId as Id, Rate},
+        buttons::{Animation, DimPwm, FunctionButtonId as Id, Rate},
     };
 
     fn press(c: &mut Controls, button: Button) {
@@ -159,7 +159,7 @@ mod tests {
         c.startup.mount(true);
         c.check_startup(0, LinkState::Scanning, false);
         press(&mut c, Button::Sel);
-        let mut lights = ButtonLights::default();
+        let mut lights = PanelLights::default();
         for (edge, open) in [(Button::Sel, true), (Button::Home, false)] {
             press(&mut c, edge);
             assert_eq!(c.browser.open, open);
@@ -192,7 +192,7 @@ mod tests {
 
         // Hold the display tick still. Each panel sweep should advance
         // the driver's dim clock once, even between display updates.
-        let mut lights = ButtonLights::default();
+        let mut lights = PanelLights::default();
         let mut dim = DimPwm::default();
         for _ in 0..12 {
             assert_eq!(c.leds(&mut lights, 0).is_on(Button::Sel), dim.sample());
@@ -209,8 +209,8 @@ mod tests {
     #[test]
     fn setup_pulses_sel_only_while_offering_standalone_mode() {
         let mut c = Controls::boot();
-        let mut lights = ButtonLights::default();
-        let duty = |c: &Controls, lights: &mut ButtonLights, tick| {
+        let mut lights = PanelLights::default();
+        let duty = |c: &Controls, lights: &mut PanelLights, tick| {
             // Hold one point of the envelope for 128 complete sweeps
             // to measure its duty independently of the LCD refresh.
             (0..128)
@@ -251,7 +251,7 @@ mod tests {
         c.scan(&Scan::from_switches(&sel, &[]));
 
         // Even the dark part of a pulse is an active binding.
-        let mut lights = ButtonLights::default();
+        let mut lights = PanelLights::default();
         assert!(!c.leds(&mut lights, 129).is_on(Button::Sel));
         c.scan(&Scan::from_switches(&[], &sel));
         c.scan(&Scan::from_switches(&sel, &sel));
@@ -360,7 +360,8 @@ mod tests {
     fn repeated_radio_polls_preserve_the_full_sel_fade_across_clock_wrap() {
         let mut c = Controls::boot();
         c.startup.mount(true);
-        let mut lights = ButtonLights::default();
+        let mut lights = PanelLights::default();
+        let mut octaves = DimPwm::default();
         let mut lit = [0_u16; 8];
         // Eleven 100 us columns form a sweep. Poll and render on that
         // cadence, crossing tick zero during the first half of the fade.
@@ -371,7 +372,9 @@ mod tests {
             c.scan(&Scan::default());
             let leds = c.leds(&mut lights, now);
             assert!(leds.is_on(Button::Home));
-            assert!(leds.is_on(Button::OctaveDown) && leds.is_on(Button::OctaveUp));
+            let dim = octaves.sample();
+            assert_eq!(leds.is_on(Button::OctaveDown), dim);
+            assert_eq!(leds.is_on(Button::OctaveUp), dim);
             assert!(!leds.is_on(Button::Fx));
             let count = &mut lit[usize::try_from(us / 320_000).expect("eight intervals")];
             *count = count.saturating_add(u16::from(leds.is_on(Button::Sel)));
