@@ -5611,9 +5611,9 @@ dependencies = [
 
 [[package]]
 name = "pi32v2"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac99faee1ce679523ffc80ee4e782c92e443c3e6ce11e59161164c0bbb165ab6"
+checksum = "1f38b945abe3c23e39affd445320c32f91c832a96ee4f01e3e2b1a579339a3e7"
 dependencies = [
  "libm",
 ]
@@ -8108,7 +8108,7 @@ version = "0.3.0"
 
 [[package]]
 name = "wavegraph-dj"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "confy",
