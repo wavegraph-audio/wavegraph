@@ -101,6 +101,73 @@ fn short_or_inconsistent_headers() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn preflight_checks_the_symbol_index() -> Result<()> {
+    // One scalar book, dimension 1, with 32,768 slots. Ordered and
+    // dense books must use the last slot, so no lengths are needed
+    // to reject them. The last slot would encode an empty tree edge.
+    let mut setup = b"\x05vorbis\x00BCV\x01\x00\x00\x80\x00".to_vec();
+    for flags in [1, 0] {
+        setup.push(flags);
+        assert!(matches!(
+            VorbisBook::storage_requirements(&setup),
+            Err(Error::LimitError(_))
+        ));
+        setup.pop();
+    }
+
+    // For a sparse book, the two flags put slot 32,766 at bit 32,768.
+    // Give it a one-bit code and leave the last slot unused. Moving the
+    // same code one slot to the right keeps the count but breaks the tree.
+    let start = setup.len();
+    setup.resize(start + 4098, 0);
+    setup[start] = 2;
+    setup[start + 4096] = 1;
+    assert_eq!(VorbisBook::storage_requirements(&setup)?, (1, 1));
+    setup[start + 4096] = 2;
+    assert!(matches!(
+        VorbisBook::storage_requirements(&setup),
+        Err(Error::LimitError(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn codebooks_share_one_storage_budget() -> Result<()> {
+    // An ordered scalar book with zero 13-bit and 16,384 14-bit
+    // codewords. Both counts occupy 15 bits. The complete tree needs
+    // 16,383 nodes, but preflight only has to read the two runs.
+    let book = b"BCV\x01\x00\x00\x40\x00\x19\x00\x00\x00\x08";
+    let mut setup = b"\x05vorbis\xfe".to_vec();
+    setup.extend_from_slice(&book.repeat(255));
+    assert_eq!(
+        VorbisBook::storage_requirements(&setup)?,
+        (255, 255 * 16_383)
+    );
+
+    // The trees and descriptors fit. Retaining the prefix tables too
+    // would exceed the owned budget, before any vectors are expanded.
+    #[cfg(feature = "alloc")]
+    {
+        let mut data = include_bytes!("data/impulses.bin").as_slice();
+        let ident = packet(&mut data)?;
+        assert!(matches!(
+            VorbisFrameDecoder::<4>::try_new_owned(ident, &setup),
+            Err(Error::LimitError(_))
+        ));
+    }
+
+    // At 256 books the nodes alone fit by 1 KiB. Including the
+    // descriptors must take even the borrowed workspace over budget.
+    setup[7] = 255;
+    setup.extend_from_slice(book);
+    assert!(matches!(
+        VorbisBook::storage_requirements(&setup),
+        Err(Error::LimitError(_))
+    ));
+    Ok(())
+}
+
 struct FailRight(u8);
 impl ForwardFft for FailRight {
     type Error = u8;

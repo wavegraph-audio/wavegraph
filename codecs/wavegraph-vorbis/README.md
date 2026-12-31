@@ -13,17 +13,25 @@ Use `VorbisBufferSizes::parse` and `VorbisBook::storage_requirements` to
 size a `VorbisWorkspace` before calling `VorbisFrameDecoder::try_new`.
 The setup packet remains borrowed for packed vector lookups. The decoder
 supports up to 64 floors, mappings, and residues each, vector dimensions
-up to 32, and codebook symbols up to 32,766. The const parameter bounds
-the space reserved for floors, mappings, and residues.
+up to 32, and codebook symbols up to 32,766. Sparse books may leave
+higher slots unused. The const parameter bounds the space reserved for
+floors, mappings, and residues.
+
+A short run of equal codeword lengths can describe a large tree.
+`storage_requirements` checks symbol indices and limits the combined
+size of all descriptors and tree nodes to 16 MiB per stream.
 
 With the optional `alloc` feature, `VorbisFrameDecoder::<64>::try_new_owned`
-copies setup data and allocates buffers once. It caches eight-bit codebook
-prefixes and expands up to 1 MiB of vector tables. Larger tables use the
-same packed lookups as the borrowed decoder. Both constructors use the
-same synthesis path. After opening or resetting, the first audio packet
-seeds the overlap and produces zero frames. Supply planes of at least
-`max_frames()` samples even for this first packet. The caller applies
-container end trimming.
+copies setup data and allocates buffers once. The 16 MiB budget also
+covers the copied payload, eight-bit prefix tables, and up to 1 MiB of
+expanded vectors. Tables that do not fit use packed lookups. The fixed
+setup block and audio buffers are separate. An oversized setup or a
+failed buffer reservation returns `Error::LimitError`.
+
+Both constructors use the same synthesis path. After opening or
+resetting, the first audio packet seeds the overlap and produces zero
+frames. Supply planes of at least `max_frames()` samples even for this
+first packet. The caller applies container end trimming.
 
 Both constructors use software by default. To borrow a custom
 `wavegraph_codec::dsp::ForwardFft` for one packet, pass it as the last

@@ -263,7 +263,11 @@ pub struct VorbisScratch<'a> {
 }
 
 #[cfg(feature = "alloc")]
-use alloc::{boxed::Box, vec};
+use super::compact::{BookStorage, CachedBook};
+#[cfg(feature = "alloc")]
+use crate::{try_buffer, try_filled};
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 use wavegraph_codec::AudioSpec;
 
 // Reborrow the planes for each call. The decoder can move freely into a
@@ -272,13 +276,14 @@ enum Storage<'a, const C: usize> {
     Borrowed(&'a [u8], VorbisWorkspace<'a, C>),
     #[cfg(feature = "alloc")]
     Owned {
-        data: Box<[u8]>,
-        setup: Box<VorbisSetupStorage<C>>,
-        books: Box<[VorbisBook]>,
-        nodes: Box<[[u16; 2]]>,
-        samples: Box<[f32]>,
-        transform: Box<[Complex<f32>]>,
-        partitions: Box<[u8]>,
+        data: Vec<u8>,
+        // A single setup block. Vec permits fallible allocation on stable Rust.
+        setup: Vec<VorbisSetupStorage<C>>,
+        books: Vec<VorbisBook>,
+        nodes: Vec<[u16; 2]>,
+        samples: Vec<f32>,
+        transform: Vec<Complex<f32>>,
+        partitions: Vec<u8>,
     },
 }
 
@@ -308,7 +313,7 @@ impl<const C: usize> Storage<'_, C> {
             } => (
                 data,
                 VorbisWorkspace {
-                    setup,
+                    setup: &mut setup[0],
                     books,
                     nodes,
                     samples,
@@ -405,7 +410,7 @@ impl<'w, const C: usize> VorbisStreamDecoder<'w, C> {
 /// Use 64 for the maximum counts, or a smaller bound on constrained devices.
 pub struct VorbisFrameDecoder<'w, const C: usize> {
     #[cfg(feature = "alloc")]
-    cache: Box<[super::compact::CachedBook]>,
+    cache: Vec<CachedBook>,
     ident: IdentHeader,
     storage: Storage<'w, C>,
     modes: [Mode; 64],
@@ -419,27 +424,35 @@ pub struct VorbisFrameDecoder<'w, const C: usize> {
 impl<const C: usize> VorbisFrameDecoder<'static, C> {
     /// Copy the setup packet and allocate all buffers at stream open.
     ///
+    /// The packed payload, descriptors, nodes, and caches share a 16 MiB
+    /// budget. The fixed setup block and audio buffers are separate.
+    ///
     /// # Errors
-    /// Returns an error for invalid headers or an unsupported setup.
+    /// Returns an error for invalid headers, an unsupported setup, or a
+    /// failed buffer reservation.
     pub fn try_new_owned(identification: &[u8], setup_packet: &[u8]) -> Result<Self> {
         let sizes = VorbisBufferSizes::parse(identification)?;
-        let (books, nodes) = VorbisBook::storage_requirements(setup_packet)?;
-        let data = super::compact::setup_payload(setup_packet)?;
+        let payload = super::compact::setup_payload(setup_packet)?;
+        let plan = BookStorage::owned(payload)?;
+        let mut data = try_buffer(payload.len())?;
+        data.extend_from_slice(payload);
+        let mut setup = try_buffer(1)?;
+        setup.push(VorbisSetupStorage::new());
         let mut decoder = Self::open(
             identification,
             Storage::Owned {
-                data: data.into(),
-                setup: Box::default(),
-                books: vec![VorbisBook::EMPTY; books].into_boxed_slice(),
-                nodes: vec![[0; 2]; nodes].into_boxed_slice(),
-                samples: vec![0.; sizes.samples].into_boxed_slice(),
-                transform: vec![Complex::default(); sizes.transform].into_boxed_slice(),
-                partitions: vec![0; sizes.partitions].into_boxed_slice(),
+                data,
+                setup,
+                books: try_filled(plan.books, VorbisBook::EMPTY)?,
+                nodes: try_filled(plan.nodes, [0; 2])?,
+                samples: try_filled(sizes.samples, 0.)?,
+                transform: try_filled(sizes.transform, Complex::default())?,
+                partitions: try_filled(sizes.partitions, 0)?,
             },
             Layout::Combined,
         )?;
         let (data, work) = decoder.storage.view();
-        decoder.cache = super::compact::CachedBook::build(work.books, work.nodes, data);
+        decoder.cache = CachedBook::build(work.books, work.nodes, data, plan.remaining)?;
         Ok(decoder)
     }
 }
@@ -575,7 +588,7 @@ impl<'w, const C: usize> VorbisFrameDecoder<'w, C> {
         pcm[..nchan * (l / 4)].fill(0.0);
         Ok(Self {
             #[cfg(feature = "alloc")]
-            cache: Box::default(),
+            cache: Vec::new(),
             ident,
             storage,
             modes,
