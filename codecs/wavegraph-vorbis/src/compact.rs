@@ -6,6 +6,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::BitReaderRtl;
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
+use core::ops::Range;
 use wavegraph_codec::{Error, Result, decode_error};
 
 use super::common::{Book, Books, ilog};
@@ -13,10 +16,23 @@ use super::common::{Book, Books, ilog};
 const EMPTY_EDGE: u16 = u16::MAX;
 const LEAF: u16 = 1 << 15;
 
+// A leaf stores the symbol in its low 15 bits. Setting all 15 would
+// produce EMPTY_EDGE, so the last representable symbol is 32,766.
+// Check the exclusive end of a run before counting or inserting it.
+fn symbol_end(end: u32) -> Result<u16> {
+    u16::try_from(end)
+        .ok()
+        .filter(|&end| end < LEAF)
+        .ok_or(Error::LimitError("vorbis: codebook symbol exceeds 32766"))
+}
+
+// Like the Ogg packet limit, this is a per-stream policy. A short
+// ordered run can describe a large tree, independent of packet size.
+const CODEBOOK_BYTES: usize = 16 * 1024 * 1024;
+const STORAGE_ERROR: Error = Error::LimitError("vorbis: codebook storage exceeds 16 MiB");
+
 #[derive(Debug, Clone, Copy)]
 struct Lookup {
-    #[cfg(feature = "alloc")]
-    entries: u32,
     lookup_type: u8,
     value_bits: u8,
     sequence: bool,
@@ -31,6 +47,9 @@ struct Lookup {
 pub struct VorbisBook {
     root: usize,
     dimensions: u16,
+    // The exclusive end fits beside dimensions. Keep the descriptor
+    // layout, and therefore the preflight budget, independent of alloc.
+    vector_entries: u16,
     lookup: Option<Lookup>,
 }
 
@@ -39,6 +58,7 @@ impl VorbisBook {
     pub const EMPTY: Self = Self {
         root: 0,
         dimensions: 0,
+        vector_entries: 0,
         lookup: None,
     };
 
@@ -50,35 +70,85 @@ impl VorbisBook {
     ) -> Result<Self> {
         let root = *next;
         let mut tree = PrefixTree::new(&mut pool[root..])?;
-        let (dimensions, lookup) = read_book(bs, data, |len, entry| tree.insert(len, entry))?;
-        *next += tree.finish()?;
-        Ok(Self {
+        let mut book = Self {
             root,
-            dimensions,
-            lookup,
-        })
+            ..Self::EMPTY
+        };
+        (book.dimensions, book.lookup) = read_book(bs, data, |len, symbols| {
+            // A sparse book can end with unused slots. Keep its original
+            // indices, but never expand vectors beyond the last live one.
+            book.vector_entries = symbols.end;
+            for entry in symbols {
+                tree.insert(len, entry)?;
+            }
+            Ok(())
+        })?;
+        *next += tree.finish()?;
+        Ok(book)
     }
 
     /// Count the descriptors and tree nodes a valid setup packet needs before assigning storage.
     ///
+    /// The descriptors and nodes together may occupy at most 16 MiB.
+    /// The caller retains the packed setup packet separately.
+    ///
     /// # Errors
-    /// Returns an error for invalid or unsupported setup codebooks.
+    /// Returns an error for invalid, unsupported, or oversized codebooks.
     pub fn storage_requirements(setup_packet: &[u8]) -> Result<(usize, usize)> {
-        let data = setup_payload(setup_packet)?;
+        let sizes = BookStorage::measure(setup_payload(setup_packet)?, CODEBOOK_BYTES)?;
+        Ok((sizes.books, sizes.nodes))
+    }
+}
+
+pub(super) struct BookStorage {
+    pub books: usize,
+    pub nodes: usize,
+    pub remaining: usize,
+}
+
+impl BookStorage {
+    fn measure(data: &[u8], budget: usize) -> Result<Self> {
         let mut bs = BitReaderRtl::new(data);
         let books = bs.read_bits_leq32(8)? as usize + 1;
-        let mut nodes: usize = 0;
+        let mut sizes = Self {
+            books,
+            nodes: 0,
+            remaining: budget,
+        };
+        sizes.charge::<VorbisBook>(books)?;
         for _ in 0..books {
             let mut entries: usize = 0;
-            read_book(&mut bs, data, |_, _| {
-                entries += 1;
+            // Count an ordered run in one step. Only the builder needs
+            // to visit each symbol in it.
+            read_book(&mut bs, data, |_, symbols| {
+                entries += symbols.len();
                 Ok(())
             })?;
-            nodes = nodes
-                .checked_add(entries.saturating_sub(1).max(1))
-                .ok_or(Error::LimitError("vorbis: codebook tree size"))?;
+            // A full binary tree with N leaves has N - 1 internal nodes.
+            // Even an empty or single-symbol book needs a root.
+            let nodes = entries.saturating_sub(1).max(1);
+            sizes.charge::<[u16; 2]>(nodes)?;
+            sizes.nodes = sizes.nodes.checked_add(nodes).ok_or(STORAGE_ERROR)?;
         }
-        Ok((books, nodes))
+        Ok(sizes)
+    }
+
+    fn charge<T>(&mut self, count: usize) -> Result<()> {
+        let bytes = count.checked_mul(size_of::<T>()).ok_or(STORAGE_ERROR)?;
+        self.remaining = self.remaining.checked_sub(bytes).ok_or(STORAGE_ERROR)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "alloc")]
+    pub(super) fn owned(data: &[u8]) -> Result<Self> {
+        // The owned decoder also retains the packed payload and one
+        // prefix table per book. Only spare bytes can cache vectors.
+        let budget = CODEBOOK_BYTES
+            .checked_sub(data.len())
+            .ok_or(STORAGE_ERROR)?;
+        let mut sizes = Self::measure(data, budget)?;
+        sizes.charge::<CachedBook>(sizes.books)?;
+        Ok(sizes)
     }
 }
 
@@ -91,7 +161,7 @@ pub(super) fn setup_payload(setup_packet: &[u8]) -> Result<&[u8]> {
 fn read_book(
     bs: &mut BitReaderRtl<'_>,
     data: &[u8],
-    mut accept: impl FnMut(usize, u32) -> Result<()>,
+    mut accept: impl FnMut(usize, Range<u16>) -> Result<()>,
 ) -> Result<(u16, Option<Lookup>)> {
     if bs.read_bits_leq32(24)? != 0x564342 {
         return decode_error("vorbis: invalid codebook sync");
@@ -105,29 +175,36 @@ fn read_book(
         return Err(Error::LimitError("vorbis: more than 32 vector dimensions"));
     }
 
+    // Ordered and dense books use every index. A sparse book can have
+    // trailing holes beyond the limit, so only check its present symbols.
     if bs.read_bool()? {
+        let entries = symbol_end(entries)?;
         let mut len = bs.read_bits_leq32(5)? + 1;
-        let mut entry = 0;
+        let mut entry = 0_u16;
         while entry < entries {
             if len > 32 {
                 return decode_error("vorbis: ordered codeword exceeds 32 bits");
             }
-            let count = bs.read_bits_leq32(ilog(entries - entry))?;
-            if count > entries - entry {
+            let remaining = u32::from(entries - entry);
+            let count = bs.read_bits_leq32(ilog(remaining))?;
+            if count > remaining {
                 return decode_error("vorbis: too many ordered codewords");
             }
-            for index in entry..entry + count {
-                accept(len as usize, index)?;
-            }
-            entry += count;
+            let end = symbol_end(u32::from(entry) + count)?;
+            accept(len as usize, entry..end)?;
+            entry = end;
             len += 1;
         }
     } else {
         let sparse = bs.read_bool()?;
+        if !sparse {
+            symbol_end(entries)?;
+        }
         for entry in 0..entries {
             if !sparse || bs.read_bool()? {
+                let end = symbol_end(entry + 1)?;
                 let len = bs.read_bits_leq32(5)? + 1;
-                accept(len as usize, entry)?;
+                accept(len as usize, end - 1..end)?;
             }
         }
     }
@@ -153,8 +230,6 @@ fn read_book(
                 .ok_or(Error::LimitError("vorbis: lookup size"))?;
             bs.ignore_bits(nbits)?;
             Some(Lookup {
-                #[cfg(feature = "alloc")]
-                entries,
                 lookup_type,
                 value_bits,
                 sequence,
@@ -221,10 +296,7 @@ impl<'a> PrefixTree<'a> {
         })
     }
 
-    fn insert(&mut self, len: usize, entry: u32) -> Result<()> {
-        if entry >= u32::from(LEAF - 1) {
-            return Err(Error::LimitError("vorbis: codebook symbol exceeds 15 bits"));
-        }
+    fn insert(&mut self, len: usize, entry: u16) -> Result<()> {
         let code = self.next_code[len];
         if len < 32 && code >> len != 0 {
             return decode_error("vorbis: overspecified codebook");
@@ -237,7 +309,7 @@ impl<'a> PrefixTree<'a> {
                 if edge != EMPTY_EDGE {
                     return decode_error("vorbis: repeated codeword");
                 }
-                self.nodes[node][branch] = LEAF | entry as u16;
+                self.nodes[node][branch] = LEAF | entry;
             } else if edge == EMPTY_EDGE {
                 if self.count >= usize::from(LEAF) || self.count >= self.nodes.len() {
                     return Err(Error::LimitError("vorbis: codebook node storage"));
@@ -428,7 +500,7 @@ impl Lookup {
 #[cfg(feature = "alloc")]
 pub(super) struct CachedBook {
     prefix: [(u16, u8); 256],
-    vectors: alloc::boxed::Box<[f32]>,
+    vectors: Vec<f32>,
 }
 
 #[cfg(feature = "alloc")]
@@ -437,39 +509,72 @@ impl CachedBook {
         books: &[VorbisBook],
         nodes: &[[u16; 2]],
         data: &[u8],
-    ) -> alloc::boxed::Box<[Self]> {
+        spare_bytes: usize,
+    ) -> Result<Vec<Self>> {
         // A small setup packet can describe a huge implicit lattice. Limit
         // expansion to 1 MiB per stream and decode larger books on demand.
-        let mut remaining = 262_144;
-        books
-            .iter()
-            .map(|book| {
-                let tree = &nodes[book.root..];
-                // Stop at a symbol or remember the node after eight edges.
-                // Vorbis packs the first edge in the least significant bit.
-                let prefix = core::array::from_fn(|word| {
-                    let mut edge = 0;
-                    let mut count = 0;
-                    while count < 8 && edge & LEAF == 0 {
-                        edge = tree[usize::from(edge)][(word >> count) & 1];
-                        count += 1;
-                    }
-                    (edge, count)
-                });
-                let mut vectors = alloc::boxed::Box::default();
-                if let Some(lookup) = book.lookup {
-                    let width = usize::from(book.dimensions);
-                    let len = lookup.entries as usize * width;
-                    if len <= remaining {
-                        remaining -= len;
-                        vectors = alloc::vec![0.; len].into_boxed_slice();
-                        for (entry, out) in vectors.chunks_exact_mut(width).enumerate() {
-                            lookup.expand(data, entry as u32, out);
-                        }
-                    }
+        let mut remaining = spare_bytes.min(1024 * 1024) / size_of::<f32>();
+        let mut cache = crate::try_buffer(books.len())?;
+        for book in books {
+            let tree = &nodes[book.root..];
+            // Stop at a symbol or remember the node after eight edges.
+            // Vorbis packs the first edge in the least significant bit.
+            let prefix = core::array::from_fn(|word| {
+                let mut edge = 0;
+                let mut count = 0;
+                while count < 8 && edge & LEAF == 0 {
+                    edge = tree[usize::from(edge)][(word >> count) & 1];
+                    count += 1;
                 }
-                Self { prefix, vectors }
-            })
-            .collect()
+                (edge, count)
+            });
+            let mut vectors = Vec::new();
+            let width = usize::from(book.dimensions);
+            if let Some(lookup) = book.lookup
+                && let Some(len) = usize::from(book.vector_entries).checked_mul(width)
+                && len <= remaining
+            {
+                remaining -= len;
+                vectors = crate::try_filled(len, 0.)?;
+                for (entry, out) in (0..book.vector_entries).zip(vectors.chunks_exact_mut(width)) {
+                    lookup.expand(data, u32::from(entry), out);
+                }
+            }
+            cache.push(Self { prefix, vectors });
+        }
+        Ok(cache)
     }
+}
+
+#[cfg(all(test, feature = "alloc"))]
+#[test]
+fn vector_cache_uses_only_spare_bytes() -> Result<()> {
+    // Sparse, dimension 1, five slots. Only symbol 1 has a code.
+    // Type 2 lookup with minimum 0, delta 1, and one bit per value.
+    let mut data = [0; 20];
+    data[..10].copy_from_slice(b"BCV\x01\x00\x05\x00\x00\x0a\x20");
+    data[14..18].copy_from_slice(&((788_u32 << 21) | 1).to_le_bytes());
+    data[18] = 0x40;
+    let mut nodes = [[0; 2]];
+    let mut next = 0;
+    let book = VorbisBook::read(&mut BitReaderRtl::new(&data), &data, &mut nodes, &mut next)?;
+
+    // Preserve slot 0 so the vector index stays 1. Omit trailing holes.
+    // Leave one byte too little for a second copy and check both paths.
+    let books = [book; 2];
+    let cache = CachedBook::build(&books, &nodes, &data, 4 * size_of::<f32>() - 1)?;
+    assert_eq!(cache[0].vectors, [0., 1.]);
+    assert!(cache[1].vectors.is_empty());
+    let view = CompactBooks {
+        descriptors: &books,
+        nodes: &nodes,
+        data: &data,
+        cache: &cache,
+    };
+    for i in 0..2 {
+        let mut scratch = [0.; 32];
+        let mut bits = BitReaderRtl::new(&[0; 2]);
+        assert_eq!(view.book(i).vector(&mut bits, &mut scratch)?, &[1.]);
+    }
+    Ok(())
 }

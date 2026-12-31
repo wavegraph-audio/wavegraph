@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Check codebook symbol indices and cumulative storage before allocating
+  a decoder. Return a limit error if an owned buffer reservation fails.
+
 ## 0.3.1 (2026-12-29)
 
 - Read Ogg Vorbis packets and derive end trimming from page granule

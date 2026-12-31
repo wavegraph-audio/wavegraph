@@ -39,6 +39,34 @@ pub use frame::{
 
 use wavegraph_codec::{Error, Result};
 
+// Reserve before initializing any decoder buffer. Keep the Vec so that
+// converting it to a boxed slice cannot trigger a second allocation.
+#[cfg(feature = "alloc")]
+fn try_buffer<T>(len: usize) -> Result<alloc::vec::Vec<T>> {
+    let mut buffer = alloc::vec::Vec::new();
+    buffer
+        .try_reserve_exact(len)
+        .map_err(|_| Error::LimitError("vorbis: buffer allocation failed"))?;
+    Ok(buffer)
+}
+
+#[cfg(feature = "alloc")]
+fn try_filled<T: Copy>(len: usize, value: T) -> Result<alloc::vec::Vec<T>> {
+    let mut buffer = try_buffer(len)?;
+    buffer.resize(len, value);
+    Ok(buffer)
+}
+
+#[cfg(all(test, feature = "alloc"))]
+#[test]
+fn failed_reservation_is_a_limit_error() {
+    // Capacity overflow exercises the error path without exhausting memory.
+    assert!(matches!(
+        try_filled(usize::MAX, [0_u16; 2]),
+        Err(Error::LimitError(_))
+    ));
+}
+
 // Vorbis I, section 2.1. The low bit of each byte comes first, and the
 // earliest bit in each field is its least significant bit.
 struct BitReaderRtl<'a> {
