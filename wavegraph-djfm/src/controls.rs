@@ -10,16 +10,19 @@ pub(crate) mod key_sync;
 mod octaves;
 #[cfg(feature = "browser")]
 mod pads;
+mod routing;
 mod steps;
+pub(crate) use routing::{Layer, PanelRouter};
 mod tempo;
 
-#[cfg(not(target_os = "none"))]
+#[cfg(all(not(target_os = "none"), any(feature = "browser", test)))]
 use fm1_controls::Switch;
 use fm1_controls::{
     Button, Encoder, Leds, PianoKey, PlayColor, Scan,
-    buttons::{ButtonGroup, ButtonLights, DimPwm, FunctionButtonId as Id, FunctionButtons, Rate},
+    buttons::{ButtonGroup, ButtonLights, FunctionButtonId as Id, FunctionButtons, Rate},
     turn_bounded,
 };
+use wavegraph_fm1_core::lamps::{DimPwm, PULSE_FLOOR};
 
 /// Independent inserts on each strip. The controller addresses one at a time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,9 +88,8 @@ pub struct BeatFx {
     pub enabled: bool,
     /// Each step doubles the period, starting at 1/8 beat.
     pub division: u8,
-    // None keeps the original half-open pulse at every interval until
-    // the first edit. A, B, and Master each own a full bar thereafter.
-    pub(crate) pattern: Option<wavegraph_fx::StepPattern>,
+    // A, B, and Master each own a full bar, even in a two-step loop.
+    pub(crate) pattern: wavegraph_fx::StepPattern,
 }
 
 impl BeatFx {
@@ -98,7 +100,8 @@ impl BeatFx {
             depth: 35,
             enabled: false,
             division: 3,
-            pattern: None,
+            // Alternate passes and rests, starting on the downbeat.
+            pattern: wavegraph_fx::StepPattern::from_bits(0x5555),
         }
     }
 
@@ -515,11 +518,23 @@ const BLACK: [[PianoKey; 2]; 2] = [
 ];
 
 /// Keep both PWM clocks with the scanner, outside the mixer snapshots.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct PanelLights {
     buttons: ButtonLights,
     dim: DimPwm,
+    half: bool,
     pub(crate) steps: [Option<u8>; 3],
+}
+
+impl Default for PanelLights {
+    fn default() -> Self {
+        Self {
+            buttons: ButtonLights::with_floor(PULSE_FLOOR).expect("valid pulse floor"),
+            dim: DimPwm::default(),
+            half: false,
+            steps: [None; 3],
+        }
+    }
 }
 
 /// State updated once per completed, debounced panel sweep.
@@ -563,8 +578,6 @@ pub struct Controls {
     pub overview: bool,
     pub bank: Bank,
     pub(crate) eq_row: bool,
-    // A step held across a page change must be released before it can scrub.
-    step_holds: [[bool; 2]; 2],
     drive_db: u8,
     bypassed: bool,
     pub fx: BeatRack,
@@ -623,7 +636,6 @@ impl Controls {
             overview: true,
             bank: Bank::Mix,
             eq_row: false,
-            step_holds: [[false; 2]; 2],
             drive_db: 0,
             bypassed: false,
             fx: BeatRack::new(),
@@ -845,9 +857,9 @@ impl Controls {
         }
     }
 
-    pub fn scan(&mut self, scan: &Scan) {
+    pub fn scan(&mut self, router: &mut PanelRouter, scan: &Scan) {
         self.battery_low = scan.battery_low() == Some(true);
-        self.route(scan, |encoder| scan.encoder_delta(encoder));
+        self.route(router, scan, |encoder| scan.encoder_delta(encoder));
     }
 
     /// Recovery owns the chord on every page. Keep signaling a hold until
@@ -855,13 +867,14 @@ impl Controls {
     #[cfg(any(target_os = "none", test))]
     pub(crate) fn scan_panel(
         &mut self,
+        router: &mut PanelRouter,
         scan: &Scan,
         recovery: &mut fm1_controls::TapHold,
         now: u32,
     ) -> bool {
         let both = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
         let reset = recovery.update_level(both, now);
-        self.scan(scan);
+        self.scan(router, scan);
         #[cfg(feature = "browser")]
         if reset {
             self.octave = None;
@@ -937,7 +950,7 @@ impl Controls {
 
     /// The host preview supplies detents separately. Build a debounced
     /// sweep so its button presses use the same registrations as hardware.
-    #[cfg(not(target_os = "none"))]
+    #[cfg(all(not(target_os = "none"), any(feature = "browser", test)))]
     pub(crate) fn apply(
         &mut self,
         pressed: impl Fn(Button) -> bool,
@@ -956,10 +969,32 @@ impl Controls {
             }
         }
         now.extend(PianoKey::all().map(Switch::Piano).filter(|&key| held(key)));
-        self.route(&Scan::from_switches(&before, &now), turn);
+        // This helper synthesizes isolated presses. Tests that hold a
+        // switch across sweeps use scan with a persistent PanelRouter.
+        self.route(
+            &mut PanelRouter::new(),
+            &Scan::from_switches(&before, &now),
+            turn,
+        );
     }
 
-    fn route(&mut self, scan: &Scan, turn: impl Fn(Encoder) -> i8) {
+    /// A modal sweep consumes all performance inputs, including releases.
+    /// Retire held keys even on the sweep that dismisses the modal.
+    #[cfg(feature = "browser")]
+    fn suspend(&mut self, router: &mut PanelRouter, scan: &Scan) {
+        router.route(&fm1_controls::layers::Layout::new(Layer::Modal), scan);
+        for deck in &mut self.decks {
+            deck.nudge = 0;
+            deck.scrub = 0;
+        }
+    }
+
+    pub(crate) fn route(
+        &mut self,
+        router: &mut PanelRouter,
+        scan: &Scan,
+        turn: impl Fn(Encoder) -> i8,
+    ) {
         // A toggle must start with the destination deck's state before
         // update consumes the edge. Only commit focus after modal pages.
         let presets = turn(Encoder::Presets);
@@ -971,14 +1006,14 @@ impl Controls {
         .turn(presets);
         let focus = match presets {
             0 => self.focus,
-            _ if self.piano_fx().is_some() => match route {
+            _ if self.fx_visible() => match route {
                 Route::A => 0,
                 Route::B => 1,
                 Route::Master => self.focus,
             },
             direction => usize::from(direction > 0),
         };
-        let (mut buttons, platters) = self.panel(focus);
+        let (mut buttons, _) = self.panel(focus);
         buttons.update(scan);
         // A modal page that consumes this sweep also cancels a pending tap.
         #[cfg(feature = "browser")]
@@ -987,7 +1022,7 @@ impl Controls {
         {
             use crate::hot_cues::Save;
             if self.cue_save.busy() {
-                return;
+                return self.suspend(router, scan);
             }
             #[cfg(feature = "led-lab")]
             let save = !self.lab.open && buttons[Id::Home].is_down();
@@ -995,16 +1030,12 @@ impl Controls {
             let save = true;
             if save && buttons[Id::Save].pressed() && self.can_save() {
                 self.cue_save = Save::Requested;
-                return;
+                return self.suspend(router, scan);
             }
         }
         #[cfg(feature = "led-lab")]
         if self.lab.route(&buttons, &turn) {
-            for deck in &mut self.decks {
-                deck.nudge = 0;
-                deck.scrub = 0;
-            }
-            return;
+            return self.suspend(router, scan);
         }
         // Decide before HOME or GLO can dismiss the picker. A rescan
         // must never double as a controller retry in the same sweep.
@@ -1026,7 +1057,7 @@ impl Controls {
                 self.pairing_failed = false;
             }
             // Consume the bypass press. Only a fresh SEL opens the library.
-            return;
+            return self.suspend(router, scan);
         }
         if buttons[Id::Env].available() {
             self.overview = buttons[Id::Env].is_on();
@@ -1050,9 +1081,23 @@ impl Controls {
             self.eq_row = false;
         }
         let selection = turn(Encoder::Select);
+        // Resolve the destination row before routing simultaneous knob
+        // turns. The picker keeps SELECT for its entire closing sweep.
+        if self.fx_visible() && selection != 0 {
+            self.eq_row = selection > 0;
+        }
+        let mut layout = self.layout();
+        // The chord has its own raw tap and recovery handlers. Even an
+        // unlit partner cancels an individual tap on a one-way page.
+        if scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp) {
+            layout.block(Button::OctaveDown);
+            layout.block(Button::OctaveUp);
+        }
+        let sweep = router.route(&layout, scan);
         #[cfg(feature = "browser")]
         let browsing = self.browser.panel(
             &buttons,
+            sweep.layer(Layer::Picker),
             selection,
             self.bank == Bank::Mix && !glo,
             self.focus,
@@ -1066,7 +1111,7 @@ impl Controls {
         }
         if !browsing {
             #[cfg(feature = "browser")]
-            let transposed = self.update_octaves(scan, octave, platters);
+            let transposed = self.update_octaves(scan, octave);
             if self.bank == Bank::Mix {
                 #[cfg(feature = "browser")]
                 if !transposed && !fx && !glo && buttons[Id::Edit].available() {
@@ -1074,9 +1119,6 @@ impl Controls {
                 }
             } else if self.bank == Bank::Fx {
                 self.editor = route;
-                if selection != 0 {
-                    self.eq_row = selection > 0;
-                }
                 let algorithm = turn(Encoder::Algorithm);
                 #[cfg(feature = "browser")]
                 if algorithm != 0 || buttons[Id::Sel].pressed() {
@@ -1117,24 +1159,20 @@ impl Controls {
 
         // Recompute both platters from levels every sweep. Opposite keys
         // cancel, and releasing either restores the direction still held.
-        let slicing = self.piano_fx().is_some_and(|fx| fx.beat == Beat::Slicer);
+        let platters = sweep.layer(Layer::Decks);
         for (i, deck) in self.decks.iter_mut().enumerate() {
-            let [back, forward] = [0, 1].map(|side| {
-                let key = WHITE[i][side];
-                let down = scan.is_down(key);
-                let held = &mut self.step_holds[i][side];
-                *held = down && (slicing || (*held && !scan.pressed(key)));
-                i8::from(down && !*held)
-            });
+            let [back, forward] = WHITE[i];
+            let [drag, push] = BLACK[i];
+            let [back, forward, drag, push] =
+                [back, forward, drag, push].map(|key| i8::from(platters.is_down(key)));
             let scrub = forward.saturating_sub(back);
-            let [drag, push] = BLACK[i].map(|key| i8::from(scan.is_down(key)));
             let nudge = push.saturating_sub(drag);
             #[cfg(feature = "browser")]
             if scrub != 0 || nudge != 0 {
                 self.load_indicator[i] = false;
             }
             // REC can have started a seek earlier in this same sweep.
-            if !platters || !deck.platter_ready() {
+            if !deck.platter_ready() {
                 deck.scrub = 0;
                 deck.nudge = 0;
                 continue;
@@ -1166,58 +1204,12 @@ impl Controls {
                 crate::controller::crossfade(self, turn_bounded(from, ticks, 8, 0..=127));
             }
         }
-        let [k1, k2, k3, k4] = Encoder::KNOBS.map(turn);
-        match self.bank {
-            Bank::Master => {
-                if !browsing {
-                    self.drive_db = turn_bounded(self.drive_db, k1, 1, 0..=MAX_DRIVE_DB);
-                    if self.drive_db == 0 {
-                        self.bypassed = false;
-                    }
-                }
-            }
-            Bank::Mix => {
-                // Do not let a turn from the unlink sweep replace the
-                // restored tempo. Both channel gains stay live.
-                let frozen = was_synced || self.sync_active();
-                #[cfg(feature = "browser")]
-                {
-                    self.load_indicator[0] &= k1 == 0 && k2 == 0;
-                    self.load_indicator[1] &= k3 == 0 && k4 == 0;
-                }
-                self.decks[0].mix(if frozen { 0 } else { k1 }, k2);
-                self.decks[1].mix(if frozen { 0 } else { k4 }, k3);
-            }
-            Bank::Fx if self.eq_row => {
-                if !browsing {
-                    let deck = &mut self.decks[self.focus];
-                    for (index, delta) in [k1, k2, k3].into_iter().enumerate() {
-                        deck.eq[index] = deck.eq[index].saturating_add(delta).clamp(-12, 12);
-                    }
-                    #[cfg(feature = "browser")]
-                    if [k1, k2, k3] != [0; 3] {
-                        self.load_indicator[self.focus] = false;
-                    }
-                }
-            }
-            Bank::Fx => {
-                let i = self.insert_deck();
-                #[cfg(feature = "browser")]
-                {
-                    self.load_indicator[i] &= k1 == 0 && k2 == 0;
-                    if k3 != 0 || k4 != 0 {
-                        self.dismiss_fx_indicator();
-                    }
-                }
-                self.decks[i].inserts(k1, k2);
-                let unit = self.fx.unit_mut(self.editor);
-                unit.depth = turn_bounded(unit.depth, k3, 5, 0..=100);
-                unit.division = turn_bounded(unit.division, k4, 1, 0..=unit.max_division());
-            }
-        }
-        if slicing && !browsing {
+        self.knobs(&layout, turn, was_synced);
+        if self.fx_visible() && !browsing && self.edited_fx().beat == Beat::Slicer {
             // A simultaneous K4 turn decides the editable prefix first.
-            self.fx.unit_mut(self.editor).edit_steps(scan);
+            self.fx
+                .unit_mut(self.editor)
+                .edit_steps(sweep.layer(Layer::Fx));
         }
         if buttons[Id::Home].pressed() {
             self.bank = Bank::Mix;
@@ -1243,33 +1235,43 @@ impl Controls {
         let (buttons, platters) = self.panel(self.focus);
         lights.buttons.apply(&buttons, &mut leds, tick);
         let dim = lights.dim.sample();
-        // OCT is outside FunctionButtons. Both labels stay readable for
-        // recovery even on pages without a deck to transpose.
-        #[cfg(feature = "browser")]
-        let shift = self.octave_offset(platters).unwrap_or(0);
-        #[cfg(not(feature = "browser"))]
-        let shift = 0;
-        leds.set(Button::OctaveDown, dim || shift < 0);
-        leds.set(Button::OctaveUp, dim || shift > 0);
-        let piano = self.piano_fx().filter(|_| platters);
-        for (i, deck) in self.decks.iter().enumerate() {
-            if platters && deck.platter_ready() {
-                if !piano.is_some_and(|fx| fx.beat == Beat::Slicer) {
-                    let [back, forward] = WHITE[i];
-                    leds.set(back, dim || deck.scrub < 0);
-                    leds.set(forward, dim || deck.scrub > 0);
-                }
-                let [drag, push] = BLACK[i];
-                leds.set(drag, deck.nudge < 0);
-                leds.set(push, deck.nudge > 0);
+        // The BSP fixes Animation::Dim independently of the pulse floor.
+        // Use the piano's dim clock for every such binding on this sweep.
+        for id in Id::ALL {
+            if buttons[id].animation() == Some(fm1_controls::buttons::Animation::Dim) {
+                leds.set(Button::from(id), dim);
             }
         }
-        if let Some(fx) = piano {
+        lights.half = !lights.half;
+        if !platters {
+            return leds;
+        }
+        #[cfg(feature = "browser")]
+        if self.browser.open {
+            let layout = self.layout();
+            for key in [Button::OctaveDown, Button::OctaveUp] {
+                leds.set(key, layout.owner(key) == Some(Layer::Picker));
+            }
+        }
+        if self.fx_visible() {
+            let fx = self.edited_fx();
             fx.light_steps(
                 &mut leds,
                 lights.steps[usize::from(self.editor.index())],
                 dim,
+                lights.half,
             );
+        } else {
+            for (i, deck) in self.decks.iter().enumerate() {
+                if deck.platter_ready() {
+                    let [back, forward] = WHITE[i];
+                    leds.set(back, dim || deck.scrub < 0);
+                    leds.set(forward, dim || deck.scrub > 0);
+                    let [drag, push] = BLACK[i];
+                    leds.set(drag, deck.nudge < 0);
+                    leds.set(push, deck.nudge > 0);
+                }
+            }
         }
         leds
     }
@@ -1439,14 +1441,15 @@ mod tests {
 
     #[test]
     fn overview_toggles_once_per_press_and_stays_available() {
+        let mut router = PanelRouter::new();
         let mut c = Controls::new();
         let env = [Button::Env.into()];
-        c.scan(&Scan::from_switches(&[], &env));
-        c.scan(&Scan::from_switches(&env, &env));
+        c.scan(&mut router, &Scan::from_switches(&[], &env));
+        c.scan(&mut router, &Scan::from_switches(&env, &env));
         assert!(!c.overview);
         assert!(c.buttons()[Id::Env].available());
-        c.scan(&Scan::from_switches(&env, &[]));
-        c.scan(&Scan::from_switches(&[], &env));
+        c.scan(&mut router, &Scan::from_switches(&env, &[]));
+        c.scan(&mut router, &Scan::from_switches(&[], &env));
         assert!(c.overview);
         assert!(c.buttons()[Id::Env].is_on());
     }
@@ -1494,7 +1497,7 @@ mod tests {
         assert!(c.leds(&mut lights, 0).is_on(Button::Sel));
         sweep(&mut c, &[Button::Sel], &[], &[]);
         assert_eq!(c.buttons()[Id::Sel].animation(), Some(Animation::Dim));
-        let lit = (0..12).filter(|_| c.leds(&mut lights, 0).is_on(Button::Sel));
+        let lit = (0..10).filter(|_| c.leds(&mut lights, 0).is_on(Button::Sel));
         assert_eq!(lit.count(), 2);
         assert_eq!((c.programmed_drive(), c.master_drive()), (6, 0));
         sweep(&mut c, &[Button::Fx], &[], &[]);
@@ -1716,6 +1719,7 @@ mod tests {
     #[cfg(feature = "browser")]
     #[test]
     fn lfo_uses_the_destination_toggle_and_never_moves_the_crossfader() {
+        let mut router = PanelRouter::new();
         use crate::stream::State;
         use fm1_controls::buttons::Animation;
         use wavegraph_media::key::Key;
@@ -1745,7 +1749,7 @@ mod tests {
             Some(Animation::Blink(Rate::Slow))
         );
         let held = [Button::Lfo.into()];
-        c.scan(&Scan::from_switches(&held, &held));
+        c.scan(&mut router, &Scan::from_switches(&held, &held));
         assert_eq!(c.decks[0].semitones, 2);
         for tick in 0..128 {
             assert_eq!(c.leds(&mut lights, tick).is_on(Button::Lfo), tick < 64);
@@ -1812,6 +1816,7 @@ mod tests {
     #[cfg(feature = "browser")]
     #[test]
     fn key_lock_follows_focus_and_leaves_both_tempo_knobs_live() {
+        let mut router = PanelRouter::new();
         use crate::stream::State;
         use fm1_controls::buttons::Animation;
         let mut c = Controls::boot();
@@ -1841,7 +1846,7 @@ mod tests {
         assert!(c.leds(&mut lights, 0).is_on(Button::Edit));
         // Holding a toggle across a scan never retriggers it.
         let held = [Button::Edit.into()];
-        c.scan(&Scan::from_switches(&held, &held));
+        c.scan(&mut router, &Scan::from_switches(&held, &held));
         assert!(c.decks[1].key_lock);
         sweep(&mut c, &[Button::Edit], &[], &[(Presets, -1)]);
         assert!(!c.buttons()[Id::Edit].available());
@@ -1902,6 +1907,7 @@ mod tests {
 
     #[test]
     fn recovery_retries_while_held_and_never_applies_a_musical_tap() {
+        let mut router = PanelRouter::new();
         use Button::{OctaveDown, OctaveUp};
         let mut c = Controls::new();
         #[cfg(feature = "browser")]
@@ -1920,7 +1926,12 @@ mod tests {
         let start = u32::MAX - 100;
         let mut poll = |before: &[Switch], after: &[Switch], elapsed| {
             let scan = Scan::from_switches(before, after);
-            c.scan_panel(&scan, &mut recovery, start.wrapping_add(elapsed))
+            c.scan_panel(
+                &mut router,
+                &scan,
+                &mut recovery,
+                start.wrapping_add(elapsed),
+            )
         };
         assert!(!poll(&[], &both, 0));
         assert!(!poll(&both, &both, delay - 1));
@@ -1964,7 +1975,7 @@ mod tests {
         let mut lights = PanelLights::default();
         let mut duty = |c: &Controls| {
             let mut lit = [0_u8; 4];
-            for _ in 0..6 {
+            for _ in 0..5 {
                 let leds = c.leds(&mut lights, 0);
                 for (i, key) in WHITE.into_iter().flatten().enumerate() {
                     lit[i] = lit[i].saturating_add(u8::from(leds.is_on(key)));
@@ -1989,7 +2000,7 @@ mod tests {
         assert!(c.load_usb(1));
         c.decks[1].usb_audio = State::Ready;
         sweep(&mut c, &[Button::Home], &[53, 79], &[]);
-        assert_eq!(duty(&c), [6, 1, 1, 6]);
+        assert_eq!(duty(&c), [5, 1, 1, 5]);
         assert_eq!((c.decks[0].scrub, c.decks[1].scrub), (-1, 1));
 
         // REC changes readiness before the keys are sampled in this sweep.
@@ -2006,6 +2017,7 @@ mod tests {
 
     #[test]
     fn both_platters_are_live_independent_of_focus_and_transport() {
+        let mut router = PanelRouter::new();
         let mut c = Controls::new();
         sweep(&mut c, &[Button::Play], &[53, 78], &[]);
         assert_eq!((c.decks[0].scrub, c.decks[1].nudge), (-1, 1));
@@ -2028,12 +2040,13 @@ mod tests {
         assert_eq!((c.decks[0].nudge, c.decks[1].scrub), (1, -1));
         assert_eq!((c.decks[0].playing, c.decks[0].cue), (false, 1));
         assert_eq!((c.decks[1].playing, c.decks[1].cue), (true, 0));
-        c.scan(&Scan::default());
+        c.scan(&mut router, &Scan::default());
         assert!(c.decks.iter().all(|d| (d.nudge, d.scrub) == (0, 0)));
     }
 
     #[test]
     fn presets_routes_transport_and_effects_on_the_same_sweep() {
+        let mut router = PanelRouter::new();
         let mut c = Controls::new();
         sweep(
             &mut c,
@@ -2067,7 +2080,7 @@ mod tests {
         assert!(c.diagnostics);
         assert!(c.buttons()[Id::Env].available());
         assert!(c.buttons()[Id::Env].is_on());
-        c.scan(&Scan::default());
+        c.scan(&mut router, &Scan::default());
         assert!(!c.diagnostics);
         assert_eq!(c.decks, live);
     }

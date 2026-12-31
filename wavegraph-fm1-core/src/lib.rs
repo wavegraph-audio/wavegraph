@@ -35,6 +35,7 @@
 #[cfg(feature = "fft")]
 pub mod fft;
 pub mod guide;
+pub mod lamps;
 
 pub use fm1_audio::{OUTPUT_FRAMES, OutputBlock, OutputHealth};
 pub use wavegraph_dsp::control;

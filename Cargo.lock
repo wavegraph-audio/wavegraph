@@ -2447,6 +2447,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fm1-controls"
+version = "0.3.1"
+source = "git+https://github.com/fm1-rust/fm1-rust?rev=849b3ced38867935236fcd4dbd904d5d9676b0bf#849b3ced38867935236fcd4dbd904d5d9676b0bf"
+dependencies = [
+ "critical-section",
+ "fm1",
+ "heapless",
+]
+
+[[package]]
 name = "fm1-fat32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8161,7 +8171,7 @@ dependencies = [
  "fm1",
  "fm1-audio",
  "fm1-bluetooth",
- "fm1-controls",
+ "fm1-controls 0.3.1 (git+https://github.com/fm1-rust/fm1-rust?rev=849b3ced38867935236fcd4dbd904d5d9676b0bf)",
  "fm1-fat32",
  "fm1-graphics",
  "fm1-rticx",
@@ -8254,7 +8264,7 @@ dependencies = [
  "fm1",
  "fm1-assets",
  "fm1-audio",
- "fm1-controls",
+ "fm1-controls 0.3.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "fm1-graphics",
  "fm1-rticx",
  "futures-util",

@@ -2,8 +2,8 @@
 //! cells per cycle. Shorter loops use a prefix of the player's pattern,
 //! spreading each visible key over an equal group of DSP cells.
 
-use super::{Bank, Beat, BeatFx, Controls};
-use fm1_controls::{Leds, PianoKey, Scan};
+use super::{Beat, BeatFx, Layer};
+use fm1_controls::{Leds, PianoKey, layers::Input};
 use wavegraph_fx::{Slicer, StepPattern};
 
 /// At four beats (division 5), one key is a sixteenth note. Each shorter
@@ -28,17 +28,6 @@ impl Grid {
     fn key(self, cell: u8) -> u8 {
         cell >> self.shift
     }
-
-    // Before the first edit, repeat the half-open pulse at the chosen
-    // length to fill the bar. Editing one step changes only that step.
-    fn initial(self) -> StepPattern {
-        StepPattern::from_bits(match self.len() {
-            2 => 0x5555,
-            4 => 0x3333,
-            8 => 0x0f0f,
-            _ => StepPattern::FIRST_HALF.bits(),
-        })
-    }
 }
 
 impl BeatFx {
@@ -49,40 +38,37 @@ impl BeatFx {
     }
 
     pub(crate) fn gate_pattern(self) -> StepPattern {
-        let Some(pattern) = self.pattern else {
-            return StepPattern::FIRST_HALF;
-        };
         let grid = Grid::new(self.division);
         if grid.len() == 16 {
-            return pattern;
+            return self.pattern;
         }
         let mut bits = 0;
         for cell in 0..16 {
-            if pattern.active(grid.key(cell)) {
+            if self.pattern.active(grid.key(cell)) {
                 bits |= 1 << cell;
             }
         }
         StepPattern::from_bits(bits)
     }
 
-    pub(super) fn edit_steps(&mut self, scan: &Scan) {
+    pub(super) fn edit_steps(&mut self, scan: Input<'_, Layer>) {
         let grid = Grid::new(self.division);
         for step in 0..grid.len() {
             if scan.pressed(PianoKey::WHITE[usize::from(step)]) {
-                self.pattern
-                    .get_or_insert_with(|| grid.initial())
-                    .toggle(step);
+                self.pattern.toggle(step);
             }
         }
     }
 
-    pub(super) fn light_steps(self, leds: &mut Leds, head: Option<u8>, dim: bool) {
+    pub(super) fn light_steps(self, leds: &mut Leds, head: Option<u8>, dim: bool, half: bool) {
         if self.beat == Beat::Slicer {
             let grid = Grid::new(self.division);
-            let pattern = self.pattern.unwrap_or_else(|| grid.initial());
             for step in 0..grid.len() {
                 let key = PianoKey::WHITE[usize::from(step)];
-                leds.set(key, head == Some(step) || (dim && pattern.active(step)));
+                // Reserve darkness for keys outside the loop. A rest is
+                // editable even if the entire visible prefix is silent.
+                let lit = if self.pattern.active(step) { half } else { dim };
+                leds.set(key, head == Some(step) || lit);
             }
         } else if let Some(step) = head {
             leds.set(PianoKey::WHITE[usize::from(step)], true);
@@ -90,21 +76,11 @@ impl BeatFx {
     }
 }
 
-impl Controls {
-    pub(super) fn piano_fx(&self) -> Option<BeatFx> {
-        #[cfg(feature = "browser")]
-        if self.browser.open {
-            return None;
-        }
-        (self.bank == Bank::Fx).then(|| self.edited_fx())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controls::{PanelLights, Route};
-    use fm1_controls::{Button, Encoder, Switch};
+    use crate::controls::{Bank, Controls, PanelLights, Route};
+    use fm1_controls::{Button, Encoder, Scan, Switch};
 
     fn slicer() -> Controls {
         let mut c = Controls::new();
@@ -131,16 +107,16 @@ mod tests {
             };
             let grid = Grid::new(division);
             assert_eq!(grid.len(), keys);
-            assert_eq!(fx.gate_pattern(), StepPattern::FIRST_HALF);
+            let initial = fx.gate_pattern();
             let pattern = StepPattern::from_bits(0x5ba9);
-            fx.pattern = Some(pattern);
+            fx.pattern = pattern;
             for cell in 0_u8..16 {
                 let step = (cell * keys) / 16;
                 let start = u32::from(cell) << 28;
                 for phase in [start, start | 0x0fff_ffff] {
                     assert_eq!(BeatFx::step_at(phase, division), step);
                 }
-                assert_eq!(grid.initial().active(step), cell < 8);
+                assert_eq!(initial.active(cell), step % 2 == 0);
                 assert_eq!(fx.gate_pattern().active(cell), pattern.active(step));
             }
         }
@@ -148,30 +124,31 @@ mod tests {
 
     #[test]
     fn short_loops_hide_the_tail_and_held_steps_never_become_scratches() {
+        let mut router = crate::controls::PanelRouter::new();
         let mut c = slicer();
         let keys =
             [PianoKey::WHITE[0], PianoKey::WHITE[15], PianoKey::BLACK[10]].map(Switch::Piano);
-        c.scan(&Scan::from_switches(&[], &keys));
-        assert_eq!(c.edited_fx().gate_pattern().bits(), 0x80fe);
+        c.scan(&mut router, &Scan::from_switches(&[], &keys));
+        assert_eq!(c.edited_fx().gate_pattern().bits(), 0xd554);
         assert_eq!(c.decks.map(|d| d.scrub), [0; 2]);
-        assert_eq!(c.decks[1].nudge, 1);
-        c.scan(&Scan::from_switches(&keys, &keys));
-        assert_eq!(c.edited_fx().gate_pattern().bits(), 0x80fe);
-        c.scan(&Scan::default());
+        assert_eq!(c.decks.map(|d| d.nudge), [0; 2]);
+        c.scan(&mut router, &Scan::from_switches(&keys, &keys));
+        assert_eq!(c.edited_fx().gate_pattern().bits(), 0xd554);
+        c.scan(&mut router, &Scan::default());
         let tail = [keys[1]];
-        c.route(&Scan::from_switches(&[], &tail), |e| {
+        c.route(&mut router, &Scan::from_switches(&[], &tail), |e| {
             if e == Encoder::Knob4 { -2 } else { 0 }
         });
-        assert_eq!(c.edited_fx().gate_pattern().bits(), 0xfff0);
+        assert_eq!(c.edited_fx().gate_pattern().bits(), 0x0f00);
         let step = [Switch::Piano(PianoKey::WHITE[2])];
-        c.scan(&Scan::from_switches(&tail, &step));
-        assert_eq!(c.edited_fx().gate_pattern().bits(), 0xf0f0);
+        c.scan(&mut router, &Scan::from_switches(&tail, &step));
+        assert_eq!(c.edited_fx().gate_pattern().bits(), 0);
         c.apply(
             |_| false,
             |_| false,
             |e| if e == Encoder::Knob4 { 2 } else { 0 },
         );
-        assert_eq!(c.edited_fx().gate_pattern().bits(), 0x80fa);
+        assert_eq!(c.edited_fx().gate_pattern().bits(), 0xd550);
         for route in [Route::B, Route::Master] {
             c.apply(
                 |_| false,
@@ -183,53 +160,105 @@ mod tests {
                 },
             );
             assert_eq!(c.editor, route);
-            assert_eq!(c.edited_fx().pattern, None);
+            assert_eq!(c.edited_fx().pattern.bits(), 0x5555);
         }
         c.apply(
             |_| false,
             |_| false,
             |e| if e == Encoder::Presets { -2 } else { 0 },
         );
-        assert_eq!(c.edited_fx().gate_pattern().bits(), 0x80fa);
-        c.scan(&Scan::from_switches(&[], &tail));
+        assert_eq!(c.edited_fx().gate_pattern().bits(), 0xd550);
+        c.scan(&mut router, &Scan::from_switches(&[], &tail));
         let exit = [keys[1], Switch::Button(Button::Fx)];
-        c.scan(&Scan::from_switches(&tail, &exit));
+        c.scan(&mut router, &Scan::from_switches(&tail, &exit));
         assert_eq!(c.bank, Bank::Mix);
-        c.scan(&Scan::from_switches(&exit, &tail));
+        c.scan(&mut router, &Scan::from_switches(&exit, &tail));
         assert_eq!(c.decks[1].scrub, 0);
-        c.scan(&Scan::default());
-        c.scan(&Scan::from_switches(&[], &tail));
+        c.scan(&mut router, &Scan::default());
+        c.scan(&mut router, &Scan::from_switches(&[], &tail));
         assert_eq!(c.decks[1].scrub, 1);
     }
 
-    #[test]
-    fn only_slicer_claims_the_white_keys_and_shows_dim_open_steps() {
-        let mut c = slicer();
+    fn duty(c: &Controls, head: Option<u8>) -> [u8; 16] {
         let mut lights = PanelLights {
-            steps: [Some(10), Some(2), None],
+            steps: [head, Some(2), None],
             ..PanelLights::default()
         };
-        for beat in [Beat::Slicer, Beat::Echo, Beat::Spiral, Beat::Flanger] {
+        let mut lit = [0_u8; 16];
+        // Two complete dim cycles and five half-bright cycles.
+        for tick in 0..10 {
+            let leds = c.leds(&mut lights, tick);
+            for (i, key) in PianoKey::WHITE.iter().enumerate() {
+                lit[i] = lit[i].saturating_add(u8::from(leds.is_on(*key)));
+            }
+            assert!(PianoKey::BLACK.iter().all(|&key| !leds.is_on(key)));
+        }
+        lit
+    }
+
+    #[test]
+    fn k4_reveals_the_whole_bar_even_after_editing_a_short_loop() {
+        let mut router = crate::controls::PanelRouter::new();
+        let mut c = slicer();
+        let turn = |c: &mut Controls, ticks| {
+            c.apply(
+                |_| false,
+                |_| false,
+                |e| if e == Encoder::Knob4 { ticks } else { 0 },
+            );
+        };
+        turn(&mut c, -5);
+        // Close the only pass at the shortest length. The hidden
+        // sixteenth key cannot toggle, or become a platter gesture.
+        let keys = [PianoKey::WHITE[0], PianoKey::WHITE[15]].map(Switch::Piano);
+        c.scan(&mut router, &Scan::from_switches(&[], &keys));
+        c.scan(&mut router, &Scan::from_switches(&keys, &[]));
+        for (division, len) in [2, 2, 2, 4, 8, 16].into_iter().enumerate() {
+            assert_eq!(usize::from(c.edited_fx().division), division);
+            assert_eq!(c.edited_fx().pattern.bits(), 0x5554);
+            for (step, lit) in duty(&c, None).into_iter().enumerate() {
+                let expected = if step >= len {
+                    0
+                } else if step != 0 && step % 2 == 0 {
+                    5
+                } else {
+                    2
+                };
+                assert_eq!(lit, expected, "division {division}, step {step}");
+            }
+            // A late playhead from the previous block must not light a
+            // hidden step after shortening the loop.
+            assert_eq!(duty(&c, Some(15))[15], if len == 16 { 10 } else { 0 });
+            turn(&mut c, 1);
+        }
+        assert_eq!(c.edited_fx().gate_pattern().bits(), 0x5554);
+    }
+
+    #[test]
+    fn fx_owns_both_colors_and_releases_them_only_after_key_up() {
+        let mut router = crate::controls::PanelRouter::new();
+        for beat in [Beat::Echo, Beat::Spiral, Beat::Flanger, Beat::Slicer] {
+            let mut c = slicer();
             c.fx.unit_mut(Route::A).set_beat(beat);
-            let mut duty = [0; 16];
-            for tick in 0..6 {
-                let leds = c.leds(&mut lights, tick);
-                for (i, key) in PianoKey::WHITE.iter().enumerate() {
-                    duty[i] += u8::from(leds.is_on(*key));
-                }
-            }
-            assert_eq!(duty[10], 6);
+            let keys = [PianoKey::WHITE[0], PianoKey::BLACK[10]].map(Switch::Piano);
+            c.scan(&mut router, &Scan::from_switches(&[], &keys));
+            assert_eq!(c.decks.map(|d| (d.scrub, d.nudge)), [(0, 0); 2]);
+            let lit = duty(&c, Some(10));
+            assert_eq!(lit[10], 10);
             if beat == Beat::Slicer {
-                assert_eq!(duty[..8], [1; 8]);
-                assert_eq!((duty[8], duty[15]), (0, 0));
+                assert_eq!((lit[0], lit[1], lit[2]), (2, 2, 5));
             } else {
-                assert_eq!((duty[0], duty[2], duty[15]), (1, 0, 1));
-                let keys = [Switch::Piano(PianoKey::WHITE[0])];
-                c.scan(&Scan::from_switches(&[], &keys));
-                assert_eq!(c.decks[0].scrub, -1);
-                assert_eq!(c.edited_fx().pattern, None);
-                c.scan(&Scan::default());
+                assert_eq!(lit.iter().filter(|&&level| level != 0).count(), 1);
+                assert_eq!(c.edited_fx().pattern.bits(), 0x5555);
             }
+            let exit = [keys[0], keys[1], Switch::Button(Button::Fx)];
+            c.scan(&mut router, &Scan::from_switches(&keys, &exit));
+            c.scan(&mut router, &Scan::from_switches(&exit, &keys));
+            assert_eq!(c.bank, Bank::Mix);
+            assert_eq!(c.decks.map(|d| (d.scrub, d.nudge)), [(0, 0); 2]);
+            c.scan(&mut router, &Scan::from_switches(&keys, &[]));
+            c.scan(&mut router, &Scan::from_switches(&[], &keys));
+            assert_eq!((c.decks[0].scrub, c.decks[1].nudge), (-1, 1));
         }
     }
 }

@@ -39,7 +39,8 @@ embassy-futures = { version = "0.1.2", optional = true }
 fm1.workspace = true
 fm1-audio.workspace = true
 fm1-bluetooth = { workspace = true, optional = true }
-fm1-controls.workspace = true
+# Use the layer router from fm1-rust#316 until the next fm1-controls release.
+fm1-controls = { git = "https://github.com/fm1-rust/fm1-rust", rev = "849b3ced38867935236fcd4dbd904d5d9676b0bf" }
 pi32v2 = { workspace = true, optional = true }
 wavegraph-fft = { workspace = true, features = ["ac791n"], optional = true }
 heapless.workspace = true

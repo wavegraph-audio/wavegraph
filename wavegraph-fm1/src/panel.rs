@@ -3,10 +3,11 @@
 use fm1_controls::{
     Button, Gesture, Leds, PianoKey, PlayColor, PlayLedState, TapHold,
     buttons::{
-        Animation, Beat, ButtonGroup, ButtonLights, DimPwm, FunctionButtonId as Id,
-        FunctionButtons, LightTime, Rate, Recording,
+        Animation, Beat, ButtonGroup, ButtonLights, FunctionButtonId as Id, FunctionButtons,
+        LightTime, Rate, Recording,
     },
 };
+use wavegraph_fm1_core::lamps::{DimPwm, PLAY_FLOOR};
 use wavegraph_sequencer::track::{InstanceCounter, InstrumentId, TrackId};
 use wavegraph_voices::{Chord, VoiceMode};
 
@@ -125,9 +126,7 @@ impl Buttons {
             actions,
             octaves: Octaves::Pitch,
             fx: TapHold::new(60),
-            // At least three requests per four sweeps. The touch scanner
-            // can reserve two of these slots for keys in PLAY's column.
-            lights: ButtonLights::with_floor(96).expect("three quarters of full duty"),
+            lights: ButtonLights::with_floor(PLAY_FLOOR).expect("valid PLAY floor"),
         }
     }
 
@@ -2164,10 +2163,16 @@ mod tests {
             if phase == 0 {
                 assert_eq!(green, 4);
             }
-            if phase == 128 {
-                assert_eq!(green, 3);
-            }
         }
+
+        // Hold the trough for a complete duty cycle.
+        let green = (0..128)
+            .filter(|_| {
+                buttons.render(&mut leds, 0, Some(128), 0);
+                leds.play() == PlayLedState::Green
+            })
+            .count();
+        assert_eq!(green, 100);
 
         for _ in 0..2 {
             seq.save = SaveStatus::Saving;

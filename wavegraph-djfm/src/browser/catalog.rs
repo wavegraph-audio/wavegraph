@@ -592,10 +592,10 @@ impl Catalog {
         command: Command,
         service: &mut impl AsyncFnMut(&mut Volume<D>) -> Result<(), Error<D::Error>>,
     ) -> Result<(), Error<D::Error>> {
-        if matches!(command, Command::Turn(_) | Command::Back) {
+        if matches!(command, Command::Turn(_) | Command::Page(_) | Command::Back) {
             self.cancel_warm();
         }
-        if let Command::Turn(delta) = command {
+        if let Command::Turn(delta) | Command::Page(delta) = command {
             let target = self
                 .offset()
                 .saturating_add(self.selected)
@@ -1012,7 +1012,7 @@ mod tests {
             browser
                 .act_with(
                     &mut volume,
-                    Command::Turn(6),
+                    Command::Page(6),
                     &mut refills,
                     |_, _| false,
                     &mut async |count: &mut u32, _, check| {

@@ -98,6 +98,11 @@ wavegraph-sampler = { version = "0.3.0", path = "instruments/wavegraph-sampler" 
 wavegraph-supersaw = { version = "0.3.0", path = "instruments/wavegraph-supersaw" }
 wavegraph-wavetable = { version = "0.3.0", path = "instruments/wavegraph-wavetable" }
 
+# The git checkout uses a path dependency for the board. Keep one set
+# of Scan and Switch types across DJFM, fm1-controls, and fm1-rticx.
+[patch."https://github.com/fm1-rust/fm1-rust"]
+fm1 = "=0.3.7"
+
 [workspace.lints.clippy]
 arithmetic_side_effects = "warn"
 cast_lossless = "warn"

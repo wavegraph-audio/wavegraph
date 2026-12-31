@@ -45,9 +45,9 @@ EDIT controls key lock in MIX.
 LFO lights when Key Sync is available and blinks when engaged.
 When SEL controls Beat FX, it glows dimly in bypass and brightly when engaged.
 PLAY/STOP shows amber when stopped and green when playing. PLAY/STOP
-and REC stay dark on an empty deck. Both OCT labels glow dimly for
-recovery. In MIX and FX, the brighter label shows the direction of
-the focused deck's active key shift.
+and REC stay dark on an empty deck. OCT lights only in the file picker.
+OCT- means there are rows above the screen, and OCT+ means there are
+rows below it. Both stay dark when the whole list fits on one screen.
 
 | Bank | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
@@ -126,6 +126,10 @@ the focused deck's active key shift.
   window, XR (DMA releases with a gap, miss, or late write), and the peak
   mixer time since boot. A 128-frame block allows about 2,901 us.
   An idle display skips unchanged frames. Release HOME to return.
+- In the library, tap OCT- or OCT+ to move back or forward one screen
+  (six rows) in Files, Device Library, or OneLibrary. Turn SELECT to
+  move one row at a time. Only lit directions accept a page tap.
+  Paging leaves the deck keys alone.
 - On a loaded USB deck in MIX or FX, tap OCT- or OCT+ to move the
   focused track down or up one semitone. Tap both to reset the offset.
   The edit takes effect on release.
@@ -137,12 +141,13 @@ the focused deck's active key shift.
 In FX, a bright white key follows the selected effect's clock even in
 bypass. Echo and Spiral show the fitted interval when **FIT** appears.
 The light follows a backspin in reverse and disappears when the deck
-stops. For Echo, Spiral, and Flanger the outer keys still scrub.
+stops. The entire keyboard belongs to FX on both rows. Close FX to
+scrub or nudge with the piano keys.
 
-Choose Slicer with ALGORITHM. The white keys now edit the pattern on
-either row. An open step glows dimly and a rest stays dark. The current
-step lights at full brightness. Tap a key to flip that step. Holding it
-doesn't repeat the edit. Black keys still nudge.
+Choose Slicer with ALGORITHM. Every editable white key lights up.
+A dim key is a rest, a brighter key passes audio, and the playhead
+lights at full brightness. Dark keys lie outside the loop. Tap a lit
+key to flip that step. Holding it doesn't repeat the edit.
 
 | Interval in beats | Active white keys, starting at the left |
 | --- | --- |
@@ -152,10 +157,10 @@ doesn't repeat the edit. Black keys still nudge.
 | 4 | 16 |
 
 Try K4 at four beats with K3 at 100% to hear the rests clearly. The
-initial rhythm passes the first half of each cycle. The first edit
-repeats that starting rhythm across all 16 steps, then flips the tapped
-steps. Shortening the loop plays only the first keys. Turn K4 back up
-to restore the hidden steps. A, B, and Master each keep their pattern
+16 steps start with alternating passes and rests. Shorten the loop to
+play and edit just its first steps. For example, at one beat you can
+change steps 1 to 4. Return to four beats and steps 5 to 16 come back
+exactly as you left them. A, B, and Master each keep their own pattern
 in RAM across algorithm changes and bypass until power-off.
 
 ### Platter controls
@@ -165,7 +170,7 @@ in RAM across algorithm changes and bypass until power-off.
 | A | F3 / G3 | F#3 / G#3 |
 | B | F5 / G5 | D#5 / F#5 |
 
-Outside the Slicer editor, the outer two white keys on each side glow
+Outside the FX panel, the outer two white keys on each side glow
 dimly when that deck is ready.
 Hold one to scrub at 1.25x, even when stopped. The active direction lights
 at full brightness. The outer two black keys stay dark until used.
@@ -628,7 +633,7 @@ Press SEL or click BROWSE to open the library. Both title rows reserve
 the same space on the right for the status lights and crossfader.
 
 - For panel-only use, wait for **SEL** to pulse alongside the prompt.
-  It starts bright, fades to 5/128 duty, and returns to full brightness
+  It starts bright, fades to 8/128 duty, and returns to full brightness
   every 2.56 seconds. Press during the fade to go to the decks and
   stop the radio until reboot. Release SEL and press it again to browse.
   SEL also pulses on the mix screen when both decks are empty. It stays
@@ -1318,8 +1323,12 @@ The USB and Firmware Hub players use COPEX for key lock. They require
 pi32v2 Rust 1.101.0-1 or later, which reports the AC791N's `copex`
 target feature. The host tests require Rust 1.101.
 Use the same target specification, compiler, LLVM tools, and `fm1-cli` 0.3.0.
-DJFM uses `fm1-controls` 0.3.1 for the function buttons and `fm1` 0.3.7
-for USB0 and `AsyncDisplay::write_rect_rows`. The BSP also provides
+DJFM pins [fm1-rust#316](https://github.com/fm1-rust/fm1-rust/pull/316)
+for the `fm1-controls` layer router. The workspace maps its board dependency
+back to the same published `fm1` 0.3.7 used for USB0 and
+`AsyncDisplay::write_rect_rows`. Before publishing DJFM, switch to a
+registry release with layers and remove the temporary Git source override.
+The BSP also provides
 [`cpu1::start_with_timers`](https://docs.rs/fm1/0.3.7/fm1/cpu1/fn.start_with_timers.html)
 for starting the audio worker after radio calibration.
 From the workspace root, choose the package you need.

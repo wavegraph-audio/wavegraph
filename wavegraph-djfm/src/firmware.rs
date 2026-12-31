@@ -18,7 +18,7 @@ mod app {
     use crate::{
         Status,
         audio::{Block, Mixer, Storage},
-        controls::{Controls, PanelLights},
+        controls::{Controls, PanelLights, PanelRouter},
         screen::{Pixels, Screen, blank},
     };
     use fm1::{
@@ -123,6 +123,7 @@ mod app {
                     panel: panel.into(),
                     leds: Leds::default(),
                     lights: PanelLights::default(),
+                    router: PanelRouter::new(),
                     recovery: TapHold::new(2 * Timers::CRYSTAL_HZ),
                 },
                 service: Service {
@@ -170,6 +171,7 @@ mod app {
         panel: Cpu0<panel::Controls>,
         leds: Leds,
         lights: PanelLights,
+        router: PanelRouter,
         recovery: TapHold,
     }
     impl RticTask for Panel {
@@ -192,7 +194,7 @@ mod app {
             self.lights.steps = self.shared().status.lock(|s| s.fx_steps);
             let mut input = self.shared().input;
             let (leds, reset) = input.lock(|(controls, master)| {
-                let reset = controls.scan_panel(&scan, &mut self.recovery, now);
+                let reset = controls.scan_panel(&mut self.router, &scan, &mut self.recovery, now);
                 if let Some(level) = scan.master() {
                     *master = level;
                 }
@@ -630,6 +632,15 @@ mod app {
                     screen.set_page(page);
                 }
                 let dirty = screen.draw(pixels, &controls, status);
+                #[cfg(feature = "browser")]
+                if controls.browser.open {
+                    let pages = screen.pages();
+                    if pages != controls.browser.pages() {
+                        self.shared().input.lock(|(c, _)| {
+                            c.browser.show_pages(&controls.browser, pages);
+                        });
+                    }
+                }
                 if dirty.iter().any(Option::is_some) {
                     let mut bus = lcd.as_async(&mut self.delay).expect("SPI1");
                     for area in dirty.into_iter().flatten() {
