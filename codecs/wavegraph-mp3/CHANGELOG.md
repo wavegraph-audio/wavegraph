@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reserve space for each Layer III frame before copying its header.
+
 ## 0.3.2 (2026-12-29)
 
 - Add a Layer III packet reader under `alloc`. Read Xing, Info, and

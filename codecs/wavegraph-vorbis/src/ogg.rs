@@ -35,9 +35,10 @@ pub fn open(source: &mut dyn Source, offset: u64, tags: &mut dyn Tags) -> Result
     // Vorbis I, section A.2. A Vorbis stream begins with a page
     // containing just its identification packet. Other logical streams
     // can have their own beginning-of-stream pages before it.
-    let (mut stream, (id, mut extra)) = Stream::open(source, offset, |packet| {
+    let (mut stream, (id, header)) = Stream::open(source, offset, |packet| {
         let id = read_ident_header(packet).ok()?;
-        (packet.len() == 30 && id.n_channels <= 2).then(|| (id, packet.to_vec()))
+        let header: [u8; 30] = packet.try_into().ok()?;
+        (id.n_channels <= 2).then_some((id, header))
     })?;
 
     let mut packet = Vec::new();
@@ -55,9 +56,13 @@ pub fn open(source: &mut dyn Source, offset: u64, tags: &mut dyn Tags) -> Result
         return Err(Error::UnexpectedEof);
     }
     setup_payload(&packet)?;
-    extra
-        .try_reserve(packet.len())
-        .map_err(|_| Error::LimitError("vorbis: setup too large"))?;
+    // The stream bounds the setup packet. Reserve once for both headers.
+    let len = header
+        .len()
+        .checked_add(packet.len())
+        .ok_or(Error::LimitError("vorbis: setup too large"))?;
+    let mut extra = crate::try_buffer(len)?;
+    extra.extend_from_slice(&header);
     extra.extend_from_slice(&packet);
 
     let frames = stream.last_granule(source)?;

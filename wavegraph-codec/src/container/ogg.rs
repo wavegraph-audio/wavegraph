@@ -9,7 +9,7 @@
 //! across page boundaries (RFC 3533, sections 4 and 6). The codec
 //! mapper owns the meaning of each page's granule position.
 
-use super::{PacketReader, Source, Trim};
+use super::{MAX_BYTES, PacketReader, Source, Trim, reserve_bytes, resize_bytes};
 use crate::{Error, Result, decode_error};
 use alloc::vec::Vec;
 
@@ -21,7 +21,6 @@ const EOS: u8 = 4;
 // lengths, and at most 255 bytes per segment. Packets may span pages.
 // Bound their growth separately, including large comment packets.
 const MAX_PAGE: usize = 27 + 255 + 255 * 255;
-const MAX_PACKET: usize = 16 * 1024 * 1024;
 
 #[derive(Default, Debug)]
 struct Page {
@@ -48,10 +47,10 @@ impl Page {
         if &header[..5] != b"OggS\0" || header[5] & !(BOS | EOS | CONTINUED) != 0 {
             return decode_error("ogg: invalid page header");
         }
-        self.laces.resize(usize::from(header[26]), 0);
+        resize_bytes(&mut self.laces, usize::from(header[26]))?;
         read(source, offset, &mut self.laces)?;
         let size = self.laces.iter().map(|&n| usize::from(n)).sum();
-        self.body.resize(size, 0);
+        resize_bytes(&mut self.body, size)?;
         read(source, offset, &mut self.body)?;
 
         // The checksum field itself represents four zeros for the CRC.
@@ -190,16 +189,21 @@ impl Stream {
         };
         let offset = start.max(end.saturating_sub(MAX_PAGE as u64));
         let len = usize::try_from(end.saturating_sub(offset)).map_err(|_| Error::UnexpectedEof)?;
-        let mut tail = alloc::vec![0; len];
+        let mut tail = Vec::new();
+        resize_bytes(&mut tail, len)?;
         source.read_exact_at(offset, &mut tail)?;
         let mut page = Page::default();
         for (pos, header) in tail.windows(27).enumerate().rev() {
             if &header[..5] == b"OggS\0"
                 && header[5] & EOS != 0
                 && header[14..18] == serial.to_le_bytes()
-                && page.read(&mut &tail[pos..], &mut 0).is_ok()
             {
-                return Ok(page.granule);
+                match page.read(&mut &tail[pos..], &mut 0) {
+                    Ok(()) => return Ok(page.granule),
+                    Err(e @ Error::LimitError(_)) => return Err(e),
+                    // The capture pattern may belong to a packet.
+                    Err(_) => (),
+                }
             }
         }
         Ok(None)
@@ -250,22 +254,13 @@ impl PacketReader for Stream {
             // A length of 255 continues the packet. A smaller segment
             // terminates it, including zero after an exact multiple of 255.
             let n = usize::from(lace);
-            if packet
-                .len()
-                .checked_add(n)
-                .is_none_or(|size| size > MAX_PACKET)
-            {
-                return Err(Error::LimitError("ogg: packet too large"));
-            }
             let end = self.byte.checked_add(n).ok_or(Error::UnexpectedEof)?;
             let segment = self
                 .page
                 .body
                 .get(self.byte..end)
                 .ok_or(Error::UnexpectedEof)?;
-            packet
-                .try_reserve(n)
-                .map_err(|_| Error::LimitError("ogg: packet too large"))?;
+            reserve_bytes(packet, n, MAX_BYTES)?;
             packet.extend_from_slice(segment);
             self.segment = self.segment.saturating_add(1);
             self.byte = end;

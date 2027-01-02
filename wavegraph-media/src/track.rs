@@ -69,6 +69,22 @@ struct DisplayTags {
 }
 
 impl DisplayTags {
+    // A 64 KiB encoded text field can expand to three UTF-8 bytes per
+    // malformed byte. Xiph comments can also arrive as borrowed strings
+    // of arbitrary length. Reserve before replacing a useful fallback.
+    fn replace(field: &mut String, value: &str) -> bool {
+        if value.len() > 3 * 64 * 1024
+            || field
+                .try_reserve_exact(value.len().saturating_sub(field.len()))
+                .is_err()
+        {
+            return false;
+        }
+        field.clear();
+        field.push_str(value);
+        true
+    }
+
     fn new(path: &Path, include_art: bool) -> Self {
         Self {
             metadata: TrackMetadata {
@@ -100,12 +116,13 @@ impl Tags for DisplayTags {
         let track = &mut self.metadata.track;
         let matches = |names: &[&str]| names.iter().any(|field| name.eq_ignore_ascii_case(field));
         if matches(&["TITLE"]) || (name == "ID3V1_TITLE" && self.metadata.title_from_filename) {
-            value.clone_into(&mut track.title);
-            self.metadata.title_from_filename = false;
+            if Self::replace(&mut track.title, value) {
+                self.metadata.title_from_filename = false;
+            }
         } else if matches(&["ARTIST"]) || (name == "ID3V1_ARTIST" && track.artist.is_empty()) {
-            value.clone_into(&mut track.artist);
+            Self::replace(&mut track.artist, value);
         } else if matches(&["ALBUM"]) || (name == "ID3V1_ALBUM" && track.album.is_empty()) {
-            value.clone_into(&mut track.album);
+            Self::replace(&mut track.album, value);
         } else if matches(&["TBP", "TBPM", "BPM", "TEMPO"]) {
             if let Some(bpm) = tagged_bpm(value) {
                 self.metadata.musical.bpm_tenths = Some(bpm);
@@ -128,11 +145,24 @@ impl Tags for DisplayTags {
             4 => 2, // Back cover.
             _ => return,
         };
-        if rank < self.cover_rank && !data.is_empty() && mime != "-->" {
+        if rank < self.cover_rank
+            && !data.is_empty()
+            && data.len() <= 16 * 1024 * 1024
+            && mime != "-->"
+        {
+            // Commit both fields and the rank together. An optional
+            // picture that cannot be stored must not mask a later one.
+            let mut media_type = String::new();
+            let mut image = Vec::new();
+            if !Self::replace(&mut media_type, mime) || image.try_reserve_exact(data.len()).is_err()
+            {
+                return;
+            }
+            image.extend_from_slice(data);
             self.cover_rank = rank;
             self.metadata.cover_art = Some(CoverArt {
-                media_type: mime.to_owned(),
-                data: data.to_vec(),
+                media_type,
+                data: image,
             });
         }
     }
@@ -160,6 +190,24 @@ mod tests {
     use crate::{Load, LoadEvent};
     use core::time::Duration;
     use std::{fs, sync::mpsc};
+
+    #[test]
+    fn skipped_display_fields_preserve_fallbacks() {
+        let mut tags = DisplayTags::new(Path::new("set.mp3"), true);
+        let oversized = "A".repeat(3 * 64 * 1024 + 1);
+        tags.text("TITLE", &oversized);
+        assert!(tags.metadata.title_from_filename);
+        tags.text("ID3V1_TITLE", "fallback");
+        tags.text("TITLE", &oversized);
+        assert_eq!(tags.metadata.track.title, "fallback");
+        tags.picture(3, &oversized, b"front");
+        assert!(tags.wants_picture());
+        tags.picture(4, "image/png", b"back");
+        assert_eq!(
+            tags.metadata.cover_art.as_ref().map(|c| c.data.as_slice()),
+            Some(&b"back"[..])
+        );
+    }
 
     #[test]
     fn reads_fractional_tempo_and_key_from_id3_user_text() -> io::Result<()> {

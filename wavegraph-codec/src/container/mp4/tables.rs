@@ -10,7 +10,8 @@
 //! fixed size or one length per packet in the segment's size queue.
 
 use super::{
-    AudioSpec, Chunk, Defaults, Fragment, LIMIT, MALFORMED, Result, Segment, Source, Span,
+    AudioSpec, Chunk, Defaults, Fragment, IndexBudget, LIMIT, MALFORMED, Result, Segment, Source,
+    Span,
 };
 use core::num::NonZeroU32;
 
@@ -53,6 +54,7 @@ impl Segment {
         table: Span,
         mdia: Span,
         spec: AudioSpec,
+        mut budget: IndexBudget,
     ) -> Result<(Self, Option<u64>)> {
         let mut segment = Self::default();
         let mut sizes = table.child(source, b"stsz")?;
@@ -63,7 +65,7 @@ impl Segment {
             return Ok((segment, None));
         }
         if fixed == 0 {
-            segment.read_sizes(source, &mut sizes, count, 0, 0)?;
+            segment.read_sizes(source, &mut sizes, count, 0, 0, &mut budget)?;
         }
 
         // stco and co64 have the same layout except for the offset width.
@@ -78,10 +80,7 @@ impl Segment {
         if chunks == 0 || chunks > count {
             return Err(MALFORMED);
         }
-        segment
-            .chunks
-            .try_reserve_exact(usize::try_from(chunks).map_err(|_| LIMIT)?)
-            .map_err(|_| LIMIT)?;
+        budget.reserve(&mut segment.chunks, chunks, MAX_ROWS)?;
         for _ in 0..chunks {
             let offset = if width == 8 {
                 u64::from_be_bytes(offsets.read(source)?)
@@ -171,14 +170,9 @@ impl Segment {
         count: u32,
         prefix: u64,
         suffix: u64,
+        budget: &mut IndexBudget,
     ) -> Result<()> {
-        let n = usize::try_from(count).map_err(|_| LIMIT)?;
-        if self.sizes.len().checked_add(n).ok_or(LIMIT)?
-            > usize::try_from(MAX_ROWS).map_err(|_| LIMIT)?
-        {
-            return Err(LIMIT);
-        }
-        self.sizes.try_reserve(n).map_err(|_| LIMIT)?;
+        budget.reserve(&mut self.sizes, count, MAX_ROWS)?;
         for _ in 0..count {
             data.take(prefix)?;
             self.sizes.push_back(data.word(source)?);
@@ -217,6 +211,7 @@ impl Fragment {
         mut self,
         source: &mut dyn Source,
         defaults: Defaults,
+        mut budget: IndexBudget,
     ) -> Result<Segment> {
         let mut segment = Segment::default();
         while let Some((kind, mut track)) = self.body.next(source)? {
@@ -268,7 +263,7 @@ impl Fragment {
                 if count == 0 {
                     continue;
                 }
-                if count > MAX_ROWS || segment.chunks.len() >= 262_144 {
+                if count > MAX_ROWS {
                     return Err(LIMIT);
                 }
                 let stride = u64::from((flags & 0xf00).count_ones()) << 2;
@@ -282,7 +277,7 @@ impl Fragment {
                     let prefix = u64::from((flags & 0x100).count_ones()) << 2;
                     let suffix = u64::from((flags & 0xc00).count_ones()) << 2;
                     let first = segment.sizes.len();
-                    segment.read_sizes(source, &mut run, count, prefix, suffix)?;
+                    segment.read_sizes(source, &mut run, count, prefix, suffix, &mut budget)?;
                     for &n in segment.sizes.range(first..) {
                         offset = offset.checked_add(u64::from(n)).ok_or(LIMIT)?;
                     }
@@ -297,11 +292,14 @@ impl Fragment {
                     offset = offset.checked_add(length).ok_or(LIMIT)?;
                     fixed
                 };
-                segment.chunks.push_back(Chunk {
-                    offset: start,
-                    count,
-                    fixed: size,
-                });
+                budget.push_extent(
+                    &mut segment.chunks,
+                    Chunk {
+                        offset: start,
+                        count,
+                        fixed: size,
+                    },
+                )?;
             }
         }
         Ok(segment)

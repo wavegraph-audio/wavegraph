@@ -49,6 +49,34 @@ from USB. It reads AAC from ADTS streams and M4A files. The firmware
 reads PCM from WAV and AIFF itself. It does not need the desktop
 container readers.
 
+## Memory limits
+
+A packet can span many pages, and even a short header can describe a
+large table. Readers check the size of each field before reserving its
+storage. Tables kept together also need a combined budget. All limits
+below apply to one stream.
+
+| Storage | Limit |
+| --- | --- |
+| AAC in ADTS | 8,191 bytes including the header and any CRC |
+| Native MP3 | 1,441 bytes including padding at the largest supported frame size |
+| WAVE and AIFF | 2,048 frames per packet, at most 32 KiB for stereo 64-bit samples |
+| Native FLAC | 24-bit frame and metadata lengths, plus 16 bytes of frame lookahead |
+| Ogg FLAC and Vorbis | 16 MiB per assembled packet |
+| MP4, including AAC and ALAC | 1 MiB per packet, 64 KiB per decoder configuration, 32 MiB for the retained index |
+| Owned Vorbis decoder | 16 MiB shared by packed setup data, descriptors, tree nodes, and caches |
+
+These limits are separate. For example, an MP4 reader keeps its index
+while reading the next packet. Caller-owned storage, decoded samples,
+and any data retained by a tag sink also count towards the host's memory
+use. A reader can reuse a larger buffer supplied by the caller.
+
+Required buffer reservations return `Error::LimitError` on failure.
+Optional metadata can be skipped. ID3, MP4, and native PCM readers skip
+encoded text fields over 64 KiB. Xiph comments borrow UTF-8 directly.
+Decoded artwork is limited to 16 MiB of encoded image data. The host
+chooses whether to copy a picture and how to decode its pixels.
+
 ## Choosing a transform
 
 Each decoder defaults to software. Bind a custom resource to

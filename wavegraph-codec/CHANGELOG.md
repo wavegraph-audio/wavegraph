@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Reserve packet, header, and text buffers fallibly. Cap incremental
+  growth at the format limit while reusing packet storage.
+- Limit MP4 index storage to 32 MiB across media extents, fragment
+  locations, and the current segment's chunk and sample size tables.
+
 ## 0.3.1 (2026-12-29)
 
 - Add the optional `alloc` feature for packet readers, track metadata,

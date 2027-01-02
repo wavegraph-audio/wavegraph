@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reserve the combined Ogg identification and setup headers fallibly.
 - Check codebook symbol indices and cumulative storage before allocating
   a decoder. Return a limit error if an owned buffer reservation fails.
 

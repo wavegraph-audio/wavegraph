@@ -22,7 +22,14 @@ predictor, reservoir, and overlap history separate. Reuse temporary buffers
 between streams when their decode calls cannot overlap.
 
 See the [codec guide](https://github.com/wavegraph-audio/wavegraph/tree/main/codecs)
-for the packet and PCM layout of each decoder.
+for the packet layout, PCM layout, and memory limits of each decoder.
+
+Container readers check the format's length fields before reserving
+memory. When implementing a reader, use `container::resize_bytes` for
+a known packet size and `container::reserve_bytes` for a packet assembled
+from several pieces. Pass the same total limit on every append. The
+helpers return `Error::LimitError` if the packet exceeds the limit or
+the allocator refuses the reservation.
 
 The `dsp::mdct` entry points re-export the unwindowed inverse from
 [`wavegraph-fft`](https://docs.rs/wavegraph-fft/). AAC and Vorbis choose the gain,

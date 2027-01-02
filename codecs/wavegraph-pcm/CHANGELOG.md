@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reserve WAVE and AIFF packet buffers and display text fallibly.
+
 ## 0.3.1 (2026-12-29)
 
 - Read WAV and AIFF streams with the `alloc` feature. Share PCM

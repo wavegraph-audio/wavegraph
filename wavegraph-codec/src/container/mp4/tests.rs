@@ -141,6 +141,49 @@ fn bounds_every_descriptor_chunk_and_packet() -> Result<()> {
 }
 
 #[test]
+fn index_budget_counts_spare_capacity_across_tables() -> Result<()> {
+    // Reserve two extents but write just one. The spare slot remains
+    // allocated and cannot also pay for a fragment location.
+    let mut media = VecDeque::new();
+    let mut fragments = VecDeque::<Fragment>::new();
+    let mut budget = IndexBudget(2 * size_of::<Span>() + size_of::<Fragment>() - 1);
+    budget.reserve(&mut media, 2, MAX_EXTENTS)?;
+    media.push_back(Span { start: 0, end: 1 });
+    assert_eq!(budget.reserve(&mut fragments, 1, MAX_EXTENTS), Err(LIMIT));
+    assert_eq!(fragments.capacity(), 0);
+
+    // Reusing the space already reserved for media costs no more bytes.
+    budget.reserve(&mut media, 1, MAX_EXTENTS)?;
+    media.push_back(Span { start: 1, end: 2 });
+    assert_eq!(budget.reserve(&mut media, 1, 2), Err(LIMIT));
+    Ok(())
+}
+
+#[test]
+fn movie_counts_chunks_and_sizes_together() -> Result<()> {
+    // Two variable-size packets occupy one chunk. Either table fits
+    // the smaller budget alone, but the reader must retain both.
+    let mut table = atom(b"stsz", &words(&[0, 0, 2, 1, 2]));
+    table.extend(atom(b"stco", &words(&[0, 1, 8])));
+    table.extend(atom(b"stsc", &words(&[0, 1, 1, 2, 1])));
+    let span = Span {
+        start: 0,
+        end: u64::try_from(table.len()).map_err(|_| LIMIT)?,
+    };
+    let spec = AudioSpec {
+        rate: 44_100,
+        channels: 2,
+    };
+    let read = |bytes| Segment::read(&mut table.as_slice(), span, span, spec, IndexBudget(bytes));
+    let needed = 2 * size_of::<u32>() + size_of::<Chunk>();
+    assert!(matches!(read(needed - 1), Err(LIMIT)));
+    let (segment, _) = read(needed)?;
+    assert_eq!(segment.sizes, [1, 2]);
+    assert_eq!(segment.chunks.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn fragment_overrides_defaults_and_continues_after_a_variable_size_run() -> Result<()> {
     // A signed data offset of -8 relative to anchor 16 starts at byte
     // eight. The first run carries explicit sizes and the second inherits
@@ -159,7 +202,15 @@ fn fragment_overrides_defaults_and_continues_after_a_variable_size_run() -> Resu
             end: u64::try_from(bytes.len()).map_err(|_| LIMIT)?,
         },
     };
-    let segment = fragment.samples(&mut bytes.as_slice(), Defaults { id: 7, size: 4 })?;
+    // Two explicit sizes and two chunks share one budget, even though
+    // the second run inherits its sizes and needs no size table rows.
+    let defaults = Defaults { id: 7, size: 4 };
+    let needed = 2 * size_of::<u32>() + 2 * size_of::<Chunk>();
+    assert!(matches!(
+        fragment.samples(&mut bytes.as_slice(), defaults, IndexBudget(needed - 1)),
+        Err(LIMIT)
+    ));
+    let segment = fragment.samples(&mut bytes.as_slice(), defaults, IndexBudget(needed))?;
     assert_eq!(segment.sizes, [3, 1]);
     assert_eq!(segment.chunks.len(), 2);
     assert_eq!(segment.chunks[0].offset, 8);

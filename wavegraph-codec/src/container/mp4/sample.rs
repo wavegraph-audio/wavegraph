@@ -10,6 +10,7 @@
 //! fields in the sound sample description itself.
 
 use super::{AudioSpec, Codec, LIMIT, MALFORMED, PcmFormat, Result, Source, Span, Vec};
+use crate::container::copy_bytes;
 
 pub(super) fn description(
     source: &mut dyn Source,
@@ -111,10 +112,18 @@ pub(super) fn description(
             if flags != 0 || payload.word(source)? & 0x7fff_ffff != 34 {
                 return Err(MALFORMED);
             }
-            Ok(Some((Codec::Flac, payload.read::<34>(source)?.to_vec())))
+            Ok(Some((
+                Codec::Flac,
+                copy_bytes(&payload.read::<34>(source)?)?,
+            )))
         }
         b"alac" => Ok(Some((Codec::Alac, payload.load(source, 64 * 1024)?))),
-        _ => Ok(audio_config(&payload.load(source, 64 * 1024)?, spec)),
+        _ => {
+            let data = payload.load(source, 64 * 1024)?;
+            audio_config(&data, spec)
+                .map(|(codec, config)| Ok((codec, copy_bytes(config)?)))
+                .transpose()
+        }
     }
 }
 
@@ -202,7 +211,7 @@ pub(super) fn descriptor(data: &[u8], tag: u8) -> Option<&[u8]> {
     None
 }
 
-fn audio_config(data: &[u8], spec: AudioSpec) -> Option<(Codec, Vec<u8>)> {
+fn audio_config(data: &[u8], spec: AudioSpec) -> Option<(Codec, &[u8])> {
     // The ES descriptor has a two-byte ID, flags, and optionally a
     // dependency ID, length-prefixed URL, and OCR stream ID.
     let es = descriptor(data, 3)?;
@@ -226,9 +235,9 @@ fn audio_config(data: &[u8], spec: AudioSpec) -> Option<(Codec, Vec<u8>)> {
         return None;
     }
     match *config.first()? {
-        0x40 | 0x67 => Some((Codec::Aac, descriptor(config.get(13..)?, 5)?.to_vec())),
+        0x40 | 0x67 => Some((Codec::Aac, descriptor(config.get(13..)?, 5)?)),
         // MPEG-2 and MPEG-1 Layer III have no AudioSpecificConfig.
-        0x69 | 0x6b => Some((Codec::Mp3(spec), Vec::new())),
+        0x69 | 0x6b => Some((Codec::Mp3(spec), &[])),
         _ => None,
     }
 }

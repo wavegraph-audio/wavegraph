@@ -11,7 +11,7 @@
 
 use crate::audio_specific_config;
 use alloc::vec::Vec;
-use wavegraph_codec::container::{PacketReader, Source, Track, Trim};
+use wavegraph_codec::container::{PacketReader, Source, Track, Trim, resize_bytes};
 use wavegraph_codec::{AudioSpec, Error, Result, decode_error, unsupported_error};
 
 /// Cursor for one AAC raw data block per ADTS frame.
@@ -117,7 +117,7 @@ impl PacketReader for Adts {
 
         let len = usize::try_from(header.end.saturating_sub(header.start))
             .map_err(|_| Error::LimitError("adts: packet too large"))?;
-        packet.resize(len, 0);
+        resize_bytes(packet, len)?;
         source.read_exact_at(header.start, packet)?;
         self.offset = header.end;
         Ok(Some(Trim::default()))

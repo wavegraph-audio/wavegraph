@@ -17,7 +17,7 @@
 //! playback follows the full decoded PCM timeline, including AAC encoder
 //! priming and padding. Movie edit lists do not change that timeline.
 
-use super::{PacketReader, Source, Tags, Track, Trim};
+use super::{PacketReader, Source, Tags, Track, Trim, resize_bytes};
 use crate::{AudioSpec, Error, PcmFormat, Result, decode_error, unsupported_error};
 use alloc::{collections::VecDeque, vec::Vec};
 
@@ -27,6 +27,51 @@ mod tables;
 
 const LIMIT: Error = Error::LimitError("mp4: implementation limit exceeded");
 const MALFORMED: Error = Error::DecodeError("mp4: inconsistent box or table");
+
+// A 24-hour AAC track at 44.1 kHz needs about 3.72 million packet
+// sizes (14.2 MiB). Allow room for chunk offsets too, but count all
+// retained tables together, including their unused capacity.
+const INDEX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EXTENTS: u32 = 262_144;
+
+#[derive(Clone, Copy, Debug)]
+struct IndexBudget(usize);
+
+impl IndexBudget {
+    fn push_extent<T>(&mut self, table: &mut VecDeque<T>, value: T) -> Result<()> {
+        self.reserve(table, 1, MAX_EXTENTS)?;
+        table.push_back(value);
+        Ok(())
+    }
+
+    fn reserve<T>(&mut self, table: &mut VecDeque<T>, count: u32, limit: u32) -> Result<()> {
+        let count = usize::try_from(count).map_err(|_| LIMIT)?;
+        let limit = usize::try_from(limit).map_err(|_| LIMIT)?;
+        let required = table.len().checked_add(count).ok_or(LIMIT)?;
+        let old = table.capacity();
+        let available = self.0.checked_div(size_of::<T>()).ok_or(LIMIT)?;
+        let max = limit.min(old.saturating_add(available));
+        if required > max {
+            return Err(LIMIT);
+        }
+        if required > old {
+            // Movie tables supply the full count up front. Extents and
+            // fragment runs arrive incrementally, so grow geometrically
+            // without asking the allocator to round past either limit.
+            let target = required.max(old.saturating_mul(2)).min(max);
+            table
+                .try_reserve_exact(target.checked_sub(table.len()).ok_or(LIMIT)?)
+                .map_err(|_| LIMIT)?;
+            let bytes = table
+                .capacity()
+                .checked_sub(old)
+                .and_then(|n| n.checked_mul(size_of::<T>()))
+                .ok_or(LIMIT)?;
+            self.0 = self.0.checked_sub(bytes).ok_or(LIMIT)?;
+        }
+        Ok(())
+    }
+}
 
 /// Encoding of one MP4 audio sample entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,8 +130,7 @@ impl Span {
         }
         let n = usize::try_from(self.len()).map_err(|_| LIMIT)?;
         let mut data = Vec::new();
-        data.try_reserve_exact(n).map_err(|_| LIMIT)?;
-        data.resize(n, 0);
+        resize_bytes(&mut data, n)?;
         source.read_exact_at(self.start, &mut data)?;
         Ok(data)
     }
@@ -152,8 +196,9 @@ struct Defaults {
 /// Packet cursor for a single audio track in a seekable MP4 file.
 #[derive(Debug)]
 pub struct Mp4 {
-    media: Vec<Span>,
+    media: VecDeque<Span>,
     segment: Segment,
+    segment_budget: IndexBudget,
     fragments: VecDeque<Fragment>,
     defaults: Option<Defaults>,
     pcm_stride: Option<u32>,
@@ -166,7 +211,11 @@ impl PacketReader for Mp4 {
             let Some(fragment) = self.fragments.front() else {
                 return Ok(None);
             };
-            self.segment = fragment.samples(source, self.defaults.ok_or(MALFORMED)?)?;
+            // Popping the final packet does not free the old tables.
+            // Release them before reusing their budget for this fragment.
+            self.segment = Segment::default();
+            self.segment =
+                fragment.samples(source, self.defaults.ok_or(MALFORMED)?, self.segment_budget)?;
             self.fragments.pop_front();
         }
         let chunk = self.segment.chunks.front_mut().ok_or(MALFORMED)?;
@@ -206,9 +255,7 @@ impl PacketReader for Mp4 {
             return Err(LIMIT);
         }
         let len = usize::try_from(size).map_err(|_| LIMIT)?;
-        packet.clear();
-        packet.try_reserve(len).map_err(|_| LIMIT)?;
-        packet.resize(len, 0);
+        resize_bytes(packet, len)?;
         source.read_exact_at(chunk.offset, packet)?;
 
         // Commit offset, size, and sample count together. A transient
@@ -232,6 +279,8 @@ impl PacketReader for Mp4 {
 ///
 /// Each track must have one sample description. The reader accepts
 /// at most 4,194,304 rows per sample table and 1 MiB per audio packet.
+/// Media extents, fragment locations, and the current segment's chunk
+/// and sample size tables share a 32 MiB index budget.
 /// Fixed-size PCM counts frames without a separate row for each one.
 /// Text over 64 KiB and pictures over 16 MiB are skipped.
 ///
@@ -249,7 +298,8 @@ pub fn open(
         .ok_or(Error::Unsupported("mp4: file length required"))?;
     let mut root = Span { start: offset, end };
     let mut movie = None;
-    let mut media = Vec::new();
+    let mut budget = IndexBudget(INDEX_BYTES);
+    let mut media = VecDeque::new();
     let mut fragments = VecDeque::new();
 
     // Index top-level extents without loading any compressed audio. The
@@ -257,13 +307,10 @@ pub fn open(
     while root.start < end {
         let anchor = root.start;
         let (kind, body) = root.next(source)?.ok_or(MALFORMED)?;
-        if media.len() >= 262_144 || fragments.len() >= 262_144 {
-            return Err(LIMIT);
-        }
         match &kind {
             b"moov" => movie = Some(body),
-            b"mdat" => media.push(body),
-            b"moof" => fragments.push_back(Fragment { anchor, body }),
+            b"mdat" => budget.push_extent(&mut media, body)?,
+            b"moof" => budget.push_extent(&mut fragments, Fragment { anchor, body })?,
             _ => (),
         }
     }
@@ -308,7 +355,9 @@ pub fn open(
         } else {
             Some(Defaults::read(source, movie, track)?)
         };
-        let (segment, frames) = Segment::read(source, table, mdia, spec)?;
+        // At most one segment is live. Each gets the bytes left after
+        // accounting for the media and fragment locations above.
+        let (segment, frames) = Segment::read(source, table, mdia, spec, budget)?;
         if segment.chunks.is_empty() && fragments.is_empty() {
             continue;
         }
@@ -323,6 +372,7 @@ pub fn open(
                 reader: Mp4 {
                     media,
                     segment,
+                    segment_budget: budget,
                     fragments,
                     defaults,
                     pcm_stride,

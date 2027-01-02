@@ -12,7 +12,10 @@
 
 use crate::{Crc16Ansi, FlacStreamInfo, frame};
 use alloc::vec::Vec;
-use wavegraph_codec::container::{PacketReader, Source, Tags, Track, Trim, id3, ogg, xiph};
+use wavegraph_codec::container::{
+    PacketReader, Source, Tags, Track, Trim, copy_bytes, id3, ogg, reserve_bytes, resize_bytes,
+    xiph,
+};
 use wavegraph_codec::{AudioSpec, Error, Result, decode_error};
 
 // Section 9.1. Four fixed bytes, up to seven coded number bytes, two
@@ -72,9 +75,7 @@ pub fn open(source: &mut dyn Source, offset: u64, tags: &mut dyn Tags) -> Result
         if kind == 4 || (kind == 6 && tags.wants_picture()) {
             let mut body = Vec::new();
             let len = usize::try_from(len).map_err(|_| Error::UnexpectedEof)?;
-            body.try_reserve_exact(len)
-                .map_err(|_| Error::LimitError("flac: metadata too large"))?;
-            body.resize(len, 0);
+            resize_bytes(&mut body, len)?;
             source.read_exact_at(pos, &mut body)?;
             metadata(kind, &body, tags)?;
         }
@@ -105,7 +106,7 @@ pub fn open(source: &mut dyn Source, offset: u64, tags: &mut dyn Tags) -> Result
             channels: info.channels,
         },
         frames: info.n_samples,
-        extra: header[8..].to_vec(),
+        extra: copy_bytes(&header[8..])?,
     })
 }
 
@@ -147,8 +148,9 @@ pub fn open_ogg(
             return None;
         }
         let info = FlacStreamInfo::parse(&id[17..]).ok()?;
-        (info.channels <= 2).then(|| (info, id[17..].to_vec(), id[13] & 0x80 != 0))
+        (info.channels <= 2).then(|| (info, copy_bytes(&id[17..]), id[13] & 0x80 != 0))
     })?;
+    let extra = extra?;
 
     let mut packet = Vec::new();
     while !last {
@@ -199,9 +201,7 @@ impl Flac {
         if n == 0 {
             return Err(Error::LimitError("flac: frame exceeds STREAMINFO bound"));
         }
-        self.buffer
-            .try_reserve(n)
-            .map_err(|_| Error::LimitError("flac: frame too large"))?;
+        reserve_bytes(&mut self.buffer, n, limit)?;
         self.buffer
             .resize(old.checked_add(n).ok_or(Error::UnexpectedEof)?, 0);
         let read = source.read_at(self.offset, &mut self.buffer[old..])?;
@@ -278,6 +278,7 @@ impl PacketReader for Flac {
             return decode_error("flac: frame exceeds STREAMINFO bound");
         }
         let (header, _) = frame::parse(&bytes[..len])?;
+        reserve_bytes(packet, len, self.maximum)?;
         if let Some(left) = self.remaining {
             self.remaining = Some(
                 left.checked_sub(u64::from(header.block_num_samples))

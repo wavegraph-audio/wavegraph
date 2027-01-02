@@ -9,9 +9,9 @@
 //! metadata reader. Skip unknown frames and unrequested pictures by offset.
 //! A caller-supplied end confines embedded tags to their enclosing chunk.
 
-use super::{Source, Tags};
+use super::{Source, Tags, resize_bytes, text_buffer, utf8_lossy};
 use crate::{Error, Result};
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 
 const MAX_TEXT: u32 = 64 * 1024;
 const MAX_PICTURE: u32 = 16 * 1024 * 1024;
@@ -39,12 +39,7 @@ pub fn id3v1(source: &mut dyn Source, start: u64, tags: &mut dyn Tags) -> Result
         ("ID3V1_ARTIST", &tag[33..63]),
         ("ID3V1_ALBUM", &tag[63..93]),
     ] {
-        let text: String = field
-            .iter()
-            .copied()
-            .take_while(|&b| b != 0)
-            .map(char::from)
-            .collect();
+        let text = latin1(field.split(|&b| b == 0).next().unwrap_or_default())?;
         if !text.trim().is_empty() {
             tags.text(key, text.trim());
         }
@@ -137,7 +132,8 @@ fn unescape(data: &mut Vec<u8>) {
 
 fn payload(source: &mut dyn Source, pos: u64, bytes: u32) -> Result<Vec<u8>> {
     let size = usize::try_from(bytes).map_err(|_| Error::LimitError("id3: field too large"))?;
-    let mut data = vec![0; size];
+    let mut data = Vec::new();
+    resize_bytes(&mut data, size)?;
     source.read_exact_at(pos, &mut data)?;
     Ok(data)
 }
@@ -241,17 +237,25 @@ fn frames(
         if key == "APIC" {
             picture(body, encoding, version == 2, tags);
         } else {
-            text(key, body, encoding, tags);
+            text(key, body, encoding, tags)?;
         }
     }
     Ok(())
 }
 
-fn text(key: &str, bytes: &[u8], encoding: u8, tags: &mut dyn Tags) {
+fn latin1(bytes: &[u8]) -> Result<String> {
+    let mut text = text_buffer(bytes.len())?;
+    for &byte in bytes {
+        text.push(char::from(byte));
+    }
+    Ok(text)
+}
+
+fn text(key: &str, bytes: &[u8], encoding: u8, tags: &mut dyn Tags) -> Result<()> {
     // Decode the whole frame so the description and value of a user text
     // frame share one byte order, even if the second string omits its BOM.
-    let decoded: String = match encoding {
-        0 => bytes.iter().copied().map(char::from).collect(),
+    let decoded = match encoding {
+        0 => Cow::Owned(latin1(bytes)?),
         1 | 2 => {
             let decode = if encoding == 1 && bytes.starts_with(&[0xff, 0xfe]) {
                 u16::from_le_bytes
@@ -259,19 +263,21 @@ fn text(key: &str, bytes: &[u8], encoding: u8, tags: &mut dyn Tags) {
                 u16::from_be_bytes
             };
             let words = bytes.as_chunks::<2>().0.iter().copied().map(decode);
-            char::decode_utf16(words)
-                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-                .collect()
+            let mut text = text_buffer(words.len())?;
+            for ch in char::decode_utf16(words) {
+                text.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+            }
+            Cow::Owned(text)
         }
-        3 => String::from_utf8_lossy(bytes).into_owned(),
-        _ => return,
+        3 => utf8_lossy(bytes)?,
+        _ => return Ok(()),
     };
     let mut strings = decoded
         .split('\0')
         .map(|s| s.trim_start_matches('\u{feff}').trim());
     let name = if key == "TXXX" {
         let Some(description) = strings.next() else {
-            return;
+            return Ok(());
         };
         description
     } else {
@@ -280,6 +286,7 @@ fn text(key: &str, bytes: &[u8], encoding: u8, tags: &mut dyn Tags) {
     if let Some(value) = strings.find(|s| !s.is_empty()) {
         tags.text(name, value);
     }
+    Ok(())
 }
 
 fn picture(bytes: &[u8], encoding: u8, legacy: bool, tags: &mut dyn Tags) {

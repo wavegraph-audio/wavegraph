@@ -9,7 +9,9 @@
 //! including iTunes free-form keys. Skip picture bodies during scans.
 
 use super::{Result, Source, Span, Tags};
-use alloc::string::{String, ToString};
+use crate::container::{ALLOCATION, text_buffer};
+use alloc::string::String;
+use core::fmt::{self, Write};
 
 const MAX_TEXT: u64 = 64 * 1024;
 const MAX_ART: u64 = 16 * 1024 * 1024;
@@ -74,7 +76,7 @@ pub(super) fn read(source: &mut dyn Source, parent: Span, tags: &mut dyn Tags) -
                     tags.picture(0, mime, &image);
                 } else if value.len() <= MAX_TEXT {
                     let data = value.load(source, MAX_TEXT)?;
-                    text(tags, key, format, &data);
+                    text(tags, key, format, &data)?;
                 }
             }
         }
@@ -82,7 +84,24 @@ pub(super) fn read(source: &mut dyn Source, parent: Span, tags: &mut dyn Tags) -
     Ok(())
 }
 
-fn text(tags: &mut dyn Tags, key: &str, format: u32, data: &[u8]) {
+// A binary tempo can render to many more decimal digits than its
+// encoded width. Reserve for the formatter's actual output as it arrives.
+fn number(tags: &mut dyn Tags, key: &str, n: impl fmt::Display) -> Result<()> {
+    struct Decimal(String);
+    impl Write for Decimal {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.0.try_reserve(s.len()).map_err(|_| fmt::Error)?;
+            self.0.push_str(s);
+            Ok(())
+        }
+    }
+    let mut value = Decimal(String::new());
+    write!(value, "{n}").map_err(|_| ALLOCATION)?;
+    tags.text(key, &value.0);
+    Ok(())
+}
+
+fn text(tags: &mut dyn Tags, key: &str, format: u32, data: &[u8]) -> Result<()> {
     // QuickTime File Format, Metadata Item Atoms, data type codes.
     // A binary tempo can use signed, unsigned, or floating-point storage.
     match format {
@@ -98,11 +117,12 @@ fn text(tags: &mut dyn Tags, key: &str, format: u32, data: &[u8]) {
                 .iter()
                 .copied()
                 .map(u16::from_be_bytes);
-            if let Ok(value) =
-                char::decode_utf16(units).collect::<core::result::Result<String, _>>()
-            {
-                tags.text(key, value.trim_start_matches('\u{feff}'));
+            let mut value = text_buffer(units.len())?;
+            for ch in char::decode_utf16(units) {
+                let Ok(ch) = ch else { return Ok(()) };
+                value.push(ch);
             }
+            tags.text(key, value.trim_start_matches('\u{feff}'));
         }
         21 | 22 if (1..=8).contains(&data.len()) => {
             let negative = format == 21 && data[0] & 0x80 != 0;
@@ -110,19 +130,20 @@ fn text(tags: &mut dyn Tags, key: &str, format: u32, data: &[u8]) {
                 .iter()
                 .fold(0_u64, |n, &byte| (n << 8) | u64::from(byte));
             if !negative {
-                tags.text(key, &n.to_string());
+                number(tags, key, n)?;
             }
         }
         23 => {
             if let Ok(bytes) = data.try_into() {
-                tags.text(key, &f32::from_be_bytes(bytes).to_string());
+                number(tags, key, f32::from_be_bytes(bytes))?;
             }
         }
         24 => {
             if let Ok(bytes) = data.try_into() {
-                tags.text(key, &f64::from_be_bytes(bytes).to_string());
+                number(tags, key, f64::from_be_bytes(bytes))?;
             }
         }
         _ => (),
     }
+    Ok(())
 }

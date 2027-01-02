@@ -106,10 +106,10 @@ pub(super) fn probe(source: &mut dyn Source, tags: &mut dyn Tags) -> Result<Stre
                 let mut decoder =
                     wavegraph_vorbis::VorbisFrameDecoder::<64>::try_new_owned(ident, setup)?;
                 reader.configure(&decoder)?;
-                Ok(planar(decoder.max_frames(), move |packet, out| {
+                planar(decoder.max_frames(), move |packet, out| {
                     let frames = decoder.decode_into(packet, out)?;
                     Ok((decoder.spec(), frames))
-                }))
+                })
             })
         }
         #[cfg(any(feature = "aac", feature = "alac"))]
@@ -122,7 +122,7 @@ pub(super) fn probe(source: &mut dyn Source, tags: &mut dyn Tags) -> Result<Stre
         #[cfg(feature = "mp3")]
         Container::Other => bind(
             wavegraph_mp3::container::open(source, offset, tags)?,
-            |_, _, _| Ok(mp3()),
+            |_, _, _| mp3(),
         ),
         _ => Err(Error::Unsupported("unsupported audio format")),
     }
@@ -159,13 +159,13 @@ fn movie(source: &mut dyn Source, offset: u64, tags: &mut dyn Tags) -> Result<St
         #[cfg(feature = "alac")]
         Codec::Alac => {
             let mut decoder = wavegraph_alac::AlacFrameDecoder::try_new(extra)?;
-            Ok(planar(decoder.max_frames(), move |packet, out| {
+            planar(decoder.max_frames(), move |packet, out| {
                 let frames = decoder.decode_into(packet, out)?;
                 Ok((decoder.spec(), frames))
-            }))
+            })
         }
         #[cfg(feature = "mp3")]
-        Codec::Mp3(_) => Ok(mp3()),
+        Codec::Mp3(_) => mp3(),
         #[cfg(feature = "flac")]
         Codec::Flac => flac(extra),
         #[cfg(any(feature = "wav", feature = "aiff"))]
@@ -184,6 +184,7 @@ fn pcm(mut decoder: wavegraph_pcm::PcmFrameDecoder) -> Decoder {
         let len = frames
             .checked_mul(spec.channels)
             .ok_or(Error::LimitError("PCM size"))?;
+        super::prepare(converted, len)?;
         converted.resize(len, 0);
         decoder.decode_into(packet, converted)?;
         Ok(spec)
@@ -191,10 +192,10 @@ fn pcm(mut decoder: wavegraph_pcm::PcmFrameDecoder) -> Decoder {
 }
 
 #[cfg(feature = "mp3")]
-fn mp3() -> Decoder {
+fn mp3() -> Result<Decoder> {
     use wavegraph_mp3::Mp3FrameDecoder;
     let mut decoder = Mp3FrameDecoder::new();
-    let mut scratch = vec![0.; Mp3FrameDecoder::SCRATCH_LEN];
+    let mut scratch = samples(Mp3FrameDecoder::SCRATCH_LEN)?;
     planar(1152, move |packet, out| {
         let frames = decoder.decode_with_scratch(packet, out, &mut scratch)?;
         let spec = decoder
@@ -209,22 +210,33 @@ fn flac(extra: &[u8]) -> Result<Decoder> {
     use wavegraph_flac::{FlacFrameDecoder, FlacStreamInfo};
     let info = FlacStreamInfo::parse(extra)?;
     let mut decoder = FlacFrameDecoder::try_new(&info)?;
-    Ok(planar(
-        usize::from(info.block_len_max),
-        move |packet, out| {
-            let frames = decoder.decode_into(packet, out)?;
-            Ok((decoder.spec(), frames))
-        },
-    ))
+    planar(usize::from(info.block_len_max), move |packet, out| {
+        let frames = decoder.decode_into(packet, out)?;
+        Ok((decoder.spec(), frames))
+    })
 }
 
 #[cfg(feature = "aac")]
 fn aac(spec: AudioSpec, extra: &[u8]) -> Result<Decoder> {
     let mut decoder = wavegraph_aac::AacFrameDecoder::try_new(extra, spec.rate, spec.channels)?;
-    Ok(planar(decoder.max_frames(), move |packet, out| {
+    planar(decoder.max_frames(), move |packet, out| {
         let frames = decoder.decode_into(packet, out)?;
         Ok((decoder.spec(), frames))
-    }))
+    })
+}
+
+#[cfg(any(
+    feature = "mp3",
+    feature = "flac",
+    feature = "aac",
+    feature = "alac",
+    feature = "vorbis"
+))]
+fn samples<T: Copy + Default>(len: usize) -> Result<Vec<T>> {
+    let mut buffer = Vec::new();
+    super::prepare(&mut buffer, len)?;
+    buffer.resize(len, T::default());
+    Ok(buffer)
 }
 
 // Quantize after prediction, joint stereo reconstruction, and overlap-add.
@@ -238,24 +250,28 @@ fn aac(spec: AudioSpec, extra: &[u8]) -> Result<Decoder> {
 fn planar<T: Copy + Default + Send + wavegraph_codec::IntoPcm16 + 'static>(
     capacity: usize,
     mut decode: impl FnMut(&[u8], &mut [&mut [T]]) -> Result<(AudioSpec, usize)> + Send + 'static,
-) -> Decoder {
-    let mut left = vec![T::default(); capacity];
-    let mut right = vec![T::default(); capacity];
-    Box::new(move |packet, converted| {
+) -> Result<Decoder> {
+    // Each codec bounds its frames per channel before allocating here.
+    let mut left = samples(capacity)?;
+    let mut right = samples(capacity)?;
+    Ok(Box::new(move |packet, converted| {
         let (spec, frames) = decode(packet, &mut [&mut left, &mut right])?;
-        converted.clear();
         let short = Error::LimitError("decoded frame count exceeds output");
         let first = left.get(..frames).ok_or(short)?;
-        match spec.channels {
-            1 => converted.extend(first.iter().map(|&v| v.into_pcm16())),
-            2 => converted.extend(
+        if !(1..=2).contains(&spec.channels) {
+            return Err(Error::Unsupported("expected mono or stereo audio"));
+        }
+        super::prepare(converted, frames.checked_mul(spec.channels).ok_or(short)?)?;
+        if spec.channels == 1 {
+            converted.extend(first.iter().map(|&v| v.into_pcm16()));
+        } else {
+            converted.extend(
                 first
                     .iter()
                     .zip(right.get(..frames).ok_or(short)?)
                     .flat_map(|(&l, &r)| [l.into_pcm16(), r.into_pcm16()]),
-            ),
-            _ => return Err(Error::Unsupported("expected mono or stereo audio")),
+            );
         }
         Ok(spec)
-    })
+    }))
 }

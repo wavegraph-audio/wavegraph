@@ -13,7 +13,7 @@ use crate::{Mp3FrameInfo, common::FrameHeader};
 use alloc::vec::Vec;
 use wavegraph_codec::{
     AudioSpec, Error, Result,
-    container::{PacketReader, Source, Tags, Track, Trim, id3::id3v1},
+    container::{PacketReader, Source, Tags, Track, Trim, id3::id3v1, resize_bytes},
 };
 
 /// A Layer III stream cursor. Decoder history includes priming and padding.
@@ -172,13 +172,12 @@ fn read_frame(
                 continue;
             }
         }
-        packet.clear();
-        packet.extend(raw);
-        packet.resize(header.info.frame_len, 0);
-        source.read_exact_at(
-            at.checked_add(4).ok_or(Error::UnexpectedEof)?,
-            &mut packet[4..],
-        )?;
+        resize_bytes(packet, header.info.frame_len)?;
+        let (prefix, body) = packet
+            .split_first_chunk_mut::<4>()
+            .ok_or(Error::DecodeError("mp3: short frame"))?;
+        *prefix = raw;
+        source.read_exact_at(at.checked_add(4).ok_or(Error::UnexpectedEof)?, body)?;
         *pos = next;
         return Ok(Some(header));
     }

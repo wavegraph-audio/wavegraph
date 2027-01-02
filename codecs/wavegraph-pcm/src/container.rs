@@ -14,8 +14,10 @@
 //! WAVEFORMATEXTENSIBLE and Apple AIFF-C specifications.
 
 use crate::{AudioSpec, Error, PcmFormat, PcmFrameDecoder, Result, decode_error};
-use alloc::{string::String, vec, vec::Vec};
-use wavegraph_codec::container::{PacketReader, Source, Tags, Track, Trim, id3};
+use alloc::vec::Vec;
+use wavegraph_codec::container::{
+    PacketReader, Source, Tags, Track, Trim, id3, resize_bytes, utf8_lossy,
+};
 
 /// PCM packets and the exact layout used to compute their byte boundaries.
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +45,7 @@ impl PacketReader for Pcm {
             .ok()
             .and_then(|n| n.checked_mul(self.decoder.frame_bytes().get()))
             .ok_or(Error::LimitError("pcm: packet size"))?;
-        packet.resize(len, 0);
+        resize_bytes(packet, len)?;
         source.read_exact_at(self.offset, packet)?;
         self.offset = advance(
             self.offset,
@@ -92,9 +94,13 @@ impl Chunk {
         };
         // A display field can be skipped independently of the audio.
         if self.len <= 64 * 1024 {
-            let mut bytes = vec![0; usize::try_from(self.len).map_err(|_| Error::UnexpectedEof)?];
+            let mut bytes = Vec::new();
+            resize_bytes(
+                &mut bytes,
+                usize::try_from(self.len).map_err(|_| Error::UnexpectedEof)?,
+            )?;
             source.read_exact_at(self.start, &mut bytes)?;
-            tags.text(name, &String::from_utf8_lossy(&bytes));
+            tags.text(name, &utf8_lossy(&bytes)?);
         }
         Ok(())
     }
@@ -333,6 +339,7 @@ fn aiff(source: &mut dyn Source, chunk: Chunk, compressed: bool) -> Result<(PcmF
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::String;
 
     #[derive(Default)]
     struct Fields {

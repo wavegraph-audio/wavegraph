@@ -42,6 +42,12 @@ QuickTime PCM in the same container.
 decoding PCM. The loader converts mono and stereo input to the same 44.1 kHz
 stereo PCM16LE pages for playback, waveforms, and analysis.
 
+One low-rate packet can produce many output pages. The resampler fills
+one 2,048-frame page (8 KiB) per call and resumes at the same position
+in the input on the next call. Decoder scratch and page buffers use
+fallible reservations. A `Clip` retains published pages for playback
+and seeking, so its memory use still grows with decoded duration.
+
 The AAC decoder retains encoder priming and trailing padding. In particular,
 MP4 edit lists can put the first audible sample at a different timestamp in
 other players. WaveGraph's waveform and analysis use its decoded PCM timeline.
@@ -53,6 +59,10 @@ is true whenever the loader supplies the filename stem, even if other tags
 are present. Hosts can forward the message and decode the image independently
 of playback. Enable the host crate's `media` feature to use the same API
 through `wavegraph::media`.
+
+The loader keeps at most 192 KiB per display string and 16 MiB of
+encoded artwork. It skips optional fields that cannot be stored,
+preserving the filename or an earlier tag as a fallback.
 
 `SongLibrary::open` indexes a directory selected by the application. Each
 `LibraryEntry` carries normalized metadata and can create a `TrackSource`.

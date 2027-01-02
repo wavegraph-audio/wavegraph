@@ -44,7 +44,7 @@ impl PcmSource for ClipPages {
     }
 }
 
-type Slots = Box<[OnceLock<Vec<u8>>]>;
+type Slots = Vec<OnceLock<Vec<u8>>>;
 type Directory = [OnceLock<Slots>; usize::BITS as usize];
 fn empty_directory() -> Directory {
     [const { OnceLock::new() }; usize::BITS as usize]
@@ -98,7 +98,8 @@ impl ClipWriter {
     ///
     /// # Errors
     /// Rejects empty, oversized, or unaligned pages, a page after a short tail,
-    /// or a frame count that exceeds the address space.
+    /// or a frame count that exceeds the address space. Returns an
+    /// out-of-memory error if a new directory group cannot be reserved.
     pub fn append(&mut self, pcm: Vec<u8>) -> io::Result<()> {
         let clip = &self.0;
         let frames = pcm.len() / FRAME_BYTES;
@@ -116,8 +117,21 @@ impl ClipWriter {
             .checked_add(frames)
             .ok_or(io::ErrorKind::InvalidInput)?;
         let (group, slot) = Clip::address(first / CHUNK_FRAMES);
-        let slots = clip.groups[group]
-            .get_or_init(|| (0..1_usize << group).map(|_| OnceLock::new()).collect());
+        // A group holds twice as many pages as the previous one. Build
+        // it before publication so a reservation failure leaves the
+        // directory and all earlier page borrows intact.
+        let entry = &clip.groups[group];
+        let slots = if let Some(slots) = entry.get() {
+            slots
+        } else {
+            let count = 1_usize << group;
+            let mut slots = Vec::new();
+            slots
+                .try_reserve_exact(count)
+                .map_err(|_| io::ErrorKind::OutOfMemory)?;
+            slots.resize_with(count, OnceLock::new);
+            entry.get_or_init(|| slots)
+        };
         slots[slot]
             .set(pcm)
             .map_err(|_| io::Error::other("PCM page already published"))?;

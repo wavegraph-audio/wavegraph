@@ -9,7 +9,7 @@
 //! Vorbis mapper, a METADATA_BLOCK_PICTURE comment carries the same
 //! binary picture block as a native FLAC file, encoded as Base64.
 
-use super::Tags;
+use super::{MAX_BYTES, Tags};
 use crate::{Error, Result};
 use alloc::vec::Vec;
 
@@ -113,7 +113,7 @@ fn base64(text: &str) -> Option<Vec<u8>> {
     }
     let (quads, rest) = digits.as_bytes().as_chunks::<4>();
     let len = digits.len().checked_mul(3)? / 4;
-    if rest.len() == 1 || len > 16 * 1024 * 1024 {
+    if rest.len() == 1 || len > MAX_BYTES {
         return None;
     }
     let mut out = Vec::new();
